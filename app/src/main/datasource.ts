@@ -234,6 +234,8 @@ export interface DataSource {
   addressDecide?(name: string, key: string, body: AddressDecision): Promise<AddressView>
   /** Claude's proposal for a thread again, changed by the person's one-line correction. */
   addressRedraft?(name: string, key: string, hint: string): Promise<AddressView>
+  /** Takes back what Flow decided alone on a thread (a fix it made comes back out of the code); the thread then waits on you. */
+  addressUndo?(name: string, key: string): Promise<AddressView>
   /** The only step that writes to GitHub, from the person's click: commits and pushes the fixes, then posts exactly these replies. */
   addressPost?(name: string, replies: { key: string; text: string }[], push: boolean): Promise<AddressPosted>
   /** A review's next round (design.md section 29): posts the replies the person confirmed on their own threads,

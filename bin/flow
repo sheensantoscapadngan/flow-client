@@ -8242,6 +8242,12 @@ def write_comments(t, pr, threads, decided):
              "PR: [#%d %s](%s). %d unresolved thread%s where someone other than @%s has the last word, in "
              "manifest order. Resolved threads and threads you replied to last are left out."
              % (pr["number"], pr["title"], pr["url"], len(threads), "" if len(threads) == 1 else "s", pr["author"]["login"]), ""]
+    try:
+        # What the PR changed is `git diff <base>...HEAD`; a problem already there at the base predates it.
+        lines += ["Base commit, where the branch leaves its base branch (what the PR introduced is "
+                  "`git diff %s...HEAD`): `%s`" % ((t.pr_base(),) * 2), ""]
+    except FlowError:
+        pass
     for i, th in enumerate(threads, 1):
         where = "%s:%s" % (th["path"], th["line"]) if th["line"] else th["path"]
         if th["key"] in decided:
@@ -8291,12 +8297,20 @@ def kept_version(t, folder, version):
 def address_prefetch(t, notes, threads, batch, version, item="thread", source="comments.md", folder="address-briefs",
                      hint=None):
     index = {th["key"]: i for i, th in enumerate(threads, 1)}
+    # What a comment's fix must not go against (the skill's `needs_you`): the change's plan and recorded decisions.
+    build = Task(kind="build") if item == "thread" else None
+    against = ["- %s: %s" % (what, build.p(name)) for name, what in (
+        ("plan.md", "The change's plan, with its answered decisions"),
+        ("record.json", "The decisions people recorded on the change (its `decisions` list)"))
+        if build and build.state and build.p(name).exists()]
 
     def prompt(key):
         th = threads[index[key] - 1]
         body = ("Brief mode: prepare %s %d/%d (key `%s`, %s) from %s, following the skill's brief mode, and write "
                 "the text with the Write tool to {out}. Write no other file."
                 % (item, index[key], len(threads), key, th["path"], t.p(source)))
+        if against:
+            body += "\n\nWhat a fix must not go against, for `needs_you`:\n" + "\n".join(against)
         if hint:
             body += ("\n\nThe user read your earlier proposal for this thread (%s) and corrects it, in their words: "
                      "\"%s\". Write the thread again with the proposal changed to follow them, as the skill's brief "
@@ -8809,7 +8823,9 @@ def cmd_address(t, args):
         return cmd_address_findings(t, args)
     if args.review_since:
         raise FlowError("--since goes with --findings: it picks the scoped review whose findings to address")
-    if args.threads or args.prepare or args.decide or args.redraft:
+    if args.auto:
+        return cmd_address_auto(t, args)
+    if args.threads or args.prepare or args.decide or args.redraft or args.undo:
         return address_app(t, args)
     t.init_address()
     acquire_lock(t, "address")
@@ -9049,6 +9065,9 @@ def address_proposal(path):
     if "@" not in (hint.read_text() if hint.exists() else ""):
         out["reply"] = re.sub(r"(?<![\w.])@(?=[A-Za-z0-9])", "", out["reply"])
     out["same_as"] = data.get("same_as") if isinstance(data.get("same_as"), str) else None
+    # Why Flow must not settle this thread alone, in a line; None when it may.
+    needs = data.get("needs_you")
+    out["needs_you"] = needs.strip() if isinstance(needs, str) and needs.strip() else None
     return out
 
 
@@ -9057,6 +9076,7 @@ def address_view(t, threads, decided, version):
     folder = t.p("address-briefs") / version
     drafts = {r["key"]: r for r in address_replies(t)}
     posted = set(t.state["address"].get("posted", []))
+    auto = address_auto_view(t)
     out, earlier = [], set()
     for th in threads:
         d = decided.get(th["key"])
@@ -9068,8 +9088,8 @@ def address_view(t, threads, decided, version):
         out.append(dict({k: th[k] for k in ("key", "id", "url", "path", "line", "outdated", "diff_hunk")},
                         comments=[{k: c.get(k) for k in ("author", "body", "url", "created", "images")}
                                   for c in th["comments"]],
-                        proposal=proposal,
-                        decision={k: d.get(k) for k in ("decision", "note", "status") if d.get(k)} if d else None,
+                        proposal=proposal, needs_you=None if d else address_needs_you(t, th, proposal, decided, posted),
+                        decision={k: d.get(k) for k in ("decision", "note", "status", "by") if d.get(k)} if d else None,
                         reply=(drafts.get(th["key"]) or {}).get("text"), posted=th["key"] in posted))
     live = {th["key"] for th in threads}
     # A thread answered from here drops out of the waiting list once the reply is the last word on it.
@@ -9081,7 +9101,7 @@ def address_view(t, threads, decided, version):
             "waiting": [r["key"] for r in waiting], "problems": unpublished_fixes(t, waiting) if waiting else [],
             "held": fixes_unsettled(t, [r["key"] for r in waiting]) if waiting else None,
             "push": push_view(t) if waiting else None,
-            "preparing": bool(holder and holder["pid"] != str(os.getpid()))}
+            "preparing": bool(holder and holder["pid"] != str(os.getpid())), "auto": auto}
 
 
 def write_address_notes(t, decisions):
@@ -9099,9 +9119,10 @@ def write_replies(t, replies):
     t.p("replies.md").write_text("\n".join(lines) + "\n```json\n%s\n```\n" % json.dumps({"replies": replies}))
 
 
-def address_decide(t, th, action, reply, note, applied):
+def address_decide(t, th, action, reply, note, applied, by=None):
     """Records the person's decision on one thread as the session would: in the progress file, with the reply draft
-    for a fix or a reply. A later decision replaces an earlier one."""
+    for a fix or a reply. A later decision replaces an earlier one. `by` is "flow" for a decision Flow made alone
+    (`flow address --auto`), which the person can take back before posting."""
     if action not in ADDRESS_DECISIONS:
         raise FlowError("an action is one of %s" % ", ".join(ADDRESS_DECISIONS))
     if action != "skip" and not (reply or "").strip():
@@ -9115,8 +9136,15 @@ def address_decide(t, th, action, reply, note, applied):
          "note": (note or "").strip() or "decided in the app"}
     if action == "fix":
         d["status"] = "applied" if applied else "decided"
+    if by:
+        d["by"] = by
     decisions.append(d)
     write_address_notes(t, decisions)
+    if not by:
+        # The person decided it: it is no longer one they took back from Flow.
+        undone = set(t.state["address"].get("undone", [])) - {th["key"]}
+        t.state["address"]["undone"] = sorted(undone)
+        t.save()
     replies = [r for r in notes_json(t.p("replies.md"), "replies") if isinstance(r, dict) and r.get("key") != th["key"]]
     if action != "skip":
         replies.append({"key": th["key"], "url": th["url"], "text": reply.strip()})
@@ -9124,8 +9152,31 @@ def address_decide(t, th, action, reply, note, applied):
     return d
 
 
+def address_prepare(t, threads, decided, version):
+    """Prepares every thread not decided yet, a batch at a time, as `flow address` prepares them ahead of you."""
+    acquire_lock(t, "address-prepare")
+    try:
+        todo = [th for th in threads if th["key"] not in decided]
+        briefs = address_prefetch(t, t.p("address-notes.md"), threads, CONFIG.get("address_batch_size", 5), version)
+        want = [th["key"] for th in todo if not (briefs.dir / brief_name(th["key"])).exists()]
+        for i in range(0, len(want), briefs.parallel):
+            running = []
+            for key in want[i:i + briefs.parallel]:
+                tmp = briefs.dir / (brief_name(key) + ".tmp")
+                label, prompt = briefs.prompt(key)
+                proc, log = briefs.run(label, prompt, tmp)
+                running.append((key, proc, log, tmp))
+            wait_all([(proc, log) for _, proc, log, _ in running])
+            for key, proc, _, tmp in running:
+                if proc.returncode == 0 and tmp.exists():
+                    os.replace(str(tmp), str(briefs.dir / brief_name(key)))
+    finally:
+        release_lock(t, "address-prepare")
+
+
 def address_app(t, args):
-    """`flow address --threads | --prepare | --decide KEY | --redraft KEY`, for the app: no session, JSON out."""
+    """`flow address --threads | --prepare | --decide KEY | --redraft KEY | --undo KEY`, for the app: no session, JSON
+    out."""
     t.init_address()
     pr = open_pr(t)
     version = address_version(t)
@@ -9134,22 +9185,14 @@ def address_app(t, args):
         by_key = {th["key"]: th for th in threads}
         result = None
         if args.prepare:
-            # Every thread not decided yet, a batch at a time, as `flow address` prepares them ahead of you.
-            acquire_lock(t, "address-prepare")
-            todo = [th for th in threads if th["key"] not in decided]
-            briefs = address_prefetch(t, t.p("address-notes.md"), threads, CONFIG.get("address_batch_size", 5), version)
-            want = [th["key"] for th in todo if not (briefs.dir / brief_name(th["key"])).exists()]
-            for i in range(0, len(want), briefs.parallel):
-                running = []
-                for key in want[i:i + briefs.parallel]:
-                    tmp = briefs.dir / (brief_name(key) + ".tmp")
-                    label, prompt = briefs.prompt(key)
-                    proc, log = briefs.run(label, prompt, tmp)
-                    running.append((key, proc, log, tmp))
-                wait_all([(proc, log) for _, proc, log, _ in running])
-                for key, proc, _, tmp in running:
-                    if proc.returncode == 0 and tmp.exists():
-                        os.replace(str(tmp), str(briefs.dir / brief_name(key)))
+            address_prepare(t, threads, decided, version)
+        elif args.undo:
+            th = by_key.get(args.undo)
+            if not th:
+                raise FlowError("no unresolved thread %s waiting on you on %s; it may have been resolved or answered"
+                                % (args.undo, pr["url"]))
+            result = address_undo(t, th)
+            decided = address_decisions(t.p("address-notes.md"))
         elif args.decide or args.redraft:
             key = args.decide or args.redraft
             th = by_key.get(key)
@@ -9192,6 +9235,245 @@ def address_app(t, args):
         print("%s  %s:%s  %s" % (th["key"], th["path"], th["line"] or "", (th["decision"] or {}).get("decision")
                                  or ("%s: %s" % (p["action"], p.get("change") or p.get("reply")) if p.get("action")
                                      else "not prepared yet")))
+    return 0
+
+
+# ------------------------------------------------------------------------- Flow handles the comments alone
+# `flow address --auto`: each comment Flow can settle without the person's judgment is decided, fixed and checked, and
+# its reply drafted; the rest wait for the person, each with why. Nothing is committed, pushed or posted: the person
+# confirms that once per round (Post n replies and push). The home service starts a round when the inbox sees new
+# comments on the person's PR ("address_auto" in the settings, on by default).
+
+ADDRESS_AUTO_FILE = "auto.json"
+ADDRESS_AUTO_ROUNDS = 3
+ADDRESS_AUTO_STEPS = ("reading", "fixing", "checking")
+ADDRESS_COULD_NOT = "Flow could not work this one out"
+# The exit code when a round waits for the person's own edits (lib/flowapi.py ADDRESS_AUTO_WAITING): the home service
+# starts it again at a later refresh.
+ADDRESS_AUTO_WAITING = 3
+
+
+def address_auto_state(t):
+    try:
+        data = json.loads(t.p(ADDRESS_AUTO_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def address_auto_save(t, **fields):
+    data = dict(address_auto_state(t), **fields)
+    t.p(ADDRESS_AUTO_FILE).write_text(json.dumps(data, indent=1) + "\n")
+
+
+def address_auto_view(t):
+    """The latest round for the app: {status, running, reason, finished}; None before the first. `status` is one of
+    ADDRESS_AUTO_STEPS while it runs, then done, waiting (for the person's own edits), failed, or stopped."""
+    data = address_auto_state(t)
+    if not data:
+        return None
+    running = bool(lock_holder(t, "address-auto"))
+    status, reason = data.get("status"), data.get("reason")
+    if status in ADDRESS_AUTO_STEPS and not running:
+        status, reason = "stopped", "The last round stopped before it ended."
+    return {"status": status, "running": running, "reason": reason, "finished": data.get("finished")}
+
+
+def address_needs_you(t, th, proposal, decided, posted):
+    """Why an undecided thread waits on the person, in a line; None when Flow may settle it alone."""
+    if th["key"] in set(t.state["address"].get("undone", [])):
+        return "You took back what Flow decided"
+    if any(d.get("thread") == th["id"] and k != th["key"] and k in posted for k, d in decided.items()):
+        return "The reviewer answered your reply"
+    if proposal and proposal.get("needs_you"):
+        return proposal["needs_you"]
+    if (proposal and not proposal.get("action")) or th["key"] in set(address_auto_state(t).get("failed") or []):
+        return ADDRESS_COULD_NOT
+    return None
+
+
+def address_dirty(t):
+    build = Task(kind="build")
+    spec = build.pathspec(t.worktree) if build.state else []
+    return {line[3:] for line in sh(["git", "status", "--porcelain"] + spec, cwd=str(t.worktree)).splitlines()
+            if line.strip()}
+
+
+def address_user_edits(t):
+    """The uncommitted files Flow's own fixes did not change: the person's edits, which a round waits for so its fixes
+    never mix with them."""
+    return sorted(address_dirty(t) - set(t.state["address"].get("auto_files", [])))
+
+
+def address_said(th):
+    return re.sub(r"\s+", " ", th["comments"][-1]["body"] if th["comments"] else "").strip()[:600]
+
+
+def address_where(th):
+    return "%s:%s" % (th["path"], th["line"]) if th["line"] else th["path"]
+
+
+def address_fix_message(threads, proposals):
+    """What the card's discussion is asked to fix, as the app's fixMessage words it."""
+    lines = ['%d. %s (%s). The reviewer said: "%s". The change: %s'
+             % (i, address_where(th), th["url"], address_said(th), proposals[th["key"]].get("change") or "as the reviewer asks")
+             for i, th in enumerate(threads, 1)]
+    return ("Make these fixes for the review comments on my PR, together, then tell me in a few lines what you "
+            "changed:\n\n%s\n\nChange only what these need; do not commit, push or post anything." % "\n".join(lines))
+
+
+def address_card_fix(t, message, label, on_step=None):
+    """Edits the branch as the app's Fix it does: the branch's own card's discussion makes the edits, then the check
+    of its edits reviews them (`flow discuss --turn`, then `flow discuss --done`). Returns the files it changed."""
+    build = Task(kind="build")
+    if not build.state:
+        raise FlowError("this branch has no flow card of its own to make fixes with; use `flow address`")
+    before = address_dirty(t)
+    msg = t.p(".%s-message.md" % label)
+    msg.write_text(message)
+    env = dict(os.environ, FLOW_APP_TASK=build.dir.name)
+    try:
+        for step, args in (("fixing", ["discuss", "--turn", "--message-file", str(msg)]),
+                           ("checking", ["discuss", "--done"])):
+            if on_step:
+                on_step(step)
+            log = t.logs / ("%s-%s.log" % (label, step))
+            with open(str(log), "w") as f:
+                r = subprocess.run([sys.executable, str(ROOT / "bin" / "flow")] + args, cwd=str(t.worktree), env=env,
+                                   stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+            if r.returncode != 0:
+                raise FlowError("%s stopped (exit %d); see %s" % (
+                    "Making the fixes" if step == "fixing" else "Checking the fixes", r.returncode, log))
+    finally:
+        if msg.exists():
+            msg.unlink()
+    return sorted(address_dirty(t) - before)
+
+
+def address_undo(t, th):
+    """Takes back a decision Flow made alone: a fix it made is taken back out of the code, its reply draft goes, and
+    the thread waits on the person."""
+    holder = lock_holder(t, "address-auto")
+    if holder and holder["pid"] != str(os.getpid()):
+        raise FlowError("Flow is still handling the comments; take it back once the round ends")
+    notes = t.p("address-notes.md")
+    decisions = [d for d in notes_json(notes, "decisions") if isinstance(d, dict)]
+    d = next((x for x in decisions if x.get("key") == th["key"]), None)
+    if not d or d.get("by") != "flow":
+        raise FlowError("Flow did not decide %s alone, so there is nothing to take back" % th["key"])
+    if d["decision"] == "fix" and d.get("status") == "applied":
+        address_card_fix(t, ('Take back out the fix you made for this review comment on my PR, and leave the other '
+                             'fixes as they are: %s (%s). The reviewer said: "%s". %s. Do not commit, push or post '
+                             'anything.' % (address_where(th), th["url"], address_said(th), d.get("note") or "")),
+                         "address-undo")
+    write_address_notes(t, [x for x in decisions if x.get("key") != th["key"]])
+    write_replies(t, [r for r in notes_json(t.p("replies.md"), "replies")
+                      if isinstance(r, dict) and r.get("key") != th["key"]])
+    t.state["address"]["undone"] = sorted(set(t.state["address"].get("undone", [])) | {th["key"]})
+    t.save()
+    return d
+
+
+def address_auto_round(t, pr, seen):
+    """One round over the threads not decided and not looked at yet: prepare them, decide alone each one that needs
+    no judgment, make and check the fixes, draft the replies. Returns ({handled keys}, {key: why it needs you}), or
+    None when the person's own edits hold the round."""
+    threads, decided = address_fetch(t, pr)
+    # A thread an earlier round already left to the person is theirs: it is not looked at, or announced, again.
+    looked = set(t.state["address"].get("auto_seen", []))
+    todo = [th for th in threads if th["key"] not in decided and th["key"] not in seen and th["key"] not in looked]
+    if not todo:
+        return set(), {}
+    edits = address_user_edits(t)
+    if edits:
+        address_auto_save(t, status="waiting", finished=now(), reason=(
+            "Flow waits for you to commit or stash your own edits first (%s%s)."
+            % (", ".join(edits[:3]), " and %d more" % (len(edits) - 3) if len(edits) > 3 else "")))
+        return None
+    address_auto_save(t, status="reading")
+    version = address_version(t)
+    address_prepare(t, threads, decided, version)
+    folder = t.p("address-briefs") / version
+    proposals = {th["key"]: address_proposal(folder / brief_name(th["key"])) for th in todo}
+    address_auto_save(t, failed=sorted(k for k, p in proposals.items() if not p))
+    posted = set(t.state["address"].get("posted", []))
+    mine, need = {}, {}
+    for th in todo:
+        seen.add(th["key"])
+        p = proposals[th["key"]]
+        why = address_needs_you(t, th, p, decided, posted)
+        # Threads asking the same thing are one: a later one follows its lead, and waits when the lead waits.
+        lead = (p or {}).get("same_as")
+        if not why and lead in need:
+            why = need[lead]
+        elif not why and p and lead in mine:
+            # The same decision as its lead (as the app decides a group), with its own reply or else the lead's.
+            p = dict(p, action=mine[lead]["action"], change=mine[lead]["change"],
+                     reply=p["reply"] or mine[lead]["reply"])
+        if not why and p and p["action"] != "skip" and not p["reply"]:
+            why = ADDRESS_COULD_NOT
+        if why:
+            need[th["key"]] = why
+        else:
+            mine[th["key"]] = p
+    # Every thread looked at but one Flow could not prepare, which the next round tries again.
+    t.state["address"]["auto_seen"] = sorted(looked | {th["key"] for th in todo if proposals[th["key"]]})
+    t.save()
+    note = lambda p: "Flow decided alone: %s" % (p.get("change") or p.get("about") or p["action"])
+    for th in todo:
+        p = mine.get(th["key"])
+        if p:
+            address_decide(t, th, p["action"], p["reply"] if p["action"] != "skip" else "", note(p), False, by="flow")
+    fixes = [th for th in todo if (mine.get(th["key"]) or {}).get("action") == "fix"]
+    if fixes:
+        files = address_card_fix(t, address_fix_message(fixes, mine), "address-auto",
+                                 on_step=lambda step: address_auto_save(t, status=step))
+        t.state["address"]["auto_files"] = sorted(set(t.state["address"].get("auto_files", [])) | set(files))
+        t.save()
+        for th in fixes:
+            p = mine[th["key"]]
+            address_decide(t, th, "fix", p["reply"], note(p), True, by="flow")
+    return set(mine), need
+
+
+def cmd_address_auto(t, args):
+    """`flow address --auto`: rounds until no new comment came in during the last one (ADDRESS_AUTO_ROUNDS at most)."""
+    t.init_address()
+    acquire_lock(t, "address-auto")
+    pr = open_pr(t)
+    address_auto_save(t, status="reading", reason=None, started=now(), finished=None, failed=[])
+    seen, handled, need = set(), set(), {}
+    try:
+        for _ in range(ADDRESS_AUTO_ROUNDS):
+            got = address_auto_round(t, pr, seen)
+            if got is None:
+                waiting = address_auto_state(t).get("reason")
+                print(json.dumps({"status": "waiting", "reason": waiting}) if args.json else waiting)
+                return ADDRESS_AUTO_WAITING
+            if not got[0] and not got[1]:
+                break
+            handled |= got[0]
+            need.update(got[1])
+    except FlowError as e:
+        address_auto_save(t, status="failed", reason=str(e), finished=now())
+        notify("%s: Flow stopped handling the review comments: %s" % (t.branch, e), t, "needs_you",
+               code="address_auto_failed")
+        raise
+    address_auto_save(t, status="done", reason=None, finished=now())
+    if handled or need:
+        message = "%s: Flow handled %d review comment%s; %s." % (
+            t.branch, len(handled), "" if len(handled) == 1 else "s",
+            "%d need%s you" % (len(need), "s" if len(need) == 1 else "") if need else "ready to push and post")
+        notify(message, t, "needs_you" if need else "ready", code="address_round", handled=len(handled),
+               need=len(need))
+    if args.json:
+        print(json.dumps({"status": "done", "handled": sorted(handled), "need": need}))
+    else:
+        print("Handled %d comment%s alone; %d need%s you." % (len(handled), "" if len(handled) == 1 else "s",
+                                                             len(need), "s" if len(need) == 1 else ""))
+        for key, why in need.items():
+            print("  %s: %s" % (key, why))
+        print_address_next(t)
     return 0
 
 
@@ -18181,6 +18463,10 @@ def main():
     p.add_argument("--applied", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--redraft", metavar="KEY", help=argparse.SUPPRESS)
     p.add_argument("--hint", help=argparse.SUPPRESS)
+    p.add_argument("--undo", metavar="KEY", help=argparse.SUPPRESS)
+    p.add_argument("--auto", action="store_true",
+                   help="handle the comments alone: fix, reply or skip each one that needs no judgment from you, check "
+                        "the fixes, and draft the replies; nothing is committed, pushed or posted")
     p.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("replies", help="show the drafted replies and, once you confirm, post them on their threads")
     p.add_argument("--clipboard", action="store_true", help="copy each reply to the clipboard instead, one at a time")

@@ -1491,6 +1491,9 @@ def address_test():
     comments = open(task + "/comments.md").read()
     check("calc.js:1" in comments and "calc.js:4" in comments and "calc.js:2" not in comments and "calc.js:3" not in comments,
           "only unresolved threads where someone else has the last word are listed")
+    check(re.search(r"Base commit, where the branch leaves its base branch .*`git diff ([0-9a-f]{40})\.\.\.HEAD`\): `\1`",
+                    comments),
+          "comments.md names the PR's base commit, so a comment on what predates the PR can be told apart")
     images = os.listdir(task + "/images")
     check(images == [i for i in images if i.endswith(".png")] and len(images) == 1
           and "Screenshot: %s/images/%s" % (task, images[0]) in comments
@@ -1575,6 +1578,111 @@ def address_test():
           "a held-back reply is posted on the next run")
     e.git("checkout", "-qb", "no-pr")
     check("has no PR" in e.flow("address", expect=1), "flow address on a branch without a PR says so")
+
+
+def address_auto_test():
+    print("== address --auto: Flow settles what needs no judgment, leaves the rest to you, and sends nothing")
+    e = Env("address-auto")
+    e.env.update(FAKE_PR_BRANCH="feature", FAKE_PR_AUTHOR="me", FAKE_THREADS=os.path.join(TMP, "auto-threads.json"))
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\nb\nc\nd\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("a\nB\nc\nd\n")
+    e.commit("change")
+    e.flow("plan", "feature", env={"FAKE_PLAN_ANSWER": "yes"})
+
+    def thread(n, comments):
+        return {"id": "PRRT_%d" % n, "isResolved": False, "isOutdated": False, "path": "calc.js", "line": n,
+                "originalLine": n, "comments": {"nodes": [
+                    {"databaseId": n * 100 + i, "author": {"login": who}, "body": body,
+                     "url": "https://github.com/acme/app/pull/7#discussion_r%d" % (n * 100),
+                     "createdAt": "2026-10-01T00:00:00Z", "diffHunk": "@@ -1 +1 @@\n-b\n+B"}
+                    for i, (who, body) in enumerate(comments)]}}
+
+    nodes = [thread(1, [("lead", "an empty list breaks this")]), thread(4, [("lead", "why not keep the old export?")]),
+             thread(6, [("lead", "same here")]), thread(8, [("lead", "rename the export")])]
+    json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
+    posts = e.count + "/posted-replies"
+    commits = e.git("rev-list", "--count", "HEAD")
+    folder = e.work + "/address-feature"
+
+    def js(*a, expect=0):
+        return json.loads(e.flow(*a, expect=expect).strip().splitlines()[-1])
+    out = js("address", "--auto", "--json")
+    view = js("address", "--threads", "--json")
+    by = {th["key"]: th for th in view["threads"]}
+    check(sorted(out["handled"]) == ["PRRT_1-100", "PRRT_4-400", "PRRT_6-600"]
+          and out["need"] == {"PRRT_8-800": "Goes against your decision to keep the old export"}
+          and [(by[k]["decision"] or {}).get("by") for k in ("PRRT_1-100", "PRRT_4-400", "PRRT_6-600")] == ["flow"] * 3
+          and by["PRRT_8-800"]["decision"] is None
+          and by["PRRT_8-800"]["needs_you"] == "Goes against your decision to keep the old export",
+          "Flow decides alone each thread that needs no judgment, and the rest wait on you with why")
+    check(by["PRRT_1-100"]["decision"]["status"] == "applied" and by["PRRT_6-600"]["decision"]["status"] == "applied"
+          and "discussed change" in open(e.repo + "/calc.js").read() and view["held"] is None
+          and by["PRRT_4-400"]["reply"].startswith("Kept it as is") and by["PRRT_1-100"]["reply"].startswith("Done."),
+          "the fixes are made through the card's discussion and checked, and every reply is drafted")
+    check(not os.path.exists(posts) and e.git("rev-list", "--count", "HEAD") == commits
+          and view["auto"]["status"] == "done" and not view["auto"]["running"],
+          "nothing is committed, pushed or posted: that waits for the person's one confirmation")
+    against = open(e.count + "/address-brief-against").read()
+    check("plan.md" in against and "/feature/" in against,
+          "each thread is read against the change's plan and recorded decisions")
+    briefs = e.n("address-brief")
+    out = js("address", "--auto", "--json")
+    check(out["handled"] == [] and out["need"] == {} and e.n("address-brief") == briefs,
+          "a second round with no new comment changes nothing and prepares nothing again")
+    out = js("address", "--undo", "PRRT_4-400", "--json")
+    four = next(th for th in out["threads"] if th["key"] == "PRRT_4-400")
+    check(four["decision"] is None and four["reply"] is None and four["needs_you"] == "You took back what Flow decided",
+          "taking back a reply Flow drafted drops the draft, and the thread waits on you")
+    out = e.flow("address", "--undo", "PRRT_8-800", "--json", expect=1)
+    check("nothing to take back" in out, "only what Flow decided alone can be taken back")
+    out = js("address", "--auto", "--json")
+    check(out["handled"] == [] and "PRRT_4-400" not in out["handled"],
+          "a thread you took back is never decided by Flow again")
+    out = js("address", "--undo", "PRRT_1-100", "--json")
+    one = next(th for th in out["threads"] if th["key"] == "PRRT_1-100")
+    check(one["decision"] is None and one["needs_you"] == "You took back what Flow decided"
+          and any("Take back out the fix" in open(f).read()
+                  for f in glob.glob(folder + "/logs/*") + glob.glob(e.work + "/feature/**/*", recursive=True)
+                  if os.path.isfile(f) and f.endswith((".md", ".log", ".json", ".jsonl"))),
+          "taking back a fix Flow made asks the card's discussion to take it back out")
+    nodes.append(thread(10, [("lead", "one more")]))
+    json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
+    open(e.repo + "/mine.txt", "w").write("my own edit\n")
+    out = js("address", "--auto", "--json", expect=3)
+    view = js("address", "--threads", "--json")
+    ten = next(th for th in view["threads"] if th["key"] == "PRRT_10-1000")
+    check(out["status"] == "waiting" and "mine.txt" in out["reason"] and ten["decision"] is None
+          and view["auto"]["status"] == "waiting" and "commit or stash" in view["auto"]["reason"],
+          "with the person's own uncommitted edits, Flow waits and says why")
+
+    # The home service starts a round when the inbox sees new comments on a card's PR, and again after one that waited.
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    state = e.state("feature")
+    state.setdefault("stages", {})["pr"] = {"url": "https://github.com/acme/app/pull/7"}
+    json.dump(state, open(os.path.join(e.work, "feature", "state.json"), "w"))
+    ran = os.path.join(TMP, "auto-started")
+    fake = [sys.executable, "-c", "import sys; open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n'); sys.exit(3)" % ran]
+    mine = {"https://github.com/acme/app/pull/7": {"threads": ["PRRT_12-1200"]}}
+    off = flowapi.Api(fake, e.work, "t", "test", settings=lambda: {"address_auto": False})
+    off.address_auto_start(mine)
+    check(not off._auto_procs and not os.path.exists(ran), "with address_auto off, no round starts")
+    api = flowapi.Api(fake, e.work, "t", "test")
+    api.address_auto_start(mine)
+    api._auto_procs["https://github.com/acme/app/pull/7"].wait()
+    time.sleep(0.2)
+    api.address_auto_start(mine)
+    api._auto_procs["https://github.com/acme/app/pull/7"].wait()
+    check(open(ran).read().splitlines() == ["address --auto", "address --auto"],
+          "new comments on a card's PR start a round, and a round that waited for your edits starts again")
+    api._auto_seen.clear()
+    api._auto_seen["https://github.com/acme/app/pull/7"] = {"PRRT_12-1200"}
+    api.address_auto_start(mine)
+    check(len(open(ran).read().splitlines()) == 2, "comments a round already started on do not start another")
 
 
 def address_own_review_test():
@@ -6435,7 +6543,7 @@ def update_base_multi_test():
 
 suites = (agents_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, discuss_turn_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, e2e_test, show_test)
+          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, e2e_test, show_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

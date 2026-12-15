@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  decisionsFor, fixesToMake, fixMessage, groupsOf, postHeld, postList, reviewersChip, reviewersLine, toAddress, toPosted, whereOf
+  autoLine, decisionsFor, handledByFlow, fixesToMake, fixMessage, groupsOf, postHeld, postList, reviewersChip, reviewersLine, toAddress, toPosted, whereOf
 } from '../../src/shared/address'
 import { mineFor, toInbox } from '../../src/shared/inbox'
 
@@ -75,5 +75,31 @@ describe('Reviewers said', () => {
     expect(reviewersChip(1, false)).toBe('1 comment to address')
     expect(reviewersChip(0, true)).toBe('Changes requested')
     expect(reviewersChip(0, false)).toBeNull()
+  })
+
+  it('reads what Flow handled alone, why the rest need you, and its round', () => {
+    const flowFix = { decision: 'fix', status: 'applied', note: 'Flow decided alone: change 1', by: 'flow' }
+    const v = toAddress(raw([thread(1, { decision: flowFix }), thread(2, { needs_you: 'Goes against your decision to keep the old name' }),
+      thread(3, { decision: { decision: 'reply', note: 'decided in the app' } }), thread(4, { decision: { decision: 'skip', by: 'someone' } })],
+    { auto: { status: 'done', running: false, reason: null, finished: '2026-12-15T10:00:00Z' } }))
+    expect(v.threads[0].decision).toMatchObject({ by: 'flow' })
+    expect(v.threads[1].needsYou).toBe('Goes against your decision to keep the old name')
+    // Only "flow" counts as Flow's: anything else is the person's own decision.
+    expect(v.threads[3].decision?.by).toBeNull()
+    expect(handledByFlow(v).map((g) => g.lead.key)).toEqual(['PRRT_1-100'])
+    expect(autoLine(v)).toBe('Handled 1 · 1 needs you')
+    expect(autoLine(toAddress(raw([thread(1, { decision: flowFix })], { auto: { status: 'done', running: false } })))).toBe('Handled 1 · 0 need you')
+  })
+
+  it('says the round\'s step while it runs, and nothing before the first round', () => {
+    const at = (status: string) => autoLine(toAddress(raw([thread(1)], { auto: { status, running: true, reason: null } })))
+    expect(at('reading')).toBe('Flow is reading the comments')
+    expect(at('fixing')).toBe('Flow is making the fixes')
+    expect(at('checking')).toBe('Flow is checking the fixes')
+    expect(autoLine(toAddress(raw([thread(1)])))).toBeNull()
+    // A status flow does not know yet reads as no round.
+    expect(toAddress(raw([thread(1)], { auto: { status: 'dreaming' } })).auto).toBeNull()
+    const waiting = toAddress(raw([thread(1)], { auto: { status: 'waiting', running: false, reason: 'Flow waits for you to commit or stash your own edits first (a.ts).' } }))
+    expect(waiting.auto).toEqual({ status: 'waiting', running: false, reason: 'Flow waits for you to commit or stash your own edits first (a.ts).' })
   })
 })

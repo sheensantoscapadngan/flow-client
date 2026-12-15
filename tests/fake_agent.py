@@ -861,6 +861,11 @@ def fake_claude():
         if n == 6:
             # The same ask as thread 1, on another line; its draft @-mentions the reviewer, which flow takes out.
             proposal.update(same_as="PRRT_1-100", reply="Done, @lead. Same fix as on line 1.")
+        if n == 8:
+            # A thread whose fix would go against a decision: it waits on the person, with why.
+            proposal["needs_you"] = "Goes against your decision to keep the old export"
+        if "What a fix must not go against" in prompt:
+            open(os.path.join(C, "address-brief-against"), "a").write(prompt.split("What a fix must not go against", 1)[1] + "\n")
         open(re.search(r"with the Write tool to (\S+)\.", prompt).group(1), "w").write(
             "prepared thread\n\n```json\n%s\n```\n" % json.dumps(proposal))
         return

@@ -36,7 +36,10 @@ export interface ReviewThread {
   diffHunk: string
   comments: ThreadComment[]
   proposal: ThreadProposal | null
-  decision: { decision: AddressAction; note: string | null; status: 'decided' | 'applied' | null } | null
+  /** Why this undecided thread waits on you, in a line; null when Flow may settle it alone. */
+  needsYou: string | null
+  /** `by` is "flow" when Flow decided it alone (`flow address --auto`); you can take that back before posting. */
+  decision: { decision: AddressAction; note: string | null; status: 'decided' | 'applied' | null; by: 'flow' | null } | null
   reply: string | null
   posted: boolean
 }
@@ -47,6 +50,14 @@ export interface PushView {
   commits: number | null
   /** What only the person can set up before a push: their git identity, gh signed in; each with its command. */
   needs: { problem: string; fix: string }[]
+}
+
+/** Flow's latest round of handling the comments alone. `status`: reading, fixing or checking while it runs; then done,
+ * waiting (for your own uncommitted edits), failed, or stopped. */
+export interface AutoRound {
+  status: 'reading' | 'fixing' | 'checking' | 'done' | 'waiting' | 'failed' | 'stopped'
+  running: boolean
+  reason: string | null
 }
 
 export interface AddressView {
@@ -62,6 +73,8 @@ export interface AddressView {
   push: PushView | null
   /** Claude is still reading threads that have no proposal yet. */
   preparing: boolean
+  /** Flow's latest round of handling them alone; null before the first. */
+  auto: AutoRound | null
 }
 
 type Raw = Record<string, unknown>
@@ -69,6 +82,14 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const list = (v: unknown): Raw[] => (Array.isArray(v) ? v.filter((x): x is Raw => Boolean(x) && typeof x === 'object') : [])
 const ACTIONS: AddressAction[] = ['fix', 'reply', 'skip']
 const action = (v: unknown): AddressAction | null => (ACTIONS.includes(v as AddressAction) ? (v as AddressAction) : null)
+const AUTO_STATUSES: AutoRound['status'][] = ['reading', 'fixing', 'checking', 'done', 'waiting', 'failed', 'stopped']
+
+function toAuto(v: unknown): AutoRound | null {
+  if (!v || typeof v !== 'object') return null
+  const r = v as Raw
+  const status = AUTO_STATUSES.includes(r.status as AutoRound['status']) ? (r.status as AutoRound['status']) : null
+  return status ? { status, running: r.running === true, reason: str(r.reason) || null } : null
+}
 
 function toThread(r: Raw): ReviewThread | null {
   const key = str(r.key)
@@ -80,7 +101,9 @@ function toThread(r: Raw): ReviewThread | null {
     line: typeof r.line === 'number' ? r.line : null, outdated: r.outdated === true, diffHunk: str(r.diff_hunk),
     comments: list(r.comments).map((c) => ({ author: str(c.author) || 'someone', body: str(c.body), url: str(c.url) || null, created: str(c.created) || null })),
     proposal: p ? { action: action(p.action), about: str(p.about), change: str(p.change), reply: str(p.reply), brief: str(p.brief), sameAs: str(p.same_as) || null } : null,
-    decision: d && action(d.decision) ? { decision: action(d.decision)!, note: str(d.note) || null, status: d.status === 'applied' ? 'applied' : d.status === 'decided' ? 'decided' : null } : null,
+    needsYou: str(r.needs_you) || null,
+    decision: d && action(d.decision) ? { decision: action(d.decision)!, note: str(d.note) || null, status: d.status === 'applied' ? 'applied' : d.status === 'decided' ? 'decided' : null,
+      by: d.by === 'flow' ? 'flow' : null } : null,
     reply: str(r.reply) || null, posted: r.posted === true
   }
 }
@@ -102,7 +125,8 @@ export function toAddress(raw: unknown): AddressView {
       commits: typeof push.commits === 'number' ? push.commits : null,
       needs: list(push.needs).map((n) => ({ problem: str(n.problem), fix: str(n.fix) })).filter((n) => n.problem)
     } : null,
-    preparing: r.preparing === true
+    preparing: r.preparing === true,
+    auto: toAuto(r.auto)
   }
 }
 
@@ -141,6 +165,23 @@ export function reviewersLine(v: AddressView): string {
   const n = v.threads.length
   const groups = groupsOf(v).length
   return `${n} comment${n === 1 ? '' : 's'}${groups < n ? ` in ${groups} thread${groups === 1 ? '' : 's'}` : ''}${names ? ` from ${names}` : ''}`
+}
+
+const AUTO_STEP: Partial<Record<AutoRound['status'], string>> = {
+  reading: 'Flow is reading the comments', fixing: 'Flow is making the fixes', checking: 'Flow is checking the fixes'
+}
+
+/** The groups Flow decided alone, which you can take back before posting. */
+export const handledByFlow = (v: AddressView) => groupsOf(v).filter((g) => decided(g) && g.lead.decision?.by === 'flow')
+
+/** The section's line once Flow handles the comments: its step while a round runs, then "Handled 3 · 2 need you";
+ * null before Flow's first round. */
+export function autoLine(v: AddressView): string | null {
+  const a = v.auto
+  if (!a) return null
+  if (a.running) return AUTO_STEP[a.status] ?? 'Flow is handling the comments'
+  const need = groupsOf(v).filter((g) => !decided(g)).length
+  return `Handled ${handledByFlow(v).length} · ${need} need${need === 1 ? 's' : ''} you`
 }
 
 /** Where a thread is, as a person reads it: `format.ts:42`. */

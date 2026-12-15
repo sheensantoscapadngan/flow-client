@@ -64,6 +64,7 @@ Shared (`config.json`) or per repository (`repo.json`):
 | `max_gate_retries`, `review_fix_rounds`, `delta_reviews`, `fix_check_review_passes` | How many times the gate and the review-fix loop run, and which reviews rerun on fixes (the gate always does). |
 | `rework_alarm_rounds` | After how many rounds running of findings in code the last fix round wrote the loop stops patching and asks you whether to rethink (default 2; 0 turns it off). |
 | `walk_lookahead`, `address_batch_size`, `address_lint_every` | Pacing of the interactive sessions. |
+| `address_auto` | When the inbox sees new review comments on your PR, Flow handles the ones that need no judgment from you (`flow address --auto`). On by default. |
 | `formatters` | `[{"dir", "package", "files", "args"}]`: an npm formatter flow runs on changed files under `dir` (matching `files`) after implementing and after each fix round, at the version in that folder's `package-lock.json`. |
 | `doc_verify`, `test_interactive` | Whether the walkthrough is checked by Codex, and whether the test pass runs as an interactive session in the terminal (default `false`: it runs unattended and notifies you of steps only you can do). |
 | `stack` | In `repo.json` only: `{"use": "<other repo>"}` borrows another repository's stack. |

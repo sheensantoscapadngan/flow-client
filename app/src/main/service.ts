@@ -623,6 +623,10 @@ export class ServiceSource implements DataSource {
     return toAddress(await this.json(`${this.t(name)}/address/threads/${encodeURIComponent(key)}/redraft`, { method: 'POST', body: JSON.stringify({ hint }) }))
   }
 
+  async addressUndo(name: string, key: string) {
+    return toAddress(await this.json(`${this.t(name)}/address/threads/${encodeURIComponent(key)}/undo`, { method: 'POST' }))
+  }
+
   async addressPost(name: string, replies: { key: string; text: string }[], push: boolean) {
     return toPosted(await this.json(`${this.t(name)}/address/post`, { method: 'POST', body: JSON.stringify({ replies, push }) }))
   }

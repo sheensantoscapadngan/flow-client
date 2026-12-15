@@ -1122,6 +1122,10 @@ export class FixtureSource implements DataSource {
     if (!this.addressDemo.has(name)) throw new Error('This card has no review comments.')
     return this.addressDemo.redraft(key, hint)
   }
+  addressUndo(name: string, key: string) {
+    if (!this.addressDemo.has(name)) throw new Error('This card has no review comments.')
+    return this.addressDemo.undo(key)
+  }
   addressPost(name: string, replies: { key: string; text: string }[], push: boolean) {
     if (!this.addressDemo.has(name)) throw new Error('This card has no review comments.')
     return this.addressDemo.post(replies, push)

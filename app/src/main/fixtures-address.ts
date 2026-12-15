@@ -3,7 +3,9 @@
 // no PR has comments (every other demo is unchanged); "1", the PR of "Show reports in the viewer's timezone" has four
 // threads from two reviewers and a bot; "signed-out", the same, with gh signed out, so a push cannot go; "rounds", the
 // same in a second round (design.md section 29): you answered lead's settings question, lead wrote back, and sam's
-// review was left on an earlier commit, so View changes offers "Since sam's review". Posting
+// review was left on an earlier commit, so View changes offers "Since sam's review"; "auto", the same after Flow
+// handled them alone (flow address --auto): it made both fixes and skipped the bot's nit, and lead's settings question
+// waits on you, since no recorded decision says why. Posting
 // records each call on `globalThis.__flowAddressPosts`, which the e2e spec reads: the stand-in of GitHub.
 import { toAddress, toPosted, type AddressDecision, type AddressView } from '../shared/address'
 
@@ -21,6 +23,9 @@ const ROUND_TWO_PROPOSAL = { action: 'reply' as const, about: 'Where a report\'s
   reply: 'Added to the description: a per-person timezone setting is a follow-up, not part of this change.',
   brief: 'lead accepted the answer and asked for it to be written down; the description is the place, and no code changes.', same_as: null }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** The thread Flow leaves to you in the "auto" mode, and why. */
+const AUTO_NEEDS_YOU = 'PRRT_kwDOa9103-59103'
+const AUTO_WHY = 'Asks why there is no timezone setting, and no recorded decision gives the reason'
 
 interface DemoThread {
   key: string
@@ -58,7 +63,7 @@ const THREADS: DemoThread[] = [
       brief: 'A style nit from a bot on a line the change did not otherwise touch; the repository\'s lint does not flag it.', same_as: null } }
 ]
 
-type Decision = { decision: 'fix' | 'reply' | 'skip'; note: string; status?: 'decided' | 'applied'; reply: string }
+type Decision = { decision: 'fix' | 'reply' | 'skip'; note: string; status?: 'decided' | 'applied'; reply: string; by?: 'flow' }
 
 declare global {
   // eslint-disable-next-line no-var
@@ -73,7 +78,15 @@ export class DemoAddress {
   private proposals = new Map(THREADS.map((t) => [t.key, { ...(this.rounds && t.key === 'PRRT_kwDOa9103-59103' ? ROUND_TWO_PROPOSAL : t.proposal) }]))
   private posted = new Set<string>()
   private pushed = false
-  constructor(private speed: number) {}
+  /** Threads you took back from Flow ("auto"). */
+  private undone = new Set<string>()
+  constructor(private speed: number) {
+    if (this.mode !== 'auto') return
+    for (const t of THREADS.filter((x) => x.key !== AUTO_NEEDS_YOU)) {
+      this.decisions.set(t.key, { decision: t.proposal.action, note: `Flow decided alone: ${t.proposal.change || t.proposal.about}`,
+        reply: t.proposal.reply, by: 'flow', ...(t.proposal.action === 'fix' ? { status: 'applied' as const } : {}) })
+    }
+  }
 
   private get rounds() {
     return this.mode === 'rounds'
@@ -107,7 +120,8 @@ export class DemoAddress {
         return { key: t.key, id: t.key.replace(/-\d+$/, ''), url: `${PR}#discussion_r${t.key.slice(-4)}`, path: t.path, line: t.line,
           outdated: false, diff_hunk: t.hunk, comments: [{ author: t.who, body: t.said, url: `${PR}#discussion_r${t.key.slice(-4)}`, created: '2026-12-12T09:00:00Z' },
             ...(this.rounds && t.key === 'PRRT_kwDOa9103-59103' ? ROUND_TWO.map((c, i) => ({ ...c, url: `${PR}#discussion_r${t.key.slice(-4)}${i + 1}`, created: `2026-12-13T0${i + 9}:00:00Z` })) : [])],
-          proposal: this.proposals.get(t.key), decision: d ? { decision: d.decision, note: d.note, status: d.status ?? null } : null,
+          proposal: this.proposals.get(t.key), decision: d ? { decision: d.decision, note: d.note, status: d.status ?? null, by: d.by ?? null } : null,
+          needs_you: d || this.mode !== 'auto' ? null : this.undone.has(t.key) ? 'You took back what Flow decided' : t.key === AUTO_NEEDS_YOU ? AUTO_WHY : null,
           reply: d?.reply || null, posted: false }
       }),
       answered: THREADS.filter((t) => this.posted.has(t.key)).map((t) => ({ key: t.key, url: `${PR}#discussion_r${t.key.slice(-4)}`, text: this.decisions.get(t.key)?.reply ?? '' })),
@@ -116,14 +130,25 @@ export class DemoAddress {
         files: this.pushed ? [] : [...new Set(fixed.map((t) => t.path))], commits: 0,
         needs: this.mode === 'signed-out' ? [{ problem: 'gh is not signed in to GitHub.', fix: 'gh auth login' }] : []
       } : null,
-      preparing: false
+      preparing: false,
+      auto: this.mode === 'auto' ? { status: 'done', running: false, reason: null } : null
     })
+  }
+
+  /** Takes back what Flow decided alone: a fix comes back out (the stand-in only forgets it), and the thread waits on you. */
+  async undo(key: string) {
+    await sleep(400 / this.speed)
+    if (this.decisions.get(key)?.by !== 'flow') throw new Error(`Flow did not decide ${key} alone, so there is nothing to take back`)
+    this.decisions.delete(key)
+    this.undone.add(key)
+    return this.view()
   }
 
   async decide(key: string, body: AddressDecision) {
     await sleep(200 / this.speed)
     if (!THREADS.some((t) => t.key === key) || this.posted.has(key)) throw new Error(`No unresolved thread ${key} is waiting on you.`)
     if (body.action !== 'skip' && !body.reply?.trim()) throw new Error(`A ${body.action} needs its reply.`)
+    this.undone.delete(key)
     this.decisions.set(key, { decision: body.action, note: body.note ?? 'decided in the app', reply: body.action === 'skip' ? '' : body.reply!.trim(),
       ...(body.action === 'fix' ? { status: body.applied ? 'applied' as const : 'decided' as const } : {}) })
     return this.view()

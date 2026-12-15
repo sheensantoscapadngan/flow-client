@@ -845,6 +845,24 @@ base branch's changes to its snapshot first, so it still reviews only the fixes.
 there is shown with all of the branch's edits to it. Each check lives in
 `~/work/fixes-<branch>-<snapshot>/`.
 
+### Flow handles the comments alone
+
+When the desktop app's inbox sees new comments on your PR, Flow starts `flow address --auto` on the PR's card. You
+can also run it yourself. For each comment, Flow decides whether it needs your judgment:
+
+- **Flow settles it alone** when the answer is clear. It fixes what the PR caused, declines what predates the PR in
+  a reply that offers a follow-up, answers a claim that does not hold with the evidence, and skips bot noise.
+- **It waits for you** when the fix goes against a decision on the change or its plan. It also waits for a product
+  choice, a fix bigger than the problem, or a change to an API. It waits when it cannot tell whether the PR caused
+  it, when a reviewer answers a reply you posted, and for a question only you can answer.
+
+The fixes go through the card's discussion and the fixes check, as **Fix it** does. Each reply is drafted. Nothing
+is committed, pushed or posted: the card's comments section shows "Handled 9 · 2 need you", the comments that need
+you first, each with why, then what Flow did alone. **Undo** takes back one of Flow's decisions before you post (a
+fix comes back out of the code), and the comment then waits for you. **Post n replies and push** sends the round, as
+before. A round waits while the worktree has uncommitted edits Flow did not make, so its fixes never mix with yours,
+and starts again once you commit. `"address_auto": false` turns it off.
+
 `flow address` never posts to GitHub and never commits. Progress (`address-notes.md`) and drafts
 (`replies.md`) are saved after every decision, so `flow address` resumes where you stopped.
 

@@ -223,6 +223,7 @@ const api = {
   address: (name: string): Promise<Result & { value?: AddressView | null }> => ipcRenderer.invoke('address', name),
   addressDecide: (name: string, key: string, body: AddressDecision): Promise<Result & { value?: AddressView }> => ipcRenderer.invoke('address-decide', name, key, body),
   addressRedraft: (name: string, key: string, hint: string): Promise<Result & { value?: AddressView }> => ipcRenderer.invoke('address-redraft', name, key, hint),
+  addressUndo: (name: string, key: string): Promise<Result & { value?: AddressView }> => ipcRenderer.invoke('address-undo', name, key),
   /** Commits and pushes the fixes, then posts exactly these replies: only from the person's click on Post. */
   addressPost: (name: string, replies: { key: string; text: string }[], push: boolean): Promise<Result & { value?: AddressPosted }> => ipcRenderer.invoke('address-post', name, replies, push),
   postReplies: (name: string, replies: RoundReply[]): Promise<Result & { value?: RepliesPosted }> => ipcRenderer.invoke('post-replies', name, replies),

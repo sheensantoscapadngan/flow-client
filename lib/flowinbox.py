@@ -475,8 +475,10 @@ class Inbox:
     stops counting until the reviewer writes again (a new comment is a new key); `alone(owner/name)`,
     whether only you can push to that repository (yours())."""
 
-    def __init__(self, state, cards, ask=None, every=EVERY, glances=None, skipped=None, alone=None):
+    def __init__(self, state, cards, ask=None, every=EVERY, glances=None, skipped=None, alone=None, on_mine=None):
         self.state = Path(state)
+        # Called after each refresh with your PRs that wait on you (yours()), to handle their comments.
+        self.on_mine = on_mine
         self.skipped = skipped or (lambda: set())
         self.alone = alone
         self.glances = glances
@@ -536,6 +538,11 @@ class Inbox:
             self.answer = dict(answer, login=me)
             self.at = time.time()
             self.changed.notify_all()
+        if mine is not None and self.on_mine:
+            try:
+                self.on_mine(mine)
+            except Exception:  # noqa: BLE001 - the inbox answers whatever happens to the comments' handling
+                pass
         # Nothing is read ahead: a PR costs nothing until the person asks what it changes or starts its review.
         return self.answer
 

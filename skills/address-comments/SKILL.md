@@ -56,6 +56,21 @@ was decided and what the new comment adds.
   wrong; check them as carefully as anyone else.
 - **Several asks in one comment** (numbered lists, "a few small ones") are one thread with several
   parts. Give each part its own short line and let the user decide them separately when needed.
+- **Decide whether the PR caused it.** A PR answers only for the difference it makes. Ask of each
+  comment: if the PR were reverted, would it still be true? Check against the base commit
+  `comments.md` names (`git diff <base>...HEAD`).
+  - **Still true without the PR** (a problem already at the base, an improvement to code the PR
+    only touches, a preference, a nit): out of scope, however reasonable. Fixing it here widens the
+    PR and costs the reviewer another read. Propose `reply` (or `skip` for a bot) that says so
+    plainly and offers a follow-up when the problem is real, naming the base code that already
+    behaves this way ("This predates this PR: `path:line` on main does the same. Happy to fix it in
+    a follow-up.").
+  - **True only because of the PR** (it broke something that held, made something worse, or made
+    the code disagree with itself, its docs, or the repository's documented rules): the PR's to
+    fix, whatever the size.
+  - **The PR also owns an old problem it makes worse or easier to reach** (a new caller, a wider
+    audience), and anything that keeps it from doing what it says it does.
+  - **When you cannot tell,** say what you checked and let the user decide.
 
 ## Each batch
 
@@ -83,9 +98,11 @@ batch is decided; then fix, verify, and reply for the whole batch at once (steps
      comment does not hold or the code already handles it, say so in one sentence with the reason
      and propose no change. For a question, the answer you would give.
 
-     Before anyone outside has read the diff, a small fix costs nothing; once a teammate is
-     reviewing, each fix costs them a re-read. So on a teammate's comment, when its trigger is
-     unusual (a setup or input ordinary users don't have) and its impact is small, propose `reply`
+     Start with scope: a comment on something the PR did not cause gets `reply` (or `skip` for a
+     bot), as "Decide whether the PR caused it" says, and the rest of this paragraph does not
+     apply to it. For one the PR did cause: before anyone outside has read the diff, a small fix
+     costs nothing; once a teammate is reviewing, each fix costs them a re-read. So on a
+     teammate's comment, when its trigger is unusual (a setup or input ordinary users don't have) and its impact is small, propose `reply`
      rather than `fix`, and say in one or two sentences why it stays as is, naming the trigger.
      Propose `fix` when an ordinary user can reach the problem, whatever the size of the fix. The
      user still decides each thread. This is for comments mode only; findings mode follows the
@@ -234,7 +251,7 @@ In comments mode, end the file with a JSON block for the Flow desktop app, which
 to the person with your proposal ready to accept in one click:
 
 ```json
-{"action": "fix", "about": "The export button stays enabled while an export is running", "change": "The button is disabled until the export finishes, and says Exporting.", "reply": "Done. The button is disabled while an export runs and reads \"Exporting...\".", "same_as": null}
+{"action": "fix", "about": "The export button stays enabled while an export is running", "change": "The button is disabled until the export finishes, and says Exporting.", "reply": "Done. The button is disabled while an export runs and reads \"Exporting...\".", "same_as": null, "needs_you": null}
 ```
 
 - `action`: the decision you propose, `fix`, `reply`, or `skip`, by the rules of step 1.
@@ -248,8 +265,25 @@ to the person with your proposal ready to accept in one click:
   behaviour, the same fix, often the same comment left on several lines), when this one does; null
   otherwise. The app handles such threads as one: they get the same decision, and each gets the
   reply, so write this thread's reply so it reads right on its own line.
+- `needs_you`: null when your proposal can be carried out without asking the person; otherwise why
+  it needs them, in one plain line they follow without the code ("Goes against your decision to
+  keep the old field name"). Flow carries out every proposal whose `needs_you` is null on its own:
+  it makes the fix, checks it, and drafts the reply. The person sees it only when they confirm the
+  push and the replies. So set it whenever a person would want a say:
+  - the fix goes against a decision the person made or the plan's intended behaviour (your prompt
+    names the plan and the recorded decisions: read them; a conflict is two things that cannot
+    both hold, as in the check-decision skill);
+  - it is a product or behaviour choice with more than one reasonable answer, or the reviewer
+    offers options;
+  - the fix is bigger than the problem, or it changes an API, a schema, a contract with callers,
+    or what users see beyond the comment's ask;
+  - you cannot tell whether the PR caused it, or whether the comment holds;
+  - the reviewer asks something only the person can answer. A "why did you do it this way?" is
+    yours to answer only when a recorded decision or the plan gives the reason: quote it in the
+    reply. Otherwise it needs them.
 
-When your prompt gives the person's correction to an earlier proposal ("make it a reply, it is
+  A clear fix of something the PR caused, a reply declining what predates the PR, a reply showing
+  a claim does not hold, and skipping bot noise need no one: leave it null. to an earlier proposal ("make it a reply, it is
 intentional", "fix it, but keep the old name"), read the earlier file it names, and write the
 thread again with the proposal changed to follow the correction. The correction wins over your own
 view; say in the proposed change, in one sentence, if it leaves something the comment asked for.

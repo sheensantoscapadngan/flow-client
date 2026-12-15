@@ -8,23 +8,44 @@ const run = promisify(execFile)
 
 let shellEnv: NodeJS.ProcessEnv | null = null
 
-/** The user's login-shell environment (PATH with Homebrew, nvm, ~/bin...), read once. FLOW_APP_INHERIT_ENV=1 keeps
- * the app's own environment instead: tests run flow on stand-ins first on PATH, which a login shell would reorder. */
+// Printed just before `env -0`, so whatever the shell's startup files print first (a banner, a warning) is skipped.
+const ENV_MARKER = '__FLOW_ENV_START__'
+
+/** The variables in `env -0` output that follows ENV_MARKER; null when the marker never came. */
+export function parseShellEnv(stdout: string): NodeJS.ProcessEnv | null {
+  const start = stdout.lastIndexOf(ENV_MARKER)
+  if (start < 0) return null
+  const env: NodeJS.ProcessEnv = {}
+  for (const pair of stdout.slice(start + ENV_MARKER.length).split('\0')) {
+    const i = pair.indexOf('=')
+    if (i > 0) env[pair.slice(0, i)] = pair.slice(i + 1)
+  }
+  return env
+}
+
+async function readShellEnv(shell: string, flags: string): Promise<NodeJS.ProcessEnv | null> {
+  // Startup files that update themselves (oh-my-zsh) would otherwise stop to ask, with nobody to answer.
+  const env = { ...process.env, DISABLE_AUTO_UPDATE: 'true', DISABLE_UPDATE_PROMPT: 'true' }
+  try {
+    const { stdout } = await run(shell, [flags, `printf '%s' ${ENV_MARKER}; env -0`],
+      { env, timeout: 10_000, maxBuffer: 4 * 1024 * 1024 })
+    return parseShellEnv(stdout)
+  } catch {
+    return null
+  }
+}
+
+/** The environment the user's terminal has (PATH with Homebrew, nvm, ~/bin...), read once. The shell runs as an
+ * interactive login shell: nvm, fnm and Claude Code's installer put their PATH lines in ~/.zshrc, which a login shell
+ * alone skips, so Node, npx and npm-installed tools like Codex looked missing. A login shell is the fallback when the
+ * interactive one fails. FLOW_APP_INHERIT_ENV=1 keeps the app's own environment instead: tests run flow on stand-ins
+ * first on PATH, which a login shell would reorder. */
 export async function loginEnv(): Promise<NodeJS.ProcessEnv> {
   if (shellEnv) return shellEnv
   if (process.env.FLOW_APP_INHERIT_ENV === '1') return (shellEnv = { ...process.env })
   const shell = process.env.SHELL || '/bin/zsh'
-  try {
-    const { stdout } = await run(shell, ['-l', '-c', 'env -0'], { timeout: 10_000, maxBuffer: 4 * 1024 * 1024 })
-    const env: NodeJS.ProcessEnv = {}
-    for (const pair of stdout.split('\0')) {
-      const i = pair.indexOf('=')
-      if (i > 0) env[pair.slice(0, i)] = pair.slice(i + 1)
-    }
-    shellEnv = { ...process.env, ...env }
-  } catch {
-    shellEnv = { ...process.env }
-  }
+  const env = (await readShellEnv(shell, '-ilc')) ?? (await readShellEnv(shell, '-lc'))
+  shellEnv = { ...process.env, ...(env ?? {}) }
   return shellEnv
 }
 

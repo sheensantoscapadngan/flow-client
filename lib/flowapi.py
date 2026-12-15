@@ -73,6 +73,8 @@ DECISIONS = ("fix", "drop", "note", "defer", "comment", "ask", "undecided")
 # What "Fix it" says to the discussion; the discussion's prompt already lists the fixes decided and not made.
 FIX_MESSAGE = "Make the fixes I decided now, then tell me in a few lines what you changed."
 WAITING_MAX_AGE = 120
+# `flow address --auto` exits with this when it waits for the person's own edits to be committed first.
+ADDRESS_AUTO_WAITING = 3
 # How long when a card's code last changed is kept, beside its stages (Api.doc_later).
 DOC_LAST_MAX_AGE = 15
 BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)[A-Za-z0-9._/-]{1,100}(?<![./])$")
@@ -306,6 +308,10 @@ class Api:
         self._browser_lock = threading.Lock()
         self._stopping = set()
         self.settings = settings or dict
+        # `flow address --auto` per PR url: the thread keys each round started on, and the round's process.
+        self._auto_lock = threading.Lock()
+        self._auto_seen = {}
+        self._auto_procs = {}
         self.config_dir = Path(config_dir) if config_dir else None
         self._clones = {}
         self._apps = None
@@ -2398,7 +2404,8 @@ class Api:
             if getattr(self, "_inbox", None) is None:
                 self._glances = flowinbox.Glances(self.work / ".inbox" / "glances", self.config_dir)
                 self._inbox = flowinbox.Inbox(self.work / ".inbox.json", self.review_cards, glances=self._glances,
-                                              skipped=self.address_skipped, alone=self.only_you)
+                                              skipped=self.address_skipped, alone=self.only_you,
+                                              on_mine=self.address_auto_start)
                 self._inbox_starts = {}
             return self._inbox
 
@@ -2423,6 +2430,58 @@ class Api:
             out |= {d["key"] for d in decisions or [] if isinstance(d, dict) and d.get("decision") == "skip"
                     and isinstance(d.get("key"), str)}
         return out
+
+    def build_cards_by_pr(self):
+        """{PR url (lowercased): task} for every card building your own change that has opened its PR."""
+        out = {}
+        for f in self.work.glob("*/state.json") if self.work.is_dir() else []:
+            try:
+                state = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            url = (((state.get("stages") or {}).get("pr") or {}).get("url")
+                   if state.get("kind", "build") == "build" else None)
+            if url:
+                out[url.lower()] = f.parent.name
+        return out
+
+    def address_auto_start(self, mine):
+        """Starts `flow address --auto` on the card of each of your PRs that has comments it has not started on yet
+        (the inbox's `mine`, after each refresh). One round at a time per card; a round still running is asked again
+        at the next refresh, so a comment that came in during it is not missed. Off with "address_auto": false."""
+        if not (self.settings() or {}).get("address_auto", True):
+            return
+        cards = self.build_cards_by_pr()
+        skipped = self.address_skipped()
+        seen, procs = self._auto_seen, self._auto_procs
+
+        def ended(url, proc):
+            # A round that waited for the person's own edits starts again at a later refresh.
+            if proc.wait() == ADDRESS_AUTO_WAITING:
+                with self._auto_lock:
+                    seen.pop(url, None)
+
+        with self._auto_lock:
+            for url, m in mine.items():
+                name = cards.get(url)
+                keys = {k for k in m.get("threads") or [] if k and k not in skipped}
+                if not name or not keys - seen.get(url, set()):
+                    continue
+                if procs.get(url) and procs[url].poll() is None:
+                    continue
+                try:
+                    d = self.task_dir(name)
+                    wt = self.worktree(d)
+                except ApiError:
+                    continue
+                log = self.app_log(d, "address-auto")
+                log.parent.mkdir(parents=True, exist_ok=True)
+                with open(str(log), "w") as f:
+                    procs[url] = subprocess.Popen(self.flow_cmd + ["address", "--auto"], cwd=wt,
+                                                  env=self.command_env(name), stdin=subprocess.DEVNULL, stdout=f,
+                                                  stderr=subprocess.STDOUT, start_new_session=True)
+                threading.Thread(target=ended, args=(url, procs[url]), daemon=True).start()
+                seen[url] = keys
 
     def review_cards(self):
         """{PR url (lowercased): task} for every review card, from the task folders' state (no status built)."""
@@ -3861,6 +3920,12 @@ class Api:
             raise ApiError(400, "hint is the correction, in a line")
         return self.address_run(name, ["address", "--redraft", key, "--hint", hint.strip()], timeout=300)
 
+    def address_undo(self, name, key):
+        """POST /api/tasks/<task>/address/threads/<key>/undo: takes back what Flow decided alone on a thread (a fix it
+        made is taken back out of the code by the card's discussion, which takes minutes), and the thread waits on the
+        person."""
+        return self.address_run(name, ["address", "--undo", key], timeout=1800)
+
     def address_post(self, name, body):
         """POST /api/tasks/<task>/address/post {replies: [{key, text}], push?}: posts exactly these replies on their
         threads, as the person read them (`flow replies`); with `push`, first commits the fixes as the person and pushes
@@ -4050,6 +4115,8 @@ class Api:
                 return 200, self.address_decide(name, unquote(rest[2]), body)
             if len(rest) == 4 and rest[:2] == ["address", "threads"] and rest[3] == "redraft" and method == "POST":
                 return 200, self.address_redraft(name, unquote(rest[2]), body)
+            if len(rest) == 4 and rest[:2] == ["address", "threads"] and rest[3] == "undo" and method == "POST":
+                return 200, self.address_undo(name, unquote(rest[2]))
             if len(rest) == 3 and rest[0] == "stops" and rest[2] == "dismiss" and method == "POST":
                 return 200, self.dismiss_stop(name, unquote(rest[1]))
             if rest == ["read"] and method == "GET":

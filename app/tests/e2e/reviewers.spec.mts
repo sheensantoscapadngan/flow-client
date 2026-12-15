@@ -222,3 +222,29 @@ test.describe('signed out of GitHub', () => {
     expect(await posts()).toEqual([])
   })
 })
+
+// "auto": Flow handled the comments alone (flow address --auto). It made both fixes and skipped the bot's nit; lead's
+// settings question waits on you, with why. Undo takes one of Flow's decisions back, and that comment then waits on you.
+test.describe('Flow handled them alone', () => {
+  test.beforeAll(() => launch('auto'))
+  test.afterAll(close)
+
+  test('the comments that need you come first with why, then what Flow did, each with Undo', async () => {
+    await openReviewers()
+    await expect(page.getByTestId('reviewers-line')).toHaveText('Handled 2 · 1 needs you')
+    await expect(thread().getByTestId('thread-at')).toHaveText('1 of 1')
+    await expect(thread().getByTestId('thread-needs-you')).toHaveText('Needs you: Asks why there is no timezone setting, and no recorded decision gives the reason')
+    const handled = page.getByTestId('flow-handled')
+    await expect(handled.getByTestId('flow-handled-item')).toHaveCount(2)
+    await expect(handled.getByTestId('flow-handled-item').first()).toContainText('The CSV export writes each date in the viewer\'s timezone')
+    await shot('auto')
+
+    // Taking back the bot's skip: it waits on you too, and nothing was sent.
+    await handled.getByTestId('flow-handled-item').filter({ hasText: 'report header' }).getByTestId('flow-undo').click()
+    await expect(page.getByTestId('reviewers-line')).toHaveText('Handled 1 · 2 need you')
+    await expect(handled.getByTestId('flow-handled-item')).toHaveCount(1)
+    await thread().getByTestId('thread-accept').click()
+    await expect(thread().getByTestId('thread-needs-you')).toHaveText('Needs you: You took back what Flow decided')
+    expect(await posts()).toEqual([])
+  })
+})

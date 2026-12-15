@@ -744,6 +744,12 @@ app.whenReady().then(() => {
       if (!s.addressRedraft) throw new Error('This Flow cannot answer review comments yet.')
       return s.addressRedraft(name, key, hint)
     }))
+  ipcMain.handle('address-undo', async (_e, name: string, key: string) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.addressUndo) throw new Error('This Flow cannot take back its decisions yet.')
+      return s.addressUndo(name, key)
+    }))
   ipcMain.handle('address-post', async (_e, name: string, replies: { key: string; text: string }[], push: boolean) =>
     result(async () => {
       const s = await ds()
