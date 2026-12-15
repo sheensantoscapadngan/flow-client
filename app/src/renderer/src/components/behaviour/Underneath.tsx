@@ -1,0 +1,198 @@
+// What it touches underneath, on How it's built (skills/walkthrough-doc "What changed underneath"): the database, the
+// API routes, and the rest under the screens, each said explicitly when the diff changes none of it, so a reviewer can trust it is absent.
+// Every row is a behaviour row (its id is the part's D/M/B/K/P/X id), asked about like any other.
+import { CircleCheck, TriangleAlert } from 'lucide-react'
+import type { ReactNode } from 'react'
+import {
+  behaviourRef,
+  touchesDatabase,
+  underneathFiles,
+  type BehaviourRef,
+  type Underneath,
+  type UnderneathArea
+} from '../../../../shared/behaviour'
+import { Badge } from '../../ui/badge'
+import { Askable, rowAttrs } from './context'
+import { ShowRow, ShowRows } from './More'
+import { Inline, Md } from './Md'
+import { RowFacets } from './Facets'
+import { ContractView, KindBadge, Part } from './Parts'
+import { Trailing } from './slots'
+
+const AREA: Record<UnderneathArea, string> = {
+  config: 'Config', permissions: 'Permissions', jobs: 'Jobs', services: 'Outside services', dependencies: 'Dependencies', other: 'Other'
+}
+
+const ref = (statement: string, id: string | null) => behaviourRef('underneath', 'rules', statement, id)
+
+function Rows({ children, testid }: { children: ReactNode; testid: string }) {
+  return <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid={testid}>{children}</div>
+}
+
+/** One row: what it is on the left, then what changed; Ask on hover, the record's chips at its end. */
+function Row({ b, quote, where, children, testid }: { b: BehaviourRef; quote: string; where: string; children: ReactNode; testid: string }) {
+  return (
+    <Askable about={b} quote={() => ({ text: quote, where })} attrs={{ 'data-testid': testid }}
+      className="flex flex-wrap items-start gap-x-2.5 gap-y-1 px-4 py-2.5 pr-20 text-[13px]">
+      {children}
+      <Trailing b={b} className="ml-auto" />
+      <RowFacets b={b} className="basis-full" />
+    </Askable>
+  )
+}
+
+const Mono = ({ children }: { children: ReactNode }) => <span className="min-w-0 break-all font-mono text-[12px]">{children}</span>
+
+/** "No database change": said, with a tick, so its absence reads as checked rather than forgotten. */
+function None({ children, testid, files }: { children: ReactNode; testid: string; files?: string[] }) {
+  return (
+    <div data-testid={testid}>
+      <p className="m-0 flex items-center gap-1.5 text-[13px] text-muted"><CircleCheck className="size-3.5 flex-none" aria-hidden />{children}</p>
+      {files && files.length > 0 && <Unlisted files={files} />}
+    </div>
+  )
+}
+
+/** Changed files that look like what the part says is not there: the diff says otherwise, so a reviewer checks them. */
+function Unlisted({ files }: { files: string[] }) {
+  return (
+    <div className="mt-1.5 flex items-start gap-1.5 text-[12px] text-needs" data-testid="underneath-unlisted">
+      <TriangleAlert className="mt-px size-3.5 flex-none" aria-hidden />
+      <span>The diff changes {files.length === 1 ? 'a file that looks like one' : `${files.length} files that look like one`}: {files.map((f, i) => <span key={f}>{i ? ', ' : ''}<Mono>{f}</Mono></span>)}</span>
+    </div>
+  )
+}
+
+function Before({ before, after }: { before: string | null; after: string | null }) {
+  return (
+    <span className="flex basis-full flex-wrap items-baseline gap-x-2 text-[12px]">
+      {before && <span className="text-muted line-through decoration-faint"><Inline text={before} /></span>}
+      {before && after && <span className="text-faint" aria-label="then">→</span>}
+      {after ? <span><Inline text={after} /></span> : <span className="text-muted">gone</span>}
+    </span>
+  )
+}
+
+function Database({ u, files }: { u: Underneath; files: string[] }) {
+  if (!touchesDatabase(u)) return <None testid="underneath-none-database" files={files}>No database change</None>
+  return (
+    <div className="flex flex-col gap-3">
+      {u.schema.length > 0 && (
+        <Rows testid="underneath-schema">
+          {u.schema.map((x, i) => {
+            const b = ref(`${x.object} ${x.name}`, x.id)
+            return (
+              <Row key={x.id ?? i} b={b} where="Database" testid="underneath-row" quote={`${x.kind} ${x.object} ${x.name}: before ${x.before ?? 'none'}; after ${x.after ?? 'removed'}`}>
+                <KindBadge kind={x.kind} />
+                <span className="w-20 flex-none text-[12px] text-muted">{x.object.replace(/^./, (c) => c.toUpperCase())}</span>
+                <Mono>{x.name}</Mono>
+                <Before before={x.before} after={x.after} />
+              </Row>
+            )
+          })}
+        </Rows>
+      )}
+      {(u.migrations.length > 0 || u.backfills.length > 0 || u.jsonKeys.length > 0) && (
+        <Rows testid="underneath-migrations">
+          {u.migrations.map((x, i) => {
+            const reverse = x.reversible === true ? 'Reversible' : x.reversible === false ? 'Not reversible' : 'No way back'
+            return (
+              <Row key={x.id ?? `m${i}`} b={ref(`Migration ${x.name}`, x.id)} where="Migrations" testid="underneath-migration"
+                quote={`Migration ${x.name}: ${reverse.toLowerCase()}${x.down ? `; rolling back ${x.down}` : ''}`}>
+                <span className="w-20 flex-none text-[12px] text-muted">Migration</span>
+                <Mono>{x.name}</Mono>
+                <Badge tone={x.reversible === true ? 'neutral' : 'needs'} className="flex-none" data-testid="reversible">{reverse}</Badge>
+                {x.down && <span className="basis-full text-[12px] text-muted">Rolling back <Inline text={x.down} /></span>}
+              </Row>
+            )
+          })}
+          {u.backfills.map((x, i) => (
+            <Row key={x.id ?? `b${i}`} b={ref(`Backfill: ${x.what}`, x.id)} where="Backfills" testid="underneath-backfill"
+              quote={`Backfill: ${x.what}${x.rows ? ` (${x.rows})` : ''}${x.locks ? '; locks the table' : ''}`}>
+              <span className="w-20 flex-none text-[12px] text-muted">Backfill</span>
+              <span className="min-w-0 flex-1"><Inline text={x.what} /></span>
+              {(x.rows || x.locks != null) && (
+                <span className="basis-full text-[12px] text-muted">{[x.rows, x.locks === true ? 'locks the table' : x.locks === false ? 'no lock' : null].filter(Boolean).join(' · ')}</span>
+              )}
+            </Row>
+          ))}
+          {u.jsonKeys.map((x, i) => (
+            <Row key={x.id ?? `k${i}`} b={ref(`${x.key} in ${x.column}`, x.id)} where="JSON keys" testid="underneath-json-key" quote={`${x.kind} key ${x.key} in ${x.column}: ${x.what}`}>
+              <span className="w-20 flex-none text-[12px] text-muted">JSON key</span>
+              <Mono>{x.column}.{x.key}</Mono>
+              <KindBadge kind={x.kind} />
+              {x.what && <span className="basis-full text-[12px] text-muted"><Inline text={x.what} /></span>}
+            </Row>
+          ))}
+        </Rows>
+      )}
+    </div>
+  )
+}
+
+function Routes({ u, files }: { u: Underneath; files: string[] }) {
+  if (!u.routes.length) return <None testid="underneath-none-routes" files={files}>No API route changed</None>
+  return (
+    <ShowRows testid="underneath-routes">
+      {u.routes.map((r, i) => {
+        const title = [r.method, r.path].filter(Boolean).join(' ')
+        const b = ref(title, r.id)
+        const label = (
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <KindBadge kind={r.kind} />
+            <span className="truncate font-mono text-[12px]">{title}</span>
+          </span>
+        )
+        const detail = [r.what, r.kind === 'new' && r.sibling ? `nearest: ${r.sibling}` : null].filter(Boolean).join(' · ')
+        return (
+          <ShowRow key={r.id ?? i} label={label} detail={detail || undefined} verb={r.contract ? 'Show request and response' : 'Show'}
+            right={<Trailing b={b} />} attrs={{ 'data-testid': 'underneath-route', ...rowAttrs(b), ...(r.contract ? { 'data-entity': `touch:${r.contract.id ?? r.contract.title}` } : {}) }}>
+            {r.contract ? <ContractView c={r.contract} /> : (
+              <Askable about={b} quote={() => ({ text: `${title}: ${r.what}`, where: 'API routes' })} className="pr-20 text-[13px]">
+                <Inline text={r.what} />
+                {r.sibling && <p className="m-0 mt-1 text-[12px] text-muted">Nearest existing route: <Mono>{r.sibling}</Mono></p>}
+              </Askable>
+            )}
+          </ShowRow>
+        )
+      })}
+    </ShowRows>
+  )
+}
+
+function Also({ u }: { u: Underneath }) {
+  if (!u.also.length) return <None testid="underneath-none-also">No config, permission, job, outside service or dependency change</None>
+  return (
+    <Rows testid="underneath-also">
+      {u.also.map((x, i) => (
+        <Row key={x.id ?? i} b={ref(`${AREA[x.area]}: ${x.name}`, x.id)} where="Also underneath" testid="underneath-other" quote={`${AREA[x.area]}: ${x.name} (${x.kind}): ${x.what}`}>
+          <span className="w-28 flex-none text-[12px] text-muted">{AREA[x.area]}</span>
+          <Mono>{x.name}</Mono>
+          <KindBadge kind={x.kind} />
+          {x.what && <span className="basis-full text-[12px] text-muted"><Inline text={x.what} /></span>}
+        </Row>
+      ))}
+    </Rows>
+  )
+}
+
+/** The section's body: Database, API routes, then the rest; a walkthrough from before the part names the files to look at. */
+export function UnderneathView({ u, files }: { u: Underneath | null; files: string[] }) {
+  const hint = underneathFiles(files)
+  if (!u) {
+    const listed = [...hint.database, ...hint.routes]
+    return listed.length ? (
+      <div className="text-[12px] text-muted" data-testid="underneath-missing">
+        Changed files that look like a migration or an API route: {listed.map((f, i) => <span key={f}>{i ? ', ' : ''}<Mono>{f}</Mono></span>)}
+      </div>
+    ) : <p className="m-0 text-[12px] text-muted" data-testid="underneath-missing">No changed file looks like a migration or an API route.</p>
+  }
+  if (u.md) return <Md text={u.md} where="What changed underneath" />
+  return (
+    <div data-testid="underneath">
+      <Part label="Database" testid="underneath-database"><Database u={u} files={hint.database} /></Part>
+      <Part label="API routes" testid="underneath-api"><Routes u={u} files={hint.routes} /></Part>
+      <Part label="Also underneath" testid="underneath-also-part"><Also u={u} /></Part>
+    </div>
+  )
+}

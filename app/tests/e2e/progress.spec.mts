@@ -1,0 +1,215 @@
+// Progress for everything that takes time (lib/flowprogress.py, shared/progress.ts): a thin bar and one line under a
+// card's stage dots that moves step by step with the time left, the same bar along a board tile's bottom edge, the
+// sidebar's count of cards working, the Dock's bar, final checks' steps in the Next panel once Open the pull request
+// starts them, and a change that has gone quiet (stalled, with the panel's one Stop) or lost its command (stopped, with
+// Try again); and the home server's own long work: a PR's glance,
+// Start review from the inbox, and starting a card's app. Demo data: FLOW_APP_DEMO_PROGRESS=1 (the building card runs
+// through its steps, Finish takes its three, and starts and glances take a few seconds) and "stalled". Views go to
+// docs/ux/progress-*.png in light and dark.
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { closeApp } from '../helpers/close-app.mts'
+
+const root = join(import.meta.dirname, '..', '..')
+const shots = join(root, 'docs', 'ux')
+
+async function launch(env: Record<string, string>) {
+  const userData = mkdtempSync(join(tmpdir(), 'flow-app-progress-'))
+  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
+  const app = await electron.launch({
+    args: [process.env.FLOW_APP_E2E_APP || root],
+    cwd: root,
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20', ...env } as Record<string, string>
+  })
+  const page = await app.firstWindow()
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 820))
+  await page.setViewportSize({ width: 1280, height: 820 })
+  await page.evaluate(() => localStorage.clear())
+  mkdirSync(shots, { recursive: true })
+  return { app, page, userData }
+}
+
+async function shot(app: ElectronApplication, page: Page, name: string) {
+  for (const theme of ['light', 'dark'] as const) {
+    await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
+    await page.emulateMedia({ colorScheme: theme })
+    await page.waitForTimeout(250)
+    const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].capturePage()).toPNG().toString('base64'))
+    writeFileSync(join(shots, `progress-${name}-${theme}.png`), Buffer.from(png, 'base64'))
+  }
+  await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
+  await page.emulateMedia({ colorScheme: 'light' })
+}
+
+const tile = (page: Page, title: string) => page.getByTestId('tile').filter({ hasText: title })
+
+test.describe('progress that moves', () => {
+  let app: ElectronApplication
+  let page: Page
+  let userData: string
+  test.beforeAll(async () => {
+    ({ app, page, userData } = await launch({ FLOW_APP_DEMO_PROGRESS: '1', FLOW_APP_DEMO_STEP_MS: '6000' }))
+  })
+  test.afterAll(async () => {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  })
+
+  test('the board: a bar along the working card’s bottom edge, time left on hover, and the sidebar’s count', async () => {
+    const t = tile(page, 'Rate limit the login endpoint')
+    await expect(t.getByTestId('tile-progress')).toBeVisible()
+    await expect(t.getByTestId('tile-progress')).toHaveAttribute('title', /^Building · \d of 5: .+ · (about \d+ min left|less than a minute left|longer than usual)$/)
+    await expect(tile(page, 'Export members as CSV').getByTestId('tile-progress')).toHaveCount(0)
+    await expect(page.getByTestId('nav-build').getByTestId('nav-working')).toHaveText('1')
+    await expect(page.getByTestId('nav-review').getByTestId('nav-working')).toHaveCount(0)
+    // The Dock's bar is set to the furthest-along running command.
+    await expect.poll(() => app.evaluate(() => (globalThis as { flowDockProgress?: number }).flowDockProgress ?? -2)).toBeGreaterThan(0)
+    // The bar fills as it goes: a shot once it is a fair way along.
+    await expect.poll(async () => Number(await t.getByTestId('tile-progress-bar').getAttribute('aria-valuenow')), { timeout: 15_000 }).toBeGreaterThan(30)
+    await shot(app, page, 'tile')
+  })
+
+  test('the card: a thin bar and one line under the stage dots that moves step by step', async () => {
+    await tile(page, 'Rate limit the login endpoint').click()
+    const p = page.getByTestId('progress')
+    await expect(p).toBeVisible()
+    const line = p.getByTestId('progress-line')
+    // The sentence says it is building; the line under it, the step and roughly how long is left, without saying
+    // "Building" again (QA fresh P14).
+    await expect(page.getByTestId('next-says')).toHaveText('Building. Nothing needed from you.')
+    await expect(line).toHaveText(/^\d of 5: .+ · (about \d+ min left|less than a minute left|longer than usual)$/)
+    const first = Number(await p.getAttribute('data-step'))
+    // It moves on by itself with the stand-in, a step every few seconds.
+    await expect.poll(async () => Number(await p.getAttribute('data-step')), { timeout: 15_000 }).toBeGreaterThan(first)
+    await expect.poll(async () => Number(await p.getAttribute('data-step')), { timeout: 15_000 }).toBeGreaterThanOrEqual(3)
+    await expect(line).toHaveText(/^[345] of 5: (review it \(\d+ of 10 reviews\)|fix what the reviews found|try it end to end) · /)
+    const bar = p.getByTestId('progress-bar')
+    expect(Number(await bar.getAttribute('aria-valuenow'))).toBeGreaterThanOrEqual(40)
+    await shot(app, page, 'header')
+    // The line opens to the steps, each done one with how long it took, and the latest output folded.
+    await line.click()
+    const steps = p.getByTestId('progress-step')
+    await expect(steps).toHaveCount(5)
+    await expect(steps.first()).toHaveAttribute('data-state', 'done')
+    await expect(steps.first()).toContainText(/Build it\s*\d+ s$/)
+    await expect(p.locator('[data-testid="progress-step"][data-state="current"]')).toContainText('so far')
+    await expect(p.getByTestId('progress-output')).toHaveCount(0)
+    await p.getByTestId('progress-output-toggle').click()
+    await expect(p.getByTestId('progress-output')).toContainText('Tests: 14 passed')
+    await shot(app, page, 'steps')
+    await page.getByTestId('back').click().catch(() => page.keyboard.press('Escape'))
+  })
+
+  test('Open the pull request runs final checks with their steps in the Next panel, never a bare spinner, and the change finishes after them', async () => {
+    await page.getByTestId('nav-build').click()
+    await tile(page, 'Export members as CSV').click()
+    const next = page.getByTestId('next')
+    await expect(next.getByTestId('primary')).toHaveText('Open the pull request')
+    await next.getByTestId('primary').click()
+    // The demo card has behaviours not read yet: opening the PR asks once first (design.md section 28).
+    await page.getByTestId('confirm-unread-ok').click()
+    // Running: nothing to press but Stop, and the steps on the panel's line (design.md section 24).
+    await expect(next).toHaveAttribute('data-state', 'running', { timeout: 5000 })
+    await expect(next.getByTestId('primary')).toHaveCount(0)
+    await expect(next.locator('svg.animate-spin')).toHaveCount(0)
+    await expect(page.getByTestId('progress-line')).toHaveText(/^1 of 3: run the tests again/)
+    await shot(app, page, 'finish')
+    await expect(page.getByTestId('progress-line')).toHaveText(/^2 of 3: check what changed/, { timeout: 10_000 })
+    await expect(page.getByTestId('progress')).toHaveCount(0, { timeout: 20_000 })
+  })
+})
+
+test.describe('progress that went quiet', () => {
+  let app: ElectronApplication
+  let page: Page
+  let userData: string
+  test.beforeAll(async () => {
+    ({ app, page, userData } = await launch({ FLOW_APP_DEMO_PROGRESS: 'stalled' }))
+  })
+  test.afterAll(async () => {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  })
+
+  test('stalled: nothing written for minutes while it runs says so plainly, with the one Stop', async () => {
+    await expect(tile(page, 'Rate limit the login endpoint').getByTestId('tile-progress')).toHaveAttribute('data-state', 'stalled')
+    await tile(page, 'Rate limit the login endpoint').click()
+    const p = page.getByTestId('progress')
+    await expect(p).toHaveAttribute('data-state', 'stalled')
+    await expect(p.getByTestId('progress-line')).toHaveText('3 of 5: review it (4 of 10 reviews) · No output for 6 min, still running')
+    // One Stop, the Next panel's (QA L7): none on the line beside it.
+    const stop = page.getByTestId('next').getByTestId('stop-run')
+    await expect(stop).toHaveCount(1)
+    await expect(page.getByTestId('progress-stop')).toHaveCount(0)
+    await p.getByTestId('progress-line').click()
+    await expect(p.getByTestId('progress-why')).toContainText('still running')
+    await shot(app, page, 'stalled')
+    await stop.click()
+    await expect(page.getByTestId('confirm-stop').or(page.getByRole('dialog'))).toBeVisible()
+    await page.keyboard.press('Escape')
+  })
+
+  test('stopped: a command whose process is gone says it stopped, with Try again', async () => {
+    await page.getByTestId('nav-build').click()
+    await tile(page, 'Export members as CSV').click()
+    const next = page.getByTestId('next')
+    await expect(next).toHaveAttribute('data-state', 'stopped')
+    await expect(next.getByTestId('next-says')).toHaveText('Final checks stopped before finishing.')
+    await expect(next.getByTestId('primary')).toHaveText('Try again')
+    await expect(page.getByTestId('stop-run')).toHaveCount(0)
+    await shot(app, page, 'stopped')
+  })
+})
+
+test.describe('the home server’s own long work', () => {
+  let app: ElectronApplication
+  let page: Page
+  let userData: string
+  test.beforeAll(async () => {
+    ({ app, page, userData } = await launch({ FLOW_APP_DEMO_PROGRESS: '1', FLOW_APP_DEMO_INBOX: '1', FLOW_APP_DEMO_STEP_MS: '4000' }))
+  })
+  test.afterAll(async () => {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  })
+  const inboxTile = (key: string) => page.locator(`[data-testid=inbox-tile][data-key="${key}"]`)
+
+  test('the glance says how far along it is while it reads the diff', async () => {
+    await page.getByTestId('nav-review').click()
+    await inboxTile('acme/app#31').click()
+    await page.getByTestId('glance-read').click()
+    const p = page.getByTestId('glance-progress')
+    await expect(p).toContainText(/^Reading the PR · [12] of 2: (read the PR and its diff|say what it changes) · less than a minute left$/)
+    await expect(p.getByTestId('progress-bar')).toBeVisible()
+    await shot(app, page, 'glance')
+    await expect(page.getByTestId('glance-summary')).toBeVisible({ timeout: 15_000 })
+  })
+
+  test('Start review: the tile and the button say how far along the start is, never a bare spinner', async () => {
+    await page.getByTestId('start-review').click()
+    const t = inboxTile('acme/app#31')
+    await expect(t.getByTestId('tile-progress')).toHaveAttribute('title', /^Starting the review · [12] of 2: (get the code|make the review card)/)
+    await expect.poll(async () => Number(await t.getByTestId('tile-progress-bar').getAttribute('aria-valuenow')), { timeout: 8000 }).toBeGreaterThan(25)
+    await shot(app, page, 'inbox-start')
+    await t.click()
+    const button = page.getByTestId('start-review')
+    await expect(button.getByTestId('button-progress')).toBeVisible()
+    await expect(button.locator('svg.animate-spin')).toHaveCount(0)
+    await page.getByTestId('back').click()
+    await expect(inboxTile('acme/app#31')).toHaveCount(0, { timeout: 15_000 })
+  })
+
+  test('starting the app: a bar and the time left instead of only a clock', async () => {
+    await page.getByTestId('nav-build').click()
+    await tile(page, 'Export members as CSV').click()
+    // Try it opens the pane and starts it.
+    await page.getByTestId('try-it-header').click()
+    const pane = page.getByTestId('browser-pane')
+    await expect(pane.getByTestId('app-progress')).toBeVisible()
+    await expect(pane.getByTestId('app-time-left')).toHaveText(/^about \d+ min left$/)
+    await shot(app, page, 'app-start')
+    await expect(pane).toHaveAttribute('data-state', 'running', { timeout: 15_000 })
+  })
+})

@@ -1,0 +1,79 @@
+import { describe, expect, it } from 'vitest'
+import {
+  decisionsFor, fixesToMake, fixMessage, groupsOf, postHeld, postList, reviewersChip, reviewersLine, toAddress, toPosted, whereOf
+} from '../../src/shared/address'
+import { mineFor, toInbox } from '../../src/shared/inbox'
+
+// As GET /api/tasks/<task>/address answers (bin/flow address_view, docs/shapes-record.md "Reviewers said").
+const thread = (n: number, over: Record<string, unknown> = {}) => ({
+  key: `PRRT_${n}-${n}00`, id: `PRRT_${n}`, url: `https://github.com/a/b/pull/7#discussion_r${n}`, path: `src/f${n}.ts`, line: n * 10,
+  outdated: false, diff_hunk: '@@ -1 +1 @@', comments: [{ author: n % 2 ? 'lead' : 'sam', body: `comment ${n}`, url: null, created: null }],
+  proposal: { action: n % 2 ? 'fix' : 'reply', about: `about ${n}`, change: n % 2 ? `change ${n}` : '', reply: `reply ${n}`, brief: 'b', same_as: null },
+  decision: null, reply: null, posted: false, ...over
+})
+const raw = (threads: unknown[], over: Record<string, unknown> = {}) =>
+  ({ pr: { number: 7, url: 'https://github.com/a/b/pull/7' }, threads, answered: [], waiting: [], problems: [], held: null, push: null, preparing: false, ...over })
+
+describe('Reviewers said', () => {
+  it('reads the view, leaving out what is not a thread', () => {
+    const v = toAddress(raw([thread(1), { nothing: 1 }, thread(2, { proposal: null, decision: { decision: 'fix', status: 'applied', note: 'x' } })],
+      { push: { files: ['a.ts', 3], commits: null, needs: [{ problem: 'gh is not signed in to GitHub.', fix: 'gh auth login' }, {}] }, preparing: true }))
+    expect(v.threads.map((t) => t.key)).toEqual(['PRRT_1-100', 'PRRT_2-200'])
+    expect(v.threads[0].proposal).toMatchObject({ action: 'fix', sameAs: null, change: 'change 1' })
+    expect(v.threads[1]).toMatchObject({ proposal: null, decision: { decision: 'fix', status: 'applied' } })
+    expect(v.push).toEqual({ files: ['a.ts'], commits: null, needs: [{ problem: 'gh is not signed in to GitHub.', fix: 'gh auth login' }] })
+    expect(v.preparing).toBe(true)
+    expect(toAddress(null)).toMatchObject({ pr: null, threads: [], push: null })
+    expect(whereOf(v.threads[0])).toBe('f1.ts:10')
+  })
+
+  it('handles threads asking the same thing as one, each answered with its own draft', () => {
+    const v = toAddress(raw([thread(1), thread(2), thread(3, { proposal: { ...thread(3).proposal, same_as: 'PRRT_1-100', reply: '' } }),
+      thread(4, { proposal: { ...thread(4).proposal, same_as: 'PRRT_9-900' } })]))
+    const g = groupsOf(v)
+    expect(g.map((x) => [x.lead.key, x.also.map((t) => t.key)])).toEqual([['PRRT_1-100', ['PRRT_3-300']], ['PRRT_2-200', []], ['PRRT_4-400', []]])
+    // The lead's reply as edited; the other thread's empty draft falls back to the lead's.
+    expect(decisionsFor(g[0], 'fix', 'Done.')).toEqual([{ key: 'PRRT_1-100', action: 'fix', reply: 'Done.' }, { key: 'PRRT_3-300', action: 'fix', reply: 'reply 1' }])
+    expect(decisionsFor(g[0], 'skip').map((d) => d.reply)).toEqual(['', ''])
+    // Four comments, three of them to go through: the line says both.
+    expect(reviewersLine(v)).toBe('4 comments in 3 threads from lead and sam')
+    expect(reviewersLine(toAddress(raw([thread(1), thread(2)])))).toBe('2 comments from lead and sam')
+  })
+
+  it('holds posting until the fixes the replies describe are made', () => {
+    const fix = { decision: { decision: 'fix', status: 'decided', note: null }, reply: 'Done.' }
+    let v = toAddress(raw([thread(1, fix), thread(2, { decision: { decision: 'reply', status: null }, reply: 'Kept.' })], { waiting: ['PRRT_1-100', 'PRRT_2-200'] }))
+    expect(fixesToMake(v).map((t) => t.key)).toEqual(['PRRT_1-100'])
+    expect(postHeld(v, 0)).toBe('Make the fix first: its reply describes it')
+    expect(postHeld(v, 2)).toBe('Waiting for the 2 fixes to finish')
+    v = toAddress(raw([thread(1, { ...fix, decision: { decision: 'fix', status: 'applied' } })], { waiting: ['PRRT_1-100'], held: 'Waiting for the fixes to finish their check' }))
+    expect(postHeld(v, 0)).toBe('Waiting for the fixes to finish their check')
+    v = toAddress(raw([thread(1, { ...fix, decision: { decision: 'fix', status: 'applied' } }), thread(2)], { waiting: ['PRRT_1-100', 'PRRT_2-200'] }))
+    expect(postHeld(v, 0)).toBeNull()
+    // Exactly the drafts shown: a thread with no draft is not posted.
+    expect(postList(v).map((p) => [p.key, p.text])).toEqual([['PRRT_1-100', 'Done.']])
+  })
+
+  it('tells the discussion each reviewer\'s words and the agreed change, and not to push or post', () => {
+    const v = toAddress(raw([thread(1)]))
+    const m = fixMessage(v.threads)
+    expect(m).toContain('1. src/f1.ts:10 (https://github.com/a/b/pull/7#discussion_r1). The reviewer said: "comment 1". The change: change 1')
+    expect(m).toContain('do not commit, push or post anything')
+  })
+
+  it('reads what was posted', () => {
+    expect(toPosted({ posted: [{ key: 'k', url: 'u' }, {}], failed: { key: 'j' }, stale: ['s', 1] }))
+      .toEqual({ posted: [{ key: 'k', url: 'u' }], failed: { key: 'j', error: 'GitHub did not take it.' }, stale: ['s'] })
+  })
+
+  it('puts your own PR with reviewers waiting on the Build board', () => {
+    const i = toInbox({ prs: [], mine: [{ url: 'https://github.com/A/B/pull/7', waiting: 3, changes_requested: false }, { url: 'https://github.com/a/b/pull/8', waiting: 0, changes_requested: true }] })
+    expect(mineFor(i, 'https://github.com/a/b/pull/7')).toEqual({ url: 'https://github.com/A/B/pull/7', waiting: 3, changesRequested: false })
+    expect(mineFor(i, null)).toBeNull()
+    expect(toInbox({}).mine).toEqual([])
+    expect(reviewersChip(3, false)).toBe('3 comments to address')
+    expect(reviewersChip(1, false)).toBe('1 comment to address')
+    expect(reviewersChip(0, true)).toBe('Changes requested')
+    expect(reviewersChip(0, false)).toBeNull()
+  })
+})

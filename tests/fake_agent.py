@@ -1,0 +1,1654 @@
+"""Stand-in for claude, codex, gh, and flow stack, so flow's state machine can be tested without real agents.
+
+Each fake writes valid output files where flow's prompt says to, and counts its calls in
+$FAKE_COUNTER_DIR. FAKE_SLEEP delays each agent; FAKE_GATE_FAILS fails the gate N times; FAKE_T2=fail
+fails a test scenario; FAKE_FINISH_EDITS=1 makes the finish agent edit code; FAKE_WALK_PARTIAL=1 leaves a walk unfinished;
+FAKE_WALK_SLEEP keeps the walk open (with FAKE_WALK_UNTIL_BRIEFS=<n>, until flow has kept n prepared chapters, at most that long); FAKE_UI_PARTIAL=1 leaves one UI shot unjudged; FAKE_GAP=<skill> makes one skill review leave the last
+manifest file out of files_reviewed on its first run (on every run with FAKE_GAP_STICKY=1); FAKE_SLOW=<skill> with FAKE_SLOW_SECS makes one skill review slow (with FAKE_SLOW_UNTIL=<file>, until that file exists); FAKE_BARRIER=<n> holds each skill review until n are running and counts barrier-met or barrier-missed; FAKE_PR_BRANCH names the branch
+that has a PR, FAKE_PR_AUTHOR its author, and FAKE_THREADS a JSON file of review threads for `gh api graphql`;
+FAKE_ADDRESS_PARTIAL=1 decides only the first thread in an address session (=check: only in a fixes check's session); FAKE_AUTOFIX=none makes the
+review-fix agent reject every finding without changing code, FAKE_AUTOFIX=bad leaves one finding undecided, and
+FAKE_AUTOFIX=applyall applies every finding (by default it defers the first). FAKE_AUTOFIX_DOC=1 makes round 1 also add
+docs/guide.md. FAKE_DELTA=new makes reviews of a fix round's fixes raise a new finding per round (up to round
+FAKE_DELTA_UNTIL) and repeat the deferred BUG-1 in other words.
+FAKE_TRIAGE_RAISE raises the first findings at given calc.js lines, FAKE_PR_HEAD makes the PR's head another commit, and
+FAKE_REVIEW_FAIL makes GitHub reject a posted review. FAKE_ADDRESS_EDIT=1 makes an address session's fixes edit
+calc.js (FAKE_ADDRESS_EDIT=first only in the first session that sees it, tracked in the counter dir).
+FAKE_DISCUSS_EDIT=1 makes a discussion of someone else's PR edit calc.js, as when the user asks for the change.
+FAKE_GH_API names a JSON file of {"<api path prefix>": answer} that `gh api <path>` answers from (GitHub's listings
+for New card's repository picker), before anything else answers it.
+FAKE_REFUSE=<skill> makes Codex refuse that skill review the way OpenAI's cybersecurity filter does.
+FAKE_MALFORMED=<skill> makes that skill review end its report without the JSON block, the first time it runs in a test
+(every time with FAKE_MALFORMED_STICKY=1).
+FAKE_MERGE_FINDINGS=0 makes the merge check find nothing (by default it raises MRG-1).
+FAKE_PLAN_REVIEW=revise_once makes the plan review ask for changes on its first round only (=revise: every round); by
+default it approves. FAKE_PLAN_NOEDIT=1 makes a planning session reopened for the review leave plan.md as it was.
+FAKE_PLAN_CHANGE=<words> makes a planning turn change the plan's first criterion to those words (changing the plan).
+`chrome` stands in for the agent browser's headless Chrome. Screenshots are real PNGs; FAKE_REAL_MEDIA=1 makes the test
+video a real two-second webm (tests/fixtures/stand-in-video.webm). FAKE_TURN_FAIL fails a session turn; FAKE_THREAD_EDIT=1
+makes a finding thread's turn edit calc.js. FAKE_TURN_TOOLS=1 (or a turn-tools file in the counter dir) makes a turn think
+and use tools; FAKE_TURN_SLEEP (or a turn-sleep file) keeps a turn running that long (SIGINT ends it); a turn with images records its stream-json input in stream-input.jsonl.
+FAKE_DOC_ITEMS=1 makes the walkthrough's Worth raising list points and its revised chapter carry Disputed notes.
+FAKE_UNDERNEATH=1 makes the walkthrough's What changed underneath list a column, a migration, a backfill, a route and a
+config variable instead of nothing.
+`gemini`, and `codex exec --json` (any step a person put on Codex, not one of its reviews), do the work through the
+Claude stand-in and print it as that tool's own events (foreign_agent).
+"""
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+kind, args = sys.argv[1], sys.argv[2:]
+if kind == "codex" and args[:1] == ["--search"]:
+    args = args[1:]
+elif kind == "codex" and "--search" in args:
+    sys.exit("error: unexpected argument '--search' found")
+# Like the real claude CLI (2.1.x): a list flag takes every word after it, so a prompt right after its value is read
+# as one more value, and no prompt is left.
+LIST_FLAGS = {"--disallowedTools", "--allowedTools", "--add-dir", "--mcp-config"}
+if kind == "claude" and args and not args[-1].startswith("-"):
+    for i, a in enumerate(args[:-1]):
+        if a in LIST_FLAGS and i + 2 == len(args) - 1:
+            sys.exit('"%s" was read as a value of %s, not as a prompt\nError: Input must be provided either through '
+                     'stdin or as a prompt argument when using --print' % (args[-1][:40], a))
+prompt = args[-1] if args else ""
+if kind == "gemini" and "-p" in args:
+    # Gemini CLI reads the instructions on stdin and puts -p's words after them.
+    prompt = sys.stdin.read() + "\n\n" + args[args.index("-p") + 1]
+elif prompt == "-":
+    prompt = sys.stdin.read()
+elif prompt.startswith("Read ") and os.path.isfile(prompt.split()[1]):
+    prompt = open(prompt.split()[1]).read()
+C = os.environ["FAKE_COUNTER_DIR"]
+sleep = float(os.environ.get("FAKE_SLEEP", "0"))
+if kind == "claude" and args[-2:] == ["--input-format", "stream-json"]:
+    # A turn with attached images: the message arrives on stdin as stream-json content blocks. Each one is recorded
+    # (an image as its media type, size and first bytes) and its text is the prompt.
+    import base64
+    blocks = []
+    for raw in sys.stdin:
+        if raw.strip():
+            msg = json.loads(raw)
+            for block in msg["message"]["content"]:
+                if block["type"] == "image":
+                    data = base64.b64decode(block["source"]["data"])
+                    block = {"type": "image", "source_type": block["source"]["type"],
+                             "media_type": block["source"]["media_type"], "bytes": len(data), "head": data[:8].hex()}
+                blocks.append(block)
+    with open(os.path.join(C, "stream-input.jsonl"), "a") as f:
+        f.write(json.dumps({"args": args, "role": msg["message"]["role"], "type": msg["type"], "content": blocks}) + "\n")
+    prompt = "\n".join(b["text"] for b in blocks if b["type"] == "text")
+# Sign-ins (lib/flowsignin.py): `claude auth status` says signed in, until FAKE_LOGIN_EXPIRES (as Claude Code 2.1 does).
+# FAKE_AUTH=claude-warn makes Claude print its warning that the sign-in ends soon (on stderr, as Claude Code does) and
+# go on; claude-ended or codex-ended makes that agent end at once on the error its CLI gives once a sign-in has ended;
+# claude-signed-out, on the result line a turn ends on when Claude was never signed in on the machine.
+AUTH = os.environ.get("FAKE_AUTH", "")
+if kind == "claude" and args[:2] == ["auth", "status"]:
+    print(json.dumps(dict({"loggedIn": True, "authMethod": "claude.ai"},
+                          **({"loginExpiresAt": os.environ["FAKE_LOGIN_EXPIRES"]} if os.environ.get("FAKE_LOGIN_EXPIRES") else {}))))
+    sys.exit(0)
+if kind == "codex" and args[:2] == ["login", "status"]:
+    print("Logged in using ChatGPT")
+    sys.exit(0)
+if kind == "claude" and "claude-warn" in AUTH:
+    sys.stderr.write("Warning: this sign-in ends between 2026-12-14 and 2026-12-17 (in 1 day at the earliest). Renewing it "
+                     "does not move those dates. Run claude auth login before then, or use claude setup-token for "
+                     "unattended jobs.\n")
+if kind == "claude" and "claude-ended" in AUTH:
+    print("Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to "
+          "sign in again.")
+    sys.exit(1)
+if kind == "claude" and "claude-signed-out" in AUTH:
+    # Never signed in on this machine: a stream-json turn ends on a result that says so, as Claude Code 2.1 does.
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "api_error": "no_credential",
+                      "result": "Not logged in \u00b7 Please run /login"}, ensure_ascii=False))
+    sys.exit(1)
+if kind == "codex" and "codex-ended" in AUTH:
+    sys.stderr.write("Your access token could not be refreshed because your refresh token has expired. Please log out "
+                     "and sign in again.\n")
+    sys.exit(1)
+if sys.argv[1:2] in (["claude"], ["codex"]):
+    with open(os.path.join(C, "bg-wait-ceilings"), "a") as f:
+        f.write("%s\n" % os.environ.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "unset"))
+
+
+def bump(name):
+    # Fakes run in parallel (the walkthrough's checks, the reviews), so a counter update must not race.
+    import fcntl
+    with open(os.path.join(C, ".bump-lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        p = os.path.join(C, name)
+        n = int(open(p).read()) + 1 if os.path.exists(p) else 1
+        open(p, "w").write(str(n))
+    return n
+
+
+def barrier():
+    """With FAKE_BARRIER=<n>, each review (the gate and every skill review) waits until n of them are running (60 s at
+    most): they all meet only if flow had them in flight together, however slowly a loaded Mac starts each one."""
+    if not os.environ.get("FAKE_BARRIER"):
+        return
+    bump("barrier-arrived")
+    want, deadline, path = int(os.environ["FAKE_BARRIER"]), time.time() + 60, os.path.join(C, "barrier-arrived")
+    while int(open(path).read().strip() or 0) < want and time.time() < deadline:
+        time.sleep(0.05)
+    bump("barrier-met" if int(open(path).read().strip() or 0) >= want else "barrier-missed")
+
+
+def after(label):
+    m = re.search(re.escape(label) + r"\s*(\S+)", prompt)
+    return m.group(1) if m else None
+
+
+def write(path, title, data):
+    blocks = "".join("### %s: %s\n- **Where:** `%s:%s`\n- **Severity:** %s\n- **Problem:** problem for %s.\n- **Fix:** fix for %s.\n\n"
+                     % (f["id"], f["title"], f["file"], f["line"], f["severity"], f["id"], f["id"])
+                     for f in data.get("findings", []))
+    open(path, "w").write("# %s\n\n## Findings\n\n%s```json\n%s\n```\n" % (title, blocks, json.dumps(data)))
+
+
+# The stand-in plan's criteria, as plan-task writes them: a short name each, and the messages a rule shows as its copy.
+PLAN_CRITERIA = [{"id": "A1", "text": "The average of an empty list is 0.", "short": "Empty list average",
+                  "copy": [{"when": "No numbers given", "text": "Average: 0"}]},
+                 {"id": "A2", "text": "Other averages are unchanged.", "short": "Other averages"}]
+# The stand-in plan's scenarios, as plan-task writes them: how to run each, what it expects, the criteria it proves.
+PLAN_SCENARIOS = [{"id": "T1", "name": "average", "how": "open the average page with 2 and 4.", "expected": "it shows 3.",
+                   "proves": ["A2"]},
+                  {"id": "T2", "name": "empty", "how": "open it with no numbers.", "expected": "it shows 0.",
+                   "proves": ["A1"]}]
+
+
+def plan_sections(path):
+    """Puts a plan's acceptance criteria and test scenarios in its Markdown, before the JSON block."""
+    text = open(path).read()
+    open(path, "w").write(text.replace("```json", (
+        "## Acceptance criteria\n- The average of an empty list is 0.\n- Other averages are unchanged.\n\n"
+        "## Test scenarios\n- **T1: average.** How: open the average page with 2 and 4. Expected: it shows 3. Proves: A2.\n"
+        "- **T2: empty.** How: open it with no numbers. Expected: it shows 0. Proves: A1.\n\n```json"), 1))
+
+
+def git(*a):
+    return subprocess.run(["git"] + list(a), capture_output=True, text=True).stdout.strip()
+
+
+PR_URL = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
+
+
+def own_pr():
+    """A PR of a repository other than acme/app, each with its own number, title and description, as GitHub keeps
+    them: `pr create` there opens one (#11, #12, ... in the order opened, in $C/gh-prs.json), `pr edit --body-file`
+    changes its description, and `pr view` (by number or URL with -R, or the checkout's branch) answers with it.
+    None when this call is not about one, so the stand-in answers as it always has (acme/app#42)."""
+    def flag(name):
+        return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
+    if args[:1] != ["pr"] or len(args) < 2 or args[1] not in ("create", "edit", "view"):
+        return None
+    store = os.path.join(C, "gh-prs.json")
+    prs = json.load(open(store)) if os.path.exists(store) else {}
+    url = next((a for a in args[2:] if PR_URL.match(a)), None)
+    full = PR_URL.match(url).group(1) if url else flag("-R")
+    if not full:
+        m = re.search(r"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", git("remote", "get-url", "origin"))
+        full = m.group(1) if m else None
+    if not full or full in ("acme/app", "acme/sdk"):
+        return None
+    if args[1] == "create":
+        body = open(flag("--body-file")).read() if flag("--body-file") else flag("--body") or ""
+        number = 11 + sum(len(v) for v in prs.values())
+        prs.setdefault(full, {})[str(number)] = {"title": flag("--title") or "", "body": body, "base": flag("--base") or "main",
+                                                 "branch": git("rev-parse", "--abbrev-ref", "HEAD"), "draft": "--draft" in args}
+        json.dump(prs, open(store, "w"))
+        print("https://github.com/%s/pull/%d" % (full, number))
+        return 0
+    mine = prs.get(full) or {}
+    number = PR_URL.match(url).group(2) if url else next((a for a in args[2:3] if a.isdigit()), None)
+    if number is None and args[1] == "view":
+        branch = git("rev-parse", "--abbrev-ref", "HEAD")
+        number = next((n for n, p in mine.items() if p["branch"] == branch), None)
+    if number not in mine:
+        return None if not mine else 1
+    pr = mine[number]
+    if args[1] == "edit":
+        if flag("--body-file"):
+            pr["body"] = open(flag("--body-file")).read()
+            json.dump(prs, open(store, "w"))
+        return 0
+    view = {"number": int(number), "url": "https://github.com/%s/pull/%s" % (full, number), "title": pr["title"],
+            "state": "OPEN", "isDraft": pr["draft"], "body": pr["body"], "author": {"login": "me"}, "labels": [],
+            "additions": 12, "deletions": 3, "changedFiles": 2, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+            "reviewDecision": "", "latestReviews": [], "reviewRequests": [], "statusCheckRollup": [],
+            "headRefName": pr["branch"], "headRefOid": "0" * 40, "baseRefName": pr["base"], "comments": [],
+            "updatedAt": "2026-12-12T10:00:00Z", "mergeCommit": None}
+    if flag("-q") or flag("--jq"):
+        print(view["url"] if "url" in (flag("-q") or flag("--jq")) else "")
+    else:
+        print(json.dumps(view))
+    return 0
+
+
+def fake_gh():
+    open(os.path.join(C, "gh-calls"), "a").write(" ".join(args) + "\n")
+    if args[:1] == ["api"] and os.environ.get("FAKE_GH_API"):
+        path = next((a for a in args[1:] if not a.startswith("-")), "")
+        answers = json.load(open(os.environ["FAKE_GH_API"]))
+        hit = next((k for k in sorted(answers, key=len, reverse=True) if path.startswith(k)), None)
+        if hit is not None:
+            print(json.dumps(answers[hit]))
+            sys.exit(0)
+    pr_branch = os.environ.get("FAKE_PR_BRANCH")
+    if args[:2] == ["pr", "checkout"]:
+        if pr_branch and (args[2].isdigit() or "/pull/" in args[2]):
+            subprocess.run(["git", "switch", "-q", pr_branch], check=True)
+            sys.exit(0)
+        sys.exit(1)
+    mine = own_pr()
+    if mine is not None:
+        sys.exit(mine)
+    sdk = "acme/sdk" in git("remote", "get-url", "origin") or ("-R" in args and args[args.index("-R") + 1] == "acme/sdk")
+    if args[:2] == ["pr", "view"] and sdk:
+        branch = os.environ.get("FAKE_SDK_BRANCH", "sdk-feature")
+        if "-R" not in args and git("rev-parse", "--abbrev-ref", "HEAD") != branch:
+            sys.exit(1)
+        print(json.dumps({"number": 8, "url": "https://github.com/acme/sdk/pull/8", "headRefName": branch,
+                          "headRefOid": git("rev-parse", "HEAD") if "-R" not in args else "0" * 40, "baseRefName": "main"}))
+        sys.exit(0)
+    if args[0] == "api" and any(a.endswith("/pulls/8/files") for a in args):
+        for name in git("diff", "--name-only", "main...HEAD").splitlines():
+            patch = git("diff", "main...HEAD", "--", name)
+            print(json.dumps({"filename": name, "patch": patch[patch.index("@@"):]}))
+        sys.exit(0)
+    if args[0] == "api" and "--input" in args and any(a.endswith("/pulls/8/reviews") for a in args):
+        open(os.path.join(C, "posted-reviews-sdk"), "a").write(open(args[args.index("--input") + 1]).read() + "\n")
+        print(json.dumps({"html_url": "https://github.com/acme/sdk/pull/8#pullrequestreview-1"}))
+        sys.exit(0)
+    if args[:2] == ["pr", "list"]:
+        print(json.dumps([{"number": 7, "url": "https://github.com/acme/app/pull/7", "title": "Fix average",
+                           "author": {"login": "teammate"}, "updatedAt": "2026-12-11T10:00:00Z", "isDraft": False,
+                           "headRefName": pr_branch}] if pr_branch else []))
+        sys.exit(0)
+    if args[:2] == ["pr", "view"]:
+        if not pr_branch or git("rev-parse", "--abbrev-ref", "HEAD") != pr_branch:
+            sys.exit(1)
+        head = os.environ.get("FAKE_PR_HEAD") or git("rev-parse", "HEAD")
+        print(json.dumps({"number": 7, "url": "https://github.com/acme/app/pull/7", "title": "Fix average",
+                          "body": "Fixes the average calc." + os.environ.get("FAKE_PR_BODY_EXTRA", ""), "author": {"login": os.environ.get("FAKE_PR_AUTHOR", "teammate")},
+                          "baseRefName": "main",
+                          "headRefName": pr_branch, "headRefOid": head, "isDraft": False, "state": "OPEN",
+                          "commits": [{"oid": head, "messageHeadline": "fix average"}],
+                          "comments": [{"author": {"login": "lead"}, "body": "Can we keep the old export?"}],
+                          "reviews": []}))
+        sys.exit(0)
+    if args[:2] == ["api", "graphql"] and any("addPullRequestReviewThreadReply" in a for a in args):
+        fields = dict(a.split("=", 1) for a in args if "=" in a and a.split("=", 1)[0] in ("thread", "body"))
+        if fields["thread"] == os.environ.get("FAKE_POST_FAIL"):
+            print("GraphQL: Could not resolve to a node", file=sys.stderr)
+            sys.exit(1)
+        open(os.path.join(C, "posted-replies"), "a").write(json.dumps(fields) + "\n")
+        print(json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {
+            "url": "https://github.com/acme/app/pull/7#discussion_r9%s" % fields["thread"].split("_")[-1]}}}}))
+        sys.exit(0)
+    if args[:2] == ["api", "graphql"]:
+        nodes = json.load(open(os.environ["FAKE_THREADS"]))
+        print(json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}}))
+        sys.exit(0)
+    if args[0] == "api" and any(a.endswith("/pulls/7/files") for a in args):
+        for name in git("diff", "--name-only", "main...HEAD").splitlines():
+            patch = git("diff", "main...HEAD", "--", name)
+            print(json.dumps({"filename": name, "patch": patch[patch.index("@@"):]}))
+        sys.exit(0)
+    if args[0] == "api" and "--input" in args and any(a.endswith("/pulls/7/reviews") for a in args):
+        if os.environ.get("FAKE_REVIEW_FAIL"):
+            print("gh: Unprocessable Entity (HTTP 422)", file=sys.stderr)
+            sys.exit(1)
+        payload = open(args[args.index("--input") + 1]).read()
+        open(os.path.join(C, "posted-reviews"), "a").write(payload + "\n")
+        print(json.dumps({"html_url": "https://github.com/acme/app/pull/7#pullrequestreview-%d" % bump("reviews")}))
+        sys.exit(0)
+    if args[:2] == ["auth", "token"]:
+        print("fake-gh-token")
+        sys.exit(0)
+    if args[:2] == ["auth", "status"]:
+        sys.exit(1 if os.environ.get("FAKE_GH_SIGNED_OUT") else 0)
+    if args[:2] == ["api", "user"]:
+        print("me")
+        sys.exit(0)
+    if args[0] == "api" and "--input" not in args and any(
+            re.search(r"/(pulls|issues)/\d+/(comments|reviews)$", a) for a in args):
+        if os.environ.get("FAKE_PR_COMMENTS_FAIL"):
+            print("gh: Not Found (HTTP 404)", file=sys.stderr)
+            sys.exit(1)
+        kind = next(m.group(2) for a in args for m in [re.search(r"/(pulls|issues)/\d+/(comments|reviews)$", a)] if m)
+        where = "issues" if any("/issues/" in a for a in args) else "pulls"
+        path = os.environ.get("FAKE_PR_COMMENTS")
+        for c in (json.load(open(path)) if path and os.path.exists(path) else []):
+            if c.get("where", "pulls") == where and c.get("kind", "comments") == kind:
+                print(json.dumps({k: v for k, v in c.items() if k not in ("where", "kind")}))
+        sys.exit(0)
+    if args[0] == "api" and "--input" not in args and any(re.search(r"^repos/[^/]+/[^/]+/pulls/\d+$", a) for a in args):
+        # The PR itself, as `--jq "{author: .user.login, association: .author_association}"` leaves it: a member's
+        # unless FAKE_PR_ASSOCIATION says otherwise ("" for a lookup that fails).
+        association = os.environ.get("FAKE_PR_ASSOCIATION", "MEMBER")
+        if not association:
+            print("gh: Not Found (HTTP 404)", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps({"author": os.environ.get("FAKE_PR_AUTHOR", "teammate"), "association": association}))
+        sys.exit(0)
+    if args[:2] == ["pr", "create"]:
+        print("https://github.com/acme/app/pull/42")
+        sys.exit(0)
+    if args[:2] == ["pr", "comment"]:
+        # A comment posted on the PR (flow pr posting what the person added in the chat): kept with its body.
+        body = open(args[args.index("--body-file") + 1]).read() if "--body-file" in args else ""
+        open(os.path.join(C, "gh-pr-comments"), "a").write(json.dumps({"url": args[2], "body": body}) + "\n")
+        sys.exit(0)
+    if args[0] == "api":
+        sys.exit(0)
+    sys.exit(2)
+
+
+def fake_flow_stack():
+    top = git("rev-parse", "--show-toplevel")
+    busy = os.environ.get("FAKE_SLOT_BUSY") == "1"
+    built = os.path.join(C, "slot-built")
+    no_image = os.environ.get("FAKE_SLOT_NO_IMAGE") == "1" and not os.path.exists(built)
+    revived = os.path.join(C, "slot-revived")
+    dead = os.environ.get("FAKE_SLOT_DEAD") == "1"
+    if args[:1] == ["status"]:
+        print(json.dumps({"slot": 1, "ready": not dead or os.path.exists(revived), "checks": []}))
+    elif args[:1] == ["up"] and dead:
+        open(revived, "w").write(" ".join(args))
+    elif args[:1] == ["ls"]:
+        print("SLOT  URL                          STATUS     WORKTREE")
+        print("1     http://slot1.localhost:8201  %s    %s" % ("stopped" if no_image else "running", "/elsewhere" if busy else top))
+    elif args[:1] == ["up"] and no_image:
+        if "--build" not in args:
+            print("flow stack: image app-backend:latest not found; run: flow stack up --build", file=sys.stderr)
+            sys.exit(1)
+        open(built, "w").write("built")
+    elif args[:1] == ["up"] and busy:
+        print("every slot is in use", file=sys.stderr)
+        sys.exit(1)
+    elif args[:1] == ["url"]:
+        print("http://localhost:8201" if "--api" in args else "http://slot1.localhost:8201")
+    elif args[:1] == ["restart"]:
+        open(os.path.join(C, "stack-restarts"), "a").write(" ".join(args[1:]) + "\n")
+
+
+def fake_curl():
+    config = sys.stdin.read()
+    open(os.path.join(C, "curl-calls"), "a").write(json.dumps({"args": args, "config": config}) + "\n")
+    if "missing" in config:
+        sys.exit(22)
+    open(args[args.index("-o") + 1], "w").write("png")
+    sys.stdout.write("image/png")
+
+
+def fake_pbcopy():
+    open(os.path.join(C, "clipboard"), "a").write(sys.stdin.read() + "\n")
+
+
+def fake_address_findings():
+    name = "check-session" if "could not settle" in prompt else "address-findings"
+    bump(name)
+    open(os.path.join(C, name + "-last-prompt"), "w").write(prompt)
+    listing = after("- Findings, in order, each with its problem, why it matters, and the suggested fix:")
+    notes = after("- Progress file (create or update it):")
+    findings = json.loads(re.findall(r"^```json\n(.*?)\n```", open(listing).read(), re.S | re.M)[-1])["findings"]
+    old = json.loads(re.findall(r"```json\n(.*?)\n```", open(notes).read(), re.S)[-1])["decisions"] if os.path.exists(notes) else []
+    todo = [f for f in findings if f["key"] not in {d["key"] for d in old}]
+    partial = os.environ.get("FAKE_ADDRESS_PARTIAL")
+    if partial == "1" or (partial == "check" and name == "check-session"):
+        todo = todo[:1]
+    new = [{"key": f["key"], "decision": "skip" if i % 2 else "fix", "status": "applied", "files": ["calc.js"]}
+           for i, f in enumerate(todo)]
+    address_edit("findings")
+    write(notes, "Findings notes", {"address": "findings", "decisions": old + new})
+
+
+def address_edit(what):
+    how = os.environ.get("FAKE_ADDRESS_EDIT")
+    if not how or (how == "first" and os.path.exists(os.path.join(C, "address-edited"))):
+        return
+    open(os.path.join(C, "address-edited"), "w").write("1")
+    open(os.path.join(after("- Worktree:"), "calc.js"), "a").write("// addressed %s\n" % what)
+
+
+def fake_address():
+    if "Findings mode" in prompt:
+        return fake_address_findings()
+    bump("address")
+    open(os.path.join(C, "address-last-prompt"), "w").write(prompt)
+    time.sleep(float(os.environ.get("FAKE_ADDRESS_SLEEP", "0")))
+    comments = after("- Threads, with every comment, the code they were written on, and screenshot paths:")
+    notes, replies = after("- Progress file (create or update it):"), after("- Reply drafts (create or update it):")
+    threads = json.loads(re.findall(r"```json\n(.*?)\n```", open(comments).read(), re.S)[-1])["threads"]
+    old = json.loads(re.findall(r"```json\n(.*?)\n```", open(notes).read(), re.S)[-1])["decisions"] if os.path.exists(notes) else []
+    done = {d["key"] for d in old}
+    todo = [th for th in threads if th["key"] not in done]
+    if os.environ.get("FAKE_ADDRESS_PARTIAL") == "1":
+        todo = todo[:1]
+    new = [{"key": th["key"], "thread": th["id"], "url": th["url"], "decision": "fix", "status": "applied",
+            "files": ["calc.js"]} for th in todo]
+    address_edit("comments")
+    write(notes, "Address notes", {"address": "comments", "decisions": old + new})
+    drafted = json.loads(re.findall(r"```json\n(.*?)\n```", open(replies).read(), re.S)[-1])["replies"] if os.path.exists(replies) else []
+    write(replies, "Replies", {"replies": drafted + [{"key": d["key"], "url": d["url"], "text": "Done. Fixed %s." % d["key"]} for d in new]})
+
+
+def fake_ui_review():
+    bump("ui")
+    open(os.path.join(C, "ui-last-prompt"), "w").write(prompt)
+    open(os.path.join(C, "ui-last-args"), "w").write(" ".join(args[:-1]))
+    screens, notes, feedback = (after(label) for label in (
+        "- Screenshots folder:", "- Captions and progress (create or update it):", "- Feedback file (create or update it):"))
+    shots = []
+    for i, tag in enumerate(("new", "changed"), 1):
+        path = os.path.join(screens, "%02d-form-%s.jpg" % (i, tag))
+        open(path, "w").write("jpg")
+        shots.append({"id": "%02d" % i, "file": path, "tag": tag, "stubbed": False, "status": "judged"})
+    if os.environ.get("FAKE_UI_PARTIAL") == "1":
+        shots[1]["status"] = "pending"
+    complete = all(s["status"] == "judged" for s in shots)
+    open(notes, "w").write("# Screens\n\n```json\n%s\n```\n" % json.dumps(
+        {"screens": "ui-review", "capture_complete": True, "complete": complete, "shots": shots}))
+    open(feedback, "w").write("# UI feedback\n\n## %s\n%s\n\nThe label is unclear.\n"
+                              % (os.path.basename(shots[0]["file"]), shots[0]["file"]))
+
+
+# FAKE_DOC_ITEMS: Worth raising's points, and the Disputed notes a revised chapter keeps.
+DOC_RAISE = """- **Breaks existing clients:** the average of no numbers was NaN and is now 0.
+  Ask: do callers check for NaN?
+  `calc.js:2`
+- **Changes what people rely on:** the page shows 0 for an empty list. Ask: is 0 what people expect? `calc.js:2`
+
+Nothing else here needs the author.
+"""
+DOC_DISPUTES = ["> **Disputed:** Codex says the average still returns NaN. Claude: it returns 0 now, `calc.js:2`.",
+                "The average page calls it on every load.",
+                "> **Disputed:** Codex says nothing calls it. Claude: the page does, `calc.js:1`."]
+
+PART_DATA = {
+    "surface": {"part": "surface", "summary": "1 changed screen", "inventory": [
+        {"id": "I1", "surface": "Average page", "kind": "screen", "change": "changed", "what": "shows 0 for no numbers",
+         "why": "empty lists returned NaN", "who": "everyone", "public": False}],
+        "screens": [{"id": "S1", "journey": "Someone averages numbers", "screen": "Average page", "change": "changed",
+                     "what": "shows 0 for an empty list", "states": ["default", "empty"], "criteria": ["A1"]}],
+        "contracts": [{"id": "C1", "kind": "cli", "change": "changed", "method": None, "path": "calc average",
+                       "request": "calc average", "response": "0", "errors": [], "who": "anyone", "fields_by_role": [],
+                       "sibling": None, "before": {"request": "calc average", "response": "NaN", "errors": []}}],
+        "existing_users": [], "outputs": []},
+    "rules": {"part": "rules", "summary": "1 changed: an empty list averages to 0", "rules": [
+        {"id": "R1", "kind": "default", "change": "changed", "statement": "The average of no numbers is 0.",
+         "before": "NaN", "after": "0", "evidence": {"scenarios": ["T2"], "refs": ["calc.js:1"]}, "criteria": ["A1"]}],
+        "permissions": None, "states": []},
+    "feel": {"part": "feel", "summary": "Quick, but showing the average waits 2.4 s", "waits": [
+        {"id": "FW1", "step": "show the average", "ms": 2410, "shows": "a spinner", "scenario": "T1", "slow": True,
+         "criteria": []}],
+        "states": [{"id": "FS1", "state": "empty", "where": "Average page", "shows": "0", "scenario": "T2", "criteria": ["A1"]}],
+        "copy": [{"id": "FC1", "where": "Average page", "text": "Average: 0"}]},
+    # Nothing underneath changes by default; FAKE_UNDERNEATH=1 writes UNDERNEATH instead.
+    "underneath": {"part": "underneath", "summary": "Nothing underneath changes", "schema": [], "migrations": [],
+                   "backfills": [], "json_keys": [], "routes": [], "also": []},
+    "flows": {"part": "flows", "journeys": [
+        {"id": "J1", "title": "Averaging no numbers", "statement": "An empty list averages to 0.", "before": "NaN",
+         "after": "0", "criteria": ["A1"]}],
+        "decisions": [{"id": "DC1", "choice": "Return 0", "instead_of": "Throw an error", "why": "callers show it",
+                       "precedent": "sum() returns 0", "about": ["J1"]}]},
+}
+
+UNDERNEATH = {"part": "underneath", "summary": "1 new column and 1 migration; 1 changed route", "schema": [
+    {"id": "D1", "object": "column", "name": "averages.empty_value", "change": "new", "before": None,
+     "after": "numeric not null default 0", "criteria": ["A1"]}],
+    "migrations": [{"id": "M1", "name": "0042_empty_average.sql", "reversible": True,
+                    "down": "drops averages.empty_value", "criteria": ["A1"]}],
+    "backfills": [{"id": "B1", "what": "sets empty_value on every average", "rows": "every average, about 1k",
+                   "locks": False, "criteria": []}],
+    "json_keys": [], "routes": [{"id": "P1", "method": "GET", "path": "/api/average", "change": "changed",
+                                 "what": "0 instead of NaN for an empty list", "contract": "C1", "sibling": None}],
+    "also": [{"id": "X1", "area": "config", "name": "AVERAGE_EMPTY", "change": "new", "what": "defaults to 0",
+              "criteria": []}]}
+
+
+def fake_turn():
+    """One turn of a session the desktop app holds (`claude -p ... --include-partial-messages`): answers in
+    stream-json and does what the terminal session's stand-in does. Sessions are remembered by id in the counter dir,
+    since a resumed turn's prompt is only the user's message."""
+    sid = args[args.index("--session-id") + 1] if "--session-id" in args else args[args.index("--resume") + 1]
+    path = os.path.join(C, "sessions.json")
+    sessions = json.load(open(path)) if os.path.exists(path) else {}
+    if "--session-id" in args:
+        kind = ("chat" if prompt.startswith("Another chat on this change")
+                else "repochat" if prompt.startswith("Repository chat:")
+                else "plan" if "plan-task/SKILL.md" in prompt
+                else "thread" if "Finding thread" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt
+                else "discuss" if "discuss-change/SKILL.md" in prompt else "stack" if "stack-init/SKILL.md" in prompt
+                else "other")
+        sessions[sid] = {"kind": kind, "task": os.environ.get("FLOW_TASK_DIR"),
+                         "notes": after("- Notes file (create or update it):"),
+                         "settings": after("- Write its settings to")}
+    info = sessions.get(sid)
+    if not info:
+        print("No conversation found with session ID: %s" % sid, file=sys.stderr)
+        sys.exit(1)
+    m = re.search(r"\bQ1\s*[:=]\s*(\w+)", prompt)
+    if m:
+        info["answer"] = m.group(1)
+    json.dump(sessions, open(path, "w"))
+    kind, task = info["kind"], info["task"]
+    n = bump("%s-turn" % kind)
+    open(os.path.join(C, "%s-turn-prompts" % kind), "a").write(json.dumps({"resume": "--resume" in args, "prompt": prompt}) + "\n")
+    if os.environ.get("FAKE_TURN_FAIL"):
+        print("API error", file=sys.stderr)
+        sys.exit(1)
+    open(os.path.join(C, "%s-turn-args" % kind), "w").write(" ".join(args[:-1]))
+    reply = "Turn %d of the %s conversation." % (n, kind)
+    turn_sleep = os.environ.get("FAKE_TURN_SLEEP") or (open(os.path.join(C, "turn-sleep")).read().strip()
+                                                       if os.path.exists(os.path.join(C, "turn-sleep")) else "")
+    if turn_sleep:
+        # A long turn the app stops: Ctrl+C (SIGINT) ends it the way claude does, with nothing more said.
+        import signal
+
+        def interrupted(*_):
+            bump("turn-interrupted")
+            sys.exit(130)
+        signal.signal(signal.SIGINT, interrupted)
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": "stand-in"}), flush=True)
+        print(json.dumps({"type": "stream_event", "session_id": sid, "event": {"type": "content_block_delta",
+                          "delta": {"type": "text_delta", "text": "Working"}}}), flush=True)
+        open(os.path.join(C, "turn-started"), "w").write(sid)
+        time.sleep(float(turn_sleep))
+    if kind == "stack":
+        # The stack-init session may edit only the private folder; the second turn writes the profile there.
+        open(os.path.join(C, "stack-turn-env"), "w").write(json.dumps(
+            {k: os.environ.get(k) for k in ("FLOW_WORKTREE", "FLOW_TASK_DIR", "FLOW_STACK_SETUP")}))
+        # Its steps go to the app the way the skill reports them: `flow stack progress` (lib/flowstack.py).
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+        import flowstack
+        progress = lambda *a: flowstack.main(["progress"] + list(a), None, None, C, C)
+        progress("Reading the repository")
+        if os.path.exists(os.path.join(C, "stack-builds")):
+            # A build in `flow stack up`: flow words the agent's build step with its estimate (report_step) while
+            # the turn runs, and the turn's stream passes that on before the agent says anything more.
+            progress("Building the app image")
+            flowstack.report_step("Building the app image, about 3 min")
+            time.sleep(1.5)
+        # A marker file makes the first turn write the profile, repo.json included (a first setup on a new repo).
+        first = os.path.exists(os.path.join(C, "stack-writes-first"))
+        if (n >= 2 or first) and info.get("settings"):
+            progress("Writing the profile")
+            os.makedirs(os.path.join(info["settings"], "stack"), exist_ok=True)
+            if first:
+                open(os.path.join(info["settings"], "repo.json"), "w").write("{}\n")
+            json.dump({"web_port_base": 8300, "database": {}, "checkout_markers": []},
+                      open(os.path.join(info["settings"], "stack", "stack.json"), "w"))
+            reply += " The stack profile is written."
+            progress("It runs", "--ready")
+        else:
+            progress("Where is the env file?", "--ask")
+    if kind == "thread" and os.environ.get("FAKE_THREAD_EDIT"):
+        open("calc.js", "a").write("thread edit\n")
+    if kind in ("chat", "repochat"):
+        open(os.path.join(C, "%s-turn-cwd" % kind), "w").write(json.dumps(
+            dict({k: os.environ.get(k) for k in ("FLOW_WORKTREE", "FLOW_TASK_DIR")}, cwd=os.getcwd())))
+    if kind == "chat" and (os.environ.get("FAKE_CHAT_EDIT") or os.path.exists(os.path.join(C, "chat-edit"))):
+        # A chat on the change that edits (after approval): its change, and its point in the discussion's notes.
+        open("calc.js", "a").write("chat edit %d\n" % n)
+        if info.get("notes"):
+            notes = info["notes"]
+            points = json.loads(re.findall(r"```json\n(.*?)\n```", open(notes).read(), re.S)[-1])["points"] \
+                if os.path.exists(notes) else []
+            points.append({"id": "D%d" % (len(points) + 1), "decision": "change", "status": "applied",
+                           "file": "calc.js", "line": 2, "note": "from a chat", "summary": "chat edit in calc.js"})
+            open(notes, "w").write("# Discussion\n\n```json\n%s\n```\n" % json.dumps({"discuss": "notes",
+                                                                                     "points": points}))
+    if kind == "plan":
+        # FAKE_PLAN_CHANGE: the conversation changes the plan's first criterion to these words (a replan).
+        criteria = [dict(PLAN_CRITERIA[0], text=os.environ["FAKE_PLAN_CHANGE"])] + PLAN_CRITERIA[1:] \
+            if os.environ.get("FAKE_PLAN_CHANGE") else PLAN_CRITERIA
+        write(os.path.join(task, "plan.md"), "Plan", {
+            "plan": "plan", "acceptance_criteria": criteria,
+            "open_decisions": [{"id": "Q1", "question": "Round?", "recommended": "round half up", "kind": "behaviour",
+                                                "answer": info.get("answer") or os.environ.get("FAKE_PLAN_ANSWER")}],
+            "test_scenarios": PLAN_SCENARIOS})
+        plan_sections(os.path.join(task, "plan.md"))
+        if "plan-review.md" in prompt and not os.environ.get("FAKE_PLAN_NOEDIT"):
+            with open(os.path.join(task, "plan.md"), "a") as f:
+                f.write("\n## Plan review responses\n- **PLAN-1:** changed: round %d\n" % bump("plan-revision"))
+        reply += " Q1 is %s." % ("answered" if info.get("answer") or os.environ.get("FAKE_PLAN_ANSWER") else "open")
+    elif kind == "discuss" and info.get("notes"):
+        notes = info["notes"]
+        points = json.loads(re.findall(r"```json\n(.*?)\n```", open(notes).read(), re.S)[-1])["points"] \
+            if os.path.exists(notes) else []
+        for point in points:
+            if point.get("decision") == "change" and point.get("status") == "pending":
+                open("calc.js", "a").write("made %s\n" % point.get("id"))
+                point.update({"status": "applied", "summary": "made in calc.js"})
+        if "make the decided changes" in prompt.lower() or not points:
+            open("calc.js", "a").write("discussed change %d\n" % n)
+            points.append({"id": "D%d" % (len(points) + 1), "decision": "change", "status": "applied", "file": "calc.js",
+                           "line": 2, "note": "name this better", "summary": "renamed in calc.js"})
+        open(notes, "w").write("# Discussion\n\n```json\n%s\n```\n" % json.dumps({"discuss": "notes", "points": points}))
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": "stand-in"}))
+    if os.environ.get("FAKE_TURN_TOOLS") or os.path.exists(os.path.join(C, "turn-tools")):
+        for line in TOOL_EVENTS:
+            print(json.dumps(dict(line, session_id=sid)))
+    print(json.dumps({"type": "stream_event", "session_id": sid, "event": {"type": "content_block_delta",
+                      "delta": {"type": "text_delta", "text": reply[:10]}}}))
+    print(json.dumps({"type": "assistant", "session_id": sid, "message": {"role": "assistant", "content": [
+        {"type": "text", "text": reply}]}}))
+    print(json.dumps({"type": "result", "subtype": "success", "session_id": sid, "result": reply, "duration_ms": 10,
+                      "duration_api_ms": 8, "num_turns": 1, "total_cost_usd": 0.0123,
+                      "usage": {"input_tokens": 120, "output_tokens": 45, "cache_read_input_tokens": 30}}))
+
+
+# FAKE_TURN_TOOLS=1: a turn that thinks, then reads a file and runs a command that fails, as claude reports them.
+TOOL_EVENTS = [
+    {"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
+                                       "delta": {"type": "thinking_delta", "thinking": "Let me look at calc.js"}}},
+    {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "thinking", "thinking": "Let me look at calc.js first.", "signature": "sig"}]}},
+    {"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {
+        "type": "tool_use", "id": "toolu_1", "name": "Read", "input": {}}}},
+    {"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {
+        "type": "input_json_delta", "partial_json": "{\"file_path\": \"calc.js\"}"}}},
+    {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "calc.js"}}]}},
+    {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": "orig\n", "is_error": False}]}},
+    {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "toolu_2", "name": "Bash", "input": {"command": "npm test", "description": "Run tests"}}]}},
+    {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_2", "content": "npm: command not found", "is_error": True}]}},
+]
+
+
+def fake_draft():
+    """skills/draft-record: FAKE_DRAFT says what the conversation settled - nothing (unset), a decision from the
+    person's newest turn, one that supersedes the card's newest decision (the hint's words as its quote), one quoting
+    words the person never said, evidence for the item, or a finding."""
+    bump("draft-record")
+    open(os.path.join(C, "draft-record-args"), "w").write(" ".join(args[:-1]))
+    given = json.load(open(re.search(r"The conversation and the card: (\S+?)\. ", prompt).group(1)))
+    open(os.path.join(C, "draft-record-given.json"), "w").write(json.dumps(given))
+    want = os.environ.get("FAKE_DRAFT")
+    said = [t for t in given["turns"] if t.get("person")]
+    last = said[-1] if said else {"turn": None, "person": given.get("said") or ""}
+    about = [b["id"] for b in given["behaviours"]][:1]
+    days = re.search(r"(\d+) days", (given.get("hint") or "") + " " + last["person"])
+    decision = {"kind": "decision", "question": "How long a download link lasts",
+                "chosen": "Links expire after %s days" % (days.group(1) if days else 7),
+                "why": "downloads are shared outside the org", "alternatives": ["Links never expire"], "about": about,
+                "settles": "rules", "supersedes": None, "quote": last["person"], "turn": last["turn"]}
+    proposals = []
+    if want == "decision":
+        proposals = [decision]
+    elif want == "supersede":
+        quote = given.get("hint") or last["person"]
+        proposals = [dict(decision, supersedes=given["decisions"][-1]["id"] if given["decisions"] else None,
+                          quote=quote, turn=None if given.get("hint") else last["turn"])]
+    elif want == "invented":
+        proposals = [dict(decision, quote="Make every link last forever")]
+    elif want == "evidence":
+        proposals = [{"kind": "evidence", "about": about, "shows": "The link email says it expires in 7 days",
+                      "source": (given.get("item") or {}).get("source"), "holds": True}]
+    elif want == "pull_request":
+        proposals = [{"kind": "pull_request", "where": "description",
+                      "body": "Links now expire after 7 days. Thanks @sam and @ghost for the idea.",
+                      "why": "a caveat for reviewers"}, {"kind": "pull_request", "where": "nowhere", "body": " "}]
+    elif want == "plan_change":
+        proposals = [{"kind": "plan_change", "summary": "Drop the v2 half and keep v1 only", "quote": last["person"],
+                      "turn": last["turn"]}]
+    elif want == "finding":
+        proposals = [{"kind": "finding", "title": "Links never expire", "detail": "A forwarded link works for ever.",
+                      "where": "share.js", "severity": "high", "quote": last["person"], "turn": last["turn"]}]
+    print("Drafted.\n\n```json\n%s\n```" % json.dumps({"proposals": proposals}))
+
+
+def fake_draft_build():
+    """skills/draft-build: a repository chat's build card, from its turns. In propose mode it proposes only when the
+    person said "build it" in a turn; asked for the brief, it always drafts one."""
+    bump("draft-build")
+    given = json.load(open(re.search(r"The conversation and the repositories: (\S+?)\. ", prompt).group(1)))
+    open(os.path.join(C, "draft-build-given.json"), "w").write(json.dumps(given))
+    open(os.path.join(C, "draft-build-args"), "w").write(" ".join(args[:-1]))
+    said = [t["person"] for t in given["turns"]]
+    if given["mode"] == "brief" or any("build it" in x.lower() for x in said):
+        build = {"title": "Average of an empty list is 0", "notes": "Make average return 0 for an empty list.\n\n"
+                 "Decided:\n- " + said[-1]}
+    else:
+        build = None
+    print("Drafted.\n\n```json\n%s\n```" % json.dumps({"build": build}))
+
+
+def fake_scenario():
+    """skills/draft-scenario: the person's words as a scenario (or, asked for a check, as one check); FAKE_SCENARIO=bad
+    answers a scenario with no checks, which flow refuses."""
+    bump("draft-scenario")
+    given = json.load(open(re.search(r"Their words and the card: (\S+?)\. ", prompt).group(1)))
+    open(os.path.join(C, "draft-scenario-given.json"), "w").write(json.dumps(given))
+    words = given["words"]
+    if given["asks_for"] == "check":
+        print("Drafted.\n\n```json\n%s\n```" % json.dumps({"check": {"what": words[0].upper() + words[1:]}}))
+        return
+    about = [b["id"] for b in given["behaviours"]][:1] + ["Z9"]
+    scenario = {"name": words[0].upper() + words[1:], "via": "suite" if given["suite"] else "ui",
+                "steps": ["Open the average page", "Enter %s" % words, "Save"],
+                "checks": [] if os.environ.get("FAKE_SCENARIO") == "bad" else [{"what": "It is accepted"}, "No error shows"],
+                "proves": about, "decisions": [d["id"] for d in given["decisions"]][:1] + ["nope:Q9"]}
+    if given.get("correcting"):
+        scenario["name"] = given["correcting"]["name"] + " (" + words + ")"
+    print("Drafted.\n\n```json\n%s\n```" % json.dumps({"scenario": scenario}))
+
+
+def added_scenarios():
+    """The scenarios the person added, as the test prompt lists them, each run: FAKE_ADDED_FAIL names the ids that
+    fail (their first check fails)."""
+    found = re.search(r"^- Scenarios the person added [^\n]*\n((?:  - \{.*\}\n?)+)", prompt, re.M)
+    out = []
+    for line in (found.group(1).splitlines() if found else []):
+        s = json.loads(line.strip()[2:])
+        failed = s["id"] in os.environ.get("FAKE_ADDED_FAIL", "").split(",")
+        out.append({"id": s["id"], "name": s["name"], "via": s["via"], "did": "; ".join(s["steps"]),
+                    "expected": s["checks"][0]["what"], "actual": "refused" if failed else "accepted",
+                    "result": "fail" if failed else "pass", "added_by": "you", "proves": s["proves"],
+                    "decisions": s["decisions"], "screenshots": [], "steps": [{"name": x, "ms": 100} for x in s["steps"]],
+                    "states_seen": ["success"],
+                    "checks": [{"what": c["what"], "result": "fail" if failed and n == 0 else "pass"}
+                               for n, c in enumerate(s["checks"])],
+                    "mocks": [{"service": "payments", "method": "POST", "path": "/v1/charges", "status": 201}]})
+    return out
+
+
+def add_checks(scenarios):
+    """The checks the person added to scenarios, each passing, in its scenario's `checks`."""
+    found = re.search(r"^- Checks the person added to scenarios [^\n]*\n((?:  - \S+: .*\n?)+)", prompt, re.M)
+    for line in (found.group(1).splitlines() if found else []):
+        of, what = line.strip()[2:].split(": ", 1)
+        for sc in scenarios:
+            if sc["id"] == of:
+                sc.setdefault("checks", []).append({"what": what, "result": "pass"})
+
+
+def fake_claude():
+    task = os.environ.get("FLOW_TASK_DIR")
+    if "--include-partial-messages" in args:
+        fake_turn()
+        return
+    if "Mode: review setup" in prompt:
+        bump("setup")
+        state = json.load(open(re.search(r"\(most likely first\): (\S+?)\.\s", prompt).group(1)))
+        sdk = [c["path"] for c in state["candidates"] if c.get("repo") == "acme/sdk"]
+        print("I'll link the SDK worktree.\n```json\n%s\n```" % json.dumps(
+            {"reply": "Linking the SDK worktree.", "link": sdk[:1], "unlink": [], "no_test": None, "light": None, "focus": None}))
+        return
+    if "-p" in args and "skills/draft-scenario/SKILL.md" in prompt:
+        fake_scenario()
+        return
+    if "-p" in args and "skills/draft-record/SKILL.md" in prompt:
+        fake_draft()
+        return
+    if "-p" in args and "skills/draft-build/SKILL.md" in prompt:
+        fake_draft_build()
+        return
+    if "-p" in args and ("skills/check-decision/SKILL.md" in prompt or "skills/link-behaviours/SKILL.md" in prompt):
+        # The record's cheap passes (tests/record_test.py answers them with its own stand-in): nothing conflicts or
+        # links here.
+        bump("record-pass")
+        print("```json\n%s\n```" % json.dumps({"links": []} if "link-behaviours" in prompt
+                                                else {"verdict": "clear", "conflicts": []}))
+        return
+    if "discuss-change/SKILL.md" in prompt:
+        bump("discuss")
+        open(os.path.join(C, "discuss-prompt"), "w").write(prompt)
+        point = {"id": "D1", "file": "calc.js", "line": 2, "note": "name this better"}
+        points = [point]
+        if "someone else's PR" in prompt:
+            point["decision"] = "comment"
+            if os.environ.get("FAKE_DISCUSS_EDIT"):
+                open("calc.js", "a").write("reviewer edit\n")
+                points.append({"id": "D2", "decision": "change", "status": "applied", "file": "calc.js", "line": 11,
+                               "note": "the user asked for the fix", "summary": "fixed the name in calc.js"})
+        else:
+            point.update({"decision": "change", "status": "applied", "summary": "renamed in calc.js"})
+            open("calc.js", "a").write("discussed change\n")
+            points += [{"id": "D%d" % n, "decision": "change", "status": "applied", "finding": key, "file": "calc.js",
+                        "line": 2, "note": "walk fix", "summary": "made in calc.js"}
+                       for n, key in enumerate(sorted(set(re.findall(r"\bwalk:[A-Z]+-\d+", prompt))), 2)]
+        open(after("- Notes file (create or update it):"), "w").write(
+            "# Discussion\n\n```json\n%s\n```\n" % json.dumps({"discuss": "notes", "points": points}))
+        return
+    if "--resume" in args and "The user is here now" in prompt:
+        bump("test-handoff")
+        open(os.path.join(C, "test-handoff-args"), "w").write(" ".join(args[:-1]))
+        out = re.search(r"updated report to (\S+?), keeping", prompt).group(1)
+        write(out, "Tests", {"report": "test-report", "scenarios": [
+            {"id": "T1", "name": "average", "result": "pass"}, {"id": "T2", "name": "empty", "result": "pass"}]})
+        return
+    if "-p" in args and "skills/review-plan/SKILL.md" in prompt:
+        n = bump("plan-review")
+        open(os.path.join(C, "plan-review-prompt"), "w").write(prompt)
+        open(os.path.join(C, "plan-review-args"), "w").write(" ".join(args[:-1]))
+        mode = os.environ.get("FAKE_PLAN_REVIEW", "")
+        revise = mode == "revise" or (mode == "revise_once" and n == 1)
+        findings = [{"id": "PLAN-1", "severity": "high", "status": "open" if revise else "resolved",
+                     "title": "misses the empty list", "problem": "...", "consequence": "...", "suggestion": "..."}] \
+            if mode else []
+        print("# Plan review\n\n```json\n%s\n```" % json.dumps(
+            {"review": "plan-review", "round": n, "verdict": "revise" if revise else "approve", "findings": findings}))
+        return
+    if "-p" in args and "address-comments/SKILL.md" in prompt and "Brief mode" in prompt:
+        bump("address-brief")
+        open(os.path.join(C, "address-brief-prompts"), "a").write(re.search(r"(?:thread|finding) (\d+/\d+)", prompt).group(1) + "\n")
+        # Ends with the proposal the app reads: a fix for an odd thread, a reply for an even one, and a reply that
+        # keeps the code when the person's correction says so.
+        key = re.search(r"\(key `([^`]+)`", prompt).group(1)
+        n = int(re.search(r"_(\d+)-", key).group(1)) if re.search(r"_(\d+)-", key) else 1
+        hint = re.search(r'corrects it, in their words: "(.*?)"\. Write the thread again', prompt, re.S)
+        if hint:
+            open(os.path.join(C, "address-redraft-prompts"), "a").write(prompt + "\n---\n")
+        fix = n % 2 == 1 and not hint
+        proposal = {"action": "fix" if fix else "reply", "about": "What thread %d asks about the average" % n,
+                    "change": "The average of an empty list is 0." if fix else "",
+                    "reply": "Done. The average of an empty list is 0." if fix else
+                    "Kept it as is: %s." % (hint.group(1) if hint else "it matches the old export"),
+                    "same_as": None}
+        if n == 6:
+            # The same ask as thread 1, on another line; its draft @-mentions the reviewer, which flow takes out.
+            proposal.update(same_as="PRRT_1-100", reply="Done, @lead. Same fix as on line 1.")
+        open(re.search(r"with the Write tool to (\S+)\.", prompt).group(1), "w").write(
+            "prepared thread\n\n```json\n%s\n```\n" % json.dumps(proposal))
+        return
+    if "-p" in args and "Mode: comment revision" in prompt:
+        bump("comment-revise")
+        drafts = json.load(open(re.search(r"numbered as the user sees them: (\S+?)\.\s", prompt).group(1)))
+        ask = prompt.split("The user's request: ", 1)[1].strip()
+        target = int(ask.split(":")[0]) if ask.split(":")[0].isdigit() else None
+        comments = [{"ids": c["ids"], "file": c.get("file"), "line": c.get("line"),
+                     "body": "Shorter: %s" % c["body"] if c["number"] == target else c["body"]} for c in drafts]
+        print("```json\n%s\n```" % json.dumps({"comments": comments}))
+        return
+    if "-p" in args and "Revise the wording of " in prompt:
+        # The writing check's one pass (skills/writing-rules.md): a plan or PR draft comes back with its first flagged
+        # sentence marked as reworded; findings come back with the first one's fields reworded, the old text kept
+        # and a sentence added, so the other checks on that text still hold.
+        bump("writing-pass")
+        open(os.path.join(C, "writing-pass-prompts"), "a").write(prompt + "\n---\n")
+        whole = re.search(r"Revise the wording of the (?:plan|PR draft) (\S+) by", prompt)
+        if whole:
+            print("Reworded.\n\n<part>\n%s</part>" % open(whole.group(1)).read())
+        else:
+            given = json.loads(re.search(r"```json\n(.*?)\n```", prompt, re.S).group(1))
+            first = sorted(given)[0]
+            print("```json\n%s\n```" % json.dumps({"wording": {first: {k: "%s Reworded." % v for k, v in
+                                                                       given[first].items()}}}))
+        return
+    if "-p" in args and "Mode: comment drafts" in prompt:
+        bump("comment-drafts")
+        open(os.path.join(C, "comment-drafts-prompt"), "w").write(prompt)
+        decisions = json.load(open(re.search(r"The decisions to draft are in (\S+)\.", prompt).group(1)))
+        open(os.path.join(C, "comment-drafts-decisions"), "w").write(json.dumps(decisions))
+        existing = json.load(open(re.search(r"already have on the PR, the user's and others' \(\d+\): (\S+)\.", prompt).group(1)))
+        # A decision counts as already raised when one of the user's PR comments names its ID.
+        seen = {d["id"]: c["url"] for d in decisions for c in existing if d["id"] in c["body"]}
+        comments = [{"ids": [d["id"]], "file": d.get("file"), "line": d.get("line"), "body": "Draft for %s." % d["id"]}
+                    for d in decisions if d["id"] not in seen]
+        already = [{"ids": [i], "url": u, "why": "same point"} for i, u in seen.items()]
+        print("Drafts\n\n```json\n%s\n```" % json.dumps({"comments": comments, "already_posted": already}))
+        return
+    # A review-fix prompt names the skills of the reviews behind its findings; it is still the fixer.
+    if "-p" in args and "- Mode: review-fix" not in prompt and ("skills/review-writing/SKILL.md" in prompt or "skills/confirm-findings/SKILL.md" in prompt
+                         or "a review lane the person added" in prompt
+                         or "skills/review-cross-repo/SKILL.md" in prompt or "skills/review-merge/SKILL.md" in prompt
+                         or "skills/%s/SKILL.md" % os.environ.get("FAKE_REFUSE") in prompt
+                         or "skills/walkthrough-doc/SKILL.md" in prompt
+                         or ("skills/triage-findings/SKILL.md" in prompt and "Brief mode" in prompt)
+                         or ("skills/walk-review/SKILL.md" in prompt and "Brief mode" in prompt)):
+        if "skills/triage-findings/SKILL.md" in prompt:
+            bump("triage-brief-on-claude")
+        if "skills/walk-review/SKILL.md" in prompt:
+            bump("walk-brief-on-claude")
+        if "skills/walkthrough-doc/SKILL.md" in prompt:
+            bump("doc-on-claude")
+        out = os.path.join(C, "claude-out-%d-%d" % (os.getpid(), time.time() * 1000))
+        fake_exec(out)
+        sys.stdout.write(open(out).read())
+        os.remove(out)
+        return
+    if "-p" not in args and "address-comments/SKILL.md" in prompt:
+        fake_address()
+        return
+    if "-p" not in args and "triage-findings/SKILL.md" in prompt:
+        bump("triage-on-claude")
+        fake_session()
+        return
+    if "-p" not in args and "walk-review/SKILL.md" in prompt:
+        bump("walk-on-claude")
+        fake_session()
+        return
+    if "-p" not in args and "ui-review/SKILL.md" in prompt:
+        fake_ui_review()
+        return
+    if "-p" not in args:
+        open(os.path.join(C, "plan-prompt"), "w").write(("RESUME " if "--resume" in args else "") + prompt)
+        bump("plan")
+        write(os.path.join(task, "plan.md"), "Plan", {
+            "plan": "plan", "acceptance_criteria": PLAN_CRITERIA,
+            "open_decisions": [{"id": "Q1", "question": "Round?", "recommended": "round half up", "kind": "behaviour",
+                                                "answer": os.environ.get("FAKE_PLAN_ANSWER")}],
+            "test_scenarios": PLAN_SCENARIOS,
+            "linked_worktrees": [p for p in os.environ.get("FAKE_PLAN_LINK", "").split(os.pathsep) if p]})
+        plan_sections(os.path.join(task, "plan.md"))
+        if os.environ.get("FAKE_PLAN_QUESTIONS"):
+            # A plan grouped by the four questions: the intended answer to each, and each criterion's and scenario's.
+            plan_md = os.path.join(task, "plan.md")
+            text = open(plan_md).read()
+            data = json.loads(re.findall(r"```json\n(.*?)\n```", text, re.S)[-1])
+            data.update({"intended": {"behaves": "An empty list averages to 0.", "looks": "Unchanged.",
+                                      "feels": "Unchanged.", "rules": "The average of no numbers is 0, not NaN."},
+                         "acceptance_criteria": [
+                             {"id": "A1", "text": "The average of an empty list is 0.", "question": "rules"},
+                             {"id": "A2", "text": "Other averages are unchanged.", "question": "behaves"}],
+                         "test_scenarios": [{"id": "T1", "name": "average", "question": "behaves", "proves": ["A2"]},
+                                            {"id": "T2", "name": "empty", "question": "rules", "proves": ["A1"]}]})
+            open(plan_md, "w").write(text[:text.rindex("```json")] + "```json\n%s\n```\n" % json.dumps(data))
+        if "plan-review.md" in prompt and not os.environ.get("FAKE_PLAN_NOEDIT"):
+            with open(os.path.join(task, "plan.md"), "a") as f:
+                f.write("\n## Plan review responses\n- **PLAN-1:** changed: round %d\n" % bump("plan-revision"))
+        return
+    if "bug review" in prompt:
+        bump("review-bugs")
+        barrier()
+        scope = linked_scope()
+        open(os.path.join(C, "review-bugs-last-prompt"), "w").write(prompt)
+        if scope:
+            open(os.path.join(C, "review-bugs-%s-cwd" % scope), "w").write(os.getcwd())
+        time.sleep(sleep)
+        out = re.search(r"to (\S+review-bugs(?:@\S+)?\.md)", prompt).group(1)
+        write(out, "Bugs", {"review": "review-bugs", "findings": delta_findings("review-bugs", "BUG") if DELTA else [
+            {"id": "BUG-1", "file": scope + ":client.py" if scope else "calc.js", "line": 2, "severity": "high",
+             "title": "off by one"}]})
+        return
+    if "- Mode: resolve-conflicts" in prompt:
+        fake_resolve()
+        return
+    if "- Mode: test" in prompt:
+        bump("test")
+        open(os.path.join(C, "test-last-prompt"), "w").write(prompt)
+        open(os.path.join(C, "test-last-args"), "w").write(" ".join(args[:-1]))
+        suite = re.search(r"flow copied the worktree as it is now \(without \.git\) to (\S+): install", prompt)
+        if suite:
+            # No stack: the project's own tests, mapped to the scenarios they cover, and the run as one item.
+            src = suite.group(1)
+            open(os.path.join(C, "test-suite-copy"), "w").write("\n".join(sorted(
+                os.path.relpath(os.path.join(d, f), src) for d, dirs, files in os.walk(src) for f in files)))
+            scenarios = [
+                {"id": "T1", "name": "average", "result": "pass", "via": "suite", "did": "pytest tests/test_calc.py",
+                 "expected": "the average", "actual": "2 passed", "screenshots": [], "steps": [], "states_seen": []},
+                {"id": "T2", "name": "empty", "result": "untestable", "via": "", "did": "", "expected": "",
+                 "actual": "", "note": "no test covers it, and there is no app to run", "screenshots": []},
+                {"id": "X1", "name": "the project's tests", "result": "pass", "via": "suite", "did": "pytest",
+                 "expected": "every test passes", "actual": "12 passed", "screenshots": [], "steps": [],
+                 "states_seen": []}]
+            write(after("- Write test-report.md to:"), "Tests", {"report": "test-report", "scenarios": scenarios,
+                                                                  "has_app": bool(os.environ.get("FAKE_HAS_APP"))})
+            return
+        shots = after("- Screenshots folder:")
+        if os.environ.get("FAKE_TEST_STOP"):
+            open(os.path.join(shots, "T1-0-setup.png"), "w").write("png")
+            open(re.search(r"^- Progress file \([^\n]*\): (\S+)$", prompt, re.M).group(1), "w").write("set up flow-test-fixture\n")
+            return
+        if shots:
+            open(os.path.join(shots, "T1-1-end.png"), "wb").write(png_bytes())
+            if os.environ.get("FAKE_BEFORE_SHOTS"):
+                open(os.path.join(shots, "T1-1-before-default.png"), "wb").write(png_bytes())
+        videos = after("- Videos folder:")
+        if videos and os.environ.get("FAKE_REAL_MEDIA"):
+            # A real two-second recording, for an app's evidence view; ffmpeg, when installed, cuts it to an mp4.
+            shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "stand-in-video.webm"), os.path.join(videos, "T1.webm"))
+        elif videos:
+            # Not a real recording: flow cannot cut it, so it keeps it as recorded.
+            open(os.path.join(videos, "T1.webm"), "w").write("webm")
+        only = re.search(r"^- Only these scenarios: ([A-Z0-9, ]+)\.", prompt, re.M)
+        keep = lambda scenarios: [s for s in scenarios if not only or s["id"] in only.group(1).split(", ")]
+        if only:
+            open(os.path.join(C, "test-only"), "w").write(only.group(1))
+        scenarios = keep([
+            {"id": "T1", "name": "average", "result": "pass", "via": "ui", "did": "opened the average page",
+             "expected": "the average", "actual": "the average",
+             "screenshots": ["test-shots/T1-1-end.png", "test-shots/never-taken.png"],
+             "steps": [{"name": "open the average page", "ms": 820}, {"name": "show the average", "ms": 2410}],
+             "states_seen": ["loading", "success"]},
+            {"id": "T2", "name": "empty", "result": os.environ.get("FAKE_T2", "pass"), "note": os.environ.get("FAKE_T2_NOTE", "returned NaN"),
+             "file": "calc.js", "line": 2, "steps": [{"name": "open it with no numbers", "ms": None}],
+             "states_seen": ["empty"]}])
+        # FAKE_T2_FIELDS: more fields for T2, as JSON (`{"proves": ["A1"], "by": "you"}`).
+        for sc in scenarios:
+            if sc["id"] == "T2":
+                sc.update(json.loads(os.environ.get("FAKE_T2_FIELDS") or "{}"))
+        scenarios += keep(added_scenarios())
+        add_checks(scenarios)
+        if os.environ.get("FAKE_BEFORE_SHOTS") and scenarios and scenarios[0]["id"] == "T1":
+            # The same state on the base commit, and one that was never taken.
+            scenarios[0]["before_screenshots"] = ["test-shots/T1-1-before-default.png", "test-shots/never-taken-before.png"]
+        # A card across repositories: each scenario names the apps it exercised, by the names the prompt gives.
+        names = re.search(r"give each scenario `apps`: .*?by these names \(([^)]*)\)", prompt)
+        if names:
+            apps = [a.strip() for a in names.group(1).split(",") if a.strip()]
+            for n, sc in enumerate(scenarios):
+                sc["apps"] = apps if n == 0 else apps[:1]
+        # The logins and values the pass used, beside the scenarios (JSON object of the extra keys).
+        extras = json.loads(os.environ.get("FAKE_TEST_EXTRAS") or "{}")
+        write(after("- Write test-report.md to:"), "Tests", dict({"report": "test-report", "scenarios": scenarios},
+                                                                 **extras))
+        return
+    if "- Mode: review-fix" in prompt:
+        bump("autofix")
+        open(os.path.join(C, "autofix-last-prompt"), "w").write(prompt)
+        ids = [f["id"] for f in json.load(open(after("decide (JSON, with each one's confirmation verdict and evidence):")))]
+        how = os.environ.get("FAKE_AUTOFIX", "")
+        if how == "none":
+            report = {"applied": [], "deferred": [], "rejected": [{"id": i, "reason": "not real"} for i in ids]}
+        else:
+            if how != "bad":
+                open(os.path.join(after("- Worktree:"), "calc.js"), "a").write("// review fix\n")
+                if os.environ.get("FAKE_AUTOFIX_LINKED"):
+                    open(os.path.join(os.environ["FAKE_AUTOFIX_LINKED"], "client.py"), "a").write("# review fix\n")
+            if os.environ.get("FAKE_AUTOFIX_DOC") and "(round 1 of" in prompt:
+                os.makedirs(os.path.join(after("- Worktree:"), "docs"), exist_ok=True)
+                open(os.path.join(after("- Worktree:"), "docs", "guide.md"), "w").write("Set the limit to 10.\n")
+            keep = ids[:-1] if how == "bad" else ids
+            defer = [] if how == "applyall" else keep[:1]
+            outside = keep[1:2] if how == "oos" else []
+            report = {"applied": [{"id": i, "summary": "fixed"} for i in keep if i not in defer + outside],
+                      "deferred": [{"id": i, "reason": "scope"} for i in defer],
+                      "out_of_scope": [{"id": i, "reason": "predates the change"} for i in outside], "rejected": []}
+        write(after("Write autofix-report.md to:"), "Review fixes", dict(report, report="review-fix"))
+        return
+    if "Mode: verify" in prompt:
+        bump("finish")
+        open(os.path.join(C, "finish-last-prompt"), "w").write(prompt)
+        if os.environ.get("FAKE_FINISH_EDITS"):
+            open(os.path.join(after("- Worktree:"), "calc.js"), "a").write("// edited by finish\n")
+        failing = [x for x in os.environ.get("FAKE_FINISH_FAILING", "").split(",") if x]
+        write(after("Write finish-report.md to:"), "Finish", {"report": "finish",
+              "verification": [{"command": "true", "result": "pass"}], "status": "fail" if failing else "pass"})
+        scenarios = [{"id": "T1", "result": "pass"}, {"id": "T2", "result": "pass"}]
+        names = re.search(r"give each scenario `apps`: .*?by these names \(([^)]*)\)", prompt)
+        if names:
+            # A card across repositories: the test pass's scenarios, rerun, each with the apps it exercised.
+            before = {x["id"]: x for x in json.loads(re.findall(r"```json\n(.*?)\n```", open(after(
+                "- Current test report:")).read(), re.S)[-1]).get("scenarios") or []}
+            apps = [a.strip() for a in names.group(1).split(",") if a.strip()]
+            scenarios = [dict(before.get(x["id"], {}), result="pass", apps=apps if n == 0 else apps[:1])
+                         for n, x in enumerate(scenarios)]
+        write(after("Write the updated test-report.md to:"), "Tests", {"report": "test-report", "scenarios": scenarios + [
+            {"id": x, "name": "parallel run", "file": "tests/Makefile", "line": 66, "result": "fail"} for x in failing]})
+        open(after("Write the PR draft to:"), "w").write("# fix(calc): correct average\n\n## Context\nx\n")
+        for name, path in re.findall(r"Write the PR draft for the linked repository (\S+) to: (\S+) ", prompt):
+            open(path, "w").write("# feat(%s): the client side\n\n## Context\ny\n" % name)
+        return
+    n = bump("implement")
+    open(os.path.join(C, "implement-last-prompt"), "w").write(prompt)
+    mode = re.search(r"- Mode: (\S+)", prompt).group(1)
+    open(os.path.join(C, "modes"), "a").write(mode + "\n")
+    time.sleep(sleep)
+    wt = after("- Worktree:")
+    open(os.path.join(wt, "calc.js"), "a").write("// implement attempt %d (%s)\n" % (n, mode))
+    open(os.path.join(wt, "new.js"), "w").write("module.exports = %d;\n" % n)
+    for linked_wt in re.findall(r"Linked repository \S+, part of this change \(plan and implement[^)]*\): worktree (\S+),", prompt):
+        open(os.path.join(linked_wt, "client.py"), "a").write("# the other side (%s)\n" % mode)
+    write(after("- Write deviations.md to:"), "Deviations", {"report": "deviations", "deviations": [], "blocked": False})
+
+
+def fake_resolve():
+    """Resolves the conflicts flow update-base stopped on: each side's lines kept, the branch's first. FAKE_RESOLVE says
+    how it goes wrong instead: markers (left in), delete (the file removed), fail (the agent exits 1)."""
+    n = bump("resolve-conflicts")
+    open(os.path.join(C, "resolve-conflicts-last-prompt"), "w").write(prompt)
+    open(os.path.join(C, "resolve-conflicts-context"), "w").write(open(after("- Conflicts file:")).read())
+    how = os.environ.get("FAKE_RESOLVE", "")
+    if how == "fail":
+        sys.exit(1)
+    wt = re.search(r"- Repository: \S+, worktree (\S+)", prompt).group(1)
+    files = [f.strip() for f in after_line("- Conflicted files:").split(",") if f.strip()]
+    for f in files:
+        path = os.path.join(wt, f)
+        if how == "delete":
+            os.remove(path)
+            continue
+        if how == "markers" or not os.path.exists(path):
+            continue
+        text = open(path).read()
+        text = re.sub(r"<<<<<<< [^\n]*\n(.*?)(?:\|\|\|\|\|\|\| [^\n]*\n.*?)?=======\n(.*?)>>>>>>> [^\n]*\n",
+                      lambda m: m.group(1) + "".join(l for l in m.group(2).splitlines(True) if l not in m.group(1)),
+                      text, flags=re.S)
+        open(path, "w").write(text)
+    write(after("Write conflicts-report.md to:"), "Conflicts", {"report": "conflicts", "files": [
+        {"file": f, "branch": "The change adds its own line.", "base": "The base branch adds a line of its own.",
+         "kept": "Both lines, the change's first."} for f in files], "checks": [], "round": n})
+
+
+def after_line(label):
+    m = re.search(re.escape(label) + r"\s*([^\n]*)", prompt)
+    return m.group(1) if m else ""
+
+
+def fake_codex():
+    if args[0] == "exec" and "--json" in args:
+        foreign_agent("codex")
+    elif args[0] == "exec":
+        fake_exec(args[args.index("-o") + 1])
+    else:
+        fake_session()
+
+
+def as_claude(claude_args):
+    """Runs this stand-in's Claude side in-process on these arguments and returns what it printed (and its exit)."""
+    import contextlib
+    import io
+    global args
+    saved, args = args, claude_args
+    buf = io.StringIO()
+    code = 0
+    try:
+        with contextlib.redirect_stdout(buf):
+            fake_claude()
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        if isinstance(e.code, str):
+            buf.write(e.code + "\n")
+    finally:
+        args = saved
+    return buf.getvalue(), code
+
+
+def as_claude_exec(tmp):
+    """The review stand-in (fake_exec) writing to a scratch file: its text, and its exit (a refusal exits)."""
+    try:
+        fake_exec(tmp)
+        code = 0
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else 1
+        if isinstance(e.code, str):
+            return e.code, code
+    text = open(tmp).read() if os.path.exists(tmp) else ""
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    return text, code
+
+
+def foreign_agent(tool):
+    """Codex (`codex exec --json`, `exec resume`/`fork`) or Gemini (`gemini --output-format stream-json`) running
+    one of Flow's steps: the Claude stand-in does the work, and what it said comes out in that tool's own event
+    format. A conversation's turns (no "unattended" in the first prompt) answer as Claude's turns do. Its own session
+    ids map to the Claude stand-in's in $C/<tool>-threads.json; each run's arguments go to $C/<tool>-agent-args."""
+    import uuid
+    path = os.path.join(C, "%s-threads.json" % tool)
+    threads = json.load(open(path)) if os.path.exists(path) else {}
+    native = None
+    if tool == "codex" and args[1] in ("resume", "fork"):
+        native = args[-2]
+    elif tool == "gemini" and "--resume" in args:
+        native = args[args.index("--resume") + 1]
+    if native and native not in threads:
+        print(json.dumps({"type": "error", "message": "no session %s" % native}))
+        sys.exit(1)
+    fork = tool == "codex" and args[1] == "fork"
+    entry = threads.get(native) or {"sid": str(uuid.uuid4()),
+                                    "turn": "unattended" not in prompt and "Mode: " not in prompt.split("\n", 1)[0]}
+    thread = native if native and not fork else str(uuid.uuid4())
+    threads[thread] = entry
+    json.dump(threads, open(path, "w"))
+    n = bump("%s-agent" % tool)
+    with open(os.path.join(C, "%s-agent-args" % tool), "a") as f:
+        f.write(json.dumps({"n": n, "args": args, "env": {k: os.environ.get(k) for k in (
+            "GEMINI_CLI_SYSTEM_SETTINGS_PATH",) if os.environ.get(k)}, "prompt": prompt[:400]}) + "\n")
+    start = ["--resume", entry["sid"]] if native else ["--session-id", entry["sid"]]
+    review = re.search(r"skills/(review-(?:security|conventions|impact|usability|robustness|maintainability|"
+                       r"integration)|simplicity-gate)/SKILL\.md", prompt)
+    mode = re.search(r"- Mode: (\S+)", prompt)
+    with open(os.path.join(C, "%s-agent-steps" % tool), "a") as f:
+        f.write("%s\n" % (mode.group(1) if mode else review.group(1) if review else
+                          "second-bug-review" if "second bug review" in prompt else "turn" if entry["turn"] else "other"))
+    lane = "a review lane the person added" in prompt
+    if not entry["turn"] and (review or lane or "second bug review" in prompt) and "- Mode: review-fix" not in prompt:
+        # One of the reviews made for Codex: the review stand-in writes its report, and that is the final message.
+        tmp = os.path.join(C, "%s-review-%d-%d" % (tool, os.getpid(), n))
+        out, code = as_claude_exec(tmp)
+        events = [{"type": "assistant", "message": {"content": [{"type": "text", "text": out}]}}] if out else []
+    elif entry["turn"]:
+        out, code = as_claude(["-p"] + start + ["--output-format", "stream-json", "--verbose",
+                                                "--include-partial-messages", prompt])
+        events = [json.loads(l) for l in out.splitlines() if l.strip().startswith("{")]
+    else:
+        out, code = as_claude(["-p"] + start + ["--output-format", "text", prompt])
+        events = [{"type": "assistant", "message": {"content": [{"type": "text", "text": out}]}}] if out.strip() else []
+    if code:
+        if tool == "codex":
+            print(json.dumps({"type": "thread.started", "thread_id": thread}))
+            print(json.dumps({"type": "turn.failed", "error": {"message": out.strip() or "failed"}}))
+        else:
+            print(json.dumps({"type": "result", "status": "error", "error": {"message": out.strip() or "failed"}}))
+        sys.stderr.write(out)
+        sys.exit(code)
+    last = ""
+    if tool == "codex":
+        print(json.dumps({"type": "thread.started", "thread_id": thread}))
+        print(json.dumps({"type": "turn.started"}))
+    else:
+        print(json.dumps({"type": "init", "session_id": thread, "model": "stand-in"}))
+    for ev in events:
+        for c in (ev.get("message") or {}).get("content") or [] if ev.get("type") in ("assistant", "user") else []:
+            if c.get("type") == "text":
+                last = c["text"]
+                print(json.dumps({"type": "item.completed", "item": {"id": "m%d" % n, "type": "agent_message",
+                                                                    "text": c["text"]}}) if tool == "codex" else
+                      json.dumps({"type": "message", "role": "assistant", "content": c["text"], "delta": True}))
+            elif c.get("type") == "tool_use":
+                print(json.dumps({"type": "item.started", "item": {"id": c["id"], "type": "command_execution",
+                                                                  "command": json.dumps(c.get("input"))}})
+                      if tool == "codex" else json.dumps({"type": "tool_use", "tool_name": "read_file", "tool_id": c["id"],
+                                                          "parameters": c.get("input") or {}}))
+            elif c.get("type") == "tool_result":
+                print(json.dumps({"type": "item.completed", "item": {"id": c["tool_use_id"], "type": "command_execution",
+                                                                    "aggregated_output": str(c.get("content")),
+                                                                    "exit_code": 1 if c.get("is_error") else 0}})
+                      if tool == "codex" else json.dumps({"type": "tool_result", "tool_id": c["tool_use_id"],
+                                                          "status": "error" if c.get("is_error") else "success",
+                                                          "output": str(c.get("content"))}))
+    if tool == "codex":
+        print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}))
+        if "-o" in args:
+            open(args[args.index("-o") + 1], "w").write(last)
+    else:
+        print(json.dumps({"type": "result", "status": "success", "stats": {"duration_ms": 10}}))
+
+
+def fake_gemini():
+    if "--version" in args:
+        print("0.0.0-stand-in")
+        return
+    foreign_agent("gemini")
+
+
+DELTA = re.search(r"Scope: only the fixes of review-fix round (\d+)", prompt)
+
+
+def delta_findings(skill, prefix):
+    """In a review of one fix round's fixes (FAKE_DELTA=new): review-robustness finds one new problem per round
+    while the round is below FAKE_DELTA_UNTIL, and review-bugs rephrases its first-round finding."""
+    rnd = int(DELTA.group(1))
+    bump("delta-" + skill)
+    open(os.path.join(C, "delta-%s-prompt" % skill), "w").write(prompt)
+    if os.environ.get("FAKE_DELTA") != "new":
+        return []
+    if skill == "review-bugs":
+        return [{"id": "BUG-1", "file": "calc.js", "line": 2, "severity": "high", "title": "off-by-one error"}]
+    if skill == "review-robustness" and rnd < int(os.environ.get("FAKE_DELTA_UNTIL", "99")):
+        return [{"id": "ROB-1", "file": "calc.js", "line": 3, "severity": "medium",
+                 "title": "fix stops halfway in round %d" % rnd}]
+    return []
+
+
+def linked_scope():
+    """The linked repository a per-repository review run covers, or "" for this worktree's run (or no scope)."""
+    m = re.search(r"- Your scope: the linked repository (\S+?):", prompt)
+    return m.group(1) if m else ""
+
+
+def fake_exec(out):
+    """An unattended review-side step (gate, review, confirmation, or prefetched brief) writing its final message to out."""
+    task = after("- Task folder:")
+    if "second bug review" in prompt:
+        bump("review-bugs-codex")
+        barrier()
+        scope = linked_scope()
+        open(os.path.join(C, "review-bugs-codex-last-prompt"), "w").write(prompt)
+        if DELTA:
+            bump("delta-review-bugs-codex")
+            open(os.path.join(C, "delta-review-bugs-codex-prompt"), "w").write(prompt)
+        write(out, "Open review", {"review": "review-bugs-codex", "findings": [] if DELTA else [
+            {"id": "CDX-1", "file": scope + ":client.py" if scope else "calc.js", "line": 2, "severity": "medium",
+             "title": "an empty input is treated as a final answer"}]})
+        return
+    if "a review lane the person added" in prompt:
+        # A lane of the person's own (bin/flow bugs_prompt lane=): one finding, with the prefix it was given.
+        name = re.search(r'called "([^"]+)"', prompt).group(1)
+        prefix = re.search(r"with ID prefix (LN[A-Z]+)", prompt).group(1)
+        bump("review-lane")
+        open(os.path.join(C, "review-lane-last-prompt"), "w").write(prompt)
+        write(out, "Review lane: %s" % name, {"review": "lane", "findings": [] if DELTA else [
+            {"id": prefix + "-1", "file": "calc.js", "line": 1, "severity": "medium",
+             "title": "the new code misses what the %s lane looks for" % name}]})
+        return
+    skill = re.search(r"skills/([a-z-]+)/SKILL\.md", prompt).group(1)
+    if skill == "review-merge":
+        bump(skill)
+        open(os.path.join(C, "review-merge-last-prompt"), "w").write(prompt)
+        merge = re.search(r"Check the merge `(\w+)`", prompt).group(1)
+        found = [] if os.environ.get("FAKE_MERGE_FINDINGS") == "0" else [
+            {"id": "MRG-1", "file": "docs.md", "line": 1, "severity": "high",
+             "title": "the docs still describe the old rule the base branch replaced"}]
+        write(out, "Merge check", {"review": "review-merge", "merge": merge, "findings": found})
+        return
+    if skill == "confirm-findings":
+        bump(skill)
+        open(os.path.join(C, "confirm-findings-last-prompt"), "w").write(prompt)
+        if os.environ.get("FAKE_CONFIRM_FAIL"):
+            sys.exit(1)
+        source = after("Check every candidate in")
+        candidates = json.load(open(source))
+        verdicts = json.loads(os.environ.get("FAKE_CONFIRM_VERDICTS", "{}"))
+        checks = [{"id": f["id"], "verdict": verdicts.get(f["id"], "valid"),
+                   "evidence": "checked caller validation at calc.js:2"} for f in candidates]
+        unlabeled = os.environ.get("FAKE_CONFIRM_KIND") == "none"
+        kinds = {} if unlabeled else json.loads(os.environ.get("FAKE_CONFIRM_KIND", "{}"))
+        fixes = "\"Findings about fixes\" section applies" in prompt
+        for c in checks:
+            if not unlabeled:
+                c["kind"] = kinds.get(c["id"], "defect")
+            if fixes and c["verdict"] == "valid" and not os.environ.get("FAKE_CONFIRM_NO_RAISE"):
+                c["raise_on_fix"] = "breaks_working: the fix changed what calc.js:2 returns"
+            c.update(json.loads(os.environ.get("FAKE_CONFIRM_FOLD", "{}")).get(c["id"], {}))
+        if os.environ.get("FAKE_CONFIRM_MISSING") and "-retry" not in source:
+            checks = checks[:-1]
+        write(out, "Finding confirmation", {"confirmation": "findings", "checks": checks})
+        return
+    if "Brief mode" in prompt and skill == "triage-findings":
+        bump("triage-brief")
+        open(os.path.join(C, "triage-brief-prompts"), "a").write(re.search(r"finding (\S+) \((\d+/\d+) in triage order\)", prompt).group(0) + "\n")
+        open(out, "w").write("prepared check\n")
+        return
+    if "Brief mode" in prompt:
+        bump("walk-brief")
+        m = re.search(r"chapter (\d+/\d+) of the walk, (G\d+)", prompt)
+        open(os.path.join(C, "brief-prompts"), "a").write(m.group(0) + "\n")
+        open(out, "w").write("chapter %s\n" % m.group(2))
+        return
+    if skill == "walkthrough-doc" and "Part: follow-up assessment" in prompt:
+        bump("followup-assess")
+        ledger = json.load(open(re.search(r"ledger\): (\S+?)\.\s", prompt).group(1)))
+        diff = open(re.search(r"own changes only: (\S+?)\.\s", prompt).group(1)).read()
+        points = [{"id": p["id"], "status": "addressed", "what_changed": "Fixed as asked.", "reason": "The code now does it.",
+                   "refs": ["calc.js:1"], "parts": ["G1"] if "calc.js" in diff else []} for p in ledger["points"][:1]]
+        open(out, "w").write(json.dumps({"points": points, "other_changes": [
+            {"summary": "Renamed a helper.", "concern": "", "refs": []}]}) + "\n")
+        return
+    if skill == "walkthrough-doc" and "Part: check the follow-up assessment" in prompt:
+        bump("followup-check")
+        issues = [{"kind": "wrong", "claim": "D1 addressed", "evidence": "calc.js:1", "fix": "partly"}] \
+            if os.environ.get("FAKE_FU_ISSUES") else []
+        open(out, "w").write(json.dumps({"check": "doc", "claims_checked": 2, "issues": issues}) + "\n")
+        return
+    if skill == "walkthrough-doc" and "Part: revise the follow-up assessment" in prompt:
+        bump("followup-revise")
+        path = re.search(r"The assessment: (\S+?)\.\s", prompt).group(1)
+        data = json.loads(open(path).read())
+        for v in data["points"][:1]:
+            v["status"] = "partly"
+        open(out, "w").write(json.dumps(data) + "\n")
+        return
+    if skill == "walkthrough-doc" and "Part: update " in prompt:
+        key = re.search(r"Part: update (\S+),", prompt).group(1)
+        bump("doc-update")
+        open(os.path.join(C, "doc-update-keys"), "a").write(key + "\n")
+        seen = json.loads(open(re.search(r"The follow-up assessment for this round: (\S+?)\.\s", prompt).group(1)).read())
+        open(os.path.join(C, "doc-update-seen"), "a").write("%s %s\n" % (key, seen["points"][0]["status"]))
+        edits = {"edits": [], "summary": []}
+        if key == "G1":
+            edits = {"edits": [{"op": "replace", "find": "Chapter G1 explains", "reason": "The fix for D1.", "points": ["D1"],
+                                "text": "Chapter G1 explains `calc.js:1`, now with the fix."},
+                               {"op": "replace", "find": "no such text anywhere", "text": "x", "reason": "stale"}],
+                     "summary": ["Now covers the fix."]}
+        open(out, "w").write("Updating %s.\n\n```json\n%s\n```\n" % (key, json.dumps(edits)))
+        return
+    if skill == "walkthrough-doc" and "as edits, following the skill's Revision section" in prompt:
+        bump("doc-revise")
+        current = open(re.search(r"The part as it is: (\S+?)\.\s", prompt).group(1)).read()
+        claim = "A claim kept for the reader (not confirmed in the code)."
+        edits = [] if claim in current else [{"op": "insert_after", "find": current.strip().split("\n")[0][:30],
+                                              "text": claim, "reason": "Codex could not confirm it.", "points": []}]
+        open(out, "w").write(json.dumps({"edits": edits, "summary": []}) + "\n")
+        return
+    if skill == "walkthrough-doc" and "Part: check " in prompt:
+        key = re.search(r"Part: check (\S+),", prompt).group(1)
+        bump("doc-check")
+        open(os.path.join(C, "doc-check-keys"), "a").write(key + (" scoped" if "Follow-up round check" in prompt else "") + "\n")
+        open(os.path.join(C, "doc-check-args"), "a").write(" ".join(sys.argv[2:-1]) + "\n")
+        issues = [{"kind": "unsupported", "claim": "explains", "evidence": "none found", "fix": "drop it"}] if key == "G1" else []
+        open(out, "w").write("```json\n%s\n```\n" % json.dumps({"check": "doc", "part": key, "claims_checked": 3, "issues": issues}))
+        return
+    if skill == "walkthrough-doc" and "Part: revise " in prompt:
+        bump("doc-revise")
+        key = re.search(r"Part: revise (\S+),", prompt).group(1)
+        current = open(re.search(r"The part as written: (\S+?)\.\s", prompt).group(1)).read().strip()
+        claim = "A claim kept for the reader (not confirmed in the code)."
+        body = current if claim in current else current + "\n\n" + claim
+        if os.environ.get("FAKE_DOC_ITEMS") and DOC_DISPUTES[0] not in body:
+            body += "\n\n" + "\n\n".join(DOC_DISPUTES)
+        open(out, "w").write("Codex's check holds up, so %s is rewritten below.\n\n<part>\n%s\n</part>\n" % (key, body))
+        return
+    if skill == "walkthrough-doc" and "Part: anchor" in prompt:
+        bump("doc-anchor")
+        open(os.path.join(C, "doc-anchor-prompt"), "w").write(prompt)
+        # A test sets the answer in its counter folder (anchor.json), since the service's agents share one env.
+        given = os.path.join(C, "anchor.json")
+        found = json.load(open(given)) if os.path.exists(given) else {"file": "calc.js", "line": 2, "why": "the changed line"}
+        open(out, "w").write("```json\n%s\n```\n" % json.dumps(found))
+        return
+    if skill == "walkthrough-doc" and "Part: the illustrations" in prompt:
+        bump("doc-illustrate")
+        shots = re.findall(r"^- (\S+\.(?:png|jpg))$", prompt, re.M)
+        placed = [{"part": "G1", "shot": shots[0], "after": "Chapter G1 explains", "caption": "What to notice."},
+                  {"part": "surface", "shot": shots[0], "after": "The surface section.", "caption": "The average shown.",
+                   "screen": "S1", "state": "after"},
+                  {"part": "G1", "shot": "../escape.png", "after": "x", "caption": "outside the task folder"}]
+        placed += [{"part": "surface", "shot": s, "after": "The surface section.", "caption": "The average before.",
+                    "screen": "S1", "state": "before"} for s in shots if "-before-" in s]
+        open(out, "w").write(json.dumps({"illustrations": placed}) + "\n")
+        return
+    if skill == "walkthrough-doc":
+        section = re.search(r"Part: the (\w+) section,", prompt)
+        part = ("outline" if "Part: the outline" in prompt else "overview" if "Part: the overview" in prompt
+                else "testing" if "Part: the manual tests" in prompt else section.group(1) if section else "chapter")
+        bump("doc-" + part)
+        if part == "chapter" and os.environ.get("FAKE_DOC_FAIL"):
+            sys.exit(1)
+        if part == "outline":
+            manifest = json.loads(re.findall(r"```json\n(.*?)\n```", open(os.path.join(task, "manifest.md")).read(), re.S)[-1])
+            groups = [{"id": "G1", "title": "The change", "files": [f["path"] for f in manifest["files"]]}]
+            open(out, "w").write("Writing the outline now.\n\n<part>\n# Walk outline\n\nThe story of the change.\n\n"
+                                 "1. **G1: The change**: all of it.\n\n```json\n%s\n```\n</part>\n"
+                                 % json.dumps({"outline": "walk", "groups": groups}))
+        elif part == "testing":
+            open(out, "w").write("<part>\n1. Open the average page and check the number.\n</part>\n")
+        elif part == "overview":
+            open(out, "w").write("### What this change does\n\nOverview of the change.\n")
+        elif part in ("surface", "flows", "rules", "underneath", "feel", "risk", "raise"):
+            if part == "feel":
+                open(os.path.join(C, "doc-feel-prompt"), "w").write(prompt)
+            # Contract, Rules and Feel end with the JSON block the skill gives each.
+            block = UNDERNEATH if part == "underneath" and os.environ.get("FAKE_UNDERNEATH") else PART_DATA.get(part)
+            if part == "raise" and os.environ.get("FAKE_DOC_ITEMS"):
+                open(out, "w").write("<part>\n%s</part>\n" % DOC_RAISE)
+                return
+            open(out, "w").write("<part>\n### About %s\n\nThe %s section.\n%s</part>\n" % (
+                part, part, "\n```json\n%s\n```\n" % json.dumps(block) if block else ""))
+        else:
+            gid = (re.search(r"chapter \d+ of \d+, (G\d+)", prompt) or re.search(r"chapter (G\d+)", prompt)).group(1)
+            open(out, "w").write("Writing chapter %s now; I've read the code.\n\n<part>\nChapter %s explains `calc.js:1`.\n</part>\n\nDone." % (gid, gid))
+        return
+    n = bump(skill)
+    barrier()
+    if skill == os.environ.get("FAKE_SLOW") and os.environ.get("FAKE_SLOW_UNTIL"):
+        # Slow until the test says so (the file exists), FAKE_SLOW_SECS at most: a test that needs this review still
+        # running does not depend on how fast the Mac is.
+        deadline = time.time() + float(os.environ.get("FAKE_SLOW_SECS", "120"))
+        while not os.path.exists(os.environ["FAKE_SLOW_UNTIL"]) and time.time() < deadline:
+            time.sleep(0.1)
+    else:
+        time.sleep(float(os.environ.get("FAKE_SLOW_SECS", "0")) if skill == os.environ.get("FAKE_SLOW") else sleep)
+    prefix = {"simplicity-gate": "SIM", "review-security": "SEC", "review-conventions": "CON", "review-impact": "IMP", "review-usability": "UX",
+              "review-robustness": "ROB", "review-maintainability": "QUA", "review-integration": "INT", "review-writing": "WRT",
+              "review-cross-repo": "XR"}[skill]
+    if kind == "codex" and skill == os.environ.get("FAKE_REFUSE"):
+        sys.exit("ERROR: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.")
+    if skill == "review-writing":
+        open(os.path.join(C, "writing-prompt"), "w").write(prompt)
+    scope, scoped = linked_scope(), "- Your scope:" in prompt
+    if scoped:
+        open(os.path.join(C, "scoped-%s" % (scope or "main")), "a").write(skill + "\n")
+    if skill == "review-cross-repo":
+        open(os.path.join(C, "cross-repo-prompt"), "w").write(prompt)
+    data = {"review": skill, "findings": [{"id": prefix + "-1", "file": scope + ":client.py" if scope else "calc.js",
+                                           "line": 1, "severity": "low", "title": "x"}]}
+    if skill == "simplicity-gate":
+        failing = n <= int(os.environ.get("FAKE_GATE_FAILS", "0"))
+        data = {"review": skill, "verdict": "fail" if failing else "pass", "findings": [
+            {"id": "SIM-1", "file": "new.js", "line": 1, "severity": "medium", "title": "reimplements helper"}] if failing else []}
+    if skill == "review-impact":
+        data["suites"] = [{"command": "true", "why": "x"}]
+    if skill == "review-integration":
+        open(os.path.join(C, "integration-prompt"), "a").write(prompt + "\n=====\n")
+        if "none matched" in prompt:
+            data["findings"] = []
+    if DELTA:
+        data["findings"] = delta_findings(skill, prefix)
+    manifest = json.loads(re.findall(r"```json\n(.*?)\n```", open(os.path.join(task, "manifest.md")).read(), re.S)[-1])
+    files = [f["path"] for f in manifest["files"]]
+    if scoped:
+        files = [f for f in files if f.startswith(scope + ":")] if scope else [f for f in files if ":" not in f]
+    if skill == os.environ.get("FAKE_GAP") and (os.environ.get("FAKE_GAP_STICKY") or "left these manifest files out" not in prompt):
+        files = files[:-1]
+    if "left these manifest files out" in prompt:
+        open(os.path.join(C, "gap-prompt"), "w").write(prompt)
+    data["files_reviewed"] = [{"path": f, "note": "checked"} for f in files]
+    if skill == "review-cross-repo":
+        # The seam ledger (skills/review-cross-repo): one place each side, one that agrees and one that does not.
+        # A place in each repository (this worktree's first, then each linked one's), and a seam for every pair.
+        first = {}
+        for f in files:
+            first.setdefault(f.split(":")[0] if ":" in f else "", f)
+        places = list(first.values()) or ["calc.js"]
+        if len(places) < 2:
+            places.append("cli:client.py")
+        pairs = [(a, b) for i, a in enumerate(places) for b in places[i + 1:]]
+        # Each seam in one plain sentence naming both sides, and the mismatch's finding saying what disagrees, as the
+        # skill asks; a place without a prefix is this worktree's repository ("core" in the live harness).
+        name = lambda place: place.split(":")[0] if place.count(":") else "core"  # noqa: E731
+        ledger = "## Seam ledger\n\n" + "".join(
+            "- `%s:1` and `%s:1`: What %s sends to start a sign-in is what %s accepts: **OK**\n"
+            % (a, b, name(b), name(a)) for a, b in pairs) + (
+            "- `%s:2` <-> `%s:1`: How long a sign-in code lasts, as %s sends it and %s reads it: **Mismatch: XR-1**\n\n"
+            % (pairs[0] + (name(pairs[0][0]), name(pairs[0][1]))))
+        data["findings"][0]["title"] = "Sign-in codes last minutes on %s; %s reads `expires_in` as seconds" % (
+            name(pairs[0][0]), name(pairs[0][1]))
+        write(out, "Review", data)
+        text = open(out).read()
+        open(out, "w").write(text.replace("## Findings", ledger + "## Findings", 1))
+        return
+    marker = os.path.join(C, "malformed-" + skill)
+    if skill == os.environ.get("FAKE_MALFORMED") and (os.environ.get("FAKE_MALFORMED_STICKY") or not os.path.exists(marker)):
+        open(marker, "w").close()
+        open(out, "w").write("# Review\n\n## Findings\n\n### %s-1: x\n- **Where:** `calc.js:1`\n" % prefix)
+        return
+    write(out, "Review", data)
+
+
+def fake_session():
+    """An interactive walk or triage session."""
+    task = after("- Task folder:")
+    if "triage-findings/SKILL.md" in prompt:
+        bump("triage")
+        open(os.path.join(C, "triage-last-prompt"), "w").write(prompt)
+        time.sleep(float(os.environ.get("FAKE_TRIAGE_SLEEP", "0")))
+        notes = after("- Progress file (create or update it):")
+        ids = re.findall(r"^### ([A-Z]+-\d+) ", open(os.path.join(task, "findings.md")).read(), re.M)
+        if os.environ.get("FAKE_TRIAGE_PARTIAL") == "1":
+            ids = ids[:1]
+        decisions = [{"id": i, "decision": "comment" if n == 0 else "drop", "file": "calc.js", "line": 2,
+                      "note": "real problem", "reason": "false positive", "verdict": "valid"} for n, i in enumerate(ids)]
+        # FAKE_TRIAGE_RAISE="2,12,0": the first findings are raised at those calc.js lines; 0 means no file.
+        for n, line in enumerate(int(x) for x in os.environ.get("FAKE_TRIAGE_RAISE", "").split(",") if x):
+            decisions[n].update(decision="ask" if n == 1 else "comment", file="calc.js" if line else None,
+                                line=line or None)
+        write(notes, "Triage", {"triage": "triage", "complete": not os.environ.get("FAKE_TRIAGE_PARTIAL"), "decisions": decisions})
+        return
+    bump("walk")
+    open(os.path.join(C, "walk-last-prompt"), "w").write(prompt)
+    notes = after("- Progress file (create or update it):")
+    manifest = json.loads(re.findall(r"```json\n(.*?)\n```", open(os.path.join(task, "manifest.md")).read(), re.S)[-1])
+    files = [f["path"] for f in manifest["files"]]
+    outline = after("Outline file for this version of the code:").rstrip(".")
+    if not os.path.exists(outline):
+        groups = [{"id": "G%d" % i, "title": "chapter %d" % i, "files": [f]} for i, f in enumerate(files, 1)]
+        write(outline, "Walk outline", {"outline": "walk", "groups": groups})
+    until = os.environ.get("FAKE_WALK_UNTIL_BRIEFS")
+    if until:
+        # Open until flow has kept that many prepared chapters (FAKE_WALK_SLEEP at most), however slowly a loaded Mac
+        # writes them, then a moment more, in which one beyond those (started with them) would be kept too.
+        deadline = time.time() + float(os.environ.get("FAKE_WALK_SLEEP", "120"))
+        kept = lambda: len(glob.glob(os.path.join(task, "walk-briefs", "*", "*.md")))
+        while kept() < int(until) and time.time() < deadline:
+            time.sleep(0.1)
+        time.sleep(1.5)
+    else:
+        time.sleep(float(os.environ.get("FAKE_WALK_SLEEP", "0")))
+    ids = []
+    for f in glob.glob(os.path.join(task, "review-*.md")):
+        if not re.search(r"\.\d+\.md$", f):
+            ids += [x["id"] for x in json.loads(re.findall(r"```json\n(.*?)\n```", open(f).read(), re.S)[-1])["findings"]]
+    open(os.path.join(C, "walk-prompts"), "a").write(("RESUME" if "already in progress" in prompt else "NEW") + "\n")
+    if "Mode: review" in prompt:
+        ids = re.findall(r"^### ([A-Z]+-\d+) ", open(os.path.join(task, "findings.md")).read(), re.M)
+        decisions = [{"id": i, "decision": "raise" if n == 0 else "skip", "file": "calc.js", "line": 2,
+                      "note": "loop bound reads past the end", "reason": "fine"} for n, i in enumerate(sorted(ids))]
+        write(notes, "Walkthrough notes", {"walk": "walkthrough", "complete": True, "files_covered": files, "decisions": decisions})
+        return
+    partial = os.environ.get("FAKE_WALK_PARTIAL") == "1"
+    write(notes, "Walkthrough notes", {"walk": "walkthrough", "complete": not partial,
+          "files_covered": files[:1] if partial else files,
+          "decisions": [] if partial else [{"id": i, "decision": "fix", "instruction": "do it"} for i in ids]})
+
+
+def png_bytes(width=64, height=40, rgb=(56, 189, 248)):
+    """A real PNG of one colour, so a screenshot opens in an image viewer."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+    rows = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def fake_chrome():
+    """A headless Chrome's debugging port: answers /json/version until it is stopped."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    port = int(next(a.split("=", 1)[1] for a in args if a.startswith("--remote-debugging-port=")))
+    open(os.path.join(C, "chrome-args"), "w").write(json.dumps(args))
+    bump("chrome")
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"Browser": "StandIn/1.0", "webSocketDebuggerUrl": "ws://127.0.0.1:%d/devtools/browser/x"
+                               % port}).encode()
+            self.send_response(200 if self.path == "/json/version" else 404)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+
+
+{"gh": fake_gh, "claude": fake_claude, "chrome": fake_chrome, "codex": fake_codex, "gemini": fake_gemini, "flow-stack": fake_flow_stack, "curl": fake_curl,
+ "pbcopy": fake_pbcopy}[kind]()

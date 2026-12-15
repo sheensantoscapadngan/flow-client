@@ -1,0 +1,913 @@
+// A DataSource over flow's own service: `flow home start --json` gives {port, token, version}; every /api/ call
+// carries the token. The endpoints follow app/docs/design.md section 3. The token stays in the main process.
+import { toMarkSet, type ReadSeen } from '../shared/readmarks'
+import type { LanesPatch, LanesView } from '../shared/lanes'
+import type { ModelsPatch, ModelsView } from '../shared/models'
+import { runs, settleStops, summarize } from '../shared/logic'
+import { apiError, FLOW_BUSY } from '../shared/errors'
+import { toBranches, toMyTickets, toRepoSearch, type Branches, type MyTickets, type RepoSearch } from '../shared/repos'
+import { toCardRepos } from '../shared/multi'
+import { prRef } from '../shared/review'
+import { toDone, toMerge, type MergeMethod } from '../shared/done'
+import { toWorking } from '../shared/progress'
+import { REPAIR_TASK } from '../shared/machines'
+import type { ActionName, ActionOptions, BatchDecision, BrowserInfo, CardRequest, PrAddition, PrInfo, ReviewRequest, WaitingPr, DecisionChoice, FlowEvent, OwnFinding, ScreenComment, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
+import { toConnections, toLookup, type Connection, type TicketLookup } from '../shared/tickets'
+import { flowRun } from './flow'
+import type { Attachment } from '../shared/chat'
+import type { TryAsk } from '../shared/tryit'
+import type { AppAction, EngineSlot } from '../shared/browser'
+import { cardRecord, historyOf, intoRepo, toRepoRecord, type DecisionRequest, type EvidenceRequest, type RepoRecord } from '../shared/record'
+import { toDraft, type Draft, type DraftAsk } from '../shared/draft'
+import type { CaseOp, CaseResult } from '../shared/tests'
+import type { StepMark, StepUnblock } from '../shared/step'
+import type { RetestAnswer, RetestQueue } from '../shared/retest'
+import type { CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
+import type { PatchEntry } from '../shared/diff'
+import { toRepliesPosted, type RoundReply } from '../shared/rounds'
+import { ServiceUnavailable, type ChatOp, type DataSource, type SessionKind, type Upload } from './datasource'
+import { toCardChat, toCardChats, toRepoChat, toRepoChats, type CardChat, type ChatBrief, type RepoChat } from '../shared/chats'
+import { serviceMachines, type MachinesApi } from './machines'
+import { drop, httpFetch, type HttpInit } from './http'
+import { toAddress, toPosted, type AddressDecision, type AddressView, type FixOptions } from '../shared/address'
+import { inboxPath, toGlance, toInbox, toInboxPreview, type Glance, type Inbox, type InboxPreview } from '../shared/inbox'
+
+export interface Endpoint {
+  port: number
+  token: string
+  version?: string
+}
+
+/** The wait before the next try after `failures` failed connects in a row: 2 s, doubling, at most 30 s. */
+export function connectBackoff(failures: number): number {
+  return failures <= 0 ? 0 : Math.min(30_000, 2000 * 2 ** (failures - 1))
+}
+
+export class ServiceSource implements DataSource {
+  readonly kind = 'service' as const
+  private ep: Endpoint | null = null
+
+  private connects = 0
+  // One connect at a time, shared by every request that failed together; after it fails, the next waits (connectBackoff)
+  // and the requests in between fail at once with its error, instead of each starting `flow home start`.
+  private connecting: Promise<void> | null = null
+  private failures = 0
+  private retryAt = 0
+  private lastError: Error | null = null
+  /** The service answered `flow home start` as running but too busy to answer its health check. */
+  busy = false
+
+  /** `endpoint`: where the service is when it is not this Mac's flow home (another machine's, through an SSH
+   * forward); `fresh` asks again after the first connect (it restarted, or its token changed). */
+  constructor(private flow: string, private endpoint?: (fresh: boolean) => Promise<Endpoint>) {}
+
+  /** Starts (or finds) the service. Throws ServiceUnavailable when this flow has no app API. Callers at the same time
+   * share one try; after a failed one, callers fail at once with its error until the backoff ends. */
+  connect(): Promise<void> {
+    if (this.connecting) return this.connecting
+    if (Date.now() < this.retryAt && this.lastError) return Promise.reject(this.lastError)
+    const p = this.connectNow().then(
+      () => {
+        this.failures = 0
+        this.retryAt = 0
+        this.lastError = null
+      },
+      (e: Error) => {
+        this.failures++
+        // Another machine's endpoint comes through its SSH connection, which keeps its own backoff and catches up
+        // when it is back (catchup.ts): only this Mac's `flow home start` waits here.
+        if (!this.endpoint) this.retryAt = Date.now() + connectBackoff(this.failures)
+        this.lastError = e
+        throw e
+      }
+    ).finally(() => {
+      if (this.connecting === p) this.connecting = null
+    })
+    this.connecting = p
+    return p
+  }
+
+  private async connectNow(): Promise<void> {
+    if (this.endpoint) {
+      try {
+        this.ep = await this.endpoint(this.connects++ > 0)
+      } catch (e) {
+        throw new ServiceUnavailable(String((e as Error)?.message ?? e))
+      }
+      // Not retried: a forward that does not answer would reconnect forever.
+      const probe = await this.request('/api/machine', {}, false).catch(() => null)
+      drop(probe)
+      if (!probe?.ok) throw new ServiceUnavailable(probe ? `flow's app API answered ${probe.status}` : "Can't reach Flow on that machine.")
+      return
+    }
+    const r = await flowRun(this.flow, ['home', 'start', '--json'])
+    let data: Partial<Endpoint> & { busy?: boolean } = {}
+    try {
+      data = JSON.parse(r.stdout.trim().split('\n').pop() || '{}')
+    } catch {
+      // older flow prints a URL
+    }
+    if (r.code !== 0 || !data.port) throw new ServiceUnavailable(`flow home did not start: ${(r.stderr || r.stdout).trim()}`)
+    if (!data.token) throw new ServiceUnavailable('This flow has no app API yet (flow home gave no token); update flow.')
+    this.ep = { port: data.port, token: data.token, version: data.version }
+    this.busy = Boolean(data.busy)
+    // A busy service is there: its requests answer when they can, and probing it now only adds to the load.
+    if (this.busy) return
+    const probe = await this.request('/api/machine', {}, false)
+    drop(probe)
+    if (!probe.ok) throw new ServiceUnavailable(`flow's app API answered ${probe.status}`)
+  }
+
+  /** Every call to flow home; a caller that does not read the answer's body drops it (http.ts says why). */
+  private async request(path: string, init: HttpInit = {}, again = true): Promise<Response> {
+    if (!this.ep) await this.connect()
+    const ep = this.ep!
+    const headers = new Headers(init.headers)
+    headers.set('Authorization', `Bearer ${ep.token}`)
+    if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+    let r: Response
+    try {
+      r = await httpFetch(`http://127.0.0.1:${ep.port}${path}`, { ...init, headers })
+    } catch (e) {
+      // Ended on purpose (a waiting request no one wants any more): not a reason to reconnect.
+      if (init.signal?.aborted) throw e
+      // flow home went away (stopped, crashed, replaced): start it again once and retry, unless the body was a stream.
+      // Every request that failed together waits on the same connect (connect()).
+      if (!again || (init.body && typeof init.body !== 'string')) throw new ServiceUnavailable(this.busy ? FLOW_BUSY : "Can't reach Flow.")
+      if (this.ep === ep) this.ep = null
+      await this.connect()
+      return this.request(path, init, false)
+    }
+    // Another flow home took the port with its own token: connect to that one.
+    if (r.status === 401 && again) {
+      drop(r)
+      if (this.ep === ep) this.ep = null
+      await this.connect()
+      return this.request(path, init, false)
+    }
+    this.busy = false
+    return r
+  }
+
+  private async json<T>(path: string, init?: HttpInit): Promise<T> {
+    const r = await this.request(path, init)
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    return (await r.json()) as T
+  }
+
+  private async stream(path: string, body: unknown, onLine: (l: StreamLine) => void): Promise<void> {
+    const r = await this.request(path, { method: 'POST', body: JSON.stringify(body ?? {}) })
+    if (!r.ok || !r.body) throw new Error(apiError(r.status, await r.text()))
+    const reader = r.body.getReader()
+    const dec = new TextDecoder()
+    let buf = ''
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      let i: number
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim()
+        buf = buf.slice(i + 1)
+        if (line) {
+          try {
+            onLine(JSON.parse(line))
+          } catch {
+            // a non-JSON line is not part of the protocol
+          }
+        }
+      }
+    }
+  }
+
+  private t(name: string) {
+    return `/api/tasks/${encodeURIComponent(name)}`
+  }
+
+  async machine() {
+    const m = await this.json<{ version?: string; doctor?: unknown }>('/api/machine')
+    return { source: 'service' as const, flowVersion: m.version ?? this.ep?.version ?? null,
+      doctor: Array.isArray(m.doctor) ? (m.doctor as never) : undefined }
+  }
+
+  async tasks(): Promise<TaskSummary[]> {
+    const data = await this.json<unknown>('/api/tasks')
+    const list = (Array.isArray(data) ? data : ((data as { tasks?: unknown[] }).tasks ?? [])) as Record<string, unknown>[]
+    const items = await Promise.all(
+      list
+        .filter((x) => (!x.kind || x.kind === 'build' || x.kind === 'review') && !x.error)
+        .map(async (x) => {
+          if ('task' in x) return summarize(x as unknown as TaskStatus)
+          // A review's column needs more than its summary says (flow reads stale reviews as "reviewing" after the
+          // author pushes); its full status is cached by the service, so ask for it.
+          if (x.kind === 'review') return this.task(String(x.name)).then(summarize, () => boardItem(x))
+          return boardItem(x)
+        })
+    )
+    // A follow-up's scoped review (review-<branch>-since-<sha>) is listed on its own, but its status is the review's:
+    // one card per task.
+    const seen = new Set<string>()
+    return items.filter((x): x is TaskSummary => Boolean(x) && !seen.has(x!.name) && Boolean(seen.add(x!.name)))
+  }
+
+  async task(name: string) {
+    return settleStops(await this.json<TaskStatus>(this.t(name)))
+  }
+
+  async events(name: string, after: number) {
+    const data = await this.json<unknown>(`${this.t(name)}/events?after=${after}`)
+    return (Array.isArray(data) ? data : ((data as { events?: FlowEvent[] }).events ?? [])) as FlowEvent[]
+  }
+
+  private sessionPath(name: string, session: string) {
+    // Repair with Claude is the machine's own conversation, not a card's.
+    if (session === 'repair') return '/api/machine/repair'
+    // A repository chat is named by its id where a card's name goes; a card's extra chat is under the card.
+    if (session === 'repo') return `/api/chats/${encodeURIComponent(name)}`
+    if (session.startsWith('chat:')) return `${this.t(name)}/chats/${encodeURIComponent(session.slice('chat:'.length))}`
+    return session.startsWith('thread:')
+      ? `${this.t(name)}/threads/${encodeURIComponent(session.slice('thread:'.length))}`
+      : `${this.t(name)}/sessions/${session}`
+  }
+
+  async transcript(name: string, session: string) {
+    const data = await this.json<unknown>(this.sessionPath(name, session))
+    return (Array.isArray(data) ? data : ((data as { lines?: StreamLine[] }).lines ?? [])) as StreamLine[]
+  }
+
+  async turn(name: string, session: SessionKind | `thread:${string}`, message: string, attachments: string[], onLine: (l: StreamLine) => void) {
+    await this.stream(`${this.sessionPath(name, session)}/turn`, attachments.length ? { message, attachments } : { message }, onLine)
+  }
+
+  /** A file for a task's next message; with no task yet (New card), for the card's first message. */
+  upload(name: string, file: Upload): Promise<Attachment> {
+    return this.uploadTo(name === REPAIR_TASK ? '/api/machine/repair/attachments' : name ? `${this.t(name)}/attachments` : '/api/attachments', file)
+  }
+
+  private async uploadTo(path: string, file: Upload): Promise<Attachment> {
+    const r = await this.request(path, {
+      method: 'POST', body: file.bytes as Uint8Array<ArrayBuffer>, headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name) }
+    })
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    const body = (await r.json()) as Record<string, unknown>
+    return { id: String(body.id), name: String(body.name ?? file.name), kind: body.kind === 'image' ? 'image' : 'file', size: Number(body.size ?? file.bytes.length) }
+  }
+
+  async stopTurn(name: string, session: SessionKind | `thread:${string}`) {
+    await this.json(`${this.sessionPath(name, session)}/stop`, { method: 'POST', body: '{}' })
+  }
+
+  done(name: string, session: SessionKind, onLine: (l: StreamLine) => void) {
+    return this.stream(`${this.sessionPath(name, session)}/done`, {}, onLine)
+  }
+
+  // ---- chats (design.md section 37). A route an older flow lacks answers 404 "no such endpoint": null, so the app
+  // hides what it cannot do rather than fail.
+
+  /** `path`'s JSON, or null when this flow has no such route. */
+  private async maybe<T>(path: string, init?: HttpInit): Promise<T | null> {
+    const r = await this.request(path, init)
+    if (r.ok) return (await r.json()) as T
+    const why = await r.text()
+    if (r.status === 404 && /no such endpoint/.test(why)) return null
+    throw new Error(apiError(r.status, why))
+  }
+
+  private post(body: unknown = {}): HttpInit {
+    return { method: 'POST', body: JSON.stringify(body) }
+  }
+
+  private chatPath(name: string, id: string) {
+    return `${this.t(name)}/chats/${encodeURIComponent(id)}`
+  }
+
+  async chats(name: string): Promise<CardChat[] | null> {
+    const v = await this.maybe<unknown>(`${this.t(name)}/chats`)
+    return v === null ? null : toCardChats(v) ?? []
+  }
+
+  async chatNew(name: string, title?: string): Promise<CardChat> {
+    const c = toCardChat(await this.json<unknown>(`${this.t(name)}/chats`, this.post(title ? { title } : {})))
+    if (!c) throw new Error('Flow did not make the chat.')
+    return c
+  }
+
+  async chatSet(name: string, id: string, op: ChatOp, title?: string): Promise<CardChat> {
+    const c = toCardChat(await this.json<unknown>(`${this.chatPath(name, id)}/${op}`, this.post(op === 'rename' ? { title } : {})))
+    if (!c) throw new Error(`Flow did not ${op} the chat.`)
+    return c
+  }
+
+  private repoChatPath(id: string) {
+    return `/api/chats/${encodeURIComponent(id)}`
+  }
+
+  async repoChats(): Promise<RepoChat[] | null> {
+    const v = await this.maybe<unknown>('/api/chats')
+    return v === null ? null : toRepoChats(v)
+  }
+
+  async repoChatNew(repos: ({ repo: string } | { github: string })[]): Promise<RepoChat> {
+    const c = toRepoChat(await this.json<unknown>('/api/chats', this.post({ repos })))
+    if (!c) throw new Error('Flow did not start the chat.')
+    return c
+  }
+
+  repoChatUpload(id: string, file: Upload): Promise<Attachment> {
+    return this.uploadTo(`${this.repoChatPath(id)}/attachments`, file)
+  }
+
+  async repoChatBrief(id: string): Promise<ChatBrief> {
+    const b = await this.json<{ title?: unknown; notes?: unknown }>(`${this.repoChatPath(id)}/brief`, this.post())
+    return { title: typeof b.title === 'string' ? b.title : '', notes: typeof b.notes === 'string' ? b.notes : '' }
+  }
+
+  async repoChatDismiss(id: string): Promise<RepoChat> {
+    const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/proposal/dismiss`, this.post()))
+    if (!c) throw new Error('Flow did not answer with the chat.')
+    return c
+  }
+
+  /** The same stream as POST /api/cards: card_created, the first planning turn, card_ready {task}. */
+  async repoChatBuild(id: string, body: { title: string; notes: string; base?: string }, onLine: (l: StreamLine) => void): Promise<string> {
+    let task = ''
+    let failed = ''
+    await this.stream(`${this.repoChatPath(id)}/build`, body, (l) => {
+      if (l.type === 'flow' && l.event === 'card_ready' && typeof l.task === 'string') task = l.task
+      if (l.type === 'flow' && l.event === 'exit' && Number(l.code ?? 0) && !task) failed = String(l.error ?? '')
+      onLine(l)
+    })
+    if (!task) throw new Error(failed || 'flow made the branch but did not report the new change')
+    return task
+  }
+
+  async repoChatSet(id: string, op: ChatOp | 'delete', title?: string): Promise<RepoChat | null> {
+    if (op === 'delete') {
+      await this.json(this.repoChatPath(id), { method: 'DELETE' })
+      return null
+    }
+    const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/${op}`, this.post(op === 'rename' ? { title } : {})))
+    if (!c) throw new Error(`Flow did not ${op} the chat.`)
+    return c
+  }
+
+  async models(_machine: string | null) {
+    return this.json<ModelsView>('/api/machine/models')
+  }
+
+  async setModels(_machine: string | null, patch: ModelsPatch) {
+    return this.json<ModelsView>('/api/machine/models', { method: 'POST', body: JSON.stringify(patch) })
+  }
+
+  async lanes(_machine: string | null, repos: string[]) {
+    return this.json<LanesView>(`/api/machine/lanes?${new URLSearchParams(repos.map((r) => ['repo', r]))}`)
+  }
+
+  async setLanes(_machine: string | null, patch: LanesPatch, repos: string[]) {
+    return this.json<LanesView>(`/api/machine/lanes?${new URLSearchParams(repos.map((r) => ['repo', r]))}`, { method: 'POST', body: JSON.stringify(patch) })
+  }
+
+  async repairUndo(_name: string) {
+    return this.json<{ restored: string }>('/api/machine/repair/undo', { method: 'POST', body: '{}' })
+  }
+
+  async action(name: string, action: ActionName, opts: ActionOptions = {}) {
+    // flow posts every unposted draft; it cannot hold one back yet, so the app refuses rather than post it.
+    if (action === 'post' && opts.hold?.length) throw new Error('flow cannot hold a draft back yet: post them all, or edit the draft first.')
+    const path = action === 'draft' ? 'draft-comments' : action === 'post' ? 'post-comments' : action
+    // Prove it reruns just the scenarios named (`only`); the engine refuses unknown ids or no free slot.
+    // Show it working shows these behaviours in the app (`show`), writing a test for each one that has none there.
+    const body = action === 'test' && opts.show?.length ? { show: opts.show } : action === 'test' && opts.only?.length ? { only: opts.only } : {}
+    await this.json(`${this.t(name)}/actions/${path}`, { method: 'POST', body: JSON.stringify(body) })
+  }
+
+  // The Behaviour view (design.md section 17): Update, Comment on this, and code the diff leaves out.
+  async doc(name: string, force: boolean) {
+    await this.json(`${this.t(name)}/doc`, { method: 'POST', body: JSON.stringify(force ? { args: ['--force'] } : {}) })
+  }
+
+  commentDraft(name: string, about: CommentAbout | null, text: string | null, screen?: ScreenComment) {
+    const body = { ...(about ? { about } : {}), ...(text ? { text } : {}), ...(screen ? { screenshot: screen.screenshot, path: screen.path } : {}) }
+    return this.json<CommentDraft>(`${this.t(name)}/comment-drafts`, { method: 'POST', body: JSON.stringify(body) })
+  }
+
+  ownFinding(name: string, f: OwnFinding) {
+    const body = { own: true, text: f.text, ...(f.file ? { file: f.file } : {}), ...(f.file && f.line ? { line: f.line } : {}),
+      ...(f.screenshot ? { screenshot: f.screenshot } : {}), ...(f.path ? { path: f.path } : {}) }
+    return this.json<CommentDraft>(`${this.t(name)}/comment-drafts`, { method: 'POST', body: JSON.stringify(body) })
+  }
+
+  fileAt(name: string, path: string, repo: string, rev: string) {
+    return this.json<FileAt>(`${this.t(name)}/file?${new URLSearchParams({ path, repo, rev })}`)
+  }
+
+  fix(name: string, key: string | null, onLine: (l: StreamLine) => void, opts: FixOptions = {}) {
+    return this.stream(`${this.t(name)}/fix`, { ...(key ? { key } : {}), ...(opts.message ? { message: opts.message } : {}),
+      ...(opts.noNext ? { no_next: true } : {}) }, onLine)
+  }
+
+  async decide(name: string, subject: string, choice: DecisionChoice, reason: string) {
+    await this.json(`${this.t(name)}/decisions`, { method: 'POST', body: JSON.stringify({ key: subject, decision: choice, note: reason }) })
+  }
+
+  async rename(name: string, title: string) {
+    await this.json(`${this.t(name)}/title`, { method: 'POST', body: JSON.stringify({ title }) })
+  }
+
+  async dismissStop(name: string, code: string) {
+    const r = await this.request(`${this.t(name)}/stops/${encodeURIComponent(code)}/dismiss`, { method: 'POST', body: '{}' })
+    if (r.ok) {
+      drop(r)
+      return true
+    }
+    const text = await r.text()
+    // An engine older than the route answers "no such endpoint".
+    if (r.status === 404 && /no such endpoint/.test(text)) return false
+    throw new Error(apiError(r.status, text))
+  }
+
+  async readMarks(name: string) {
+    return toMarkSet(await this.json(`${this.t(name)}/read`))
+  }
+
+  async markRead(name: string, key: string, hash: string | null, seen?: ReadSeen | null) {
+    return toMarkSet(await this.json(`${this.t(name)}/read`, { method: 'POST', body: JSON.stringify({ key, hash, ...(hash && seen ? { seen } : {}) }) }))
+  }
+
+  async refreshPr(name: string) {
+    await this.json(`${this.t(name)}/pr/refresh`, { method: 'POST', body: '{}' })
+  }
+
+  async mergeCheck(name: string, fresh = false) {
+    return toMerge(await this.json(`${this.t(name)}/merge${fresh ? '?fresh=1' : ''}`))
+  }
+
+  async merge(name: string, method: MergeMethod | null, onLine: (l: StreamLine) => void) {
+    await this.stream(`${this.t(name)}/merge`, method ? { method } : {}, onLine)
+  }
+
+  async markDone(name: string, force: boolean, onLine: (l: StreamLine) => void) {
+    await this.stream(`${this.t(name)}/done`, force ? { force: true } : {}, onLine)
+  }
+
+  async reopen(name: string) {
+    await this.json(`${this.t(name)}/reopen`, { method: 'POST', body: '{}' })
+  }
+
+  async doneBrowser(name: string, stack: string, slot: number) {
+    await this.json(`${this.t(name)}/done/browser`, { method: 'POST', body: JSON.stringify({ stack, slot }) })
+  }
+
+  async decideBatch(name: string, items: BatchDecision[]) {
+    await this.json(`${this.t(name)}/decisions`, { method: 'POST', body: JSON.stringify({ batch: items }) })
+  }
+
+  async editDraft(name: string, n: number, body: string) {
+    await this.json(`${this.t(name)}/comments/${n}`, { method: 'PUT', body: JSON.stringify({ body }) })
+  }
+
+  async reviewsWaiting(repos: string[] = []): Promise<WaitingPr[]> {
+    // The repositories the app knows go along; flow asks gh in each (design.md section 6).
+    const q = repos.map((r) => `repo=${encodeURIComponent(r)}`).join('&')
+    const data = await this.json<{ repos?: { repo: string; error?: string | null; prs?: Record<string, unknown>[] }[] }>(
+      `/api/reviews/waiting${q ? `?${q}` : ''}`)
+    const seen = new Set<string>()
+    const out: WaitingPr[] = []
+    for (const r of data.repos ?? [])
+      for (const p of r.prs ?? []) {
+        const url = String(p.url ?? '')
+        if (!url || seen.has(url)) continue
+        seen.add(url)
+        const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\//.exec(url)
+        out.push({ url, number: Number(p.number), title: String(p.title ?? url), author: (p.author as string) ?? undefined,
+          repo: m?.[1], repoPath: r.repo, updatedAt: (p.updated as string) ?? undefined, draft: Boolean(p.draft) })
+      }
+    // Every repository failed (gh signed out, offline): say why rather than "nothing waiting".
+    const failed = (data.repos ?? []).filter((r) => r.error)
+    if (!out.length && failed.length && failed.length === (data.repos ?? []).length) throw new Error(String(failed[0].error))
+    return out
+  }
+
+  /** GET /api/reviews/inbox (docs/shapes-review-inbox.md); with `after` and `wait` it answers when a PR arrives. */
+  async inbox(opts: { fresh?: boolean; after?: number; wait?: number; signal?: AbortSignal } = {}): Promise<Inbox> {
+    const q = [opts.fresh ? 'fresh=1' : '', opts.after != null ? `after=${opts.after}` : '',
+      opts.wait ? `wait=${Math.min(60, Math.max(0, opts.wait))}` : ''].filter(Boolean).join('&')
+    return toInbox(await this.json(`/api/reviews/inbox${q ? `?${q}` : ''}`, { signal: opts.signal }))
+  }
+
+  async inboxPreview(key: string): Promise<InboxPreview> {
+    return toInboxPreview(await this.json(`/api/reviews/inbox/${inboxPath(key)}`))
+  }
+
+  async inboxGlance(key: string, head?: string | null, start?: boolean): Promise<Glance> {
+    const q = [head ? `head=${encodeURIComponent(head)}` : '', start ? 'start=1' : ''].filter(Boolean).join('&')
+    return toGlance(await this.json(`/api/reviews/inbox/${inboxPath(key)}/glance${q ? `?${q}` : ''}`))
+  }
+
+  async inboxHide(key: string): Promise<void> {
+    await this.json(`/api/reviews/inbox/${inboxPath(key)}/hide`, { method: 'POST', body: '{}' })
+  }
+
+  async inboxStart(key: string, machine?: string, related?: string[], wait = false): Promise<{ card: string | null }> {
+    const r = await this.json<{ card?: string }>(`/api/reviews/inbox/${inboxPath(key)}/start`,
+      { method: 'POST', body: JSON.stringify({ ...(machine ? { machine } : {}), ...(related?.length ? { related } : {}) }) })
+    if (r.card || !wait) return { card: r.card ?? null }
+    // `wait` (New review): until it is handed over, here or to the machine it was placed on (GET .../start).
+    const deadline = Date.now() + 15 * 60_000
+    while (Date.now() < deadline) {
+      await new Promise((ok) => setTimeout(ok, 1000))
+      const s = await this.json<{ running?: boolean; error?: string | null; card?: string | null }>(
+        `/api/reviews/inbox/${inboxPath(key)}/start`)
+      if (s.error) throw new Error(s.error)
+      if (!s.running) return { card: s.card ?? null }
+    }
+    throw new Error('Flow is still getting it ready. It shows on the Review board once it starts.')
+  }
+
+  /** `POST /api/repos/clone`: progress lines, then `exit {code, path}`; resolves with the checkout's path. */
+  async clone(repo: string, onLine: (l: StreamLine) => void): Promise<string> {
+    let path = ''
+    let failed = ''
+    await this.stream('/api/repos/clone', { repo }, (l) => {
+      if (l.type === 'flow' && l.event === 'exit') {
+        if (Number(l.code ?? 0)) failed = String(l.error ?? 'The clone failed')
+        else path = String(l.path ?? '')
+      }
+      onLine(l)
+    })
+    if (failed || !path) throw new Error(failed || 'flow cloned it but did not say where')
+    return path
+  }
+
+  /** flow answers 202 with the worktree it made; the task gets its name once `flow review` has checked the PR out. */
+  async createReview(req: ReviewRequest) {
+    const r = await this.json<{ worktree?: string; log?: string }>('/api/reviews', { method: 'POST', body: JSON.stringify(req) })
+    if (!r.worktree) throw new Error('flow started the review but did not say where')
+    // Related PRs are checked out first (a clone can take minutes), then the review starts.
+    const deadline = Date.now() + (req.related?.length ? 15 * 60_000 : 60_000)
+    while (Date.now() < deadline) {
+      const data = await this.json<{ tasks?: Record<string, unknown>[] }>('/api/tasks')
+      const found = (data.tasks ?? []).find((t) => t.worktree === r.worktree)
+      if (found) return String(found.name)
+      await new Promise((ok) => setTimeout(ok, 700))
+    }
+    throw new Error(`flow review has not started in ${r.worktree} after a minute${r.log ? `; see ${r.log}` : ''}`)
+  }
+
+  async record(repo: string | null, q: string): Promise<unknown> {
+    const query = [repo ? `repo=${encodeURIComponent(repo)}` : '', q ? `q=${encodeURIComponent(q)}` : ''].filter(Boolean).join('&')
+    const r = await this.request(`/api/record${query ? `?${query}` : ''}`)
+    if (r.ok) return r.json()
+    if (r.status !== 404) throw new Error(apiError(r.status, await r.text()))
+    drop(r)
+    // An engine without the record's store: what the cards on this Mac say, finished ones only while their folder lasts.
+    let out: RepoRecord = { repo, behaviours: [], decisions: [], evidence: [], cards: [] }
+    for (const t of await this.tasks()) {
+      // A card across repositories is in each one's record (design.md section 20).
+      const of = (r: { github: string | null; name: string; worktree: string }) => r.github === repo || r.name === repo || r.worktree.startsWith(repo!)
+      if (repo && t.repo !== repo && !t.worktree.startsWith(repo) && !(t.repos ?? []).some(of)) continue
+      const s = await this.task(t.name).catch(() => null)
+      if (s) out = intoRepo(out, cardRecord(s), { task: t.name, title: t.title, pr: t.pr ? { number: t.pr.number, url: t.pr.url } : null, finished: t.phase === 'finished' })
+    }
+    return out
+  }
+
+  /** What changed lately (GET /api/record/recent, docs/shapes-record.md); null from an engine without the route. */
+  async recordRecent(repo: string | null): Promise<unknown> {
+    const r = await this.request(`/api/record/recent?${new URLSearchParams({ ...(repo ? { repo } : {}), limit: '500' })}`)
+    if (r.status === 404) {
+      drop(r)
+      return null
+    }
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    return r.json()
+  }
+
+  async recordBehaviour(repo: string | null, uid: string): Promise<unknown> {
+    const r = await this.request(`/api/record/behaviour?${new URLSearchParams({ ...(repo ? { repo } : {}), uid })}`)
+    if (r.ok) return r.json()
+    if (r.status !== 404) throw new Error(apiError(r.status, await r.text()))
+    drop(r)
+    // An engine from before behaviours were linked (or an unknown uid): the line the repository's record gives.
+    const found = historyOf(toRepoRecord(await this.record(repo, '')), uid)
+    if (!found) throw new Error('That behaviour is not in the record.')
+    return found
+  }
+
+  async recordDecision(d: DecisionRequest) {
+    // The engine checks it against the repo's earlier decisions first (an agent pass), so this takes seconds.
+    const r = await this.request('/api/decisions', { method: 'POST', body: JSON.stringify(d) })
+    if (r.status === 404 || r.status === 405) {
+      drop(r)
+      return { recorded: false }
+    }
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    return { recorded: true, decision: (await r.json()) as unknown }
+  }
+
+  async address(name: string): Promise<AddressView | null> {
+    // Listing reads GitHub through gh, so this takes a few seconds.
+    const r = await this.request(`${this.t(name)}/address`)
+    if (r.ok) return toAddress(await r.json())
+    const why = await r.text()
+    // An engine older than the route (API level 5): no Reviewers said.
+    if (r.status === 404 && /no such endpoint/.test(why)) return null
+    throw new Error(apiError(r.status, why))
+  }
+
+  async addressDecide(name: string, key: string, body: AddressDecision) {
+    return toAddress(await this.json(`${this.t(name)}/address/threads/${encodeURIComponent(key)}`, { method: 'POST', body: JSON.stringify(body) }))
+  }
+
+  async addressRedraft(name: string, key: string, hint: string) {
+    return toAddress(await this.json(`${this.t(name)}/address/threads/${encodeURIComponent(key)}/redraft`, { method: 'POST', body: JSON.stringify({ hint }) }))
+  }
+
+  async addressPost(name: string, replies: { key: string; text: string }[], push: boolean) {
+    return toPosted(await this.json(`${this.t(name)}/address/post`, { method: 'POST', body: JSON.stringify({ replies, push }) }))
+  }
+
+  async postReplies(name: string, replies: RoundReply[]) {
+    return toRepliesPosted(await this.json(`${this.t(name)}/followup/replies`, { method: 'POST', body: JSON.stringify({ replies }) }))
+  }
+
+  async raiseFinding(name: string, id: string) {
+    await this.json(`${this.t(name)}/followup/raise`, { method: 'POST', body: JSON.stringify({ id }) })
+  }
+
+  async cases(name: string, op: CaseOp): Promise<CaseResult | null> {
+    // A draft is a cheap agent pass: seconds. Keep and remove answer at once.
+    const path = op.op === 'draft' ? 'scenarios/draft' : `scenarios/${encodeURIComponent(op.id)}/${op.op}`
+    const body = op.op === 'draft' ? { words: op.words, check_of: op.check_of, correct: op.correct } : {}
+    const r = await this.request(`${this.t(name)}/${path}`, { method: 'POST', body: JSON.stringify(body) })
+    if (r.ok) return (await r.json()) as CaseResult
+    const why = await r.text()
+    // An engine older than the routes (API level 6) answers "no such endpoint".
+    if (r.status === 404 && /no such endpoint/.test(why)) return null
+    throw new Error(apiError(r.status, why))
+  }
+
+  async markStep(name: string, id: string, mark: StepMark): Promise<boolean> {
+    const r = await this.request(`${this.t(name)}/scenarios/${encodeURIComponent(id)}/mark`, { method: 'POST', body: JSON.stringify(mark) })
+    if (r.ok) {
+      drop(r)
+      return true
+    }
+    const why = await r.text()
+    // An engine older than the route (API level 9) answers "no such endpoint".
+    if (r.status === 404 && /no such endpoint/.test(why)) return false
+    throw new Error(apiError(r.status, why))
+  }
+
+  async unblockStep(name: string, id: string, unblock: StepUnblock): Promise<boolean> {
+    const r = await this.request(`${this.t(name)}/scenarios/${encodeURIComponent(id)}/unblock`, { method: 'POST', body: JSON.stringify(unblock) })
+    if (r.ok) {
+      drop(r)
+      return true
+    }
+    const why = await r.text()
+    // An engine older than the route (API level 10) answers "no such endpoint".
+    if (r.status === 404 && /no such endpoint/.test(why)) return false
+    throw new Error(apiError(r.status, why))
+  }
+
+  async retest(name: string, scenarios: string[] | null): Promise<RetestAnswer | null> {
+    const r = await this.request(`${this.t(name)}/retest`, { method: 'POST', body: JSON.stringify(scenarios ? { scenarios } : {}) })
+    if (r.ok) return (await r.json()) as RetestAnswer
+    const why = await r.text()
+    // An engine older than the route (API level 11) answers "no such endpoint": the app starts the run itself.
+    if (r.status === 404 && /no such endpoint/.test(why)) return null
+    throw new Error(apiError(r.status, why))
+  }
+
+  async retestCancel(name: string, scenarios: string[] | null): Promise<RetestQueue> {
+    const r = await this.request(`${this.t(name)}/retest/cancel`, { method: 'POST', body: JSON.stringify(scenarios ? { scenarios } : {}) })
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    return ((await r.json()) as { queued: RetestQueue }).queued
+  }
+
+  async draftRecord(name: string, ask: DraftAsk): Promise<Draft | null> {
+    // A cheap agent pass reads the conversation, so this takes seconds.
+    const r = await this.request(`${this.t(name)}/record/draft`, { method: 'POST', body: JSON.stringify(ask) })
+    if (r.ok) return toDraft(await r.json())
+    const why = await r.text()
+    // An engine older than the route (API level 2) answers "no such endpoint": the app shows its form.
+    if (r.status === 404 && /no such endpoint/.test(why)) return null
+    throw new Error(apiError(r.status, why))
+  }
+
+  async addEvidence(e: EvidenceRequest) {
+    const r = await this.request('/api/evidence', { method: 'POST', body: JSON.stringify(e) })
+    if (r.status === 404 || r.status === 405) {
+      drop(r)
+      return { recorded: false }
+    }
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    drop(r)
+    return { recorded: true }
+  }
+
+  async connections(): Promise<Connection[]> {
+    const r = await this.request('/api/connections')
+    // An engine from before connections has no such route: no sources, nothing to connect.
+    if (r.status === 404) {
+      drop(r)
+      return []
+    }
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    return toConnections(await r.json())
+  }
+
+  async connectSource(source: string, key: string) {
+    const r = await this.request(`/api/connections/${encodeURIComponent(source)}`, { method: 'POST', body: JSON.stringify({ key }) })
+    if (r.ok) return drop(r)
+    // One sentence, and never the key itself, whatever the engine said.
+    let why = apiError(r.status, await r.text())
+    if (key) why = why.split(key).join('…')
+    throw new Error(why)
+  }
+
+  async disconnectSource(source: string) {
+    const r = await this.request(`/api/connections/${encodeURIComponent(source)}`, { method: 'DELETE' })
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    drop(r)
+  }
+
+  async ticket(ref: string, repo?: string): Promise<TicketLookup> {
+    const connections = await this.connections().catch(() => [])
+    // With the repository, the engine gives the branch it will really use (name-2 when name is taken).
+    const r = await this.request(`/api/tickets?ref=${encodeURIComponent(ref)}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`)
+    const body = await r.json().catch(() => null)
+    return toLookup(r.status, body, connections)
+  }
+
+  async createCard(req: CardRequest, onLine: (l: StreamLine) => void) {
+    let task = ''
+    // A ticket ref goes as `ticket` (the engine reads it from its source); what the person wrote goes as `notes`, and
+    // as `description` too for an engine from before section 14.
+    const notes = req.description?.trim() || undefined
+    const body = {
+      ...(req.repos?.length ? { repos: req.repos } : req.repo ? { repo: req.repo } : { github: req.github }),
+      ...(req.base && !req.repos?.length ? { base: req.base } : {}),
+      ...(req.branch ? { branch: req.branch } : {}),
+      ...(req.ticket ? { ticket: req.ticket } : {}),
+      ...(notes ? { notes, ...(req.ticket ? {} : { description: notes }) } : {}),
+      ...(req.attachments?.length ? { attachments: req.attachments } : {}),
+      ...(req.machine ? { machine: req.machine } : {})
+    }
+    // "auto" with no room anywhere answers {queued, placement} instead of a stream: the card waits (section 13).
+    let queued = false
+    await this.stream('/api/cards', body, (l) => {
+      const q = (l as { queued?: unknown }).queued
+      if (q && !l.type) {
+        queued = true
+        return onLine({ type: 'flow', event: 'queued', queued: q } as StreamLine)
+      }
+      if (l.type === 'flow' && l.event === 'card_ready' && typeof l.task === 'string') task = l.task
+      onLine(l)
+    })
+    if (queued) return ''
+    if (!task) throw new Error('flow made the branch but did not report the new change')
+    return task
+  }
+
+  /** `POST /api/tasks/<id>/related {pr}`: clone and checkout lines, then `related {repo}` and `exit`. */
+  async relatedPr(name: string, pr: string, onLine: (l: StreamLine) => void) {
+    let failed = ''
+    await this.stream(`${this.t(name)}/related`, { pr }, (l) => {
+      if (l.type === 'flow' && l.event === 'exit' && Number(l.code ?? 0)) failed = String(l.error ?? "Couldn't add the PR")
+      onLine(l)
+    })
+    if (failed) throw new Error(failed)
+  }
+
+  async repos(q: string, known: string[]): Promise<RepoSearch> {
+    const params = new URLSearchParams({ q })
+    for (const k of known) params.append('repo', k)
+    const r = await this.request(`/api/repos?${params}`)
+    // An engine from before section 14: the checkouts the app knows, nothing from GitHub.
+    if (r.status === 404) {
+      drop(r)
+      return { ...toRepoSearch({ local: known.map((path) => ({ path })) }), error: null }
+    }
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    return toRepoSearch(await r.json())
+  }
+
+  async branches(repo: string): Promise<Branches> {
+    const r = await this.request(`/api/repos/branches?repo=${encodeURIComponent(repo)}`)
+    if (r.status === 404) {
+      drop(r)
+      return { default: null, branches: [] }
+    }
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    return toBranches(await r.json())
+  }
+
+  async myTickets(): Promise<MyTickets> {
+    const r = await this.request('/api/tickets/mine')
+    if (r.status === 404) {
+      drop(r)
+      return { tickets: [], connections: await this.connections(), error: null }
+    }
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    const mine = toMyTickets(await r.json())
+    return mine.connections.length ? mine : { ...mine, connections: await this.connections() }
+  }
+
+  recordMedia(repo: string, card: string, path: string, range: string | null) {
+    return this.request(`/api/record/media?${new URLSearchParams({ repo, card, path })}`, { headers: range ? { Range: range } : {} })
+  }
+
+  file(name: string, path: string, range: string | null) {
+    return this.request(`${this.t(name)}/files/${path.split('/').map(encodeURIComponent).join('/')}`,
+      { headers: range ? { Range: range } : {} })
+  }
+
+  async app(name: string): Promise<EngineSlot> {
+    return this.json<EngineSlot>(`${this.t(name)}/app`)
+  }
+
+  appAction(name: string, body: { action: AppAction; slot?: number }, onLine: (l: StreamLine) => void) {
+    return this.stream(`${this.t(name)}/app`, body, onLine)
+  }
+
+  /** Try it's terminal (design.md section 26): one command in the change's worktree, its output as it comes. */
+  tryRun(name: string, ask: TryAsk, onLine: (l: StreamLine) => void) {
+    return this.stream(`${this.t(name)}/try`, ask, onLine)
+  }
+
+  async tryStop(name: string, log = false) {
+    return this.json<{ result: string }>(`${this.t(name)}/try/stop`, { method: 'POST', body: JSON.stringify(log ? { log: true } : {}) })
+  }
+
+  /** What the person adds in the chat for the pull request (design.md section 25): kept, never posted from here. */
+  async prAdd(name: string, addition: { where: 'comment' | 'description'; body: string }) {
+    return this.json<PrAddition>(`${this.t(name)}/pr-additions`, { method: 'POST', body: JSON.stringify(addition) })
+  }
+
+  async prDrop(name: string, id: string) {
+    await this.json(`${this.t(name)}/pr-additions/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  }
+
+  async appMocks(name: string): Promise<unknown> {
+    const r = await this.request(`${this.t(name)}/app/mocks`)
+    // A flow from before mocks: none to show.
+    if (r.status === 404) {
+      drop(r)
+      return { mocks: [] }
+    }
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    return r.json()
+  }
+
+  async appLog(name: string): Promise<string> {
+    return (await this.json<{ text?: string }>(`${this.t(name)}/app/log`)).text ?? ''
+  }
+
+  machines(): MachinesApi {
+    return serviceMachines({ json: (p, i) => this.json(p, i), stream: (p, b, f) => this.stream(p, b, f) })
+  }
+
+  async browser(): Promise<BrowserInfo> {
+    const b = await this.json<{ running?: boolean; endpoint?: string | null }>('/api/browser')
+    return { running: Boolean(b.running), endpoint: b.running ? (b.endpoint ?? null) : null }
+  }
+
+  async diff(name: string, since?: string | null): Promise<PatchEntry[]> {
+    const r = await this.request(`${this.t(name)}/diff${since ? `?since=${encodeURIComponent(since)}` : ''}`)
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    const d = (await r.json()) as { files?: PatchEntry[] }
+    return Array.isArray(d.files) ? d.files : []
+  }
+}
+
+/** A board item from GET /api/tasks (flow's own summary) in the app's shape. */
+function progressFrom(p: unknown): number {
+  if (typeof p === 'number') return p
+  const { done, total } = (p ?? {}) as { done?: number; total?: number }
+  return total ? Math.min(1, (done ?? 0) / total) : 0
+}
+
+function boardItem(x: Record<string, unknown>): TaskSummary {
+  // The stops, and what the card's record waits on (open or conflicting decisions; lib/flowapi.py record_needs).
+  const needs = (Array.isArray(x.needs_you) ? x.needs_you.length : Number(x.needs_you || 0)) + (Number(x.record_needs) || 0)
+  const running = Array.isArray(x.running) ? runs({ running: x.running }).length > 0 : Boolean(x.running)
+  const pr = typeof x.pr === 'string' ? { url: x.pr, title: null } : (x.pr as PrInfo | null | undefined)
+  return {
+    name: String(x.name),
+    kind: x.kind === 'review' ? 'review' : 'build',
+    pr: prRef(pr),
+    title: String(x.title ?? x.name),
+    branch: String(x.branch ?? ''),
+    worktree: String(x.worktree ?? ''),
+    phase: (x.phase as TaskSummary['phase']) ?? 'planning',
+    needsYou: needs,
+    running,
+    progress: progressFrom(x.progress),
+    next: (x.next as TaskSummary['next']) ?? null,
+    done: toDone(x.done),
+    repos: toCardRepos(x.repos),
+    working: toWorking(x.working)
+  }
+}

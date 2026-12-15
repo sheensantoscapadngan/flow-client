@@ -1,0 +1,745 @@
+// One change (design.md section 24): its full name as the heading, the repository and branch, the labelled stages,
+// and the Next panel, which says what is happening or what the person should do, with its one button. Then the tabs
+// that have something in them, for the detail.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { cardRefs, chatSession, DECISION_STOPS, planReviewLine, primaryAction, repoName, runs, secondaryAction, summarize, type Primary, type TabId, untestedNoStack } from '../../../shared/logic'
+import type { DecisionChoice, TaskStatus } from '../../../shared/types'
+import { couldnt, offlineLine } from '../../../shared/errors'
+import { displayText } from '../../../shared/display'
+import { BUILD_STAGES, buildStage, nextView, steps, type NextAct, type NextNote } from '../../../shared/stages'
+import { endOffer } from '../../../shared/done'
+import { flow, useLastKnown, usePoll, usePrRefresh } from '../api'
+import { Banner } from '../ui/feedback'
+import { Chat, sendTurn, type Pending } from '../components/Chat'
+import { ChatStrip, useCardChats } from '../components/CardChats'
+import { cardChatEmpty, chatSession as chatSessionOf, MAIN_CHAT } from '../../../shared/chats'
+import { Activity, Changes, Findings, hasTests, PlanPanel } from '../components/panels'
+import { openStackSetup, SetupLeft, useStackSetupUnderway } from '../components/StackSetup'
+import { BrowserPane, BrowserSplit, useAppState, usePaneLayout } from '../components/BrowserPane'
+import { offerToComposer } from '../composer'
+import { PrChip } from '../components/PrChip'
+import { RepoChips, RepoPrStrip } from '../components/RepoChips'
+import { spansRepos, toCardRepos } from '../../../shared/multi'
+import { TicketChip } from '../components/TicketChip'
+import { TicketCard } from '../components/TicketCard'
+import { PrHeaderLine, PrPanel } from '../components/PrDetails'
+import { Behaviour, docRuns } from '../components/behaviour/Behaviour'
+import { useChoicesLeft } from '../components/behaviour/ToDecide'
+import { HowBuilt, useHowBuilt } from '../components/behaviour/HowBuilt'
+import { Sheet } from '../components/behaviour/Side'
+import '../components/record/Slots'
+import '../components/address/ReviewersSaid'
+import { Decisions } from '../components/record/Decisions'
+import { Evidence } from '../components/record/Evidence'
+import { RecordDecision } from '../components/record/RecordDecision'
+import { canChangePlan, ChatProposalCard, ChatTools, reopenPlan } from '../components/ChatPlan'
+import { ReplanBanner, ReplanStarts } from '../components/Replan'
+import { changingSteps, REPLAN_PLACEHOLDER } from '../../../shared/replan'
+import { TryItButton } from '../components/TryIt'
+import { offersTry } from '../../../shared/tryit'
+import { timeOf } from '../../../shared/timeline'
+import { DecidedBeforeHint, FromRecord, recordQuery, recordRepos } from '../components/record/Earlier'
+import { offerShot, setFocus as focusEntity, useCardRecord, type OpenView } from '../components/record/store'
+import { actOnRow, fixMessage } from '../components/record/Followed'
+import { autoProveOf } from '../../../shared/autoprove'
+import { behaviourCount, behaviourTitle, countsAsBehaviour, decisionRequest, followedOf, proveError, scenariosFor, type FollowedView, type RecBehaviour, type RecDecision } from '../../../shared/record'
+import type { FixOptions } from '../../../shared/address'
+import { hasDetails, toPrDetails } from '../../../shared/github'
+import { ticketRef, toTicket } from '../../../shared/tickets'
+import { isGithubUrl, prRef } from '../../../shared/review'
+import { Confirm } from '../ui/confirm'
+import { MoreMenu } from '../ui/menu'
+import { CardSkeleton, RepoBranch, TabRow } from '../ui/card-parts'
+import { Page, PageHeader } from '../ui/page'
+import { CardEnd, cardEnded, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
+import { EditableHeading } from '../ui/editable-title'
+import { useAction, type Toast } from '../starting'
+import { MachineLabel, runsOn } from '../components/Machines'
+import { SignInAgain } from '../components/SignInAgain'
+import { InlineAsk } from '../components/InlineAsk'
+import { actKey, NextPanel, Stepper } from '../components/Next'
+import { useMinePr } from '../components/address/mine'
+import { useYourStep, YourStepPanel } from '../components/YourStep'
+import { stepMessage } from '../../../shared/step'
+import { useCardReading } from '../components/record/reading'
+import { FullRetest, useRetest } from '../components/record/Retest'
+import { fullState, lastStep, retestState, type RetestOutcome } from '../../../shared/retest'
+import { goToNextUnread } from '../components/record/ReadMark'
+import { unreadAsk } from '../../../shared/readmarks'
+import { RunGate } from '../components/RunGate'
+import { runGate } from '../../../shared/rungate'
+import { reviewerSince } from '../../../shared/rounds'
+import { baseLine, baseName, toBase } from '../../../shared/base'
+import { BaseLineView, BaseNote, UpdateSheet } from '../components/BaseUpdate'
+
+export interface CardNav {
+  name: string
+  tab?: TabId
+  pending?: Pending
+}
+
+/** The plan and the findings live in Decisions now (design.md section 19); old links to their tabs land there. */
+const TAB_NOW: Partial<Record<TabId, TabId>> = { plan: 'decisions', findings: 'decisions' }
+
+// The tab a card opens on by default is the first in the row: a tab that opens first
+// also comes first (2026-12-14). A build card opens on Activity while Flow works on
+// it, which is most of the time it is clicked into, so Activity leads; then the chat, Behaviour, Decisions, Evidence
+// (design.md section 19) and How it's built. Only something waiting on the person opens another tab (phaseTab), the one
+// the Next panel names. The plan document is "Read the plan" in ⋯.
+const TABS: { id: TabId; label: string }[] = [
+  { id: 'activity', label: 'Activity' },
+  { id: 'conversation', label: 'Chat' },
+  { id: 'behaviour', label: 'Behaviour' },
+  { id: 'decisions', label: 'Decisions' },
+  { id: 'evidence', label: 'Evidence' },
+  { id: 'built', label: 'How it’s built' },
+  { id: 'pr', label: 'Pull request' }
+]
+
+/** A stop that holds the card up (a stop that does not block, like "flow cannot test this app yet", only shows). */
+const blockingStop = (s: TaskStatus) => s.needs_you?.find((n) => n.blocks !== false)
+
+/** The tabs with something in them. Chat and Activity always. */
+function visibleTabs(s: TaskStatus, hasPr: boolean, rec: { decisions: number; behaviours: number; built: boolean }): Set<TabId> {
+  const tabs = new Set<TabId>(['conversation', 'activity'])
+  // Behaviour (design.md section 17): the plan's intended behaviour, then the walkthrough once the change is read.
+  if (s.plan?.exists || (s as { walkthrough?: unknown }).walkthrough || hasTests(s)) tabs.add('behaviour')
+  // Decisions holds the open questions, what was decided, and the findings to decide; Evidence what proves each behaviour.
+  if (s.plan?.exists || rec.decisions || s.findings?.open?.length || s.findings?.error) tabs.add('decisions')
+  if (rec.behaviours || hasTests(s)) tabs.add('evidence')
+  // How it's built: the choices made while building and the system diagrams, once there are any.
+  if (rec.built) tabs.add('built')
+  if (hasPr) tabs.add('pr')
+  return tabs
+}
+
+/** The tab for the phase. A card always has one: the first tab, Activity, unless
+ *  something waits on the person: a stop opens Decisions or Behaviour, planning and talking it over the chat, a built
+ *  change Behaviour to read. */
+function phaseTab(s: TaskStatus, visible: Set<TabId>): TabId {
+  const pick = (...t: TabId[]) => t.find((x) => visible.has(x)) ?? 'conversation'
+  // The plan being changed: the chat, where it changes; the old build's stops wait (shared/replan.ts).
+  if (s.replan?.open) return 'conversation'
+  const stop = blockingStop(s)
+  if (stop) return DECISION_STOPS.has(stop.code) ? pick('decisions', 'behaviour') : pick('behaviour', 'decisions')
+  switch (s.phase) {
+    case 'approved':
+    case 'building':
+    case 'finishing':
+      return 'activity'
+    case 'ready_to_test':
+      return pick('behaviour', 'evidence')
+    case 'planning':
+      return s.plan?.open_decisions?.some((d) => !d.answer) ? pick('decisions', 'conversation') : 'conversation'
+    case 'finished':
+      return pick('behaviour', 'pr', 'evidence')
+    case 'discussing':
+      return 'conversation'
+    default:
+      return 'activity'
+  }
+}
+
+/** What the tab choice is kept for: the person's pick holds until the card moves on. */
+const phaseKey = (s: TaskStatus) => (s.replan?.open ? 'replan|' : `${s.phase ?? ''}|${blockingStop(s)?.code ?? ''}`)
+/** A tab picked holds while the card stays where it was, and when a stop clears (the person settled it where they
+ *  are, so they stay there); a new phase or a new stop moves the card to its own tab. A plan change ends where the
+ *  person is, whether Done changing or Cancel ended it. */
+// A turn that may edit (the discussion, or a chat after approval) holds the discussion's lock, and flow says
+// "discussing" while it runs: that is not the card moving, so the pick holds through it when the stop is the same.
+const inTurn = (k: string) => k.startsWith('discussing|')
+const holds = (picked: string, now: string) => picked === now || picked === 'replan|' || (!picked.endsWith('|') && now.endsWith('|'))
+  || ((inTurn(picked) || inTurn(now)) && picked.split('|')[1] === now.split('|')[1])
+
+const sessionFor = (s: TaskStatus) => chatSession(s)
+
+let nonce = 1
+
+export function Card({ nav, onBack, onMerged, toast }: {
+  nav: CardNav
+  onBack: () => void
+  /** Merged and cleaned up: the change leaves the board, and the board says so. */
+  onMerged?: (pr: string | null) => void
+  toast: Toast
+}) {
+  const name = nav.name
+  const [live, refresh, error] = usePoll(() => flow().task(name), 1500, [name])
+  // Flow unreachable: the card as it last was, its actions waiting.
+  const s = useLastKnown(`task:${name}`, live)
+  const stale = Boolean(error) && Boolean(s)
+  const [picked, setPicked] = useState<{ tab: TabId; phase: string | null } | null>(nav.tab ? { tab: nav.tab, phase: null } : null)
+  const [pending, setPending] = useState<Pending | null>(nav.pending ?? null)
+  const [confirmStop, setConfirmStop] = useState(false)
+  const [changes, setChanges] = useState(false)
+  // The browser pane (Try it, ⌘T): this branch's app beside the conversation.
+  const pane = usePaneLayout(name)
+  const app = useAppState(name)
+  // Do the step: the tests waiting on the person, at the top of Evidence, with the pane beside when it is in the app.
+  const step = useYourStep(name, s, pane)
+  const { act: run, busy: acting, starting } = useAction(name, s, s ? [s.phase, ...(s.needs_you ?? []).map((n) => n.code)].join('|') : '', refresh, toast)
+  usePrRefresh(name, Boolean(s?.pr?.url), s?.phase)
+  const markDone = useMarkDone(s, refresh, toast)
+  // The card's record (design.md section 19): its header line, its Decisions and Evidence, the chips in Behaviour.
+  const openRef = useRef<OpenView>(() => {})
+  const openView = useCallback<OpenView>((v, id) => openRef.current(v, id), [])
+  const record = useCardRecord(name, s, openView)
+  const [readPlan, setReadPlan] = useState(false)
+  const [renameError, setRenameError] = useState<string | null>(null)
+  const proving = useProving(s, toast)
+  // Test again (shared/retest.ts): one test, a behaviour's tests, the failed ones, or every one, on the code as it is,
+  // once the change is built. Never refused while the card is busy: it waits its turn and starts by itself once free.
+  const retest = useRetest(name, s, {
+    enabled: Boolean(s?.stages?.some((st) => st.name === 'implement' && st.status === 'done')) && !(s && cardEnded(s)),
+    onError: (why) => toast(proveError(why)), onChange: refresh })
+  const [renaming, setRenaming] = useState(false)
+  // Merge, or clean up a PR merged on GitHub: the confirm the Next panel's button opens.
+  const [ending, setEnding] = useState<'merge' | 'done' | null>(null)
+  // Sign in again, from a run refused because a sign-in ended (the Next panel's stop): which one is signing in.
+  const [signingIn, setSigningIn] = useState<'claude' | 'codex' | 'gemini' | null>(null)
+  const summary = useMemo(() => (s ? summarize(s) : null), [s])
+  const offer = summary ? endOffer(summary) : ({ kind: 'none' } as const)
+  const readiness = useReadiness(name, offer.kind === 'open')
+  // Comments on the person's own PR waiting on them (Reviewers said, design.md section 21).
+  const mine = useMinePr(s?.pr?.url)
+  // The risks and points worth raising that need the person: counted with the open decisions, as Decisions lists them.
+  const choicesLeft = useChoicesLeft(name, 'build', s, record)
+  const howBuilt = useHowBuilt(name, 'build', s, record).has
+  const settingUp = useStackSetupUnderway(name)
+  // What is left to read (design.md section 28): once it is built, until it is merged.
+  const readStage = s ? buildStage(s) : null
+  const reading = useCardReading(name, 'build', s, record, Boolean(s && !cardEnded(s) && (readStage === 'discussion' || readStage === 'in_review')))
+  // Opening the PR with something unread asks once first (a soft gate).
+  const [unreadGate, setUnreadGate] = useState<Primary | null>(null)
+  // What Flow did bringing in the base branch (design.md section 36), and its Push or Undo under way.
+  const [baseOpen, setBaseOpen] = useState(false)
+  const [baseBusy, setBaseBusy] = useState<'push' | 'undo' | null>(null)
+  // More than one chat (design.md section 37): Main is the change's own; the others are side conversations.
+  const chats = useCardChats(name, s, toast)
+  // Something sent to the change's chat from elsewhere (Walk me through it, a step) goes to Main, so it is seen.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => void (pending && chats.pick(MAIN_CHAT)), [pending])
+
+  useEffect(() => {
+    // The tab the card opened on counts as picked in the phase it opened in.
+    if (s && picked && picked.phase === null) setPicked({ ...picked, phase: phaseKey(s) })
+    // Kept through a stop clearing: it holds from here on, until the card moves again.
+    else if (s && picked?.phase && picked.phase !== phaseKey(s) && holds(picked.phase, phaseKey(s))) setPicked({ ...picked, phase: phaseKey(s) })
+  }, [s, picked])
+
+  const primary = s ? primaryAction(s) : null
+  // ⌘↵ approves the plan from anywhere on the card but a text field (where it sends).
+  useEffect(() => {
+    if (!primary || primary.kind !== 'action' || primary.action !== 'approve') return
+    const key = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLElement && e.target.closest('input, textarea, [contenteditable="true"]')
+      if (e.key === 'Enter' && e.metaKey && !typing) {
+        e.preventDefault()
+        document.querySelector<HTMLButtonElement>('[data-testid="primary"]')?.click()
+      }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [primary?.kind, primary?.kind === 'action' ? primary.action : null])
+
+  // Fix it in one step. The button is free once flow has started; the stream goes on and the card shows the run.
+  const fix = useCallback(
+    (key: string | null, opts?: FixOptions) =>
+      new Promise<void>((started) => {
+        const t = setTimeout(started, 1500)
+        void flow()
+          .fix(name, key, () => (clearTimeout(t), started()), opts)
+          .then((r) => {
+            started()
+            if (!r.ok && !/already running/i.test(r.error ?? '')) toast(couldnt('make the fixes', r.error))
+            refresh()
+          })
+      }),
+    [name, toast, refresh]
+  )
+
+  if (!s || !primary)
+    return (
+      <Page narrow>
+        <PageHeader title="" back={{ label: 'Build', onClick: onBack }} />
+        <CardSkeleton error={error} />
+      </Page>
+    )
+
+  const act = (action: (Primary & { kind: 'action' })['action']) => run(action, () => flow().action(name, action))
+  const pr = toPrDetails(s.pr)
+  const hasPr = hasDetails(pr)
+  // A card across repositories (design.md section 20): a chip per repository, and a row each on the PR tab.
+  const repos = toCardRepos(s.repos)
+  const multi = spansRepos(repos)
+  const ticket = toTicket(s.ticket)
+  const visible = visibleTabs(s, hasPr || (multi && repos.some((r) => r.pr)), { decisions: record?.decisions.length ?? 0, behaviours: record?.behaviours.length ?? 0, built: howBuilt })
+  const key = phaseKey(s)
+  const chosen = picked && picked.phase !== null && holds(picked.phase, key) ? picked.tab : phaseTab(s, visible)
+  const tab = visible.has(chosen) || chosen === 'preview' ? chosen : phaseTab(s, visible)
+  const pick = (to: TabId) => {
+    const t = TAB_NOW[to] ?? to
+    setPicked({ tab: t, phase: key })
+  }
+  openRef.current = (v, id) => (focusEntity(name, id), pick(v))
+
+  const go = (p: Primary) => {
+    if (p.kind === 'action') void act(p.action)
+    else if (p.kind === 'fix') void fix(null)
+    else if (p.kind === 'setup') {
+      openStackSetup(name)
+      if (pane.layout === 'closed') pane.cycle()
+    }
+    else if (p.kind === 'link') void (isGithubUrl(p.url) ? flow().openGithub(p.url) : flow().openExternal(p.url))
+    else if (p.kind === 'tab' && p.tab === 'preview') {
+      // Trying the change happens in the browser pane, beside the card.
+      if (pane.layout === 'closed') pane.cycle()
+    } else if (p.kind === 'tab') {
+      pick(p.tab)
+      if (p.message) setPending({ message: p.message, nonce: nonce++, send: false })
+    }
+  }
+
+  const answer = (id: string, a: string) => {
+    const q = s.plan?.open_decisions?.find((d) => d.id === id)
+    pick('conversation')
+    void sendTurn(name, 'plan', `${id}: ${a}${q ? ` (for “${q.question}”)` : ''}`)
+  }
+
+  // An open decision answered in Decisions: the plan's go to its conversation; any other is recorded as chosen.
+  const choose = async (d: RecDecision, option: string) => {
+    if (d.id.startsWith('plan:')) return answer(d.id.slice(5), option)
+    const req = decisionRequest({ task: name, question: d.title, chosen: option, why: '', options: d.options, settles: d.question, about: d.about, conversation: d.from?.conversation ?? 'discuss', quote: d.from?.quote })
+    if ('error' in req) return
+    const r = await flow().recordDecision(req)
+    if (!r.ok) toast(couldnt('record the decision', r.error))
+    refresh()
+  }
+  // Prove it: just the behaviour's scenarios run again (test --only), shown running on its row. With no scenario for
+  // it yet, Claude is asked to add one first.
+  const canTest = ['ready_to_test', 'discussing'].includes(s.phase ?? '') && !runs(s).length
+  // Prove it and Show it rerun tests, which need the built code: a card still being planned or built has none yet.
+  const built = (s.stages ?? []).some((st) => st.name === 'implement' && st.status === 'done')
+  // Evidence, By test: one, the failed ones, or every one; each row shows how far it got while it runs.
+  const runTests = async (ids: string[] | null, behaviour: string | null = null) => {
+    if (!retest) return
+    proving.start(ids, behaviour)
+    proving.settle(await retest.start(ids))
+  }
+  const testsBlocked = runs(s).length ? null : ['planning', 'approved', 'building'].includes(s.phase ?? '') ? 'Tests run once the build is done.' : null
+  const prove = async (b: RecBehaviour) => {
+    if (!record) return
+    const scenarios = scenariosFor(record, b)
+    if (!scenarios.length) {
+      pick('conversation')
+      void sendTurn(name, 'discuss', `Nothing proves this yet: "${b.statement}". Add a test scenario that shows it, then test it.`)
+      return
+    }
+    // The spinner goes on this row alone: the others its tests prove say quietly that the run rechecks them.
+    await runTests(scenarios, b.id)
+  }
+
+  // Show it, on a decision not seen yet or out of date: the tests its evidence came from, run again as Prove it runs
+  // them; a decision no test shows yet gets a test pass, which adds one.
+  const showIt = (_d: RecDecision, f: FollowedView) => runTests(f.tests.length ? f.tests : null)
+  // Not followed: a Needs-you item each, from the record (the engine's decision_not_followed names the same ones).
+  const notFollowed = record ? record.decisions.map((d) => ({ d, f: followedOf(record, d) })).filter((x): x is { d: RecDecision; f: FollowedView } => x.f?.state === 'not_followed') : []
+
+  const decide = async (k: string, choice: DecisionChoice, reason: string) => {
+    const r = await flow().decide(name, k, choice, reason)
+    if (!r.ok) toast(couldnt('save the decision', r.error))
+    refresh()
+  }
+
+  // A chat turn holds the task's lock; flow would refuse to start a run until it ends.
+  const chatting = (s.running?.length ?? 0) > runs(s).length
+  const secondary = secondaryAction(s)
+  // A done change (design.md section 23) offers no more stage work: no primary, no stops, nothing in ⌘K or ⋯ that
+  // needs its worktree. It is the kept record, opened from the board's Done list.
+  const ended = cardEnded(s)
+  // Findings the run has not checked yet are not counted: Decisions shows them once they are (shared/rungate.ts).
+  const blocking = runGate(s, 'build', 'findings').state === 'open' ? s.findings?.blocking?.length ?? 0 : 0
+  const refs = cardRefs(s)
+  // The change's name in full: the heading wraps, and the top bar cuts it only when it runs out of room.
+  const title = s.task?.title?.trim() || name
+  // One chat (design.md section 25): it sends to the plan's conversation while the plan is open, the discussion after.
+  const sess = sessionFor(s)
+  const stops = ended ? [] : s.needs_you ?? []
+  // Against its base branch (design.md section 36): a quiet line by the PR once there is code, until it ends.
+  const base = toBase(s.base)
+  const line = ended || s.phase === 'planning' || s.replan?.open ? null
+    : baseLine(base, { running: runs(s).some((r) => r.command === 'update-base'), multi })
+  const baseAct = async (does: 'push' | 'undo') => {
+    setBaseBusy(does)
+    const r = await flow().action(name, does === 'push' ? 'update-base-push' : 'update-base-undo')
+    setBaseBusy(null)
+    if (!r.ok) toast(couldnt(does === 'push' ? 'push the update' : 'undo the update', r.error))
+    else setBaseOpen(false)
+    refresh()
+  }
+  const stopCodes = new Set(stops.map((n) => n.code))
+  // The chat takes the window below the tabs, its box pinned to the bottom; the rest of the card stays above it.
+  const chat = tab === 'conversation'
+
+  // Where it is (one mapping for the board and this page), and what the person should do next.
+  const stage = buildStage(s)
+  const counts = record ? behaviourCount(record) : null
+  // A behaviour whose test is the person's to try (Your step: one Flow couldn't run, or a step only they can do).
+  const stepIds = new Set(step.steps.map((x) => x.id))
+  const unproven = record && counts && !untestedNoStack(s)
+    ? record.behaviours.filter(countsAsBehaviour).filter((b) => ['unproven', 'fails'].includes(counts.states.get(b.id) ?? ''))
+      .map((b) => ({ id: b.id, title: b.short || behaviourTitle(b), why: b.whyNot?.text ?? null, fails: counts.states.get(b.id) === 'fails',
+        yours: scenariosFor(record, b).some((id) => stepIds.has(id)) }))
+    : []
+  const next = nextView(s, {
+    unproven,
+    notFollowed: notFollowed.map(({ d, f }) => ({ id: d.id, title: displayText(d.chosen ?? d.title), instead: f.instead ? displayText(f.instead) : null })),
+    open: (record?.summary.open ?? 0) + choicesLeft,
+    conflicts: record?.summary.conflicts ?? 0,
+    comments: mine?.waiting ?? 0,
+    merge: offer.kind === 'open' && readiness.ready ? { ready: readiness.ready.ready, why: readiness.ready.why } : null,
+    closed: offer.kind === 'closed' ? offer.state : null,
+    settingUp,
+    canProve: canTest || built,
+    // Flow tests what isn't proven by itself (shared/autoprove.ts): the panel says so and asks nothing.
+    autoProve: autoProveOf(s),
+    canStop: Boolean(secondary),
+    plainError: plain,
+    unread: reading?.unread,
+    elsewhere: runsOn(name)
+  })
+  const needsYou = next.state === 'needs_you' || next.state === 'stopped'
+  const replanning = !ended && Boolean(s.replan?.open)
+  const onAct = (a: NextAct) => {
+    if (a.kind === 'stop') return setConfirmStop(true)
+    if (a.kind === 'merge') return setEnding('merge')
+    if (a.kind === 'clean') return setEnding('done')
+    if (a.kind === 'plan') return setReadPlan(true)
+    if (a.kind === 'signin') return setSigningIn(a.tool)
+    if (a.kind === 'base') return setBaseOpen(true)
+    if (a.kind === 'keep') return void run('keep-plan', () => flow().action(name, 'keep-plan'))
+    if (a.kind === 'step') return (pick('evidence'), step.show())
+    if (a.kind === 'tab' && 'focus' in a) return (openView(a.tab as 'decisions', a.focus), cursorTo(a.focus))
+    if (a.kind === 'follow' || a.kind === 'change') {
+      const n = notFollowed.find((x) => x.d.id === a.decision)
+      if (!n) return
+      // Fix the code: Fix it's path, told the decision, what you'd see and what was seen instead.
+      if (a.kind === 'follow') return void fix(null, { message: fixMessage(n.d.chosen ?? n.d.title, n.f) })
+      // Change the decision: Decisions at that row, with Record a decision open to replace it.
+      return (openView('decisions', n.d.id), actOnRow(n.d.id, 'flow-change'))
+    }
+    if (a.kind === 'prove') {
+      const b = record?.behaviours.find((x) => x.id === a.behaviour)
+      return b ? void prove(b) : undefined
+    }
+    if (a.kind === 'read') return nextUnread()
+    if (a.kind === 'action' && (a.action === 'finish' || a.action === 'pr') && reading?.unread) return setUnreadGate(a)
+    go(a)
+  }
+  // The first thing not read yet, on its tab: Behaviour's, then Decisions', then Evidence's.
+  const nextUnread = () => {
+    const first = reading?.first
+    if (!first) return
+    pick(first.tab)
+    goToNextUnread(name, first.tab)
+  }
+  const gate = unreadGate ? unreadAsk(reading?.unread ?? 0, 'pr') : null
+  const onNote = (n: NextNote) => (n.act ? onAct(n.act) : n.focus ? (openView(n.tab as 'evidence', n.focus), cursorTo(n.focus)) : n.tab && pick(n.tab))
+
+  return (
+    <BrowserSplit layout={pane.layout} ratio={pane.ratio} onLayout={pane.set}
+      pane={<BrowserPane task={name} layout={pane.layout} onLayout={(l) => pane.set({ layout: l })} kind="build" status={s} app={app}
+        onCapture={(shot, path) => {
+          // "Add what you saw" waiting for a screenshot takes it; otherwise it goes to the chat's composer, where
+          // the person says what is wrong and sends it.
+          if (offerShot(name, shot, path)) return
+          offerToComposer(name, [shot])
+          pick('conversation')
+        }} />}>
+    <Page narrow={!chat} className={chat ? 'flex h-full flex-col px-0 pb-0' : undefined}>
+      {/* The top bar: where the page is, then its actions. The name is the page's heading; here it only says where. */}
+      <PageHeader back={{ label: 'Build', onClick: onBack }} crumb onTitle={pane.covered ? pane.showCard : undefined} title={<span data-testid="crumb" title={title}>{title}</span>}>
+        {/* Something to try once it is built, until it is merged (QA fresh P2); the one button for the pane. */}
+        <TryItButton task={name} app={app} status={s} pane={pane} offered={!ended && offersTry(stage)} />
+        <MoreMenu items={[
+          ...(ended ? [] : [{ label: 'Rename', onSelect: () => setRenaming(true), testid: 'menu-rename' }]),
+          ...(s.plan?.exists || ticket ? [{ label: 'Read the plan', onSelect: () => setReadPlan(true), testid: 'read-plan' }] : []),
+          ...(ended ? [] : [{ label: 'View changes', onSelect: () => setChanges(true), testid: 'view-changes' }]),
+          ...(markDone.item ? [markDone.item] : [])
+        ]} />
+      </PageHeader>
+      {stale && <Banner className="mb-3" testid="card-offline">{offlineLine(error, 'change')}</Banner>}
+      {markDone.dialog}
+      <div className={chat ? 'mx-auto w-full max-w-[880px] shrink-0 px-6' : undefined}>
+      <header className="card-head mb-3 flex min-w-0 flex-col gap-2 pt-1">
+        {ended ? <h1 className="m-0 text-[20px] leading-[1.3] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]" data-testid="change-title">{title}</h1> : (
+          // Renames the change in place (POST /api/tasks/<id>/title); the branch and folder keep their names.
+          <EditableHeading value={title} label="Rename the change" error={renameError} editing={renaming} onEditing={setRenaming}
+            onSave={async (t) => {
+              setRenameError(null)
+              const r = await flow().rename(name, t)
+              if (!r.ok) {
+                setRenameError(couldnt('rename the change', r.error))
+                throw new Error(r.error ?? 'rename failed')
+              }
+              refresh()
+            }} />
+        )}
+        <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1" data-testid="head-row">
+          {multi ? (
+            // One change: the repositories, each chip with its PR and, in its tooltip, its branch.
+            <RepoChips repos={repos} onOpen={() => pick('pr')} />
+          ) : (
+            <>
+              <RepoBranch repo={(pr && /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(pr.url)?.[1]) || repoName(s.task?.worktree ?? s.worktree)} branch={s.task?.branch ?? s.branch} />
+              <PrChip pr={prRef(s.pr)} onOpen={hasPr ? () => pick('pr') : undefined} />
+              {/* Who reviewed it, each face named (QA R9); the decision is in their tooltip. */}
+              {pr && <PrHeaderLine d={pr} compact />}
+            </>
+          )}
+          {line && (
+            <BaseLineView line={line} busy={starting === 'update-base'} disabled={stale || acting || chatting}
+              onAct={() => (line.action?.does === 'review' ? setBaseOpen(true) : void act('update-base'))} />
+          )}
+          <TicketChip ticket={ticketRef(s.ticket)} />
+          <MachineLabel name={name} />
+        </div>
+        {line && <BaseNote line={line} />}
+        {/* While the plan is being changed, what was built stays ticked: an adjustment, not starting over. */}
+        <Stepper steps={replanning ? changingSteps(BUILD_STAGES, s) : steps(BUILD_STAGES, stage, !ended && needsYou, ended)} className="mt-1" />
+      </header>
+
+      {ended ? <CardEnd s={s} stale={stale} onChanged={refresh} toast={toast} /> : replanning && next.state !== 'running' ? (
+        <ReplanBanner view={next} onAct={onAct} onReadPlan={() => setReadPlan(true)} disabled={stale || acting || chatting} compact={chat}
+          busy={starting && [next.primary, next.secondary].some((a) => a && actKey(a) === starting) ? starting : null} />
+      ) : (
+        <NextPanel view={next} onAct={onAct} onNote={onNote} disabled={stale || acting || chatting} compact={chat}
+          busy={starting === 'stop' ? 'stop' : starting && next.primary && actKey(next.primary) === starting ? starting : null}
+          extra={signingIn && next.state === 'stopped' ? (
+            // Signed in: the step that was refused runs again by itself.
+            <SignInAgain tool={signingIn} onDone={() => (setSigningIn(null), next.secondary?.kind === 'action' && go(next.secondary))} />
+          ) : s.stack_setup?.left.length && s.phase !== 'finished' ? <SetupLeft left={s.stack_setup.left} />
+            // Before opening the pull request or merging: a last Test everything again (shared/retest.ts).
+            : retest && lastStep(next.primary) && s.test?.scenarios.length ? <FullRetest retest={retest} place="next" /> : null} />
+      )}
+
+      <TabRow
+        // The comments waiting on the PR are the Next panel's count alone: the tab does not repeat it (QA fresh P6).
+        tabs={TABS.filter((t) => visible.has(t.id)).map((t) => ({ ...t, testid: `tab-${t.id}`, count: t.id === 'decisions' && !ended ? blocking + (record?.summary.open ?? 0) + choicesLeft : 0,
+          // What is not read yet, quietly (design.md section 28).
+          unread: t.id === 'behaviour' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length : t.id === 'evidence' ? reading?.evidence.unread.length : 0 }))}
+        current={tab}
+        onPick={pick}
+        className={chat ? 'mb-0' : undefined}
+      />
+      {chat && <ChatStrip chats={chats} ended={ended} />}
+      </div>
+
+      {chat && chats.current !== MAIN_CHAT && (
+        // A side conversation: its own session, the same box and proposals; the plan and Done discussing stay Main's.
+        <Chat
+          key={chats.current}
+          task={name}
+          session={chatSessionOf(chats.current)}
+          bare
+          closed={ended ? 'This change is finished.' : undefined}
+          links={refs}
+          onLink={(panel) => (panel === 'plan' ? setReadPlan(true) : pick(panel as TabId))}
+          aboveComposer={<RecordDecision task={name} session={chatSessionOf(chats.current)} onRecorded={refresh} className="mb-2" />}
+          empty={cardChatEmpty('build', s.phase === 'planning' || Boolean(s.replan?.open))}
+          autoFocus
+        />
+      )}
+      {chat && chats.current === MAIN_CHAT && (
+        <Chat
+          key={sess}
+          task={name}
+          session={sess}
+          pending={pending}
+          bare
+          closed={s.phase === 'finished' ? 'This change is finished.' : undefined}
+          links={refs}
+          // "Plan updated" opens the plan itself; a decision or scenario id opens its view.
+          onLink={(panel) => (panel === 'plan' ? setReadPlan(true) : pick(panel as TabId))}
+          // The plan's conversation and the discussion as one, with where the plan was approved and reopened.
+          alongside={{ session: sess === 'plan' ? 'discuss' : 'plan', marks: {
+            approved: Boolean(s.plan?.approved) && !s.replan?.open,
+            approvedAt: timeOf(s.stages?.find((x) => x.name === 'approve')?.finished),
+            replanOpen: Boolean(s.replan?.open), replanAt: timeOf(s.replan?.at) } }}
+          aboveComposer={
+            <>
+              <RecordDecision task={name} session={sess} onRecorded={refresh} className="mb-2"
+                chatProposal={(p, done) => <ChatProposalCard task={name} p={p} done={done} onChanged={refresh} base={baseName(base)} />} />
+              <ChatTools task={name} s={s} session={sess} onChanged={refresh} />
+              <ReplanStarts s={s} onPick={(message) => setPending({ message, nonce: nonce++, send: false })} />
+            </>
+          }
+          placeholder={replanning ? REPLAN_PLACEHOLDER : undefined}
+          empty={s.replan?.open ? 'Say what to change in the plan.' : 'Ask about the change, or say how you want it built.'}
+        />
+      )}
+      {/* ⌘K's Change the plan from any tab: the chat is where the plan changes. */}
+      {!chat && !ended && canChangePlan(s) && (
+        <button type="button" hidden data-palette="Change the plan" onClick={() => (pick('conversation'), void reopenPlan(name).then(refresh))} />
+      )}
+      {!chat && (
+      // Highlight anything on these tabs and ask about it in line (design.md section 19).
+      <InlineAsk task={name} kind="build" session={sess} place={TABS.find((t) => t.id === tab)?.label ?? 'Change'} passages={s.passages} threads={s.threads}>
+      {tab === 'behaviour' && <Behaviour task={name} kind="build" s={s} session={sess} />}
+      {tab === 'decisions' && record && (
+        // The plan's open questions list first, with their answers, as the stop card above asks them.
+        <Decisions task={name} record={record} threads={s.threads} onChoose={choose} change={{ s, kind: 'build' }}
+          // While it plans, a question an earlier card already answered says so here, with Use this.
+          answerOpen={(d, answers) => stopCodes.has('open_decisions') && d.id.startsWith('plan:') ? (
+            <DecidedBeforeHint repos={recordRepos(s)} task={name} about={recordQuery(s)} question={d.title} options={d.options}
+              onUse={(a) => answer(d.id.slice(5), a)}>
+              {answers}
+            </DecidedBeforeHint>
+          ) : answers}
+          onConversation={(f) => {
+            const c = f.conversation ?? ''
+            if (/^thread[:-]/.test(c)) return
+            setPicked({ tab: 'conversation', phase: key })
+          }}
+          onBehaviour={(id) => openView('evidence', id)}
+          onShow={retest ? showIt : null} proving={proving.ids}
+          deciding={s.findings?.open?.length || s.findings?.error || s.run?.loop.ledger.length
+            ? <RunGate s={s} kind="build" tab="findings"><Findings s={s} onDecide={decide} onFix={fix} focus={null} decideAbove={false} /></RunGate> : undefined}
+          footer={<RecordDecision task={name} session={sess} onRecorded={refresh} />}
+          session={sess} onRecorded={refresh} />
+      )}
+      {/* Earlier thinking where new thinking happens: what earlier changes decided about this, while it plans. Below
+          what needs the person: it is reference, not the question. */}
+      {tab === 'decisions' && s.phase === 'planning' && <FromRecord repos={recordRepos(s)} query={recordQuery(s)} task={name} className="mt-6" />}
+      {tab === 'pr' && multi && <RepoPrStrip repos={repos} own={pr} />}
+      {tab === 'pr' && pr && !multi && <PrPanel d={pr} />}
+      {/* While the plan is being changed, the old build's step waits with its other stops (shared/replan.ts). */}
+      {tab === 'evidence' && !ended && !replanning && (
+        <YourStepPanel task={name} steps={step.steps} at={step.at} onMarked={refresh} className="mb-4"
+          onWalk={(st) => (pick('conversation'), setPending({ message: stepMessage(st), nonce: nonce++, send: false }))}
+          onRerun={retest ? (id) => runTests([id]) : null} />
+      )}
+      {tab === 'evidence' && record && (
+        <Evidence task={name} record={record} threads={s.threads} session={sess} onRecorded={refresh} change={{ s, kind: 'build' }}
+          untested={untestedNoStack(s)}
+          onProve={retest && record.behaviours.length ? prove : null} proving={proving.local} onStep={step.show} retest={retest}
+          tests={{ test: s.test, working: s.working, kind: 'build', onRun: retest ? (ids) => runTests(ids) : null, blocked: testsBlocked, onRefresh: refresh,
+            onSetup: () => go({ kind: 'setup', label: 'Set up how it runs' }) }}
+          onPane={() => pane.layout === 'closed' && pane.cycle()} built={canTest || built}
+          // Check again on an out-of-date code check: the walkthrough written for this code, which Codex checks.
+          onCheck={() => flow().behaviourDoc(name).catch((e) => toast(couldnt('check the code again', e)))} checking={docRuns(s)} />
+      )}
+      {tab === 'built' && <HowBuilt task={name} kind="build" s={s} session={sess} record={record} />}
+      {tab === 'activity' && <Activity task={name} planReview={planReviewLine(s.plan)} rounds={s.run?.loop?.history} onDecisions={visible.has('decisions') ? () => pick('decisions') : undefined} />}
+      </InlineAsk>
+      )}
+    </Page>
+    {unreadGate && gate && (
+      <Confirm title={gate.title} action={gate.action} testid="confirm-unread"
+        onCancel={() => setUnreadGate(null)}
+        onConfirm={() => {
+          const a = unreadGate
+          setUnreadGate(null)
+          go(a)
+        }}>
+        You can open the pull request now, or first go through what is left with Next unread on Behaviour, Decisions and Evidence.
+      </Confirm>
+    )}
+    {confirmStop && secondary && (
+      <Confirm title={secondary.title} action="Stop" testid="confirm-stop"
+        onCancel={() => setConfirmStop(false)}
+        onConfirm={() => (setConfirmStop(false), void act('stop'))}>
+        {secondary.body}
+      </Confirm>
+    )}
+    {ending && summary && (
+      <FinishDialog t={summary} mode={ending} onClose={() => setEnding(null)} onFinished={refresh}
+        // Merged and cleaned up, the change leaves the board; anything else it says stays a toast here.
+        toast={(text, tone) => (tone === 'info' && ending === 'merge' && onMerged ? onMerged(s.pr?.url ?? null) : toast(text, tone))} />
+    )}
+    {baseOpen && base?.update && (
+      <UpdateSheet view={base} sub={title} busy={baseBusy} onClose={() => setBaseOpen(false)}
+        onPush={() => void baseAct('push')} onUndo={() => void baseAct('undo')}
+        onFindings={() => (setBaseOpen(false), pick('decisions'))} />
+    )}
+    {changes && <Changes task={name} own={repos.find((r) => r.primary)?.name} onClose={() => setChanges(false)} round={reviewerSince(pr?.reviews ?? [], s.pr?.head_sha)} />}
+    {readPlan && (
+      <Sheet title="The plan" sub={title} onClose={() => setReadPlan(false)} testid="plan-sheet">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+          {ticket && <TicketCard ticket={ticket} full className="mb-6 bg-surface px-4 py-3" />}
+          <PlanPanel s={s} onAnswer={answer} answerAbove={false}
+            decisions={record?.decisions.length ?? 0} onDecisions={visible.has('decisions') ? () => (setReadPlan(false), pick('decisions')) : undefined} />
+        </div>
+      </Sheet>
+    )}
+    </BrowserSplit>
+  )
+}
+
+/** flow's `next.why` speaks to the terminal; the app hides the command names and the engine's IDs. */
+/**
+ * A note in the Next panel opens where its item is settled: the cursor goes to that row once its tab has drawn it (the
+ * tab scrolls to it and marks it as it opens; a tab already open only gets the cursor and the scroll).
+ */
+function cursorTo(id: string, tries = 20) {
+  const el = document.querySelector<HTMLElement>(`[data-entity="${CSS.escape(id)}"]`)
+  if (!el) return void (tries > 0 && setTimeout(() => cursorTo(id, tries - 1), 50))
+  el.scrollIntoView({ block: 'center' })
+  el.focus({ preventScroll: true })
+}
+
+function plain(why: string): string {
+  return displayText(why)
+    .replace(/\s*\(`flow [^`]+`\)/g, '')
+    .replace(/, or more work in `flow plan`/, ', or keep planning')
+    .replace(/:?\s*settle them in `flow plan`/, '')
+    .replace(/`flow discuss`/g, 'discuss')
+    .replace(/then `flow finish`/g, 'then Finish')
+    .replace(/`flow (\w+)`/g, '$1')
+    .replace(/plan\.md/g, 'The plan')
+    .replace(/^./, (c) => c.toUpperCase())
+}
+
+/**
+ * The scenarios Prove it is rerunning, until that test run ends: it may take a poll or two to show up, so the run is
+ * seen first and only then waited out. A run that ends failed says why, plainly.
+ */
+function useProving(s: TaskStatus | undefined, toast: Toast) {
+  // `ids` null: a whole pass. `behaviour`: the row whose Prove it started it (its row alone spins). `queued`: it waits
+  // its turn in the card's queue (shared/retest.ts), and is this row's run once it starts.
+  const [state, setState] = useState<{ ids: string[] | null; behaviour: string | null; seen: boolean; at: number; queued?: boolean } | null>(null)
+  const testing = Boolean(s && runs(s).some((r) => r.command === 'test'))
+  const failed = s?.stages?.find((x) => x.name === 'test' && x.status === 'failed')
+  const waits = state?.queued ? (state.ids ? retestState(s, state.ids) : fullState(s)) : null
+  useEffect(() => {
+    if (!state) return
+    if (state.queued) {
+      // Still waiting; started (the run going on reruns it), it is this row's run; neither, it was cancelled.
+      if (waits === 'queued') return
+      if (waits === 'testing') return setState({ ...state, queued: false, seen: true, at: Date.now() })
+      if (Date.now() - state.at > 5_000) return setState(null)
+      const t = setTimeout(() => setState((x) => (x === state ? null : x)), 5_000)
+      return () => clearTimeout(t)
+    }
+    if (testing && !state.seen) return setState({ ...state, seen: true })
+    if (!testing && state.seen) {
+      setState(null)
+      if (failed?.error && (!failed.finished || Date.parse(failed.finished) >= state.at)) toast(proveError(failed.error))
+      return
+    }
+    // Never seen: the run was refused or ended between polls.
+    if (!state.seen) {
+      const t = setTimeout(() => setState(null), Math.max(0, state.at + 20_000 - Date.now()))
+      return () => clearTimeout(t)
+    }
+  }, [state, testing, failed, toast, waits])
+  const live = state && !state.queued ? state : null
+  return {
+    // The scenarios being rerun, every one for a whole pass (Decisions' Show it reads them).
+    ids: live ? live.ids ?? ['*', ...(s?.test?.scenarios ?? []).map((x) => x.id)] : [],
+    local: live ? { ids: live.ids, behaviour: live.behaviour } : null,
+    start: (ids: string[] | null, behaviour: string | null) => setState({ ids, behaviour, seen: false, at: Date.now() }),
+    /** What Test again answered: started, the run is this one; waiting, it becomes this one once it starts. */
+    settle: (o: RetestOutcome | null) => setState((x) => (!x ? x : o === 'started' ? x : o === 'queued' ? { ...x, queued: true, at: Date.now() } : null)),
+    stop: () => setState(null)
+  }
+}

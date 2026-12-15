@@ -1,0 +1,10 @@
+node_modules/
+out/
+dist/
+release/
+*.log
+.vite/
+test-results/
+playwright-report/
+build/engine/
+.e2e/

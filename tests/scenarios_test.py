@@ -1,0 +1,387 @@
+#!/usr/bin/python3
+"""Tests the test cases a person adds to a card in plain words (lib/flowscenarios.py, skills/draft-scenario):
+python3 tests/scenarios_test.py
+
+Claude drafts the words into a scenario (steps, checks, what it is about), or into one check on a scenario already
+there; the person keeps it or corrects it in a line; a kept case runs with every later test pass under its own id
+(H1, ...), its checks each with a result, and one that fails is a stop that does not hold the card. The unit part
+runs lib/flowscenarios.py on a bare folder; the cli part runs `flow test --add/--keep/--remove/--only` and the API's
+/api/tasks/<task>/scenarios routes on a real card, with tests/fake_agent.py drafting and testing.
+"""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import record_test as rt  # noqa: E402
+
+sys.path.insert(0, os.path.join(rt.ROOT, "lib"))
+import flowapi  # noqa: E402
+import flowops  # noqa: E402
+import flowscenarios as fs  # noqa: E402
+
+check = rt.check
+
+
+def refused(fn, *a, **kw):
+    try:
+        fn(*a, **kw)
+    except fs.ScenarioError as e:
+        return str(e)
+    return None
+
+
+def unit_test():
+    print("== scenarios: drafting, keeping, correcting and removing a case, and the lines the test pass gets")
+    d = os.path.join(rt.TMP, "scenarios-unit")
+    os.makedirs(d)
+    report = [{"id": "T1", "name": "average", "did": "opened the page", "result": "pass"}]
+    behaviours = [{"id": "A1", "statement": "The average shows"}]
+    decisions = [{"id": "plan:Q1", "question": "Round?", "chosen": "half up"}]
+    check(refused(fs.draft_input, "  ") == "say in a few words what to try"
+          and "no scenario T9" in refused(fs.draft_input, "also this", check_of="T9", report=report),
+          "empty words, and a check on a scenario the card does not have, are refused")
+    given = fs.draft_input("a name with an emoji should be accepted", report=report, behaviours=behaviours,
+                           decisions=decisions)
+    check(given["asks_for"] == "scenario" and given["scenarios"][0]["id"] == "T1" and given["behaviours"] == behaviours,
+          "the pass is given the words and the card's scenarios, behaviours and decisions")
+    drafted = fs.parse({"scenario": {"name": "Emoji names", "via": "browser", "steps": ["Open", " ", "Save"],
+                                     "checks": [{"what": "It is accepted"}, "No error shows", ""],
+                                     "proves": ["A1", "Z9"], "decisions": ["plan:Q1/E2", "nope:Q9"]}}, given)
+    check(drafted == {"name": "Emoji names", "via": "ui", "steps": ["Open", "Save"],
+                      "checks": [{"what": "It is accepted"}, {"what": "No error shows"}], "proves": ["A1"],
+                      "decisions": ["plan:Q1/E2"]},
+          "a draft keeps its steps and checks (a check may be a bare line), and links only to the card's own ids")
+    check("at least one check" in refused(fs.parse, {"scenario": {"name": "x", "steps": ["a"], "checks": []}}, given),
+          "a scenario with nothing to check is refused")
+    h1 = fs.store_draft(d, drafted, given)
+    h2 = fs.store_draft(d, drafted, given)
+    check(h1["id"] == "H1" and h2["id"] == "H2" and h1["status"] == "draft" and h1["added_by"] == "you"
+          and h1["asked"] == given["words"], "drafts are H1, H2, ..., kept as the person's, with their words")
+    fixed = fs.draft_input("use the API", correct="H1", report=report, added=fs.load(d))
+    again = fs.store_draft(d, dict(drafted, name="Emoji names over the API", via="api"), fixed, correct="H1")
+    check(again["id"] == "H1" and again["via"] == "api" and again["corrections"] == ["use the API"]
+          and fixed["correcting"]["name"] == "Emoji names" and len(fs.load(d)["scenarios"]) == 2,
+          "a correction replaces its draft under the same id and remembers what was said")
+    check_given = fs.draft_input("also check that no request is sent", check_of="T1", report=report)
+    c = fs.store_draft(d, fs.parse({"check": {"what": "No request is sent"}}, check_given), check_given, check_of="T1")
+    check(c["id"] == "T1+1" and c["of"] == "T1" and c["what"] == "No request is sent",
+          "a check on a scenario is named after it (T1+1)")
+    check(fs.prompt_lines(d) == [], "nothing runs until it is kept")
+    fs.keep(d, "H1")
+    fs.keep(d, "T1+1")
+    lines = fs.prompt_lines(d)
+    check(lines[0].startswith("- Scenarios the person added") and json.loads(lines[1].strip()[2:])["id"] == "H1"
+          and lines[2].startswith("- Checks the person added") and lines[3] == "  - T1: No request is sent"
+          and "H2" not in "".join(lines), "kept cases and checks are what the test pass is told to run")
+    check(fs.prompt_lines(d, only=["T1"]) == lines[2:] and "small test in the suite copy" in fs.prompt_lines(d, suite=True)[0],
+          "a rerun of some scenarios gets only theirs; with no app, each case becomes a test in the suite copy")
+    check(refused(fs.keep, d, "H9") == "there is no added case H9 on this card", "an unknown case is refused")
+    fs.remove(d, "H1")
+    check([s["id"] for s in fs.view(d)["scenarios"]] == ["H2"], "a removed case is off the card")
+    progress = os.path.join(d, "test-progress.md")
+    open(progress, "w").write("Set up acme.\n- T1: pass, the average shows\n- **H2**: fail - refused\nX1 untestable\n")
+    check(fs.progress(progress) == {"T1": "pass", "H2": "fail", "X1": "untestable"},
+          "a running pass's progress file gives each scenario's result so far")
+    check(fs.counted(progress, ["T1", "H2", "T3"]) == (2, 3, "scenarios") and fs.counted(progress, []) is None
+          and fs.counted(progress, ["T1"], since=time.time() + 60) == (0, 1, "scenarios"),
+          "the count for the pass's progress line: the ones it must report that have a result, none from an older file")
+    import flowprogress as fp
+    fp.TICK_S = 3600  # poked by hand
+    events, stages = [], {"test": {"status": "running"}}
+    ticker = fp.Ticker("test", d, os.path.join(d, "logs"), os.path.join(d, "pending"), lambda: stages, lambda: [],
+                       emit=events.append)
+    ticker.count_from = lambda step: fs.counted(progress, ["T1", "H2", "T3"]) if step == "test" else None
+    ticker.poke()
+    ticker.end("done")
+    seen = [e for e in events if e.get("phase") == "test" and e.get("count")]
+    check(seen and seen[0]["count"] == {"done": 2, "of": 3, "unit": "scenarios"},
+          "flow test's progress says how many scenarios are done")
+    check(flowops.API_LEVEL >= 6, "the routes' level is raised for the scenarios routes")
+
+
+def cli_test():
+    print("== scenarios: `flow test --add`, keep, run with the pass, a failure as a stop, and the API's routes")
+    e = rt.Env("scenarios")
+    rt.new_card(e, "TEST-70")
+    task = os.path.join(e.work, "TEST-70")
+    e.run("approve")
+    events = lambda: [json.loads(l) for l in open(os.path.join(task, "events.jsonl")) if l.strip()]  # noqa: E731
+    before = len([x for x in events() if x.get("type") == "command"])
+    out = e.json("test", "--add", "a name with an emoji should be accepted", "--json")
+    h1 = out.get("draft") or {}
+    check(h1.get("id") == "H1" and h1.get("status") == "draft" and h1.get("checks") == [
+        {"what": "It is accepted"}, {"what": "No error shows"}] and "Z9" not in h1.get("proves", ["Z9"])
+        and e.n("draft-scenario") == 1, "flow test --add drafts the words into a scenario with checks, from one pass")
+    given = json.load(open(e.count + "/draft-scenario-given.json"))
+    check(given["words"] == "a name with an emoji should be accepted" and {"T1", "T2"} <= {s["id"] for s in given["scenarios"]}
+          and given["behaviours"], "the pass is given the words, the card's scenarios and its behaviours")
+    check(len([x for x in events() if x.get("type") == "command"]) == before,
+          "drafting a case is not a test pass: Activity does not show it")
+    out = e.json("test", "--add", "over the API", "--correct", "H1", "--json")
+    check((out.get("draft") or {}).get("id") == "H1" and out["draft"]["name"].endswith("(over the API)"),
+          "a correction redrafts the same case")
+    out = e.json("test", "--add", "also check that no request is sent", "--check-of", "T1", "--json")
+    check((out.get("draft") or {}).get("id") == "T1+1", "a check is drafted onto an existing scenario")
+    s = e.json("status", "--json")
+    check([x["id"] for x in s["test"]["added"]["scenarios"]] == ["H1"] and s["test"]["added"]["checks"][0]["of"] == "T1"
+          and s["test"]["running"] is None, "status lists the drafts")
+    plain = e.run("test", "--keep", "H1").stdout
+    e.run("test", "--keep", "T1+1")
+    check("Kept H1." in plain, "flow test --keep keeps a case")
+    r = e.run("test", "--add", "anything", env={"FAKE_SCENARIO": "bad"}, expect=1)
+    check("could not turn that into a test case" in r.stderr, "a draft with nothing to check is refused")
+    check("there is no added case H9" in e.run("test", "--keep", "H9", expect=1).stderr, "an unknown case is refused")
+
+    profile_path = os.path.join(rt.CONFIG, "repos", "repo", "stack", "stack.json")
+    profile = json.load(open(profile_path))
+    seeded = {"where": "Sign-in, /login", "user": "admin@example.com", "password": "admin", "role": "admin"}
+    json.dump(dict(profile, accounts=[seeded]), open(profile_path, "w"))
+    admin = {"where": "Sign-in, /login", "user": "flow-test-admin@example.com", "password": "flow-test-1", "made_by": "T1"}
+    e.run("test", "--only", "H1,T1", env={"FAKE_ADDED_FAIL": "H1", "FAKE_TEST_EXTRAS": json.dumps({
+        "logins": [admin, dict(seeded, made_by="seeded"), {"user": "no-password", "where": "x", "made_by": "T1"}],
+        "values": [{"label": "Organization name", "value": "flow-test-acme", "used_in": ["T1"]}]})})
+    json.dump(profile, open(profile_path, "w"))
+    prompt = open(e.count + "/test-last-prompt").read()
+    check("- Dev accounts the stack seeds: `accounts` in %s" % profile_path in prompt and "admin@example.com" not in prompt,
+          "the test pass is told where the stack's seeded accounts are, without their passwords in the prompt")
+    report = lambda: json.loads(open(os.path.join(task, "test-report.md")).read().rsplit(  # noqa: E731
+        "```json\n", 1)[1].split("\n```")[0])
+    first = report()
+    check([l["user"] for l in first.get("logins", [])] == ["flow-test-admin@example.com", "admin@example.com"]
+          and first.get("values", [{}])[0].get("value") == "flow-test-acme",
+          "the pass's logins and values are in its report, with a malformed login dropped")
+    check("- Scenarios the person added" in prompt and '"id": "H1"' in prompt and "  - T1: Also check that no request "
+          "is sent" in prompt, "the test pass is told to run the kept case and the added check")
+    ended = [x for x in events() if x.get("type") == "stage" and x.get("stage") == "test" and x.get("status") == "done"]
+    check(ended and ended[-1].get("tested") == {"cases": 2, "again": True, "pass": 1, "fail": 1, "untestable": 0,
+                                                "needs_you": 0},
+          "the pass's end says what it ran, for its line in Activity")
+    s = e.json("status", "--json")
+    scen = {x["id"]: x for x in s["test"]["scenarios"]}
+    h = scen.get("H1") or {}
+    check(h.get("result") == "fail" and h.get("added_by") == "you" and h["checks"][0] == {"what": "It is accepted",
+                                                                                          "result": "fail"}
+          and h.get("mocks") and h.get("ran_at") and h.get("decisions") == ["plan:Q1"],
+          "the case's result, each check's own, its mocks, when it ran and the decision it shows are in status")
+    check({"what": "Also check that no request is sent", "result": "pass"} in scen["T1"].get("checks", []),
+          "the check added to T1 is reported with T1")
+    stop = next((x for x in s["needs_you"] if x["code"] == "added_test_failed"), {})
+    check(stop.get("blocks") is False and stop.get("action") == "discuss" and stop.get("action_label") == "Fix it"
+          and stop.get("scenarios") == ["H1"] and stop.get("label", "").startswith("A name with an emoji"),
+          "a failing case the person added is a stop that does not hold the card, with Fix it")
+    e.run("test", "--only", "H1", env={"FAKE_TEST_EXTRAS": json.dumps({
+        "logins": [dict(admin, password="flow-test-2", made_by="H1"),
+                   {"where": "Sign-in, /login", "user": "flow-test-guest@example.com", "password": "g", "made_by": "H1"}],
+        "values": [{"label": "Invite code", "value": "482913", "used_in": ["H1"]}]})})
+    s = e.json("status", "--json")
+    check(not [x for x in s["needs_you"] if x["code"] == "added_test_failed"]
+          and {x["id"]: x["result"] for x in s["test"]["scenarios"]}.get("H1") == "pass", "rerun and passing, it clears")
+    merged = report()
+    check([(l["user"], l["password"]) for l in merged.get("logins", [])] == [
+        ("flow-test-admin@example.com", "flow-test-2"), ("admin@example.com", "admin"),
+        ("flow-test-guest@example.com", "g")]
+          and [v["label"] for v in merged.get("values", [])] == ["Organization name", "Invite code"],
+          "a rerun's logins and values join the earlier ones, replacing the same account's")
+    full = e.run("test", "--again")
+    check(full.returncode == 0 and '"id": "H1"' in open(e.count + "/test-last-prompt").read(),
+          "a whole pass runs the kept case too, and requires it in the report")
+
+    api = flowapi.Api([sys.executable, rt.FLOW], e.work, "t", "test",
+                      env={k: v for k, v in e.env.items() if k.startswith(("FLOW_", "FAKE_")) or k == "PATH"})
+    code, out = api.route("POST", "/api/tasks/TEST-70/scenarios/draft", {}, {"words": "an empty list shows zero"})
+    check(code == 201 and out["draft"]["id"] == "H2", "POST .../scenarios/draft drafts a case")
+    code, out = api.route("POST", "/api/tasks/TEST-70/scenarios/H2/keep", {}, {})
+    check(code == 200 and out["kept"]["status"] == "kept", "POST .../scenarios/H2/keep keeps it")
+    code, out = api.route("POST", "/api/tasks/TEST-70/scenarios/H1/remove", {}, {})
+    s = e.json("status", "--json")
+    check(code == 200 and out["removed"]["id"] == "H1" and "H1" not in {x["id"] for x in s["test"]["scenarios"]},
+          "POST .../remove takes a case off the card, and its last result leaves the list")
+    codes = []
+    for path, body in (("/api/tasks/TEST-70/scenarios/draft", {}), ("/api/tasks/TEST-70/scenarios/T1/keep", {}),
+                       ("/api/tasks/TEST-70/scenarios/H9/keep", {})):
+        try:
+            api.route("POST", path, {}, body)
+        except flowapi.ApiError as x:
+            codes.append(x.code)
+    check(codes == [400, 400, 400], "no words, a scenario that is not an added case, or an unknown one is a 400")
+
+
+def mark_test():
+    print("== scenarios: a step only the person could do, marked It worked or It didn't (`flow test --mark`, the API)")
+    e = rt.Env("scenarios-mark")
+    rt.new_card(e, "TEST-71")
+    task = os.path.join(e.work, "TEST-71")
+    e.run("approve")
+    e.run("test", env={"FAKE_T2": "needs-you"})
+    s = e.json("status", "--json")
+    check([x.get("scenarios") for x in s["needs_you"] if x["code"] == "test_needs_you"] == [["T2"]],
+          "a scenario waiting on the person is the card's stop")
+    r = e.run("test", "--mark", "T1", "pass", expect=1)
+    check("T1 is not waiting on a step from you" in r.stderr, "only a scenario waiting on the person can be marked")
+    r = e.run("test", "--mark", "T2", "maybe", expect=1)
+    check("--mark takes pass (it worked), fail (it didn't) or skip" in r.stderr, "the result is pass, fail or skip")
+    check("has no scenario T9" in e.run("test", "--mark", "T9", "pass", expect=1).stderr, "an unknown scenario is refused")
+    out = e.json("test", "--mark", "T2", "pass", "--saw", "  the  list showed 0 ", "--json")
+    marked = out.get("marked") or {}
+    check(marked.get("result") == "pass" and marked.get("by") == "you" and marked.get("actual") == "the list showed 0"
+          and marked.get("note") == "You did the step and it worked: the list showed 0",
+          "--mark records the person's result and what they saw on the scenario")
+    s = e.json("status", "--json")
+    t2 = {x["id"]: x for x in s["test"]["scenarios"]}["T2"]
+    report = open(os.path.join(task, "test-report.md")).read()
+    check(not [x for x in s["needs_you"] if x["code"] == "test_needs_you"] and t2["result"] == "pass"
+          and t2.get("by") == "you" and t2.get("fresh") is not False,
+          "the stop clears, and status shows the scenario passed, by the person, still current")
+    check("## T2, done by you" in report and "The step: returned NaN" in report
+          and os.path.exists(os.path.join(task, "test-report.html")),
+          "the report keeps the step that was asked and says the person did it; the page is written again")
+    notices = [json.loads(l) for l in open(os.path.join(task, "events.jsonl")) if l.strip()]
+    check(any(x.get("type") == "notice" and "You did the step T2 (empty) was waiting on: it worked." in x.get("message", "")
+              for x in notices), "Activity says the person did the step")
+
+    e.run("test", env={"FAKE_T2": "needs-you"})
+    open(os.path.join(task, ".lock"), "w").write("%d run" % os.getpid())
+    r = e.run("test", "--mark", "T2", "fail", expect=1)
+    check("`flow run` is running for this change" in r.stderr, "not while a run or a test pass holds the card")
+    os.unlink(os.path.join(task, ".lock"))
+    api = flowapi.Api([sys.executable, rt.FLOW], e.work, "t", "test",
+                      env={k: v for k, v in e.env.items() if k.startswith(("FLOW_", "FAKE_")) or k == "PATH"})
+    code, out = api.route("POST", "/api/tasks/TEST-71/scenarios/T2/mark", {}, {"result": "fail", "saw": "--it said NaN"})
+    s = e.json("status", "--json")
+    check(code == 200 and out["marked"]["result"] == "fail" and out["marked"]["actual"] == "--it said NaN"
+          and s["test"]["failed"] == ["T2"] and any(f.get("review") == "test" and f.get("title", "").startswith("T2 ")
+                                                 for f in s["findings"]["open"]),
+          "POST .../scenarios/T2/mark {result: fail} records it failed, and it is a finding like any failed scenario")
+    codes = []
+    for path, body in (("/api/tasks/TEST-71/scenarios/T2/mark", {"result": "pass"}),
+                       ("/api/tasks/TEST-71/scenarios/T1/mark", {"result": "skip"}),
+                       ("/api/tasks/TEST-71/scenarios/..%2Fx/mark", {"result": "pass"})):
+        try:
+            api.route("POST", path, {}, body)
+        except flowapi.ApiError as x:
+            codes.append(x.code)
+    check(codes == [400, 400, 400], "a scenario no longer waiting, a result that is not pass or fail, or a bad id is a 400")
+
+
+def self_step_test():
+    print("== scenarios: a step Flow can do itself is Flow's, and what the person unblocks lets Flow run the rest")
+    check(fs.self_doable({"result": "needs-you", "note": "The slot was already initialized and this pass may not "
+                          "reset it. To rerun for real: run flow stack reset on slot 1, then sign up at /admin/signup."})
+          and fs.self_doable({"result": "needs-you", "note": "Create an account named Ada and sign in."})
+          and not fs.self_doable({"result": "needs-you", "note": "Enter the code sent to your phone."})
+          and not fs.self_doable({"result": "needs-you", "note": "Reset the slot, then sign in with your own Google "
+                                                                 "account."})
+          and not fs.self_doable({"result": "pass", "note": "flow stack reset"}),
+          "a slot reset or a throwaway account is Flow's to do; a phone code or the person's own account is not")
+    gave_up = {"id": "X1", "result": "untestable", "proves": ["A1"], "note": "Create an account named Ada and sign in."}
+    check(fs.your_step(gave_up) and fs.self_doable(gave_up)
+          and not fs.your_step(dict(gave_up, by="you")) and not fs.your_step(dict(gave_up, proves=[]))
+          and not fs.your_step(dict(gave_up, note="You asked to skip it."))
+          and fs.step_lines("/nonexistent", [gave_up], ["X1"])[1].startswith("  - X1: "),
+          "a test an older pass gave up on is the person's step, and Flow's own when it can do it; never one they skipped")
+    e = rt.Env("scenarios-self")
+    rt.new_card(e, "TEST-72")
+    task = os.path.join(e.work, "TEST-72")
+    e.run("approve")
+    prompt = lambda: open(e.count + "/test-last-prompt").read()  # noqa: E731
+    reset_note = "Already set up by an earlier pass; to rerun it for real, run flow stack reset, then sign up again."
+    e.run("test", env={"FAKE_T2": "needs-you", "FAKE_T2_NOTE": reset_note})
+    first = prompt()
+    check("run `flow stack reset` from this worktree yourself" in first
+          and "Never run `flow stack reset`" not in first,
+          "the test pass is told to reset its own slot itself when a scenario needs a fresh one, not forbidden to")
+    e.run("test", "--only", "T2", env={"FAKE_T2": "pass"})
+    check("- Steps the last pass left for the person that Flow can do itself" in prompt()
+          and "  - T2: " + reset_note in prompt(), "a rerun of that scenario is told to do the step itself this time")
+
+    e.run("test", env={"FAKE_T2": "needs-you", "FAKE_T2_NOTE": "Flow has no login for Stripe's test mode. Pay at /pay."})
+    check("can do itself" not in prompt(), "a step only the person can unblock is not one Flow does itself")
+    api = flowapi.Api([sys.executable, rt.FLOW], e.work, "t", "test",
+                      env={k: v for k, v in e.env.items() if k.startswith(("FLOW_", "FAKE_")) or k == "PATH"})
+    codes = []
+    for case, body in (("T2", {"kind": "magic"}), ("T2", {"kind": "login"}), ("T1", {"kind": "stand-in"})):
+        try:
+            api.route("POST", "/api/tasks/TEST-72/scenarios/%s/unblock" % case, {}, body)
+        except flowapi.ApiError as x:
+            codes.append(x.code)
+    check(codes == [400, 400, 400], "an unknown way, a login with nothing given, or a scenario not waiting is a 400")
+    code, out = api.route("POST", "/api/tasks/TEST-72/scenarios/T2/unblock", {},
+                          {"kind": "login", "value": "sk_test_flow_123"})
+    given = os.path.join(task, "given", "T2")
+    check(code == 200 and out["unblocked"]["kind"] == "login" and "file" not in out["unblocked"]
+          and out["started"]["started"] == "test" and os.stat(given).st_mode & 0o777 == 0o600
+          and open(given).read().strip() == "sk_test_flow_123",
+          "POST .../unblock with a key keeps it owner-only in the card's folder and starts the rerun")
+    for _ in range(600):
+        if "they gave the key or login" in prompt() and not api.lock_holders(Path(task)):
+            break
+        time.sleep(0.05)
+    check("  - T2: they gave the key or login it needed" in prompt()
+          and "`flow stack env set <NAME> --given T2`" in prompt() and "given/" not in prompt()
+          and "sk_test_flow_123" not in prompt() and "Only these scenarios: T2." in prompt(),
+          "Flow reruns just that scenario, told how to put the key in the slot, never the key or where it is kept")
+    check(not [x for x in e.json("status", "--json")["needs_you"] if x["code"] == "test_needs_you"],
+          "once it runs for real, the person's step is gone")
+    check(fs.given_in(task, "const key = 'sk_test_flow_123'") == ["T2"] and fs.given_in(task, "no key here") == []
+          and fs.given_in("/nonexistent", "sk_test_flow_123") == [],
+          "a text that carries a key the person gave is caught")
+    check(fs.given_parts("email=ada@example.com password: Hunter2024! https://dash.example.com/login") ==
+          ["Hunter2024!"]
+          and fs.given_parts("user=ada pass=Tr0ub4dor&3, key: 'sk_live_51Habc'") == ["Tr0ub4dor&3", "sk_live_51Habc"]
+          and fs.given_parts("password letmein") == [],
+          "what gives a login away is its password and key-like parts, not its email, URL or a plain word")
+
+
+def exchanges_test():
+    print("== scenarios: what an API or command-line test sent and got back, credentials hidden, kept small")
+    sc = {"exchanges": [
+        {"kind": "http", "request": "GET /notes/search?q=list\nCookie: sid=abc123\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.x",
+         "status": 200, "response": "HTTP/1.1 200 OK\nSet-Cookie: sid=zzz\n\n{\"token\": \"s3cr3t\", \"notes\": []}"},
+        {"kind": "cli", "request": "flow status --json", "response": "{}"},
+        {"request": "POST /x\n\npassword=hunter2&email=a@example.com", "status": True},
+        {"request": ""}, "not a dict", {"response": "no request"},
+        {"request": "GET /a"}, {"request": "GET /b"}, {"request": "GET /c"}]}
+    out = fs.exchanges(sc)
+    check(len(out) == 4, "at most four exchanges, the empty and malformed ones left out: %r" % out)
+    first = out[0]
+    check(first["kind"] == "http" and first["status"] == 200, "the kind and status are kept: %r" % first)
+    check("abc123" not in first["request"] and "Cookie: <hidden>" in first["request"], "a cookie is hidden: %r" % first)
+    check("eyJhbGci" not in first["request"] and "Bearer <hidden>" in first["request"], "a bearer token is hidden")
+    check("zzz" not in first["response"] and "s3cr3t" not in first["response"], "a set-cookie and a token field are hidden: %r"
+          % first["response"])
+    check(out[1] == {"kind": "cli", "request": "flow status --json", "response": "{}"}, "a command keeps its output: %r" % out[1])
+    check("hunter2" not in out[2]["request"] and "email=a@example.com" in out[2]["request"],
+          "a password field is hidden, the rest kept: %r" % out[2])
+    check("status" not in out[2] and out[2]["kind"] == "http" and out[2]["response"] == "",
+          "a status that is not a number is left out, and a missing response is empty: %r" % out[2])
+    big = fs.exchanges({"exchanges": [{"request": "GET /big", "response": "x" * 10000}]})[0]
+    check(len(big["response"]) <= fs.EXCHANGE_TEXT_MAX + 2 and big["response"].endswith("…"), "a long body is cut, and says so")
+    check(fs.exchanges({}) == [] and fs.exchanges(None) == [] and fs.exchanges({"exchanges": "x"}) == [],
+          "no exchanges, or not a list: none")
+    kept = fs.exchanges({"exchanges": [{"request": "GET /a\nAuthorization: <token>"}]})[0]
+    check(kept["request"] == "GET /a\nAuthorization: <token>", "a placeholder the pass wrote stays as written: %r" % kept)
+
+
+def main():
+    try:
+        exchanges_test()
+        unit_test()
+        rt.setup_home()
+        cli_test()
+        mark_test()
+        self_step_test()
+    finally:
+        import shutil
+        shutil.rmtree(rt.TMP, ignore_errors=True)
+    failures = rt.failures
+    print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED:\n  %s" % (len(failures), "\n  ".join(failures))))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,646 @@
+// The build card's tabs: Plan (with the decisions), Evidence (tests and what the reviews found) and
+// Activity; the changes open over the body from the `⋯` menu. Each reads only what flow wrote, with no engine IDs.
+import { ChevronRight } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { activity, activityStage, groupReviews, stageName, type ActivityItem } from '../../../shared/logic'
+import type { DecisionChoice, Finding, FlowEvent, RunView, TaskStatus } from '../../../shared/types'
+import { plainError } from '../../../shared/errors'
+import { duration } from '../../../shared/progress'
+import { clockTime, fullTime } from '../../../shared/when'
+import { displayText, displayTitle } from '../../../shared/display'
+import { repliesLine } from '../../../shared/record'
+import { testedSeqs, withTested } from '../../../shared/tests'
+import { usePublished } from './record/store'
+import { fileUrl, flow, timeAgo } from '../api'
+import { startPoll, windowShown } from '../../../shared/poll'
+import { Badge, Dot, type Tone } from '../ui/badge'
+import { Button } from '../ui/button'
+import { cn } from '../ui/cn'
+import { Banner, EmptyState } from '../ui/feedback'
+import { Changes } from './Changes'
+import { Chat } from './Chat'
+import { Markdown } from './Markdown'
+import { openGithub } from './PrChip'
+
+export function useText(task: string, path: string | null, enabled = true): string | null | undefined {
+  const [text, setText] = useState<string | null>()
+  useEffect(() => {
+    if (!path || !enabled) return
+    let alive = true
+    fetch(fileUrl(task, path))
+      .then((r) => (r.ok ? r.text() : null))
+      .then((t) => alive && setText(t), () => alive && setText(null))
+    return () => {
+      alive = false
+    }
+  }, [task, path, enabled])
+  return text
+}
+
+/** A section of a tab: a 12/500 muted label, then its content. */
+export function Section({ label, right, children, className, testid }: { label: ReactNode; right?: ReactNode; children: ReactNode; className?: string; testid?: string }) {
+  return (
+    <section className={cn('mb-6', className)} data-testid={testid}>
+      <div className="mb-2 flex min-h-5 items-center gap-2">
+        <h3 className="m-0 text-[12px] font-medium text-muted">{label}</h3>
+        <span className="flex-1" />
+        {right}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+/** Rows in one bordered box, a hairline between them. */
+function Rows({ children, className }: { children: ReactNode; className?: string }) {
+  return <div className={cn('divide-y divide-border rounded-lg border border-border bg-surface', className)}>{children}</div>
+}
+
+/** A text link that folds something open under it. */
+export function Fold({ open, onToggle, children, testid }: { open: boolean; onToggle: () => void; children: ReactNode; testid?: string }) {
+  return (
+    <button type="button" onClick={onToggle} data-testid={testid} aria-expanded={open}
+      className="inline-flex cursor-pointer items-center gap-1 text-[12px] text-muted outline-none hover:text-text focus-visible:text-text">
+      <ChevronRight className={cn('size-3 transition-transform duration-150', open && 'rotate-90')} aria-hidden />
+      {children}
+    </button>
+  )
+}
+
+/** A file flow wrote (the plan, the test report), folded until asked for, then read in place. */
+function FileDoc({ task, path, label }: { task: string; path: string; label: string }) {
+  const [open, setOpen] = useState(false)
+  const text = useText(task, path, open)
+  return (
+    <div>
+      <Fold open={open} onToggle={() => setOpen((v) => !v)} testid="file-doc">{open ? 'Hide' : label}</Fold>
+      {open && (
+        <div className="mt-2 rounded-lg border border-border bg-surface px-4 py-3 text-[13px]">
+          {text === undefined ? <span className="text-muted">Loading…</span> : text === null ? <span className="text-muted">Not written yet.</span> : <Markdown text={text} />}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const severityTone = (s?: string): Tone | null => (s === 'high' || s === 'critical' ? 'failed' : s === 'medium' ? 'needs' : null)
+
+/** Only high and medium carry a badge; everything else is the default. */
+/** A finding's severity, only when it matters: high (and critical) and medium. */
+export function Severity({ s }: { s?: string }) {
+  const tone = severityTone(s)
+  return tone ? <Badge tone={tone} className="flex-none">{s === 'critical' ? 'Critical' : s === 'high' ? 'High' : 'Medium'}</Badge> : null
+}
+
+export function FileChip({ file, line }: { file?: string; line?: number }) {
+  if (!file) return null
+  return (
+    <span className="inline-flex h-5 max-w-[220px] flex-none items-center truncate rounded-full border border-border px-2 font-mono text-[11px] text-muted" title={`${file}${line ? `:${line}` : ''}`}>
+      {file.split('/').pop()}{line ? `:${line}` : ''}
+    </span>
+  )
+}
+
+// ------------------------------------------------------------------------------------------------ plan
+
+const OUTCOME: Record<string, string> = { changed: 'Changed the plan', revised: 'Changed the plan', kept: 'Kept', rejected: 'Kept', accepted: 'Changed the plan' }
+
+/**
+ * The plan: Summary, the questions still open, What will be tested, Plan review, and a
+ * link to Decisions, the one home for what was decided (P1-8). `answerAbove`: a stop card on top already asks the open
+ * questions, so here they only point to it.
+ */
+export function PlanPanel({ s, onAnswer, answerAbove, ticket, decisions = 0, onDecisions }: { s: TaskStatus; onAnswer: (id: string, answer: string) => void; answerAbove?: boolean; ticket?: ReactNode; decisions?: number; onDecisions?: () => void }) {
+  const plan = s.plan
+  const task = s.task!.name
+  if (!plan || !plan.exists)
+    return (
+      <div>
+        {ticket}
+        <EmptyState title="No plan yet" line="Flow writes the plan as you talk the change through in Chat." testid="plan-empty" />
+      </div>
+    )
+  const review = plan.review
+  // Settled questions are decisions now: they live in Decisions.
+  const questions = (plan.open_decisions ?? []).filter((d) => !d.answer)
+  const request = s.task?.request?.trim()
+  return (
+    <div data-testid="plan-panel">
+      {ticket}
+      {!plan.valid && <Banner tone="needs" className="mb-4">The plan doesn't check out yet{plan.error ? `: ${plainError(plan.error).replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}` : '.'}</Banner>}
+      <Section label="Summary" right={plan.approved ? <Badge tone="ready">Approved</Badge> : plan.ready ? <Badge tone="running">Ready to approve</Badge> : <Badge>Draft</Badge>}>
+        {/* The sheet's title already says "The plan": a heading that only says Plan goes. */}
+        {plan.title && !/^(the )?plan$/i.test(plan.title.trim()) && <h2 className="m-0 mb-1 text-[15px] font-semibold">{plan.title}</h2>}
+        {request && <p className="m-0 mb-2 line-clamp-3 text-[13px] text-muted">{request}</p>}
+        <FileDoc task={task} path="plan.md" label="Show full plan" />
+      </Section>
+
+      {questions.length > 0 && (
+        <Section label="Questions" testid="plan-questions">
+          <Rows>
+            {questions.map((d) => (
+              <div key={d.id} className="flex min-w-0 flex-col gap-1.5 px-4 py-3">
+                <div className="text-[13px]">{displayText(d.question)}</div>
+                {answerAbove ? (
+                  <span className="text-[12px] text-muted">Answer it above.</span>
+                ) : (
+                  <>
+                    {d.recommended && <span className="text-[12px] text-muted">Flow recommends {d.recommended}</span>}
+                    <OpenDecisionAnswer recommended={d.recommended} onAnswer={(a) => onAnswer(d.id, a)} />
+                  </>
+                )}
+              </div>
+            ))}
+          </Rows>
+        </Section>
+      )}
+
+      {(plan.scenarios?.length ?? 0) > 0 && (
+        <Section label="What will be tested">
+          <ol className="m-0 flex list-decimal flex-col gap-1 pl-5 text-[13px] marker:text-muted">
+            {plan.scenarios!.map((sc, i) => <li key={sc.id}>{displayText(sc.name) || `Scenario ${i + 1}`}</li>)}
+          </ol>
+        </Section>
+      )}
+
+      {plan.plan_review_enabled !== false && (
+        <Section label="Plan review" testid="plan-review"
+          right={review?.verdict === 'approve' ? <Badge tone="ready">Approved</Badge> : review?.verdict === 'revise' ? <Badge tone="needs">Asks for changes</Badge> : undefined}>
+          {!review ? (
+            <p className="m-0 text-[13px] text-muted">Runs when you send the plan for review.</p>
+          ) : (
+            <>
+              {review.current === false && <p className="m-0 mb-2 text-[12px] text-muted">The plan changed after this review.</p>}
+              {review.findings.length > 0 ? (
+                <Rows className="mb-2">
+                  {review.findings.map((f) => {
+                    const said = plan.responses?.filter((r) => r.id === f.id).pop()
+                    const outcome = said ? OUTCOME[said.outcome] ?? 'Answered' : f.status === 'resolved' ? 'Resolved' : f.status === 'open' ? 'Open' : ''
+                    return (
+                      <div key={f.id} className="flex min-w-0 items-start gap-2 px-4 py-2.5">
+                        {(f.severity === 'high' || f.severity === 'critical') && <Severity s={f.severity} />}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px]">{displayTitle(f.title)}</div>
+                          {said?.text && <div className="mt-0.5 text-[12px] text-muted">{outcome === 'Kept' ? said.text : ''}</div>}
+                        </div>
+                        {outcome && <span className="flex-none text-[12px] text-muted">{outcome}</span>}
+                      </div>
+                    )
+                  })}
+                </Rows>
+              ) : (
+                <p className="m-0 mb-2 text-[13px] text-muted">Nothing to change.</p>
+              )}
+              <FileDoc task={task} path="plan-review.md" label="Read the whole review" />
+            </>
+          )}
+        </Section>
+      )}
+
+      {decisions > 0 && onDecisions && (
+        <button type="button" onClick={onDecisions} data-testid="plan-decisions"
+          className="mt-6 flex cursor-pointer items-center gap-1 text-[13px] text-muted hover:text-text">
+          {decisions} decision{decisions === 1 ? '' : 's'} · in Decisions <ChevronRight className="size-3.5" />
+        </button>
+      )}
+    </div>
+  )
+}
+
+export function OpenDecisionAnswer({ recommended, onAnswer }: { recommended: string | null; onAnswer: (a: string) => void }) {
+  const [own, setOwn] = useState(false)
+  const [text, setText] = useState('')
+  if (own)
+    return (
+      <div className="flex min-w-0 items-center gap-2">
+        <input type="text" autoFocus value={text} placeholder="Your answer" aria-label="Your answer" className="h-7 min-w-0 flex-1 text-[13px]"
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => (e.key === 'Enter' && text.trim() ? onAnswer(text.trim()) : e.key === 'Escape' ? (e.preventDefault(), setOwn(false)) : undefined)} />
+        <Button variant="outline" size="sm" disabled={!text.trim()} onClick={() => onAnswer(text.trim())}>Answer</Button>
+        <Button variant="ghost" size="sm" onClick={() => setOwn(false)}>Cancel</Button>
+      </div>
+    )
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {recommended && (
+        <Button variant="outline" size="sm" onClick={() => onAnswer(recommended)} title={recommended}>
+          Use “{recommended.length > 40 ? recommended.slice(0, 38) + '…' : recommended}”
+        </Button>
+      )}
+      <Button variant="ghost" size="sm" onClick={() => setOwn(true)}>{recommended ? 'Answer differently' : 'Answer'}</Button>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------------------------------------ evidence
+
+export const hasTests = (s: TaskStatus) => Boolean(s.test && s.test.status !== 'pending' && (s.test.scenarios.length || s.test.skipped))
+
+
+// ------------------------------------------------------------------------------------------------ findings
+
+const REASON: Record<string, { label: string; placeholder: string }> = {
+  drop: { label: 'Drop', placeholder: "Why you're dropping it" },
+  note: { label: 'Note', placeholder: "Why it's only a note" },
+  defer: { label: 'Later', placeholder: 'Why it can wait' }
+}
+
+/**
+ * A finding's decision: Fix it, then Drop, Note and Later. Those three ask for a reason first, in a field
+ * that appears only once one is chosen.
+ */
+export function DecideRow({ onDecide, onFix, onAsk }: {
+  onDecide: (choice: DecisionChoice, reason: string) => Promise<unknown>
+  /** Fix it in one step (decided, made, checked); without it, Fix it only records the decision. */
+  onFix?: () => Promise<unknown>
+  onAsk?: () => void
+}) {
+  const [choice, setChoice] = useState<'drop' | 'note' | 'defer' | null>(null)
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState<string | null>(null)
+  const run = (what: string, p: Promise<unknown>) => {
+    setBusy(what)
+    void p.finally(() => setBusy(null))
+  }
+  const save = () => choice && reason.trim() && run(choice, onDecide(choice, reason.trim()))
+  if (choice)
+    return (
+      <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="decide-reason">
+        <label className="text-[12px] font-medium text-muted" htmlFor="decide-reason">Reason</label>
+        <input id="decide-reason" type="text" autoFocus value={reason} placeholder={REASON[choice].placeholder} className="h-7 min-w-[200px] flex-1 text-[13px]"
+          onChange={(e) => setReason(e.target.value)}
+          onKeyDown={(e) => (e.key === 'Enter' ? save() : e.key === 'Escape' ? (e.stopPropagation(), setChoice(null)) : undefined)} />
+        <Button variant="outline" size="sm" disabled={!reason.trim()} loading={busy === choice} onClick={save} data-testid="decide-save">Save</Button>
+        <Button variant="ghost" size="sm" onClick={() => setChoice(null)}>Cancel</Button>
+      </div>
+    )
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="decide">
+      <Button variant="outline" size="sm" loading={busy === 'fix'} disabled={Boolean(busy)}
+        onClick={() => run('fix', onFix ? onFix() : onDecide('fix', ''))} data-testid="decide-fix">Fix it</Button>
+      {(['drop', 'note', 'defer'] as const).map((c) => (
+        <Button key={c} variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => setChoice(c)} data-testid={`decide-${c}`}>{REASON[c].label}</Button>
+      ))}
+      {onAsk && (
+        <>
+          <span className="flex-1" />
+          <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={onAsk}>Ask Flow</Button>
+        </>
+      )}
+    </div>
+  )
+}
+
+const LEDGER: Record<string, { tone: Tone; label: string }> = {
+  applied: { tone: 'ready', label: 'Fixed' },
+  fixed: { tone: 'ready', label: 'Fixed' },
+  deferred: { tone: 'needs', label: 'Later' },
+  rejected: { tone: 'neutral', label: 'Dropped' },
+  dropped: { tone: 'neutral', label: 'Dropped' },
+  out_of_scope: { tone: 'neutral', label: 'Out of scope' }
+}
+
+/** A finding's behavioural consequence: what goes wrong, for whom and when; the problem only when flow has no more. */
+export const consequence = (f: Finding) => f.failure_scenario || f.consequence || f.problem || ''
+
+/** Where in the code, folded: the place and the engine's account of the problem (design.md section 17). */
+export function ShowCode({ f, url }: { f: Pick<Finding, 'file' | 'line' | 'problem'> & Partial<Finding>; url?: string | null }) {
+  const [open, setOpen] = useState(false)
+  if (!f.file && !(f.problem && f.problem !== consequence(f as Finding))) return null
+  return (
+    <div>
+      <Fold open={open} onToggle={() => setOpen((v) => !v)} testid="show-code">Show code</Fold>
+      {open && (
+        <div className="mt-1.5 flex flex-col items-start gap-1.5 pl-4 text-[12px] text-muted">
+          {f.file && (url ? (
+            <button type="button" onClick={() => openGithub(url)} title="Open on GitHub" data-testid="finding-where" className="cursor-pointer hover:[&>span]:text-text">
+              <FileChip file={f.file} line={f.line} />
+            </button>
+          ) : <FileChip file={f.file} line={f.line} />)}
+          {f.problem && f.problem !== consequence(f as Finding) && <p className="m-0">{f.problem}</p>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies, decideAbove, onDecide, onFix }: {
+  task: string
+  f: Finding
+  blocking: boolean
+  open: boolean
+  /** Opened by hand: the thread's box takes the cursor, so the first key types. */
+  typing: boolean
+  onToggle: () => void
+  /** `a` on the row: open it with the cursor in the thread's box. */
+  onAsk: () => void
+  /** The thread's turns, for "2 replies" on the closed row. */
+  replies?: number
+  decideAbove: boolean
+  onDecide: (key: string, c: DecisionChoice, r: string) => Promise<unknown>
+  onFix: (key: string) => Promise<unknown>
+}) {
+  // The finding the stop card on top asks about: one row here, pointing up; open, only its thread.
+  const above = decideAbove && !f.pending_fix
+  // A highlight in the row (InlineAsk) or the palette's Ask about this opens its own thread here.
+  const row = useRef<HTMLDivElement>(null)
+  const ask = useRef(onAsk)
+  ask.current = onAsk
+  useEffect(() => {
+    const el = row.current
+    const on = () => ask.current()
+    el?.addEventListener('flow-ask', on)
+    return () => el?.removeEventListener('flow-ask', on)
+  }, [])
+  return (
+    <div ref={row} className="finding min-w-0" data-testid="finding" data-key={f.key} data-above={above || undefined}
+      onKeyDown={(e) => {
+        if (e.key !== 'a' || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest('input, textarea, [contenteditable=true]')) return
+        e.preventDefault()
+        onAsk()
+      }}>
+      <div className="flex min-h-10 min-w-0 items-center gap-2 pr-4 hover:bg-hover has-[button:first-child:focus-visible]:bg-hover">
+        <button type="button" onClick={onToggle} aria-expanded={open}
+          className="flex min-h-10 min-w-0 flex-1 cursor-pointer items-center gap-2 py-2 pl-4 text-left outline-none">
+          <ChevronRight className={cn('size-3 flex-none text-faint transition-transform duration-150', open && 'rotate-90')} aria-hidden />
+          <Severity s={f.severity} />
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{displayTitle(f.title)}</span>
+          {/* What a merge from the base branch broke or left stale (`flow merge-check`), beside the reviews' own. */}
+          {f.key.startsWith('merge:') && <span className="flex-none text-[12px] text-muted" data-testid="finding-source">{stageName(f.review ?? 'review-merge')}</span>}
+          {!open && replies ? <span className="flex-none rounded-full bg-surface-2 px-2 text-[11px] font-medium leading-5 text-muted" data-testid="ask-replies">{repliesLine(replies)}</span> : null}
+        </button>
+        {f.pending_fix ? <Badge tone="running" className="flex-none">Fix pending</Badge>
+          : above ? (
+            <button type="button" onClick={toStop} data-testid="decide-above"
+              className="flex-none cursor-pointer rounded text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+              Decide it above ↑
+            </button>
+          ) : blocking ? <Badge tone="needs" className="flex-none">Needs you</Badge> : null}
+      </div>
+      {open && (
+        <div className="flex min-w-0 flex-col gap-3 px-4 pt-1 pb-4 pl-9">
+          {!above && consequence(f) && (
+            <div>
+              <div className="mb-0.5 text-[12px] font-medium text-muted">What goes wrong</div>
+              <p className="m-0 text-[13px]">{displayText(consequence(f))}</p>
+            </div>
+          )}
+          {f.fix && (
+            <div>
+              <div className="mb-0.5 text-[12px] font-medium text-muted">Suggested fix</div>
+              <p className="m-0 text-[13px]">{displayText(f.fix)}</p>
+            </div>
+          )}
+          <ShowCode f={f} />
+          <div className="thread [&_.convo]:h-auto [&_.convo]:min-h-0 [&_.convo:has([data-testid=turn])]:h-[360px]" data-testid="finding-thread">
+            <Chat key={String(typing)} task={task} session={`thread:${f.key}`} empty="" compact chipsFirst autoFocus={typing} className="border-0 bg-transparent"
+              suggestions={['Is this real?', 'How would you fix it?', 'What breaks if we leave it?']} />
+          </div>
+          {!f.pending_fix && !above && <DecideRow onDecide={(c, r) => onDecide(f.key, c, r)} onFix={() => onFix(f.key)} />}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Brings the stop card on top into view, with focus on its first choice. */
+function toStop() {
+  const stop = document.querySelector<HTMLElement>('[data-testid=stop]')
+  if (!stop) return
+  void stop.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  stop.querySelector<HTMLElement>('button')?.focus({ preventScroll: true })
+}
+
+/** What the reviews found: the open findings first (each a row that opens), then what happened to the rest. */
+export function Findings({ s, onDecide, onFix, focus, decideAbove }: {
+  s: TaskStatus
+  onDecide: (key: string, c: DecisionChoice, r: string) => Promise<unknown>
+  onFix: (key: string) => Promise<unknown>
+  /** A finding to open (Ask Claude on a stop card). */
+  focus?: string | null
+  /** The stop card on top already decides the serious ones. */
+  decideAbove?: boolean
+}) {
+  const open = s.findings?.open ?? []
+  const blocking = new Set(s.findings?.blocking ?? [])
+  const ledger = s.run?.loop.ledger ?? []
+  // One open finding opens by itself, unless the stop card on top already asks about it; so does every finding whose
+  // thread already has replies.
+  const [shown, setShown] = useState<Set<string>>(() => new Set([
+    ...(focus ? [focus] : open.length === 1 && !(decideAbove && blocking.has(open[0].key)) ? [open[0].key] : []),
+    ...open.filter((f) => (s.threads?.[f.key] ?? 0) > 0 || f.thread).map((f) => f.key)]))
+  // The finding opened by hand (a click, or `a` on its row): its box takes the cursor.
+  const [typing, setTyping] = useState<string | null>(null)
+  const [all, setAll] = useState(false)
+  useEffect(() => void (focus && setShown((x) => new Set([...x, focus]))), [focus])
+  const toggle = (k: string, to?: boolean) => setShown((x) => {
+    const next = new Set(x)
+    const on = to ?? !next.has(k)
+    if (on) (next.add(k), setTyping(k))
+    else next.delete(k)
+    return next
+  })
+  if (!open.length && !ledger.length && !s.findings?.error) return null
+  const fixed = ledger.filter((e) => e.decision === 'applied' || e.decision === 'fixed').length
+  return (
+    <Section label={`Reviews${ledger.length ? ` · ${ledger.length} found, ${fixed} fixed` : ''}`} testid="findings">
+      {s.findings?.error && <Banner className="mb-2">{plainError(s.findings.error)}</Banner>}
+      {open.length > 0 && (
+        <Rows className="mb-3">
+          {[...open].sort((a, b) => Number(blocking.has(b.key)) - Number(blocking.has(a.key))).map((f) => (
+            <FindingRow key={f.key} task={s.task!.name} f={f} blocking={blocking.has(f.key)} open={shown.has(f.key)} typing={typing === f.key}
+              onToggle={() => toggle(f.key)} onAsk={() => toggle(f.key, true)} decideAbove={Boolean(decideAbove && blocking.has(f.key))}
+              onDecide={onDecide} onFix={onFix} replies={s.threads?.[f.key]} />
+          ))}
+        </Rows>
+      )}
+      {ledger.length > 0 && (
+        <>
+          <Fold open={all} onToggle={() => setAll((v) => !v)} testid="ledger-toggle">{all ? 'Hide' : `What happened to each of the ${ledger.length}`}</Fold>
+          {all && (
+            <Rows className="mt-2">
+              {ledger.map((e) => {
+                const out = LEDGER[e.decision] ?? { tone: 'neutral' as Tone, label: e.decision }
+                return (
+                  <div key={`${e.key}-${e.round}`} className="flex min-h-8 min-w-0 items-center gap-2 px-4 py-1.5" title={e.reason || undefined}>
+                    <Severity s={e.severity} />
+                    <span className="min-w-0 flex-1 truncate text-[13px]">{e.title ? displayTitle(e.title) : 'A finding'}</span>
+                    {e.review && <span className="flex-none text-[12px] text-muted">{stageName(e.review)}</span>}
+                    <Badge tone={out.tone} className="flex-none">{out.label}</Badge>
+                  </div>
+                )
+              })}
+            </Rows>
+          )}
+        </>
+      )}
+    </Section>
+  )
+}
+
+// ------------------------------------------------------------------------------------------------ activity
+
+const TONE: Record<ActivityItem['tone'], Tone> = { info: 'neutral', good: 'ready', attention: 'needs', bad: 'failed' }
+
+/** What happened on the card, newest first, grouped by phase; each group's label carries its time. */
+/** What flow did on the card. `planReview`: the plan review's one line (P1-8); `onDecisions`: rows that asked for a
+ * decision link there. */
+export function Activity({ task, kind = 'build', planReview, onDecisions, rounds }: { task: string; kind?: 'build' | 'review'; planReview?: string | null; onDecisions?: () => void; /** The review-fix loop's rounds (status run.loop.history). */ rounds?: RunView['loop']['history'] }) {
+  const [events, setEvents] = useState<FlowEvent[]>([])
+  useEffect(() => {
+    let alive = true
+    let last = 0
+    let all: FlowEvent[] = []
+    const add = (ev: FlowEvent[]) => {
+      const fresh = ev.filter((e) => e.seq > last)
+      if (!alive || !fresh.length) return
+      all = [...all, ...fresh]
+      last = fresh[fresh.length - 1].seq
+      setEvents(all)
+    }
+    // Never two at once, and slower while Flow is slow or away (shared/poll.ts).
+    const poll = startPoll(() => flow().events(task, last).then(add), { every: 2000, active: windowShown })
+    // What happened while the Mac slept (or the card's machine was away) comes in as soon as it is back.
+    const off = flow().onCaughtUp((c) => add(c.cards.find((x) => x.task === task)?.events ?? []))
+    return () => {
+      alive = false
+      poll.stop()
+      off()
+    }
+  }, [task])
+  // A test pass's end says what it ran ("Tested 8 cases: 7 passed, …") and opens the list of tests.
+  const groups = activityGroups(withTested(activity(events), events), kind, rounds)
+  const tested = testedSeqs(events)
+  const pub = usePublished(task)
+  // A stop that work went on after was settled: history, not something that needs the person now (the Next panel says that).
+  const last = Math.max(0, ...groups.flatMap((g) => g.items).filter((x) => x.tone !== 'attention').map((x) => x.seq))
+  const settled = (it: ActivityItem) => it.tone === 'attention' && it.seq < last
+  if (!groups.length) return <EmptyState title="Nothing yet" line={`What Flow does on this ${kind === 'review' ? 'review' : 'change'} shows here.`} testid="activity-empty" />
+  // Every row says when it happened, in one column at the right: as wide as the widest time, so they line up.
+  const now = Date.now()
+  const widest = groups.flatMap((g) => g.items.flatMap((it) => [it, ...(it.children ?? [])]))
+    .map((it) => clockTime(it.at, { now })).reduce((a, b) => (b.length > a.length ? b : a), '')
+  return (
+    <div data-testid="activity">
+      {groups.map((g, i) => (
+        <Section key={i} label={<span title={whenTip(g.at)} data-testid="activity-group">{g.label} · {clockTime(g.at, { now })}</span>} className="mb-4">
+          <Rows>
+            {g.items.map((it) => it.children ? <ReviewRun key={it.seq} it={it} now={now} widest={widest} /> : (
+              <div key={it.seq} className="flex min-h-8 min-w-0 items-center gap-2.5 px-4 py-1.5 text-[13px]" data-testid="activity-item"
+                data-settled={settled(it) || undefined}>
+                <Dot tone={settled(it) ? 'neutral' : TONE[it.tone]} />
+                <span className="min-w-0 flex-1">
+                  {it.stage === 'plan-review' && it.tone === 'good' && planReview ? planReview
+                    : tested.has(it.seq) && pub?.open ? (
+                      <button type="button" onClick={() => pub.open?.('evidence', 'tests')} data-testid="activity-tests"
+                        className="inline-flex cursor-pointer items-center gap-0.5 text-left underline-offset-2 hover:underline">
+                        {it.text}<ChevronRight className="size-3 text-faint" aria-hidden />
+                      </button>
+                    ) : settled(it) ? it.text.replace(/^Needs you\b/, 'Asked you') : it.text}
+                  {it.detail && <ActivityDetail text={it.detail} />}
+                </span>
+                {it.decides && onDecisions && !settled(it) && (
+                  <button type="button" onClick={onDecisions} data-testid="activity-decisions"
+                    className="flex flex-none cursor-pointer items-center gap-0.5 text-[12px] text-muted hover:text-text">
+                    in Decisions <ChevronRight className="size-3" />
+                  </button>
+                )}
+                {it.took != null && <span className="flex-none text-[12px] text-faint tabular-nums" data-testid="activity-took">took {duration(it.took)}</span>}
+                <When at={it.at} now={now} widest={widest} />
+              </div>
+            ))}
+          </Rows>
+        </Section>
+      ))}
+    </div>
+  )
+}
+
+/** The whole date and how long ago, for a time's tooltip. */
+const whenTip = (at: string) => [fullTime(at), timeAgo(at)].filter(Boolean).join(' · ')
+
+/** When a row happened, at its right end: the clock time, with the date when it was not today. An invisible copy of
+ *  the widest time in the list holds the column's width, so the times and what sits before them line up. */
+function When({ at, now, widest }: { at: string; now: number; widest: string }) {
+  const d = new Date(at)
+  return (
+    <span className="grid flex-none text-right text-[12px] text-muted tabular-nums" title={whenTip(at)} data-testid="activity-when">
+      <span className="invisible col-start-1 row-start-1" aria-hidden>{widest}</span>
+      <time className="col-start-1 row-start-1" dateTime={Number.isNaN(d.getTime()) ? undefined : d.toISOString()}>{clockTime(at, { now })}</time>
+    </span>
+  )
+}
+
+/** More about a row, only when asked for: a quiet Details that opens to one line (which tool a step ran on). */
+function ActivityDetail({ text }: { text: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} data-testid="activity-detail-toggle"
+        className="ml-1.5 cursor-pointer rounded px-0.5 text-[12px] text-muted underline decoration-border-strong underline-offset-2 outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+        Details
+      </button>
+      {open && <span className="mt-0.5 block text-[12px] text-muted" data-testid="activity-detail">{text}</span>}
+    </>
+  )
+}
+
+/** A round of reviews as one row that opens to each review. */
+function ReviewRun({ it, now, widest }: { it: ActivityItem; now: number; widest: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div data-testid="activity-item" data-reviews={it.children!.length}>
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
+        className="flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-2.5 px-4 py-1.5 text-left text-[13px] hover:bg-hover">
+        <Dot tone={TONE[it.tone]} />
+        <span className="min-w-0 flex-1">{it.text}</span>
+        <ChevronRight className={cn('size-3.5 flex-none text-faint transition-transform duration-150', open && 'rotate-90')} />
+        <When at={it.at} now={now} widest={widest} />
+      </button>
+      {open && (
+        <div className="pb-1.5" data-testid="activity-reviews">
+          {[...it.children!].reverse().map((c) => (
+            <div key={c.seq} className="flex min-h-7 min-w-0 items-center gap-2.5 py-1 pr-4 pl-10 text-[12px] text-muted">
+              <Dot tone={TONE[c.tone]} />
+              <span className="min-w-0 flex-1">{c.text}</span>
+              <When at={c.at} now={now} widest={widest} />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Items in stage groups (activityStage), newest group first; an item without a stage joins the stage it happened in. */
+function activityGroups(all: ActivityItem[], kind: 'build' | 'review', rounds?: RunView['loop']['history']): { label: string; at: string; items: ActivityItem[] }[] {
+  // A stage that has ended shows once, as its end; only one still running shows its start.
+  const ended = new Set(all.filter((i) => i.stage && i.tone !== 'info').map((i) => i.stage))
+  const items = groupReviews(all.filter((i) => !(i.stage && i.tone === 'info' && ended.has(i.stage))), rounds)
+  const groups: { label: string; at: string; items: ActivityItem[] }[] = []
+  let label = kind === 'review' ? 'Reviewing' : 'Planning'
+  for (const it of items) {
+    label = (it.stage && activityStage(it.stage, kind, label)) || label
+    const g = groups[groups.length - 1]
+    if (g && g.label === label) g.items.push(it)
+    else groups.push({ label, at: it.at, items: [it] })
+  }
+  for (const g of groups) g.items.reverse()
+  return groups.reverse()
+}
+
+// ------------------------------------------------------------------------------------------------ changes
+
+/** The branch's changes, full width over the card's body (View changes in the `⋯` menu): components/Changes.tsx. */
+export { Changes }
+
+/** The diff in place (a review card's Code tab until it moves to the `⋯` menu too). */
+export function Code({ task }: { task: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <EmptyState title="The changes" line="Every line this branch changes." action={<Button onClick={() => setOpen(true)}>View changes</Button>} />
+      {open && <Changes task={task} onClose={() => setOpen(false)} />}
+    </>
+  )
+}

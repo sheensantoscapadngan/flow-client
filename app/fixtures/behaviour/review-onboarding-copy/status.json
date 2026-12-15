@@ -1,0 +1,60 @@
+{
+ "test": {
+  "status": "done",
+  "skipped": null,
+  "failed": [],
+  "report": "test-report.html",
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "An owner sees the new series in settings",
+    "via": "ui",
+    "did": "Opened Settings, Onboarding emails.",
+    "expected": "Three emails with their days, and the note.",
+    "actual": "As expected.",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T1-2-after.png"
+    ],
+    "video": "test-videos/T1.webm"
+   },
+   {
+    "id": "T2",
+    "name": "Someone who already invited their team is not sent \"Invite your team\"",
+    "via": "api",
+    "result": "pass",
+    "did": "Signed up, invited a teammate, then ran the Day 1 job.",
+    "expected": "No \"Invite your team\" email.",
+    "actual": "As expected.",
+    "screenshots": [],
+    "video": null,
+    "exchanges": [
+     {
+      "kind": "http",
+      "request": "POST /api/invites\nCookie: <hidden>\nContent-Type: application/json\n\n{ \"email\": \"flow-test-teammate@example.com\" }",
+      "status": 201,
+      "response": "HTTP/1.1 201 Created\nContent-Type: application/json\n\n{\n  \"id\": \"inv_41c\",\n  \"email\": \"flow-test-teammate@example.com\",\n  \"status\": \"pending\"\n}"
+     },
+     {
+      "kind": "cli",
+      "request": "npm run jobs:run -- onboarding-day-1 --user flow-test-owner@example.com",
+      "status": 0,
+      "response": "onboarding-day-1: 1 user due\n  flow-test-owner@example.com: skipped \"Invite your team\" (already invited 1)\n  flow-test-owner@example.com: sent \"Set up your first project\"\ndone in 0.4s"
+     },
+     {
+      "kind": "http",
+      "request": "GET /test/outbox?to=flow-test-owner@example.com",
+      "status": 500,
+      "response": "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\n\n{ \"error\": \"outbox_unavailable\" }"
+     },
+     {
+      "kind": "http",
+      "request": "GET /test/outbox?to=flow-test-owner@example.com",
+      "status": 200,
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n[\n  { \"subject\": \"Welcome to Acme\", \"sent_at\": \"2026-12-12T09:40:02Z\" },\n  { \"subject\": \"Set up your first project\", \"sent_at\": \"2026-12-12T09:40:05Z\" }\n]"
+     }
+    ]
+   }
+  ]
+ }
+}

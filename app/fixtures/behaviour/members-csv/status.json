@@ -1,0 +1,420 @@
+{
+ "plan": {
+  "title": "Export members as CSV",
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "An admin exports 2,400 members and gets the link",
+    "expected": "The export is queued at once and the email arrives with a link that downloads members.csv.",
+    "question": "behaves",
+    "proves": [
+     "A1",
+     "A3",
+     "A4"
+    ]
+   },
+   {
+    "id": "T2",
+    "name": "An export that fails says so, and can be tried again",
+    "expected": "The page says the export failed and nothing was sent; Try again starts a new one.",
+    "question": "behaves",
+    "proves": [
+     "A2",
+     "A5"
+    ]
+   },
+   {
+    "id": "T3",
+    "name": "An organisation with no members has nothing to export",
+    "expected": "The button is disabled and the page says why.",
+    "question": "feels",
+    "proves": [
+     "A5"
+    ]
+   },
+   {
+    "id": "T4",
+    "name": "A member cannot export",
+    "expected": "A tooltip names who can export; the API answers 403.",
+    "question": "rules",
+    "proves": [
+     "A5",
+     "A6"
+    ]
+   },
+   {
+    "id": "T5",
+    "name": "A second export while one runs is refused",
+    "expected": "The second answers 409 export_running.",
+    "question": "rules",
+    "proves": [
+     "A7"
+    ]
+   }
+  ],
+  "open_decisions": [
+   {
+    "id": "Q1",
+    "question": "Include deactivated members?",
+    "recommended": "Only when the admin asks",
+    "answer": "Only when the admin asks",
+    "settles": "rules"
+   },
+   {
+    "id": "Q2",
+    "question": "How long should a download link last?",
+    "recommended": "24 hours",
+    "answer": "24 hours",
+    "settles": "rules"
+   }
+  ],
+  "questions": {
+   "behaves": {
+    "intended": "Owners and admins export the member list in the background and get a link by email.",
+    "criteria": [
+     "A1",
+     "A2"
+    ],
+    "scenarios": [
+     "T1",
+     "T2"
+    ]
+   },
+   "looks": {
+    "intended": "One new button on Members, a confirm dialog, and one email.",
+    "criteria": [
+     "A3"
+    ],
+    "scenarios": []
+   },
+   "feels": {
+    "intended": "The page never waits; every state says what happened.",
+    "criteria": [
+     "A4",
+     "A5"
+    ],
+    "scenarios": [
+     "T3"
+    ]
+   },
+   "rules": {
+    "intended": "Owners and admins only, one export at a time, links last 24 hours.",
+    "criteria": [
+     "A6",
+     "A7",
+     "A8"
+    ],
+    "scenarios": [
+     "T4",
+     "T5"
+    ]
+   }
+  },
+  "acceptance_criteria": [
+   "An owner or admin can export every member as a CSV and gets an emailed link (T1).",
+   "A failed export tells the admin and sends nothing (T2).",
+   "Export CSV sits beside Invite member; the dialog states the count (T1).",
+   "The page never waits for the file: the export is queued in under a second (T1).",
+   "Empty, failed and not-allowed each say what happened and what to do (T2, T3, T4).",
+   "Only owners and admins can export; everyone else sees the button disabled and why (T4).",
+   "One export at a time per organisation (T5).",
+   "Download links stop working after 24 hours."
+  ],
+  "criteria": [
+   {
+    "id": "A1",
+    "text": "An owner or admin can export every member as a CSV and gets an emailed link (T1).",
+    "question": "behaves"
+   },
+   {
+    "id": "A2",
+    "text": "A failed export tells the admin and sends nothing (T2).",
+    "question": "behaves"
+   },
+   {
+    "id": "A3",
+    "text": "Export CSV sits beside Invite member; the dialog states the count (T1).",
+    "question": "looks"
+   },
+   {
+    "id": "A4",
+    "text": "The page never waits for the file: the export is queued in under a second (T1).",
+    "question": "feels"
+   },
+   {
+    "id": "A5",
+    "text": "Empty, failed and not-allowed each say what happened and what to do (T2, T3, T4).",
+    "question": "feels"
+   },
+   {
+    "id": "A6",
+    "text": "Only owners and admins can export; everyone else sees the button disabled and why (T4).",
+    "question": "rules"
+   },
+   {
+    "id": "A7",
+    "text": "One export at a time per organisation (T5).",
+    "question": "rules"
+   },
+   {
+    "id": "A8",
+    "text": "Download links stop working after 24 hours.",
+    "question": "rules"
+   }
+  ]
+ },
+ "test": {
+  "status": "done",
+  "skipped": null,
+  "failed": [],
+  "report": "test-report.html",
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "An admin exports 2,400 members and gets the link",
+    "via": "ui",
+    "did": "As Ada (owner), opened Members, clicked Export CSV and confirmed.",
+    "expected": "The export is queued at once and the email arrives with a link that downloads members.csv.",
+    "actual": "Queued in 0.3 s; the email arrived 4.2 s later; the file had 2,400 rows.",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T1-2-after.png",
+     "test-shots/T1-3-dialog.png"
+    ],
+    "video": "test-videos/T1.webm",
+    "steps": [
+     {
+      "name": "Open Members",
+      "ms": 420
+     },
+     {
+      "name": "Click Export CSV",
+      "ms": 90
+     },
+     {
+      "name": "Confirm the export",
+      "ms": 310
+     },
+     {
+      "name": "Wait for the file",
+      "ms": 3600
+     },
+     {
+      "name": "Get the email",
+      "ms": 640
+     }
+    ],
+    "states_seen": [
+     "default",
+     "loading",
+     "after"
+    ],
+    "question": "behaves",
+    "proves": [
+     "A1",
+     "A3",
+     "A4"
+    ],
+    "checks": [
+     {
+      "what": "The export is queued at once",
+      "result": "pass"
+     },
+     {
+      "what": "The email arrives with a download link",
+      "result": "pass"
+     },
+     {
+      "what": "members.csv has every member, one row each",
+      "result": "pass",
+      "actual": "2,400 rows"
+     }
+    ],
+    "mocks": [
+     {
+      "service": "email",
+      "method": "POST",
+      "path": "/v1/messages",
+      "status": 202
+     },
+     {
+      "service": "storage",
+      "method": "PUT",
+      "path": "/exports/members.csv",
+      "status": 200
+     }
+    ],
+    "ran_at": "2026-12-12T09:42:00"
+   },
+   {
+    "id": "T2",
+    "name": "An export that fails says so, and can be tried again",
+    "via": "ui",
+    "did": "Made file storage refuse the write, then exported.",
+    "expected": "The page says the export failed and nothing was sent; Try again starts a new one.",
+    "actual": "The banner showed within 1.2 s; Try again queued a new export.",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T2-1-loading.png",
+     "test-shots/T2-2-error.png"
+    ],
+    "video": null,
+    "steps": [
+     {
+      "name": "Confirm the export",
+      "ms": 300
+     },
+     {
+      "name": "See it fail",
+      "ms": 1200
+     }
+    ],
+    "states_seen": [
+     "loading",
+     "error"
+    ],
+    "question": "behaves",
+    "proves": [
+     "A2",
+     "A5"
+    ],
+    "checks": [
+     {
+      "what": "The page says the export failed",
+      "result": "pass"
+     },
+     {
+      "what": "No email is sent",
+      "result": "pass"
+     },
+     {
+      "what": "Try again starts a new export",
+      "result": "pass"
+     }
+    ],
+    "mocks": [
+     {
+      "service": "storage",
+      "method": "PUT",
+      "path": "/exports/members.csv",
+      "status": 503
+     }
+    ],
+    "ran_at": "2026-12-12T09:43:00"
+   },
+   {
+    "id": "T3",
+    "name": "An organisation with no members has nothing to export",
+    "via": "ui",
+    "did": "Opened Members in an empty organisation.",
+    "expected": "The button is disabled and the page says why.",
+    "actual": "As expected.",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T3-1-empty.png"
+    ],
+    "video": null,
+    "steps": null,
+    "states_seen": [
+     "empty"
+    ],
+    "question": "feels",
+    "proves": [
+     "A5"
+    ],
+    "ran_at": "2026-12-12T09:44:00"
+   },
+   {
+    "id": "T4",
+    "name": "A member cannot export",
+    "via": "ui+api",
+    "did": "As Alan (member), hovered Export CSV, then called the endpoint.",
+    "expected": "A tooltip names who can export; the API answers 403.",
+    "actual": "As expected.",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T4-1-forbidden.png"
+    ],
+    "video": null,
+    "steps": null,
+    "states_seen": [
+     "no permission"
+    ],
+    "question": "rules",
+    "proves": [
+     "A5",
+     "A6"
+    ],
+    "ran_at": "2026-12-12T09:44:00"
+   },
+   {
+    "id": "T5",
+    "name": "A second export while one runs is refused",
+    "via": "api",
+    "did": "Started an export, then another at once.",
+    "expected": "The second answers 409 export_running.",
+    "actual": "The second was refused with the message; one file and one email went out.",
+    "result": "pass",
+    "screenshots": [],
+    "video": null,
+    "steps": null,
+    "states_seen": null,
+    "question": "rules",
+    "proves": [
+     "A7"
+    ],
+    "ran_at": "2026-12-12T09:44:00",
+    "exchanges": [
+     {
+      "kind": "http",
+      "request": "POST /api/members/export\nAuthorization: Bearer <hidden>\nContent-Type: application/json\n\n{ \"include_deactivated\": false }",
+      "status": 202,
+      "response": "HTTP/1.1 202 Accepted\nContent-Type: application/json\n\n{\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"queued\",\n  \"rows\": 2400,\n  \"expires_at\": null\n}"
+     },
+     {
+      "kind": "http",
+      "request": "POST /api/members/export\nAuthorization: Bearer <hidden>\nContent-Type: application/json\n\n{ \"include_deactivated\": false }",
+      "status": 409,
+      "response": "HTTP/1.1 409 Conflict\nContent-Type: application/json\n\n{\n  \"error\": \"export_running\",\n  \"message\": \"An export is already running for this organisation\"\n}"
+     },
+     {
+      "kind": "http",
+      "request": "GET /api/exports/exp_8f2k\nAuthorization: Bearer <hidden>",
+      "status": 200,
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"ready\",\n  \"rows\": 2400,\n  \"url\": \"https://files.acme.dev/exp_8f2k.csv\",\n  \"expires_at\": \"2026-12-13T10:00:00Z\"\n}"
+     }
+    ]
+   }
+  ]
+ },
+ "decisions": [
+  {
+   "subject": "plan:Q1",
+   "source": "plan",
+   "question": "Include deactivated members?",
+   "answer": "Only when the admin asks",
+   "reason": "",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q1"
+   },
+   "at": "2026-12-12T09:10:00",
+   "status": "current",
+   "settles": "rules"
+  },
+  {
+   "subject": "plan:Q2",
+   "source": "plan",
+   "question": "How long should a download link last?",
+   "answer": "24 hours",
+   "reason": "member lists hold personal data",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q2"
+   },
+   "at": "2026-12-12T09:11:00",
+   "status": "current",
+   "settles": "rules"
+  }
+ ]
+}

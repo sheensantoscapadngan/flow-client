@@ -1,0 +1,309 @@
+/* Flow's look (design.md section 10): neutral tokens, Tailwind v4 utilities and shadcn-style components in
+   src/renderer/src/ui. Colour is for state only. The rules after the theme are the older screens' classes, tuned to
+   the same tokens; new work uses components. */
+@import 'tailwindcss';
+/* Streamdown (the chat's markdown) styles itself with utilities; generate the ones it uses. */
+@source '../../../node_modules/streamdown/dist';
+
+@font-face { font-family: 'Geist'; src: url('./assets/fonts/Geist-Variable.woff2') format('woff2'); font-weight: 100 900; font-display: block; }
+@font-face { font-family: 'Geist Mono'; src: url('./assets/fonts/GeistMono-Variable.woff2') format('woff2'); font-weight: 100 900; font-display: block; }
+
+:root {
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --sidebar: #fafafa;
+  --surface-2: #f5f5f5;
+  --hover: rgb(0 0 0 / 4%);
+  --text: #0a0a0a;
+  --muted: #737373;
+  --faint: #a3a3a3;
+  --border: rgb(0 0 0 / 8%);
+  --border-strong: rgb(0 0 0 / 14%);
+  --ring: #a3a3a3;
+  --primary: #171717;
+  --primary-fg: #fafafa;
+  --needs: #d97706;
+  --running: #2563eb;
+  --ready: #16a34a;
+  --failed: #dc2626;
+  --radius: 10px;
+  --overlay: rgb(0 0 0 / 0.32);
+  --surface-raised: #ffffff;
+  --shadow-raised: 0 8px 24px rgb(0 0 0 / 0.12);
+  --mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0a0a0a;
+    --surface: #171717;
+    --sidebar: #171717;
+    --surface-2: #262626;
+    --hover: rgb(255 255 255 / 5%);
+    --text: #f0f0f0;
+    --muted: #acacac;
+    --faint: #737373;
+    --border: #ffffff12;
+    --border-strong: #ffffff21;
+    --ring: #737373;
+    --primary: #f0f0f0;
+    --primary-fg: #0a0a0a;
+    --needs: #f59e0b;
+    --running: #3b82f6;
+    --ready: #22c55e;
+    --failed: #ef4444;
+    --overlay: rgb(0 0 0 / 0.64);
+    --surface-raised: #1c1c1c;
+    --shadow-raised: 0 8px 24px rgb(0 0 0 / 0.5);
+    color-scheme: dark;
+  }
+}
+:root {
+  /* The older classes' names for the same tokens. */
+  --accent: var(--text);
+  --accent-soft: var(--surface-2);
+  --accent-fill: var(--primary);
+  --attention: var(--needs);
+  --attention-soft: color-mix(in srgb, var(--needs) 10%, transparent);
+  --good: var(--ready);
+  --good-soft: color-mix(in srgb, var(--ready) 10%, transparent);
+  --bad: var(--failed);
+  --bad-soft: color-mix(in srgb, var(--failed) 10%, transparent);
+  --tray: transparent;
+  --needs-soft: color-mix(in srgb, var(--needs) 10%, transparent);
+  --failed-soft: color-mix(in srgb, var(--failed) 10%, transparent);
+  --shadow: none;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-sidebar: var(--sidebar);
+  --color-surface-2: var(--surface-2);
+  --color-surface-raised: var(--surface-raised);
+  --color-overlay: var(--overlay);
+  --color-needs-soft: var(--needs-soft);
+  --color-failed-soft: var(--failed-soft);
+  --color-hover: var(--hover);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-fg: var(--primary-fg);
+  --color-needs: var(--needs);
+  --color-running: var(--running);
+  --color-ready: var(--ready);
+  --color-failed: var(--failed);
+  --radius-md: 6px;
+  --radius-lg: var(--radius);
+  --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: var(--mono);
+  /* shadcn's names, which Streamdown uses, for the same tokens (`bg-muted` is fixed up under .md-stream). */
+  --color-foreground: var(--text);
+  --color-muted-foreground: var(--muted);
+  --color-background: var(--bg);
+  --color-primary-foreground: var(--primary-fg);
+}
+
+@layer base {
+  html, body, #root { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text); font: 13px/1.5 var(--font-sans);
+    -webkit-font-smoothing: antialiased; font-feature-settings: 'ss01' on;
+  }
+  *, ::after, ::before { border-color: var(--border); }
+  button { cursor: pointer; }
+  /* The sidebar and top bar drag the window, and Electron keeps that under anything drawn over them: a view, viewer or
+     menu laid over the sidebar (Changes, the media viewer) would take a click as the start of a window drag. */
+  [role='dialog'], [role='menu'], [role='listbox'], [data-radix-popper-content-wrapper] { -webkit-app-region: no-drag; }
+  a { color: var(--text); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+  a:hover { text-decoration-color: var(--text); }
+  code, pre { font-family: var(--mono); font-size: 12px; }
+  h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -0.005em; }
+  h1 { font-size: 15px; }
+  h2 { font-size: 13px; }
+  h3 { font-size: 12px; color: var(--muted); font-weight: 500; }
+  p { margin: 0 0 8px; }
+  ul, ol { margin: 0; }
+  :focus-visible { outline-color: var(--ring); }
+  ::selection { background: color-mix(in srgb, var(--running) 30%, transparent); }
+  /* The passage a thread is open on, while it is open (InlineAsk). */
+  ::highlight(flow-ask) { background: color-mix(in srgb, var(--running) 22%, transparent); text-decoration: underline 2px color-mix(in srgb, var(--running) 70%, transparent); text-underline-offset: 3px; }
+}
+
+@layer components {
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.page { padding: 16px 24px 40px; }
+.page.narrow { max-width: 1240px; margin: 0 auto; }
+/* ---------------------------------------------------------------- buttons */
+
+/* ---------------------------------------------------------------- pills */
+.pill { white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; height: 20px; font-size: 11px; font-weight: 500; border-radius: 999px; padding: 0 8px; border: 1px solid var(--border); color: var(--muted); }
+.pill.good::before, .pill.bad::before, .pill.attention::before { content: ''; width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.pill.good::before { background: var(--good); }
+.pill.bad::before { background: var(--bad); }
+.pill.attention::before { background: var(--attention); }
+.pill.accent { color: var(--muted); }
+.pill.accent .dot { color: var(--running); width: 6px; height: 6px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
+.dot.live { animation: pulse 2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.3; } }
+.animate-pulse { animation: pulse 2s ease-in-out infinite; }
+
+/* ---------------------------------------------------------------- card (head, strip and tabs are in ui/card-parts) */
+.needs { margin-bottom: 16px; display: grid; gap: 8px; }
+.stop { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; }
+
+/* ---------------------------------------------------------------- chat (components/Chat.tsx) */
+.convo { height: calc(100vh - 330px); min-height: 380px; }
+.convo.bare { height: auto; min-height: 320px; }
+.thread .convo { height: 360px; min-height: 0; }
+.chip { border: 1px solid var(--border-strong); background: var(--surface); border-radius: 999px; padding: 3px 11px; font-size: 12px; cursor: pointer; color: var(--muted); transition: color 150ms ease-out, border-color 150ms ease-out; }
+.chip:hover { color: var(--text); border-color: var(--faint); }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--ring); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 30%, transparent); }
+.composer-input { field-sizing: content; }
+.composer-input:focus { border: 0; box-shadow: none; }
+.shimmer {
+  background: linear-gradient(90deg, var(--muted) 0%, var(--muted) 40%, var(--text) 50%, var(--muted) 60%, var(--muted) 100%);
+  background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: shimmer 1.8s linear infinite;
+}
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+.collapsible-content { overflow: hidden; }
+.collapsible-content[data-state='open'] { animation: open-down 150ms ease-out; }
+.collapsible-content[data-state='closed'] { animation: close-up 120ms ease-out; }
+@keyframes open-down { from { height: 0; opacity: 0; } to { height: var(--radix-collapsible-content-height); opacity: 1; } }
+@keyframes close-up { from { height: var(--radix-collapsible-content-height); opacity: 1; } to { height: 0; opacity: 0; } }
+.diff-add { background: color-mix(in srgb, var(--ready) 10%, transparent); }
+.diff-del { background: color-mix(in srgb, var(--failed) 10%, transparent); }
+.flow-ref { font-family: var(--mono); font-size: 0.92em; text-decoration: none; border-bottom: 1px dotted var(--faint); }
+.flow-ref:hover { border-bottom-color: var(--text); }
+@media (prefers-color-scheme: dark) {
+  .code-block span[style] { color: var(--shiki-dark) !important; }
+}
+
+
+/* ---------------------------------------------------------------- markdown */
+.md p { margin: 0 0 8px; }
+.md p:last-child { margin-bottom: 0; }
+.md ul, .md ol { margin: 0 0 8px; padding-left: 20px; }
+.md code { background: var(--border); padding: 0 4px; border-radius: 4px; }
+.md pre { background: var(--surface-2); border: 1px solid var(--border); padding: 8px 10px; border-radius: 8px; overflow: auto; }
+.md pre code { background: none; padding: 0; }
+.md h1, .md h2, .md h3, .md h4 { font-size: 13px; margin: 10px 0 6px; text-transform: none; color: var(--text); letter-spacing: 0; }
+
+/* ---------------------------------------------------------------- lists, rows */
+.rows { display: grid; gap: 0; }
+details.folded > summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: 4px 0; }
+
+/* ---------------------------------------------------------------- findings */
+.finding { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin-bottom: 10px;  }
+input[type='text'], textarea.field, select { border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 10px; font: inherit; background: var(--surface); color: var(--text); }
+.thread .convo { height: 360px; min-height: 0; box-shadow: none; }
+
+/* ---------------------------------------------------------------- evidence */
+.scenarios { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 14px; }
+.scenario { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;  }
+.scenario .media { background: var(--surface-2); aspect-ratio: 16 / 10; display: grid; place-items: center; color: var(--muted); font-size: 12px; }
+.scenario .media video, .scenario .media img { width: 100%; height: 100%; object-fit: contain; }
+.scenario .info { padding: 12px 14px; display: grid; gap: 8px; }
+.report-frame { width: 100%; height: 70vh; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); display: block; }
+
+/* ---------------------------------------------------------------- preview */
+.preview { display: flex; flex-direction: column; height: calc(100vh - 300px); min-height: 420px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--surface); }
+.preview-bar { display: flex; gap: 8px; align-items: center; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+.preview-bar .url { flex: 1; font-family: var(--mono); font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview webview { flex: 1; width: 100%; }
+.segmented { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
+.segmented button { border: 0; background: var(--surface); padding: 4px 12px; cursor: pointer; color: var(--muted); font-size: 13px; }
+.segmented button.on { background: var(--surface-2); color: var(--text); font-weight: 500; }
+.segmented.small { border-radius: 7px; }
+.segmented.small button { padding: 2px 9px; font-size: 12px; }
+/* ---------------------------------------------------------------- activity, code */
+.diff { font-family: var(--mono); font-size: 12px; white-space: pre; overflow: auto; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 0; max-height: 70vh; }
+.diff div { padding: 0 12px; }
+.diff .add { background: var(--good-soft); }
+.diff .del { background: var(--bad-soft); }
+.diff .hunk { color: var(--muted); }
+.diff .file { font-weight: 700; padding-top: 8px; }
+/* ---------------------------------------------------------------- machine, dialog */
+
+/* Over everything on the page, the Try it pane too: at a narrow width it is a sheet (z-30) over the change. */
+.overlay { position: fixed; inset: 0; background: var(--overlay); display: grid; place-items: center; z-index: 40; animation: fade-in 140ms ease-out; }
+.overlay > [role='dialog'] { animation: dialog-in 140ms ease-out; }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes dialog-in { from { opacity: 0; transform: scale(0.98); } }
+.dialog { background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: 12px; width: 560px; max-width: calc(100vw - 32px); padding: 20px; box-shadow: var(--shadow-raised); display: grid; gap: 16px; }
+.dialog label { display: grid; gap: 6px; font-weight: 500; font-size: 12px; }
+.dialog textarea { min-height: 110px; resize: vertical; }
+.error { color: var(--bad); font-size: 13px; }
+
+/* ---------------------------------------------------------------- preview body, live pane */
+.preview-body { flex: 1; position: relative; display: flex; }
+.preview-body webview { flex: 1; width: 100%; height: 100%; }
+.preview-overlay { position: absolute; inset: 0; background: var(--surface); display: grid; place-content: center; text-align: center; gap: 10px; color: var(--muted); }
+.live-surface { flex: 1; overflow: auto; background: #1a1a1c; display: flex; align-items: flex-start; justify-content: center; outline: none; }
+.live-surface img { width: 100%; height: auto; display: block; user-select: none; }
+.live-surface.taken { box-shadow: inset 0 0 0 3px var(--attention); cursor: default; }
+.live-surface .empty { color: #9a9aa0; align-self: center; }
+
+/* ---------------------------------------------------------------- PR chip, GitHub links */
+/* Always shown: it tells the person the click leaves the app. Hidden-until-hover left a blank gap in buttons. */
+.ext { opacity: 0.55; flex: none; transition: opacity 150ms ease-out; }
+:is(a, button, [role='link']):is(:hover, :focus-visible) .ext { opacity: 0.9; }
+.gh-link { display: inline-flex; align-items: center; gap: 4px; }
+/* ---------------------------------------------------------------- review board and card */
+.problem { margin: 0; }
+
+.point { padding: 12px 0; border-top: 1px solid var(--border); display: grid; gap: 6px; }
+.point:first-child { border-top: 0; }
+
+.waiting { display: grid; gap: 6px; }
+.waiting h3 { margin-bottom: 2px; }
+
+/* ---------------------------------------------------------------------------------- set up this Mac */
+input[type='email'], input[type='password'] { border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 10px; font: inherit; background: var(--surface); color: var(--text); }
+
+
+}
+
+/* Streamdown's markdown at the app's density. In the utilities layer, so these win over the utilities Streamdown
+   puts on its elements (its `bg-muted` is shadcn's surface, which this app calls surface-2). */
+@layer utilities {
+  .md-stream { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+  .md-stream p { margin: 0 0 10px; }
+  .md-stream h1, .md-stream h2, .md-stream h3, .md-stream h4 { font-size: 13px; font-weight: 600; margin: 14px 0 6px; text-transform: none; letter-spacing: 0; color: var(--text); }
+  .md-stream ul, .md-stream ol { margin: 0 0 10px; padding-left: 20px; }
+  .md-stream li { margin: 2px 0; }
+  .md-stream :not(pre) > code { background: var(--surface-2); border-radius: 4px; padding: 1px 4px; font-size: 12px; }
+  .md-stream .bg-muted { background-color: var(--surface-2); }
+  .md-stream .bg-muted\/40 { background-color: color-mix(in srgb, var(--surface-2) 40%, transparent); }
+  .md-stream .bg-muted\/80 { background-color: color-mix(in srgb, var(--surface-2) 80%, transparent); }
+  .md-stream [data-streamdown='code-block'] { margin: 8px 0 12px; }
+}
+
+/* A diagram up close (behaviour/DiagramView.tsx): the part under the pointer, and the part being asked about, in the
+   accent; each thin line has a wide invisible copy to point at. Over Mermaid's own styles, which go by the drawing's id. */
+.diagram-full svg .dg-hit { stroke: transparent !important; stroke-width: 14px !important; fill: none !important; pointer-events: stroke; cursor: pointer; }
+.diagram-full svg :is([data-hot], [data-picked]), .diagram-full svg :is([data-hot], [data-picked]) * { cursor: pointer; }
+.diagram-full svg :is(line, path, polyline):is([data-hot], [data-picked]) { stroke: var(--running) !important; stroke-width: 2.5px !important; }
+.diagram-full svg :is([data-hot], [data-picked]) :is(rect, polygon, circle, ellipse, path, line) { stroke: var(--running) !important; }
+.diagram-full svg :is([data-hot], [data-picked]) :is(rect, polygon, ellipse) { fill: color-mix(in srgb, var(--running) 12%, var(--surface-2)) !important; }
+.diagram-full svg text:is([data-hot], [data-picked]), .diagram-full svg :is([data-hot], [data-picked]) :is(text, tspan) { fill: var(--running) !important; }
+.diagram-full svg :is([data-hot], [data-picked]) :is(span, p, div) { color: var(--running) !important; }
+
+/* The row or block a thread is open on, while its panel is open (InlineAsk); unlayered, over the row's own background. */
+[data-asking] { background: color-mix(in srgb, var(--running) 9%, transparent) !important; box-shadow: inset 2px 0 0 var(--running); }
+
+/* A decision marked read (record/ReadMark.tsx, design.md section 28): its question and answer in one dimmed line, its
+   status and its mark still in view; a click opens it again. Behaviour rows fold themselves (behaviour/Layers.tsx). */
+[data-testid='decision'][data-read-collapsed] { cursor: pointer; padding-block: 8px; }
+[data-testid='decision'][data-read-collapsed] > :not(:first-child) { display: none; }
+[data-testid='decision'][data-read-collapsed] > :first-child > :first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
+[data-testid='decision'][data-read-collapsed] [data-testid='decision-chosen'] { display: inline; margin-left: 0.4em; color: var(--muted); }
+/* Next unread's row, for a moment. */
+[data-read-key][data-focused='true'] { background: var(--hover); }

@@ -1,0 +1,209 @@
+// Demo machines for the fixture source (design.md section 13), in the engine's shapes (docs/shapes-machines.md).
+// FLOW_APP_DEMO_MACHINES: unset, only this Mac (every other demo is unchanged); "1", this Mac and three more;
+// "full", the same with every slot in use, so a card with "Auto" waits in the queue. FLOW_APP_DEMO_FREE_MS frees a
+// slot that long after a card is queued, and the card starts by itself. FLOW_APP_DEMO_STEP_MS: how long each step of
+// Add a machine takes.
+import type { MachinesApi } from './machines'
+import type { MachineEntry, Placement, PlacedMachine, QueuedCard } from '../shared/machines'
+import type { CardRequest, StreamLine } from '../shared/types'
+import { placementRepos } from '../shared/machines'
+
+const GB = 2 ** 30
+/** The Flow this demo app carries, and the older one inference-2 runs until it is updated. */
+const APP_FLOW = { commit: 'a3f9c2e17b5d4c08e6f1a2b3c4d5e6f708192a3b', bundled: true, api: 1 }
+const OLD_FLOW = { commit: '5b21d0e4c3a2f1908e7d6c5b4a39281706f5e4d3', bundled: true, api: 1 }
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+type Mode = 'one' | 'many' | 'full'
+
+function entry(id: string, name: string, over: Partial<MachineEntry>, slots: [number, number], free: number, load: number): MachineEntry {
+  return {
+    id, host: id === 'local' ? null : id, name, this: id === 'local', source: id === 'local' ? 'this' : 'added',
+    reachable: true, latency_ms: id === 'local' ? 0 : 40, error: null, flow: { ...APP_FLOW }, doctor: { ok: true, failing: [] },
+    capacity: { host: name, cpus: 16, load: [load, load, load], memory: { total: 64 * GB, available: free * GB },
+      slots: [{ repo: 'app', in_use: slots[0], total: slots[1] }], headroom: slots[0] < slots[1] ? 40 : 0,
+      reason: `${free} GB free after a 4.0 GB slot` },
+    ...over
+  }
+}
+
+export class DemoMachines implements MachinesApi {
+  private machines: MachineEntry[]
+  private queued: (QueuedCard & { req: CardRequest; at: number })[] = []
+  /** Which demo card runs where: cards the demo placed elsewhere, and a few of the board's own. */
+  readonly where = new Map<string, string>()
+  private n = 0
+
+  constructor(private mode: Mode, private speed: number, private make: (req: CardRequest, onLine: (l: StreamLine) => void) => Promise<string>) {
+    const full = mode === 'full'
+    this.machines = mode === 'one' ? [entry('local', 'tess-mbp', {}, [0, 3], 9, 2.1)] : [
+      entry('local', 'tess-mbp', {}, full ? [3, 3] : [1, 3], 9, 2.1),
+      entry('inference-2', 'inference-2', { flow: { ...OLD_FLOW } }, full ? [6, 6] : [2, 6], 36, 1.0),
+      entry('mini', 'mini', { doctor: { ok: false, failing: ['docker.running', 'signin.codex'] }, source: 'sync' }, [0, 2], 12, 0.4),
+      entry('build-box', 'build-box', { reachable: false, latency_ms: null, capacity: null, doctor: null,
+        error: 'ssh: connect to host build-box port 22: Operation timed out' }, [0, 0], 0, 0)
+    ]
+    // inference-2 runs a change and a review of the board's own (its two app copies in use), so the Machines page,
+    // the tiles and the boards' filter show work on another machine.
+    if (mode === 'many') for (const name of ['login-rate-limit', 'review-search-filters']) this.where.set(name, 'inference-2')
+  }
+
+  static fromEnv(speed: number, make: (req: CardRequest, onLine: (l: StreamLine) => void) => Promise<string>) {
+    const v = process.env.FLOW_APP_DEMO_MACHINES
+    return new DemoMachines(v === 'full' ? 'full' : v === '1' ? 'many' : 'one', speed, make)
+  }
+
+  /** A machine's failing checks now (Repair with Claude fixed some, src/main/fixtures-repair.ts). */
+  setFailing(id: string, failing: string[]) {
+    const m = this.machines.find((x) => x.id === id)
+    if (m) m.doctor = { ok: !failing.length, failing }
+  }
+
+  /** The demo board's cards that run elsewhere (labels on tiles). */
+  label(name: string): string | null | undefined {
+    if (this.mode === 'one') return undefined
+    return this.where.get(name) ?? null
+  }
+
+  async list(_fresh: boolean) {
+    // Only this Mac: the Machines page lists it alone, and nothing asks where a change runs.
+    return this.machines.map((m) => ({ ...m }))
+  }
+
+  async add(host: string, onLine: (l: StreamLine) => void) {
+    const say = (l: Record<string, unknown>) => onLine({ type: 'flow', host, ...l } as StreamLine)
+    // FLOW_APP_DEMO_STEP_MS: each step's time, for a screenshot while the steps go.
+    const wait = () => sleep(Number(process.env.FLOW_APP_DEMO_STEP_MS) || 350 / this.speed)
+    if (host === 'nowhere') {
+      say({ event: 'machine_step', step: 1, of: 6, id: 'install', title: `Installing what flow needs on ${host}` })
+      await wait()
+      const error = `could not reach ${host} over SSH: ssh: Could not resolve hostname ${host}: nodename nor servname provided, or not known`
+      say({ event: 'machine_step_end', step: 1, id: 'install', ok: false, error })
+      say({ event: 'machine_added', ok: false, error, doctor: null, notes: [] })
+      throw new Error(error)
+    }
+    const steps: [string, string, string[]][] = [
+      ['install', 'Installing what flow needs', ['Installed git, gh, docker']],
+      ['sign-ins', 'Signing in and git identity', ['ok    gh is signed in', 'set   git user.name to Tess (copied from this machine)']],
+      ['clone', 'Cloning flow', ['cloned flow']],
+      ['autoupdate', 'Turning on automatic updates', ['Automatic updates are on.']],
+      ['sync', 'Your private folder, app env files and baselines', ['Synced.', 'Sent 1 baseline(s).']],
+      ['doctor', 'flow doctor', []]
+    ]
+    for (const [i, [id, title, out]] of steps.entries()) {
+      say({ event: 'machine_step', step: i + 1, of: steps.length, id, title: `${title} on ${host}` })
+      await wait()
+      for (const text of out) say({ event: 'output', step: i + 1, text })
+      if (id === 'sign-ins') say({ event: 'sign_in_needed', step: 2, tool: 'claude', command: 'claude auth login' })
+      say({ event: 'machine_step_end', step: i + 1, id, ok: true })
+    }
+    say({ event: 'machine_added', ok: true, doctor: { ok: false, failing: ['signin.claude'] }, notes: ['claude is not signed in'] })
+    if (!this.machines.some((m) => m.id === host)) this.machines.push(entry(host, host, {}, [0, 4], 28, 0.2))
+  }
+
+  /** Set up put Flow on a new machine: it joins the demo's list, ready and empty. */
+  async remember(host: string) {
+    if (this.mode !== 'one' && !this.machines.some((m) => m.id === host)) this.machines.push(entry(host, host, {}, [0, 4], 28, 0.2))
+  }
+
+  /** Update: inference-2 moves onto the app's Flow; one with demo cards on it asks first (`running`). */
+  async update(host: string, force: boolean, onLine: (l: StreamLine) => void) {
+    const say = (l: Record<string, unknown>) => onLine({ type: 'flow', host, ...l } as StreamLine)
+    const running = [...this.where].filter(([, h]) => h === host).map(([name]) => name)
+    if (running.length && !force) {
+      say({ event: 'machine_updated', ok: false, running, error: `cards are running on ${host}: ${running.join(', ')}` })
+      return { running }
+    }
+    say({ event: 'machine_step', step: 1, of: 1, id: 'update', title: `Updating flow on ${host}` })
+    await sleep(Number(process.env.FLOW_APP_DEMO_STEP_MS) || 350 / this.speed)
+    say({ event: 'output', step: 1, text: `on flow ${APP_FLOW.commit.slice(0, 12)}` })
+    say({ event: 'machine_step_end', step: 1, id: 'update', ok: true })
+    this.machines = this.machines.map((m) => (m.id === host ? { ...m, flow: { ...APP_FLOW } } : m))
+    say({ event: 'machine_updated', ok: true, commit: APP_FLOW.commit })
+    return {}
+  }
+
+  async forget(host: string) {
+    this.machines = this.machines.filter((m) => m.id !== host || m.this)
+  }
+
+  private placed(m: MachineEntry): PlacedMachine {
+    const name = m.this ? 'this Mac' : m.name
+    if (!m.reachable || !m.capacity) return { id: m.id, name: m.name, this: m.this, eligible: false, room: false, reason: null, why_not: `not reachable: ${m.error}` }
+    if (m.doctor && !m.doctor.ok) return { id: m.id, name: m.name, this: m.this, eligible: false, room: false, reason: null, why_not: `flow doctor fails on ${name}: ${m.doctor.failing.join(', ')}` }
+    const s = m.capacity.slots![0]
+    const room = (s.in_use ?? 0) < s.total
+    return { id: m.id, name: m.name, this: m.this, eligible: true, room, reason: room ? `${s.in_use} of ${s.total} slots in use` : `all ${s.total} app slots in use`, why_not: null }
+  }
+
+  async placement(repos: string[]): Promise<Placement> {
+    const all = this.machines.map((m) => this.placed(m))
+    const score = (p: PlacedMachine) => (p.room ? 0 : p.eligible ? 1 : 2) * 10 + (p.this ? 1 : 0)
+    const ranked = [...all].sort((a, b) => score(a) - score(b))
+    const best = ranked[0]?.room ? ranked[0] : null
+    const eligible = ranked.filter((p) => p.eligible)
+    const reason = best ? `${best.this ? 'this Mac' : best.name}, ${best.reason}`
+      : `No machine has room: ${eligible.map((p) => `${p.this ? 'this Mac' : p.name} (${p.reason})`).join('; ')}`
+    return { repos: repos.map((r) => r.split('/').pop()!.toLowerCase()), choice: best?.id ?? null, queued: !best && eligible.length > 0, reason, machines: ranked }
+  }
+
+  /** New card's `machine`: the card made here (the demo board is this Mac's), labelled where it was placed; or
+   * queued when nothing has room. */
+  async create(req: CardRequest & { machine?: string }, onLine: (l: StreamLine) => void): Promise<string> {
+    const p = await this.placement(placementRepos(req))
+    const machine = req.machine === 'auto' ? p.choice : req.machine ?? 'local'
+    if (!machine) {
+      const id = `Q${++this.n}`
+      const card = { id, state: 'queued' as const, reason: p.reason, repos: p.repos, queued_at: new Date().toISOString(), machine: null, task: null,
+        error: null, ticket: req.ticket ?? null, notes: (req.description ?? '').slice(0, 200), req, at: Date.now() }
+      this.queued.push(card)
+      onLine({ type: 'flow', event: 'queued', queued: { ...card, req: undefined, position: this.queued.filter((c) => c.state === 'queued').length } } as StreamLine)
+      return ''
+    }
+    const m = p.machines.find((x) => x.id === machine)
+    onLine({ type: 'flow', event: 'placed', machine, auto: req.machine === 'auto', reason: req.machine === 'auto' ? p.reason : null, name: m?.name ?? machine } as StreamLine)
+    // Your settings follow the change to that machine first (flow machine prepare), as the engine streams it.
+    if (machine !== 'local') {
+      onLine({ type: 'flow', event: 'following', machine, step: 'settings' } as StreamLine)
+      await sleep(250 / this.speed)
+      onLine({ type: 'flow', event: 'following', machine, step: 'done', ok: true, notes: [] } as StreamLine)
+    }
+    const task = await this.make(req, (l) => {
+      if (machine !== 'local' && l.type === 'flow' && l.event === 'card_created' && typeof l.branch === 'string') this.where.set(l.branch, machine)
+      onLine(machine !== 'local' && l.type === 'flow' && (l.event === 'card_created' || l.event === 'card_ready') ? { ...l, machine } as StreamLine : l)
+    })
+    if (machine !== 'local') this.where.set(task, machine)
+    return task
+  }
+
+  async queue(): Promise<QueuedCard[]> {
+    const free = Number(process.env.FLOW_APP_DEMO_FREE_MS || 0)
+    for (const c of this.queued) {
+      if (c.state !== 'queued' || !free || Date.now() - c.at < free) continue
+      // A slot freed up on inference-2: the oldest waiting card starts there, by itself.
+      c.state = 'starting'
+      c.machine = 'inference-2'
+      // Labelled as soon as the card exists, as the merged boards would show it.
+      const created = (l: StreamLine) => {
+        if (l.type === 'flow' && l.event === 'card_created' && typeof l.branch === 'string') this.where.set(l.branch, 'inference-2')
+      }
+      void this.make({ ...c.req }, created).then((task) => {
+        c.state = 'started'
+        c.task = task
+        this.where.set(task, 'inference-2')
+      }, (e) => {
+        c.state = 'failed'
+        c.error = e instanceof Error ? e.message : String(e)
+      })
+      break
+    }
+    return this.queued.filter((c) => c.state !== 'cancelled').map(({ req: _r, at: _a, ...c }) => c)
+  }
+
+  async cancel(id: string) {
+    const c = this.queued.find((x) => x.id === id)
+    if (!c) throw new Error(`no queued card ${id}`)
+    if (c.state !== 'queued' && c.state !== 'failed') throw new Error(`${id} is ${c.state}, not queued`)
+    c.state = 'cancelled'
+  }
+}

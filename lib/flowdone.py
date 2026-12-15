@@ -1,0 +1,688 @@
+"""Done: what a card leaves behind once its work is done (app/docs/design.md section 23, `flow done`).
+
+A card is done when its PRs are merged or closed (by the app's Merge, or by anyone on GitHub, seen at refresh), or
+when the person marks it done. Then flow cleans up after it, in four steps, each kept in the task folder's done.json
+as it finishes, so a run that stops halfway (a crash, a closed laptop) picks up where it was:
+
+  1. record     the card's record is kept in the repository's store (`flow record --save`), and its status is
+                kept as status-final.json, which the app shows once the worktree is gone
+  2. app        the app's slot is given back (`flow stack teardown`, per repository): its containers, networks,
+                named volumes and images by exact name, its seeded data, mocks' state, router entries, https domain
+                and holder line, what it removes counted inside this step; the browser pane's profile for that slot is the app's
+                to clear (`browser`)
+  3. scratch    test-run leftovers in the task folder: logs, the browser's output, traces, raw recordings, each
+                video once it has a still beside it, the keys and logins the person gave a test pass (given/,
+                and their unblocked.json entries), and the card's other chats (their transcripts stay); never the
+                record, the walkthrough, chat, decisions, findings or the screenshots
+  4. worktrees  each repository's worktree and its local branch, but only one Flow made (under
+                <repository>-worktrees/, where Flow puts them), and only with nothing uncommitted and nothing
+                unpushed; otherwise it is kept and the card says why, until `--force` ("Delete anyway")
+
+Nothing here prunes (no `git worktree prune`, no `docker * prune`, no filters): every removal names exactly what it
+removes. `reopen` takes a card out of Done; its worktrees come back when work starts on it (`restore`).
+"""
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import flowprogress
+
+FILE = "done.json"
+REOPENED = ".done-reopened.json"
+SNAPSHOT = "status-final.json"
+LOCK = ".done.lock"
+EVENT_LOG = "events.jsonl"
+STEPS = [("record", "Keeping the record"), ("app", "Removing the stack"), ("scratch", "Removing test files"),
+         ("worktrees", "Removing the worktree")]
+# Each step's usual length (seconds) before this Mac has timed any (lib/flowprogress.py estimates).
+STEP_S = {"record": 20, "app": 40, "scratch": 5, "worktrees": 10}
+# Test-run leftovers in a task folder: whole folders, and files by name.
+# given/: the keys and logins the person gave a test pass (lib/flowscenarios.py unblock), which outlive no card.
+SCRATCH_DIRS = ("logs", "browser-output", "test-results", "playwright-report", "traces", "given")
+SCRATCH_FILES = (".tree-index", ".snapshot-index", ".fix-base-index", ".app-slot.json")
+# The card's other chats (lib/flowchats.py CARD_FILE and its lock): they go on Done, their transcripts stay.
+CHATS, CHATS_LOCK = "chats.json", ".chats.lock"
+VIDEO = (".webm", ".mp4", ".mov")
+
+
+def forget_logins(d):
+    """Takes the logins the person gave out of the task's unblocked.json once given/ is gone: a reopened card's test
+    pass then waits on the person again instead of looking for a key that is not there."""
+    path = d / "unblocked.json"
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    kept = {k: v for k, v in data.items() if not (isinstance(v, dict) and v.get("kind") == "login")}
+    if kept != data:
+        path.write_text(json.dumps(kept, indent=2) + "\n")
+
+
+class DoneError(Exception):
+    def __init__(self, message, reason=None):
+        Exception.__init__(self, message)
+        self.reason = reason
+
+
+def now():
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def git(args, cwd, timeout=120):
+    try:
+        return subprocess.run(["git"] + list(args), cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(args, 1, "", str(e))
+
+
+def read_json(path, default=None):
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+    return data if data is not None else default
+
+
+def write_json(path, data):
+    tmp = Path(str(path) + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1) + "\n")
+    os.replace(str(tmp), str(path))
+
+
+def emit(task_dir, kind, **fields):
+    """One event in the task's events.jsonl, as bin/flow's emit() writes them (same lock, same seq)."""
+    try:
+        with open(str(Path(task_dir) / ".events.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            path = Path(task_dir) / EVENT_LOG
+            seq = 1
+            if path.exists():
+                with open(str(path), "rb") as f:
+                    seq += sum(1 for _ in f)
+            with open(str(path), "a") as f:
+                f.write(json.dumps(dict({"seq": seq, "at": now(), "type": kind}, **fields)) + "\n")
+    except OSError:
+        pass
+
+
+def folder_bytes(path):
+    path = Path(path)
+    if path.is_file() or path.is_symlink():
+        try:
+            return path.lstat().st_size
+        except OSError:
+            return 0
+    total = 0
+    for root, _, files in os.walk(str(path)):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def size_words(n):
+    n = float(n or 0)
+    for unit in ("bytes", "KB", "MB", "GB", "TB"):
+        if n < 1000 or unit == "TB":
+            return ("%d %s" % (n, unit)) if unit == "bytes" else ("%.1f %s" % (n, unit)).replace(".0 ", " ")
+        n /= 1000.0
+
+
+def plural(n, one, many=None):
+    return "%d %s" % (n, one if n == 1 else (many or one + "s"))
+
+
+# ------------------------------------------------------------------------------------------------ the card's PRs
+
+def card_prs(task_dir, state):
+    """Each of the card's repositories with its PR as last seen: [{name, worktree, branch, primary, url, number,
+    repo, state: open|draft|merged|closed|None, head_sha}], its own first (lib/flowmulti.py repos, from the caches
+    the service keeps: .pr.json and .prs.json; nothing is asked of GitHub here)."""
+    import flowmulti
+    d = Path(task_dir)
+    state = state or {}
+    cached = read_json(d / ".pr.json", {}) or {}
+    details = cached.get("details") if isinstance(cached.get("details"), dict) else {}
+    looked = cached.get("pr") if isinstance(cached.get("pr"), dict) else {}
+    own_url = None
+    if state.get("kind") == "review":
+        own_url = ((state.get("review") or {}).get("pr") or {}).get("url")
+    else:
+        st = (state.get("stages") or {}).get("pr") or {}
+        own_url = st.get("url") if st.get("status") == "done" else None
+    own_url = own_url or details.get("url") or looked.get("url")
+    own_state = details.get("state") or ((looked.get("state") or "").lower() or None)
+    if own_state == "open" and looked.get("isDraft"):
+        own_state = "draft"
+    if own_url and details.get("url") not in (None, own_url) and looked.get("url") not in (None, own_url):
+        own_state = None
+    own = {"url": own_url, "number": details.get("number") or looked.get("number"), "state": own_state,
+           "head_sha": details.get("head_sha") or looked.get("headRefOid"), "details": details or None}
+    try:
+        rows = flowmulti.repos(d, state, pr=own, lookup=False)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        rows = [{"name": "repo", "worktree": state.get("worktree"), "branch": state.get("branch"), "primary": True,
+                 "pr": own}]
+    out = []
+    for r in rows:
+        pr = r.get("pr") or {}
+        m = flowmulti.PR_URL.match(pr.get("url") or "")
+        out.append({"name": r.get("name"), "worktree": r.get("worktree"), "branch": r.get("branch"),
+                    "primary": bool(r.get("primary")), "url": pr.get("url"), "number": pr.get("number"),
+                    "repo": "%s/%s" % (m.group(1), m.group(2)) if m else r.get("repo"),
+                    "state": pr.get("state"), "head_sha": pr.get("head_sha")})
+    return out
+
+
+def prs_closed(prs):
+    """"merged" when every PR the card has is merged, "closed" when they are all merged or closed and one is closed,
+    else None (one is open, or the card has no PR)."""
+    known = [p for p in prs if p.get("url")]
+    if not known or any(p.get("state") not in ("merged", "closed") for p in known):
+        return None
+    return "merged" if all(p["state"] == "merged" for p in known) else "closed"
+
+
+# ------------------------------------------------------------------------------------------------ worktrees
+
+def main_of(worktree):
+    """The main checkout a worktree belongs to, or None when it cannot be read (it is gone)."""
+    r = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], worktree)
+    common = r.stdout.strip() if r.returncode == 0 else ""
+    return str(Path(common).parent) if common.endswith("/.git") else None
+
+
+def made_by_flow(worktree, main):
+    """Whether Flow made this worktree: it sits in <main>-worktrees/, where Flow puts every worktree it adds (a new
+    card, a review, a related PR), and it is not the main checkout itself."""
+    if not worktree or not main:
+        return False
+    wt, mn = Path(worktree), Path(main)
+    return wt != mn and wt.parent == mn.parent / ("%s-worktrees" % mn.name)
+
+
+def pending_work(where, rev, heads=()):
+    """(files not committed, commits not pushed) of a worktree (`where`, at `rev`), or of a branch through its main
+    checkout when the worktree is gone (files then 0). A commit counts as pushed when a remote branch has it or it is
+    one of `heads` (the PR's head as GitHub has it, which a squash merge or a deleted branch leaves no remote branch
+    for)."""
+    dirty = 0
+    if rev == "HEAD":
+        r = git(["status", "--porcelain", "--untracked-files=normal"], where)
+        dirty = len([l for l in r.stdout.splitlines() if l.strip()]) if r.returncode == 0 else 0
+    known = [h for h in heads if h and git(["cat-file", "-e", "%s^{commit}" % h], where).returncode == 0]
+    r = git(["rev-list", "--count", rev, "--not", "--remotes"] + known, where)
+    unpushed = int(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().isdigit() else 0
+    return dirty, unpushed
+
+
+def kept_words(dirty, unpushed):
+    parts = ([plural(dirty, "file") + " not committed"] if dirty else []) + \
+        ([plural(unpushed, "commit") + " not pushed"] if unpushed else [])
+    return " and ".join(parts)
+
+
+# ------------------------------------------------------------------------------------------------ done.json
+
+def load(task_dir):
+    return read_json(Path(task_dir) / FILE)
+
+
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except PermissionError:
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def view(task_dir):
+    """What the card shows of its cleanup, or None before one: {state: running|done|failed, why: merged|closed|
+    marked, step: {n, of, label} while it runs, line (what was removed and the space freed), kept (why a worktree
+    stays, in one line) or None, can_force, worktree_removed, freed, browser: [{stack, slot}] (the browser profiles
+    the app still has to clear), finished, error}."""
+    rec = load(task_dir)
+    if not isinstance(rec, dict):
+        return None
+    running = not rec.get("finished") and alive(rec.get("pid"))
+    state = "done" if rec.get("finished") else "running" if running else "failed"
+    step = rec.get("step") if running else None
+    repos = rec.get("repos") or []
+    kept = [r for r in repos if r.get("worktree_state") == "kept"]
+    removed_wt = [r for r in repos if r.get("worktree_state") in ("removed", "gone")]
+    line = None
+    if rec.get("finished"):
+        parts = []
+        if [r for r in repos if r.get("worktree_state") == "removed"]:
+            parts.append("the worktree" if len(removed_wt) == 1 else "the worktrees")
+        if [r for r in repos if r.get("branch_deleted")]:
+            parts.append("its branch" if sum(1 for r in repos if r.get("branch_deleted")) == 1 else "its branches")
+        if [a for a in rec.get("app") or [] if a.get("slot")]:
+            parts.append("its stack and data")
+        if (rec.get("scratch") or {}).get("files"):
+            parts.append("test files")
+        if parts:
+            said = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+            line = "Removed %s" % said + (" · %s freed" % size_words(rec["freed"]) if rec.get("freed") else "")
+        else:
+            line = "Nothing was left to remove"
+    kept_line = None
+    if kept:
+        many = len(repos) > 1
+        kept_line = "; ".join("Kept %s: %s" % ("the %s worktree" % r.get("name") if many else "the worktree",
+                                                 r.get("kept_why")) for r in kept)
+    return {"state": state, "why": rec.get("why"), "step": step, "line": line, "kept": kept_line,
+            "can_force": bool(kept) and not [r for r in kept if not r.get("made")],
+            "worktree_removed": bool(removed_wt) and not kept, "freed": rec.get("freed") or 0,
+            "browser": [b for b in rec.get("browser") or [] if not b.get("cleared")],
+            "finished": rec.get("finished"), "error": rec.get("error") if state == "failed" or rec.get("error") else None}
+
+
+def browser_cleared(task_dir, stack, slot):
+    """The app cleared the browser pane's profile for a slot this card gave back."""
+    path = Path(task_dir) / FILE
+    with open(str(Path(task_dir) / LOCK), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rec = load(task_dir) or {}
+        for b in rec.get("browser") or []:
+            if b.get("stack") == stack and str(b.get("slot")) == str(slot):
+                b["cleared"] = now()
+        if rec:
+            write_json(path, rec)
+    return view(task_dir)
+
+
+# ------------------------------------------------------------------------------------------------ the cleanup
+
+class Cleanup:
+    """`flow done`: one run of the four steps for a task folder. `flow_cmd` runs flow (`flow record --save`, `flow
+    status --json`); `stack_cmd(*args)` the `flow stack` command line; `put(line)` gets each NDJSON line."""
+
+    def __init__(self, task_dir, flow_cmd, stack_cmd, put=lambda line: None, env=None):
+        self.d = Path(task_dir)
+        self.flow_cmd = list(flow_cmd)
+        self.stack_cmd = stack_cmd
+        self.put = put
+        self.env = dict(env or os.environ, FLOW_APP_TASK=self.d.name)
+        self.rec = None
+        self.progress = None
+        self.repo = None
+
+    def emit_progress(self, ev):
+        self.put(dict(ev, type="flow", event="progress"))
+
+    def save(self):
+        write_json(self.d / FILE, self.rec)
+
+    def step(self, n):
+        name, label = STEPS[n - 1]
+        self.rec["step"] = {"n": n, "of": len(STEPS), "label": label, "name": name}
+        self.save()
+        # The shape every long command's progress has (lib/flowprogress.py): on the stream, and in the task's
+        # progress.json for its header and tile. A run picking up after a crash starts at the step it left.
+        if self.progress is None:
+            self.progress = flowprogress.Progress(
+                "done", [(k, words, STEP_S[k]) for k, words in STEPS], emit=self.emit_progress if n == 1 else None,
+                repo=self.repo, path=self.d / flowprogress.FILE)
+            self.progress.emit = self.emit_progress
+        self.progress.step(n)
+
+    def run(self, why=None, force=False):
+        state = read_json(self.d / "state.json")
+        if not isinstance(state, dict):
+            raise DoneError("there is no task in %s" % self.d, "no_task")
+        with open(str(self.d / LOCK), "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise DoneError("this card's cleanup is already running", "busy")
+            prs = card_prs(self.d, state)
+            rec = load(self.d) or {}
+            if rec.get("finished") and not force:
+                self.rec = rec
+                return view(self.d)
+            pr_state = prs_closed(prs)
+            self.rec = dict(rec, why=why or rec.get("why") or pr_state or "marked", pr_state=pr_state,
+                            force=bool(force or rec.get("force")), started=rec.get("started") or now(),
+                            finished=None, pid=os.getpid(), error=None, steps=rec.get("steps") or [])
+            if force:
+                self.rec["steps"] = [s for s in self.rec["steps"] if s != "worktrees"]
+            self.rec["repos"] = self.repos(state, prs, rec.get("repos") or [])
+            self.repo = next((Path(r["main"]).name for r in self.rec["repos"] if r.get("primary") and r.get("main")), None)
+            self.save()
+            emit(self.d, "done", status="start", why=self.rec["why"], force=bool(force))
+            try:
+                for n, (name, _) in enumerate(STEPS, 1):
+                    if name in self.rec["steps"]:
+                        continue
+                    self.step(n)
+                    getattr(self, "step_" + name)(state)
+                    self.rec["steps"].append(name)
+                    self.save()
+            except Exception as e:  # the step that failed is said; a rerun picks up from it
+                self.rec["error"] = "%s: %s" % (self.rec.get("step", {}).get("label", "Cleanup"), e)
+                self.rec["pid"] = None
+                self.save()
+                emit(self.d, "done", status="failed", error=self.rec["error"])
+                if self.progress:
+                    self.progress.end("failed")
+                raise DoneError(self.rec["error"], "failed")
+            self.rec.update(finished=now(), step=None, pid=None)
+            self.rec["freed"] = sum(r.get("freed") or 0 for r in self.rec["repos"]) + \
+                sum(a.get("freed") or 0 for a in self.rec.get("app") or []) + (self.rec.get("scratch") or {}).get("freed", 0)
+            self.save()
+            if self.progress:
+                self.progress.end("done")
+            out = view(self.d)
+            emit(self.d, "done", status="done", line=out.get("line"), kept=out.get("kept"))
+            return out
+
+    def repos(self, state, prs, before):
+        """The card's repositories as the cleanup works through them; what an earlier run learned (the main
+        checkout, the head, what it did) is kept, since a worktree it removed can no longer be read."""
+        was = {r.get("worktree"): r for r in before}
+        out = []
+        for p in prs:
+            wt = p.get("worktree")
+            if not wt:
+                continue
+            r = dict(was.get(wt) or {}, name=p.get("name"), worktree=wt, primary=p.get("primary"),
+                     pr_head=p.get("head_sha") or (was.get(wt) or {}).get("pr_head"), pr=p.get("url"))
+            if Path(wt).is_dir():
+                main = main_of(wt)
+                head = git(["rev-parse", "HEAD"], wt).stdout.strip()
+                branch = git(["symbolic-ref", "--short", "-q", "HEAD"], wt).stdout.strip()
+                r.update(main=main or r.get("main"), head=head or r.get("head"),
+                         branch=branch or r.get("branch") or None, detached=not branch)
+            r.setdefault("branch", p.get("branch"))
+            r["made"] = made_by_flow(wt, r.get("main"))
+            out.append(r)
+        return out
+
+    # -- 1: the record, and the status the app shows once the worktree is gone
+    def step_record(self, state):
+        own = next((r for r in self.rec["repos"] if r.get("primary")), None)
+        wt = own and own.get("worktree")
+        if not wt or not Path(wt).is_dir():
+            return
+        try:
+            r = subprocess.run(self.flow_cmd + ["record", "--save"], cwd=wt, env=self.env, capture_output=True,
+                               text=True, timeout=600, stdin=subprocess.DEVNULL)
+            self.rec["record"] = "kept" if r.returncode == 0 else "not kept: %s" % (
+                (r.stderr or r.stdout).strip().splitlines() or ["flow record failed"])[-1][:300]
+        except (OSError, subprocess.TimeoutExpired) as e:
+            self.rec["record"] = "not kept: %s" % e
+        try:
+            r = subprocess.run(self.flow_cmd + ["status", "--json"], cwd=wt, env=self.env, capture_output=True,
+                               text=True, timeout=300, stdin=subprocess.DEVNULL)
+            status = json.loads(r.stdout) if r.returncode == 0 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            status = None
+        if isinstance(status, dict) and status.get("task"):
+            import flowmulti
+            try:
+                status["repos"] = flowmulti.repos(self.d, state, pr=status.get("pr"), lookup=False)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+            write_json(self.d / SNAPSHOT, status)
+
+    # -- 2: the app's slot, in each repository with a stack
+    def step_app(self, state):
+        done = {a.get("worktree") for a in self.rec.get("app") or []}
+        for r in self.rec["repos"]:
+            main = r.get("main")
+            if r["worktree"] in done or not main or not Path(main).is_dir():
+                continue
+            # `flow stack teardown` removes what the slot made, by exact name, resuming from its own plan after a
+            # crash; its progress lines go out as they come, its result is the last line.
+            errs = tempfile.TemporaryFile(mode="w+")
+            try:
+                p = subprocess.Popen(self.stack_cmd("teardown", "--holder", r["worktree"], "--json"), cwd=main,
+                                     env=self.env, stdout=subprocess.PIPE, stderr=errs, text=True,
+                                     stdin=subprocess.DEVNULL)
+            except OSError as e:
+                raise DoneError("could not give back the app's slot in %s: %s" % (r.get("name"), e))
+            last = ""
+            for line in p.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                last = line
+                try:
+                    said = json.loads(line)
+                except ValueError:
+                    continue
+                # The stack's own steps count inside "Removing the stack" (3 of 5 containers), not as a second
+                # command in the stream.
+                if isinstance(said, dict) and said.get("event") == "progress":
+                    count = said.get("count") or {}
+                    if self.progress and count.get("of"):
+                        self.progress.count(count.get("done") or 0, count["of"], count.get("unit") or "")
+                    if self.progress and said.get("label"):
+                        self.progress.output(tail=[said["label"]])
+            p.wait()
+            errs.seek(0)
+            err = errs.read()
+            errs.close()
+            said = (err or last).strip()
+            if p.returncode != 0:
+                if "no stack profile" in said:
+                    continue
+                raise DoneError("could not give back the app's slot in %s: %s" % (
+                    r.get("name"), (said.splitlines() or ["flow stack teardown failed"])[-1][:300]))
+            try:
+                got = json.loads(last)
+            except ValueError:
+                got = {}
+            if not isinstance(got, dict) or got.get("event") == "progress":
+                got = {}
+            item = {"worktree": r["worktree"], "stack": got.get("stack"), "slot": got.get("slot"),
+                    "volumes": got.get("volumes") or [], "freed": got.get("freed") or 0}
+            self.rec.setdefault("app", []).append(item)
+            if item["slot"]:
+                self.rec.setdefault("browser", []).append({"stack": item["stack"], "slot": item["slot"],
+                                                           "cleared": None})
+            self.save()
+
+    # -- 3: test-run leftovers in the task folder
+    def step_scratch(self, state):
+        files, freed = 0, 0
+
+        def drop(path):
+            nonlocal files, freed
+            size = folder_bytes(path)
+            try:
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(str(path))
+                else:
+                    path.unlink()
+            except OSError:
+                return
+            files += 1
+            freed += size
+        for name in SCRATCH_DIRS:
+            if (self.d / name).is_dir():
+                drop(self.d / name)
+        for name in SCRATCH_FILES:
+            if (self.d / name).exists():
+                drop(self.d / name)
+        forget_logins(self.d)
+        # The card's other chats go with its work (lib/flowchats.py); their transcripts stay in conversations/, as
+        # the main chat's do, and the status the app shows from now on lists none.
+        for name in (CHATS, CHATS_LOCK):
+            if (self.d / name).exists():
+                drop(self.d / name)
+        snapshot = read_json(self.d / SNAPSHOT)
+        if isinstance(snapshot, dict) and snapshot.get("chats"):
+            write_json(self.d / SNAPSHOT, dict(snapshot, chats=[]))
+        for path in self.d.rglob("*"):
+            if not path.is_file():
+                continue
+            if path.suffix == ".zip" and "trace" in path.name.lower():
+                drop(path)
+            elif path.suffix in (".tmp",):
+                drop(path)
+        videos = self.d / "test-videos"
+        if videos.is_dir():
+            for video in sorted(videos.iterdir()):
+                if video.suffix not in VIDEO or not video.is_file():
+                    continue
+                still = video.with_suffix(".jpg")
+                if not still.is_file():
+                    poster(video)
+                if still.is_file():
+                    drop(video)
+        self.rec["scratch"] = {"files": files, "freed": freed}
+
+    # -- 4: the worktrees and their branches
+    def step_worktrees(self, state):
+        force = self.rec.get("force")
+        for r in self.rec["repos"]:
+            if r.get("worktree_state") in ("removed", "gone") and not (r.get("branch") and not r.get("branch_deleted")
+                                                                       and r.get("made")):
+                continue
+            wt, main = r["worktree"], r.get("main")
+            if not r.get("made"):
+                r.update(worktree_state="kept", kept_why="Flow didn't make it, so it stays")
+                continue
+            if not main or not Path(main).is_dir():
+                r.update(worktree_state="kept", kept_why="its repository's main checkout is gone")
+                continue
+            here = Path(wt).is_dir()
+            heads = [r.get("pr_head")]
+            if here:
+                dirty, unpushed = pending_work(wt, "HEAD", heads)
+            elif r.get("branch") and git(["rev-parse", "--verify", "-q", "refs/heads/%s" % r["branch"]], main).returncode == 0:
+                dirty, unpushed = pending_work(main, "refs/heads/%s" % r["branch"], heads)
+            else:
+                dirty, unpushed = 0, 0
+            if (dirty or unpushed) and not force:
+                r.update(worktree_state="kept", kept_why=kept_words(dirty, unpushed), dirty=dirty, unpushed=unpushed)
+                continue
+            if here:
+                size = folder_bytes(wt)
+                g = git(["worktree", "remove"] + (["--force", "--force"] if force or dirty else []) + [wt], main,
+                        timeout=600)
+                if g.returncode != 0 and Path(wt).is_dir():
+                    raise DoneError("git worktree remove %s failed: %s" % (wt, (g.stderr or g.stdout).strip()[-300:]))
+                r.update(worktree_state="removed", freed=(r.get("freed") or 0) + size, kept_why=None)
+            else:
+                r.update(worktree_state=r.get("worktree_state") if r.get("worktree_state") == "removed" else "gone",
+                         kept_why=None)
+            branch = r.get("branch")
+            if branch and git(["rev-parse", "--verify", "-q", "refs/heads/%s" % branch], main).returncode == 0:
+                if git(["branch", "-D", branch], main).returncode == 0:
+                    r["branch_deleted"] = True
+            elif branch:
+                r["branch_deleted"] = r.get("branch_deleted") or False
+            self.save()
+
+
+def poster(video):
+    """A still beside a video (`<name>.jpg`), as bin/flow's video_poster makes one; nothing when ffmpeg can't."""
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-vf",
+                        "thumbnail=100,scale='min(640,iw)':-2", "-frames:v", "1", str(video.with_suffix(".jpg"))],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
+    except (subprocess.SubprocessError, OSError):
+        pass
+
+
+# ------------------------------------------------------------------------------------------------ reopening
+
+def reopen(task_dir):
+    """Takes a card out of Done: done.json is kept aside (.done-reopened.json, with the PR state at the time, so the
+    service does not clean it up again for the same merge or close). A merged card stays done: its work is in the
+    base branch, and a follow-up is a new card. Answers {reopened, restore: [worktrees to make again]}."""
+    d = Path(task_dir)
+    rec = load(d)
+    if not isinstance(rec, dict):
+        return {"reopened": False, "restore": []}
+    state = read_json(d / "state.json", {}) or {}
+    if prs_closed(card_prs(d, state)) == "merged":
+        raise DoneError("its PR is merged, so the work is in the base branch; start a new card for more", "merged")
+    with open(str(d / LOCK), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise DoneError("this card's cleanup is running; reopen it when it is done", "busy")
+        rec = dict(rec, reopened=now(), pr_state_at_reopen=prs_closed(card_prs(d, state)))
+        write_json(d / REOPENED, rec)
+        (d / FILE).unlink()
+    emit(d, "done", status="reopened")
+    return {"reopened": True, "restore": [r["worktree"] for r in rec.get("repos") or [] if not Path(r["worktree"]).is_dir()
+                                          and r.get("worktree_state") in ("removed", "gone")]}
+
+
+def needs_restore(task_dir):
+    """Whether a reopened card still waits for its worktrees (they come back when work starts on it)."""
+    rec = read_json(Path(task_dir) / REOPENED)
+    return isinstance(rec, dict) and any(not Path(r.get("worktree") or "").is_dir() and r.get("made")
+                                         for r in rec.get("repos") or [])
+
+
+def restore(task_dir):
+    """Makes a reopened card's worktrees again, each on its branch at the commit it was at (fetched from the remote
+    when the local copy is gone: the branch, else GitHub's pull/<n>/head). Answers the worktrees made."""
+    d = Path(task_dir)
+    rec = read_json(d / REOPENED)
+    made = []
+    for r in (rec or {}).get("repos") or []:
+        wt, main, head, branch = r.get("worktree"), r.get("main"), r.get("head"), r.get("branch")
+        if not wt or Path(wt).is_dir() or not r.get("made") or not main or not Path(main).is_dir() or not head:
+            continue
+        if git(["cat-file", "-e", "%s^{commit}" % head], main).returncode != 0:
+            number = re.search(r"/pull/(\d+)", r.get("pr") or "")
+            for ref in ([branch] if branch else []) + (["pull/%s/head" % number.group(1)] if number else []):
+                if git(["fetch", "--quiet", "origin", ref], main, timeout=600).returncode == 0 and \
+                        git(["cat-file", "-e", "%s^{commit}" % head], main).returncode == 0:
+                    break
+            else:
+                raise DoneError("could not get %s back: commit %s is not here or on the remote" % (wt, head[:12]),
+                                "lost")
+        has_branch = branch and git(["rev-parse", "--verify", "-q", "refs/heads/%s" % branch], main).returncode == 0
+        if r.get("detached") or not branch:
+            args = ["worktree", "add", "--quiet", "--detach", wt, head]
+        elif has_branch:
+            args = ["worktree", "add", "--quiet", wt, branch]
+        else:
+            args = ["worktree", "add", "--quiet", "-b", branch, wt, head]
+        g = git(args, main, timeout=600)
+        if g.returncode != 0:
+            raise DoneError("git worktree add %s failed: %s" % (wt, (g.stderr or g.stdout).strip()[-300:]))
+        made.append(wt)
+    if made:
+        emit(d, "done", status="restored", worktrees=made)
+    return made
+
+
+def auto_due(task_dir, state):
+    """The PR state ("merged" or "closed") a refresh should clean the card up for, or None: every PR the card has is
+    merged or closed, no cleanup has finished or is running, and the card was not reopened since for this same
+    state."""
+    d = Path(task_dir)
+    closed = prs_closed(card_prs(d, state))
+    if not closed:
+        return None
+    rec = load(d)
+    if isinstance(rec, dict) and (rec.get("finished") or alive(rec.get("pid"))):
+        return None
+    again = read_json(d / REOPENED)
+    if isinstance(again, dict) and again.get("pr_state_at_reopen") == closed:
+        return None
+    if isinstance(rec, dict) and rec.get("error"):
+        return None  # a failed cleanup says why on the card; the person retries it
+    return closed

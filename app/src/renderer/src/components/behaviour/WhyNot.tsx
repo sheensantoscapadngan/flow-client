@@ -1,0 +1,30 @@
+// Under a behaviour that is not proven, the record's plain reason why ("v2 couldn't be tested: the live v2 page sends
+// you to /admin/signup"), with the evidence it rests on as chips that open it in the card's Evidence.
+import type { BehaviourRef } from '../../../../shared/behaviour'
+import { plainText } from '../../../../shared/display'
+import { rowChips } from '../../../../shared/record'
+import { cn } from '../../ui/cn'
+import { setFocus, usePublished } from '../record/store'
+import { useBehaviour } from './context'
+
+/** `refs`: the evidence chips too (an opened row); the first screen keeps to the reason. */
+export function WhyNot({ b, className, refs: withRefs = true }: { b: BehaviourRef; className?: string; refs?: boolean }) {
+  const { task } = useBehaviour()
+  const pub = usePublished(task)
+  const chips = pub ? rowChips(pub.record, b) : null
+  const why = chips?.b?.whyNot
+  if (!pub || !why || chips.state === 'proven') return null
+  const refs = !withRefs ? [] : why.refs.map((id) => pub.record.evidence.find((e) => e.id === id)).filter((e) => e != null)
+  return (
+    <p className={cn('m-0 flex flex-wrap items-baseline gap-x-1.5 gap-y-1 text-[12px] text-muted', className)} data-testid="why-not">
+      <span>{plainText(why.text)}</span>
+      {refs.map((e) => (
+        <button key={e.id} type="button" data-testid="why-not-ref" title="Open this evidence"
+          onClick={() => (setFocus(task, e.id), pub.open?.('evidence', e.id))}
+          className="inline-flex h-5 max-w-60 cursor-pointer items-center truncate rounded-full bg-surface-2 px-2 text-[11px] text-muted outline-none transition-colors duration-150 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+          {plainText(e.title) || e.id}
+        </button>
+      ))}
+    </p>
+  )
+}

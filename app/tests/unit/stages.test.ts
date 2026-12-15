@@ -1,0 +1,279 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { BUILD_STAGES, buildStage, columnOf, nextState, nextView, reviewNextView as nextReview, reviewStage, steps, stoppedOf } from '@shared/stages'
+import { reviewView } from '@shared/review'
+import type { TaskStatus } from '@shared/types'
+
+const FIX = join(__dirname, '..', '..', 'fixtures')
+const status = (name: string): TaskStatus => JSON.parse(readFileSync(join(FIX, 'status', `${name}.json`), 'utf8'))
+
+describe('stages', () => {
+  it('maps every captured phase onto the four stages', () => {
+    expect(['1-planning-open-decision', '2-plan-ready', '3-approved', '4-building', '5-needs-you', '6-ready-to-test', '7-finished']
+      .map((n) => buildStage(status(n)))).toEqual(['planning', 'planning', 'building', 'building', 'discussion', 'discussion', 'in_review'])
+  })
+
+  it('keeps a change in Discussion while Prove it runs its tests, and when final checks are done but no PR is open', () => {
+    expect(buildStage({ phase: 'building', next: { action: 'finish' } })).toBe('discussion')
+    // The Acme case: finish done, a local commit, no PR (the board once filed it under In review).
+    expect(buildStage({ phase: 'finishing', next: { action: 'pr' } })).toBe('discussion')
+    expect(buildStage({ phase: 'finishing' })).toBe('discussion')
+    expect(buildStage({ phase: 'needs_you', next: { action: 'run' } })).toBe('building')
+    // Changing the plan again steps back to Planning whatever the next step says.
+    expect(buildStage({ phase: 'planning', next: { action: 'finish' } })).toBe('planning')
+  })
+
+  it('puts a board tile in the same column as its page step', () => {
+    expect(columnOf({ kind: 'build', phase: 'finishing', next: { action: 'pr', why: '' }, running: false })).toBe('discussion')
+    expect(columnOf({ kind: 'review', phase: 'triage', next: null, running: false })).toBe('your_turn')
+    expect(columnOf({ kind: 'review', phase: 'round', next: null, running: true })).toBe('reviewing')
+    expect(reviewStage('waiting_on_author')).toBe('waiting_on_author')
+    expect(reviewStage('comments')).toBe('your_turn')
+  })
+
+  it('names every step, ticks the ones before, and marks the current one when it needs the person', () => {
+    expect(steps(BUILD_STAGES, 'discussion', true).map((x) => x.status)).toEqual(['done', 'done', 'needs', 'later'])
+    expect(steps(BUILD_STAGES, 'planning', false).map((x) => `${x.label}:${x.status}`)).toEqual(['Planning:now', 'Building:later', 'Discussion:later', 'In review:later'])
+    expect(steps(BUILD_STAGES, 'in_review', false, true).every((x) => x.status === 'done')).toBe(true)
+  })
+})
+
+describe('the Next panel', () => {
+  it('takes its state from the engine, and from an older engine works it out the same way', () => {
+    expect(nextState({ ...status('6-ready-to-test'), next: { action: 'finish', why: '', state: 'stopped' } })).toBe('stopped')
+    expect(nextState(status('4-building'))).toBe('running')
+    expect(nextState(status('5-needs-you'))).toBe('needs_you')
+    expect(nextState(status('6-ready-to-test'))).toBe('ready')
+    expect(nextState(status('2-plan-ready'))).toBe('needs_you')
+  })
+
+  it('running: says what Flow is doing and that nothing is needed, with Stop', () => {
+    const v = nextView(status('4-building'), { canStop: true })
+    expect(v.state).toBe('running')
+    // With no progress from the engine, the sentence names the step from the stages (QA fresh P14).
+    expect(v.says).toBe('Building: writing the code. Nothing needed from you.')
+    // With it, the step and time left are the progress line's, under the sentence.
+    const w = { command: 'run', phase: 'reviews', step: 3, of: 5, label: 'Review it', state: 'running' }
+    expect(nextView({ ...status('4-building'), working: w } as TaskStatus, { canStop: true })).toMatchObject({ says: 'Building. Nothing needed from you.', working: { step: 3 } })
+    expect(v.primary).toBeNull()
+    expect(v.secondary).toEqual({ kind: 'stop', label: 'Stop' })
+  })
+
+  it('needs you: the stop in a sentence, with the button that settles it', () => {
+    const v = nextView(status('5-needs-you'))
+    expect(v.state).toBe('needs_you')
+    expect(v.says).toBe('A serious finding needs your decision.')
+    expect(v.primary).toMatchObject({ kind: 'tab', tab: 'decisions', label: 'Decide' })
+    const plan = nextView(status('1-planning-open-decision'))
+    expect(plan.says).toMatch(/^Flow needs your answer to 1 question/)
+    const approve = nextView(status('2-plan-ready'))
+    expect(approve.primary).toMatchObject({ kind: 'action', action: 'approve', label: 'Approve plan' })
+    expect(approve.secondary).toMatchObject({ kind: 'plan', label: 'Read the plan' })
+  })
+
+  it('ready: opens the pull request, says only what needs the person, and offers Prove it for what is not proven', () => {
+    const v = nextView(status('6-ready-to-test'), {
+      canProve: true,
+      unproven: [{ id: 'A4', title: 'v2 valid submission', why: 'The live route redirects.', fails: false }],
+      underneath: { database: true, api: false }
+    })
+    expect(v.state).toBe('ready')
+    expect(v.primary).toMatchObject({ kind: 'action', action: 'finish', label: 'Open the pull request' })
+    expect(v.secondary).toEqual({ kind: 'prove', label: 'Prove it', behaviour: 'A4' })
+    // One short line, never the test's name or Flow's reason (those are the row's): it opens Evidence at the row.
+    expect(v.notes.map((n) => n.text)).toEqual(["1 behaviour isn't proven yet", 'It changes the database'])
+    expect(v.notes[0]).toMatchObject({ tab: 'evidence', focus: 'A4' })
+    // Routine counts are not news: nothing proven-and-fine is mentioned.
+    expect(nextView(status('6-ready-to-test')).notes).toEqual([])
+  })
+
+  it("says a behaviour the person has to try in one short line that leads to it, never Flow's reasons", () => {
+    const why = 'Valid name: the test “Valid name creates the owner” holds, and 5 more hold. Flow couldn\'t run the test “v2 signup”: live route redirects to /admin/signup; in preview …'
+    const v = nextView(status('6-ready-to-test'), { unproven: [
+      { id: 'A4', title: 'v2 valid submission', why, fails: false, yours: true },
+      { id: 'A5', title: 'v2 empty name', why, fails: false }
+    ] })
+    expect(v.notes.map((n) => n.text)).toEqual(['1 behaviour needs you to try it', "1 behaviour isn't proven yet"])
+    expect(v.notes[0]).toMatchObject({ tab: 'evidence', focus: 'A4', needs: true })
+    expect(v.notes.map((n) => n.text).join(' ')).not.toMatch(/“|holds|redirect|preview|Flow couldn't/)
+    const two = nextView(status('6-ready-to-test'), { unproven: [{ id: 'A4', title: 'a', why: null, fails: false, yours: true }, { id: 'A5', title: 'b', why: null, fails: false, yours: true }] })
+    expect(two.notes[0].text).toBe('2 behaviours need you to try them')
+    // Flow testing the rest by itself later does not hide what the person has to try.
+    const auto = { state: 'waiting' as const, settle: 1800, changed: null, due: null, behaviours: ['A5'], scenarios: null, doing: [] }
+    expect(nextView(status('6-ready-to-test'), { unproven: [{ id: 'A4', title: 'a', why: null, fails: false, yours: true }, { id: 'A5', title: 'b', why: null, fails: false }], autoProve: auto }).notes.map((n) => n.text))
+      .toEqual(['1 behaviour needs you to try it'])
+    // The step stop already says it: the sentence, and See what it needs; no second line.
+    const stop = { code: 'test_needs_you', title: 'Test scenarios need a step only you can do', action: 'test', scenarios: ['T2'] }
+    const s = status('6-ready-to-test')
+    const tried = { ...s, phase: 'needs_you', needs_you: [stop],
+      test: { ...s.test!, scenarios: [{ id: 'T2', name: 'v2 signup', result: 'untestable', proves: ['A4'], screenshots: [], video: null }] } } as TaskStatus
+    const stopped = nextView(tried, { unproven: [{ id: 'A4', title: 'a', why, fails: false, yours: true }] })
+    expect(stopped).toMatchObject({ state: 'needs_you', says: 'Flow needs you to try a test yourself.', primary: { kind: 'step', label: 'See what it needs' } })
+    expect(stopped.notes.map((n) => n.text)).toEqual([])
+  })
+
+  it('ready after final checks with no PR: Open the pull request runs flow pr', () => {
+    const s = { ...status('6-ready-to-test'), phase: 'finishing' as const, next: { action: 'pr', why: '' } }
+    expect(nextView(s).primary).toMatchObject({ kind: 'action', action: 'pr', label: 'Open the pull request' })
+  })
+
+  it('in review: Merge when GitHub says it can, else why it waits, and comments to address first', () => {
+    const s = status('7-finished')
+    expect(nextView(s, { merge: { ready: true, why: null } }).primary).toEqual({ kind: 'merge', label: 'Merge' })
+    const waiting = nextView(s, { merge: { ready: false, why: 'It is waiting for an approval.' } })
+    expect(waiting.says).toBe('The pull request is open. It is waiting for an approval.')
+    expect(waiting.primary).toMatchObject({ kind: 'link', label: 'Open the pull request' })
+    const comments = nextView(s, { comments: 3, merge: { ready: true, why: null } })
+    expect(comments.state).toBe('needs_you')
+    expect(comments.says).toBe('3 new comments on your pull request.')
+    expect(comments.primary).toMatchObject({ label: 'Address them', tab: 'decisions' })
+    expect(nextView(s, { closed: 'merged' }).primary).toEqual({ kind: 'clean', label: 'Clean up' })
+  })
+
+  it('stopped: final checks interrupted offer them again; ended on an error, say why with Try again and Ask Claude', () => {
+    const base = status('6-ready-to-test')
+    const interrupted = { ...base, next: { action: 'finish', why: '', state: 'stopped', stopped: { command: 'finish', why: 'interrupted' as const, error: null, action: 'finish' } } }
+    const v = nextView(interrupted)
+    expect(v.says).toBe('Final checks stopped before finishing.')
+    expect(v.primary).toEqual({ kind: 'action', label: 'Try again', action: 'finish' })
+    expect(v.secondary).toBeNull()
+    const failed = { ...base, next: { action: 'finish', why: '', state: 'stopped', stopped: { command: 'finish', why: 'failed' as const, error: 'the finish agent did not write pr.md', action: 'finish' } } }
+    const f = nextView(failed)
+    expect(f.says).toBe('Final checks stopped: the finish agent did not write pr.md.')
+    expect(f.secondary).toMatchObject({ kind: 'tab', tab: 'conversation', label: 'Ask Flow' })
+    // An error with a traceback, as plainError hands it back: its first line, inside the sentence.
+    const traced = { ...base, next: { ...failed.next, stopped: { ...failed.next.stopped, error: 'The finish agent did not write pr.md\nTraceback (most recent call last): …' } } }
+    expect(nextView(traced).says).toBe('Final checks stopped: the finish agent did not write pr.md.')
+    // Only one way on: no Finish beside Try again (QA L8).
+    expect([f.primary?.label, f.secondary?.label]).not.toContain('Open the pull request')
+  })
+
+  it('reads an older engine: a command whose process is gone is stopped, interrupted', () => {
+    const s = { ...status('6-ready-to-test'), working: { command: 'test', step: 1, of: 2, label: 'Testing', state: 'stopped' } }
+    expect(stoppedOf(s)).toEqual({ command: 'test', why: 'interrupted', error: null, action: 'test' })
+  })
+
+  it('a decision not followed: Fix the code or Change the decision, with what the test saw instead', () => {
+    const s = { ...status('6-ready-to-test'), needs_you: [{ code: 'decision_not_followed', title: 'A decision is not followed', action: 'decisions' }] }
+    const v = nextView(s, { notFollowed: [{ id: 'discuss:D1', title: 'Refuse it, saying one is already on its way.', instead: 'A second export started too.' }] })
+    expect(v.state).toBe('needs_you')
+    expect(v.says).toBe("What was built doesn't follow a decision: Refuse it, saying one is already on its way.")
+    expect(v.primary).toEqual({ kind: 'follow', label: 'Fix the code', decision: 'discuss:D1' })
+    expect(v.secondary).toEqual({ kind: 'change', label: 'Change the decision', decision: 'discuss:D1' })
+    expect(v.notes[0]).toMatchObject({ text: 'Seen instead: A second export started too', tab: 'decisions', focus: 'discuss:D1' })
+  })
+
+  it('a conflict opens Decisions at the decision it is on', () => {
+    const s = { ...status('6-ready-to-test'), needs_you: [{ code: 'decision_conflict', title: 'A decision conflicts with an earlier one', action: 'decisions', items: [{ key: 'plan:Q2#2', label: '24 hours conflicts' }], decisions: ['plan:Q2#2'] }] }
+    const v = nextView(s)
+    expect(v.says).toBe('A decision goes against one made before.')
+    expect(v.primary).toEqual({ kind: 'tab', label: 'See the conflict', tab: 'decisions', focus: 'plan:Q2#2' })
+  })
+
+  it('while the approved plan is open again, it says so on every tab, with Done changing and Cancel (QA fresh P10)', () => {
+    const ready = status('2-plan-ready')
+    const open = { ...ready, replan: { open: true, at: null, why: null } }
+    // Just reopened: not "The plan is ready", though the old plan is still valid and reviewed.
+    const reopened = nextView({ ...open, next: { action: 'plan', why: '' } })
+    expect(reopened.says).toBe("Say what should be different. Flow keeps what's built and redoes only the parts your change touches.")
+    expect([reopened.primary, reopened.secondary]).toEqual([null, { kind: 'keep', label: 'Cancel' }])
+    // Rewritten and reviewed: Done changing approves it, or Cancel keeps the old.
+    const rewritten = nextView({ ...open, next: { action: 'approve', why: '' } })
+    expect(rewritten.says).toMatch(/^The new plan is ready\./)
+    expect([rewritten.primary, rewritten.secondary?.label]).toEqual([{ kind: 'action', label: 'Done changing', action: 'approve' }, 'Cancel'])
+    // Not reopened: the plan is ready as before.
+    expect(nextView(ready).says).toMatch(/^The plan is ready\./)
+  })
+
+  it("while the plan is being changed, the old build's stops wait, and a stopped Done changing keeps its banner", () => {
+    const built = status('6-ready-to-test')
+    const stop = { code: 'test_needs_you', title: 'A test needs you', action: 'test', scenarios: ['T1'] }
+    expect(nextView({ ...built, needs_you: [stop] }).says).toBe('Flow needs you to finish a test.')
+    const open = { ...built, phase: 'planning' as const, needs_you: [stop], replan: { open: true, at: null, why: null, changed: false }, next: { action: 'plan', why: '' } }
+    const v = nextView(open)
+    expect(v.says).not.toMatch(/test/)
+    expect(v.notes).toEqual([])
+    expect(v.secondary).toEqual({ kind: 'keep', label: 'Cancel' })
+    const stopped = nextView({ ...open, replan: { ...open.replan, changed: true }, next: { action: 'approve', why: '', state: 'stopped', stopped: { command: 'approve', why: 'failed', error: 'the network went away', action: 'approve' } } })
+    expect(stopped.says).toMatch(/stopped: the network went away\.$/)
+    expect(stopped.primary?.label).toBe('Done changing')
+  })
+
+  it('a stop that does not hold the card is a note with its button', () => {
+    const s = { ...status('6-ready-to-test'), needs_you: [{ code: 'merges_unchecked', title: 'The merge from the base branch is not checked', action: 'merge-check', blocks: false, action_label: 'Check the merge' }] }
+    const v = nextView(s)
+    expect(v.notes[0]).toMatchObject({ text: "A merge from the base branch isn't checked yet", act: { kind: 'action', action: 'merge-check' } })
+  })
+
+  it('a PR that conflicts with main offers Resolve the conflicts first, and the PR beside it', () => {
+    const repo = { name: 'app', base: 'main', base_ref: 'origin/main', primary: true, behind: 2, ahead: 3, conflicts: true, files: ['a.ts'] }
+    const v = nextView({ ...status('7-finished'), base: { repos: [repo], update: null } }, { merge: { ready: false, why: 'It has conflicts with its base branch' } })
+    expect(v.says).toBe('The pull request is open. It has conflicts with its base branch.')
+    expect(v.primary).toEqual({ kind: 'action', label: 'Resolve the conflicts', action: 'update-base' })
+    expect(v.secondary).toMatchObject({ kind: 'link', label: 'Open the pull request' })
+  })
+
+  it('an update from main waiting on the person is a note that opens what Flow kept', () => {
+    const s = { ...status('7-finished'), needs_you: [{ code: 'base_update_waiting', title: 'Flow resolved 2 conflicts with main', action: 'update-base', blocks: false, action_label: 'Review the update' }] }
+    const v = nextView(s)
+    expect(v.notes[0]).toMatchObject({ text: 'Flow resolved 2 conflicts with main', needs: true, act: { kind: 'base', label: 'Review the update' } })
+  })
+})
+
+describe('the Next panel on a review', () => {
+  const review = (name: string): TaskStatus => JSON.parse(readFileSync(join(FIX, 'review', 'status', `${name}.json`), 'utf8'))
+  const next = (name: string, ctx = {}) => {
+    const s = review(name)
+    return nextReview(s, reviewView(s), ctx)
+  }
+
+  it('says what it waits for, or the one thing to do next on the pull request', () => {
+    const rows = ['1-reviewing', '2-ready-to-read', '3-triage', '5-comments', '6-waiting', '7-author-pushed'].map((n) => {
+      const v = next(n, { canStop: true })
+      return [n, v.state, v.primary?.label ?? null]
+    })
+    expect(rows).toEqual([
+      ['1-reviewing', 'running', null],
+      ['2-ready-to-read', 'needs_you', 'Go through findings'],
+      ['3-triage', 'needs_you', 'Go through findings'],
+      ['5-comments', 'needs_you', 'Post review (3)'],
+      ['6-waiting', 'ready', 'Open the pull request'],
+      ['7-author-pushed', 'needs_you', 'Review what changed']
+    ])
+    expect(next('1-reviewing', { canStop: true })).toMatchObject({ state: 'running', says: 'Reviewing. Nothing needed from you.', secondary: { kind: 'stop' } })
+    expect(next('6-waiting')).toMatchObject({ state: 'ready', primary: { kind: 'link', label: 'Open the pull request' } })
+    expect(next('6-waiting').says).toMatch(/^Waiting on \w+\. Flow says when they push or reply\.$/)
+  })
+
+  it('a review GitHub merged offers Mark done; one the person can merge, Merge', () => {
+    expect(next('6-waiting', { closed: 'merged' }).primary).toEqual({ kind: 'clean', label: 'Mark done' })
+    expect(next('6-waiting', { merge: { ready: true, canMerge: true } }).primary).toEqual({ kind: 'merge', label: 'Merge' })
+  })
+
+  it("a review's stops: one that holds it is the sentence, one that does not a note; no way to run it is the page's", () => {
+    const s = review('5-comments')
+    const at = (needs_you: TaskStatus['needs_you']) => nextReview({ ...s, needs_you }, reviewView({ ...s, needs_you }))
+    expect(at([{ code: 'pr_moved', title: 'The PR moved past the code you went through', action: 'review' }])).toMatchObject({
+      state: 'needs_you', says: 'The pull request moved past the code you went through. Review the new commits before posting.',
+      primary: { kind: 'action', label: 'Review them', action: 'review' } })
+    const quiet = at([{ code: 'app_not_started', title: "It didn't start", action: 'test', blocks: false },
+      { code: 'no_stack', title: "Flow can't run this yet", action: 'stack_init', blocks: false }])
+    expect(quiet.primary?.label).toBe('Post review (3)')
+    expect(quiet.notes).toEqual([{ text: "It didn't start for the tests, so only the code was reviewed", tab: 'evidence', needs: true }])
+  })
+
+  it("someone else's PR Flow has not run is a note to Evidence, where Run their code is; it never holds the review", () => {
+    const s = review('5-comments')
+    const why = "devon isn't a member of this repository, so Flow hasn't run their code."
+    const needs_you = [{ code: 'untrusted_author', title: why, action: 'run-code', action_label: 'Run their code', blocks: false }]
+    const v = nextReview({ ...s, needs_you }, reviewView({ ...s, needs_you }))
+    expect(v.primary?.label).toBe('Post review (3)')
+    expect(v.notes).toEqual([{ text: "devon isn't a member of this repository, so Flow hasn't run their code", tab: 'evidence', needs: true }])
+  })
+
+  it('its steps are its own, the same on the board and the page', () => {
+    expect(['1-reviewing', '2-ready-to-read', '3-triage', '5-comments', '6-waiting'].map((n) => reviewStage(review(n).phase ?? '')))
+      .toEqual(['reviewing', 'your_turn', 'your_turn', 'your_turn', 'waiting_on_author'])
+  })
+})

@@ -1,0 +1,532 @@
+"""The machines flow can run work on, where a new card should run, and the cards waiting for room (design.md
+section 13). Standard library only.
+
+The registry is this machine plus every other machine flow knows: the hosts `flow sync` has synced with, the ones
+`flow machine add` set up, and machine.json's "machines" list. For each, over one shared SSH connection:
+
+  {id: "local" | host, host: null | host, name, this, source: this | sync | added | settings,
+   reachable, latency_ms, error, flow: {commit, bundled, dirty, ...} | null, doctor: {ok, failing} | null,
+   capacity: `flow capacity --json` | null, checked}
+
+Placement (`place`): a card runs on one machine, with all of its repositories. A machine is eligible when it is
+reachable, its flow has the routes this one's app uses (flowops.API_LEVEL; another commit is fine) and its doctor is
+green. What it lacks follows the card there (design.md section 13, "repos, settings and stack data follow"): a
+repository it has no checkout of is cloned there, and a stack whose data is not there gets this machine's, sent
+before the card is made (`flow machine prepare`); each machine's `follow` says what would be. It has room when each
+repository's slots are not all in use and its headroom is above 0. The eligible machines with room come first, by
+score (headroom, plus WARM_BONUS when every stack it needs has a fresh baseline, less FOLLOW_COST when something has
+to follow it there, less THIS_MAC_COST for this Mac), then the fastest connection. When no eligible machine has room,
+the card waits in the queue.
+"""
+import fcntl
+import json
+import os
+import re
+import socket
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+LOCAL = "local"
+CONNECT_TIMEOUT = 5
+REACH_TIMEOUT = 15
+PROBE_TIMEOUT = 120
+WARM_BONUS = 15
+# A machine that has to clone a repository or be sent a stack's data first starts the card later.
+FOLLOW_COST = 10
+# This Mac is also where the person works, and their own apps slow down with every card run there: another machine
+# with about as much room gets the card first. This Mac still takes it when it has clearly more room.
+THIS_MAC_COST = 20
+SEP = "@@flow-machines@@"
+# A non-login SSH session leaves out flow's and Homebrew's folders (as bin/flow's REMOTE_PATH says).
+REMOTE_PATH = 'PATH="$HOME/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH; '
+# Flow's own SSH key (~/.ssh/flow_ed25519): the app's Add a machine puts it on a machine it signed in to with a
+# password, so the person never sets up SSH by hand. The keys ssh tries by itself, which naming one on the command
+# line would stop it trying.
+FLOW_KEY = "flow_ed25519"
+DEFAULT_KEYS = ("id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_xmss", "id_dsa")
+
+
+def identity_options(ssh_dir):
+    """`ssh` options for Flow's key, once there is one: the default keys that exist, then Flow's. Also accepts a
+    machine's host key the first time it is seen (and only then), so a new machine needs no ssh by hand first."""
+    ssh_dir = Path(ssh_dir)
+    opts = ["-o", "StrictHostKeyChecking=accept-new"]
+    if not (ssh_dir / FLOW_KEY).is_file():
+        return opts
+    for name in DEFAULT_KEYS + (FLOW_KEY,):
+        if (ssh_dir / name).is_file():
+            opts += ["-i", str(ssh_dir / name)]
+    return opts
+
+
+
+class PlaceError(Exception):
+    def __init__(self, message, code=409, reason=None):
+        Exception.__init__(self, message)
+        self.code = code
+        self.reason = reason
+
+
+def now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def quote(text):
+    return "'" + text.replace("'", "'\"'\"'") + "'"
+
+
+def remote_command(command):
+    """The one argument ssh runs on the other machine: `command` with flow on PATH."""
+    return "sh -c %s" % quote(REMOTE_PATH + command)
+
+
+# --------------------------------------------------------------------------------------- which machines
+
+def added_file(state_dir):
+    return Path(state_dir) / "machines.json"
+
+
+def added_hosts(state_dir):
+    try:
+        data = json.loads(added_file(state_dir).read_text())
+    except (OSError, ValueError):
+        return []
+    return [h for h in data.get("hosts") or [] if isinstance(h, str)] if isinstance(data, dict) else []
+
+
+def remember(state_dir, host):
+    """Keeps a machine `flow machine add` set up in the registry, whether or not the private folder was sent."""
+    hosts = added_hosts(state_dir)
+    if host not in hosts:
+        path = added_file(state_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"hosts": hosts + [host]}, indent=1) + "\n")
+
+
+def forget(state_dir, host):
+    hosts = added_hosts(state_dir)
+    if host in hosts:
+        added_file(state_dir).write_text(json.dumps({"hosts": [h for h in hosts if h != host]}, indent=1) + "\n")
+        return True
+    return False
+
+
+HOST = re.compile(r"^(?!-)[A-Za-z0-9_.@:\[\]-]{1,200}$")
+
+
+def valid_host(host):
+    return isinstance(host, str) and bool(HOST.match(host))
+
+
+def hosts(sync_hosts, state_dir, settings):
+    """[(host, source)] in a stable order: synced, then added, then machine.json's "machines"."""
+    out, seen = [], set()
+    listed = settings.get("machines") if isinstance(settings.get("machines"), list) else []
+    for source, found in (("sync", sync_hosts), ("added", added_hosts(state_dir)), ("settings", listed)):
+        for h in found:
+            if valid_host(h) and h not in seen:
+                seen.add(h)
+                out.append((h, source))
+    return out
+
+
+# --------------------------------------------------------------------------------------- probing
+
+def last_line(text):
+    lines = [l for l in (text or "").strip().splitlines() if l.strip()]
+    return lines[-1][:300] if lines else ""
+
+
+def probe_remote(host, ssh, source="sync"):
+    """One machine's entry: a fast check over the shared connection (which also opens it), then its version and
+    `flow capacity --json` in one more call. `ssh` is the argv before the host (`ssh` and its shared-connection
+    options)."""
+    entry = {"id": host, "host": host, "name": host, "this": False, "source": source, "reachable": False,
+             "latency_ms": None, "error": None, "flow": None, "doctor": None, "capacity": None, "checked": now()}
+    quick = list(ssh) + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=%d" % CONNECT_TIMEOUT]
+    started = time.time()
+    try:
+        r = subprocess.run(quick + [host, "true"], capture_output=True, text=True, timeout=REACH_TIMEOUT,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as e:
+        entry["error"] = "ssh did not answer: %s" % e
+        return entry
+    if r.returncode != 0:
+        entry["error"] = last_line(r.stderr) or "ssh exited %d" % r.returncode
+        return entry
+    entry.update(reachable=True, latency_ms=int(round((time.time() - started) * 1000)))
+    try:
+        r = subprocess.run(quick + [host, remote_command("flow version --json; echo %s; flow capacity --json" % SEP)],
+                           capture_output=True, text=True, timeout=PROBE_TIMEOUT, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as e:
+        entry["error"] = "flow did not answer: %s" % e
+        return entry
+    version, _, report = r.stdout.partition(SEP)
+    try:
+        entry["flow"] = json.loads(version.strip().splitlines()[-1]) if version.strip() else None
+    except ValueError:
+        entry["flow"] = None
+    try:
+        entry["capacity"] = json.loads(report)
+    except ValueError:
+        entry["error"] = ("flow is not installed there; run `flow machine add %s`" % host if entry["flow"] is None
+                          else "flow capacity failed there: %s" % (last_line(r.stderr) or "no report"))
+        return entry
+    cap = entry["capacity"]
+    # Named by what the person typed (the ssh host they know it by), never by its own hostname, which on a cloud
+    # server is "ip-10-0-1-23" and in a container its id; that is kept beside it.
+    entry["hostname"] = cap.get("host") or None
+    entry["doctor"] = cap.get("doctor")
+    return entry
+
+
+def local_entry(capacity, version):
+    """This machine's entry, from its own report (no SSH)."""
+    return {"id": LOCAL, "host": None, "name": (capacity or {}).get("host") or socket.gethostname(), "this": True,
+            "source": "this", "reachable": True, "latency_ms": 0, "error": None, "flow": version,
+            "doctor": (capacity or {}).get("doctor"), "capacity": capacity, "checked": now()}
+
+
+def registry(local, remotes, ssh_for):
+    """{machines: [this machine, then each other machine]}, probing the others at once. `local()` gives this
+    machine's entry; `remotes` is [(host, source)]; `ssh_for(host)` the ssh argv before the host."""
+    found = {}
+
+    def one(host, source):
+        try:
+            found[host] = probe_remote(host, ssh_for(host), source)
+        except Exception as e:  # one machine never hides the others
+            found[host] = {"id": host, "host": host, "name": host, "this": False, "source": source,
+                           "reachable": False, "latency_ms": None, "error": "%s: %s" % (type(e).__name__, e),
+                           "flow": None, "doctor": None, "capacity": None, "checked": now()}
+    threads = [threading.Thread(target=one, args=pair, daemon=True) for pair in remotes]
+    for t in threads:
+        t.start()
+    here = local()
+    for t in threads:
+        t.join(PROBE_TIMEOUT + REACH_TIMEOUT + 5)
+    return {"machines": [here] + [found.get(h) or {"id": h, "host": h, "name": h, "this": False, "source": s,
+                                                   "reachable": False, "latency_ms": None, "error": "timed out",
+                                                   "flow": None, "doctor": None, "capacity": None, "checked": now()}
+                                  for h, s in remotes], "checked": now()}
+
+
+# --------------------------------------------------------------------------------------- placement
+
+def repo_name(repo):
+    """The name a repository has in the private folder (repos/<name>) and in `flow capacity`: owner/name, a URL
+    or a path, down to its last part in lower case."""
+    text = str(repo or "").strip().rstrip("/")
+    text = re.sub(r"\.git$", "", text)
+    return re.split(r"[/:]", text)[-1].lower() if text else ""
+
+
+def slot_text(row):
+    if row.get("in_use") is None:
+        return "%s: slots in use unknown" % row["repo"]
+    return "%d of %d slots in use" % (row["in_use"], row["total"])
+
+
+def judge(machine, names, present_anywhere, local_only=None, here=(), api=0, data_here=()):
+    """{id, name, this, eligible, room, score, reason, why_not, warm, slots, latency_ms, follow} for one machine.
+    `api` is the route level this machine's flow needs another to have (its own flowops.API_LEVEL); `data_here` the
+    repositories whose stack data this machine has to send. `follow` is {clone: [names], data: [names]}: the
+    repositories cloned there when the card is made, and the stacks whose data is sent there first."""
+    cap = machine.get("capacity") or {}
+    out = {"id": machine["id"], "name": machine.get("name"), "this": machine.get("this", False), "eligible": False,
+           "room": False, "score": 0, "reason": None, "why_not": None, "warm": False, "slots": [],
+           "latency_ms": machine.get("latency_ms"), "headroom": cap.get("headroom"), "follow": {"clone": [], "data": []}}
+    label = "this Mac" if machine.get("this") else machine.get("name") or machine["id"]
+    if local_only and not machine.get("this"):
+        out["why_not"] = local_only
+        return out
+    if not machine.get("reachable"):
+        out["why_not"] = "not reachable: %s" % (machine.get("error") or "no answer")
+        return out
+    if not machine.get("capacity"):
+        out["why_not"] = machine.get("error") or "flow capacity did not answer"
+        return out
+    if not machine.get("this") and ((machine.get("flow") or {}).get("api") or 0) < api:
+        out["why_not"] = "flow on %s is too old for this app; run `flow machine update %s`" % (label, machine["id"])
+        return out
+    doctor = machine.get("doctor") or cap.get("doctor")
+    if doctor is not None and not doctor.get("ok"):
+        out["why_not"] = "flow doctor fails on %s: %s" % (label, ", ".join(doctor.get("failing") or ["doctor"]))
+        return out
+    rows = {r.get("repo"): r for r in cap.get("repos") or []}
+    slots = {r.get("repo"): r for r in cap.get("slots") or []}
+    stacks = []
+    # What it lacks follows the card: a repository with no checkout there is cloned when the card is made, and a
+    # stack whose data is missing there gets this machine's first. A repository no machine has yet costs none more.
+    follow = out["follow"]
+    follow["clone"] = [n for n in names if n in present_anywhere and not (rows.get(n) or {}).get("present")
+                       and not (machine.get("this") and n in here)]
+    for name in names:
+        row = rows.get(name) or {}
+        if not machine.get("this") and name in data_here and row.get("stack_data") in (None, "missing"):
+            follow["data"].append(name)
+        if name in slots:
+            stacks.append((slots[name], row.get("stack_data")))
+    out["eligible"] = True
+    out["slots"] = [{"repo": s["repo"], "in_use": s.get("in_use"), "total": s.get("total")} for s, _ in stacks]
+    full = [s for s, _ in stacks if s.get("in_use") is not None and s["in_use"] >= s.get("total", 0)]
+    headroom = cap.get("headroom") or 0
+    out["warm"] = bool(stacks) and all(data == "fresh" for _, data in stacks)
+    # Each stack's slots by its repository when there are several (an unknown count names it already).
+    texts = [slot_text(s) if len(stacks) == 1 or s.get("in_use") is None else "%s: %s" % (s["repo"], slot_text(s))
+             for s, _ in stacks]
+    if full:
+        out["reason"] = "all %d %s slots in use" % (full[0].get("total", 0), full[0]["repo"])
+    elif headroom <= 0:
+        out["reason"] = cap.get("reason") or "no headroom"
+    else:
+        out["room"] = True
+        out["score"] = headroom + (WARM_BONUS if out["warm"] else 0) - \
+            (FOLLOW_COST if follow["clone"] or follow["data"] else 0) - (THIS_MAC_COST if machine.get("this") else 0)
+        out["reason"] = "; ".join(texts) if texts else cap.get("reason") or "headroom %d" % headroom
+    return out
+
+
+def place(machines, repos, local_only=None, local_repos=()):
+    """Where a card with these repositories runs: {repos, choice, queued, reason, machines: [ranked]}.
+
+    `local_only` is the reason a card can only run here (attachments or a checkout only this machine has), and
+    `local_repos` the names this machine has as checkouts the card names by path. `choice` is the best machine's id,
+    or None; `queued` is true when some machine could run it but none has room."""
+    names = []
+    for r in repos or []:
+        n = repo_name(r)
+        if n and n not in names:
+            names.append(n)
+    present_anywhere = set()
+    for m in machines:
+        for row in (m.get("capacity") or {}).get("repos") or []:
+            if row.get("present"):
+                present_anywhere.add(row.get("repo"))
+    here = {repo_name(r) for r in local_repos}
+    present_anywhere |= here
+    this = next((m for m in machines if m.get("this")), {})
+    api = (this.get("flow") or {}).get("api") or 0
+    data_here = {r.get("repo") for r in (this.get("capacity") or {}).get("repos") or []
+                 if r.get("stack_data") in ("fresh", "stale")}
+    judged = [judge(m, names, present_anywhere, local_only, here, api, data_here) for m in machines]
+    order = sorted(judged, key=lambda j: (not j["room"], not j["eligible"], -j["score"],
+                                          j["latency_ms"] if j["latency_ms"] is not None else 10 ** 9))
+    best = order[0] if order and order[0]["room"] else None
+    eligible = [j for j in order if j["eligible"]]
+    if best:
+        label = "this Mac" if best["this"] else best["name"]
+        reason = "%s, %s" % (label, best["reason"])
+    elif eligible:
+        reason = "No machine has room: %s" % "; ".join(
+            "%s (%s)" % ("this Mac" if j["this"] else j["name"], j["reason"]) for j in eligible)
+    else:
+        reason = "No machine can run it: %s" % "; ".join(
+            "%s (%s)" % ("this Mac" if j["this"] else j["name"], j["why_not"]) for j in order)
+    return {"repos": names, "choice": best["id"] if best else None, "queued": bool(eligible) and not best,
+            "reason": reason, "machines": order}
+
+
+def card_repos(body, github_of):
+    """(repos for placement, local_only reason or None, names checked out here by path) of a New card body."""
+    body = body or {}
+    raw = body.get("repos")
+    items = raw if isinstance(raw, list) else [{"repo": body.get("repo"), "github": body.get("github")}]
+    repos, local_only, local = [], None, []
+    for item in items:
+        if isinstance(item, str):
+            item = {"repo": item} if os.path.isabs(item) else {"github": item}
+        if not isinstance(item, dict):
+            continue
+        if item.get("github"):
+            repos.append(item["github"])
+        elif item.get("repo"):
+            gh = github_of(item["repo"])
+            repos.append(gh or item["repo"])
+            local.append(gh or item["repo"])
+            if not gh:
+                local_only = "%s is a checkout with no GitHub origin, so only this Mac has it" % item["repo"]
+    if body.get("attachments"):
+        local_only = "the card's attachments are on this Mac"
+    return repos, local_only, local
+
+
+def for_remote(body, github_of):
+    """The New card body another machine's service takes: checkouts named by path become owner/name there, and the
+    placement field goes."""
+    out = {k: v for k, v in (body or {}).items() if k != "machine"}
+
+    def remote_item(item):
+        if isinstance(item, str):
+            item = {"repo": item} if os.path.isabs(item) else {"github": item}
+        if isinstance(item, dict) and item.get("repo"):
+            gh = github_of(item["repo"])
+            if not gh:
+                raise PlaceError("%s has no GitHub origin, so it can only run on this Mac" % item["repo"], 409,
+                                 "local_only")
+            item = dict({k: v for k, v in item.items() if k != "repo"}, github=gh)
+        return item
+    if isinstance(out.get("repos"), list):
+        out["repos"] = [remote_item(i) for i in out["repos"]]
+    elif out.get("repo"):
+        out.update(remote_item({"repo": out.pop("repo")}))
+    if out.get("attachments"):
+        raise PlaceError("the card's attachments are on this Mac, so it runs here", 409, "local_only")
+    return out
+
+
+# --------------------------------------------------------------------------------------- the queue
+
+class Queue:
+    """Cards waiting for room, oldest first, in one JSON file: {cards: [{id, body, repos, reason, queued_at,
+    state: queued | starting | started | failed | cancelled, machine, task, error, started_at}]}."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def _locked(self, change):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(self.path) + ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                data = json.loads(self.path.read_text())
+            except (OSError, ValueError):
+                data = {}
+            cards = [c for c in data.get("cards") or [] if isinstance(c, dict)] if isinstance(data, dict) else []
+            result = change(cards)
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            tmp.write_text(json.dumps({"cards": cards}, indent=1) + "\n")
+            os.replace(str(tmp), str(self.path))
+            return result
+
+    def cards(self):
+        try:
+            data = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return []
+        return [c for c in data.get("cards") or [] if isinstance(c, dict)] if isinstance(data, dict) else []
+
+    def waiting(self):
+        return [c for c in self.cards() if c.get("state") == "queued"]
+
+    def add(self, body, repos, reason):
+        def change(cards):
+            numbers = [int(m.group(1)) for m in (re.match(r"Q(\d+)$", str(c.get("id"))) for c in cards) if m]
+            entry = {"id": "Q%d" % (max(numbers or [0]) + 1), "body": body, "repos": repos, "reason": reason,
+                     "queued_at": now(), "state": "queued", "machine": None, "task": None, "error": None}
+            cards.append(entry)
+            return dict(entry, position=sum(1 for c in cards if c.get("state") == "queued"))
+        return self._locked(change)
+
+    def update(self, qid, **fields):
+        def change(cards):
+            for c in cards:
+                if c.get("id") == qid:
+                    c.update(fields)
+                    return dict(c)
+            return None
+        return self._locked(change)
+
+    def claim(self, qid):
+        """Marks a queued card as starting; None when it is no longer queued (cancelled, or another check took it)."""
+        def change(cards):
+            for c in cards:
+                if c.get("id") == qid and c.get("state") == "queued":
+                    c.update(state="starting", started_at=now())
+                    return dict(c)
+            return None
+        return self._locked(change)
+
+    def cancel(self, qid):
+        """Takes a waiting card out of the queue, or clears one that failed to start."""
+        def change(cards):
+            for c in cards:
+                if c.get("id") == qid:
+                    if c.get("state") not in ("queued", "failed"):
+                        raise PlaceError("%s is %s, not queued" % (qid, c.get("state")), 409, "not_queued")
+                    c["state"] = "cancelled"
+                    return dict(c)
+            raise PlaceError("no queued card %s" % qid, 404)
+        return self._locked(change)
+
+
+def public(entry):
+    """A queue entry as the API shows it: the card's words and repositories, not its whole body."""
+    body = entry.get("body") or {}
+    out = {k: entry.get(k) for k in ("id", "state", "reason", "repos", "queued_at", "started_at", "machine", "task",
+                                     "error")}
+    out.update(ticket=body.get("ticket"), notes=(body.get("notes") or body.get("description") or "")[:200])
+    return out
+
+
+# --------------------------------------------------------------------------------------- the record across machines
+
+RECORD_WAIT = 15
+
+
+def keyed(answer, host):
+    """A machine's record answer as this machine names its cards: each card (`card`, `task`) as `<host>:<card>` and
+    each entity's `uid` (`<card>/<id>`) on that name too, as the app's merged Record names them (homes.ts)."""
+    if isinstance(answer, list):
+        return [keyed(x, host) for x in answer]
+    if not isinstance(answer, dict):
+        return answer
+    out = {}
+    for k, v in answer.items():
+        if isinstance(v, str) and v and (k in ("card", "task") or (k == "uid" and "/" in v)):
+            out[k] = "%s:%s" % (host, v)
+        else:
+            out[k] = keyed(v, host)
+    return out
+
+
+def ask_machines(hosts, ask, wait=None):
+    """{host: (answer, None) | (None, why)} for `ask(host, seconds)` on every host at once, each given `wait`
+    seconds (RECORD_WAIT, or $FLOW_RECORD_WAIT for tests)."""
+    if wait is None:
+        try:
+            wait = float(os.environ.get("FLOW_RECORD_WAIT") or RECORD_WAIT)
+        except ValueError:
+            wait = RECORD_WAIT
+    out = {}
+
+    def one(host):
+        try:
+            out[host] = (ask(host, wait), None)
+        except subprocess.TimeoutExpired:
+            out[host] = (None, "did not answer in %d s" % wait)
+        except Exception as e:  # noqa: BLE001 - any failure is that machine not answering
+            out[host] = (None, last_line(str(e)) or e.__class__.__name__)
+    threads = [threading.Thread(target=one, args=(h,)) for h in hosts]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    return {h: out.get(h, (None, "no answer")) for h in hosts}
+
+
+def merge_record(mine, theirs):
+    """`flow record [--recent] --json` from this machine and the others' GET /api/record[/recent] ({host: answer}) as
+    one answer, in the engine's orders (the app's homes.ts mergeRecord does the same): cards in progress first, then
+    newest; hits by score, then newest; the feed's conflicts first, then newest."""
+    others = [keyed(a, h) for h, a in theirs.items() if isinstance(a, dict)]
+    if not others:
+        return mine
+    every = [mine] + others
+    out = dict(mine)
+
+    def joined(k):
+        return [x for a in every for x in (a.get(k) or []) if isinstance(x, dict)]
+    if "cards" in mine:
+        cards = sorted(joined("cards"), key=lambda c: str(c.get("saved") or ""), reverse=True)
+        out["cards"] = sorted(cards, key=lambda c: not c.get("live"))
+    if "hits" in mine:
+        hits = sorted(joined("hits"), key=lambda x: str(x.get("at") or ""), reverse=True)
+        out["hits"] = sorted(hits, key=lambda x: -(x.get("score") or 0))
+    if "items" in mine:
+        items = sorted(joined("items"), key=lambda x: str(x.get("at") or ""), reverse=True)
+        out["items"] = sorted(items, key=lambda x: x.get("kind") != "conflict")
+        out["more"] = any(a.get("more") for a in every)
+    return out

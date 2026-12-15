@@ -1,0 +1,113 @@
+// The chats' routes (design.md section 37) through the service client, against a stand-in of flow home: a card's extra
+// chat is the session chat:<id> under the card, a repository chat the session `repo` under /api/chats, and an engine
+// without the routes answers null so the app hides them.
+import { createServer, type IncomingMessage, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { ServiceSource } from '../../src/main/service'
+import type { StreamLine } from '@shared/types'
+
+const TOKEN = 't'
+let server: Server
+let svc: ServiceSource
+let old = false
+const seen: { method: string; url: string; body: unknown }[] = []
+const CHAT = { id: 'c2', title: 'Will it time out?', created: '2026-12-15T09:00:00Z', updated: null, turns: 0, closed: false, running: false }
+const REPO_CHAT = { id: 'rc-1a2b3c', title: 'PDF invoices', repos: [{ name: 'app', repo: '/src/app', github: 'acme/app' }], created: '2026-12-15T09:00:00Z',
+  updated: null, turns: 1, running: false, closed: false, cards: [], proposal: null }
+
+const body = (req: IncomingMessage) => new Promise<unknown>((ok) => {
+  let raw = ''
+  req.on('data', (c) => (raw += c))
+  req.on('end', () => {
+    try {
+      ok(raw ? JSON.parse(raw) : null)
+    } catch {
+      ok(raw) // a file's bytes
+    }
+  })
+})
+
+beforeAll(async () => {
+  server = createServer(async (req, res) => {
+    const b = await body(req)
+    seen.push({ method: req.method!, url: req.url!, body: b })
+    const json = (o: unknown, status = 200) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(o))
+    if (old) return res.writeHead(404).end('{"error":"no such endpoint"}')
+    const u = req.url!
+    if (u === '/api/tasks/a/chats' && req.method === 'GET') return json({ chats: [CHAT] })
+    if (u === '/api/tasks/a/chats') return json(CHAT, 201)
+    if (u === '/api/tasks/a/chats/c2') return json({ chat: CHAT, lines: [{ type: 'flow', event: 'turn_start', text: 'hi' }] })
+    if (u === '/api/tasks/a/chats/c2/turn' || u === '/api/chats/rc-1a2b3c/turn' || u === '/api/chats/rc-1a2b3c/build') {
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
+      if (u.endsWith('/build')) res.write(JSON.stringify({ type: 'flow', event: 'card_created', branch: 'pdf' }) + '\n' + JSON.stringify({ type: 'flow', event: 'card_ready', task: 'pdf' }) + '\n')
+      else res.write(JSON.stringify({ type: 'flow', event: 'proposal', title: 'PDF', notes: 'n' }) + '\n' + JSON.stringify({ type: 'flow', event: 'result' }) + '\n')
+      return res.end()
+    }
+    if (u === '/api/tasks/a/chats/c2/close') return json({ ...CHAT, closed: true })
+    if (u === '/api/tasks/a/chats/c2/rename') return json({ ...CHAT, title: (b as { title: string }).title })
+    if (u === '/api/chats' && req.method === 'GET') return json({ chats: [REPO_CHAT] })
+    if (u === '/api/chats') return json(REPO_CHAT, 201)
+    if (u === '/api/chats/rc-1a2b3c') return req.method === 'DELETE' ? json({ deleted: 'rc-1a2b3c' }) : json({ chat: REPO_CHAT, lines: [] })
+    if (u === '/api/chats/rc-1a2b3c/brief') return json({ title: 'PDF invoices', notes: 'One button per row.' })
+    if (u === '/api/chats/rc-1a2b3c/proposal/dismiss') return json(REPO_CHAT)
+    if (u === '/api/chats/rc-1a2b3c/attachments') return json({ id: 'f1', name: 'shot.png', kind: 'image', size: 3 })
+    return res.writeHead(404).end('{"error":"no such endpoint"}')
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  svc = new ServiceSource('/nonexistent/flow')
+  ;(svc as unknown as { ep: unknown }).ep = { port: (server.address() as AddressInfo).port, token: TOKEN }
+})
+
+afterAll(() => server.close())
+
+describe("a card's chats", () => {
+  it('lists, makes, renames and closes them under the card', async () => {
+    expect(await svc.chats('a')).toEqual([CHAT])
+    expect((await svc.chatNew('a', 'Side question')).id).toBe('c2')
+    expect(seen.at(-1)).toMatchObject({ method: 'POST', url: '/api/tasks/a/chats', body: { title: 'Side question' } })
+    expect((await svc.chatSet('a', 'c2', 'rename', 'Timeouts')).title).toBe('Timeouts')
+    expect((await svc.chatSet('a', 'c2', 'close')).closed).toBe(true)
+  })
+
+  it('reads and talks in one as the session chat:<id>', async () => {
+    expect(await svc.transcript('a', 'chat:c2')).toEqual([{ type: 'flow', event: 'turn_start', text: 'hi' }])
+    const lines: StreamLine[] = []
+    await svc.turn('a', 'chat:c2', 'hello', [], (l) => lines.push(l))
+    expect(seen.at(-1)).toMatchObject({ url: '/api/tasks/a/chats/c2/turn', body: { message: 'hello' } })
+    expect(lines.map((l) => l.event)).toEqual(['proposal', 'result'])
+  })
+})
+
+describe('chats about a repository', () => {
+  it('lists, starts, drafts, dismisses and deletes', async () => {
+    expect((await svc.repoChats())?.map((c) => c.id)).toEqual(['rc-1a2b3c'])
+    expect((await svc.repoChatNew([{ repo: '/src/app' }])).repos[0].github).toBe('acme/app')
+    expect(seen.at(-1)).toMatchObject({ method: 'POST', url: '/api/chats', body: { repos: [{ repo: '/src/app' }] } })
+    expect(await svc.repoChatBrief('rc-1a2b3c')).toEqual({ title: 'PDF invoices', notes: 'One button per row.' })
+    expect((await svc.repoChatDismiss('rc-1a2b3c')).proposal).toBeNull()
+    expect(await svc.repoChatSet('rc-1a2b3c', 'delete')).toBeNull()
+    expect(seen.at(-1)).toMatchObject({ method: 'DELETE', url: '/api/chats/rc-1a2b3c' })
+  })
+
+  it('talks as the session repo, keeps files with the chat, and builds the card from it', async () => {
+    await svc.turn('rc-1a2b3c', 'repo', 'hi', [], () => {})
+    expect(seen.at(-1)?.url).toBe('/api/chats/rc-1a2b3c/turn')
+    const a = await svc.repoChatUpload('rc-1a2b3c', { name: 'shot.png', type: 'image/png', bytes: new Uint8Array([1, 2, 3]) })
+    expect(a).toEqual({ id: 'f1', name: 'shot.png', kind: 'image', size: 3 })
+    const lines: StreamLine[] = []
+    expect(await svc.repoChatBuild('rc-1a2b3c', { title: 'PDF invoices', notes: 'n' }, (l) => lines.push(l))).toBe('pdf')
+    expect(seen.at(-1)).toMatchObject({ url: '/api/chats/rc-1a2b3c/build', body: { title: 'PDF invoices', notes: 'n' } })
+    expect(lines.map((l) => l.event)).toEqual(['card_created', 'card_ready'])
+  })
+
+  it('answers null from a flow without chats, so the app hides them', async () => {
+    old = true
+    try {
+      expect(await svc.repoChats()).toBeNull()
+      expect(await svc.chats('a')).toBeNull()
+    } finally {
+      old = false
+    }
+  })
+})

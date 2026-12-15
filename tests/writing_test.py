@@ -1,0 +1,171 @@
+#!/usr/bin/python3
+"""Tests lib/flowwriting.py (the writing check) and skills/writing-rules.md: python3 tests/writing_test.py
+
+What the check flags in prose, Markdown and plain text, what it leaves alone, and that every skill whose output a
+person reads points at the rules. Texts written by hand; no agents.
+"""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+import flowwriting as fw  # noqa: E402
+
+failures = []
+# Every skill whose output a person reads, which must point at the writing rules.
+READ_BY_PEOPLE = ("plan-task", "confirm-findings", "triage-findings", "draft-record", "glance-pr", "address-comments",
+                  "raise-pr", "walk-review", "discuss-change", "link-behaviours", "draft-build")
+
+
+def check(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        failures.append(msg)
+
+
+def kinds(flags):
+    return sorted(f["kind"] for f in flags)
+
+
+def rules_test():
+    print("== the rules file: its word list and glossary are what the check reads")
+    vague = dict(fw.vague_words())
+    gloss = fw.glossary()
+    check({"various", "properly", "leverage", "ensure", "robust"} <= set(vague) and vague["leverage"] == "use",
+          "the vague words come from the rules, each with what to write instead (%r)" % sorted(vague))
+    check(gloss.get("card") == ["task"] and "behavior" in gloss.get("behaviour", [])
+          and {"card", "behaviour", "decision", "evidence", "finding", "proven", "slot"} <= set(gloss),
+          "the glossary gives each of Flow's terms and the other words it replaces (%r)" % sorted(gloss))
+    text = fw.rules_text()
+    check("%d words" % fw.STEP_WORDS in text and "%d words" % fw.DESCRIPTION_WORDS in text,
+          "the rules state the same sentence limits the check counts")
+
+
+def length_test():
+    print("== long sentences: 20 words for a step, 25 for a description")
+    desc25 = " ".join(["word"] * 24) + " end."
+    desc26 = " ".join(["word"] * 25) + " end."
+    step20 = "1. " + " ".join(["Click"] * 19) + " now."
+    step21 = "1. " + " ".join(["Click"] * 20) + " now."
+    check(fw.lint_markdown(desc25) == [] and kinds(fw.lint_markdown(desc26)) == ["long"],
+          "a description of 25 words passes and one of 26 is flagged")
+    check(fw.lint_markdown(step20) == [] and kinds(fw.lint_markdown(step21)) == ["long"],
+          "a numbered step of 20 words passes and one of 21 is flagged")
+    two = "The export runs in the background. The admin gets a link that works for 24 hours."
+    check(fw.lint_markdown(two) == [], "two short sentences are two sentences, not one long one")
+    flags = fw.lint_markdown(desc26)
+    check("26 words" in flags[0]["note"] and flags[0]["text"].startswith("word"), "the flag says how long it is")
+
+
+def passive_test():
+    print("== passive voice, by a heuristic that leaves states alone")
+    check(kinds(fw.lint_plain("The header is dropped on cross-origin redirects.")) == ["passive"],
+          "'is dropped' is passive")
+    check(kinds(fw.lint_plain("The v2 side was checked in the preview.")) == ["passive"]
+          and kinds(fw.lint_plain("The file gets deleted after a day.")) == ["passive"],
+          "'was checked' and 'gets deleted' are passive")
+    check(fw.lint_plain("The organization name is required.") == []
+          and fw.lint_plain("The shared rules are unchanged.") == []
+          and fw.lint_plain("The behaviour is proven.") == [] and fw.lint_plain("The red button is big.") == [],
+          "a state ('is required', 'is unchanged', 'is proven') and a short -ed word are not passive")
+
+
+def vague_test():
+    print("== vague words")
+    flags = fw.lint_plain("This ensures the export works properly and leverages the queue.")
+    check(kinds(flags) == ["vague", "vague", "vague"] and any("properly" in f["note"] for f in flags),
+          "'ensures', 'properly' and 'leverages' are flagged, each with what to write instead (%r)" % flags)
+    check(fw.lint_plain("We measured the ensemble.") == [], "a word that only starts like one is not")
+    check(kinds(fw.lint_plain("Use the queue in order to retry.")) == ["vague"], "a phrase on the list is flagged")
+
+
+def leak_test():
+    print("== engine ids and code in prose")
+    check(kinds(fw.lint_markdown("Test T3 shows that A1 holds.")) == ["leak"], "behaviour and test ids are flagged")
+    check(kinds(fw.lint_markdown("It settles walkthrough:DC5 and test:T1.")) == ["leak"]
+          and kinds(fw.lint_markdown("Q1: yes, trim it.")) == ["leak"], "record ids and a 'Q1:' prefix are flagged")
+    check(fw.lint_markdown("Files go to S3 and R2.") == [] and fw.lint_markdown("It runs in v2 and on IPv6.") == [],
+          "real names that look like ids are not")
+    check(fw.lint_markdown("Chapter one explains `calc.js:1` and `A1`.") == [],
+          "a code span in Markdown is code, not prose")
+    check(kinds(fw.lint_plain("`GenericResourceNameSchema` is unchanged.")) == ["leak"],
+          "in plain text, backticks show as backticks, so they are flagged")
+    md = "Prose.\n\n```json\n%s\n```\n" % json.dumps({"rules": [{"id": "R1", "statement": "`Foo` holds."}]})
+    check(kinds(fw.lint_markdown(md)) == ["leak"], "a JSON block's plain-text fields are checked as plain text")
+    check(fw.lint_markdown("```js\n" + " ".join(["const x = 1;"] * 30) + "\n```\n") == [],
+          "a code block is not prose")
+
+
+def two_names_test():
+    print("== one thing, two names")
+    flags = fw.lint_markdown("Open the card. The task shows its plan.")
+    check(kinds(flags) == ["two-names"] and "card" in flags[0]["note"] and "task" in flags[0]["note"],
+          "'card' and 'task' in one text are flagged, saying which word to use")
+    check(fw.lint_markdown("Open the card. The cards show their plans.") == [], "the term alone, in any number, is not")
+    check(kinds(fw.lint_markdown("The behaviour holds. Another behavior fails.")) == ["two-names"],
+          "two spellings of one term are two names")
+    check(fw.lint_markdown("Open the card. Run `task build`.") == [], "the other word inside code does not count")
+
+
+def output_test():
+    print("== counts, the summary line, and the writer's feedback")
+    flags = fw.lint_markdown("The header is dropped. This ensures it. " + " ".join(["word"] * 30) + ".")
+    c = fw.counts(flags)
+    check(c == {"long": 1, "passive": 1, "vague": 1, "leak": 0, "two-names": 0}, "counts by kind (%r)" % c)
+    check(fw.summary(flags) == "1 long, 1 passive, 1 vague" and fw.summary([]) == "nothing flagged",
+          "a one-line summary")
+    many = flags * 20
+    text = fw.feedback(many, limit=5)
+    check(text.count("\n- ") == 5 and "and 55 more" in text, "the writer's list stays short")
+
+
+def clean_text_test():
+    print("== text written by the rules passes")
+    text = ("### What this change does\n\n"
+            "- **Problem:** On a fresh instance, the admin sign-up has a \"Create your organization\" step. Leave the "
+            "name empty, and the step says \"Name must be at least 1 character\".\n"
+            "- **Fix:** The current sign-up page and the v2 page both check the name first.\n\n"
+            "| Name | Before | Now |\n|---|---|---|\n| Empty | Name must be at least 1 character | Organization name is "
+            "required |\n")
+    check(fw.lint_markdown(text) == [], "a rewritten overview has nothing to flag (%r)" % fw.lint_markdown(text))
+
+
+def skills_test():
+    print("== every skill whose output a person reads points at the rules")
+    pointer = re.compile(r"^\*\*Writing:\*\* [^\n]*writing-rules\.md[^\n]*\n\n", re.M)
+    for name in READ_BY_PEOPLE:
+        text = (ROOT / "skills" / name / "SKILL.md").read_text()
+        check(len(pointer.findall(text)) == 1, "%s points at skills/writing-rules.md once" % name)
+    flow = (ROOT / "bin" / "flow").read_text()
+    check('skill_text_hash("address-comments")' not in flow and "file_hash(SKILLS / \"confirm-findings\"" not in flow
+          and 'for rules in (skill_text_hash("confirm-findings"),) + EARLIER_CONFIRM_RULES' in flow,
+          "no skill's text keys a cache any more (an update never redoes work); the confirmations an earlier Flow "
+          "keyed by its skill are still looked up, with the pointer left out as it was then")
+    check("writing-rules.md" in (ROOT / "app" / "docs" / "design.md").read_text(),
+          "the app's copy rules point at the same rules")
+
+
+def cli_test():
+    print("== the command line")
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "part.md"
+        path.write_text("The header is dropped.\n")
+        out = subprocess.run([sys.executable, str(ROOT / "lib" / "flowwriting.py"), "--json", str(path)],
+                             capture_output=True, text=True)
+        data = json.loads(out.stdout)
+        check(out.returncode == 0 and data[str(path)]["counts"]["passive"] == 1,
+              "`flowwriting.py --json FILE` gives counts and flags per file")
+
+
+for suite in (rules_test, length_test, passive_test, vague_test, leak_test, two_names_test, output_test,
+              clean_text_test, skills_test, cli_test):
+    if len(sys.argv) < 2 or suite.__name__ in sys.argv[1:]:
+        suite()
+print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED" % len(failures)))
+sys.exit(1 if failures else 0)

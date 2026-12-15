@@ -1,0 +1,378 @@
+"""Drafting the record from a conversation (skills/draft-record): what one of a card's conversations settled - a
+decision, a finding on a PR under review, evidence that a behaviour holds - proposed for the person to confirm in one
+click. On the person's own change it also proposes what a turn holds that is worth putting on the pull request (a
+comment, or a line for its description), after the plan is approved, a message that would change the plan
+(design.md section 25), and an ask to bring the branch up to date with its base branch (section 36), so the chat can
+offer them; nothing goes anywhere without the person's click. This module
+reads the conversation and builds the pass's input, and checks what the pass proposes against it:
+a quote the person did not say, a behaviour or decision the card does not have, is dropped or cleared, so a proposal
+never puts words in the person's mouth. bin/flow runs the pass (`flow record --draft`, POST
+/api/tasks/<task>/record/draft); accepting a proposal goes through the record's own routes."""
+import hashlib
+import json
+import re
+from pathlib import Path
+
+import flowrecord
+
+KINDS = ("decision", "finding", "evidence", "pull_request", "plan_change", "update_base")
+# Where a pull_request proposal goes: a comment on the PR, or a line for its description.
+PR_WHERE = ("comment", "description")
+QUESTIONS = ("behaves", "looks", "feels", "rules")
+SEVERITIES = ("high", "medium", "low")
+# The newest turns the pass reads, and how much of each of Claude's replies.
+TURNS = 12
+REPLY = 1500
+MOST = 3
+
+
+class DraftError(Exception):
+    pass
+
+
+def _lines(path):
+    out = []
+    try:
+        with open(str(path)) as f:
+            for raw in f:
+                try:
+                    line = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(line, dict):
+                    out.append(line)
+    except OSError:
+        pass
+    return out
+
+
+def transcript_name(task_dir, state, session):
+    """The transcript a session of the app names, as the conversations folder keeps it: plan, discuss and stack-init
+    by their stage's session (`discuss-<session id>`), `thread:<key>` by its thread's (`thread-<session id>`),
+    `chat:<id>` by the card's chat's (`chat-<session id>`, lib/flowchats.py). None when the conversation has not
+    started."""
+    if not isinstance(session, str) or not session:
+        raise DraftError("session names the conversation: plan, discuss, thread:<key> or chat:<id>")
+    m = re.match(r"^chat:(.+)$", session)
+    if m:
+        import flowchats
+        try:
+            sid = flowchats.card_get(task_dir, m.group(1)).get("session_id")
+        except flowchats.ChatError as e:
+            raise DraftError(str(e))
+        return "chat-%s" % sid if sid else None
+    m = re.match(r"^thread:(.+)$", session)
+    if m:
+        path = Path(task_dir) / "threads" / ("%s.json" % re.sub(r"[^A-Za-z0-9._-]", "_", m.group(1)))
+        try:
+            sid = (json.loads(path.read_text()) or {}).get("session_id")
+        except (OSError, ValueError, AttributeError):
+            sid = None
+        return "thread-%s" % sid if sid else None
+    if session not in ("plan", "discuss", "stack-init"):
+        raise DraftError("no %s conversation" % session)
+    sid = (((state or {}).get("stages") or {}).get(session) or {}).get("session_id")
+    return "%s-%s" % (session, sid) if sid else None
+
+
+def turns(task_dir, name):
+    """[{turn, person, claude}] of a transcript, oldest first: a turn starts where flow started one (its turn_start,
+    with the person's words), and Claude's reply is the text of its messages after it."""
+    out = []
+    if not name or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+        return out
+    for line in _lines(Path(task_dir) / "conversations" / ("%s.jsonl" % name)):
+        if line.get("type") == "flow" and line.get("event") == "turn_start":
+            out.append({"turn": len(out) + 1, "person": str(line.get("text") or "").strip(), "claude": ""})
+        elif line.get("type") == "assistant" and out:
+            content = (line.get("message") or {}).get("content") or []
+            text = "".join(b.get("text") or "" for b in content if isinstance(b, dict) and b.get("type") == "text")
+            if text.strip():
+                out[-1]["claude"] = (out[-1]["claude"] + "\n" + text.strip()).strip()
+    for t in out:
+        if len(t["claude"]) > REPLY:
+            t["claude"] = t["claude"][:REPLY] + "..."
+    return out
+
+
+def _clean(text, limit=400):
+    return " ".join(str(text or "").split())[:limit]
+
+
+def build_kinds(state, session, approved=False):
+    """What the pass may propose on the person's own change: decisions and evidence always; what could go on the
+    pull request from the card's own chat (plan or discuss); a plan change from the discussion once the plan is
+    approved and not already open to change; and, from the card's own chat, bringing its branch up to date with its
+    base branch."""
+    kinds = ["decision", "evidence"]
+    if session in ("plan", "discuss"):
+        kinds += ["pull_request", "update_base"]
+    if session == "discuss" and approved and not ((state or {}).get("replan") or {}).get("open"):
+        kinds.append("plan_change")
+    return kinds
+
+
+def draft_input(task_dir, state, record, session, hint=None, proposal=None, said=None, item=None, plan=None,
+                findings=(), approved=False, pr=None):
+    """The pass's input file: the card, the conversation's newest turns, what the person typed or asked to change,
+    and the card's behaviours, current decisions and (on a review card) findings. `approved`: the card's plan is
+    approved; `pr`: its pull request's URL when one is open."""
+    kind = (state or {}).get("kind") or "build"
+    name = transcript_name(task_dir, state, session)
+    said_turns = turns(task_dir, name)
+    for value, what in ((hint, "hint"), (said, "said")):
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise DraftError("%s is text" % what)
+    if proposal is not None and not isinstance(proposal, dict):
+        raise DraftError("proposal is the proposal to change")
+    if item is not None and (not isinstance(item, dict) or not str(item.get("observed") or "").strip()):
+        raise DraftError("item is {observed, source}")
+    rec = record or {}
+    given = {
+        "card": {"kind": kind, "title": (state or {}).get("title") or (state or {}).get("ticket") or ""},
+        "kinds": ["decision", "finding", "evidence"] if kind == "review" else build_kinds(state, session, approved),
+        "pr": pr if kind != "review" else None,
+        "conversation": name, "turns": said_turns[-TURNS:],
+        "said": said.strip() if said else None,
+        "hint": hint.strip() if hint else None,
+        "proposal": proposal if hint else None,
+        "item": {"observed": _clean(item.get("observed"), 2000), "source": _clean(item.get("source"), 200) or None}
+        if item else None,
+        "behaviours": [{"id": b.get("id"), "question": b.get("question"), "statement": _clean(b.get("statement"))}
+                       for b in rec.get("behaviours") or [] if b.get("id")],
+        "decisions": [{"id": d.get("id"), "question": _clean(d.get("question")), "chosen": _clean(d.get("chosen")),
+                       "why": _clean(d.get("why"))} for d in rec.get("decisions") or []
+                      if d.get("id") and d.get("status", "current") == "current" and d.get("chosen")],
+        "findings": [{"key": f.get("key"), "title": _clean(f.get("title"))} for f in findings or []] if kind == "review"
+        else [],
+        "plan": str(plan) if plan else None,
+    }
+    return given
+
+
+def last_turn(given):
+    """The newest turn the draft read: the app proposes again only after a newer one."""
+    return given["turns"][-1]["turn"] if given["turns"] else 0
+
+
+def key(given):
+    """The input's fingerprint: an unchanged conversation and ask is drafted once."""
+    return hashlib.sha1(json.dumps(given, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _norm(text):
+    return " ".join(re.sub(r"[\"'‘’“”`*_]", "", str(text or "")).lower().split()).strip(" .,;:!?")
+
+
+def _spoken(given):
+    """[(turn or None, the person's words)]: their turns, what they typed into Record a decision, and their hint."""
+    out = [(t["turn"], t["person"]) for t in given["turns"] if t.get("person")]
+    out += [(None, given[k]) for k in ("said", "hint") if given.get(k)]
+    return out
+
+
+def _quoted(given, quote, turn):
+    """(quote, turn) when the person said `quote` (in turn `turn`, else whichever turn they said it in), else None."""
+    q = _norm(quote)
+    if not q:
+        return None
+    spoken = _spoken(given)
+    for n, words in sorted(spoken, key=lambda x: x[0] != turn):
+        if re.search(r"(?<!\w)%s(?!\w)" % re.escape(q), _norm(words)):
+            return " ".join(str(quote).split()), n
+    return None
+
+
+def plain_mentions(text, given):
+    """`text` with every @mention the person did not type themselves turned into the bare name: a draft never pings
+    anyone on their behalf."""
+    said = " ".join(words for _, words in _spoken(given)).lower()
+
+    def keep(m):
+        return m.group(0) if m.group(0).lower() in said else m.group(1)
+    return re.sub(r"(?<![\w/])@([A-Za-z0-9][A-Za-z0-9-]*(?:/[A-Za-z0-9._-]+)?)", keep, text)
+
+
+def _text(p, field, limit=400, required=False):
+    value = p.get(field)
+    if not isinstance(value, str) or not value.strip():
+        if required:
+            raise DraftError("a %s has no %s" % (p.get("kind"), field))
+        return ""
+    return " ".join(value.split())[:limit]
+
+
+def parse(obj, given):
+    """The pass's answer checked against its input: [proposal] with ids p1.., each as the app shows it and the record's
+    routes take it. A decision or finding whose quote the person did not say is dropped, as is a proposal of a kind
+    this card does not take; behaviours and decisions the card does not have are cleared."""
+    if not isinstance(obj, dict) or not isinstance(obj.get("proposals"), list):
+        raise DraftError("the draft is {proposals: [...]}")
+    behaviours = {b["id"] for b in given["behaviours"]}
+    decisions = {d["id"] for d in given["decisions"]}
+    out = []
+    for p in obj["proposals"]:
+        if not isinstance(p, dict) or p.get("kind") not in given["kinds"]:
+            continue
+        about = p.get("about")
+        about = [about] if isinstance(about, str) else about if isinstance(about, list) else []
+        about = [a for a in dict.fromkeys(a for a in about if isinstance(a, str)) if a in behaviours]
+        try:
+            if p["kind"] == "pull_request":
+                where = p.get("where") if p.get("where") in PR_WHERE else "comment"
+                body = str(p.get("body") or "").strip()
+                if not body:
+                    continue
+                out.append({"kind": "pull_request", "where": where,
+                            "body": plain_mentions(body[:2000], given), "why": _text(p, "why", 300)})
+                continue
+            if p["kind"] == "update_base":
+                # Flow's own step, offered in one click: only when the person asked for it in their words.
+                said = _quoted(given, p.get("quote"), p.get("turn"))
+                if not said or any(x["kind"] == "update_base" for x in out):
+                    continue
+                out.append({"kind": "update_base", "quote": said[0], "turn": said[1],
+                            "from": {"conversation": given["conversation"] if said[1] is not None else None,
+                                     "turn": said[1], "quote": said[0]}})
+                continue
+            if p["kind"] == "plan_change":
+                said = _quoted(given, p.get("quote"), p.get("turn"))
+                if not said:
+                    continue
+                out.append({"kind": "plan_change", "summary": _text(p, "summary", 300, True), "quote": said[0],
+                            "turn": said[1], "from": {"conversation": given["conversation"] if said[1] is not None
+                                                      else None, "turn": said[1], "quote": said[0]}})
+                continue
+            if p["kind"] == "evidence":
+                holds = p.get("holds")
+                result = "holds" if holds is True else "fails" if holds is False else "unsure"
+                if not about:
+                    continue
+                item = given.get("item") or {}
+                out.append({"kind": "evidence", "about": about, "shows": _text(p, "shows", 600, True),
+                            "source": _text(p, "source", 200) or item.get("source") or None,
+                            "holds": holds if holds in (True, False) else "unsure", "result": result})
+                continue
+            said = _quoted(given, p.get("quote"), p.get("turn"))
+            if not said:
+                continue
+            origin = {"conversation": given["conversation"] if said[1] is not None else None, "turn": said[1],
+                      "quote": said[0]}
+            if p["kind"] == "decision":
+                chosen = _text(p, "chosen", 400, True)
+                if any(_norm(d["chosen"]) == _norm(chosen) for d in given["decisions"]):
+                    continue  # it only repeats a current decision
+                alternatives = [_clean(a, 200) for a in p.get("alternatives") or [] if isinstance(a, str) and a.strip()
+                                and _norm(a) != _norm(chosen)][:5]
+                supersedes = p.get("supersedes") if p.get("supersedes") in decisions else None
+                out.append({"kind": "decision", "question": _text(p, "question", 200, True), "chosen": chosen,
+                            "why": _text(p, "why", 600), "alternatives": alternatives, "about": about,
+                            "settles": p.get("settles") if p.get("settles") in QUESTIONS else None,
+                            "supersedes": supersedes, "quote": said[0], "turn": said[1], "from": origin})
+                # How it is built or about the work, and what you would see if it is followed (lib/flowrecord.py).
+                kind = p.get("decision_kind")
+                if kind in ("behaviour", "build", "process"):
+                    out[-1]["decision_kind"] = kind
+                    if kind == "process":
+                        out[-1]["settles"] = None
+                expect = flowrecord.expect_list(p.get("expect"))
+                if expect is not None and kind != "process":
+                    out[-1]["expect"] = [{"what": x["what"], "via": x["via"]} for x in expect]
+            else:
+                out.append({"kind": "finding", "title": _text(p, "title", 200, True), "detail": _text(p, "detail", 1200),
+                            "where": _text(p, "where", 300) or None,
+                            "severity": p.get("severity") if p.get("severity") in SEVERITIES else "medium",
+                            "quote": said[0], "turn": said[1], "from": origin})
+        except DraftError:
+            continue
+        if len(out) == MOST:
+            break
+    for n, p in enumerate(out, 1):
+        p["id"] = "p%d" % n
+    return out
+
+
+# What was proposed and not answered yet stays with the conversation (record-checks/pending-<session>.json) until the
+# person answers it - Record, Add, Reopen the plan, or Not now - so leaving the change, or a restart, never loses it.
+# Ids are "<turn>-<id>", unique across drafts of one conversation; an answered one is never proposed again.
+PENDING_MOST = 20
+ANSWERED_MOST = 200
+ANSWERS = ("accepted", "dismissed")
+
+
+def _pending_path(task_dir, session):
+    return Path(task_dir) / "record-checks" / ("pending-%s.json" % re.sub(r"[^A-Za-z0-9._-]+", "-", str(session)))
+
+
+def read_pending(task_dir, session):
+    try:
+        data = json.loads(_pending_path(task_dir, session).read_text())
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return {"proposals": [p for p in data.get("proposals") or [] if isinstance(p, dict) and p.get("id")],
+            "answered": [str(a) for a in data.get("answered") or []], "conversation": data.get("conversation")}
+
+
+def _write_pending(task_dir, session, data):
+    path = _pending_path(task_dir, session)
+    path.parent.mkdir(exist_ok=True)
+    data["proposals"] = data["proposals"][-PENDING_MOST:]
+    data["answered"] = data["answered"][-ANSWERED_MOST:]
+    tmp = path.with_name("." + path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1) + "\n")
+    tmp.replace(path)
+
+
+def _same(a, b):
+    """Two proposals that say the same thing (a draft of an unchanged conversation proposes it again)."""
+    strip = lambda p: {k: v for k, v in p.items() if k not in ("id", "from_turn")}  # noqa: E731
+    return json.dumps(strip(a), sort_keys=True) == json.dumps(strip(b), sort_keys=True)
+
+
+def keep_pending(task_dir, session, draft, replaces=None):
+    """Keeps a draft's proposals until they are answered, and answers the draft as the app shows it: each proposal
+    under its kept id, answered ones left out. `replaces`: the kept id a one-line change ("make it 30 days")
+    redrafted, which the new proposal takes over."""
+    data = read_pending(task_dir, session)
+    turn = draft.get("from_turn") or 0
+    shown = []
+    for n, p in enumerate(draft.get("proposals") or [], 1):
+        if replaces and n == 1:
+            pid = replaces
+            data["proposals"] = [dict(p, id=pid, from_turn=turn) if x["id"] == pid else x for x in data["proposals"]]
+        else:
+            pid = "%s-%s" % (turn, p.get("id") or "p%d" % n)
+        if pid in data["answered"]:
+            continue
+        old = next((x for x in data["proposals"] if x["id"] == pid or _same(x, p)), None)
+        if old is None:
+            old = dict(p, id=pid, from_turn=turn)
+            data["proposals"].append(old)
+        elif old["id"] in data["answered"]:
+            continue
+        shown.append({k: v for k, v in old.items() if k != "from_turn"})
+    if draft.get("conversation"):
+        data["conversation"] = draft["conversation"]
+    _write_pending(task_dir, session, data)
+    return dict(draft, proposals=shown)
+
+
+def answer_pending(task_dir, session, pid, answer):
+    """The person answered a kept proposal: it is not shown again."""
+    if answer not in ANSWERS:
+        raise DraftError("an answer is accepted or dismissed")
+    data = read_pending(task_dir, session)
+    data["proposals"] = [p for p in data["proposals"] if p["id"] != pid]
+    if pid not in data["answered"]:
+        data["answered"].append(str(pid))
+    _write_pending(task_dir, session, data)
+
+
+def pending_view(task_dir, session):
+    """What waits for an answer in one conversation, oldest first, as a draft answers it."""
+    data = read_pending(task_dir, session)
+    return {"proposals": [{k: v for k, v in p.items() if k != "from_turn"} for p in data["proposals"]],
+            "from_turn": max([p.get("from_turn") or 0 for p in data["proposals"]] or [0]),
+            "conversation": data.get("conversation"), "pending": True}

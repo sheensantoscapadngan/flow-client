@@ -1,0 +1,438 @@
+# Record data shapes (record track, as of 09894f0 and 423ec08)
+
+These are the shapes for design.md section 19. They are built by `lib/flowrecord.py` from the ids in
+`shapes-behaviour.md`.
+
+## `record` in GET /api/tasks/<id> and `flow status --json`
+
+```
+record: {behaviours, decisions, evidence, repo,
+         summary: {decisions, open, behaviours, proven, stale, threatened, conflicts}}
+```
+
+- `summary.decisions` counts current decisions. `open` counts unanswered ones (plan Q, undecided triage).
+- `behaviours` and `proven` leave out findings and dropped behaviours. `threatened` counts everything.
+- Every entity has `id` (the task's own D2 id) and `uid` (`<task>/<id>`).
+
+### Behaviour
+
+```
+{id, uid, question: behaves|looks|feels|rules, statement, before, after, source: plan|walkthrough|finding,
+ origin: intended|built|threatened, kind (criterion|scenario|journeys|screens|outputs|contracts|existing_users|
+ rules|states|waits|copy|finding), section, change, criteria:[A ids],
+ status: intended|built|proven|threatened|dropped, decisions:[ids], evidence:[ids],
+ delivered_by:[built ids] (criteria only), severity/title (findings), how (scenarios)}
+```
+
+Ids:
+- Plan criteria are `A*`. A plan scenario `T*` counts as a behaviour only when it proves no criterion (older
+  plans).
+- Walkthrough items are `J`, `S`, `O`, `C`, `U`, `R`, `ST`, `FW`, `FS` and `FC`.
+- Findings use their key.
+
+Status, checked in this order:
+1. **dropped**: a current decision drops it.
+2. **threatened**: a finding, or fresh evidence that fails.
+3. **proven**: every piece of its evidence (its facets' too) holds and is fresh. This is the app's
+   evidenceState rule: a fresh "unsure" piece (an extra check that could not run) leaves it not proven, and a
+   stale piece makes it out of date. Neither is proven, so each falls through to built or intended.
+   `summary.stale` counts the out-of-date ones: no fresh piece fails or is unsure, some piece is stale, and some
+   piece holds.
+4. **built**: the walkthrough has it, or implement is done.
+5. **intended**: none of the above.
+
+### Decision
+
+```
+{id, uid, subject, question, settles: behaves|looks|feels|rules|null, options:[], chosen, recommended, why,
+ who: user|reviewer|claude|claude-recommended, at,
+ source: plan|plan_review|deviation|review_fix_loop|discuss|triage|followup|walkthrough|recorded,
+ ref:{file, anchor}, from:{conversation:"discuss-<session>", kind, turn (1-based), quote}|null,
+ about:[behaviour ids], supersedes, superseded_by, conflicts:[ids],
+ conflict_details:[{id, card, card_title, question, chosen, at, why}],
+ check:{at, verdict: clear|conflict|failed, error?}|null (recorded only),
+ status: open|current|superseded, pending, kind: behaviour|build|process,
+ expect:[{id: "E1", what, via: test|screen|timing|mock|output, from?: behaviour id, state?, refs?}],
+ followed:{state: followed|not_followed|unchecked|stale|null, why, refs:[evidence ids], checked_at, instead?}|null}
+```
+
+Whether a decision is followed (`expect`, `followed`) comes from what was seen running, never from reading
+the code:
+- `expect` is what someone would see if the decision is followed. plan-task writes it on each plan question,
+  draft-record on a decision drawn from a conversation, and a person may give it when recording one. A decision
+  with none given takes one per behaviour it is `about` (`from` names the behaviour), judged by that behaviour's
+  evidence. `expect: []` is a decision nobody could see.
+- The test pass shows each expectation. A scenario lists the ones it shows in `decisions`
+  (`["plan:Q1/E1"]`; a bare decision id covers all of its expectations; a `<card>/` prefix is accepted). An
+  observation may carry `decisions` too (POST /api/evidence).
+- Only a test, an observation or CI counts as seen. Each expectation's `state` and `refs` come from its seen
+  evidence, under the proven rule:
+  - every piece holds and is current → `followed`;
+  - a current piece fails → `not_followed`, with `instead` (what the failing test saw);
+  - some piece holds but the code changed since → `stale`;
+  - nothing seen, or a current piece couldn't show it → `unchecked`. "Only checked in the code, not seen
+    running" when only a code check or contract backs it.
+- The decision takes the worst of its expectations, in that order: not_followed, unchecked, stale, followed.
+  `why` is plain words with no ids ("Seen in the test “Blank name”."); `refs` are the evidence ids it speaks
+  of; `checked_at` is when the latest seen piece ran.
+- `followed` is null for open and superseded decisions, for calls on a review's findings (triage, the fix loop,
+  follow-up), and for `kind: process`, a decision about the work,
+  not the product ("Which change should the proof run build?"). process has `settles: null` and `expect: []`.
+  The plan's or the person's `kind` wins; otherwise a plan or recorded question about a run, a milestone or the
+  card is process.
+- `state: null` is a current decision given `expect: []`. Its `why` says nothing you could see shows it. A
+  decision with no `expect` given and no behaviours to take one from is `unchecked`: nothing says yet what to
+  look for.
+- `summary.decisions_followed` is `{followed, not_followed, unchecked, stale}` over current decisions.
+- A plan turn that answers several questions ("Q1: … Q2: …") is quoted for each in `from.quote` only up to the
+  next label.
+
+- Open decisions come first.
+- Ids look like `plan:Q1`, `plan-review:PLAN-1`, `deviation:1`, a finding key, `discuss:D1`,
+  `walkthrough:DC1` or `rec:N`. A repeated subject gets `#2`.
+- A conflict with a decision on another card has the id `<card>/<id>`.
+- `from` is filled in automatically for discuss and thread decisions, with the last user turn before the
+  decision.
+
+### Evidence
+
+```
+{id, uid, kind: test|codex|contract|ci|observation, proves:[behaviour ids], result: holds|fails|unsure,
+ observed, media:{video, screenshots:[task-folder-relative]}|null, at, fresh}
+```
+
+Fields each kind adds:
+- **test**: `scenario`, `name`, `expected`, `raw_result`, `steps:[{name, ms}]`, `states_seen` and `decisions` (the
+  decision expectations the scenario shows, as the report lists them).
+- **codex**: `section` and `check {claims, flagged, unconfirmed, disputed, doubts}`.
+  - `doubts` is `[{kind: disputed|unconfirmed, items:[row ids], text}]`, one per Disputed note or claim "(not
+    confirmed in the code)" in the part, with the ids of the part's rows it is about. Only a part with rows (its
+    JSON block) and at least one doubt has it.
+  - When every doubt names its rows, the part's check is two pieces. `codex:<part>` holds for every row it
+    checked. `codex:<part>:doubt` is unsure for the rows named in a doubt, and its `observed` is the doubt's
+    own words.
+  - A check with no `doubts` (written before them), or with a doubt that names no row, stays one piece: unsure
+    for every row of the part.
+- **contract**: `sibling`.
+- **ci**: `url`. It is fresh while the PR's head matches HEAD.
+- **observation**: `who: "user"`.
+
+Ids look like `test:T1`, `codex:rules`, `codex:feel:doubt`, `contract:C1`, `ci:<workflow>/<name>` or `obs:N`.
+
+## Needs-you item for a decision conflict
+
+A conflict adds this item to `needs_you`:
+
+```
+{code: "decision_conflict", title, label, detail, action: "decisions",
+ items: [{key: decision id, label: "X conflicts with 'Y' (decided 2026-12-03, card 'Z')", with, why}],
+ decisions:[ids]}
+```
+
+- The card's phase becomes `needs_you`, unless the card is planning, running or finished.
+- An event goes out too: `{type: needs_you, code: decision_conflict, decision, conflicts}`.
+
+A current decision seen not followed adds, the same way:
+
+```
+{code: "decision_not_followed", title, label, detail, action: "decisions",
+ items: [{key: decision id, label: "X is not followed", instead}], decisions:[ids]}
+```
+
+## API
+
+### GET /api/record?repo=&q=
+
+Returns:
+
+```
+{query, repo,
+ cards: [{card, kind, title, repo, ticket, branch, pr:{url, number, title, state}, merge_commit, saved, live, summary}],
+ hits:  [{kind: decision|behaviour|evidence, id, card, title, repo, pr, merge_commit, score, at, entity}]}
+```
+
+- It searches the store (finished cards) and every card in progress.
+- Matching is plain text: stopwords are dropped, and at least 60% of the query's words must match.
+- Results are ranked by score.
+
+### POST /api/decisions
+
+Body: `{task, question, chosen, why?, options?, about?, from?:{conversation, turn, quote?}, supersedes?, settles?,
+kind?: behaviour|build|process, expect?:[{what, via}]}`
+
+- Returns the decision as stored, after the conflict check.
+- The conflict check is an agent pass, so the call takes seconds.
+- A bad body gets a 400 `{error}`.
+- To resolve a conflict, record a new decision with `supersedes`.
+
+### POST /api/evidence
+
+Body: `{task, proves:[ids], decisions?:[decision ids, or id/E2], observed, result?: holds|fails|unsure, screenshot?}`
+
+- `proves` may be empty when `decisions` names what it shows.
+
+- Returns the observation.
+- `screenshot` is either an attachment id (upload it first with POST /api/tasks/<t>/attachments) or a path inside
+  the task folder.
+
+### POST /api/tasks/<id>/record/draft
+
+Reads one of the card's conversations and proposes what it settled (skills/draft-record, a cheap read-only agent
+pass). It records nothing: the app confirms a proposal through POST /api/decisions or /api/evidence. API level 2
+(`flowops.API_LEVEL`); on an older engine the route answers 404 and the app shows the fields instead.
+
+Body: `{session, said?, hint?, proposal?, item?:{observed, source}}`
+
+- `session`: `plan`, `discuss`, `stack-init` or `thread:<key>`. It is required. A conversation the card has
+  not had gets a 400.
+- `said`: words typed into Record a decision ("Say what was decided").
+- `hint` with `proposal`: a one-line change to a proposal ("make it 30 days").
+- `item`: Add as evidence, the thing seen in words and where it came from (`mock:<name>`, `screenshot`).
+- It reads the last 12 turns, with the plan's criteria, the card's behaviours and current decisions, and, on a
+  review card, its findings.
+
+Answer: `{proposals: [...], from_turn, conversation}`, at most 3 proposals, none when nothing was settled.
+
+```
+decision: {id, kind:"decision", question, chosen, why, alternatives:[], about:[behaviour ids], settles?, supersedes?,
+           decision_kind?: behaviour|build|process, expect?:[{what, via}], quote, turn, from:{conversation, turn, quote}}
+finding:  {id, kind:"finding", title, detail, where?, severity: high|medium|low, quote, turn, from}   (review cards)
+evidence: {id, kind:"evidence", about:[behaviour ids], shows, source?, holds, result: holds|fails|unsure}
+```
+
+- A decision or finding is kept only when its `quote` is words the person said (a turn, `said` or `hint`).
+  `from.turn` is null for `said` and `hint`.
+- Recording a proposal passes `decision_kind` as the decision's `kind`, and `expect` as is.
+- A decision whose `chosen` repeats a current decision is dropped. `supersedes` must be a current decision's id.
+- `about` keeps only the card's behaviour ids. Evidence needs one.
+- Answers are cached per input in `record-checks/draft-<key>.json`.
+
+## CLI and store
+
+- `flow record --draft TASK --session S [--hint "..."] [--json]`: the same draft pass from a terminal. It prints
+  each proposal ("Decision: question -> chosen", its why and the quote) or "Nothing to record from ...".
+
+- CLI: `flow record [--repo R] [--json] [query]`.
+- Store: `<private folder>/repos/<name>/record/cards/<task>.json`, with thumbnails in `media/<task>/`.
+- The store is written when a card finishes, when its PR opens or is pushed, when a review is done, and after
+  each recorded decision or observation.
+
+## Not done yet
+
+- A route serving the store's thumbnails. Until it exists, the app shows media from the task folder.
+
+## Added later (c0387f1, ca785f6)
+
+- **Prove it.**
+  - POST /api/tasks/<id>/actions/test `{"only": ["T3","X1"]}` reruns just those scenarios. Each id must match
+    `^[A-Z]{1,3}\d{1,4}$`, else 400.
+  - The CLI equivalent is `flow test --only T3,X1`.
+  - Unknown ids, or no free slot, end with an error. No untested report is written.
+- **test-report.md.** Rerun results replace those scenarios' entries in the JSON block; the others are kept.
+- **Freshness.**
+  - Each `test.scenarios[]` entry gets a `fresh` flag, from `test.scenario_diffs`.
+  - The test phase stays stale until every scenario is current.
+  - Test evidence's `fresh` follows its own scenario.
+- **Media.** GET /api/record/media?repo=&card=&path= serves a finished card's media from the store (404 if
+  missing). The card summary carries `media: [paths]`.
+  A test video's poster frame (`<ID>.jpg` beside `<ID>.mp4`, which bin/flow writes) is kept and listed too,
+  at the video's path with `.jpg` in place of its extension.
+
+## Behaviours across cards (88a1e3f, 07d02ff)
+
+New behaviour fields:
+- `anchor`: the contract path, screen or thing the behaviour is about, or null.
+- `lineage`: `[{uid, relation: continues|changes|replaces, why, at}]`.
+
+Which behaviours get linked: built behaviours, or intended ones when nothing is built yet. Findings and
+dropped behaviours are never linked.
+
+How links are found:
+- Candidates come from earlier cards: those with the same anchor, or with shared word stems plus the same
+  question or kind.
+- Then one pass per card, using `skills/link-behaviours`.
+
+When linking runs: when the record is saved, on `flow record --link [--again]`, on POST /api/record/link
+`{task, again?}`, and before the conflict check of a decision that has `about`.
+
+The store keeps an index at `repos/<name>/record/index.json`: `{updated, behaviours: {uid: {..., lineage,
+decisions, evidence}}}`.
+
+GET /api/record/behaviour?repo=&uid=<card>/<id> returns:
+
+```
+{behaviour: {..., later: [{uid, relation, why, at}]},
+ timeline: [{uid, card, card_title, pr, merge_commit, at, live, question, statement, before, after, status,
+             relation, why, earlier, decisions, evidence}]}
+```
+
+- The timeline runs oldest first.
+- A decision that a later card replaced has status `superseded` and `superseded_by`.
+- An unknown uid returns 404; a malformed one returns 400.
+
+Search hits for behaviours carry `lineage` and `later`.
+
+The conflict check now also sees `lineage_decisions`. A recorded decision can set `supersedes: "<card>/<id>"`
+to accept an intended change across cards, which settles the conflict.
+
+## Merge, checks of every decision (052edd9)
+
+- When the service's PR lookup first sees a merge commit, it saves the card's record again, so the stored card
+  gets `merge_commit`.
+- Decisions made with `flow decide` (triage and discuss) are checked for conflicts in the background. So are
+  the plan's answers, when the plan is approved.
+  - A conflict shows as the same `decision_conflict` needs-you item.
+  - Such a decision now carries `check`, `conflicts` and `conflict_details` like a recorded one. They are kept
+    in record.json `checks` with a fingerprint of the decision, so the same decision isn't checked twice.
+
+## What changed lately (GET /api/record/recent)
+
+GET /api/record/recent?repo=&since=&limit= returns:
+
+```
+{repo, cards: [card summary (as in GET /api/record), repos? for a card across repositories],
+ items: [{kind: conflict|decision|change|stale, uid, card, at, question: behaves|looks|feels|rules|null,
+          entity, other?, settles: [behaviour uids], stale_at? (stale only)}],
+ more}
+```
+
+- **Order.** Conflicts come first, whatever their date. Everything else follows newest first, by `at`. Items
+  without a date come last.
+- **Sources.** It reads the store's cards and every card in progress. A card across repositories shows under
+  each of its repositories. `cards` lists only the cards the items name.
+- **`since`** is a date or an ISO time. It leaves out older items, but never conflicts. **`limit`** is 1 to
+  500 (default 100). `more` is true when items were cut. A bad `since` or `limit` returns 400.
+
+What each kind holds:
+- **conflict**:
+  - `entity` is a current decision with a standing conflict.
+  - `other` is the decision it conflicts with: `{uid, card, card_title, question, chosen, why, who, at,
+    status}`.
+  - Each pair appears once.
+- **decision**:
+  - `entity` is a current decision with an answer. Open decisions are left out, and so are decisions that
+    are in a conflict.
+  - `other` is the decision it superseded, when it names one (on this card or another).
+- **change**:
+  - `entity` is the behaviour's index entry, for a behaviour a later card changed or replaced (from lineage).
+  - `other` is the earlier behaviour: `{uid, card, card_title, question, statement, before, after, at,
+    relation, why}`.
+  - `at` is when the link was made.
+  - `settles` is `[later uid, earlier uid]`.
+- **stale**:
+  - `entity` is evidence whose `fresh` is false.
+  - `at` and `stale_at` are when flow first saw it out of date.
+
+Evidence gains `stale_at` everywhere (status, store, API): null while fresh. It is the time flow first saw the
+evidence out of date, because the code moved past the scenario diff it ran on, or past the PR head CI ran on.
+The time is kept in record.json `stale` with what the evidence ran on, so it stays put until the evidence is
+taken again.
+
+CLI: `flow record --recent [--since TIME] [--limit N] [--repo R] [--json]` reads the stores, which include cards
+in progress once their record has been kept. `--json` gives the same shape as the API.
+
+## One behaviour per fact; decisions on what they decide
+
+These changes come from reading a real card's record end to end.
+
+**Facets.**
+- A walkthrough item that shows a criterion is now that criterion's facet. It no longer counts as a behaviour of
+  its own.
+  - Every built item can name its criteria.
+  - Screens, states, waits, copy, existing-user rows and outputs can also attach through the scenario that proves a
+    criterion, or through the rare words they share with it.
+- Each behaviour gains two fields:
+  - `shows: [criterion ids]`: empty for a standalone behaviour, which includes every criterion and finding.
+  - `facets: [ids]`: the items attached to a criterion. It is empty otherwise.
+  - `context: bool`: true for a Feel row (a state, wait or copy line) whose walkthrough item says `criteria: []`
+    and whose scenario proves no criterion. Examples: an inherited sign-in redirect, a loading state the change
+    leaves alone. A context row is around the change, not part of it:
+    - it is neither a facet (`shows` is empty, and no criterion lists it) nor a standalone behaviour;
+    - it is left out of the summary counts and of lineage;
+    - its evidence does not count toward any criterion's status.
+
+    The app shows these rows once, under How it feels. A row from an older walkthrough, with no `criteria` key,
+    still goes under the criterion it shares the most words with.
+  - `why_not: text|null` and `why_not_refs: [evidence ids]`. Every behaviour that is not proven (and not dropped)
+    says why, in the user's words and with no ids. It is built from its evidence (its facets' too):
+    - first, what holds: the first test that holds, by name, "(and N more)";
+    - then each piece that fails, couldn't be tested (with the test report's reason), wasn't confirmed, or "is out
+      of date since the code changed";
+    - a finding adds "a review finding says this can break";
+    - nothing at all reads "No test or check shows it yet".
+
+    `why_not_refs` lists the evidence ids the text speaks of. A proven or dropped behaviour has `why_not: null` and
+    `[]`. On the real proof card, A1 reads: The test "Valid name creates the instance owner and organization" holds
+    (and 4 more); the test "v2 valid submission creates the instance" couldn't be tested: live route redirects to
+    /admin/signup; preview submit returns before the API call.
+- Facets stay in `behaviours` with their own ids, uids, status, evidence and decisions, so chips and links still
+  resolve.
+- A criterion's `evidence` and status include its facets' evidence.
+- `summary.behaviours`, `proven`, `stale` and `threatened` count standalone behaviours only. The real proof card
+  (app/fixtures/record/proof.json) has 8 behaviours. It reads 7 proven of 8, as the app does: A1's extra check X1
+  could not run, and is a fresh "unsure".
+- Lineage links standalone behaviours only. Records saved before this change link as before.
+
+**Decisions.**
+- A walkthrough decision's `about` now means the rows it decides. Each journey stands for the criteria it shows.
+  When that is more than one, only the criteria whose rare words the choice shares are kept. If none match, the
+  items stay as given.
+  - On the proof card: DC1 is about [A2, A3] and DC4 about [A4, A5], not every row.
+- A walkthrough decision that restates a plan decision is folded into it, so it is listed once. The match is mutual
+  best by rare shared words.
+  - The plan decision gains `sources: ["plan", "walkthrough"]` and `also: [{id, source, ref, question, options,
+    chosen, why, precedent}]`, and takes the walkthrough decision's `about`.
+  - The walkthrough id (`walkthrough:DC2`) is no longer a decision of its own. Look it up through `also`.
+- Every decision now carries `sources` (normally `[source]`) and `also` (normally `[]`).
+- A walkthrough decision's `question` is the choice it made: "Change v1 and v2 together, or v1 only?". It no longer
+  reads "Instead of v1 only?".
+
+## Scenario outcomes from the plan's Markdown
+
+A plan scenario that stands as a behaviour of its own (it proves no criterion) takes `after` from its JSON
+`expected`. When the JSON leaves that out, `after` comes from the scenario's `Expected:` line in plan.md. So a
+test named "average" still has an outcome to show.
+
+## Decided before, in `flow plan`
+
+- `flow plan` tells the planning session what related cards decided and built before. This happens when the
+  session starts (in the first prompt), and on each resume (only lines it has not been given yet). The uids it
+  was given are kept in state.json's `stages.plan.decided_before`.
+- It runs flowrecord.decided_before over the card's repositories' stores with the card title plus the ticket
+  title. It keeps up to 5 items:
+  - from other cards whose titles share two content words with it (the app's decidedBefore rule);
+  - each sharing at least two of its words (and two in five);
+  - standing decisions only (current, answered, not replaced by a later card);
+  - standalone behaviours only (not dropped).
+- Each item is one line: "Decided on <card> (<date>): <question> → <chosen> because <why> [uid]", or "Built on
+  <card> (<date>): <statement> [uid]".
+- skills/plan-task follows and cites an earlier answer instead of asking again. When the plan changes one on
+  purpose, the open decision carries `"supersedes": "<card>/<id>"` in plan.md's JSON. Its plan decision then has
+  `supersedes` set, which settles a conflict with that decision as a recorded one does.
+
+## What changed lately (be0a677, 3062b50, 332d0f9)
+
+- **be0a677: proven as the app counts it.**
+  - A behaviour is `proven` only when every piece of its evidence (its facets' too) holds and is fresh, the app's
+    evidenceState rule.
+  - A fresh "unsure" piece leaves it not proven, and a stale piece makes it out of date. Either way it is `built`
+    or `intended`.
+  - The summary gains `stale`.
+  - The real proof card reads 7 of 8: A1's v2 check (X1) couldn't be tested.
+- **3062b50: `context` rows.** Every behaviour carries `context: bool`.
+  - It is true for a Feel row whose walkthrough says `criteria: []` and whose scenario proves no criterion.
+  - Such a row is neither a facet nor a behaviour. It is left out of the counts and lineage, and it adds no
+    evidence to a criterion.
+  - On the proof card: FS6, FS7 and FS12.
+- **332d0f9: `why_not` and `why_not_refs`.**
+  - Every behaviour that isn't proven says why, in plain words with no ids. It names what holds, then what fails,
+    couldn't be tested, wasn't confirmed or is out of date.
+  - `why_not_refs` lists the evidence ids it speaks of.
+  - Both are null and [] for a proven or dropped behaviour.
+- **A doubt counts only against its rows.**
+  - The doc check (`check.doubts`) says which rows each Disputed note or unconfirmed claim is about. A row is about
+    it when the claim, or the unit the note follows, names the row's id, holds its words, or names its test (T3).
+  - The record then holds the doubt against those rows only, with `codex:<part>:doubt`; the rest of the part holds.
+  - On the proof card, Feel's one dispute (a T3 loading row) is about T3's rows FW3, FS9 and FS10. Only A2 loses
+    proven, so the card reads 5 of 7, not 1 of 7. A1 is the other: its v2 check couldn't be tested.
+  - A check from before needs an Update, which only reassembles the page, to gain `doubts`.

@@ -1,0 +1,270 @@
+// A card's end (design.md section 23): the strip under a card's header that merges its PR when GitHub says it can, or
+// marks the card done; the confirm both go through; and the quiet line a done card keeps: what was removed and the
+// space freed, or why a worktree stays, with Delete anyway and Reopen.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { canReopen, endOffer, endWords, isDone, METHOD_LABEL, progressOf, stepWords, type DoneView, type MergeMethod, type MergeReadiness } from '../../../shared/done'
+import { summarize } from '../../../shared/logic'
+import type { StreamLine, TaskStatus, TaskSummary } from '../../../shared/types'
+import { flow, timeAgo } from '../api'
+import { Button } from '../ui/button'
+import { Dot } from '../ui/badge'
+import { cn } from '../ui/cn'
+import { useEscape } from '../ui/escape'
+import type { Toast } from '../starting'
+import type { MenuItem } from '../ui/menu'
+import type { RecordSummary } from '../../../shared/record'
+
+type Ending = Pick<TaskSummary, 'name' | 'kind' | 'title' | 'pr' | 'repos' | 'done'>
+
+/** What a merge check says for the card, asked when the strip shows an open PR. */
+export function useReadiness(name: string, ask: boolean) {
+  const [ready, setReady] = useState<MergeReadiness | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const check = useCallback((fresh = false) => {
+    void flow().mergeCheck(name, fresh).then((r) => {
+      if (r.ok && r.value) {
+        setReady(r.value)
+        setError(null)
+      } else setError(r.error ?? 'GitHub did not answer.')
+    })
+  }, [name])
+  useEffect(() => {
+    if (ask) check()
+  }, [ask, check])
+  return { ready, error, check }
+}
+
+/** The strip under a card's header for its end. It shows only when there is something to do or to know: Merge (when
+ * GitHub says the person can merge now; on a review only then) with Mark done beside it, Mark done on a PR merged or
+ * closed on GitHub, the cleanup's progress, and once done its line with Delete anyway and Reopen. An open PR that
+ * can't merge yet shows nothing here: its review is still the card's work, and Mark done waits in ⋯ (useMarkDone). */
+export function EndStrip({ t, stale, onChanged, toast }: { t: Ending; stale?: boolean; onChanged: () => void; toast: Toast }) {
+  const offer = endOffer(t)
+  const { ready } = useReadiness(t.name, offer.kind === 'open')
+  const [dialog, setDialog] = useState<'merge' | 'done' | 'force' | null>(null)
+  const [reopening, setReopening] = useState(false)
+  const review = t.kind === 'review'
+  const mergeable = Boolean(ready?.ready && (!review || ready.canMerge))
+  if (offer.kind === 'none' || (offer.kind === 'open' && !mergeable)) return null
+  const done = t.done
+  const reopen = async () => {
+    setReopening(true)
+    const r = await flow().reopen(t.name)
+    setReopening(false)
+    if (!r.ok) return toast(r.error ?? 'Flow did not reopen it.', 'error')
+    toast('Reopened. Its worktree comes back when you start work.', 'info')
+    onChanged()
+  }
+  let words: React.ReactNode = null
+  let actions: React.ReactNode = null
+  if (offer.kind === 'done' && done) {
+    const running = stepWords(done)
+    words = running ? <><Dot tone="running" pulse />{running}</>
+      : done.state === 'failed' ? <span className="text-failed">Cleanup stopped: {done.error ?? 'it did not finish'}</span>
+        // How it ended, then what the cleanup did ("Merged 2h ago · Removed the worktree…"): the header's stepper is
+        // all done, so this line says the rest (design.md section 24).
+        : <span className="min-w-0" data-testid="end-line"><span className="text-text">{endWords(t, timeAgo)}</span> · {[done.line, done.kept].filter(Boolean).join('. ')}</span>
+    actions = running ? null : (
+      <>
+        {done.state === 'failed' && <Button size="sm" onClick={() => setDialog('done')} data-testid="done-retry">Try again</Button>}
+        {done.kept && done.canForce && <Button size="sm" onClick={() => setDialog('force')} data-testid="done-force">Delete anyway</Button>}
+        {canReopen(t) && <Button variant="ghost" size="sm" loading={reopening} onClick={() => void reopen()} data-testid="done-reopen">Reopen</Button>}
+      </>
+    )
+  } else if (offer.kind === 'closed') {
+    words = <span>{offer.state === 'merged' ? 'Merged on GitHub.' : 'Closed on GitHub.'} Marking it done removes its worktree and test files; the record stays.</span>
+    actions = <Button variant="default" size="sm" onClick={() => setDialog('done')} data-testid="mark-done">Mark done</Button>
+  } else if (offer.kind === 'open') {
+    // Only Merge is filled: Mark done leaves the PR open, so it is never the strong choice.
+    words = <span>Approved, checks pass, no conflicts.</span>
+    actions = (
+      <>
+        <Button variant="outline" size="sm" onClick={() => setDialog('done')} data-testid="mark-done">Mark done</Button>
+        <Button variant="default" size="sm" onClick={() => setDialog('merge')} data-testid="merge">Merge</Button>
+      </>
+    )
+  }
+  return (
+    <>
+      <div className="mb-3 flex min-h-10 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-surface px-3 py-2 text-[12px] text-muted"
+        data-testid="end-strip" data-offer={offer.kind}>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">{words}</div>
+        {!stale && <div className="flex flex-none items-center gap-2">{actions}</div>}
+      </div>
+      {dialog && <FinishDialog t={t} mode={dialog} onClose={() => setDialog(null)} toast={toast} onFinished={onChanged} />}
+    </>
+  )
+}
+
+/** The card is in Done: its PRs merged or closed, or marked done. */
+export const cardEnded = (s: TaskStatus) => {
+  const t = summarize(s)
+  return Boolean(t && isDone(t))
+}
+
+/** Mark done for a card whose PR is open, in its ⋯ menu (`item`), with the confirm it opens (`dialog`): the confirm
+ * says the PR stays open, and why it can't merge yet. */
+export function useMarkDone(s: TaskStatus | undefined, onChanged: () => void, toast: Toast): { item: MenuItem | null; dialog: React.ReactNode } {
+  const t = useMemo(() => (s ? summarize(s) : null), [s])
+  const [open, setOpen] = useState(false)
+  const item = t && endOffer(t).kind === 'open' ? { label: 'Mark done…', onSelect: () => setOpen(true), testid: 'menu-mark-done' } : null
+  const dialog = open && t ? <FinishDialog t={t} mode="done" onClose={() => setOpen(false)} onFinished={onChanged} toast={toast} /> : null
+  return { item, dialog }
+}
+
+/** A done card's record line asks for nothing: what was open or in conflict when it ended is no one's to settle. */
+export const settledSummary = (sum: RecordSummary): RecordSummary => ({ ...sum, open: 0, conflicts: 0, followed: null })
+
+/** A done card's stage line, "Done · Merged 2h ago"; null on a card not done. */
+export const cardEndLine = (s: TaskStatus): string | null => {
+  const t = summarize(s)
+  return t && isDone(t) ? `Done · ${endWords(t, timeAgo)}` : null
+}
+
+/** A card's strip, from its status. */
+export function CardEnd({ s, ...rest }: { s: TaskStatus; stale?: boolean; onChanged: () => void; toast: Toast }) {
+  const t = useMemo(() => summarize(s), [s])
+  return t ? <EndStrip t={t} {...rest} /> : null
+}
+
+type Run = { label: string; n?: number; of?: number; detail?: string }
+
+/**
+ * The confirm a card's end goes through: Merge (with the method, the PRs in the order they merge), Mark done (saying
+ * the PR stays open when it is), or Delete anyway (what is lost). Once confirmed it shows the work as it goes, then
+ * closes on the result.
+ */
+export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
+  t: Ending
+  mode: 'merge' | 'done' | 'force'
+  onClose: () => void
+  onFinished: () => void
+  toast?: Toast
+}) {
+  const offer = endOffer(t)
+  const open = offer.kind === 'open'
+  const { ready, error: checkError, check } = useReadiness(t.name, false)
+  useEffect(() => {
+    if (open && mode !== 'force') check(true)
+  }, [open, mode, check])
+  const review = t.kind === 'review'
+  const merging = mode === 'merge'
+  const [method, setMethod] = useState<MergeMethod | null>(null)
+  const [run, setRun] = useState<Run | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const live = useRef(true)
+  useEffect(() => () => {
+    live.current = false
+  }, [])
+  useEscape(() => {
+    if (!run) onClose()
+  })
+  const go = async () => {
+    setError(null)
+    setRun({ label: merging ? 'Merging…' : 'Starting…' })
+    let finished: DoneView | null = null
+    let failure: string | null = null
+    const onLine = (l: StreamLine) => {
+      const p = progressOf(l)
+      if (p && 'merging' in p) setRun({ label: `Merging ${p.merging}…` })
+      else if (p && 'merged' in p) setRun({ label: `Merged ${p.merged}` })
+      else if (p && 'label' in p) setRun({ label: `${p.label}…`, n: p.n, of: p.of, detail: p.detail ?? undefined })
+      if (l.type === 'flow' && l.event === 'done' && l.done && typeof l.done === 'object') finished = l.done as DoneView
+      if (l.type === 'flow' && l.event === 'exit' && l.code) failure = lastLine(String(l.error ?? '')) || 'It did not finish.'
+    }
+    const r = merging ? await flow().merge(t.name, method ?? ready?.method ?? null, onLine)
+      : await flow().markDone(t.name, mode === 'force', onLine)
+    if (!live.current) return
+    onFinished()
+    if (!r.ok || failure) {
+      setRun(null)
+      setError(r.error ?? failure)
+      return
+    }
+    const d = finished as DoneView | null
+    const line = (d as { line?: string } | null)?.line
+    toast?.([merging ? 'Merged.' : 'Done.', line, (d as { kept?: string } | null)?.kept].filter(Boolean).join(' '), 'info')
+    onClose()
+  }
+  const checking = open && mode !== 'force' && !ready && !checkError
+  const prs = ready?.prs ?? []
+  const title = mode === 'force' ? 'Delete anyway?' : merging ? 'Merge and finish?' : 'Mark done?'
+  const what = 'Flow then removes its worktree, its branch, its stack and data, and test files. The record stays: behaviours, decisions, findings, the walkthrough, the chat and the evidence.'
+  return (
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !run && onClose()}>
+      <div role="alertdialog" aria-label={title} className="dialog w-[460px] max-w-[calc(100vw-32px)]" data-testid="finish-dialog" data-mode={merging ? 'merge' : mode}>
+        <h2 className="m-0 text-[15px] font-semibold">{title}</h2>
+        <div className="flex flex-col gap-2 text-[13px] text-muted">
+          {mode === 'force' ? (
+            <>
+              <p className="m-0">{t.done?.kept}.</p>
+              <p className="m-0 text-text">Deleting removes that work for good. Nothing else changes: the record stays.</p>
+            </>
+          ) : checking ? (
+            <p className="m-0">Checking whether it can merge…</p>
+          ) : merging ? (
+            <>
+              <p className="m-0">
+                {prs.length > 1 ? `Merges ${prs.map((p) => `${p.repo}#${p.number}`).join(', then ')}` : `Merges ${prs[0] ? `${prs[0].repo}#${prs[0].number}` : 'the PR'}`}{' '}
+                with your GitHub account, as GitHub’s branch rules allow.
+              </p>
+              {(ready?.methods.length ?? 0) > 1 && (
+                <label className="flex items-center gap-2 text-[12px]">
+                  <span>Method</span>
+                  <select className="h-7 rounded-md border border-border bg-surface px-2 text-[12px] text-text" value={method ?? ready?.method ?? ''}
+                    onChange={(e) => setMethod(e.target.value as MergeMethod)} disabled={Boolean(run)} data-testid="merge-method">
+                    {ready!.methods.map((m) => <option key={m} value={m}>{METHOD_LABEL[m]}</option>)}
+                  </select>
+                </label>
+              )}
+              <p className="m-0">{what}</p>
+            </>
+          ) : (
+            <>
+              {open && <p className="m-0 text-text" data-testid="still-open">The PR is still open{ready?.why && !(review && !ready.canMerge) ? `: ${lowerFirst(ready.why)}` : ''}. It stays open on GitHub.</p>}
+              {checkError && open && <p className="m-0">GitHub didn’t say whether it can merge ({checkError}).</p>}
+              <p className="m-0">{what}</p>
+              <p className="m-0">Work not committed or not pushed keeps its worktree; the change says so.</p>
+            </>
+          )}
+          {run && (
+            <div className="flex flex-col gap-1.5 pt-1" data-testid="finish-progress" aria-live="polite">
+              <span className="text-text">{run.label}{run.n ? ` ${run.n} of ${run.of}` : ''}</span>
+              {run.detail && <span className="text-[12px] text-faint" data-testid="finish-detail">{run.detail}</span>}
+              <span className="h-1 overflow-hidden rounded-full bg-hover" aria-hidden>
+                <span className={cn('block h-full rounded-full bg-primary transition-[width] duration-300', !run.n && 'w-1/6 animate-pulse')}
+                  style={run.n && run.of ? { width: `${(run.n / run.of) * 100}%` } : undefined} />
+              </span>
+            </div>
+          )}
+          {error && <p className="m-0 text-failed" data-testid="finish-error">{error}</p>}
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose} disabled={Boolean(run)}>{error ? 'Close' : 'Cancel'}</Button>
+          <Button variant="default" autoFocus loading={Boolean(run)} disabled={checking} onClick={() => void go()} data-testid="finish-ok">
+            {mode === 'force' ? 'Delete anyway' : merging ? 'Merge' : 'Mark done'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1)
+const lastLine = (s: string) => (s.split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? '').replace(/^flow: /, '')
+
+/** Clears the browser pane's profile of each slot a done card gave back, once (the engine is told it is done). */
+export function useClearDoneProfiles(tasks: TaskSummary[] | undefined) {
+  const asked = useRef(new Set<string>())
+  useEffect(() => {
+    for (const t of tasks ?? []) {
+      for (const b of t.done?.browser ?? []) {
+        const key = `${t.name}\u0000${b.stack}\u0000${b.slot}`
+        if (asked.current.has(key)) continue
+        asked.current.add(key)
+        void flow().clearSlotProfile(b.stack, b.slot).then((r) => (r.ok ? flow().doneBrowser(t.name, b.stack, b.slot) : null))
+      }
+    }
+  }, [tasks])
+}
+

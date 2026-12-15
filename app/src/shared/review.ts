@@ -1,0 +1,369 @@
+// Review cards: the one adapter from what flow says about a review task (`flow status --json`, design.md section 8
+// "as built") to what the app shows, and the review board's logic.
+import { runs } from './running'
+import type {
+  Draft,
+  Finding,
+  Followup,
+  FollowupPoint,
+  Phase,
+  PostedComment,
+  PrInfo,
+  PrRef,
+  PrState,
+  TaskStatus,
+  TriageDecision,
+  TriageGroupName
+} from './types'
+
+// ------------------------------------------------------------------------------------------------ the PR
+
+const PR_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/
+
+/** Only GitHub pages leave the app from a PR chip or a review link. */
+export function isGithubUrl(url: unknown): url is string {
+  return typeof url === 'string' && /^https:\/\/github\.com\/[^\s]*$/.test(url)
+}
+
+/** The task's PR as a chip shows it, or null when there is none (or it is not a GitHub URL). */
+export function prRef(pr: PrInfo | string | null | undefined): PrRef | null {
+  const info: PrInfo | null | undefined = typeof pr === 'string' ? { url: pr, title: null } : pr
+  if (!info?.url || !isGithubUrl(info.url)) return null
+  const number = info.number ?? Number(PR_URL.exec(info.url)?.[3] ?? NaN)
+  if (!Number.isFinite(number)) return null
+  const state: PrState | null = info.state && ['open', 'draft', 'merged', 'closed'].includes(info.state) ? info.state : null
+  const ref: PrRef = { url: info.url, number: Number(number), title: info.title ?? null, state }
+  // The details, when flow has them: CI as one state, the review decision, conflicts.
+  const ci = (info.checks as { state?: unknown } | undefined)?.state
+  if (ci === 'passing' || ci === 'failing' || ci === 'running') ref.ci = ci
+  const decision = typeof info.review_decision === 'string' ? info.review_decision.toLowerCase() : null
+  if (decision === 'approved' || decision === 'changes_requested' || decision === 'review_required') ref.review = decision
+  if (info.conflicts) ref.conflicts = true
+  return ref
+}
+
+/** A link to the PR's code at file:line, for when flow gives none. Null without enough to build one. */
+export function codeLink(pr: PrInfo | null | undefined, file: string | null | undefined, line?: number | null): string | null {
+  if (!pr?.url || !file) return null
+  const m = PR_URL.exec(pr.url)
+  const owner = pr.owner ?? m?.[1]
+  const repo = pr.repo ?? m?.[2]
+  if (!owner || !repo) return null
+  const ref = pr.head_sha || pr.head || `refs/pull/${pr.number ?? m?.[3]}/head`
+  return `https://github.com/${owner}/${repo}/blob/${ref}/${file.split('/').map(encodeURIComponent).join('/')}${line ? `#L${line}` : ''}`
+}
+
+// ------------------------------------------------------------------------------------------------ board
+
+// flow's order: the reviews run, you read the walkthrough, triage, then the comments go up and the author answers.
+export const REVIEW_PHASES = ['reviewing', 'ready_to_read', 'triage', 'comments', 'waiting_on_author', 'round'] as const
+export type ReviewPhase = (typeof REVIEW_PHASES)[number]
+
+// A review's column and its page's step: shared/stages.ts (reviewStage).
+
+export const REVIEW_PHASE_LABEL: Record<ReviewPhase, string> = {
+  reviewing: 'Reviewing',
+  ready_to_read: 'Ready to read',
+  triage: 'Findings',
+  comments: 'Comments',
+  waiting_on_author: 'Waiting on author',
+  round: 'New round'
+}
+
+export function isReviewPhase(p: unknown): p is ReviewPhase {
+  return typeof p === 'string' && (REVIEW_PHASES as readonly string[]).includes(p)
+}
+
+/** A review's column. A stop (needs_you) stays where the review is, highlighted, as on the build board. */
+export function reviewColumnOf(phase: Phase | undefined, view?: ReviewView): ReviewPhase {
+  if (view) return view.stage
+  return isReviewPhase(phase) ? phase : 'triage'
+}
+
+// ------------------------------------------------------------------------------------------------ the view
+
+export interface ReviewView {
+  phase: Phase
+  stage: ReviewPhase // where the review is, even during a stop
+  running: boolean
+  pr: PrInfo | null
+  findings: Map<string, Finding>
+  groups: Record<TriageGroupName, string[]>
+  byLikelihood: { likelihood: string; keys: string[] }[] | null
+  triage: { started: boolean; complete: boolean }
+  decisions: Map<string, TriageDecision> // by finding key
+  drafts: Draft[]
+  posted: PostedComment[]
+  toDraft: string[]
+  moved: boolean
+  followup: Followup
+  pages: { name: string; href: string }[]
+  rounds: number
+}
+
+const GROUPS: TriageGroupName[] = ['judgment', 'defect', 'cleanup', 'unsure']
+
+/** flow's finding, with the confirmation's reach and impact under the names the app shows. */
+function normalize(f: Finding): Finding {
+  return {
+    ...f,
+    likelihood: f.likelihood ?? (f.confirmation_reach as Finding['likelihood']) ?? null,
+    likelihood_why: f.likelihood_why ?? f.confirmation_reach_why,
+    impact: f.impact ?? f.confirmation_impact ?? null,
+    impact_why: f.impact_why ?? f.confirmation_impact_why,
+    evidence: f.evidence ?? f.confirmation_evidence
+  }
+}
+
+/**
+ * Where the review is. flow's phase, except that flow reads stale review stages as "reviewing" even when nothing
+ * runs: after the author pushes and after each follow-up round the PR's head has moved past what the reviews saw.
+ * Then the review is waiting on the author, or due a follow-up round.
+ */
+function stageOf(s: TaskStatus, v: Omit<ReviewView, 'stage' | 'phase'>): ReviewPhase {
+  const posted = v.posted.length > 0 || v.drafts.some((d) => d.posted)
+  if (s.phase === 'reviewing' && !v.running && posted) {
+    if (v.followup.author_pushed) return 'round'
+    // After a round: your replies to confirm, and new comments to post with them, are your turn (design.md section 29).
+    return roundWaiting(v) ? 'round' : 'waiting_on_author'
+  }
+  if (isReviewPhase(s.phase)) return s.phase
+  // A test run (Show it working, Prove it) is the person's own ask on the Evidence list: the review stays where it was.
+  if (runs(s).some((r) => r.command !== 'test')) return 'reviewing'
+  if (v.followup.author_pushed) return 'round'
+  if (!v.triage.started) return 'ready_to_read'
+  if (!v.triage.complete) return 'triage'
+  if (v.drafts.some((d) => !d.posted) || v.toDraft.length) return 'comments'
+  return posted ? 'waiting_on_author' : 'ready_to_read'
+}
+
+export function reviewView(s: TaskStatus): ReviewView {
+  const findings = new Map<string, Finding>()
+  for (const f of s.findings?.open ?? []) findings.set(f.key, normalize(f))
+  const groups = { judgment: [], defect: [], cleanup: [], unsure: [] } as Record<TriageGroupName, string[]>
+  let byLikelihood: ReviewView['byLikelihood'] = null
+  for (const g of s.triage?.groups ?? []) {
+    if (!GROUPS.includes(g.name)) continue
+    groups[g.name] = [...g.keys]
+    if (g.name === 'defect' && g.by_likelihood) byLikelihood = g.by_likelihood
+  }
+  const decisions = new Map<string, TriageDecision>()
+  for (const d of s.triage?.decisions ?? []) decisions.set(d.key ?? d.id, d) // newest wins
+  const followup: Followup = {
+    rounds: s.followup?.rounds ?? [],
+    points: s.followup?.points ?? [],
+    author_pushed: Boolean(s.followup?.author_pushed),
+    since: s.followup?.since ?? null,
+    findings: s.followup?.findings ?? [],
+    auto: s.followup?.auto ?? null
+  }
+  const base = {
+    running: runs(s).length > 0,
+    // The author as a login, whether flow gives a login or (with the PR's details) a person.
+    pr: s.pr ? { ...s.pr, author: typeof s.pr.author === 'string' ? s.pr.author : ((s.pr.author as { login?: string } | null)?.login ?? null) } : null,
+    findings,
+    groups,
+    byLikelihood,
+    triage: { started: Boolean(s.triage?.started), complete: Boolean(s.triage?.complete) },
+    decisions,
+    drafts: s.comments?.drafts ?? [],
+    posted: s.comments?.posted ?? [],
+    toDraft: s.comments?.to_draft ?? [],
+    moved: Boolean(s.comments?.pr_moved),
+    followup,
+    pages: s.pages ?? [],
+    rounds: followup.rounds.length
+  }
+  const stage = stageOf(s, base)
+  return { ...base, phase: s.phase ?? stage, stage }
+}
+
+/** Whether Flow checks the author's new commits by itself, and has not yet (lib/flowautoreview.py, `followup.auto`):
+ * the round is then not the person's to start, though they still can. When it runs, the card's run says so. */
+export function autoReviewSoon(f: Pick<Followup, 'auto'>): boolean {
+  const a = f.auto && typeof f.auto === 'object' ? (f.auto as { state?: unknown }) : null
+  return Boolean(a && ['waiting', 'held', 'due'].includes(String(a.state)))
+}
+
+/** After a follow-up round: Claude's replies on your threads not posted yet, or a new comment (a raised finding) not
+ * posted. What keeps the round your turn once the author's push is read. */
+export function roundWaiting(v: Pick<ReviewView, 'followup' | 'drafts' | 'toDraft'>): boolean {
+  const latest = v.followup.rounds.length
+  if (!latest) return false
+  const replies = v.followup.points.some((p) => {
+    const h = p.history.at(-1)
+    return h && h.round === latest && h.reply && !(p.replied ?? []).some((x) => x.round === latest + 1)
+  })
+  return replies || v.drafts.some((d) => !d.posted) || v.toDraft.length > 0
+}
+
+export function pageHref(v: ReviewView, name: string): string | null {
+  return v.pages.find((p) => p.name === name)?.href ?? null
+}
+
+// ------------------------------------------------------------------------------------------------ strip and action
+
+export interface ReviewStep {
+  id: ReviewPhase
+  label: string
+  status: 'pending' | 'running' | 'done'
+  detail: string
+}
+
+export function reviewStrip(v: ReviewView): ReviewStep[] {
+  const at = REVIEW_PHASES.indexOf(v.stage)
+  const { findings: total, left } = triageLeft(v)
+  const unposted = v.drafts.filter((d) => !d.posted).length
+  const posted = v.posted.length || v.drafts.filter((d) => d.posted).length
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
+  const steps: [ReviewPhase, string, string][] = [
+    ['reviewing', 'Review', v.running ? '' : at === 0 && total ? 'out of date' : total ? plural(total, 'finding') : ''],
+    ['ready_to_read', 'Read', ''],
+    // What is left, the review's one count of it.
+    ['triage', 'Findings', left ? `${left} to decide` : ''],
+    ['comments', 'Comments', posted ? `${posted} posted` : unposted ? plural(unposted, 'draft') : ''],
+    ['waiting_on_author', 'Waiting', ''],
+    ['round', `Round ${v.stage === 'round' ? v.rounds + 1 : v.rounds}`, '']
+  ]
+  return steps
+    // Round N shows only once there is one.
+    .filter(([id]) => id !== 'round' || v.rounds > 0 || v.stage === 'round')
+    .map(([id, label, detail]) => {
+      const i = REVIEW_PHASES.indexOf(id)
+      return { id, label, detail: i <= at ? detail : '', status: i < at ? 'done' : i === at ? 'running' : 'pending' }
+    })
+}
+
+/** The step the review is on, in words for the strip ("Triage · 1 to decide"). */
+export function reviewStripDetail(steps: ReviewStep[]): string {
+  const now = steps.find((x) => x.status === 'running')
+  return now ? [now.label, now.detail].filter(Boolean).join(' · ') : ''
+}
+
+/**
+ * The review card's one top-bar action: the action itself. None in triage (each list has its own) and
+ * while waiting on the author (the badge says so); while flow reviews, `reviewSecondary` offers Stop.
+ */
+export type ReviewPrimary =
+  | { kind: 'tab'; label: string; tab: ReviewTab }
+  | { kind: 'action'; label: string; action: 'draft' | 'post' | 'followup' | 'stop' | 'review' | 'replies'; tone?: 'quiet' }
+  | { kind: 'link'; label: string; url: string }
+  | { kind: 'wait'; label: string }
+
+/** `triage` is the Decisions tab (design.md section 19: deciding on findings is deciding); kept as an alias. */
+export type ReviewTab = 'pr' | 'triage' | 'read' | 'comments' | 'followup' | 'decisions' | 'evidence' | 'built' | 'activity' | 'code' | 'conversation'
+
+/**
+ * What is left to draft once triage is applied: the findings raised with no draft yet, and the drafts whose decision
+ * changed or went since they were written. Claude drafts these by itself (ReviewCard), and only these.
+ */
+export function draftsDue(v: ReviewView): { ids: string[]; stale: number[] } {
+  return { ids: v.toDraft, stale: v.drafts.filter((d) => d.stale && !d.posted).map((d) => d.n) }
+}
+
+/** One key per set of drafts due, so drafting starts once for it (a failed attempt waits for Draft again). */
+export function draftsDueKey(v: ReviewView): string {
+  const due = draftsDue(v)
+  return due.ids.length || due.stale.length ? [...due.ids, ...due.stale.map((n) => `#${n}`)].join(' ') : ''
+}
+
+/** Whether Claude is drafting the comments now (`flow comments --draft-only`), as against posting them. */
+export function drafting(s: TaskStatus, v: ReviewView): boolean {
+  if (!runs(s).some((r) => r.command === 'comments')) return false
+  const w = s.working as { command?: string } | null | undefined
+  return w?.command === 'draft-comments' || Boolean(draftsDueKey(v))
+}
+
+/** `held`: drafts the person holds back; they are not counted in Post review (N). */
+export function reviewPrimary(s: TaskStatus, v: ReviewView, held: number[] = []): ReviewPrimary {
+  const none: ReviewPrimary = { kind: 'wait', label: '' }
+  if (v.running) return runs(s)[0]?.command === 'followup' ? { kind: 'wait', label: 'Review what changed' } : none
+  switch (v.stage) {
+    case 'reviewing':
+      return { kind: 'action', label: 'Review again', action: 'review' }
+    case 'ready_to_read':
+      return v.triage.complete ? none : { kind: 'tab', label: 'Go through findings', tab: 'decisions' }
+    case 'triage':
+      return none
+    case 'comments': {
+      // Claude drafts by itself once triage is applied; this is for when that did not finish. Posting waits for it.
+      if (draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
+      const unposted = v.drafts.filter((d) => !d.posted)
+      const n = unposted.filter((d) => !held.includes(d.n)).length
+      if (unposted.length && !n) return none
+      return n ? { kind: 'action', label: `Post review (${n})`, action: 'post' } : none
+    }
+    case 'waiting_on_author':
+      return none
+    case 'round':
+      // The author pushed: the next round reads only what changed. Otherwise the round is read and your replies wait.
+      if (v.followup.author_pushed) return { kind: 'action', label: 'Review what changed', action: 'followup' }
+      if (draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
+      return { kind: 'action', label: 'Post your replies', action: 'replies' }
+  }
+}
+
+/** Stop, beside the primary while flow reviews (an outline button that asks first). */
+export function reviewSecondary(s: TaskStatus, v: ReviewView): { label: string; confirm: string } | null {
+  if (!v.running || runs(s)[0]?.command === 'followup') return null
+  return { label: 'Stop', confirm: 'Stop the review? What it found so far is kept.' }
+}
+
+export function defaultReviewTab(v: ReviewView): ReviewTab {
+  switch (v.stage) {
+    case 'reviewing':
+      return v.followup.points.length && !v.running ? 'followup' : 'read'
+    case 'ready_to_read':
+      return 'read'
+    case 'triage':
+      return 'decisions'
+    case 'comments':
+      return 'comments'
+    default:
+      // Once something is posted, its threads are on Follow-up; Comments only holds what is still to post.
+      return v.followup.points.length || v.stage === 'round' || v.posted.length || v.drafts.some((d) => d.posted) ? 'followup' : 'comments'
+  }
+}
+
+export function reviewProgress(v: ReviewView): number {
+  return REVIEW_PHASES.indexOf(v.stage) / (REVIEW_PHASES.length - 1)
+}
+
+// ------------------------------------------------------------------------------------------------ findings
+
+export function allKeys(v: ReviewView): string[] {
+  return GROUPS.flatMap((g) => v.groups[g])
+}
+
+/** Decided, being discussed (a thread with messages and no decision yet) and not opened. */
+export function triageCounts(v: ReviewView, discussing: ReadonlySet<string> = new Set()) {
+  const keys = allKeys(v)
+  const decided = keys.filter((k) => v.decisions.has(k)).length
+  const inThread = keys.filter((k) => !v.decisions.has(k) && discussing.has(k)).length
+  return { total: keys.length, decided, discussing: inThread, notOpened: keys.length - decided - inThread }
+}
+
+/**
+ * flow's own count of a review's findings, and of those not decided yet: each is decided on its own, nothing by
+ * default. The Findings tab counts one row per problem (shared/findings.ts), which is what the page says once it has
+ * it; this is the count before that, and the strip's.
+ */
+export function triageLeft(v: ReviewView): { findings: number; left: number } {
+  const keys = allKeys(v)
+  return { findings: keys.length, left: keys.filter((k) => !v.decisions.has(k)).length }
+}
+
+export const LIKELIHOOD_LABEL: Record<string, string> = {
+  everyday: 'Likely',
+  realistic: 'Uncommon',
+  contrived: 'Unlikely',
+  unknown: 'Not judged'
+}
+
+// ------------------------------------------------------------------------------------------------ follow-up
+
+export function pointCounts(points: FollowupPoint[]) {
+  const counts: Record<string, number> = {}
+  for (const p of points) counts[p.status] = (counts[p.status] ?? 0) + 1
+  return counts
+}

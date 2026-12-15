@@ -1,0 +1,1346 @@
+{
+ "title": "Export members as CSV",
+ "subtitle": "Branch members-csv",
+ "url": null,
+ "generated": "2026-12-12 10:40",
+ "story": "Admins asked to get their member list out of Acme for audits and HR systems. This change adds Export CSV to the Members page: the export runs in the background, and the admin gets an emailed link that works for 24 hours.",
+ "overview": "### At a glance\n\n**Stakes:** medium, a new public endpoint and a new email are hard to take back.\n\n**Client surface:** 1 new endpoint, 1 changed endpoint, 2 screens, 1 email.\n\n**Platform risk:** low, exports run on the existing background queue with a row limit.\n\n**Database:** 1 new table (member exports), no backfill.\n\n### What this change does\n\n- **Admins can export members:** owners and admins download the member list as a CSV from the Members page, with an emailed link when it is ready.\n- **It runs in the background:** a large organisation's export no longer has to finish while the page is open.\n- **Members see no change:** the button is disabled for people who cannot use it, and says why.\n- **Where it comes from:** ENG-142, asked for by three customers' audit teams.\n",
+ "overviewRaw": "### At a glance\n\n**Stakes:** medium, a new public endpoint and a new email are hard to take back.\n\n**Client surface:** 1 new endpoint, 1 changed endpoint, 2 screens, 1 email.\n\n**Platform risk:** low, exports run on the existing background queue with a row limit.\n\n**Database:** 1 new table (member exports), no backfill.\n\n### What this change does\n\n- **Admins can export members:** owners and admins download the member list as a CSV from the Members page, with an emailed link when it is ready.\n- **It runs in the background:** a large organisation's export no longer has to finish while the page is open.\n- **Members see no change:** the button is disabled for people who cannot use it, and says why.\n- **Where it comes from:** ENG-142, asked for by three customers' audit teams.\n",
+ "overviewCheck": {
+  "claims": 9,
+  "flagged": 0,
+  "unconfirmed": 0,
+  "disputed": 0
+ },
+ "testing": "1. As an owner, open Members, click Export CSV and confirm. You should get the email within a few seconds.\n2. As a member, call `POST /api/members/export`. You should get 403.\n",
+ "sections": [
+  {
+   "id": "surface",
+   "title": "Contract: what users and clients touch",
+   "md": "One new endpoint, one changed response, two screens and one email; no field is removed.\n\n### Inventory\n\n| Surface | Change | Why | Who's affected |\n|---|---|---|---|\n| Members page, Export CSV button | New: a button beside Invite member | the way in for admins | owners and admins |\n| `POST /api/members/export` | New: starts an export, answers 202 with the export | exports run in the background | API clients and scripts |\n| `GET /api/exports/{id}` | Changed values: `kind` can now be `members`, and `rows` is new | the members export reuses the exports resource | scripts that read exports |\n| \"Your member export is ready\" email | New: sent when the file is ready | the admin may have left the page | owners and admins |\n\n### Screens\n\n**An admin exports the member list**\n\nOn /members, owners and admins see Export CSV beside Invite member.\n\n![Before: only Invite member in the header](test-shots/T1-1-before.png)\n\n![After: Export CSV sits beside Invite member](test-shots/T1-2-after.png)\n\nExport CSV opens a dialog that says how many members go out and asks one thing: whether to include deactivated members.\n\n![The dialog states the count and the one choice](test-shots/T1-3-dialog.png)\n\n**When it cannot export**\n\nWith no members, the button is disabled and the page says why.\n\n![Empty: nothing to export, and what to do first](test-shots/T3-1-empty.png)\n\nMembers without the admin role see the button disabled, with a tooltip naming who can export.\n\n![No permission: the tooltip names the roles](test-shots/T4-1-forbidden.png)\n\n### API and other contracts\n\n**New: `POST /api/members/export`**\n\n```http\nPOST /api/members/export\n{ \"include_deactivated\": false }\n\n# Response 202\n{ \"id\": \"exp_8f2k\", \"kind\": \"members\", \"status\": \"queued\", \"rows\": 2400, \"expires_at\": null }\n\n# Errors\n403 {\"error\": \"forbidden\", \"message\": \"Only owners and admins can export members\"}\n409 {\"error\": \"export_running\", \"message\": \"An export is already running for this organisation\"}\n422 {\"error\": \"too_many_rows\", \"message\": \"Exports are limited to 50,000 members\"}\n```\n\nWho can call it: owners and admins of the organisation; API tokens need the `members:read` scope.\n\n| | New: members export | Sibling: invoices export |\n|---|---|---|\n| Route | `POST /api/members/export` | `POST /api/invoices/export` |\n| Answer | 202 with the export | 202 with the export |\n| Row limit | 50,000 | 50,000 |\n| While one runs | 409 `export_running` | queues a second export |\n| Link lifetime | 24 hours | 7 days |\n\n**Changed: `GET /api/exports/{id}`**\n\n**Before:**\n\n```json\n{\n  \"id\": \"exp_1a2b\",\n  \"kind\": \"invoices\",\n  \"status\": \"ready\",\n  \"url\": \"https://files.acme.dev/exp_1a2b.csv\",\n  \"expires_at\": \"2026-12-19T10:00:00Z\"\n}\n```\n\n**After:**\n\n```json\n{\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"ready\",\n  \"rows\": 2400,\n  \"url\": \"https://files.acme.dev/exp_8f2k.csv\",\n  \"expires_at\": \"2026-12-13T10:00:00Z\"\n}\n```\n\nWho can call it: whoever started the export, and owners and admins.\n\n### What changes for existing users\n\n| Situation | Before | After |\n|---|---|---|\n| Scripts that list exports | only `invoices` exports | `members` exports appear too; filter on `kind` |\n| Members without the admin role | no Export button | a disabled button that says who can export |\n| Self-hosted upgrades | nothing to do | one migration adds the exports table; no backfill |\n| Organisations with deactivated members | no export | deactivated members are left out unless the admin ticks the box |\n\n### Outputs\n\nThe email an admin gets when the file is ready:\n\n```text\nSubject: Your member export is ready\n\nHi Ada,\n\nYour export of 2,400 members from Acme is ready. The link works for 24 hours.\n\nDownload members.csv: https://app.acme.dev/exports/exp_8f2k\n\nYou asked for this export on 12 Dec at 10:02.\n```\n",
+   "raw": "One new endpoint, one changed response, two screens and one email; no field is removed.\n\n### Inventory\n\n| Surface | Change | Why | Who's affected |\n|---|---|---|---|\n| Members page, Export CSV button | New: a button beside Invite member | the way in for admins | owners and admins |\n| `POST /api/members/export` | New: starts an export, answers 202 with the export | exports run in the background | API clients and scripts |\n| `GET /api/exports/{id}` | Changed values: `kind` can now be `members`, and `rows` is new | the members export reuses the exports resource | scripts that read exports |\n| \"Your member export is ready\" email | New: sent when the file is ready | the admin may have left the page | owners and admins |\n\n### Screens\n\n**An admin exports the member list**\n\nOn /members, owners and admins see Export CSV beside Invite member.\n\n![Before: only Invite member in the header](test-shots/T1-1-before.png)\n\n![After: Export CSV sits beside Invite member](test-shots/T1-2-after.png)\n\nExport CSV opens a dialog that says how many members go out and asks one thing: whether to include deactivated members.\n\n![The dialog states the count and the one choice](test-shots/T1-3-dialog.png)\n\n**When it cannot export**\n\nWith no members, the button is disabled and the page says why.\n\n![Empty: nothing to export, and what to do first](test-shots/T3-1-empty.png)\n\nMembers without the admin role see the button disabled, with a tooltip naming who can export.\n\n![No permission: the tooltip names the roles](test-shots/T4-1-forbidden.png)\n\n### API and other contracts\n\n**New: `POST /api/members/export`**\n\n```http\nPOST /api/members/export\n{ \"include_deactivated\": false }\n\n# Response 202\n{ \"id\": \"exp_8f2k\", \"kind\": \"members\", \"status\": \"queued\", \"rows\": 2400, \"expires_at\": null }\n\n# Errors\n403 {\"error\": \"forbidden\", \"message\": \"Only owners and admins can export members\"}\n409 {\"error\": \"export_running\", \"message\": \"An export is already running for this organisation\"}\n422 {\"error\": \"too_many_rows\", \"message\": \"Exports are limited to 50,000 members\"}\n```\n\nWho can call it: owners and admins of the organisation; API tokens need the `members:read` scope.\n\n| | New: members export | Sibling: invoices export |\n|---|---|---|\n| Route | `POST /api/members/export` | `POST /api/invoices/export` |\n| Answer | 202 with the export | 202 with the export |\n| Row limit | 50,000 | 50,000 |\n| While one runs | 409 `export_running` | queues a second export |\n| Link lifetime | 24 hours | 7 days |\n\n**Changed: `GET /api/exports/{id}`**\n\n**Before:**\n\n```json\n{\n  \"id\": \"exp_1a2b\",\n  \"kind\": \"invoices\",\n  \"status\": \"ready\",\n  \"url\": \"https://files.acme.dev/exp_1a2b.csv\",\n  \"expires_at\": \"2026-12-19T10:00:00Z\"\n}\n```\n\n**After:**\n\n```json\n{\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"ready\",\n  \"rows\": 2400,\n  \"url\": \"https://files.acme.dev/exp_8f2k.csv\",\n  \"expires_at\": \"2026-12-13T10:00:00Z\"\n}\n```\n\nWho can call it: whoever started the export, and owners and admins.\n\n### What changes for existing users\n\n| Situation | Before | After |\n|---|---|---|\n| Scripts that list exports | only `invoices` exports | `members` exports appear too; filter on `kind` |\n| Members without the admin role | no Export button | a disabled button that says who can export |\n| Self-hosted upgrades | nothing to do | one migration adds the exports table; no backfill |\n| Organisations with deactivated members | no export | deactivated members are left out unless the admin ticks the box |\n\n### Outputs\n\nThe email an admin gets when the file is ready:\n\n```text\nSubject: Your member export is ready\n\nHi Ada,\n\nYour export of 2,400 members from Acme is ready. The link works for 24 hours.\n\nDownload members.csv: https://app.acme.dev/exports/exp_8f2k\n\nYou asked for this export on 12 Dec at 10:02.\n```\n",
+   "check": {
+    "claims": 14,
+    "flagged": 1,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "data": {
+    "part": "surface",
+    "summary": "1 new endpoint, 1 changed endpoint, 2 screens, 1 email",
+    "inventory": [
+     {
+      "id": "I1",
+      "surface": "Members page, Export CSV button",
+      "kind": "screen",
+      "change": "new",
+      "what": "A button beside Invite member",
+      "why": "the way in for admins",
+      "who": "owners and admins",
+      "public": false
+     },
+     {
+      "id": "I2",
+      "surface": "POST /api/members/export",
+      "kind": "endpoint",
+      "change": "new",
+      "what": "Starts an export, answers 202 with the export",
+      "why": "exports run in the background",
+      "who": "API clients and scripts",
+      "public": true
+     },
+     {
+      "id": "I3",
+      "surface": "GET /api/exports/{id}",
+      "kind": "endpoint",
+      "change": "changed",
+      "what": "`kind` can now be `members`, and `rows` is new",
+      "why": "the members export reuses the exports resource",
+      "who": "scripts that read exports",
+      "public": true
+     },
+     {
+      "id": "I4",
+      "surface": "Your member export is ready",
+      "kind": "email",
+      "change": "new",
+      "what": "Sent when the file is ready",
+      "why": "the admin may have left the page",
+      "who": "owners and admins",
+      "public": false
+     }
+    ],
+    "screens": [
+     {
+      "id": "S1",
+      "journey": "An admin exports the member list",
+      "screen": "Members",
+      "change": "changed",
+      "what": "Export CSV beside Invite member",
+      "states": [
+       "default",
+       "after"
+      ],
+      "criteria": [
+       "A3"
+      ],
+      "shots": [
+       {
+        "shot": "test-shots/T1-1-before.png",
+        "caption": "Before: only Invite member in the header",
+        "state": "before"
+       },
+       {
+        "shot": "test-shots/T1-2-after.png",
+        "caption": "After: Export CSV sits beside Invite member",
+        "state": "after"
+       }
+      ]
+     },
+     {
+      "id": "S2",
+      "journey": "An admin exports the member list",
+      "screen": "Export dialog",
+      "change": "new",
+      "what": "States the count and asks about deactivated members",
+      "states": [
+       "default",
+       "loading",
+       "error"
+      ],
+      "criteria": [
+       "A3"
+      ],
+      "shots": [
+       {
+        "shot": "test-shots/T1-3-dialog.png",
+        "caption": "The dialog states the count and the one choice",
+        "state": "default"
+       }
+      ]
+     },
+     {
+      "id": "S3",
+      "journey": "When it cannot export",
+      "screen": "Members, no members",
+      "change": "new",
+      "what": "Disabled button and why",
+      "states": [
+       "empty"
+      ],
+      "criteria": [
+       "A5"
+      ],
+      "shots": [
+       {
+        "shot": "test-shots/T3-1-empty.png",
+        "caption": "Empty: nothing to export, and what to do first",
+        "state": "empty"
+       }
+      ]
+     },
+     {
+      "id": "S4",
+      "journey": "When it cannot export",
+      "screen": "Members, as a member",
+      "change": "new",
+      "what": "Disabled button with a tooltip",
+      "states": [
+       "no permission"
+      ],
+      "criteria": [
+       "A5",
+       "A6"
+      ],
+      "shots": [
+       {
+        "shot": "test-shots/T4-1-forbidden.png",
+        "caption": "No permission: the tooltip names the roles",
+        "state": "no permission"
+       }
+      ]
+     }
+    ],
+    "contracts": [
+     {
+      "id": "C1",
+      "kind": "http",
+      "change": "new",
+      "method": "POST",
+      "path": "/api/members/export",
+      "request": "{\n  \"include_deactivated\": false\n}",
+      "response": "202 {\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"queued\",\n  \"rows\": 2400,\n  \"expires_at\": null\n}",
+      "errors": [
+       {
+        "status": "403",
+        "when": "the caller is not an owner or admin"
+       },
+       {
+        "status": "409",
+        "when": "an export is already running for the organisation"
+       },
+       {
+        "status": "422",
+        "when": "the organisation has more than 50,000 members"
+       }
+      ],
+      "who": "owners and admins; API tokens need the members:read scope",
+      "fields_by_role": [],
+      "sibling": {
+       "name": "POST /api/invoices/export",
+       "shape": "{\"from\", \"to\"}, 202 {export}",
+       "differences": [
+        "answers 409 while an export runs, where invoices queue a second one",
+        "the link lasts 24 hours, not 7 days",
+        "takes include_deactivated instead of a date range"
+       ]
+      },
+      "before": null
+     },
+     {
+      "id": "C2",
+      "kind": "http",
+      "change": "changed",
+      "method": "GET",
+      "path": "/api/exports/{id}",
+      "request": "",
+      "response": "200 {\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"ready\",\n  \"rows\": 2400,\n  \"url\": \"https://files.acme.dev/exp_8f2k.csv\",\n  \"expires_at\": \"2026-12-13T10:00:00Z\"\n}",
+      "errors": [
+       {
+        "status": "404",
+        "when": "the export is not the caller's and they are not an admin"
+       }
+      ],
+      "who": "whoever started the export, and owners and admins",
+      "fields_by_role": [
+       {
+        "field": "url",
+        "roles": [
+         "the export's owner",
+         "Owner",
+         "Admin"
+        ]
+       }
+      ],
+      "sibling": null,
+      "before": {
+       "request": "",
+       "response": "200 {\n  \"id\": \"exp_1a2b\",\n  \"kind\": \"invoices\",\n  \"status\": \"ready\",\n  \"url\": \"https://files.acme.dev/exp_1a2b.csv\",\n  \"expires_at\": \"2026-12-19T10:00:00Z\"\n}",
+       "errors": []
+      }
+     }
+    ],
+    "existing_users": [
+     {
+      "id": "U1",
+      "situation": "Scripts that list exports",
+      "before": "only invoices exports",
+      "after": "members exports appear too; filter on kind"
+     },
+     {
+      "id": "U2",
+      "situation": "Members without the admin role",
+      "before": "no Export button",
+      "after": "a disabled button that says who can export"
+     },
+     {
+      "id": "U3",
+      "situation": "Self-hosted upgrades",
+      "before": "nothing to do",
+      "after": "one migration adds the exports table; no backfill"
+     },
+     {
+      "id": "U4",
+      "situation": "Organisations with deactivated members",
+      "before": "no export",
+      "after": "deactivated members are left out unless the admin ticks the box",
+      "criteria": [
+       "R5"
+      ]
+     }
+    ],
+    "outputs": [
+     {
+      "id": "O1",
+      "kind": "email",
+      "name": "Your member export is ready",
+      "sample": "Subject: Your member export is ready\n\nHi Ada,\n\nYour export of 2,400 members from Acme is ready. The link works for 24 hours.\n\nDownload members.csv: https://app.acme.dev/exports/exp_8f2k\n\nYou asked for this export on 12 Dec at 10:02."
+     }
+    ]
+   }
+  },
+  {
+   "id": "rules",
+   "title": "Rules",
+   "md": "### Who can do what\n\n| Action | Owner | Admin | Member | API token |\n|---|---|---|---|---|\n| Export members | Yes | Yes | No | With members:read |\n\n### Limits\n\n- Up to 50,000 members per export.\n- One export at a time per organisation.\n- Download links last 24 hours.\n",
+   "raw": "### Who can do what\n\n| Action | Owner | Admin | Member | API token |\n|---|---|---|---|---|\n| Export members | Yes | Yes | No | With members:read |\n\n### Limits\n\n- Up to 50,000 members per export.\n- One export at a time per organisation.\n- Download links last 24 hours.\n",
+   "check": {
+    "claims": 7,
+    "flagged": 0,
+    "unconfirmed": 1,
+    "disputed": 0
+   },
+   "data": {
+    "part": "rules",
+    "summary": "2 new, 1 changed: only owners and admins export, one at a time, and links last 24 hours",
+    "rules": [
+     {
+      "id": "R1",
+      "kind": "permission",
+      "change": "new",
+      "statement": "Only owners and admins can export members.",
+      "before": null,
+      "after": "Members see the button disabled, with a tooltip naming who can export.",
+      "evidence": {
+       "scenarios": [
+        "T4"
+       ],
+       "refs": [
+        "api/members/export.ts:18"
+       ]
+      }
+     },
+     {
+      "id": "R2",
+      "kind": "limit",
+      "change": "new",
+      "statement": "An export holds at most 50,000 members.",
+      "before": null,
+      "after": "A larger organisation is told the list is too big to export, and nothing is sent.",
+      "evidence": {
+       "scenarios": [],
+       "refs": [
+        "api/members/export.ts:31"
+       ]
+      }
+     },
+     {
+      "id": "R3",
+      "kind": "limit",
+      "change": "new",
+      "statement": "One export runs at a time per organisation.",
+      "before": null,
+      "after": "A second is refused with \"An export is already running\".",
+      "evidence": {
+       "scenarios": [
+        "T5"
+       ],
+       "refs": [
+        "api/members/export.ts:24"
+       ]
+      }
+     },
+     {
+      "id": "R4",
+      "kind": "limit",
+      "change": "changed",
+      "statement": "A download link lasts 24 hours.",
+      "before": "7 days, as for invoices.",
+      "after": "24 hours, then the file is deleted (not confirmed in the code)",
+      "evidence": {
+       "scenarios": [],
+       "refs": []
+      }
+     },
+     {
+      "id": "R5",
+      "kind": "default",
+      "change": "new",
+      "statement": "Deactivated members are left out by default.",
+      "before": null,
+      "after": "Included only when the admin ticks the box.",
+      "evidence": {
+       "scenarios": [
+        "T1"
+       ],
+       "refs": [
+        "api/members/export.ts:40"
+       ]
+      }
+     },
+     {
+      "id": "R6",
+      "kind": "invariant",
+      "change": "new",
+      "statement": "An export never holds a member from another organisation.",
+      "before": null,
+      "after": "Every read is scoped to the organisation that asked.",
+      "evidence": {
+       "scenarios": [],
+       "refs": [
+        "jobs/members-export.ts:22"
+       ]
+      }
+     },
+     {
+      "id": "R7",
+      "kind": "contract",
+      "change": "new",
+      "statement": "POST /api/members/export refuses a second export with 409, where the invoices export queues it.",
+      "before": null,
+      "after": null,
+      "evidence": {
+       "scenarios": [
+        "T5"
+       ],
+       "refs": []
+      }
+     }
+    ],
+    "permissions": {
+     "roles": [
+      "Owner",
+      "Admin",
+      "Member",
+      "API token"
+     ],
+     "rows": [
+      {
+       "action": "Export members",
+       "cells": {
+        "Owner": "yes",
+        "Admin": "yes",
+        "Member": "no",
+        "API token": "with members:read"
+       }
+      },
+      {
+       "action": "Read an export's link",
+       "cells": {
+        "Owner": "yes",
+        "Admin": "yes",
+        "Member": "their own",
+        "API token": "with members:read (was invoices:read)"
+       }
+      }
+     ]
+    },
+    "states": [
+     {
+      "id": "ST1",
+      "thing": "export",
+      "diagram": "stateDiagram-v2\n  [*] --> Queued\n  Queued --> Running\n  Running --> Ready\n  Running --> Failed\n  state \"Expired (new)\" as Expired\n  Ready --> Expired: after 24 hours\n  Failed --> [*]\n  Expired --> [*]",
+      "moves": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "underneath",
+   "title": "What changed underneath",
+   "md": "1 new table and 1 migration; 1 new route, 1 changed; 1 new job.\n\n### Database\n\n| Change | Object | Before | After |\n|---|---|---|---|\n| New | table `member_exports` | none | `id uuid` primary key, `org_id uuid not null` references organizations, `requested_by uuid not null`, `status text not null default 'queued'`, `rows int`, `file_key text`, `expires_at timestamptz` |\n| New | index `member_exports_org_status_idx` | none | on `member_exports (org_id, status)` |\n| New | constraint `member_exports_status_check` | none | `status` in queued, running, ready, failed, expired |\n\n- **Migration** `db/migrations/20261212_member_exports.sql`: reversible; rolling back drops `member_exports` and its exports with it.\n- No backfill: the table starts empty. No new keys in JSON columns.\n\n### API routes\n\n| Change | Route | What changes | Nearest route |\n|---|---|---|---|\n| New | `POST /api/members/export` | starts an export; 202 with the export, 403 for members, 409 while one runs, 422 over 50,000 members (C1) | `POST /api/invoices/export` |\n| Changed | `GET /api/exports/{id}` | `kind` can be `members`; `rows` is new; `url` only for its owner and admins (C2) | |\n\n### Also underneath\n\n| Area | Change | Why |\n|---|---|---|\n| Jobs | new `members-export` job on the existing exports queue | writes the CSV a page at a time |\n",
+   "raw": "1 new table and 1 migration; 1 new route, 1 changed; 1 new job.\n\n### Database\n\n| Change | Object | Before | After |\n|---|---|---|---|\n| New | table `member_exports` | none | `id uuid` primary key, `org_id uuid not null` references organizations, `requested_by uuid not null`, `status text not null default 'queued'`, `rows int`, `file_key text`, `expires_at timestamptz` |\n| New | index `member_exports_org_status_idx` | none | on `member_exports (org_id, status)` |\n| New | constraint `member_exports_status_check` | none | `status` in queued, running, ready, failed, expired |\n\n- **Migration** `db/migrations/20261212_member_exports.sql`: reversible; rolling back drops `member_exports` and its exports with it.\n- No backfill: the table starts empty. No new keys in JSON columns.\n\n### API routes\n\n| Change | Route | What changes | Nearest route |\n|---|---|---|---|\n| New | `POST /api/members/export` | starts an export; 202 with the export, 403 for members, 409 while one runs, 422 over 50,000 members (C1) | `POST /api/invoices/export` |\n| Changed | `GET /api/exports/{id}` | `kind` can be `members`; `rows` is new; `url` only for its owner and admins (C2) | |\n\n### Also underneath\n\n| Area | Change | Why |\n|---|---|---|\n| Jobs | new `members-export` job on the existing exports queue | writes the CSV a page at a time |\n",
+   "check": {
+    "claims": 9,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "data": {
+    "part": "underneath",
+    "summary": "1 new table and 1 migration; 1 new route, 1 changed; 1 new job",
+    "schema": [
+     {
+      "id": "D1",
+      "object": "table",
+      "name": "member_exports",
+      "change": "new",
+      "before": null,
+      "after": "id uuid primary key, org_id uuid not null references organizations, requested_by uuid not null, status text not null default 'queued', rows int, file_key text, expires_at timestamptz",
+      "criteria": [
+       "A1",
+       "A8"
+      ]
+     },
+     {
+      "id": "D2",
+      "object": "index",
+      "name": "member_exports_org_status_idx",
+      "change": "new",
+      "before": null,
+      "after": "on member_exports (org_id, status)",
+      "criteria": [
+       "A7"
+      ]
+     },
+     {
+      "id": "D3",
+      "object": "constraint",
+      "name": "member_exports_status_check",
+      "change": "new",
+      "before": null,
+      "after": "status in queued, running, ready, failed, expired",
+      "criteria": []
+     }
+    ],
+    "migrations": [
+     {
+      "id": "M1",
+      "name": "db/migrations/20261212_member_exports.sql",
+      "reversible": true,
+      "down": "drops member_exports and its exports with it",
+      "criteria": [
+       "A1"
+      ]
+     }
+    ],
+    "backfills": [],
+    "json_keys": [],
+    "routes": [
+     {
+      "id": "P1",
+      "method": "POST",
+      "path": "/api/members/export",
+      "change": "new",
+      "what": "starts an export; 202 with the export, 403 for members, 409 while one runs, 422 over 50,000 members",
+      "contract": "C1",
+      "sibling": "POST /api/invoices/export",
+      "criteria": [
+       "A1",
+       "A6",
+       "A7"
+      ]
+     },
+     {
+      "id": "P2",
+      "method": "GET",
+      "path": "/api/exports/{id}",
+      "change": "changed",
+      "what": "kind can be members; rows is new; url only for its owner and admins",
+      "contract": "C2",
+      "sibling": null,
+      "criteria": [
+       "A1"
+      ]
+     }
+    ],
+    "also": [
+     {
+      "id": "X1",
+      "area": "jobs",
+      "name": "members-export",
+      "change": "new",
+      "what": "writes the CSV a page at a time, on the existing exports queue",
+      "criteria": [
+       "A1"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "feel",
+   "title": "How it feels",
+   "md": "The export is queued in 0.3 s and the file arrives about 4 s later for 2,400 members.\n",
+   "raw": "The export is queued in 0.3 s and the file arrives about 4 s later for 2,400 members.\n",
+   "check": {
+    "claims": 4,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "data": {
+    "part": "feel",
+    "summary": "Quick to start: queued in 0.3 s; the file arrives about 4 s later, and the page never waits for it",
+    "waits": [
+     {
+      "id": "FW1",
+      "step": "Confirm the export",
+      "ms": 310,
+      "shows": "the dialog closes and a toast says it is being prepared",
+      "scenario": "T1",
+      "slow": false
+     },
+     {
+      "id": "FW2",
+      "step": "Wait for the file",
+      "ms": 3600,
+      "shows": "nothing blocks; the toast stays until the email is sent",
+      "scenario": "T1",
+      "slow": true
+     },
+     {
+      "id": "FW3",
+      "step": "See a failed export",
+      "ms": 1200,
+      "shows": "a red banner with Try again",
+      "scenario": "T2",
+      "slow": false
+     }
+    ],
+    "states": [
+     {
+      "id": "FS1",
+      "state": "loading",
+      "where": "Members, after confirming",
+      "shows": "Preparing your export… You can leave this page.",
+      "scenario": "T2"
+     },
+     {
+      "id": "FS2",
+      "state": "empty",
+      "where": "Members, no members",
+      "shows": "No members to export. Invite people first; they show up here.",
+      "scenario": "T3"
+     },
+     {
+      "id": "FS3",
+      "state": "error",
+      "where": "Members, banner",
+      "shows": "The export failed. Nothing was sent. Try again",
+      "scenario": "T2"
+     },
+     {
+      "id": "FS4",
+      "state": "no permission",
+      "where": "Export CSV, tooltip",
+      "shows": "Only owners and admins can export members",
+      "scenario": "T4"
+     },
+     {
+      "id": "FS5",
+      "state": "expired link",
+      "where": "Download page",
+      "shows": "This link has expired. Start a new export from Members.",
+      "scenario": null
+     }
+    ],
+    "copy": [
+     {
+      "id": "FC1",
+      "where": "Dialog title",
+      "text": "Export 2,400 members"
+     },
+     {
+      "id": "FC2",
+      "where": "Dialog",
+      "text": "A CSV with name, email, role and last active. We'll email you a link when it's ready."
+     },
+     {
+      "id": "FC3",
+      "where": "Email subject",
+      "text": "Your member export is ready"
+     }
+    ]
+   }
+  },
+  {
+   "id": "flows",
+   "title": "Under the hood",
+   "md": "### 1. An export, from the click to the file\n\n```mermaid\nsequenceDiagram\n  autonumber\n  actor Admin\n  participant App as Members page\n  participant API as Acme API\n  participant Jobs as Background jobs\n  participant Files as File storage\n  participant Mail as Email (new)\n  Admin->>App: clicks Export CSV and confirms\n  App->>API: asks for a members export\n  API->>API: checks the role, and that no export is running\n  API->>Jobs: queues the export and answers 202\n  Jobs->>Files: writes members.csv a page at a time\n  Jobs->>Mail: sends the link, valid for 24 hours\n  Mail-->>Admin: Your member export is ready\n```\n\n- The page does not wait: the admin can leave once the export is queued.\n- Both checks happen before anything is queued, so a refused export leaves nothing behind.\n\n**Disputed:** the job reads members 1,000 at a time; Codex found 500 in the job's settings.\n\n### 2. Where an export starts, before and after\n\n**Before:**\n\n```mermaid\nflowchart LR\n  A[Admin] -->|1. asks support| S[Support]\n  S -->|2. runs a script| D[(Members)]\n  S -->|3. emails a file| A\n```\n\n**Now:**\n\n```mermaid\nflowchart LR\n  A[Admin] -->|1. clicks Export CSV| P[Members page]\n  P -->|2. starts an export| J[Background job]:::new\n  J -->|3. emails a link| A\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n### Status changes\n\n```mermaid\nstateDiagram-v2\n  [*] --> queued\n  queued --> running\n  running --> ready\n  running --> failed\n  ready --> expired: after 24 hours\n  failed --> [*]\n  expired --> [*]\n```\n\n### Data\n\n**Schema changes:** one new table for member exports (who asked, status, row count, file, expiry). No backfill; it starts empty.\n\n### Decisions\n\n| Choice | Instead of | Why | Precedent |\n|---|---|---|---|\n| Run in the background and email a link | stream the CSV in the response | 50,000 rows take about 20 s; a request would time out | the invoices export |\n| One export at a time per organisation | queue them all | a double click would make two files and two emails | **exception to the pattern**: invoices queue a second one |\n| Links last 24 hours | 7 days, like invoices | member lists hold personal data | **new pattern** |\n\n### Guarantees\n\n**An export never holds a member from another organisation.** Every read is scoped to the organisation that asked.\n\n**A link stops working after 24 hours.** The file is deleted when it expires.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- The role and the running-export check: `api/members/export.ts:18`\n- The job writes the file a page at a time: `jobs/members-export.ts:31`\n\n</details>\n",
+   "raw": "### 1. An export, from the click to the file\n\n```mermaid\nsequenceDiagram\n  autonumber\n  actor Admin\n  participant App as Members page\n  participant API as Acme API\n  participant Jobs as Background jobs\n  participant Files as File storage\n  participant Mail as Email (new)\n  Admin->>App: clicks Export CSV and confirms\n  App->>API: asks for a members export\n  API->>API: checks the role, and that no export is running\n  API->>Jobs: queues the export and answers 202\n  Jobs->>Files: writes members.csv a page at a time\n  Jobs->>Mail: sends the link, valid for 24 hours\n  Mail-->>Admin: Your member export is ready\n```\n\n- The page does not wait: the admin can leave once the export is queued.\n- Both checks happen before anything is queued, so a refused export leaves nothing behind.\n\n**Disputed:** the job reads members 1,000 at a time; Codex found 500 in the job's settings.\n\n### 2. Where an export starts, before and after\n\n**Before:**\n\n```mermaid\nflowchart LR\n  A[Admin] -->|1. asks support| S[Support]\n  S -->|2. runs a script| D[(Members)]\n  S -->|3. emails a file| A\n```\n\n**Now:**\n\n```mermaid\nflowchart LR\n  A[Admin] -->|1. clicks Export CSV| P[Members page]\n  P -->|2. starts an export| J[Background job]:::new\n  J -->|3. emails a link| A\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n### Status changes\n\n```mermaid\nstateDiagram-v2\n  [*] --> queued\n  queued --> running\n  running --> ready\n  running --> failed\n  ready --> expired: after 24 hours\n  failed --> [*]\n  expired --> [*]\n```\n\n### Data\n\n**Schema changes:** one new table for member exports (who asked, status, row count, file, expiry). No backfill; it starts empty.\n\n### Decisions\n\n| Choice | Instead of | Why | Precedent |\n|---|---|---|---|\n| Run in the background and email a link | stream the CSV in the response | 50,000 rows take about 20 s; a request would time out | the invoices export |\n| One export at a time per organisation | queue them all | a double click would make two files and two emails | **exception to the pattern**: invoices queue a second one |\n| Links last 24 hours | 7 days, like invoices | member lists hold personal data | **new pattern** |\n\n### Guarantees\n\n**An export never holds a member from another organisation.** Every read is scoped to the organisation that asked.\n\n**A link stops working after 24 hours.** The file is deleted when it expires.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- The role and the running-export check: `api/members/export.ts:18`\n- The job writes the file a page at a time: `jobs/members-export.ts:31`\n\n</details>\n",
+   "check": {
+    "claims": 12,
+    "flagged": 1,
+    "unconfirmed": 0,
+    "disputed": 1
+   },
+   "data": {
+    "part": "flows",
+    "journeys": [
+     {
+      "id": "J1",
+      "title": "An export, from the click to the file",
+      "statement": "An admin confirms the export; the API checks the role and that none is running, queues it, and the job writes the file and emails a link.",
+      "before": null,
+      "after": "The export runs in the background and ends in an email.",
+      "criteria": [
+       "A1",
+       "A4"
+      ]
+     },
+     {
+      "id": "J2",
+      "title": "Where an export starts, before and after",
+      "statement": "Admins used to ask support for a file; now they start it themselves from Members.",
+      "before": "Admins asked support, who ran a script.",
+      "after": "Admins click Export CSV.",
+      "criteria": [
+       "A1"
+      ]
+     }
+    ],
+    "decisions": [
+     {
+      "id": "DC1",
+      "choice": "Run in the background and email a link",
+      "instead_of": "stream the CSV in the response",
+      "why": "50,000 rows take about 20 s; a request would time out",
+      "precedent": "the invoices export",
+      "about": [
+       "J1"
+      ]
+     },
+     {
+      "id": "DC2",
+      "choice": "One export at a time per organisation",
+      "instead_of": "queue them all",
+      "why": "a double click would make two files and two emails",
+      "precedent": "**exception to the pattern**: invoices queue a second one",
+      "about": [
+       "J1"
+      ]
+     },
+     {
+      "id": "DC3",
+      "choice": "Links last 24 hours",
+      "instead_of": "7 days, like invoices",
+      "why": "member lists hold personal data",
+      "precedent": "**new pattern**",
+      "about": [
+       "J1"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "risk",
+   "title": "Risks",
+   "md": "### Needs a decision\n\n| Risk | Level | What happens |\n|---|---|---|\n| A member list leaves the product | Needs attention | Anyone with the link can download names and emails for 24 hours. |\n| New table for exports | Low | A new, empty table; the migration takes no lock on existing tables. |\n\n<details>\n<summary>Details: everything else checked</summary>\n\n### Breaking other parts\n\n| Risk | Answer | Evidence | If it goes wrong |\n|---|---|---|---|\n| Permissions | None: reuses the members:read check | `api/members/export.ts:18` | roll back |\n| The invoices export | None: a separate job type | `jobs/members-export.ts:12` | nothing to recover |\n\n### Availability\n\n| Risk | Answer | Evidence | If it goes wrong |\n|---|---|---|---|\n| Background jobs | Low: one export per organisation, a page at a time | `jobs/members-export.ts:31` | pause the job type |\n| Database load | Low: reads use the members index (not confirmed in the code) | `api/members/export.ts:52` | nothing to recover |\n\n</details>\n\n### What nothing checks\n\n- That the file is deleted when its link expires: no automated test covers it.\n",
+   "raw": "### Needs a decision\n\n| Risk | Level | What happens |\n|---|---|---|\n| A member list leaves the product | Needs attention | Anyone with the link can download names and emails for 24 hours. |\n| New table for exports | Low | A new, empty table; the migration takes no lock on existing tables. |\n\n<details>\n<summary>Details: everything else checked</summary>\n\n### Breaking other parts\n\n| Risk | Answer | Evidence | If it goes wrong |\n|---|---|---|---|\n| Permissions | None: reuses the members:read check | `api/members/export.ts:18` | roll back |\n| The invoices export | None: a separate job type | `jobs/members-export.ts:12` | nothing to recover |\n\n### Availability\n\n| Risk | Answer | Evidence | If it goes wrong |\n|---|---|---|---|\n| Background jobs | Low: one export per organisation, a page at a time | `jobs/members-export.ts:31` | pause the job type |\n| Database load | Low: reads use the members index (not confirmed in the code) | `api/members/export.ts:52` | nothing to recover |\n\n</details>\n\n### What nothing checks\n\n- That the file is deleted when its link expires: no automated test covers it.\n",
+   "check": {
+    "claims": 8,
+    "flagged": 0,
+    "unconfirmed": 1,
+    "disputed": 0
+   }
+  },
+  {
+   "id": "raise",
+   "title": "Worth raising",
+   "md": "- **Changes what people rely on:** the invoices export queues a second export, but this one refuses it (\"An export is already running\"). An integrator who wraps both sees two behaviours for one idea. Ask: should both exports agree, and which way? `api/members/export.ts:24`\n- **Reaches outside the feature:** the email goes to whoever asked, even when their role changes before the file is ready. Ask: should the job check the role again before it sends the link? `jobs/members-export.ts:58`\n- **The link lasts 24 hours, not the 7 days invoices give.** Admins used to the invoices link may come back to a dead one. Ask: is 24 hours what the customers asked for? `jobs/members-export.ts:12`\n",
+   "raw": "- **Changes what people rely on:** the invoices export queues a second export, but this one refuses it (\"An export is already running\"). An integrator who wraps both sees two behaviours for one idea. Ask: should both exports agree, and which way? `api/members/export.ts:24`\n- **Reaches outside the feature:** the email goes to whoever asked, even when their role changes before the file is ready. Ask: should the job check the role again before it sends the link? `jobs/members-export.ts:58`\n- **The link lasts 24 hours, not the 7 days invoices give.** Admins used to the invoices link may come back to a dead one. Ask: is 24 hours what the customers asked for? `jobs/members-export.ts:12`\n",
+   "check": {
+    "claims": 3,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   }
+  }
+ ],
+ "reviews": {
+  "summary": "9 reviews; 2 findings fixed, 1 noted",
+  "href": "findings.md"
+ },
+ "versions": null,
+ "followupPages": [],
+ "testingCheck": {
+  "claims": 2,
+  "flagged": 0,
+  "unconfirmed": 0,
+  "disputed": 0
+ },
+ "verify": true,
+ "chapters": [
+  {
+   "id": "G1",
+   "title": "An admin starts an export",
+   "files": [
+    "api/members/export.ts",
+    "web/members/ExportButton.tsx",
+    "web/members/ExportDialog.tsx"
+   ],
+   "md": "The Members page shows Export CSV to owners and admins, and a disabled button with a tooltip to everyone else. The dialog counts the members first, so the admin knows what will leave.\n\n```mermaid\nflowchart LR\n  B[Export CSV] -->|1. opens| D[Dialog]\n  D -->|2. counts members| API[Acme API]\n  D -->|3. confirms| API\n  API -->|4. 202 queued| D\n```\n\nThe API refuses a second export while one runs, before it queues anything (`api/members/export.ts:24`).\n\n<details>\n<summary>Details: what the dialog says in each case</summary>\n\n- With deactivated members: \"Include 12 deactivated members\".\n- Over the limit: the Export button is disabled and says \"Exports are limited to 50,000 members\".\n\n</details>\n\n<details>\n<summary>Where this is in the code</summary>\n\n- The role check: `api/members/export.ts:18`\n- The button and its tooltip: `web/members/ExportButton.tsx:9`\n- The dialog's count: `web/members/ExportDialog.tsx:27`\n\n</details>\n",
+   "raw": "The Members page shows Export CSV to owners and admins, and a disabled button with a tooltip to everyone else. The dialog counts the members first, so the admin knows what will leave.\n\n```mermaid\nflowchart LR\n  B[Export CSV] -->|1. opens| D[Dialog]\n  D -->|2. counts members| API[Acme API]\n  D -->|3. confirms| API\n  API -->|4. 202 queued| D\n```\n\nThe API refuses a second export while one runs, before it queues anything (`api/members/export.ts:24`).\n\n<details>\n<summary>Details: what the dialog says in each case</summary>\n\n- With deactivated members: \"Include 12 deactivated members\".\n- Over the limit: the Export button is disabled and says \"Exports are limited to 50,000 members\".\n\n</details>\n\n<details>\n<summary>Where this is in the code</summary>\n\n- The role check: `api/members/export.ts:18`\n- The button and its tooltip: `web/members/ExportButton.tsx:9`\n- The dialog's count: `web/members/ExportDialog.tsx:27`\n\n</details>\n",
+   "check": {
+    "claims": 5,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   }
+  },
+  {
+   "id": "G2",
+   "title": "The background job and the email",
+   "files": [
+    "jobs/members-export.ts",
+    "emails/export-ready.mjml",
+    "db/migrations/20261212_member_exports.sql"
+   ],
+   "md": "The job writes the CSV a page at a time to file storage, marks the export ready and sends the email. A failure marks it failed and sends nothing.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- Pages of members: `jobs/members-export.ts:31`\n- The email: `emails/export-ready.mjml:1`\n- The new table: `db/migrations/20261212_member_exports.sql:1`\n\n</details>\n",
+   "raw": "The job writes the CSV a page at a time to file storage, marks the export ready and sends the email. A failure marks it failed and sends nothing.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- Pages of members: `jobs/members-export.ts:31`\n- The email: `emails/export-ready.mjml:1`\n- The new table: `db/migrations/20261212_member_exports.sql:1`\n\n</details>\n",
+   "check": {
+    "claims": 5,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   }
+  },
+  {
+   "id": "G3",
+   "title": "Docs changes",
+   "files": [
+    "docs/api/exports.md"
+   ],
+   "md": "The exports API page lists the members export beside the invoices one.\n",
+   "raw": "The exports API page lists the members export beside the invoices one.\n",
+   "check": null
+  }
+ ],
+ "tests": [
+  {
+   "id": "T1",
+   "question": "behaves",
+   "proves": [
+    "A1",
+    "A3",
+    "A4"
+   ],
+   "name": "An admin exports 2,400 members and gets the link",
+   "via": "ui",
+   "result": "pass",
+   "did": "As Ada (owner), opened Members, clicked Export CSV and confirmed.",
+   "expected": "The export is queued at once and the email arrives with a link that downloads members.csv.",
+   "actual": "Queued in 0.3 s; the email arrived 4.2 s later; the file had 2,400 rows.",
+   "screenshots": [
+    "test-shots/T1-2-after.png",
+    "test-shots/T1-3-dialog.png"
+   ],
+   "video": "test-videos/T1.webm",
+   "steps": [
+    {
+     "name": "Open Members",
+     "ms": 420
+    },
+    {
+     "name": "Click Export CSV",
+     "ms": 90
+    },
+    {
+     "name": "Confirm the export",
+     "ms": 310
+    },
+    {
+     "name": "Wait for the file",
+     "ms": 3600
+    },
+    {
+     "name": "Get the email",
+     "ms": 640
+    }
+   ],
+   "states_seen": [
+    "default",
+    "loading",
+    "after"
+   ]
+  },
+  {
+   "id": "T2",
+   "question": "behaves",
+   "proves": [
+    "A2",
+    "A5"
+   ],
+   "name": "An export that fails says so, and can be tried again",
+   "via": "ui",
+   "result": "pass",
+   "did": "Made file storage refuse the write, then exported.",
+   "expected": "The page says the export failed and nothing was sent; Try again starts a new one.",
+   "actual": "The banner showed within 1.2 s; Try again queued a new export.",
+   "screenshots": [
+    "test-shots/T2-1-loading.png",
+    "test-shots/T2-2-error.png"
+   ],
+   "video": null,
+   "steps": [
+    {
+     "name": "Confirm the export",
+     "ms": 300
+    },
+    {
+     "name": "See it fail",
+     "ms": 1200
+    }
+   ],
+   "states_seen": [
+    "loading",
+    "error"
+   ]
+  },
+  {
+   "id": "T3",
+   "question": "feels",
+   "proves": [
+    "A5"
+   ],
+   "name": "An organisation with no members has nothing to export",
+   "via": "ui",
+   "result": "pass",
+   "did": "Opened Members in an empty organisation.",
+   "expected": "The button is disabled and the page says why.",
+   "actual": "As expected.",
+   "screenshots": [
+    "test-shots/T3-1-empty.png"
+   ],
+   "video": null,
+   "states_seen": [
+    "empty"
+   ]
+  },
+  {
+   "id": "T4",
+   "question": "rules",
+   "proves": [
+    "A5",
+    "A6"
+   ],
+   "name": "A member cannot export",
+   "via": "ui+api",
+   "result": "pass",
+   "did": "As Alan (member), hovered Export CSV, then called the endpoint.",
+   "expected": "A tooltip names who can export; the API answers 403.",
+   "actual": "As expected.",
+   "screenshots": [
+    "test-shots/T4-1-forbidden.png"
+   ],
+   "video": null,
+   "states_seen": [
+    "no permission"
+   ]
+  },
+  {
+   "id": "T5",
+   "question": "rules",
+   "proves": [
+    "A7"
+   ],
+   "name": "A second export while one runs is refused",
+   "via": "api",
+   "result": "pass",
+   "did": "Started an export, then another at once.",
+   "expected": "The second answers 409 export_running.",
+   "actual": "The second was refused with the message; one file and one email went out.",
+   "screenshots": [],
+   "video": null,
+   "exchanges": [
+    {
+     "kind": "http",
+     "request": "POST /api/members/export\nAuthorization: Bearer <hidden>\nContent-Type: application/json\n\n{ \"include_deactivated\": false }",
+     "status": 202,
+     "response": "HTTP/1.1 202 Accepted\nContent-Type: application/json\n\n{\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"queued\",\n  \"rows\": 2400,\n  \"expires_at\": null\n}"
+    },
+    {
+     "kind": "http",
+     "request": "POST /api/members/export\nAuthorization: Bearer <hidden>\nContent-Type: application/json\n\n{ \"include_deactivated\": false }",
+     "status": 409,
+     "response": "HTTP/1.1 409 Conflict\nContent-Type: application/json\n\n{\n  \"error\": \"export_running\",\n  \"message\": \"An export is already running for this organisation\"\n}"
+    },
+    {
+     "kind": "http",
+     "request": "GET /api/exports/exp_8f2k\nAuthorization: Bearer <hidden>",
+     "status": 200,
+     "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"ready\",\n  \"rows\": 2400,\n  \"url\": \"https://files.acme.dev/exp_8f2k.csv\",\n  \"expires_at\": \"2026-12-13T10:00:00Z\"\n}"
+    }
+   ]
+  }
+ ],
+ "files": [
+  "api/members/export.ts",
+  "db/migrations/20261212_member_exports.sql",
+  "docs/api/exports.md",
+  "emails/export-ready.mjml",
+  "jobs/members-export.ts",
+  "web/members/ExportButton.tsx",
+  "web/members/ExportDialog.tsx"
+ ],
+ "linkBase": null,
+ "localBase": "file:///work/members-csv/",
+ "linkBases": {},
+ "items": [
+  {
+   "key": "raise:1",
+   "kind": "raise",
+   "part": "raise",
+   "id": "1",
+   "title": "Changes what people rely on:",
+   "quote": "- **Changes what people rely on:** the invoices export queues a second export, but this one refuses it (\"An export is already running\"). An integrator who wraps both sees two behaviours for one idea. Ask: should both exports agree, and which way? `api/members/export.ts:24`"
+  },
+  {
+   "key": "raise:2",
+   "kind": "raise",
+   "part": "raise",
+   "id": "2",
+   "title": "Reaches outside the feature:",
+   "quote": "- **Reaches outside the feature:** the email goes to whoever asked, even when their role changes before the file is ready. Ask: should the job check the role again before it sends the link? `jobs/members-export.ts:58`"
+  },
+  {
+   "key": "raise:3",
+   "kind": "raise",
+   "part": "raise",
+   "id": "3",
+   "title": "The link lasts 24 hours, not the 7 days invoices give.",
+   "quote": "- **The link lasts 24 hours, not the 7 days invoices give.** Admins used to the invoices link may come back to a dead one. Ask: is 24 hours what the customers asked for? `jobs/members-export.ts:12`"
+  },
+  {
+   "key": "disputed:flows:1",
+   "kind": "disputed",
+   "part": "flows",
+   "id": "1",
+   "title": "- Both checks happen before anything is queued, so a refused export leaves nothing behind.",
+   "quote": "**Disputed:** the job reads members 1,000 at a time; Codex found 500 in the job's settings.",
+   "claim": "- Both checks happen before anything is queued, so a refused export leaves nothing behind."
+  },
+  {
+   "key": "surface:I1",
+   "kind": "item",
+   "part": "surface",
+   "id": "I1",
+   "title": "Members page, Export CSV button",
+   "quote": null
+  },
+  {
+   "key": "surface:I2",
+   "kind": "item",
+   "part": "surface",
+   "id": "I2",
+   "title": "POST /api/members/export",
+   "quote": null
+  },
+  {
+   "key": "surface:I3",
+   "kind": "item",
+   "part": "surface",
+   "id": "I3",
+   "title": "GET /api/exports/{id}",
+   "quote": null
+  },
+  {
+   "key": "surface:I4",
+   "kind": "item",
+   "part": "surface",
+   "id": "I4",
+   "title": "Your member export is ready",
+   "quote": null
+  },
+  {
+   "key": "surface:S1",
+   "kind": "item",
+   "part": "surface",
+   "id": "S1",
+   "title": "Members",
+   "quote": null
+  },
+  {
+   "key": "surface:S2",
+   "kind": "item",
+   "part": "surface",
+   "id": "S2",
+   "title": "Export dialog",
+   "quote": null
+  },
+  {
+   "key": "surface:S3",
+   "kind": "item",
+   "part": "surface",
+   "id": "S3",
+   "title": "Members, no members",
+   "quote": null
+  },
+  {
+   "key": "surface:S4",
+   "kind": "item",
+   "part": "surface",
+   "id": "S4",
+   "title": "Members, as a member",
+   "quote": null
+  },
+  {
+   "key": "surface:C1",
+   "kind": "item",
+   "part": "surface",
+   "id": "C1",
+   "title": "/api/members/export",
+   "quote": null
+  },
+  {
+   "key": "surface:C2",
+   "kind": "item",
+   "part": "surface",
+   "id": "C2",
+   "title": "/api/exports/{id}",
+   "quote": null
+  },
+  {
+   "key": "surface:U1",
+   "kind": "item",
+   "part": "surface",
+   "id": "U1",
+   "title": "Scripts that list exports",
+   "quote": null
+  },
+  {
+   "key": "surface:U2",
+   "kind": "item",
+   "part": "surface",
+   "id": "U2",
+   "title": "Members without the admin role",
+   "quote": null
+  },
+  {
+   "key": "surface:U3",
+   "kind": "item",
+   "part": "surface",
+   "id": "U3",
+   "title": "Self-hosted upgrades",
+   "quote": null
+  },
+  {
+   "key": "surface:O1",
+   "kind": "item",
+   "part": "surface",
+   "id": "O1",
+   "title": "Your member export is ready",
+   "quote": null
+  },
+  {
+   "key": "rules:R1",
+   "kind": "item",
+   "part": "rules",
+   "id": "R1",
+   "title": "Only owners and admins can export members.",
+   "quote": null
+  },
+  {
+   "key": "rules:R2",
+   "kind": "item",
+   "part": "rules",
+   "id": "R2",
+   "title": "An export holds at most 50,000 members.",
+   "quote": null
+  },
+  {
+   "key": "rules:R3",
+   "kind": "item",
+   "part": "rules",
+   "id": "R3",
+   "title": "One export runs at a time per organisation.",
+   "quote": null
+  },
+  {
+   "key": "rules:R4",
+   "kind": "item",
+   "part": "rules",
+   "id": "R4",
+   "title": "A download link lasts 24 hours.",
+   "quote": null
+  },
+  {
+   "key": "rules:R5",
+   "kind": "item",
+   "part": "rules",
+   "id": "R5",
+   "title": "Deactivated members are left out by default.",
+   "quote": null
+  },
+  {
+   "key": "rules:R6",
+   "kind": "item",
+   "part": "rules",
+   "id": "R6",
+   "title": "An export never holds a member from another organisation.",
+   "quote": null
+  },
+  {
+   "key": "rules:R7",
+   "kind": "item",
+   "part": "rules",
+   "id": "R7",
+   "title": "POST /api/members/export refuses a second export with 409, where the invoices export queues it.",
+   "quote": null
+  },
+  {
+   "key": "rules:ST1",
+   "kind": "item",
+   "part": "rules",
+   "id": "ST1",
+   "title": "ST1",
+   "quote": null
+  },
+  {
+   "key": "underneath:D1",
+   "kind": "item",
+   "part": "underneath",
+   "id": "D1",
+   "title": "member_exports",
+   "quote": null
+  },
+  {
+   "key": "underneath:D2",
+   "kind": "item",
+   "part": "underneath",
+   "id": "D2",
+   "title": "member_exports_org_status_idx",
+   "quote": null
+  },
+  {
+   "key": "underneath:D3",
+   "kind": "item",
+   "part": "underneath",
+   "id": "D3",
+   "title": "member_exports_status_check",
+   "quote": null
+  },
+  {
+   "key": "underneath:M1",
+   "kind": "item",
+   "part": "underneath",
+   "id": "M1",
+   "title": "db/migrations/20261212_member_exports.sql",
+   "quote": null
+  },
+  {
+   "key": "underneath:P1",
+   "kind": "item",
+   "part": "underneath",
+   "id": "P1",
+   "title": "/api/members/export",
+   "quote": null
+  },
+  {
+   "key": "underneath:P2",
+   "kind": "item",
+   "part": "underneath",
+   "id": "P2",
+   "title": "/api/exports/{id}",
+   "quote": null
+  },
+  {
+   "key": "underneath:X1",
+   "kind": "item",
+   "part": "underneath",
+   "id": "X1",
+   "title": "members-export",
+   "quote": null
+  },
+  {
+   "key": "feel:FW1",
+   "kind": "item",
+   "part": "feel",
+   "id": "FW1",
+   "title": "Confirm the export",
+   "quote": null
+  },
+  {
+   "key": "feel:FW2",
+   "kind": "item",
+   "part": "feel",
+   "id": "FW2",
+   "title": "Wait for the file",
+   "quote": null
+  },
+  {
+   "key": "feel:FW3",
+   "kind": "item",
+   "part": "feel",
+   "id": "FW3",
+   "title": "See a failed export",
+   "quote": null
+  },
+  {
+   "key": "feel:FS1",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS1",
+   "title": "Members, after confirming",
+   "quote": null
+  },
+  {
+   "key": "feel:FS2",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS2",
+   "title": "Members, no members",
+   "quote": null
+  },
+  {
+   "key": "feel:FS3",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS3",
+   "title": "Members, banner",
+   "quote": null
+  },
+  {
+   "key": "feel:FS4",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS4",
+   "title": "Export CSV, tooltip",
+   "quote": null
+  },
+  {
+   "key": "feel:FS5",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS5",
+   "title": "Download page",
+   "quote": null
+  },
+  {
+   "key": "feel:FC1",
+   "kind": "item",
+   "part": "feel",
+   "id": "FC1",
+   "title": "Dialog title",
+   "quote": null
+  },
+  {
+   "key": "feel:FC2",
+   "kind": "item",
+   "part": "feel",
+   "id": "FC2",
+   "title": "Dialog",
+   "quote": null
+  },
+  {
+   "key": "feel:FC3",
+   "kind": "item",
+   "part": "feel",
+   "id": "FC3",
+   "title": "Email subject",
+   "quote": null
+  },
+  {
+   "key": "flows:J1",
+   "kind": "item",
+   "part": "flows",
+   "id": "J1",
+   "title": "An admin confirms the export; the API checks the role and that none is running, queues it, and the job writes the file and emails a link.",
+   "quote": null
+  },
+  {
+   "key": "flows:J2",
+   "kind": "item",
+   "part": "flows",
+   "id": "J2",
+   "title": "Admins used to ask support for a file; now they start it themselves from Members.",
+   "quote": null
+  },
+  {
+   "key": "flows:DC1",
+   "kind": "item",
+   "part": "flows",
+   "id": "DC1",
+   "title": "Run in the background and email a link",
+   "quote": null
+  },
+  {
+   "key": "flows:DC2",
+   "kind": "item",
+   "part": "flows",
+   "id": "DC2",
+   "title": "One export at a time per organisation",
+   "quote": null
+  },
+  {
+   "key": "flows:DC3",
+   "kind": "item",
+   "part": "flows",
+   "id": "DC3",
+   "title": "Links last 24 hours",
+   "quote": null
+  }
+ ]
+}

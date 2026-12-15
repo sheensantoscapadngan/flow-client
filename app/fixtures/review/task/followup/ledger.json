@@ -1,0 +1,55 @@
+{
+ "points": [
+  {
+   "id": "BUG-1",
+   "keys": [
+    "BUG-1|calc.js|2"
+   ],
+   "file": "calc.js",
+   "line": 2,
+   "body": "An empty list makes `average` divide by zero, so new accounts see **NaN** on the dashboard. Could we return 0 (or null and render a dash) when `xs` is empty?",
+   "raised": 0,
+   "status": "partly",
+   "history": [
+    {
+     "status": "partly",
+     "what_changed": "Fixed as asked.",
+     "reason": "The code now does it.",
+     "refs": [
+      "calc.js:1"
+     ],
+     "parts": [
+      "G1"
+     ],
+     "round": 1
+    }
+   ],
+   "thread_url": "https://github.com/acme/app/pull/7#discussion_r100"
+  },
+  {
+   "id": "CDX-1",
+   "keys": [
+    "CDX-1|calc.js|25"
+   ],
+   "file": "calc.js",
+   "line": 25,
+   "body": "This switches rounding from half up to half even (2.5 becomes 2). Is that intended? Customers reconcile monthly reports against these numbers.",
+   "raised": 0,
+   "status": "open",
+   "history": [],
+   "thread_url": "https://github.com/acme/app/pull/7#discussion_r200"
+  },
+  {
+   "id": "IMP-1",
+   "keys": [
+    "IMP-1||"
+   ],
+   "file": null,
+   "line": null,
+   "body": "`reports/monthly.js` and `export.js` still call `average(xs, 2)`. The precision argument is ignored now, so those exports gain two decimals. Update the callers, or keep accepting the argument?",
+   "raised": 0,
+   "status": "open",
+   "history": []
+  }
+ ]
+}

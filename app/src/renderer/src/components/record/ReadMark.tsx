@@ -1,0 +1,335 @@
+// Read marks on a card (design.md section 28): "Mark read" on each behaviour and each decided decision, as GitHub's
+// Viewed is on each file, so the person can go through a change piece by piece. A read item folds to its one line,
+// dimmed, with its status still in view, and opens again on a click. The marks are kept with the card by the engine
+// (GET/POST /api/tasks/<id>/read), each with a hash of what was read: when the item changes, it is unread again and
+// says so. Each tab has its progress, Next unread (or `n`) and Show unread only; the page counts what is left.
+import { ArrowDown } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type HTMLAttributes, type ReactNode } from 'react'
+import { nextUnread, progressLine, readProgress, readState, whatChanged, type ReadItem, type ReadMarks, type ReadProgress, type ReadSeenMap, type ReadState, type ReadTab } from '../../../../shared/readmarks'
+import { couldnt } from '../../../../shared/errors'
+import { flow } from '../../api'
+import { peekFocus, setFocus, watchFocus } from './store'
+import { Checkbox } from '../../ui/checkbox'
+import { cn } from '../../ui/cn'
+
+// ------------------------------------------------------------------------------------------------ the store
+
+interface Entry {
+  /** Null until read; stays null where the engine keeps no marks (older than the route), and nothing offers them. */
+  marks: ReadMarks | null
+  /** What the person saw with each mark, where it was kept: what a changed row says changed. */
+  seen: ReadSeenMap
+  error: string | null
+  /** Read items opened again by a click, this session: they show in full while staying read. */
+  peek: Set<string>
+  unreadOnly: Set<ReadTab>
+  /** Where Next unread was last: the next one is after it. */
+  at: string | null
+}
+
+const entries = new Map<string, Entry>()
+const listeners = new Set<() => void>()
+const changed = (task: string) => {
+  const e = entries.get(task)
+  // A new object each change, so useSyncExternalStore sees it.
+  if (e) entries.set(task, { ...e })
+  listeners.forEach((l) => l())
+}
+const subscribe = (l: () => void) => (listeners.add(l), () => void listeners.delete(l))
+const loading = new Map<string, Promise<void>>()
+
+function entry(task: string): Entry {
+  let e = entries.get(task)
+  if (!e) entries.set(task, (e = { marks: null, seen: {}, error: null, peek: new Set(), unreadOnly: new Set(), at: null }))
+  return e
+}
+
+/** Reads the card's marks: the first time they are wanted, and again when the card opens (`fresh`), so a mark made in
+ * another window shows. */
+function load(task: string, fresh: boolean) {
+  if (loading.has(task) || (!fresh && entries.get(task)?.marks)) return
+  const p = flow().readMarks(task).then((r) => {
+    const e = entry(task)
+    if (r.ok && r.value) {
+      e.marks = r.value.marks
+      e.seen = r.value.seen
+    }
+    changed(task)
+  }, () => {}).finally(() => loading.delete(task))
+  loading.set(task, p)
+}
+
+/** The card's marks, and how to change one. `marks` is null until read, and where the engine keeps none; `fresh` reads
+ * them again (the card's page, as it opens). */
+export function useReadMarks(task: string, fresh = false) {
+  useEffect(() => load(task, fresh), [task, fresh])
+  const e = useSyncExternalStore(subscribe, () => entries.get(task) ?? null)
+  const set = useCallback((item: Pick<ReadItem, 'key' | 'hash' | 'seen'>, read: boolean) => setMark(task, item, read), [task])
+  return { marks: e?.marks ?? null, seen: e?.seen ?? null, error: e?.error ?? null, entry: e, set }
+}
+
+async function setMark(task: string, item: Pick<ReadItem, 'key' | 'hash' | 'seen'>, read: boolean) {
+  const e = entry(task)
+  if (!e.marks) return
+  const before = { marks: e.marks, seen: e.seen }
+  const next = { ...before.marks }
+  const seen = { ...before.seen }
+  delete seen[item.key]
+  if (read) {
+    next[item.key] = item.hash
+    if (item.seen) seen[item.key] = item.seen
+  } else delete next[item.key]
+  e.marks = next
+  e.seen = seen
+  e.error = null
+  e.peek.delete(item.key)
+  changed(task)
+  const r = await flow().markRead(task, item.key, read ? item.hash : null, read ? item.seen ?? null : null)
+  const now = entry(task)
+  if (r.ok && r.value) {
+    now.marks = r.value.marks
+    now.seen = r.value.seen
+  } else {
+    now.marks = before.marks
+    now.seen = before.seen
+    now.error = couldnt(read ? 'keep the mark' : 'take the mark off', r.error)
+  }
+  changed(task)
+}
+
+/** The progress of one card's items: null while the marks are not read, or where the engine keeps none. */
+export function useReadProgress(task: string, items: ReadItem[]): ReadProgress | null {
+  const { marks, seen } = useReadMarks(task)
+  return useMemo(() => (marks ? readProgress(items, marks, seen) : null), [marks, seen, items])
+}
+
+/** Cards in a later review round: there a mark that no longer matches changed in the author's new commits. */
+const inRounds = new Set<string>()
+
+/** Says a card is past its first review round (design.md section 29), so a changed row reads "Changed since your last
+ * round" rather than "since you read it". */
+export function useReadRounds(task: string, on: boolean) {
+  useEffect(() => {
+    if (on === inRounds.has(task)) return
+    if (on) inRounds.add(task)
+    else inRounds.delete(task)
+    changed(task)
+  }, [task, on])
+}
+
+// ------------------------------------------------------------------------------------------------ going to the next unread
+
+/** Asked from outside the tab (the Next panel's note): the tab's bar goes there once it shows. */
+const pendingGo = new Map<string, ReadTab>()
+
+/** Opens where the next unread item is: the tab's bar takes it when it draws (or now, when it is open). */
+export function goToNextUnread(task: string, tab: ReadTab) {
+  pendingGo.set(task, tab)
+  changed(task)
+}
+
+/** Scrolls to the item's row, puts the cursor on it and marks it for a moment; `reveal` shows it first where it is
+ * folded away (+N more, a folded group). Tries for a second while the tab draws. */
+function goTo(key: string, reveal?: (key: string) => void, tries = 30) {
+  const el = document.querySelector<HTMLElement>(`[data-read-key="${CSS.escape(key)}"]`)
+  if (!el || el.hidden) {
+    if (tries === 30) reveal?.(key)
+    if (tries > 0) requestAnimationFrame(() => goTo(key, reveal, tries - 1))
+    return
+  }
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  const focusable = el.matches('[tabindex]') ? el : el.querySelector<HTMLElement>('button, [tabindex]')
+  focusable?.focus({ preventScroll: true })
+  el.dataset.focused = 'true'
+  setTimeout(() => delete el.dataset.focused, 1600)
+}
+
+// ------------------------------------------------------------------------------------------------ one row
+
+export interface ReadRow {
+  state: ReadState
+  /** Read and not opened again: the row shows its one line, dimmed. */
+  collapsed: boolean
+  /** Read, while Show unread only is on. */
+  hidden: boolean
+  /** The row's own attributes: where Next unread finds it, its state for the page's styles (styles.css folds a
+   * `data-read-collapsed` row to its first line), and a click or Enter on a folded row opens it. */
+  props: HTMLAttributes<HTMLElement> & Record<`data-${string}`, string | undefined>
+  /** Opens a folded read row again, keeping it read. */
+  expand: () => void
+  /** Folds a read row opened again back to its line. */
+  fold: () => void
+  /** The Mark read control; null where the engine keeps no marks. */
+  mark: ReactNode
+  /** On a row that changed since it was read: what changed, in a line under it (ChangedLine); else null. */
+  changes: ReactNode
+}
+
+/** A click on a folded row opens it, unless it was on one of its own controls. */
+const onControl = (t: EventTarget) => t instanceof HTMLElement && Boolean(t.closest('button, a, label, input, [role=button]'))
+
+/**
+ * `inside`: the ids of what shows only inside this row (a piece of proof under a behaviour). Opened at the row, or at
+ * one of those, from anywhere (a link, a chip, Next), a read row opens, still read, so what was asked for is in view.
+ */
+export function useReadRow(task: string, item: ReadItem | null, inside?: readonly string[]): ReadRow {
+  const { marks, entry: e, set } = useReadMarks(task)
+  const insideKey = inside?.join('\n') ?? ''
+  useEffect(() => {
+    if (!item) return
+    const ids = new Set([item.id, ...(insideKey ? insideKey.split('\n') : [])])
+    const open = (watching: boolean) => {
+      const id = peekFocus(task)
+      const cur = entry(task)
+      if (!id || !ids.has(id) || cur.peek.has(item.key)) return
+      cur.peek.add(item.key)
+      changed(task)
+      // On a view already open, what was asked for draws only now: ask for it again, so the view goes to it.
+      if (watching && id !== item.id) requestAnimationFrame(() => setFocus(task, id))
+    }
+    open(false)
+    return watchFocus((t) => t === task && open(true))
+  }, [task, item?.key, item?.id, insideKey])
+  const on = Boolean(item && marks)
+  const state: ReadState = item && marks ? readState(marks, item, e?.seen) : 'unread'
+  const peeking = Boolean(item && e?.peek.has(item.key))
+  const collapsed = on && state === 'read' && !peeking
+  const hidden = on && state === 'read' && Boolean(item && e?.unreadOnly.has(item.tab))
+  const expand = useCallback(() => {
+    if (!item) return
+    entry(task).peek.add(item.key)
+    changed(task)
+  }, [task, item])
+  const fold = useCallback(() => {
+    if (!item) return
+    entry(task).peek.delete(item.key)
+    changed(task)
+  }, [task, item])
+  const props: ReadRow['props'] = !on ? {} : {
+    'data-read-key': item!.key,
+    'data-read': state,
+    'data-read-collapsed': collapsed ? '' : undefined,
+    hidden: hidden || undefined,
+    ...(collapsed ? {
+      title: 'Read. Click to open it again.',
+      onClick: (ev) => !onControl(ev.target) && expand(),
+      onKeyDown: (ev) => ev.key === 'Enter' && ev.target === ev.currentTarget && (ev.preventDefault(), expand())
+    } : {})
+  }
+  return {
+    state,
+    collapsed,
+    hidden,
+    props,
+    expand,
+    fold,
+    mark: on ? <ReadMark state={state} onChange={(read) => void set(item!, read)} round={inRounds.has(task)} /> : null,
+    changes: on && state === 'changed' ? <ChangedLine lines={whatChanged(e?.seen[item!.key], item!.seen)} kept={Boolean(e?.seen[item!.key])} round={inRounds.has(task)} /> : null
+  }
+}
+
+/** Why a row read before is unread again: "Changed since you read it", or "… your last round" on a review in a later round. */
+export const changedSince = (round?: boolean) => (round ? 'Changed since your last round' : 'Changed since you read it')
+
+/** What changed on a row since it was read, from what the person saw then: a lead line saying so, then one line each. */
+export function ChangedLine({ lines, kept, round, className }: { lines: string[]; kept: boolean; round?: boolean; className?: string }) {
+  // A row is "changed" only where there is something to say (readState): nothing to say, nothing shown.
+  if (!lines.length) return null
+  return (
+    <div className={cn('mt-1 text-[12px] text-needs', className)} data-testid="read-changes" data-kept={kept}>
+      <div className="font-medium" data-testid="read-changes-lead">{changedSince(round)}:</div>
+      <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+        {lines.map((w, i) => <li key={i} className="m-0">{w}</li>)}
+      </ul>
+    </div>
+  )
+}
+
+/**
+ * "Mark read" → "Read", a real checkbox. A row that changed after it was read says "Mark read again": the control
+ * always says what a click does, and why it is unread again is said over the lines of what changed (ChangedLine).
+ */
+export function ReadMark({ state, onChange, round, className }: { state: ReadState; onChange: (read: boolean) => void; round?: boolean; className?: string }) {
+  const label = state === 'read' ? 'Read' : state === 'changed' ? 'Mark read again' : 'Mark read'
+  return (
+    <label className={cn('inline-flex h-6 flex-none cursor-pointer items-center gap-1.5 rounded-md px-1 text-[12px] whitespace-nowrap select-none transition-colors duration-150 hover:text-text',
+      state === 'read' ? 'text-muted' : state === 'changed' ? 'text-needs' : 'text-muted', className)}
+      data-testid="read-mark" data-state={state} onClick={(ev) => ev.stopPropagation()}>
+      <Checkbox checked={state === 'read'} onChange={(ev) => onChange(ev.currentTarget.checked)}
+        aria-label={state === 'read' ? 'Read: take the mark off' : state === 'changed' ? `${changedSince(round)}: mark read again` : label} />
+      {label}
+    </label>
+  )
+}
+
+// ------------------------------------------------------------------------------------------------ the tab's bar
+
+/**
+ * A tab's progress, "4 of 9 read", with Next unread (also `n`) and Show unread only. `items` in page order; `reveal`
+ * shows an item that is folded away before Next unread goes to it.
+ */
+export function ReadBar({ task, tab, items, reveal, className }: { task: string; tab: ReadTab; items: ReadItem[]; reveal?: (key: string) => void; className?: string }) {
+  const { marks, seen, entry: e, error } = useReadMarks(task)
+  const p = useMemo(() => (marks ? readProgress(items, marks, seen) : null), [marks, seen, items])
+  const revealRef = useRef(reveal)
+  revealRef.current = reveal
+  const next = useCallback(() => {
+    if (!p) return
+    const cur = entry(task)
+    const it = nextUnread(p, items, cur.at)
+    if (!it) return
+    cur.at = it.key
+    goTo(it.key, revealRef.current)
+  }, [p, items, task])
+  // Asked from the Next panel: go there once the marks are read.
+  const asked = pendingGo.get(task) === tab
+  useEffect(() => {
+    if (!asked || !p) return
+    pendingGo.delete(task)
+    entry(task).at = null
+    next()
+  }, [asked, p, task, tab, next])
+  // `n`, anywhere on the tab but a text field: the next unread.
+  useEffect(() => {
+    const key = (ev: KeyboardEvent) => {
+      if (ev.key !== 'n' || ev.metaKey || ev.ctrlKey || ev.altKey || ev.defaultPrevented) return
+      const t = ev.target as HTMLElement | null
+      if (t?.closest?.('input, textarea, select, [contenteditable=true], [role=dialog], [role=alertdialog]')) return
+      ev.preventDefault()
+      next()
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [next])
+  if (!p || !items.length) return null
+  const only = Boolean(e?.unreadOnly.has(tab))
+  const toggle = () => {
+    const cur = entry(task)
+    if (only) cur.unreadOnly.delete(tab)
+    else cur.unreadOnly.add(tab)
+    changed(task)
+  }
+  return (
+    <div className={cn('flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted', className)} data-testid="read-bar" data-tab={tab}>
+      <span className="tabular-nums" data-testid="read-progress" title={p.changed ? `${p.changed} changed since you read ${p.changed === 1 ? 'it' : 'them'}` : undefined}>
+        {progressLine(p)}
+        {p.changed > 0 && <span className="text-needs"> · {p.changed} changed</span>}
+      </span>
+      {p.unread.length > 0 && (
+        <button type="button" onClick={next} data-testid="next-unread" title="Next unread (n)"
+          className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-text underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
+          <ArrowDown className="size-3" aria-hidden />Next unread
+          <kbd className="ml-0.5 rounded border border-border px-1 font-sans text-[10px] text-muted">n</kbd>
+        </button>
+      )}
+      {(p.read > 0 || only) && (
+        <label className="inline-flex cursor-pointer items-center gap-1.5 select-none hover:text-text" data-testid="unread-only">
+          <Checkbox checked={only} onChange={toggle} />
+          Show unread only
+        </label>
+      )}
+      {only && p.unread.length === 0 && <span data-testid="all-read">Everything here is read.</span>}
+      {error && <span className="text-failed" role="alert">{error}</span>}
+    </div>
+  )
+}

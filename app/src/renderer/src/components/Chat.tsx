@@ -1,0 +1,914 @@
+// Every conversation with Claude in the app (the plan session, the discussion, a finding's thread, a review thread)
+// is this one chat. Flow owns the sessions; the chat draws them (src/shared/chat.ts folds the stream into turns) and
+// sends turns. A turn reads as: what the person said and attached; one quiet row for the work ("Worked for 12s ·
+// read 4 files, ran 2 commands"), which opens to the calls; then the answer. Messages typed while Claude works wait
+// in a queue and go out in order; Stop (or Esc) interrupts the turn and the session goes on.
+import { Check, Copy, FileText, Map as MapIcon, RotateCcw, X } from 'lucide-react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
+import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, workSummary, type Attachment, type ChatTurn, type Note, type Step } from '../../../shared/chat'
+import { chatTimeline, dividerText, type ChatSessionName, type TimelineEntry, type TimelineMarks } from '../../../shared/timeline'
+import type { StreamLine } from '../../../shared/types'
+import { answerMessage } from '../../../shared/display'
+import { signedOutText, type SignInTool } from '../../../shared/signins'
+import { runsOn, useOpenMachine } from './Machines'
+import { SignInAgain } from './SignInAgain'
+import { useStickToBottomContext } from 'use-stick-to-bottom'
+import { Conversation, ConversationContent, ConversationEmptyState, ConversationFooter, ConversationScrollButton } from '../ai-elements/conversation'
+import { Message, MessageAction, MessageActions, MessageContent, MessageResponse, type LinkHandler } from '../ai-elements/message'
+import { PromptInput, PromptInputAddFiles, PromptInputAttachments, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, type ComposerFile } from '../ai-elements/prompt-input'
+import { Reasoning } from '../ai-elements/reasoning'
+import { Shimmer } from '../ai-elements/shimmer'
+import { Tool } from '../ai-elements/tool'
+import { fileUrl, flow, timeAgo } from '../api'
+import { prepare } from '../attach'
+import { onComposerFiles } from '../composer'
+import { Button } from '../ui/button'
+import { cn } from '../ui/cn'
+import * as Collapsible from '@radix-ui/react-collapsible'
+import { ChevronRight, Clock } from 'lucide-react'
+
+// ------------------------------------------------------------------------------------------------ session store
+// One store per (task, session) so a turn keeps streaming, and the queue keeps going, when the person switches tabs.
+
+interface Queued {
+  key: string
+  text: string
+  files: Attachment[]
+}
+
+interface Session {
+  task: string
+  session: string
+  lines: StreamLine[]
+  running: boolean
+  finishing: boolean
+  stopping: boolean
+  error: string | null
+  queue: Queued[]
+  /** Set by Stop: the turn ends and the queue goes back to the box instead of going out. */
+  stopped: boolean
+  returned: Queued[]
+  /** The transcript has come back (or failed): an empty session is really empty. */
+  loaded: boolean
+  /** A reload of the transcript is in flight. */
+  reloading?: boolean
+  listeners: Set<() => void>
+  snapshot: Snapshot
+}
+
+interface Snapshot {
+  lines: StreamLine[]
+  running: boolean
+  finishing: boolean
+  stopping: boolean
+  error: string | null
+  queue: Queued[]
+  returned: Queued[]
+  loaded: boolean
+}
+
+const sessions = new Map<string, Session>()
+let keys = 0
+
+function sessionOf(task: string, session: string): Session {
+  const key = `${task}\u0000${session}`
+  let s = sessions.get(key)
+  if (!s) {
+    const snapshot: Snapshot = { lines: [], running: false, finishing: false, stopping: false, error: null, queue: [], returned: [], loaded: false }
+    s = { task, session, lines: [], running: false, finishing: false, stopping: false, error: null, queue: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
+    sessions.set(key, s)
+    const ss = s
+    flow()
+      .transcript(task, session)
+      .then((lines) => {
+        // A turn that started before the transcript arrived streams its own lines; keep those.
+        if (!ss.lines.length && !ss.running) ss.lines = lines
+        ss.loaded = true
+        emit(ss)
+      })
+      .catch(() => ((ss.loaded = true), emit(ss)))
+  }
+  return s
+}
+
+function emit(s: Session) {
+  s.snapshot = { lines: s.lines, running: s.running, finishing: s.finishing, stopping: s.stopping, error: s.error, queue: s.queue, returned: s.returned, loaded: s.loaded }
+  for (const l of s.listeners) l()
+}
+
+/** Runs one streamed call, drawing at most every 30 ms (a timer, so a hidden window still catches up). */
+async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Promise<{ ok: boolean; error?: string }>) {
+  s.running = true
+  s.error = null
+  emit(s)
+  let pending = false
+  const onLine = (l: StreamLine) => {
+    s.lines = [...s.lines, l]
+    if (!pending) {
+      pending = true
+      setTimeout(() => ((pending = false), emit(s)), 30)
+    }
+  }
+  const r = await call(onLine).catch((e) => ({ ok: false, error: String(e?.message ?? e) }))
+  s.running = false
+  s.stopping = false
+  if (!r.ok) s.error = r.error ?? 'The turn did not finish'
+  emit(s)
+  return r
+}
+
+async function runTurn(s: Session, q: Queued) {
+  // The person's words show at once; flow's turn_start for them is folded into this one.
+  s.lines = [...s.lines, { type: 'user_message', text: q.text, at: new Date().toISOString(), attachments: q.files }]
+  s.stopped = false
+  const r = await stream(s, (onLine) => flow().turn(s.task, s.session, q.text, q.files.map((f) => f.id), onLine))
+  if (s.stopped) {
+    // Stopped on purpose: what was queued goes back to the box, to send again or change.
+    s.stopped = false
+    if (s.queue.length) {
+      s.returned = [...s.returned, ...s.queue]
+      s.queue = []
+      emit(s)
+    }
+    return r
+  }
+  const next = s.queue[0]
+  if (next) {
+    s.queue = s.queue.slice(1)
+    void runTurn(s, next)
+  }
+  return r
+}
+
+/** Sends a message, or queues it while a turn runs. */
+export function sendTurn(task: string, session: string, text: string, files: Attachment[] = []) {
+  const s = sessionOf(task, session)
+  const q = { key: `q${keys++}`, text, files }
+  if (s.running) {
+    s.queue = [...s.queue, q]
+    emit(s)
+    return Promise.resolve({ ok: true })
+  }
+  return runTurn(s, q)
+}
+
+/** The queued messages Stop sent back, taken once by the box. */
+function takeReturned(task: string, session: string): Queued[] {
+  const s = sessionOf(task, session)
+  const r = s.returned
+  if (!r.length) return r
+  s.returned = []
+  emit(s)
+  return r
+}
+
+export function unqueue(task: string, session: string, key: string) {
+  const s = sessionOf(task, session)
+  s.queue = s.queue.filter((q) => q.key !== key)
+  emit(s)
+}
+
+export async function stopTurn(task: string, session: string) {
+  const s = sessionOf(task, session)
+  if (s.stopping) return
+  s.stopping = true
+  s.stopped = true
+  emit(s)
+  const r = await flow().stopTurn(task, session)
+  if (!r.ok) {
+    s.stopped = false
+    s.stopping = false
+    s.error = r.error ?? 'Flow did not stop'
+    emit(s)
+  }
+}
+
+/** A session's lines as the app holds them now, for code outside a view (Repair with Claude's close). */
+export const sessionLines = (task: string, session: string) => sessionOf(task, session).lines
+
+/** Forgets what the app holds of a session, for one that starts over (a new Repair with Claude). */
+export function resetSession(task: string, session: string) {
+  const s = sessionOf(task, session)
+  if (s.running) return
+  s.lines = []
+  s.queue = []
+  s.returned = []
+  s.error = null
+  emit(s)
+}
+
+export async function finishSession(task: string, session: 'plan' | 'discuss' | 'stack-init' | 'repair') {
+  const s = sessionOf(task, session)
+  s.finishing = true
+  const r = await stream(s, (onLine) => flow().done(task, session, onLine))
+  s.finishing = false
+  emit(s)
+  return r
+}
+
+/** Ends the session (validates the plan and reviews it, or checks the fixes); it always reads "Done". */
+export function ChatDone({ task, session, onDone }: { task: string; session: 'plan' | 'discuss'; onDone?: () => void }) {
+  const snap = useSession(task, session)
+  const busy = useMemo(() => snap.running || snap.finishing || chatBusy(toChat(snap.lines)), [snap])
+  // Nothing said yet, nothing to end: no standing button.
+  if (!snap.lines.length) return null
+  return (
+    <Button variant="outline" size="sm" disabled={busy} data-testid="chat-done"
+      onClick={() => void finishSession(task, session).then((r) => r.ok && onDone?.())}>
+      {session === 'plan' ? 'Done planning' : 'Done discussing'}
+    </Button>
+  )
+}
+
+/**
+ * Takes the transcript again while nothing is in flight here, so turns made elsewhere (the plan review the primary
+ * button starts, a turn from the terminal) show without a restart. Only a longer transcript replaces what is shown.
+ */
+function reload(s: Session) {
+  if (s.running || s.reloading) return
+  s.reloading = true
+  flow()
+    .transcript(s.task, s.session)
+    .then((lines) => {
+      if (!s.running && lines.length > s.lines.length) {
+        s.lines = lines
+        emit(s)
+      }
+    })
+    .catch(() => {})
+    .finally(() => (s.reloading = false))
+}
+
+/** A session's lines and state, for views that draw it their own way (setting up how a repo runs). */
+export function useChatSession(task: string, session: string) {
+  return useSession(task, session)
+}
+
+function useSession(task: string, session: string) {
+  const s = sessionOf(task, session)
+  useEffect(() => {
+    const again = () => document.visibilityState === 'visible' && reload(s)
+    const timer = setInterval(again, 10_000)
+    window.addEventListener('focus', again)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', again)
+    }
+  }, [s])
+  return useSyncExternalStore(
+    (cb) => (s.listeners.add(cb), () => s.listeners.delete(cb)),
+    () => s.snapshot
+  )
+}
+
+/**
+ * The turns of a transcript, keeping each unchanged turn the same object between renders, so a long transcript only
+ * redraws the turn that is streaming.
+ */
+function useTurns(lines: StreamLine[]): ChatTurn[] {
+  const cache = useRef(new Map<string, { sig: string; turn: ChatTurn }>())
+  return useMemo(() => {
+    const next = new Map<string, { sig: string; turn: ChatTurn }>()
+    const turns = toChat(lines).map((t) => {
+      const last = t.steps[t.steps.length - 1]
+      const sig = [t.state, t.steps.length, last?.type === 'tool' ? last.call.status + (last.call.output?.length ?? 0) : last ? last.text.length + String(last.streaming) : '',
+        t.notes.length, t.error, t.durationMs, t.user?.attachments.length, t.steps.filter((x) => x.type === 'tool' && x.call.status === 'running').length].join('|')
+      const hit = cache.current.get(t.id)
+      const kept = hit && hit.sig === sig ? hit.turn : t
+      next.set(t.id, { sig, turn: kept })
+      return kept
+    })
+    cache.current = next
+    return turns
+  }, [lines])
+}
+
+// ------------------------------------------------------------------------------------------------ view
+
+/** A passage thread's first message without the passage it quotes, which the thread shows above it (InlineAsk). */
+const withoutPassage = (text: string) => text.replace(/^About this passage \(.*?\):\n\n(?:> ?.*\n)+\n/, '')
+
+export interface Pending {
+  message: string
+  nonce: number
+  send: boolean // send at once, or only put it in the box
+}
+
+const sentNonces = new Set<number>()
+const NO_LINES: StreamLine[] = []
+
+/** Where the change's chat moved between planning and discussing: a quiet rule with "Plan approved · 18h ago". */
+function Divider({ label, at }: { label: string; at: number | null }) {
+  return (
+    <div className="flex items-center gap-3 py-1 text-[12px] text-muted" role="separator" data-testid="chat-divider" data-label={label}>
+      <span className="h-px flex-1 bg-border" />
+      <span title={at == null ? undefined : new Date(at).toLocaleString()}>{dividerText(label, at, timeAgo)}</span>
+      <span className="h-px flex-1 bg-border" />
+    </div>
+  )
+}
+const drafts = new Map<string, { text: string; files: (ComposerFile & { id?: string; size?: number })[] }>()
+/** A card's reading column, the same as its head and tabs: 880 wide with 24 px sides. */
+const COLUMN = 'mx-auto w-full max-w-[880px] px-6'
+
+const clock = (t: number | null) => (t == null ? '' : new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))
+const fullTime = (t: number | null) => (t == null ? undefined : new Date(t).toLocaleString())
+
+export function Chat({
+  task,
+  session,
+  title,
+  empty,
+  suggestions = [],
+  pending,
+  links,
+  onLink,
+  bare,
+  closed,
+  aboveComposer,
+  compact,
+  chipsFirst,
+  autoFocus,
+  preface,
+  alongside,
+  placeholder,
+  className
+}: {
+  task: string
+  session: string
+  title?: string
+  empty?: string
+  suggestions?: string[]
+  pending?: Pending | null
+  /** IDs the card knows (finding keys, decision and scenario IDs) and the panel each opens. */
+  links?: Record<string, string>
+  onLink?: LinkHandler
+  /** The page's own chat: no box, no title row; it takes the height it is given and only the transcript scrolls. */
+  bare?: boolean
+  /** The card is finished: the transcript only, no box. */
+  closed?: string
+  /** Pinned just above the box (a thread's decision buttons). */
+  aboveComposer?: ReactNode
+  /** Until something is said, only the box: no empty transcript holding space (a finding's thread). */
+  compact?: boolean
+  /** With `compact`: until something is said, only the suggested questions and "Ask something else", which opens the
+   * box (a finding's thread). It sits flush with the text above it, not centred in its own column. */
+  chipsFirst?: boolean
+  /** The box opens with the cursor in it, so the first key types (Ask about this, a finding's thread). */
+  autoFocus?: boolean
+  /** Put before the first message only, unseen in the box: a highlighted passage, quoted, for its own thread. */
+  preface?: string
+  /** A change's one chat (design.md section 25): the other of its two conversations, shown with this one in the order
+   * they happened, with "Plan approved" and "Changing the plan" between them. Messages still go to `session`. */
+  alongside?: { session: ChatSessionName; marks: TimelineMarks }
+  /** The box's hint instead of "Message Claude" ("What should change in the plan?" while it is being changed). */
+  placeholder?: string
+  className?: string
+}) {
+  const snap = useSession(task, session)
+  const turns = useTurns(snap.lines)
+  const other = useSession(task, alongside?.session ?? session)
+  const otherTurns = useTurns(alongside ? other.lines : NO_LINES)
+  const marksKey = JSON.stringify(alongside?.marks ?? null)
+  const timeline = useMemo(() => (alongside
+    ? chatTimeline(session === 'plan' ? turns : otherTurns, session === 'plan' ? otherTurns : turns, alongside.marks)
+    : null), [turns, otherTurns, session, marksKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  // The card redraws on every status poll; keep these the same so the turns do not.
+  const linksKey = JSON.stringify(links ?? null)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const refs = useMemo(() => links, [linksKey])
+  const onLinkRef = useRef(onLink)
+  onLinkRef.current = onLink
+  const link = useCallback<LinkHandler>((panel, id) => onLinkRef.current?.(panel, id), [])
+  const busy = snap.running || chatBusy(turns)
+  // A turn's files and logs are read from the card's folder; a repository chat has no card.
+  const fileTask = session === 'repo' ? '' : task
+  // What is typed (and attached) stays when the person switches tabs and comes back.
+  const kept = drafts.get(`${task}\u0000${session}`)
+  const [draft, setDraft] = useState(kept?.text ?? '')
+  const [asking, setAsking] = useState(Boolean(autoFocus))
+  const [files, setFiles] = useState<(ComposerFile & { id?: string; size?: number })[]>(kept?.files ?? [])
+  useEffect(() => {
+    const ready = files.filter((f) => f.state === 'ready')
+    if (draft || ready.length) drafts.set(`${task}\u0000${session}`, { text: draft, files: ready })
+    else drafts.delete(`${task}\u0000${session}`)
+  }, [task, session, draft, files])
+  const [dragging, setDragging] = useState(false)
+  const [viewing, setViewing] = useState<{ src: string; name: string } | null>(null)
+  const box = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    if (!pending || sentNonces.has(pending.nonce)) return
+    sentNonces.add(pending.nonce)
+    if (pending.send) void sendTurn(task, session, pending.message)
+    else {
+      setDraft(pending.message)
+      box.current?.focus()
+    }
+  }, [pending, task, session])
+
+  const addFiles = useCallback(
+    (list: File[]) => {
+      for (const f of list) {
+        const key = `f${keys++}`
+        setFiles((fs) => [...fs, { key, name: f.name || 'Pasted file', kind: f.type.startsWith('image/') ? 'image' : 'file', state: 'uploading' }])
+        void (async () => {
+          try {
+            const p = await prepare(f)
+            setFiles((fs) => fs.map((x) => (x.key === key ? { ...x, name: p.name, kind: p.kind, preview: p.preview } : x)))
+            // A repository chat keeps its files itself; a card's chats share the card's.
+            const file = { name: p.name, type: p.type, bytes: p.bytes }
+            const r = await (session === 'repo' ? flow().repoChats.upload(task, file) : flow().upload(task, file))
+            if (!r.ok || !r.value) throw new Error(r.error ?? `${p.name} was not accepted.`)
+            const a = r.value
+            setFiles((fs) => fs.map((x) => (x.key === key ? { ...x, id: a.id, kind: a.kind, size: a.size, state: 'ready' } : x)))
+          } catch (e) {
+            setFiles((fs) => fs.map((x) => (x.key === key ? { ...x, state: 'failed', error: String((e as Error)?.message ?? e) } : x)))
+          }
+        })()
+      }
+      box.current?.focus()
+    },
+    [task, session]
+  )
+
+  // After Stop, the queued messages come back into the box, after what is already there.
+  useEffect(() => {
+    if (!snap.returned.length) return
+    const back = takeReturned(task, session)
+    setDraft((d) => [d.trim(), ...back.map((q) => q.text.trim())].filter(Boolean).join('\n\n'))
+    setFiles((fs) => [...fs, ...back.flatMap((q) => q.files.map((f) => ({ key: `f${keys++}`, id: f.id, name: f.name, kind: f.kind, size: f.size, preview: f.preview, state: 'ready' as const })))])
+    box.current?.focus()
+  }, [snap.returned, task, session])
+
+  // Files the card offers this chat ("Comment on this screen" in the browser pane) join the composer.
+  // A screenshot from the browser pane lands here with the cursor in the box, asking what is wrong with it: the
+  // button's result in plain sight (what "Comment on this screen" did was not clear).
+  const [shotHint, setShotHint] = useState(false)
+  useEffect(() => (bare ? onComposerFiles(task, (list) => {
+    addFiles(list)
+    setShotHint(true)
+    requestAnimationFrame(() => box.current?.focus())
+  }) : undefined), [bare, task, addFiles])
+
+  const uploading = files.some((f) => f.state === 'uploading')
+  const failed = files.find((f) => f.state === 'failed')
+  const canSend = !snap.finishing && !uploading && !failed && Boolean(draft.trim() || files.length)
+  const send = (text = draft) => {
+    const t = text.trim()
+    if (snap.finishing || uploading || failed || (!t && !files.length)) return
+    const sent: Attachment[] = files.map((f) => ({ id: f.id!, name: f.name, kind: f.kind, size: f.size, preview: f.preview }))
+    setDraft('')
+    setFiles([])
+    void sendTurn(task, session, preface && !snap.lines.length ? preface + t : t, sent)
+  }
+  const stop = () => void stopTurn(task, session)
+  // Try again on a failed turn sends what the person said, as they said it, once more.
+  const retry = useCallback((t: ChatTurn) => void (t.user && sendTurn(task, session, t.user.text, t.user.attachments)), [task, session])
+  // A failure is old news once a later turn has answered: it is not shown.
+  const answered = turns.findLastIndex((t) => t.state === 'done')
+
+  // Esc stops the turn from anywhere in the chat, not only the box.
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = root.current
+    if (!el) return
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && busy && !viewing && el.contains(document.activeElement)) stop()
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  })
+
+  const drop = (e: DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return
+    e.preventDefault()
+    setDragging(false)
+    if (e.dataTransfer.files.length) addFiles([...e.dataTransfer.files])
+  }
+
+  const chipsOnly = Boolean(compact && chipsFirst && !turns.length && !asking && !draft && !files.length && suggestions.length && !snap.queue.length)
+  // "Ask something else" opens the box with the cursor in it; so does a chat that opens to be typed in.
+  useEffect(() => void (asking && box.current?.focus({ preventScroll: Boolean(autoFocus) })), [asking, autoFocus])
+  const reason = snap.finishing
+    ? session === 'plan' ? 'Wait for the plan review to finish.' : 'Wait for the check to finish.'
+    : uploading ? 'Waiting for the attachments to upload…'
+    : failed ? `${failed.error ?? `${failed.name} was not accepted.`} Remove it to send.`
+    : null
+
+  return (
+    <div
+      ref={root}
+      className={cn('convo relative flex flex-col overflow-hidden', bare ? 'bare min-h-0 flex-1 bg-bg [--chat-bg:var(--bg)]' : 'rounded-[var(--radius)] border border-border bg-surface', className)}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault()
+          setDragging(true)
+        }
+      }}
+      onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setDragging(false)}
+      onDrop={drop}
+      data-testid="chat"
+      data-busy={busy}
+    >
+      {title && !bare && (
+        <div className="flex h-11 shrink-0 items-center border-b border-border px-3.5">
+          <strong className="text-[13px] font-medium">{title}</strong>
+        </div>
+      )}
+      <Conversation className="flex flex-col">
+        <FollowLatest turns={turns} />
+        {/* A grid, so the scroller's 100% height has a size to fill even in a panel that grows with its words: without
+            it a long thread ran on under the box, its last answer or failure out of sight. */}
+        <div className={cn('relative grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', compact && !turns.length && 'hidden')}>
+        {/* In a card the chat is the page's reading column, edge to edge with the tabs. */}
+        <ConversationContent className={bare ? COLUMN : 'mx-auto w-full max-w-[760px]'}>
+          {!turns.length && !timeline?.length && <ConversationEmptyState className="py-16" description={empty ?? 'Nothing said yet.'} />}
+          {(timeline ?? turns.map((turn): TimelineEntry => ({ kind: 'turn', turn, session: session as ChatSessionName }))).map((e) => {
+            if (e.kind === 'divider') return <Divider key={e.id} label={e.label} at={e.at} />
+            // The other conversation's turns are history here: read, never answered again.
+            if (e.session !== session)
+              return <Turn key={`${e.session}-${e.turn.id}`} t={e.turn} task={fileTask} links={refs} onLink={link} last={false} onView={setViewing}
+                failure={e.turn.state === 'failed' ? 'shown' : undefined} />
+            const t = e.turn
+            const i = turns.indexOf(t)
+            return (
+              <Turn key={t.id} t={t} task={fileTask} links={refs} onLink={link} last={i === turns.length - 1} onView={setViewing}
+                failure={t.state !== 'failed' ? undefined : i < answered ? 'stale' : i === turns.length - 1 ? 'latest' : 'shown'} onRetry={retry} />
+            )
+          })}
+          {snap.error && <p className="m-0 text-[12px] text-failed" data-testid="chat-error">{snap.error}</p>}
+        </ConversationContent>
+        </div>
+
+      {closed ? (
+        <ConversationFooter className={cn(bare ? 'pb-4' : 'px-5 pb-3')}>
+          <ConversationScrollButton />
+          <p className={cn('m-0 text-[12px] text-muted', bare && COLUMN)} data-testid="chat-closed">{closed}</p>
+        </ConversationFooter>
+      ) : (
+      <ConversationFooter className={cn(bare ? 'pb-4' : chipsFirst ? 'pb-1' : 'px-5 pb-3')}>
+        <ConversationScrollButton />
+        <div className={bare ? COLUMN : chipsFirst ? 'w-full' : 'mx-auto w-full max-w-[720px]'}>
+          {aboveComposer}
+          {!turns.length && suggestions.length > 0 && (
+            <div className={cn('flex flex-wrap gap-1.5', !chipsOnly && 'mb-2')} data-testid="chat-suggestions">
+              {suggestions.map((q) => (
+                <button key={q} type="button" className="chip" onClick={() => send(q)}>{q}</button>
+              ))}
+              {chipsOnly && (
+                <button type="button" className="chip" onClick={() => setAsking(true)} data-testid="chat-ask-own">Ask something else</button>
+              )}
+            </div>
+          )}
+          {!chipsOnly && (
+          <PromptInput>
+            {/* Queued messages wait inside the box, in the order they go. */}
+            {snap.queue.length > 0 && (
+              <div className="flex flex-col gap-0.5 px-2 pt-2" data-testid="queue">
+                {snap.queue.map((q) => (
+                  <div key={q.key} className="group/q flex h-7 min-w-0 items-center gap-2 rounded-md bg-surface-2 pr-1 pl-2 text-[12px]" data-testid="queued">
+                    <Clock className="size-3 shrink-0 text-muted" aria-label="Queued" />
+                    <span className="min-w-0 flex-1 truncate text-text">{q.text || q.files.map((f) => f.name).join(', ')}</span>
+                    {q.files.length > 0 && <span className="shrink-0 text-muted">{q.files.length === 1 ? '1 file' : `${q.files.length} files`}</span>}
+                    <button type="button" aria-label="Remove from the queue" onClick={() => unqueue(task, session, q.key)}
+                      className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-faint hover:bg-hover hover:text-text [&_svg]:size-3">
+                      <X />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <PromptInputAttachments files={files} onRemove={(k) => setFiles((fs) => fs.filter((f) => f.key !== k))}
+              onOpen={(f) => f.preview && setViewing({ src: f.preview, name: f.name })} />
+            <PromptInputTextarea
+              inputRef={box}
+              value={draft}
+              onChange={setDraft}
+              onSubmit={() => send()}
+              onStop={stop}
+              busy={busy}
+              onPasteFiles={addFiles}
+              onRemoveLast={files.length ? () => setFiles((fs) => fs.slice(0, -1)) : undefined}
+              disabled={snap.finishing}
+              placeholder={shotHint && files.length ? 'Say what’s wrong with this screen, or what to change' : busy ? 'Queue a message' : placeholder ?? 'Message Flow'}
+            />
+            <PromptInputFooter>
+              <PromptInputAddFiles onFiles={addFiles} disabled={snap.finishing} />
+              <span className={cn('min-w-0 flex-1 truncate px-1 text-[11px]', failed ? 'text-failed' : 'text-muted', !reason && 'text-right')} data-testid="composer-note">
+                {reason ?? (busy ? 'Esc to stop' : '')}
+              </span>
+              <PromptInputSubmit busy={busy} canSend={canSend} onSend={() => send()} onStop={stop} stopping={snap.stopping} />
+            </PromptInputFooter>
+          </PromptInput>
+          )}
+        </div>
+      </ConversationFooter>
+      )}
+      </Conversation>
+
+      {dragging && (
+        <div className="pointer-events-none absolute inset-1 flex items-center justify-center rounded-[calc(var(--radius)-2px)] bg-bg/85 text-[13px] text-text ring-2 ring-ring/60">
+          Drop to attach
+        </div>
+      )}
+      {viewing && <Lightbox {...viewing} onClose={() => setViewing(null)} />}
+    </div>
+  )
+}
+
+/** The chat as it was, without a box: the card being made. */
+export function Transcript({ lines, empty }: { lines: StreamLine[]; empty?: string }) {
+  const turns = useTurns(lines)
+  return (
+    <div className="convo relative flex flex-col overflow-hidden rounded-[var(--radius)] border border-border bg-surface" data-testid="chat">
+      <Conversation>
+        <ConversationContent className="mx-auto w-full max-w-[760px]">
+          {!turns.length && <ConversationEmptyState className="py-16" description={empty} />}
+          {turns.map((t, i) => <Turn key={t.id} t={t} task="" last={i === turns.length - 1} onView={() => {}} />)}
+        </ConversationContent>
+        <ConversationScrollButton />
+      </Conversation>
+    </div>
+  )
+}
+
+/**
+ * A new turn brings the conversation to its foot, so what Claude says next, or why it failed, never lands under the
+ * box out of sight; reading further up between turns is left alone.
+ */
+function FollowLatest({ turns }: { turns: ChatTurn[] }) {
+  const { scrollToBottom } = useStickToBottomContext()
+  const last = turns[turns.length - 1]?.id
+  const seen = useRef(last)
+  useEffect(() => {
+    if (last === seen.current) return
+    seen.current = last
+    void scrollToBottom()
+  }, [last, scrollToBottom])
+  return null
+}
+
+// ------------------------------------------------------------------------------------------------ a turn
+
+const Turn = memo(function Turn({ t, task, links, onLink, last, onView, failure, onRetry }: {
+  t: ChatTurn
+  task: string
+  links?: Record<string, string>
+  onLink?: LinkHandler
+  last: boolean
+  onView: (v: { src: string; name: string }) => void
+  /** A failed turn: the latest one (it offers Try again), an earlier one, or one a later answer made stale (hidden). */
+  failure?: 'latest' | 'shown' | 'stale'
+  onRetry?: (t: ChatTurn) => void
+}) {
+  const { work, answer } = splitTurn(t)
+  const running = t.state === 'running'
+  const showWork = work.length > 0 || (running && !answer.length)
+  const failed = t.state === 'failed' && failure !== 'stale'
+  return (
+    <div className="flex flex-col gap-2" data-testid="turn" data-state={t.state}>
+      {t.user && <UserMessage text={withoutPassage(t.user.text)} files={t.user.attachments} at={t.startedAt} task={task} onView={onView} />}
+      {(showWork || answer.length > 0 || t.notes.length > 0 || failed || t.state === 'stopped') && (
+        <Message from="assistant">
+          {showWork && <Work t={t} work={work} live={running && last} />}
+          {answer.map((s) =>
+            s.type === 'text' ? (
+              <MessageContent key={s.id} data-testid="answer">
+                <MessageResponse streaming={s.streaming} onLink={onLink}>{links ? linkIds(s.text, links) : s.text}</MessageResponse>
+              </MessageContent>
+            ) : null
+          )}
+          {t.state === 'stopped' && !showWork && <p className="m-0 text-[12px] text-muted" data-testid="turn-stopped">Stopped</p>}
+          {failed && <TurnError error={t.error} log={t.log} task={task} signin={t.signin} onRetry={failure === 'latest' && t.user && onRetry ? () => onRetry(t) : undefined} />}
+          {t.notes.length > 0 && <Notes notes={t.notes} onLink={onLink} />}
+          {!running && answer.length > 0 && <AnswerActions t={t} />}
+        </Message>
+      )}
+    </div>
+  )
+})
+
+/**
+ * A failed turn: "Flow couldn’t answer.", Try again (the same message, sent again), and Details, which says why in
+ * plain words and opens the turn's log when flow kept one, read from the card's machine (its logs folder), with Copy.
+ * flow's exit code and the log's path are never in the message.
+ */
+function TurnError({ error, log, task, signin, onRetry }: { error?: string; log?: string; task: string; signin?: SignInTool; onRetry?: () => void }) {
+  const [text, setText] = useState<string | null>(null)
+  const [open, setOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const pre = useRef<HTMLPreElement>(null)
+  useEffect(() => {
+    if (!open || text != null || !log) return
+    let alive = true
+    const name = log.split('/').pop() ?? ''
+    const read = task && name ? fetch(fileUrl(task, `logs/${name}`)).then((r) => (r.ok ? r.text() : null)) : Promise.resolve(null)
+    void read.catch(() => null).then((t) => alive && setText(t ?? ''))
+    return () => {
+      alive = false
+    }
+  }, [open, text, log, task])
+  useEffect(() => {
+    pre.current?.scrollTo(0, pre.current.scrollHeight)
+  }, [text, open])
+  const copy = (value: string) => {
+    void flow().copy(value)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1200)
+  }
+  if (signin) return <SignedOut tool={signin} task={task} onRetry={onRetry} />
+  return (
+    <div className="flex flex-col gap-1.5" data-testid="turn-failed">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <p className="m-0 text-[13px] text-text" data-testid="turn-error">Flow couldn&rsquo;t answer.</p>
+        {onRetry && (
+          <Button variant="outline" size="sm" className="-my-1" onClick={onRetry} data-testid="turn-retry"><RotateCcw />Try again</Button>
+        )}
+        {(error || log) && (
+          <Button variant="ghost" size="sm" className="-my-1 text-muted" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="turn-log">
+            {open ? 'Hide details' : 'Details'}
+          </Button>
+        )}
+      </div>
+      {open && (
+        <div className="flex flex-col overflow-hidden rounded-md border border-border bg-surface-2" data-testid="turn-log-view">
+          {error && <p className="m-0 border-b border-border px-3 py-2 text-[12px] text-muted last:border-b-0" data-testid="turn-error-reason">{error}</p>}
+          {log && (
+            <>
+              <div className="flex h-8 flex-none items-center gap-1 border-b border-border pr-1 pl-3 last:border-b-0">
+                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted" title={log}>{log.split('/').pop()}</span>
+                <Button variant="ghost" size="sm" onClick={() => copy(text || log)}>{copied ? <Check /> : <Copy />}{copied ? 'Copied' : text ? 'Copy' : 'Copy path'}</Button>
+              </div>
+              {text == null ? (
+                <p className="m-0 px-3 py-2 text-[12px] text-muted">Reading the log…</p>
+              ) : text ? (
+                <pre ref={pre} className="m-0 max-h-64 overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted">{text}</pre>
+              ) : (
+                <p className="m-0 px-3 py-2 text-[12px] text-muted" data-testid="turn-log-missing">Flow could not open the log here. It is at <span className="font-mono break-all">{log}</span></p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * A turn refused because the AI tool isn't signed in on the card's machine: which tool and which machine, and the way
+ * to sign in: on This Mac, the sign-in right here, then Try again; on another machine, its page, where its sign-ins are.
+ */
+function SignedOut({ tool, task, onRetry }: { tool: SignInTool; task: string; onRetry?: () => void }) {
+  const where = runsOn(task)
+  const openMachine = useOpenMachine()
+  const [signing, setSigning] = useState(false)
+  return (
+    <div className="flex flex-col gap-1.5" data-testid="turn-failed" data-signin={tool}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <p className="m-0 text-[13px] text-text" data-testid="turn-error">{signedOutText(tool, where)}</p>
+        {where ? openMachine && (
+          <Button variant="outline" size="sm" className="-my-1" onClick={() => openMachine(where)} data-testid="turn-signin-machine">Sign in on {where}</Button>
+        ) : !signing && (
+          <Button variant="outline" size="sm" className="-my-1" onClick={() => setSigning(true)} data-testid="turn-signin">Sign in</Button>
+        )}
+        {onRetry && <Button variant="ghost" size="sm" className="-my-1 text-muted" onClick={onRetry} data-testid="turn-retry"><RotateCcw />Try again</Button>}
+      </div>
+      {signing && !where && <SignInAgain tool={tool} onDone={() => (setSigning(false), onRetry?.())} />}
+    </div>
+  )
+}
+
+/** What the person said; a plan answer reads as the question it answers, then the answer. */
+function UserText({ text }: { text: string }) {
+  const a = answerMessage(text)
+  if (!a) return <MessageContent className="whitespace-pre-wrap break-words">{text}</MessageContent>
+  return (
+    <MessageContent className="whitespace-pre-wrap break-words" data-testid="answer-message">
+      <span className="block text-[12px] text-muted">{a.question ? `Answered: ${a.question}` : 'Answered a question in the plan'}</span>
+      {a.answer}
+    </MessageContent>
+  )
+}
+
+function UserMessage({ text, files, at, task, onView }: { text: string; files: Attachment[]; at: number | null; task: string; onView: (v: { src: string; name: string }) => void }) {
+  return (
+    <Message from="user" data-testid="user-message">
+      {files.length > 0 && (
+        <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
+          {files.map((f) => {
+            const src = f.preview ?? (task && f.kind === 'image' ? fileUrl(task, `attachments/${f.id}`) : '')
+            return f.kind === 'image' && src ? (
+              <button key={f.id} type="button" className="size-20 cursor-zoom-in overflow-hidden rounded-lg border border-border bg-surface-2"
+                onClick={() => onView({ src, name: f.name })} title={f.name} data-testid="sent-image">
+                <img src={src} alt={f.name} className="size-full object-cover" draggable={false} />
+              </button>
+            ) : (
+              <span key={f.id} className="inline-flex h-8 max-w-[220px] items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-[12px]" title={f.name} data-testid="sent-file">
+                <FileText className="size-3.5 shrink-0 text-muted" />
+                <span className="truncate">{f.name}</span>
+              </span>
+            )
+          })}
+        </div>
+      )}
+      {text && <UserText text={text} />}
+      <MessageActions>
+        <span title={fullTime(at)}>{clock(at)}</span>
+        <CopyButton text={text} />
+      </MessageActions>
+    </Message>
+  )
+}
+
+/** The folded work: one row in plain words that opens to the calls; while live, what Claude is doing now. */
+function Work({ t, work, live }: { t: ChatTurn; work: Step[]; live: boolean }) {
+  const [open, setOpen] = useState(false)
+  const running = t.state === 'running'
+  const summary = running ? (live ? liveStatus(t) : 'Working…') : workSummary(t, work)
+  const stopped = t.state === 'stopped'
+  // A thought Claude kept to itself says nothing; the row's words already count the time.
+  const shown = work.filter((s) => s.type !== 'reasoning' || s.streaming || s.text.trim())
+  return (
+    <Collapsible.Root open={open && shown.length > 0} onOpenChange={setOpen} className="group/work" data-testid="work">
+      <Collapsible.Trigger disabled={!shown.length}
+        className="flex h-6 max-w-full cursor-pointer items-center gap-1.5 text-[12px] text-muted transition-colors duration-150 hover:text-text disabled:cursor-default disabled:hover:text-muted [&_svg]:size-3.5 [&_svg]:shrink-0"
+        data-testid="work-row">
+        {running ? <Shimmer className="truncate">{summary}</Shimmer> : <span className="truncate">{summary}{stopped && <span data-testid="turn-stopped"> · stopped</span>}</span>}
+        {shown.length > 0 && <ChevronRight className="transition-transform duration-150 group-data-[state=open]/work:rotate-90" />}
+      </Collapsible.Trigger>
+      <Collapsible.Content className="collapsible-content">
+        <div className="mt-1 flex flex-col gap-0.5 border-l border-border pl-2.5">
+          {shown.map((s) =>
+            s.type === 'tool' ? (
+              <Tool key={s.id} call={s.call} />
+            ) : s.type === 'reasoning' ? (
+              <Reasoning key={s.id} text={s.text} streaming={s.streaming} className="px-1.5" />
+            ) : (
+              <div key={s.id} className="px-1.5 py-1 text-[12px] text-muted">
+                <MessageResponse streaming={s.streaming}>{s.text}</MessageResponse>
+              </div>
+            )
+          )}
+        </div>
+      </Collapsible.Content>
+    </Collapsible.Root>
+  )
+}
+
+function Notes({ notes, onLink }: { notes: Note[]; onLink?: LinkHandler }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      {notes.map((n) =>
+        n.kind === 'plan-updated' ? (
+          <button key={n.id} type="button" onClick={() => onLink?.('plan', '')} data-testid="plan-updated"
+            className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-border px-2.5 text-[11.5px] font-medium text-text transition-colors duration-150 hover:bg-hover [&_svg]:size-3">
+            <MapIcon className="text-muted" /> Plan updated
+          </button>
+        ) : (
+          <span key={n.id} className={cn('text-[12px]', n.tone === 'bad' ? 'text-failed' : n.tone === 'good' ? 'text-text' : 'text-muted')} data-testid="note">
+            {n.text}
+          </span>
+        )
+      )}
+    </div>
+  )
+}
+
+function AnswerActions({ t }: { t: ChatTurn }) {
+  const at = t.endedAt ?? t.startedAt
+  return (
+    <MessageActions className="-ml-1">
+      <CopyButton text={answerText(t)} />
+      <span title={fullTime(at)}>{clock(at)}</span>
+    </MessageActions>
+  )
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [done, setDone] = useState(false)
+  useEffect(() => {
+    if (!done) return
+    const id = setTimeout(() => setDone(false), 1200)
+    return () => clearTimeout(id)
+  }, [done])
+  if (!text) return null
+  return (
+    <MessageAction label={done ? 'Copied' : 'Copy'} data-testid="copy" onClick={() => void flow().copy(text).then(() => setDone(true))}>
+      {done ? <Check /> : <Copy />}
+    </MessageAction>
+  )
+}
+
+function Lightbox({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.stopPropagation(), onClose())
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [onClose])
+  return (
+    <div className="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/80 p-8" onClick={onClose} role="dialog" aria-label={name} data-testid="lightbox">
+      <img src={src} alt={name} className="max-h-full max-w-full rounded-lg object-contain shadow-2xl" />
+    </div>
+  )
+}

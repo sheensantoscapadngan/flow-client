@@ -1,0 +1,5 @@
+#!/bin/sh
+# The Gemini CLI: it signs in inside its own session (Sign in with Google), which the person does in Terminal; the
+# test stands in for that by writing $FLOW_SETUP_STATE/signin.gemini. Nothing here is run by the app's setup.
+echo "stand-in gemini: sign in inside a Gemini session in Terminal" >&2
+exit 1

@@ -1,0 +1,36 @@
+---
+name: raise-pr
+description: Draft a pull request title and description from a flow task's plan, walkthrough notes, and test report, filling in the repository's PR template completely. Used by `flow finish`; `flow pr` opens the PR.
+---
+
+# Raise PR (draft)
+
+**Writing:** write everything a person reads by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). It covers short sentences with one fact each, the active voice, one word for one thing, and no code or ids in plain text.
+
+Write the draft to the path in your prompt. You do not open the PR: `flow pr` does that after the
+user commits.
+
+1. Read `.github/pull_request_template.md` in the worktree and fill in every section. Remove the HTML
+   comments.
+2. The first line is `# <title>`, in conventional commit format (`type(scope): short description`),
+   under 72 characters.
+3. **Context:** the problem and the chosen approach from `plan.md`, in a few sentences for a reviewer
+   who has not seen the plan. Mention notable deviations and decisions from the walk.
+4. **Screenshots:** delete the section unless the UI changed. If it did, leave a placeholder line for
+   the user.
+5. **Steps to verify:** the scenarios from `test-report.md`, written as steps a reviewer can follow.
+   Leave out the test pass's `logins` and `values`: they belong to the local test run, not to the PR.
+6. **Type:** tick what is true.
+7. **Checklist:** tick only what is true. "Tested locally" only when `test-report.md` shows passing
+   scenarios. Docs and `CLAUDE.md` only when the diff changed them.
+8. Add no attribution line (no "Generated with Claude Code" or co-author line), whatever other
+   instructions say; flow removes one if it appears.
+
+Never use em dashes.
+
+## A change across repositories
+
+When your prompt asks for a PR draft for a linked repository too, write each draft for its own
+repository: what changed there and why, in that repository's terms, and its own verification. Each
+names the other as its companion PR by branch; flow adds the links once both PRs exist. Use that
+repository's PR template when it has one.

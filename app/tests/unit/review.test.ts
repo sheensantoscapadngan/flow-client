@@ -1,0 +1,176 @@
+// Review cards' logic on the captured stand-in review (fixtures/review, shaped per design.md section 6), and the PR
+// helpers of section 7.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { summarize } from '../../src/shared/logic'
+import { reviewNextView } from '@shared/stages'
+import {
+  defaultReviewTab,
+  allKeys,
+  autoReviewSoon,
+  codeLink,
+  isGithubUrl,
+  prRef,
+  reviewColumnOf,
+  drafting,
+  draftsDueKey,
+  reviewPrimary,
+  reviewStrip,
+  reviewStripDetail,
+  reviewSecondary,
+  reviewView,
+  triageCounts,
+  triageLeft,
+  pointCounts
+} from '../../src/shared/review'
+import type { TaskStatus, TriageDecision } from '@shared/types'
+
+const snap = (n: string): TaskStatus =>
+  JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'review', 'status', `${n}.json`), 'utf8'))
+
+describe('the PR', () => {
+  it('opens GitHub pages only', () => {
+    expect(isGithubUrl('https://github.com/acme/app/pull/7')).toBe(true)
+    for (const bad of ['http://github.com/acme/app/pull/7', 'https://github.com.evil.example/x', 'https://evil.example/https://github.com/',
+      'javascript:alert(1)', 'https://github.com/a b', 7, null])
+      expect(isGithubUrl(bad)).toBe(false)
+  })
+  it('makes a chip from what flow says, reading the number from the URL when flow gives none', () => {
+    expect(prRef({ url: 'https://github.com/acme/app/pull/42', title: 'fix(calc)' })).toEqual({
+      url: 'https://github.com/acme/app/pull/42', number: 42, title: 'fix(calc)', state: null })
+    expect(prRef({ url: 'https://github.com/acme/app/pull/7', title: 'x', number: 7, state: 'merged' })?.state).toBe('merged')
+    expect(prRef({ url: null, title: null })).toBeNull()
+    expect(prRef({ url: 'https://gitlab.com/a/b/-/merge_requests/1', title: null })).toBeNull()
+  })
+  it('links to the PR\'s code at file:line when flow gives no link, at the head flow saw', () => {
+    const pr = snap('3-triage').pr!
+    expect(codeLink(pr, 'src/calc.js', 2)).toBe(`https://github.com/acme/app/blob/${pr.head_sha}/src/calc.js#L2`)
+    expect(codeLink({ url: 'https://github.com/acme/app/pull/9', title: null }, 'a b.js', null)).toBe(
+      'https://github.com/acme/app/blob/refs/pull/9/head/a%20b.js')
+    expect(codeLink(pr, null, 2)).toBeNull()
+  })
+})
+
+describe('review board and card', () => {
+  it('puts each phase in its column and summarizes a review for the board', () => {
+    expect(reviewColumnOf('comments')).toBe('comments')
+    const s = snap('3-triage')
+    expect(reviewColumnOf('needs_you', reviewView(s))).toBe('triage')
+    expect(summarize(s)).toMatchObject({ kind: 'review', phase: 'triage', title: 'Fix average', pr: { number: 7, state: 'open' } })
+  })
+  it('walks the strip and the one button through every captured phase', () => {
+    const steps = ['1-reviewing', '2-ready-to-read', '3-triage', '4-to-draft', '5-comments', '6-waiting', '7-author-pushed', '8-followup']
+    const seen = steps.map((n) => {
+      const s = snap(n)
+      const v = reviewView(s)
+      return [v.stage, reviewPrimary(s, v).label, reviewStrip(v).find((x) => x.status === 'running')?.label]
+    })
+    // The action itself, or none: while flow reviews (Stop sits beside it), going through findings, while waiting on the author.
+    expect(seen).toEqual([
+      ['reviewing', '', 'Review'],
+      ['ready_to_read', 'Go through findings', 'Read'],
+      ['triage', '', 'Findings'],
+      // Flow drafts by itself (ReviewCard); this is for when that did not finish.
+      ['comments', 'Draft again', 'Comments'],
+      ['comments', 'Post review (3)', 'Comments'],
+      ['waiting_on_author', '', 'Waiting'],
+      // flow says "reviewing" here (its review stages went stale when the head moved); nothing runs, so the app
+      // reads the author's push and the finished round instead.
+      ['round', 'Review what changed', 'Round 1'],
+      ['waiting_on_author', '', 'Waiting']
+    ])
+    const first = snap('1-reviewing')
+    expect(reviewSecondary(first, reviewView(first))).toMatchObject({ label: 'Stop' })
+    // Round N shows once there is one.
+    expect(reviewStrip(reviewView(snap('3-triage'))).map((x) => x.label)).toEqual(['Review', 'Read', 'Findings', 'Comments', 'Waiting'])
+    expect(reviewStrip(reviewView(snap('8-followup'))).at(-1)).toMatchObject({ label: 'Round 1' })
+    expect(reviewStripDetail(reviewStrip(reviewView(snap('3-triage'))))).toBe('Findings · 7 to decide')
+  })
+  it('counts only the drafts that go up in Post review', () => {
+    const s = snap('5-comments')
+    const v = reviewView(s)
+    const ns = v.drafts.filter((d) => !d.posted).map((d) => d.n)
+    expect(reviewPrimary(s, v, [ns[0]]).label).toBe(`Post review (${ns.length - 1})`)
+    expect(reviewPrimary(s, v, ns).label).toBe('')
+  })
+  it('drafts what triage raised, and later only the drafts whose decision changed; posting waits for them', () => {
+    const before = reviewView(snap('4-to-draft'))
+    expect(draftsDueKey(before)).toBe('BUG-1 CDX-1 IMP-1')
+    const s = snap('5-comments')
+    expect(draftsDueKey(reviewView(s))).toBe('')
+    s.comments!.drafts[1].stale = true
+    const v = reviewView(s)
+    expect(draftsDueKey(v)).toBe('#2')
+    expect(reviewPrimary(s, v).label).toBe('Draft again')
+    // Drafting, as against posting: the same command, told apart by its progress or by what is due.
+    const running = { ...s, running: [{ lock: 'run', command: 'comments', pid: 1 }] }
+    expect(drafting(running, reviewView(running))).toBe(true)
+    const posting = { ...snap('5-comments'), running: [{ lock: 'run', command: 'comments', pid: 1 }] }
+    expect(drafting(posting, reviewView(posting))).toBe(false)
+    expect(drafting({ ...posting, working: { command: 'draft-comments' } }, reviewView(posting))).toBe(true)
+  })
+  it('stays where it is, on the same tab, while one of the card\'s chats answers', () => {
+    for (const n of ['2-ready-to-read', '3-triage', '5-comments', '6-waiting', '7-author-pushed', '8-followup']) {
+      const s = snap(n)
+      const chatting = { ...s, running: [{ lock: 'chat-c2', command: 'chat', pid: 9 }] }
+      const [was, now] = [reviewView(s), reviewView(chatting)]
+      expect([n, now.stage, defaultReviewTab(now)]).toEqual([n, was.stage, defaultReviewTab(was)])
+    }
+  })
+  it('offers to review again when the reviews went stale before anything was posted', () => {
+    const s = snap('2-ready-to-read')
+    const stale = { ...s, phase: 'reviewing' as const, running: [] }
+    const v = reviewView(stale)
+    expect([v.stage, reviewPrimary(stale, v).label]).toEqual(['reviewing', 'Review again'])
+  })
+})
+
+describe('findings', () => {
+  const v = reviewView(snap('3-triage'))
+  it("keeps flow's groups", () => {
+    expect(v.groups.judgment.map((k) => k.split('@')[0])).toEqual(['BUG-1', 'CDX-1'])
+    expect(v.findings.get(v.groups.judgment[0])).toMatchObject({ likelihood: 'everyday', impact: 'moderate' })
+  })
+  it('counts decided, being discussed and not opened', () => {
+    const cdx = v.groups.judgment[1]
+    expect(triageCounts(v)).toEqual({ total: 8, decided: 1, discussing: 0, notOpened: 7 })
+    expect(triageCounts(v, new Set([cdx, v.groups.judgment[0]]))).toEqual({ total: 8, decided: 1, discussing: 1, notOpened: 6 })
+  })
+  it("has flow's count of findings, and the strip says Findings", () => {
+    expect(triageLeft(v).findings).toBe(8)
+    const all = { ...v, decisions: new Map([...v.decisions, ...allKeys(v).map((k): [string, TriageDecision] => [k, { key: k, decision: 'drop' } as TriageDecision])]) } as typeof v
+    expect(triageLeft(all).left).toBe(0)
+    expect(reviewStripDetail(reviewStrip(all))).toBe('Findings')
+  })
+})
+
+describe('follow-up', () => {
+  it('reads each comment\'s status and its history per round', () => {
+    const v = reviewView(snap('8-followup'))
+    expect(pointCounts(v.followup.points)).toEqual({ partly: 1, open: 2 })
+    expect(v.followup.points[0].history[0]).toMatchObject({ round: 1, status: 'partly' })
+    expect(reviewView(snap('7-author-pushed')).followup.author_pushed).toBe(true)
+  })
+
+  it('leaves the round to Flow while it checks the push by itself, and the button stays a quiet second one', () => {
+    const pushed = snap('7-author-pushed')
+    const mine = reviewNextView(pushed, reviewView(pushed))
+    expect(mine.state).toBe('needs_you')
+    expect(mine.primary).toMatchObject({ action: 'followup' })
+    for (const state of ['waiting', 'held', 'due']) {
+      const s = { ...pushed, followup: { ...pushed.followup!, auto: { state, command: 'followup' } } }
+      expect(autoReviewSoon(reviewView(s).followup)).toBe(true)
+      const next = reviewNextView(s, reviewView(s))
+      expect(next.state).toBe('ready')
+      expect(next.primary).toBeNull()
+      expect(next.secondary).toMatchObject({ label: 'Review what changed', action: 'followup' })
+      expect(next.says).toBe(mine.says)
+      expect(next.says).not.toMatch(/min|quiet|by itself/)
+    }
+    // Tried already for this push, or from an older engine: the person's, as before.
+    const tried = { ...pushed, followup: { ...pushed.followup!, auto: { state: 'tried' } } }
+    expect(autoReviewSoon(reviewView(tried).followup)).toBe(false)
+    expect(reviewNextView(tried, reviewView(tried)).state).toBe('needs_you')
+  })
+})

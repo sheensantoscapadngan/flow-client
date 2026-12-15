@@ -1,0 +1,1095 @@
+{
+ "behaviours": [
+  {
+   "id": "A1",
+   "uid": "members-csv/A1",
+   "question": "behaves",
+   "statement": "An owner or admin can export every member as a CSV and gets an emailed link.",
+   "before": null,
+   "after": null,
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "section": null,
+   "change": null,
+   "criteria": [],
+   "status": "proven",
+   "decisions": [
+    "walkthrough:DC1",
+    "plan:Q5"
+   ],
+   "evidence": [
+    "test:T1"
+   ],
+   "delivered_by": [],
+   "lineage": [
+    {
+     "uid": "invoice-export/A1",
+     "relation": "continues",
+     "why": "The same emailed-link export, for members instead of invoices.",
+     "at": "2026-12-10T09:00:00"
+    }
+   ],
+   "facets": [
+    "D1",
+    "M1",
+    "P1",
+    "P2",
+    "X1"
+   ]
+  },
+  {
+   "id": "A2",
+   "uid": "members-csv/A2",
+   "question": "behaves",
+   "statement": "A failed export tells the admin and sends nothing.",
+   "before": null,
+   "after": null,
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "section": null,
+   "change": null,
+   "criteria": [],
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T2"
+   ],
+   "delivered_by": []
+  },
+  {
+   "id": "A3",
+   "uid": "members-csv/A3",
+   "question": "looks",
+   "statement": "Export CSV sits beside Invite member; the dialog states the count.",
+   "before": null,
+   "after": null,
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "section": null,
+   "change": null,
+   "criteria": [],
+   "status": "proven",
+   "decisions": [
+    "plan:Q4"
+   ],
+   "evidence": [
+    "test:T1",
+    "obs:1"
+   ],
+   "delivered_by": [
+    "S1",
+    "S2"
+   ],
+   "facets": [
+    "S1"
+   ]
+  },
+  {
+   "id": "A4",
+   "uid": "members-csv/A4",
+   "question": "feels",
+   "statement": "The page never waits for the file: the export is queued in under a second.",
+   "before": null,
+   "after": null,
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "section": null,
+   "change": null,
+   "criteria": [],
+   "status": "proven",
+   "decisions": [
+    "walkthrough:DC1"
+   ],
+   "evidence": [
+    "test:T1"
+   ],
+   "delivered_by": [],
+   "facets": [
+    "FW1"
+   ]
+  },
+  {
+   "id": "A5",
+   "uid": "members-csv/A5",
+   "question": "feels",
+   "statement": "Empty, failed and not-allowed each say what happened and what to do.",
+   "before": null,
+   "after": null,
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "section": null,
+   "change": null,
+   "criteria": [],
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T2",
+    "test:T3",
+    "test:T4"
+   ],
+   "delivered_by": []
+  },
+  {
+   "id": "A6",
+   "uid": "members-csv/A6",
+   "question": "rules",
+   "statement": "Only owners and admins export; others are told who can.",
+   "before": null,
+   "after": null,
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "section": null,
+   "change": null,
+   "criteria": [],
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T4",
+    "codex:rules"
+   ],
+   "delivered_by": [
+    "R1"
+   ],
+   "facets": [
+    "P1"
+   ]
+  },
+  {
+   "id": "A7",
+   "uid": "members-csv/A7",
+   "question": "rules",
+   "statement": "One export at a time per organisation.",
+   "before": null,
+   "after": "A second is refused, saying one is already on its way.",
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "section": null,
+   "change": null,
+   "criteria": [],
+   "status": "built",
+   "decisions": [
+    "discuss:D1"
+   ],
+   "evidence": [
+    "test:T5",
+    "codex:rules"
+   ],
+   "delivered_by": [
+    "R3"
+   ],
+   "facets": [
+    "D2",
+    "P1"
+   ]
+  },
+  {
+   "id": "A8",
+   "uid": "members-csv/A8",
+   "question": "rules",
+   "statement": "A download link stops working after 24 hours.",
+   "before": "7 days, as for invoices.",
+   "after": "24 hours, then the file is deleted.",
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "section": null,
+   "change": null,
+   "criteria": [],
+   "status": "built",
+   "decisions": [
+    "plan:Q2#2"
+   ],
+   "evidence": [],
+   "delivered_by": [
+    "R4"
+   ],
+   "anchor": "emailed links",
+   "lineage": [
+    {
+     "uid": "org-invites/R1",
+     "relation": "changes",
+     "why": "Member lists are personal data, so their download links last 24 hours instead of the 7 days invites get.",
+     "at": "2026-12-10T09:00:00"
+    }
+   ],
+   "facets": [
+    "D1"
+   ]
+  },
+  {
+   "id": "S1",
+   "uid": "members-csv/S1",
+   "question": "looks",
+   "statement": "Members: Export CSV beside Invite member",
+   "before": null,
+   "after": null,
+   "source": "walkthrough",
+   "origin": "built",
+   "kind": "screens",
+   "section": "surface",
+   "change": "new",
+   "criteria": [
+    "A3"
+   ],
+   "shows": [
+    "A3"
+   ],
+   "status": "proven",
+   "decisions": [
+    "plan:Q4"
+   ],
+   "evidence": [
+    "test:T1"
+   ]
+  },
+  {
+   "id": "FW1",
+   "uid": "members-csv/FW1",
+   "question": "feels",
+   "statement": "Queue the export: 0.4 s",
+   "before": null,
+   "after": null,
+   "source": "walkthrough",
+   "origin": "built",
+   "kind": "waits",
+   "section": "feel",
+   "change": "new",
+   "criteria": [
+    "A4"
+   ],
+   "shows": [
+    "A4"
+   ],
+   "status": "built",
+   "decisions": [],
+   "evidence": []
+  },
+  {
+   "id": "R2",
+   "uid": "members-csv/R2",
+   "question": "rules",
+   "statement": "An export holds at most 50,000 members.",
+   "before": null,
+   "after": "More is refused, saying exports stop at 50,000 members.",
+   "source": "walkthrough",
+   "origin": "built",
+   "kind": "rules",
+   "section": "rules",
+   "change": null,
+   "criteria": [],
+   "status": "built",
+   "decisions": [],
+   "evidence": [
+    "codex:rules"
+   ]
+  },
+  {
+   "id": "R5",
+   "uid": "members-csv/R5",
+   "question": "rules",
+   "statement": "Deactivated members are left out by default.",
+   "before": null,
+   "after": "Included only when the admin ticks the box.",
+   "source": "walkthrough",
+   "origin": "built",
+   "kind": "rules",
+   "section": "rules",
+   "change": null,
+   "criteria": [],
+   "status": "proven",
+   "decisions": [
+    "plan:Q1"
+   ],
+   "evidence": [
+    "test:T1",
+    "codex:rules"
+   ]
+  },
+  {
+   "id": "U4",
+   "uid": "members-csv/U4",
+   "question": "behaves",
+   "statement": "Organisations with deactivated members",
+   "before": "no export",
+   "after": "deactivated members are left out unless the admin ticks the box",
+   "source": "walkthrough",
+   "origin": "built",
+   "kind": "existing_users",
+   "section": "surface",
+   "change": "new",
+   "criteria": [
+    "R5"
+   ],
+   "shows": [
+    "R5"
+   ],
+   "status": "built",
+   "decisions": [],
+   "evidence": []
+  },
+  {
+   "id": "D1",
+   "uid": "members-csv/D1",
+   "question": "rules",
+   "statement": "New table member_exports",
+   "before": null,
+   "after": "id uuid primary key, org_id uuid not null references organizations, requested_by uuid not null, status text not null default 'queued', rows int, file_key text, expires_at timestamptz",
+   "source": "walkthrough",
+   "origin": "built",
+   "kind": "schema",
+   "section": "underneath",
+   "change": "new",
+   "anchor": null,
+   "criteria": [
+    "A1",
+    "A8"
+   ],
+   "shows": [
+    "A1",
+    "A8"
+   ],
+   "status": "built",
+   "decisions": [],
+   "evidence": [],
+   "why_not": "No test or check shows it yet",
+   "why_not_refs": []
+  },
+  {
+   "id": "D2",
+   "uid": "members-csv/D2",
+   "question": "rules",
+   "statement": "New index member_exports_org_status_idx",
+   "before": null,
+   "after": "on member_exports (org_id, status)",
+   "source": "walkthrough",
+   "origin": "built",
+   "kind": "schema",
+   "section": "underneath",
+   "change": "new",
+   "anchor": null,
+   "criteria": [
+    "A7"
+   ],
+   "shows": [
+    "A7"
+   ],
+   "status": "built",
+   "decisions": [],
+   "evidence": [],
+   "why_not": "No test or check shows it yet",
+   "why_not_refs": []
+  },
+  {
+   "id": "M1",
+   "uid": "members-csv/M1",
+   "question": "rules",
+   "statement": "Migration db/migrations/20261212_member_exports.sql, reversible",
+   "before": null,
+   "after": "drops member_exports and its exports with it",
+   "source": "walkthrough",
+   "origin": "built",
+   "kind": "migrations",
+   "section": "underneath",
+   "change": null,
+   "anchor": null,
+   "criteria": [
+    "A1"
+   ],
+   "shows": [
+    "A1"
+   ],
+   "status": "built",
+   "decisions": [],
+   "evidence": [],
+   "why_not": "No test or check shows it yet",
+   "why_not_refs": []
+  },
+  {
+   "id": "P1",
+   "uid": "members-csv/P1",
+   "question": "rules",
+   "statement": "New route POST /api/members/export",
+   "before": null,
+   "after": "starts an export; 202 with the export, 403 for members, 409 while one runs, 422 over 50,000 members",
+   "source": "walkthrough",
+   "origin": "built",
+   "kind": "routes",
+   "section": "underneath",
+   "change": "new",
+   "anchor": "/api/members/export",
+   "criteria": [
+    "A1",
+    "A6",
+    "A7"
+   ],
+   "shows": [
+    "A1",
+    "A6",
+    "A7"
+   ],
+   "status": "built",
+   "decisions": [],
+   "evidence": [],
+   "why_not": "No test or check shows it yet",
+   "why_not_refs": []
+  },
+  {
+   "id": "P2",
+   "uid": "members-csv/P2",
+   "question": "rules",
+   "statement": "Changed route GET /api/exports/{id}",
+   "before": null,
+   "after": "kind can be members; rows is new; url only for its owner and admins",
+   "source": "walkthrough",
+   "origin": "built",
+   "kind": "routes",
+   "section": "underneath",
+   "change": "changed",
+   "anchor": "/api/exports/{id}",
+   "criteria": [
+    "A1"
+   ],
+   "shows": [
+    "A1"
+   ],
+   "status": "built",
+   "decisions": [],
+   "evidence": [],
+   "why_not": "No test or check shows it yet",
+   "why_not_refs": []
+  },
+  {
+   "id": "X1",
+   "uid": "members-csv/X1",
+   "question": "rules",
+   "statement": "members-export: writes the CSV a page at a time, on the existing exports queue",
+   "before": null,
+   "after": null,
+   "source": "walkthrough",
+   "origin": "built",
+   "kind": "also",
+   "section": "underneath",
+   "change": "new",
+   "anchor": null,
+   "criteria": [
+    "A1"
+   ],
+   "shows": [
+    "A1"
+   ],
+   "status": "built",
+   "decisions": [],
+   "evidence": [],
+   "why_not": "No test or check shows it yet",
+   "why_not_refs": []
+  }
+ ],
+ "decisions": [
+  {
+   "id": "plan:Q5",
+   "uid": "members-csv/plan:Q5",
+   "subject": "plan:Q5",
+   "question": "Should the email carry the file, or only a link?",
+   "settles": "behaves",
+   "options": [
+    "Only a link",
+    "Attach the file under 5 MB"
+   ],
+   "chosen": null,
+   "recommended": "Only a link",
+   "why": "An attachment puts personal data in every mailbox it is forwarded to.",
+   "who": null,
+   "at": null,
+   "source": "plan",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q5"
+   },
+   "from": null,
+   "about": [
+    "A1"
+   ],
+   "supersedes": null,
+   "superseded_by": null,
+   "conflicts": [],
+   "conflict_details": [],
+   "check": null,
+   "status": "open",
+   "pending": false,
+   "followed": null
+  },
+  {
+   "id": "plan:Q1",
+   "uid": "members-csv/plan:Q1",
+   "subject": "plan:Q1",
+   "question": "Include deactivated members?",
+   "settles": "rules",
+   "options": [
+    "Always",
+    "Never",
+    "Only when the admin asks"
+   ],
+   "chosen": "Only when the admin asks",
+   "recommended": null,
+   "why": "Most admins want the people who can sign in; a few need everyone for an audit.",
+   "who": "user",
+   "at": "2026-12-12T09:10:00",
+   "source": "plan",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q1"
+   },
+   "from": {
+    "conversation": "plan-5f1c",
+    "kind": "plan",
+    "turn": 4,
+    "quote": "Most of the time I want the people who can sign in. Audits need everyone, so make it a checkbox."
+   },
+   "about": [
+    "R5"
+   ],
+   "supersedes": null,
+   "superseded_by": null,
+   "conflicts": [],
+   "conflict_details": [],
+   "check": null,
+   "status": "current",
+   "pending": false,
+   "expect": [
+    {
+     "id": "E1",
+     "what": "An export leaves deactivated members out unless the admin asks for them",
+     "via": "test",
+     "state": "followed",
+     "refs": [
+      "test:T1",
+      "ci:build/unit"
+     ]
+    }
+   ],
+   "followed": {
+    "state": "followed",
+    "why": "The export test and CI’s unit tests both left deactivated members out.",
+    "refs": [
+     "ci:build/unit",
+     "test:T1"
+    ],
+    "checked_at": "2026-12-09T15:12:00"
+   }
+  },
+  {
+   "id": "plan:Q2",
+   "uid": "members-csv/plan:Q2",
+   "subject": "plan:Q2",
+   "question": "How long should a download link last?",
+   "settles": "rules",
+   "options": [
+    "24 hours",
+    "7 days, as for invoices"
+   ],
+   "chosen": "7 days, as for invoices",
+   "recommended": null,
+   "why": "Same as the invoice export.",
+   "who": "claude-recommended",
+   "at": "2026-12-12T09:12:00",
+   "source": "plan",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q2"
+   },
+   "from": {
+    "conversation": "plan-5f1c",
+    "kind": "plan",
+    "turn": 2,
+    "quote": "Invoices already use 7-day links, so I'd match them."
+   },
+   "about": [
+    "A8"
+   ],
+   "supersedes": null,
+   "superseded_by": "plan:Q2#2",
+   "conflicts": [],
+   "conflict_details": [],
+   "check": null,
+   "status": "superseded",
+   "pending": false,
+   "followed": null
+  },
+  {
+   "id": "plan:Q2#2",
+   "uid": "members-csv/plan:Q2#2",
+   "subject": "plan:Q2",
+   "question": "How long should a download link last?",
+   "settles": "rules",
+   "options": [
+    "24 hours",
+    "7 days, as for invoices"
+   ],
+   "chosen": "24 hours",
+   "recommended": null,
+   "why": "member lists hold personal data",
+   "who": "user",
+   "at": "2026-12-12T09:31:00",
+   "source": "plan",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q2"
+   },
+   "from": {
+    "conversation": "plan-5f1c",
+    "kind": "plan",
+    "turn": 6,
+    "quote": "Member lists are personal data. A day is plenty to download it; after that the file should be gone."
+   },
+   "about": [
+    "A8"
+   ],
+   "supersedes": "plan:Q2",
+   "superseded_by": null,
+   "conflicts": [
+    "org-invites/discuss:D1"
+   ],
+   "conflict_details": [
+    {
+     "id": "org-invites/discuss:D1",
+     "card": "org-invites",
+     "card_title": "Org invites",
+     "question": "How long do links in our emails last?",
+     "chosen": "7 days, for every emailed link",
+     "at": "2026-12-03T15:12:00",
+     "why": "Both set how long an emailed link works; this change makes one 24 hours where the earlier rule says 7 days for every emailed link."
+    }
+   ],
+   "check": null,
+   "status": "current",
+   "pending": false,
+   "expect": [
+    {
+     "id": "E1",
+     "what": "A download link more than 24 hours old says it has expired",
+     "via": "test",
+     "state": "unchecked",
+     "refs": []
+    }
+   ],
+   "followed": {
+    "state": "unchecked",
+    "why": "No test has opened a link after 24 hours yet.",
+    "refs": [],
+    "checked_at": "2026-12-09T15:12:00"
+   }
+  },
+  {
+   "id": "plan:Q4",
+   "uid": "members-csv/plan:Q4",
+   "subject": "plan:Q4",
+   "question": "Where does the button go?",
+   "settles": "looks",
+   "options": [
+    "Beside Invite member",
+    "In the ⋯ menu"
+   ],
+   "chosen": "Beside Invite member",
+   "recommended": null,
+   "why": "Admins look for it where they manage people.",
+   "who": "user",
+   "at": "2026-12-12T09:16:00",
+   "source": "plan",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q4"
+   },
+   "from": {
+    "conversation": "plan-5f1c",
+    "kind": "plan",
+    "turn": 5,
+    "quote": null
+   },
+   "about": [
+    "A3"
+   ],
+   "supersedes": null,
+   "superseded_by": null,
+   "conflicts": [],
+   "conflict_details": [],
+   "check": null,
+   "status": "current",
+   "pending": false,
+   "expect": [
+    {
+     "id": "E1",
+     "what": "Export CSV sits beside Invite member",
+     "via": "screen",
+     "state": "followed",
+     "refs": [
+      "test:T1",
+      "obs:1"
+     ]
+    }
+   ],
+   "followed": {
+    "state": "followed",
+    "why": "The export test and your own look both show it there.",
+    "refs": [
+     "obs:1",
+     "test:T1"
+    ],
+    "checked_at": "2026-12-09T15:12:00"
+   }
+  },
+  {
+   "id": "walkthrough:DC1",
+   "uid": "members-csv/walkthrough:DC1",
+   "subject": "walkthrough:DC1",
+   "question": "Instead of exporting in the request?",
+   "settles": "feels",
+   "options": [
+    "A background job",
+    "Exporting in the request"
+   ],
+   "chosen": "A background job",
+   "recommended": null,
+   "why": "2,400 rows take about 4 seconds; the page should never wait for that.",
+   "who": "claude",
+   "at": "2026-12-12T11:58:00",
+   "source": "walkthrough",
+   "ref": {
+    "file": "walkthrough.json",
+    "anchor": "DC1"
+   },
+   "from": null,
+   "about": [
+    "A1",
+    "A4"
+   ],
+   "supersedes": null,
+   "superseded_by": null,
+   "conflicts": [],
+   "conflict_details": [],
+   "check": null,
+   "status": "current",
+   "pending": false,
+   "expect": [
+    {
+     "id": "E1",
+     "what": "The page never waits for the file: the export is queued in under a second",
+     "via": "timing",
+     "state": "followed",
+     "refs": [
+      "test:T1"
+     ]
+    }
+   ],
+   "followed": {
+    "state": "followed",
+    "why": "The export test queued it in 0.4 seconds.",
+    "refs": [
+     "test:T1"
+    ],
+    "checked_at": "2026-12-09T15:12:00"
+   }
+  },
+  {
+   "id": "discuss:D1",
+   "uid": "members-csv/discuss:D1",
+   "subject": "discuss:D1",
+   "question": "What happens to a second export while one runs?",
+   "settles": "rules",
+   "options": [
+    "Queue it",
+    "Refuse it, saying one is already on its way"
+   ],
+   "chosen": "Refuse it, saying one is already on its way",
+   "recommended": null,
+   "why": "Two exports of the same list help nobody, and a queue hides that one is already coming.",
+   "who": "user",
+   "at": "2026-12-12T11:40:00",
+   "source": "discuss",
+   "ref": {
+    "file": "discuss-notes.md",
+    "anchor": "D1"
+   },
+   "from": {
+    "conversation": "discuss-8a2e",
+    "kind": "discuss",
+    "turn": 2,
+    "quote": "Refuse it and say one is already on its way. Queuing a duplicate just sends two emails."
+   },
+   "about": [
+    "A7"
+   ],
+   "supersedes": null,
+   "superseded_by": null,
+   "conflicts": [],
+   "conflict_details": [],
+   "check": null,
+   "status": "current",
+   "pending": false,
+   "expect": [
+    {
+     "id": "E1",
+     "what": "A second export while one runs is refused, saying one is on its way",
+     "via": "test",
+     "state": "stale",
+     "refs": [
+      "test:T5"
+     ]
+    }
+   ],
+   "followed": {
+    "state": "stale",
+    "why": "The code changed after the test saw it.",
+    "refs": [
+     "test:T5"
+    ],
+    "checked_at": "2026-12-09T15:12:00"
+   }
+  }
+ ],
+ "evidence": [
+  {
+   "id": "test:T1",
+   "uid": "members-csv/test:T1",
+   "kind": "test",
+   "scenario": "T1",
+   "name": "An admin exports 2,400 members and gets the link",
+   "proves": [
+    "A1",
+    "A3",
+    "A4",
+    "R5"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "Queued in 0.3 s; the email arrived 4.2 s later; the file had 2,400 rows.",
+   "expected": "The export is queued at once and the email arrives with a link that downloads members.csv.",
+   "media": {
+    "video": "test-videos/T1.webm",
+    "screenshots": [
+     "test-shots/T1-2-after.png",
+     "test-shots/T1-3-dialog.png"
+    ]
+   },
+   "steps": [],
+   "states_seen": [],
+   "at": "2026-12-12T11:52:00",
+   "fresh": true
+  },
+  {
+   "id": "test:T2",
+   "uid": "members-csv/test:T2",
+   "kind": "test",
+   "scenario": "T2",
+   "name": "An export that fails says so, and can be tried again",
+   "proves": [
+    "A2",
+    "A5"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "The banner showed within 1.2 s; Try again queued a new export.",
+   "expected": "The page says the export failed and nothing was sent; Try again starts a new one.",
+   "media": {
+    "video": null,
+    "screenshots": [
+     "test-shots/T2-1-loading.png",
+     "test-shots/T2-2-error.png"
+    ]
+   },
+   "steps": [],
+   "states_seen": [],
+   "at": "2026-12-12T11:52:00",
+   "fresh": true
+  },
+  {
+   "id": "test:T3",
+   "uid": "members-csv/test:T3",
+   "kind": "test",
+   "scenario": "T3",
+   "name": "An organisation with no members has nothing to export",
+   "proves": [
+    "A5"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "The button is disabled and the page says why.",
+   "expected": "The button is disabled and the page says why.",
+   "media": {
+    "video": null,
+    "screenshots": [
+     "test-shots/T3-1-empty.png"
+    ]
+   },
+   "steps": [],
+   "states_seen": [],
+   "at": "2026-12-12T11:52:00",
+   "fresh": true
+  },
+  {
+   "id": "test:T4",
+   "uid": "members-csv/test:T4",
+   "kind": "test",
+   "scenario": "T4",
+   "name": "A member cannot export",
+   "proves": [
+    "A5",
+    "A6"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "A tooltip named who can export, and calling the API was refused.",
+   "expected": "A tooltip names who can export; the API answers 403.",
+   "media": {
+    "video": null,
+    "screenshots": [
+     "test-shots/T4-1-forbidden.png"
+    ]
+   },
+   "steps": [],
+   "states_seen": [],
+   "at": "2026-12-12T11:52:00",
+   "fresh": true
+  },
+  {
+   "id": "test:T5",
+   "uid": "members-csv/test:T5",
+   "kind": "test",
+   "scenario": "T5",
+   "name": "A second export while one runs is refused",
+   "proves": [
+    "A7"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "The second was refused with the message; one file and one email went out.",
+   "expected": "The second answers 409 export_running.",
+   "media": {
+    "video": null,
+    "screenshots": [
+     "test-shots/T5-1-blank.png"
+    ]
+   },
+   "steps": [],
+   "states_seen": [],
+   "at": "2026-12-12T11:52:00",
+   "fresh": false,
+   "exchanges": [
+    {
+     "kind": "http",
+     "request": "POST /api/members/export\nAuthorization: Bearer <hidden>\nContent-Type: application/json\n\n{ \"include_deactivated\": false }",
+     "status": 202,
+     "response": "HTTP/1.1 202 Accepted\nContent-Type: application/json\n\n{\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"queued\",\n  \"rows\": 2400,\n  \"expires_at\": null\n}"
+    },
+    {
+     "kind": "http",
+     "request": "POST /api/members/export\nAuthorization: Bearer <hidden>\nContent-Type: application/json\n\n{ \"include_deactivated\": false }",
+     "status": 409,
+     "response": "HTTP/1.1 409 Conflict\nContent-Type: application/json\n\n{\n  \"error\": \"export_running\",\n  \"message\": \"An export is already running for this organisation\"\n}"
+    },
+    {
+     "kind": "http",
+     "request": "GET /api/exports/exp_8f2k\nAuthorization: Bearer <hidden>",
+     "status": 200,
+     "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"id\": \"exp_8f2k\",\n  \"kind\": \"members\",\n  \"status\": \"ready\",\n  \"rows\": 2400,\n  \"url\": \"https://files.acme.dev/exp_8f2k.csv\",\n  \"expires_at\": \"2026-12-13T10:00:00Z\"\n}"
+    }
+   ]
+  },
+  {
+   "id": "codex:rules",
+   "uid": "members-csv/codex:rules",
+   "kind": "codex",
+   "section": "rules",
+   "name": "Rules",
+   "proves": [
+    "R1",
+    "R2",
+    "R3",
+    "R5"
+   ],
+   "result": "holds",
+   "observed": "6 claims checked against the code, 0 corrected, 0 disputed, 0 not confirmed",
+   "check": {
+    "claims": 6,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "media": null,
+   "at": "2026-12-12T10:20:00",
+   "fresh": false
+  },
+  {
+   "id": "ci:build/unit",
+   "uid": "members-csv/ci:build/unit",
+   "kind": "ci",
+   "name": "unit",
+   "proves": [],
+   "result": "holds",
+   "observed": "unit: success",
+   "url": "https://github.com/acme/app/actions/runs/1",
+   "media": null,
+   "at": "2026-12-12T11:49:00",
+   "fresh": true
+  },
+  {
+   "id": "obs:1",
+   "uid": "members-csv/obs:1",
+   "kind": "observation",
+   "proves": [
+    "A3"
+   ],
+   "result": "holds",
+   "observed": "The button sits beside Invite member and the dialog says 2,400 members.",
+   "media": {
+    "screenshots": [
+     "test-shots/T1-3-dialog.png"
+    ],
+    "video": null
+   },
+   "at": "2026-12-12T12:05:00",
+   "fresh": true,
+   "who": "user"
+  },
+  {
+   "id": "obs:2",
+   "uid": "members-csv/obs:2",
+   "kind": "observation",
+   "proves": [
+    "P1"
+   ],
+   "result": "holds",
+   "observed": "POST /api/members/export answered 202 with the export's id, and a second one at once answered 409.",
+   "media": {
+    "screenshots": [
+     "test-shots/T1-2-after.png"
+    ],
+    "video": null
+   },
+   "at": "2026-12-12T12:20:00",
+   "fresh": true,
+   "who": "user"
+  }
+ ],
+ "repo": "app",
+ "summary": {
+  "decisions": 5,
+  "open": 1,
+  "behaviours": 10,
+  "proven": 7,
+  "threatened": 0,
+  "conflicts": 1,
+  "decisions_followed": {
+   "followed": 3,
+   "not_followed": 0,
+   "unchecked": 1,
+   "stale": 1
+  }
+ }
+}

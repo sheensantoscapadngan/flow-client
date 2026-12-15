@@ -1,0 +1,8 @@
+#!/bin/sh
+# sudo as a person who needs a password: -n fails, -A asks $SUDO_ASKPASS and compares it with the machine's password.
+[ "$1" = -n ] && { echo "sudo: a password is required" >&2; exit 1; }
+[ "$1" = -k ] && shift
+[ "$1" = -A ] || { echo "sudo: a terminal is required to read the password" >&2; exit 1; }
+shift
+[ -n "${SUDO_ASKPASS:-}" ] && [ "$("$SUDO_ASKPASS")" = "$(cat "$FLOW_SETUP_STATE/sudo-password")" ] || { echo "sudo: 1 incorrect password attempt" >&2; exit 1; }
+exec "$@"

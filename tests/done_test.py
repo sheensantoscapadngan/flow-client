@@ -1,0 +1,458 @@
+#!/usr/bin/python3
+"""Tests a card's end (app/docs/design.md section 23): `flow merge` (lib/flowmerge.py) merges its PRs with the person's
+own gh, only when GitHub says they can be, and `flow done` (lib/flowdone.py) cleans up after it: python3
+tests/done_test.py
+
+gh is a stand-in on PATH that answers the readiness query from files and logs every call; `flow stack` is a stand-in
+(FLOW_STACK_BIN) that logs and answers `teardown`. The repositories are real git repositories with a bare remote, and
+the task folders are written by hand. HOME is a throwaway folder from the first line on; nothing reaches GitHub.
+"""
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+TMP = Path(os.path.realpath(tempfile.mkdtemp(prefix="flow-done-tests-")))
+HOME = TMP / "home"
+HOME.mkdir()
+for var in ("FLOW_STACK_BIN", "FLOW_CONFIG_DIR", "FLOW_WORK_DIR", "GIT_DIR", "GIT_WORK_TREE", "FLOW_APP_TASK"):
+    os.environ.pop(var, None)
+os.environ.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"), XDG_CACHE_HOME=str(HOME / ".cache"),
+                  GIT_CONFIG_NOSYSTEM="1", FLOW_NO_MERGE_HOOK="1", FLOW_NO_NOTIFY="1", FLOW_SETUP="0",
+                  FLOW_LINEAR_API="http://127.0.0.1:9/graphql")
+(HOME / ".gitconfig").write_text("[user]\n\temail = t@t\n\tname = t\n[init]\n\tdefaultBranch = main\n")
+
+import json  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+import time  # noqa: E402
+
+sys.dont_write_bytecode = True
+HERE = Path(os.path.dirname(os.path.abspath(__file__)))
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT / "lib"))
+import flowapi  # noqa: E402
+import flowdone  # noqa: E402
+import flowmerge  # noqa: E402
+
+failures = []
+
+
+def check(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        failures.append(msg)
+
+
+CONFIG = HOME / ".config" / "flow"
+CONFIG.mkdir(parents=True)
+shutil.copy(str(HERE / "fixtures" / "config.json"), str(CONFIG / "config.json"))
+WORK = TMP / "work"
+WORK.mkdir()
+BIN = TMP / "bin"
+BIN.mkdir()
+GH_DIR = TMP / "gh"
+GH_DIR.mkdir()
+STACK = TMP / "stack"
+STACK.mkdir()
+for name in ("claude", "codex"):
+    (BIN / name).write_text('#!/bin/sh\nexec %s %s %s "$@"\n' % (sys.executable, HERE / "fake_agent.py", name))
+    os.chmod(str(BIN / name), 0o755)
+
+GH = r'''#!%(python)s
+"""Stand-in gh: the readiness query answers from pr-<number>.json ({repository}); `pr merge` merges unless
+merge-fail-<number> says why not; every call is logged in calls.log."""
+import json, os, re, sys
+args = sys.argv[1:]
+d = os.environ["FAKE_DONE_GH"]
+open(os.path.join(d, "calls.log"), "a").write(json.dumps(args) + "\n")
+if args[:2] == ["api", "graphql"]:
+    number = next((a.split("=", 1)[1] for a in args if a.startswith("number=")), "")
+    path = os.path.join(d, "pr-%%s.json" %% number)
+    if not os.path.exists(path):
+        sys.stderr.write("gh: Could not resolve to a PullRequest\n")
+        sys.exit(1)
+    print(json.dumps({"data": {"repository": json.load(open(path))}}))
+    sys.exit(0)
+if args[:2] == ["pr", "merge"]:
+    number = re.search(r"/pull/(\d+)", args[2]).group(1)
+    fail = os.path.join(d, "merge-fail-%%s" %% number)
+    if os.path.exists(fail):
+        sys.stderr.write(open(fail).read() + "\n")
+        sys.exit(1)
+    print("Merged pull request #%%s" %% number)
+    sys.exit(0)
+if args[:2] == ["pr", "view"]:
+    sys.stderr.write("no pull requests found\n")
+    sys.exit(1)
+sys.stderr.write("stand-in gh does not know: %%s\n" %% " ".join(args))
+sys.exit(1)
+''' % {"python": sys.executable}
+(BIN / "gh").write_text(GH)
+os.chmod(str(BIN / "gh"), 0o755)
+STACK_BIN = r'''#!%(python)s
+"""Stand-in `flow stack`: `teardown --holder <worktree> --json` gives back slot <n> when holder-<n> names the
+worktree, after one progress line."""
+import json, os, sys
+args = sys.argv[1:]
+d = os.environ["FAKE_DONE_STACK"]
+open(os.path.join(d, "calls.log"), "a").write(json.dumps({"args": args, "cwd": os.getcwd()}) + "\n")
+if args[:1] == ["teardown"]:
+    holder = args[args.index("--holder") + 1]
+    for name in sorted(os.listdir(d)):
+        if name.startswith("holder-") and open(os.path.join(d, name)).read().strip() == holder:
+            os.unlink(os.path.join(d, name))
+            print(json.dumps({"type": "flow", "event": "progress", "command": "stack-teardown", "phase": "containers",
+                              "step": 1, "of": 6, "label": "Removing the app's containers",
+                              "count": {"done": 1, "of": 2, "unit": "containers"}}), flush=True)
+            print(json.dumps({"stack": "app", "slot": int(name.split("-")[1]), "volumes": ["flow-app-slot2_db"],
+                              "freed": 2048}))
+            sys.exit(0)
+    print(json.dumps({"stack": "app", "slot": None, "volumes": [], "freed": 0}))
+    sys.exit(0)
+sys.exit(0)
+''' % {"python": sys.executable}
+(BIN / "flow-stack").write_text(STACK_BIN)
+os.chmod(str(BIN / "flow-stack"), 0o755)
+os.environ.update(PATH="%s:%s" % (BIN, os.environ["PATH"]), FAKE_DONE_GH=str(GH_DIR), FAKE_DONE_STACK=str(STACK),
+                  FLOW_STACK_BIN=str(BIN / "flow-stack"), FLOW_WORK_DIR=str(WORK), FLOW_CONFIG_DIR=str(CONFIG),
+                  FAKE_COUNTER_DIR=str(TMP / "count"))
+(TMP / "count").mkdir()
+FLOW = [sys.executable, str(ROOT / "bin" / "flow")]
+API = flowapi.Api(FLOW, WORK, "token", "test", config_dir=CONFIG)
+
+
+def git(*args, cwd=None, check_=True):
+    r = subprocess.run(["git"] + list(args), cwd=str(cwd) if cwd else None, capture_output=True, text=True)
+    if check_ and r.returncode != 0:
+        raise SystemExit("git %s: %s" % (" ".join(args), r.stderr))
+    return r.stdout.strip()
+
+
+def flow(*args, cwd=None):
+    return subprocess.run(FLOW + list(args), cwd=str(cwd or WORK), capture_output=True, text=True, timeout=300)
+
+
+def repo(name):
+    """A main checkout with a bare remote: (main, remote)."""
+    remote = TMP / "remotes" / ("%s.git" % name)
+    remote.parent.mkdir(exist_ok=True)
+    git("init", "-q", "--bare", str(remote))
+    main = TMP / "repos" / name
+    main.parent.mkdir(exist_ok=True)
+    git("clone", "-q", str(remote), str(main))
+    (main / "calc.js").write_text("a\n")
+    git("add", ".", cwd=main)
+    git("commit", "-qm", "init", cwd=main)
+    git("push", "-q", "origin", "HEAD:main", cwd=main)
+    return main, remote
+
+
+def card(name, number, pr_state="merged", kind="build", push=True, where=None, main=None):
+    """A build card on branch `name` with one commit, pushed (unless not), its PR `number` cached as `pr_state`."""
+    main = main or repo(name)[0]
+    wt = where or (main.parent / ("%s-worktrees" % main.name) / name)
+    git("worktree", "add", "-q", "-b", name, str(wt), cwd=main)
+    (wt / "calc.js").write_text("b\n")
+    git("commit", "-qam", "change", cwd=wt)
+    if push:
+        git("push", "-q", "origin", name, cwd=wt)
+    head = git("rev-parse", "HEAD", cwd=wt)
+    url = "https://github.com/acme/%s/pull/%d" % (main.name, number)
+    d = WORK / name
+    d.mkdir()
+    (d / "state.json").write_text(json.dumps({"kind": kind, "worktree": str(wt), "branch": name, "repo":
+                                              str(main / ".git"), "request": "Change %s" % name,
+                                              "stages": {"pr": {"status": "done", "url": url}}}))
+    pr_cache(d, url, number, pr_state, head)
+    return d, main, wt, url
+
+
+def pr_cache(d, url, number, pr_state, head):
+    (d / ".pr.json").write_text(json.dumps({
+        "at": time.time(), "target": url, "pr_at": None, "error": None,
+        "pr": {"url": url, "number": number, "title": "Change", "state": pr_state.upper(), "isDraft": False,
+               "headRefOid": head},
+        "details": {"url": url, "number": number, "title": "Change", "state": pr_state, "head_sha": head}}))
+
+
+def answer(number, **over):
+    """The readiness query's repository for PR `number`: ready to merge unless `over` says otherwise."""
+    pr = {"number": number, "url": "https://github.com/acme/app/pull/%d" % number, "title": "Change %d" % number,
+          "state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+          "reviewDecision": "APPROVED", "headRefOid": "abc%d" % number, "baseRefName": "main",
+          "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}}
+    repo_ = {"nameWithOwner": "acme/app", "viewerPermission": "WRITE", "squashMergeAllowed": True,
+             "mergeCommitAllowed": True, "rebaseMergeAllowed": False, "viewerDefaultMergeMethod": "SQUASH"}
+    for k, v in over.items():
+        (repo_ if k in repo_ else pr)[k] = v
+    return dict(repo_, pullRequest=pr)
+
+
+def gh_calls():
+    try:
+        return [json.loads(l) for l in (GH_DIR / "calls.log").read_text().splitlines()]
+    except OSError:
+        return []
+
+
+def stack_calls():
+    try:
+        return [json.loads(l) for l in (STACK / "calls.log").read_text().splitlines()]
+    except OSError:
+        return []
+
+
+def branch_exists(main, name):
+    return git("rev-parse", "--verify", "-q", "refs/heads/%s" % name, cwd=main, check_=False) != ""
+
+
+# ------------------------------------------------------------------------------------------------ readiness
+
+def readiness_test():
+    print("== whether a PR can be merged now, and what is missing in one line")
+    ok = flowmerge.check(answer(1))
+    check(ok["ready"] and ok["why"] is None and ok["method"] == "squash" and ok["methods"] == ["squash", "merge"],
+          "approved, green, clean and yours: ready, by the repository's own default method (%r)" % ok)
+    cases = [
+        ({"reviewDecision": "REVIEW_REQUIRED"}, "It is waiting for an approval"),
+        ({"reviewDecision": None}, "It is waiting for an approval"),
+        ({"reviewDecision": "CHANGES_REQUESTED"}, "A reviewer asked for changes"),
+        ({"commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}}, "Its checks are failing"),
+        ({"commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}},
+         "Its checks are still running"),
+        ({"mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}, "It has conflicts with main"),
+        ({"isDraft": True, "mergeStateStatus": "DRAFT"}, "It is still a draft"),
+        ({"mergeStateStatus": "BEHIND"}, "It is behind main; update its branch first"),
+        ({"mergeStateStatus": "BLOCKED"}, "A branch rule still blocks it"),
+        ({"mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"},
+         "GitHub is still working out whether it can merge; try again in a moment"),
+        ({"viewerPermission": "READ"}, "You can't merge in acme/app"),
+        ({"viewerPermission": "TRIAGE", "mergeStateStatus": "BLOCKED"}, "You can't merge in acme/app"),
+    ]
+    for over, why in cases:
+        got = flowmerge.check(answer(1, **over))
+        check(not got["ready"] and got["why"] == why, "%r: %r (%r)" % (over, why, got["why"]))
+    # Merging as an admin would bypass the branch rules: an admin's BLOCKED PR is still not ready.
+    got = flowmerge.check(answer(1, viewerPermission="ADMIN", mergeStateStatus="BLOCKED"))
+    check(not got["ready"] and got["why"] == "A branch rule still blocks it",
+          "an admin is still held by the branch rules (never an admin merge)")
+    got = flowmerge.check(answer(1, viewerDefaultMergeMethod="REBASE", rebaseMergeAllowed=False))
+    check(got["method"] == "squash", "a default the repository no longer allows falls back to one it does")
+    got = flowmerge.check(answer(1, squashMergeAllowed=False, viewerDefaultMergeMethod="SQUASH"))
+    check(got["method"] == "merge" and got["methods"] == ["merge"], "only the methods the repository allows")
+
+    print("== a card across repositories: the others first, then its own; the first one missing something is named")
+    looks = {"https://github.com/acme/app/pull/1": answer(1), "https://github.com/acme/app/pull/2":
+             answer(2, reviewDecision="REVIEW_REQUIRED")}
+    prs = [{"name": "web", "primary": True, "url": "https://github.com/acme/app/pull/1"},
+           {"name": "api", "primary": False, "url": "https://github.com/acme/app/pull/2"}]
+    r = flowmerge.readiness(prs, looks.get)
+    check(not r["ready"] and r["why"] == "acme/app#2: it is waiting for an approval"
+          and [p["number"] for p in r["prs"]] == [2, 1], "not ready, naming the PR (%r)" % r["why"])
+    looks["https://github.com/acme/app/pull/2"] = answer(2)
+    r = flowmerge.readiness(prs, looks.get)
+    check(r["ready"] and r["can_merge"] and r["method"] == "squash", "both ready: ready")
+    looks["https://github.com/acme/app/pull/2"] = answer(2, viewerPermission="READ")
+    check(flowmerge.readiness(prs, looks.get)["can_merge"] is False, "can_merge says the person can't merge one")
+    looks["https://github.com/acme/app/pull/2"] = answer(2, state="MERGED")
+    r = flowmerge.readiness(prs, looks.get)
+    check(r["ready"] and [p["number"] for p in r["prs"]] == [1], "a PR merged already is left out")
+
+
+# ------------------------------------------------------------------------------------------------ merge
+
+def merge_test():
+    print("== flow merge: the person's own gh, at the head that was checked, then the cleanup")
+    d, main, wt, url = card("MRG-1", 11, pr_state="open")
+    (GH_DIR / "pr-11.json").write_text(json.dumps(answer(11, url=url, headRefOid="h11")))
+    (STACK / "holder-2").write_text(str(wt))
+    r = flow("merge", "MRG-1", "--check", "--json")
+    check(r.returncode == 0 and json.loads(r.stdout)["ready"], "--check says it can merge (%s)" % r.stderr[-300:])
+    r = flow("merge", "MRG-1", "--json")
+    check(r.returncode == 1 and "--yes" in r.stderr and not [c for c in gh_calls() if c[:2] == ["pr", "merge"]],
+          "without --yes (and no terminal to ask in) nothing is merged")
+    r = flow("merge", "MRG-1", "--yes", "--json")
+    lines = [json.loads(l) for l in r.stdout.splitlines() if l.strip().startswith("{")]
+    merges = [c for c in gh_calls() if c[:2] == ["pr", "merge"]]
+    check(r.returncode == 0 and merges == [["pr", "merge", url, "--squash", "--match-head-commit", "h11"]],
+          "one merge, squash (the repository's default), pinned to the head checked, never --admin (%r %s)"
+          % (merges, r.stderr[-400:]))
+    check(not any("--admin" in c or "--auto" in c for c in gh_calls()), "never --admin or --auto")
+    check([l["event"] for l in lines if l.get("event") in ("merging", "merged", "done")] ==
+          ["merging", "merged", "done"] and [(l.get("step"), (l.get("count") or {}).get("unit"), l.get("state"))
+                                             for l in lines if l.get("event") == "progress"]
+          == [(1, None, "running"), (2, None, "running"), (2, "containers", "running"), (3, None, "running"),
+              (4, None, "running"), (4, None, "done")],
+          "the stream: merging, merged, the cleanup's four steps (the stack's own counted inside its step), then "
+          "done (%r)" % [(l.get("event"), l.get("step")) for l in lines])
+    prog = [l for l in lines if l.get("event") == "progress"]
+    check(all(l.get("command") == "done" and l.get("steps") and "eta_s" in l and "took" in l for l in prog),
+          "each progress line has the shape every long command's has (lib/flowprogress.py)")
+    check(json.loads((d / "progress.json").read_text()).get("state") == "done",
+          "and the task's progress.json says the cleanup is done, for the card's header and tile")
+    done = lines[-1].get("done") or {}
+    check(not wt.exists() and not branch_exists(main, "MRG-1") and done.get("state") == "done"
+          and done.get("worktree_removed") and done.get("why") == "merged",
+          "then the worktree and its branch are gone (%r)" % done)
+    check(done.get("line", "").startswith("Removed the worktree, its branch and its stack and data · ")
+          and "freed" in done.get("line", ""), "one line with what was removed and the space freed (%r)" % done.get("line"))
+    check(json.loads((d / ".pr.json").read_text())["details"]["state"] == "merged", "the card shows merged at once")
+    rel = [c for c in stack_calls() if c["args"][:1] == ["teardown"]]
+    check(rel and rel[0]["args"] == ["teardown", "--holder", str(wt), "--json"] and rel[0]["cwd"] == str(main),
+          "the app's slot is given back by its holder, from the main checkout (%r)" % rel)
+    check(done.get("browser") == [{"stack": "app", "slot": 2, "cleared": None}],
+          "the browser pane's profile for that slot is left for the app to clear")
+    check((d / flowdone.SNAPSHOT).is_file() and json.loads((d / flowdone.SNAPSHOT).read_text()).get("task"),
+          "the status it had is kept for the card once the worktree is gone")
+    check(main.is_dir() and (main / ".git").is_dir(), "the main checkout is untouched")
+
+    print("== the service shows the card from what was kept")
+    s = API.status("MRG-1")
+    check(s.get("worktree_gone") and (s.get("done") or {}).get("state") == "done"
+          and (s.get("pr") or {}).get("state") == "merged", "status is the kept one, with its cleanup (%r)"
+          % {k: s.get(k) for k in ("worktree_gone", "done")})
+    item = next((t for t in API.tasks() if t["name"] == "MRG-1"), {})
+    check((item.get("done") or {}).get("state") == "done" and not item.get("error"),
+          "the board's card carries it, with no error about the worktree (%r)" % item.get("error"))
+    API.done_browser("MRG-1", {"stack": "app", "slot": 2})
+    check(flowdone.view(d)["browser"] == [], "once the app cleared the profile, it is not asked again")
+
+    print("== the first failure stops a card across repositories")
+    (GH_DIR / "pr-21.json").write_text(json.dumps(answer(21)))
+    (GH_DIR / "pr-22.json").write_text(json.dumps(answer(22)))
+    (GH_DIR / "merge-fail-22").write_text("GraphQL: Pull request is not mergeable (mergePullRequest)")
+    (GH_DIR / "calls.log").unlink()
+    prs = [{"name": "web", "primary": True, "url": "https://github.com/acme/app/pull/21"},
+           {"name": "api", "primary": False, "url": "https://github.com/acme/app/pull/22"}]
+    out = flowmerge.merge(prs)
+    merges = [c[2] for c in gh_calls() if c[:2] == ["pr", "merge"]]
+    check(out["merged"] == [] and out["failed"]["url"].endswith("/22") and "not mergeable" in out["failed"]["error"]
+          and merges == ["https://github.com/acme/app/pull/22"],
+          "the other repository's PR goes first; when it fails, the card's own is not merged (%r)" % out)
+
+
+# ------------------------------------------------------------------------------------------------ cleanup
+
+def cleanup_test():
+    print("== work not committed or not pushed keeps the worktree, and says why; the rest still goes")
+    d, main, wt, url = card("KEEP-1", 31, pr_state="open", push=True)
+    (wt / "calc.js").write_text("c\n")
+    git("commit", "-qam", "not pushed", cwd=wt)
+    (wt / "notes.txt").write_text("draft\n")
+    (d / "logs").mkdir()
+    (d / "logs" / "run.log").write_text("x" * 5000)
+    (d / "browser-output").mkdir()
+    (d / "browser-output" / "page.png").write_bytes(b"x" * 100)
+    (d / "test-videos").mkdir()
+    (d / "test-videos" / "T1.webm").write_bytes(b"raw" * 100)
+    (d / "test-videos" / "T1.jpg").write_bytes(b"still")
+    (d / "test-videos" / "T2.webm").write_bytes(b"no still")
+    (d / "test-videos" / "trace-T1.zip").write_bytes(b"trace")
+    (d / "test-shots").mkdir()
+    (d / "test-shots" / "T1.png").write_bytes(b"shot")
+    (d / "walkthrough.json").write_text("{}")
+    (d / "conversations").mkdir()
+    (d / "conversations" / "plan-1.jsonl").write_text("{}\n")
+    (d / "given").mkdir(mode=0o700)
+    (d / "given" / "T2").write_text("sk_test_given_42\n")
+    (d / "unblocked.json").write_text(json.dumps({"T2": {"kind": "login", "at": "x", "file": str(d / "given" / "T2")},
+                                                  "T3": {"kind": "stand-in", "at": "x"}}))
+    r = flow("done", "KEEP-1", "--json")
+    done = json.loads(r.stdout.splitlines()[-1]).get("done") or {} if r.stdout.strip() else {}
+    check(r.returncode == 0 and wt.is_dir() and branch_exists(main, "KEEP-1")
+          and done.get("kept") == "Kept the worktree: 1 file not committed and 1 commit not pushed"
+          and done.get("can_force") and not done.get("worktree_removed"),
+          "the worktree and its branch stay, with why in one line (%r %s)" % (done.get("kept"), r.stderr[-300:]))
+    check(done.get("why") == "marked", "marked done by the person (its PR is still open)")
+    check(not (d / "logs").exists() and not (d / "browser-output").exists()
+          and not (d / "test-videos" / "T1.webm").exists() and not (d / "test-videos" / "trace-T1.zip").exists(),
+          "logs, the browser's output, a trace and a video with a still are removed")
+    check(not (d / "given").exists() and json.loads((d / "unblocked.json").read_text()) == {"T3": {"kind": "stand-in", "at": "x"}},
+          "the keys the person gave a test pass go, with their entries; a stand-in they allowed stays")
+    check((d / "test-videos" / "T1.jpg").is_file() and (d / "test-videos" / "T2.webm").is_file()
+          and (d / "test-shots" / "T1.png").is_file() and (d / "walkthrough.json").is_file()
+          and (d / "conversations" / "plan-1.jsonl").is_file() and (d / "state.json").is_file(),
+          "the record stays: the still, a video with no still, screenshots, the walkthrough, the chat")
+    check(done.get("line", "").startswith("Removed test files"), "the line says what went (%r)" % done.get("line"))
+    r = flow("done", "KEEP-1", "--force", "--json")
+    done = json.loads(r.stdout.splitlines()[-1]).get("done") or {} if r.stdout.strip() else {}
+    check(r.returncode == 0 and not wt.exists() and not branch_exists(main, "KEEP-1") and done.get("kept") is None
+          and done.get("worktree_removed"), "Delete anyway (--force) removes them (%s)" % r.stderr[-300:])
+
+    print("== a worktree Flow didn't make is never removed")
+    main = repo("OWN")[0]
+    mine = TMP / "elsewhere" / "OWN-1"
+    mine.parent.mkdir()
+    d, main, wt, url = card("OWN-1", 41, where=mine, main=main)
+    r = flow("done", "OWN-1", "--force", "--json")
+    done = json.loads(r.stdout.splitlines()[-1]).get("done") or {} if r.stdout.strip() else {}
+    check(r.returncode == 0 and wt.is_dir() and branch_exists(main, "OWN-1")
+          and done.get("kept") == "Kept the worktree: Flow didn't make it, so it stays" and not done.get("can_force"),
+          "it stays, even with --force, and the card says why (%r)" % done.get("kept"))
+    check("prune" not in json.dumps(gh_calls() + stack_calls()), "nothing is ever pruned")
+
+    print("== idempotent, and a run that stopped halfway picks up where it was")
+    d, main, wt, url = card("RES-1", 51)
+    (STACK / "holder-3").write_text(str(wt))
+    (d / flowdone.FILE).write_text(json.dumps({"why": "merged", "started": "2026-12-13T01:00:00", "pid": 999999,
+                                               "steps": ["record", "app"], "repos": [], "app": []}))
+    check(flowdone.view(d)["state"] == "failed", "a run whose process is gone reads as stopped, not running")
+    before = len([c for c in stack_calls() if c["args"][:1] == ["teardown"]])
+    r = flow("done", "RES-1", "--json")
+    after = len([c for c in stack_calls() if c["args"][:1] == ["teardown"]])
+    check(r.returncode == 0 and after == before and not wt.exists() and flowdone.view(d)["state"] == "done",
+          "the steps it finished are not run again; the rest are (%s)" % r.stderr[-300:])
+    steps = [json.loads(l)["step"] for l in r.stdout.splitlines() if '"progress"' in l and '"running"' in l]
+    check(steps == [3, 4], "only the steps left are shown (%r)" % steps)
+    r2 = flow("done", "RES-1", "--json")
+    check(r2.returncode == 0 and '"progress"' not in r2.stdout and json.loads(r2.stdout.splitlines()[-1])["done"]["state"]
+          == "done", "running it again changes nothing")
+
+
+def reopen_test():
+    print("== Reopen: out of Done; the worktree comes back when work starts")
+    d, main, wt, url = card("REO-1", 61, pr_state="closed")
+    head = git("rev-parse", "HEAD", cwd=wt)
+    check(flowdone.auto_due(d, json.loads((d / "state.json").read_text())) == "closed", "a closed PR makes it due")
+    r = flow("done", "REO-1", "--json")
+    check(r.returncode == 0 and not wt.exists(), "cleaned up (%s)" % r.stderr[-300:])
+    r = flow("reopen", "REO-1", "--later", "--json")
+    out = json.loads(r.stdout) if r.returncode == 0 else {}
+    check(out.get("reopened") and out.get("restore") == [str(wt)] and not wt.exists() and flowdone.view(d) is None,
+          "reopened, and its worktree waits until work starts (%r %s)" % (out, r.stderr[-200:]))
+    check(flowdone.auto_due(d, json.loads((d / "state.json").read_text())) is None,
+          "the service does not clean it up again for the same close")
+    check(API.status("REO-1").get("done") is None and API.status("REO-1").get("worktree_gone"),
+          "the card shows from what was kept, out of Done")
+    API.restore_if_reopened("REO-1")
+    check(wt.is_dir() and git("rev-parse", "HEAD", cwd=wt) == head and git("symbolic-ref", "--short", "HEAD", cwd=wt)
+          == "REO-1", "work starting brings it back on its branch at its commit")
+
+    print("== a merged card stays done")
+    d, main, wt, url = card("REO-2", 62, pr_state="merged")
+    flow("done", "REO-2", "--json")
+    r = flow("reopen", "REO-2", "--json")
+    check(r.returncode == 1 and "merged" in r.stderr and flowdone.view(d) is not None,
+          "reopening it is refused, saying why (%s)" % r.stderr.strip()[-200:])
+
+
+def auto_test():
+    print("== merged on GitHub by anyone: the service cleans up after the card by itself")
+    d, main, wt, url = card("AUTO-1", 71, pr_state="merged")
+    check(API.done_later("AUTO-1"), "it starts the cleanup")
+    deadline = time.time() + 120
+    while time.time() < deadline and (flowdone.view(d) or {}).get("state") != "done":
+        time.sleep(0.3)
+    check((flowdone.view(d) or {}).get("state") == "done" and not wt.exists(), "and it finishes")
+    check(not API.done_later("AUTO-1"), "once")
+    d, main, wt, url = card("AUTO-2", 72, pr_state="open")
+    check(not API.done_later("AUTO-2") and flowdone.view(d) is None, "an open PR's card is left alone")
+
+
+for suite in (readiness_test, merge_test, cleanup_test, reopen_test, auto_test):
+    suite()
+
+shutil.rmtree(str(TMP), ignore_errors=True)
+print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED:\n  %s" % (len(failures), "\n  ".join(failures))))
+sys.exit(1 if failures else 0)

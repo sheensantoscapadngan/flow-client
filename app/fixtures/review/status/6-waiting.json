@@ -1,0 +1,664 @@
+{
+ "task": {
+  "name": "review-feature",
+  "folder": "/fixture/work/review-feature",
+  "kind": "review",
+  "title": "PR #7",
+  "ticket": "PR #7",
+  "request": null,
+  "branch": "feature",
+  "worktree": "/fixture/repo",
+  "created": "2026-12-12T00:27:26"
+ },
+ "stages": [
+  {
+   "name": "gate",
+   "status": "done",
+   "findings": 0,
+   "verdict": "pass",
+   "started": "2026-12-12T00:27:27",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-bugs",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:27:27",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-bugs-codex",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:27:27",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-security",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:27:27",
+   "finished": "2026-12-12T00:27:34"
+  },
+  {
+   "name": "review-conventions",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:27:27",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-impact",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:27:27",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-usability",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:27:27",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-robustness",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:27:28",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-maintainability",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:27:28",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-integration",
+   "status": "done",
+   "findings": 0,
+   "started": "2026-12-12T00:27:28",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-writing",
+   "status": "done",
+   "skipped": "the change adds no text users read",
+   "findings": 0,
+   "finished": "2026-12-12T00:27:27"
+  },
+  {
+   "name": "review-cross-repo",
+   "status": "done",
+   "skipped": "the change is in one repository",
+   "findings": 0,
+   "finished": "2026-12-12T00:27:27"
+  },
+  {
+   "name": "test",
+   "status": "done",
+   "started": "2026-12-12T00:27:34",
+   "finished": "2026-12-12T00:27:34"
+  },
+  {
+   "name": "triage",
+   "status": "done",
+   "finished": "2026-12-12T00:27:41"
+  },
+  {
+   "name": "walk",
+   "status": "pending"
+  }
+ ],
+ "next": {
+  "action": "github",
+  "why": "triage done, and the change touches no UI; your checklist is in triage-notes.md, nothing left for `flow comments` to post. `flow walk` is optional, to understand the change"
+ },
+ "running": [],
+ "events": 35,
+ "phase": "waiting_on_author",
+ "needs_you": [],
+ "pr": {
+  "url": "https://github.com/acme/app/pull/7",
+  "number": 7,
+  "title": "Fix average",
+  "state": "open",
+  "source": "github",
+  "author": "teammate",
+  "owner": "acme",
+  "repo": "app",
+  "base": "main",
+  "head": "feature",
+  "checked": 1797006466.181831,
+  "head_sha": "5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2"
+ },
+ "findings": {
+  "open": [
+   {
+    "id": "BUG-1",
+    "review": "review-bugs",
+    "severity": "high",
+    "title": "average() returns NaN for an empty list",
+    "problem": "average divides the sum by xs.length, which is 0 for an empty list, so the dashboard shows NaN.",
+    "fix": "Return 0 (or null, and show a dash) before dividing when the list is empty.",
+    "file": "calc.js",
+    "line": 2,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "confirmation_reach": "everyday",
+    "confirmation_reach_why": "any account without orders opens the dashboard",
+    "confirmation_impact": "moderate",
+    "confirmation_impact_why": "a NaN on the main dashboard, no data lost",
+    "kind": "judgment",
+    "key": "BUG-1@69097f",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L2",
+    "question": "behaves"
+   },
+   {
+    "id": "CDX-1",
+    "review": "review-bugs-codex",
+    "severity": "medium",
+    "title": "Rounding moved from half up to half even",
+    "problem": "The new toFixed path rounds 2.5 to 2; reports that customers reconcile against used to show 3.",
+    "fix": "Keep Math.round for display, or confirm with finance that half even is intended.",
+    "file": "calc.js",
+    "line": 2,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "confirmation_reach": "everyday",
+    "confirmation_reach_why": "every report with a .5 average",
+    "confirmation_impact": "moderate",
+    "confirmation_impact_why": "numbers change by a cent; finance may notice",
+    "kind": "judgment",
+    "key": "CDX-1@c16a1c",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L2",
+    "question": "behaves"
+   },
+   {
+    "id": "SEC-1",
+    "review": "review-security",
+    "severity": "low",
+    "title": "Report title puts the user's name into HTML unescaped",
+    "problem": "A name like <img onerror=...> runs script on the shared report page.",
+    "fix": "Escape the name with the existing escapeHtml helper.",
+    "file": "calc.js",
+    "line": 25,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "confirmation_reach": "realistic",
+    "confirmation_reach_why": "names are user-editable and reports are shared",
+    "confirmation_impact": "serious",
+    "confirmation_impact_why": "script runs for everyone who opens the report",
+    "kind": "defect",
+    "key": "SEC-1@cd3500",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L25",
+    "question": "rules"
+   },
+   {
+    "id": "CON-1",
+    "review": "review-conventions",
+    "severity": "low",
+    "title": "New helper is snake_case in a camelCase file",
+    "problem": "sum_values breaks the file's naming; the linter's rule is off for this folder, so nothing flags it.",
+    "fix": "Rename to sumValues.",
+    "file": "calc.js",
+    "line": 25,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "kind": "cleanup",
+    "key": "CON-1@87c03d",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L25"
+   },
+   {
+    "id": "IMP-1",
+    "review": "review-impact",
+    "severity": "low",
+    "title": "Two callers still pass the old precision argument",
+    "problem": "reports/monthly.js and export.js call average(xs, 2); the argument is now ignored, so they get 4 decimals.",
+    "fix": "Update both callers or keep accepting the argument.",
+    "file": "calc.js",
+    "line": 2,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "confirmation_reach": "everyday",
+    "confirmation_reach_why": "the monthly export runs nightly",
+    "confirmation_impact": "moderate",
+    "confirmation_impact_why": "exports gain two extra decimals",
+    "kind": "defect",
+    "key": "IMP-1@95965f",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L2",
+    "question": "behaves"
+   },
+   {
+    "id": "UX-1",
+    "review": "review-usability",
+    "severity": "low",
+    "title": "The empty-state text may not be translated",
+    "problem": "\"No data yet\" is a literal; other strings on this page go through t(), but this page might be English-only.",
+    "fix": "Wrap it in t() if the page is translated.",
+    "file": "calc.js",
+    "line": 25,
+    "confirmation_verdict": "unsure",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "kind": "judgment",
+    "key": "UX-1@4d4dac",
+    "unsure": true,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L25",
+    "question": "looks"
+   },
+   {
+    "id": "ROB-1",
+    "review": "review-robustness",
+    "severity": "low",
+    "title": "A very long list can lose precision in the running sum",
+    "problem": "Summing millions of large floats accumulates rounding error; reports are capped at 10,000 rows today.",
+    "fix": "Use a compensated sum if the cap is ever lifted.",
+    "file": "calc.js",
+    "line": 2,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "confirmation_reach": "contrived",
+    "confirmation_reach_why": "needs millions of rows; reports cap at 10,000",
+    "confirmation_impact": "minor",
+    "confirmation_impact_why": "a rounding difference in the last digit",
+    "kind": "defect",
+    "key": "ROB-1@e7ee3f",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L2",
+    "question": "behaves"
+   },
+   {
+    "id": "QUA-1",
+    "review": "review-maintainability",
+    "severity": "low",
+    "title": "Rounding logic is now duplicated in two functions",
+    "problem": "average and median each format with toFixed(2) the same way.",
+    "fix": "Move the formatting into one helper.",
+    "file": "calc.js",
+    "line": 25,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "kind": "cleanup",
+    "key": "QUA-1@e53d2b",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L25"
+   }
+  ],
+  "folded": [],
+  "stale": [],
+  "error": null
+ },
+ "triage": {
+  "groups": [
+   {
+    "name": "judgment",
+    "keys": [
+     "BUG-1@69097f",
+     "CDX-1@c16a1c"
+    ]
+   },
+   {
+    "name": "defect",
+    "keys": [
+     "IMP-1@95965f",
+     "SEC-1@cd3500",
+     "ROB-1@e7ee3f"
+    ],
+    "by_likelihood": [
+     {
+      "likelihood": "everyday",
+      "keys": [
+       "IMP-1@95965f"
+      ]
+     },
+     {
+      "likelihood": "realistic",
+      "keys": [
+       "SEC-1@cd3500"
+      ]
+     },
+     {
+      "likelihood": "contrived",
+      "keys": [
+       "ROB-1@e7ee3f"
+      ]
+     }
+    ]
+   },
+   {
+    "name": "cleanup",
+    "keys": [
+     "CON-1@87c03d",
+     "QUA-1@e53d2b"
+    ]
+   },
+   {
+    "name": "unsure",
+    "keys": [
+     "UX-1@4d4dac"
+    ]
+   }
+  ],
+  "decisions": [
+   {
+    "id": "BUG-1",
+    "decision": "comment",
+    "note": "Raise it: the dashboard is the first page new accounts see.",
+    "reason": "Every new account hits it.",
+    "file": "calc.js",
+    "line": 2,
+    "verdict": "valid",
+    "key": "BUG-1@69097f"
+   },
+   {
+    "id": "CDX-1",
+    "decision": "ask",
+    "note": "Ask whether half even is on purpose.",
+    "reason": "Could be deliberate; finance asked for bankers' rounding once.",
+    "file": "calc.js",
+    "line": 25,
+    "verdict": "valid",
+    "key": "CDX-1@c16a1c"
+   },
+   {
+    "id": "IMP-1",
+    "decision": "comment",
+    "note": "Raise: the nightly export changes silently.",
+    "reason": "Clear and cheap to fix.",
+    "file": null,
+    "line": null,
+    "verdict": "valid",
+    "key": "IMP-1@95965f"
+   },
+   {
+    "id": "ROB-1",
+    "decision": "drop",
+    "note": "Not reachable with the 10,000 row cap.",
+    "reason": "Contrived for today's limits.",
+    "file": "calc.js",
+    "line": 2,
+    "verdict": "valid",
+    "key": "ROB-1@e7ee3f"
+   },
+   {
+    "id": "SEC-1",
+    "decision": "drop",
+    "note": "Already escaped by the template engine one layer up.",
+    "reason": "The report view auto-escapes; checked.",
+    "file": "calc.js",
+    "line": 2,
+    "verdict": "valid",
+    "key": "SEC-1@cd3500"
+   },
+   {
+    "id": "CON-1",
+    "decision": "drop",
+    "note": "Style only; not worth a comment.",
+    "reason": "The linter will catch it once the rule is on.",
+    "file": "calc.js",
+    "line": 2,
+    "verdict": "valid",
+    "key": "CON-1@87c03d"
+   },
+   {
+    "id": "UX-1",
+    "decision": "drop",
+    "note": "This page is English-only.",
+    "reason": "Unverified, and the page is not translated.",
+    "file": "calc.js",
+    "line": 2,
+    "verdict": "valid",
+    "key": "UX-1@4d4dac"
+   },
+   {
+    "id": "QUA-1",
+    "decision": "drop",
+    "note": "Leave it; two copies is fine.",
+    "reason": "Small duplication, both in one file.",
+    "file": "calc.js",
+    "line": 2,
+    "verdict": "valid",
+    "key": "QUA-1@e53d2b"
+   }
+  ],
+  "started": true,
+  "complete": true,
+  "undecided": []
+ },
+ "comments": {
+  "drafts": [
+   {
+    "n": 1,
+    "ids": [
+     "BUG-1"
+    ],
+    "file": "calc.js",
+    "line": 2,
+    "body": "An empty list makes `average` divide by zero, so new accounts see **NaN** on the dashboard. Could we return 0 (or null and render a dash) when `xs` is empty?",
+    "posted": true,
+    "url": "https://github.com/acme/app/pull/7#pullrequestreview-1",
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L2"
+   },
+   {
+    "n": 2,
+    "ids": [
+     "CDX-1"
+    ],
+    "file": "calc.js",
+    "line": 25,
+    "body": "This switches rounding from half up to half even (2.5 becomes 2). Is that intended? Customers reconcile monthly reports against these numbers.",
+    "posted": true,
+    "url": "https://github.com/acme/app/pull/7#pullrequestreview-1",
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L25"
+   },
+   {
+    "n": 3,
+    "ids": [
+     "IMP-1"
+    ],
+    "file": null,
+    "line": null,
+    "body": "`reports/monthly.js` and `export.js` still call `average(xs, 2)`. The precision argument is ignored now, so those exports gain two decimals. Update the callers, or keep accepting the argument?",
+    "posted": true,
+    "url": "https://github.com/acme/app/pull/7#pullrequestreview-1",
+    "link": null
+   }
+  ],
+  "posted": [
+   {
+    "ids": [
+     "BUG-1"
+    ],
+    "file": "calc.js",
+    "line": 2,
+    "body": "An empty list makes `average` divide by zero, so new accounts see **NaN** on the dashboard. Could we return 0 (or null and render a dash) when `xs` is empty?",
+    "url": "https://github.com/acme/app/pull/7#pullrequestreview-1",
+    "at": "2026-12-12T00:27:46",
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L2"
+   },
+   {
+    "ids": [
+     "CDX-1"
+    ],
+    "file": "calc.js",
+    "line": 25,
+    "body": "This switches rounding from half up to half even (2.5 becomes 2). Is that intended? Customers reconcile monthly reports against these numbers.",
+    "url": "https://github.com/acme/app/pull/7#pullrequestreview-1",
+    "at": "2026-12-12T00:27:46",
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L25"
+   },
+   {
+    "ids": [
+     "IMP-1"
+    ],
+    "file": null,
+    "line": null,
+    "body": "`reports/monthly.js` and `export.js` still call `average(xs, 2)`. The precision argument is ignored now, so those exports gain two decimals. Update the callers, or keep accepting the argument?",
+    "url": "https://github.com/acme/app/pull/7#pullrequestreview-1",
+    "at": "2026-12-12T00:27:46",
+    "link": null
+   }
+  ],
+  "posted_keys": [
+   "BUG-1|calc.js|2",
+   "CDX-1|calc.js|25",
+   "IMP-1||"
+  ],
+  "to_draft": [],
+  "pr_moved": false
+ },
+ "followup": {
+  "rounds": [],
+  "points": [],
+  "author_pushed": false
+ },
+ "pages": [
+  {
+   "name": "walkthrough",
+   "href": "walkthrough.html"
+  },
+  {
+   "name": "test report",
+   "href": "test-report.html"
+  }
+ ],
+ "test": {
+  "status": "done",
+  "skipped": null,
+  "failed": [],
+  "report": "test-report.html",
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "average",
+    "via": "ui",
+    "did": "opened the average page",
+    "expected": "the average",
+    "actual": "the average",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T1-1-end.png"
+    ],
+    "video": "test-videos/T1.webm"
+   },
+   {
+    "id": "T2",
+    "name": "empty",
+    "result": "pass",
+    "note": "returned NaN",
+    "file": "calc.js",
+    "line": 2,
+    "screenshots": [],
+    "video": null
+   }
+  ]
+ },
+ "discuss": {
+  "points": []
+ },
+ "decisions": [
+  {
+   "subject": "BUG-1@69097f",
+   "source": "triage",
+   "question": "Raise it: the dashboard is the first page new accounts see.",
+   "answer": "comment",
+   "reason": "Every new account hits it.",
+   "ref": {
+    "file": "triage-notes.md",
+    "anchor": "BUG-1"
+   },
+   "status": "current"
+  },
+  {
+   "subject": "CDX-1@c16a1c",
+   "source": "triage",
+   "question": "Ask whether half even is on purpose.",
+   "answer": "ask",
+   "reason": "Could be deliberate; finance asked for bankers' rounding once.",
+   "ref": {
+    "file": "triage-notes.md",
+    "anchor": "CDX-1"
+   },
+   "status": "current"
+  },
+  {
+   "subject": "IMP-1@95965f",
+   "source": "triage",
+   "question": "Raise: the nightly export changes silently.",
+   "answer": "comment",
+   "reason": "Clear and cheap to fix.",
+   "ref": {
+    "file": "triage-notes.md",
+    "anchor": "IMP-1"
+   },
+   "status": "current"
+  },
+  {
+   "subject": "ROB-1@e7ee3f",
+   "source": "triage",
+   "question": "Not reachable with the 10,000 row cap.",
+   "answer": "drop",
+   "reason": "Contrived for today's limits.",
+   "ref": {
+    "file": "triage-notes.md",
+    "anchor": "ROB-1"
+   },
+   "status": "current"
+  },
+  {
+   "subject": "SEC-1@cd3500",
+   "source": "triage",
+   "question": "Already escaped by the template engine one layer up.",
+   "answer": "drop",
+   "reason": "The report view auto-escapes; checked.",
+   "ref": {
+    "file": "triage-notes.md",
+    "anchor": "SEC-1"
+   },
+   "status": "current"
+  },
+  {
+   "subject": "CON-1@87c03d",
+   "source": "triage",
+   "question": "Style only; not worth a comment.",
+   "answer": "drop",
+   "reason": "The linter will catch it once the rule is on.",
+   "ref": {
+    "file": "triage-notes.md",
+    "anchor": "CON-1"
+   },
+   "status": "current"
+  },
+  {
+   "subject": "UX-1@4d4dac",
+   "source": "triage",
+   "question": "This page is English-only.",
+   "answer": "drop",
+   "reason": "Unverified, and the page is not translated.",
+   "ref": {
+    "file": "triage-notes.md",
+    "anchor": "UX-1"
+   },
+   "status": "current"
+  },
+  {
+   "subject": "QUA-1@e53d2b",
+   "source": "triage",
+   "question": "Leave it; two copies is fine.",
+   "answer": "drop",
+   "reason": "Small duplication, both in one file.",
+   "ref": {
+    "file": "triage-notes.md",
+    "anchor": "QUA-1"
+   },
+   "status": "current"
+  }
+ ]
+}

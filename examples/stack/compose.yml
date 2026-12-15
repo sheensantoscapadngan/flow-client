@@ -1,0 +1,29 @@
+# Example stack for a web app with Postgres and Redis. `flow stack` exports the FLOW_* variables; every port
+# is published on 127.0.0.1 only.
+name: ${FLOW_PROJECT}
+services:
+  web:
+    image: ${FLOW_IMAGE_WEB}
+    restart: unless-stopped
+    depends_on: [db, cache]
+    ports: ["127.0.0.1:${FLOW_WEB_PORT}:3000"]
+    env_file: [${FLOW_ENV_FILE}, ${FLOW_SLOT_ENV_FILE}]
+    environment:
+      - DATABASE_URL=postgres://app:app@db/app
+      - REDIS_URL=redis://cache:6379
+      - PUBLIC_URL=${FLOW_SITE_URL}
+    volumes:
+      - ${FLOW_ROOT}/app:/srv/app
+      - ${FLOW_SLOT_FILES}:/slot-files:ro
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    ports: ["127.0.0.1:${FLOW_DB_PORT}:5432"]
+    environment: [POSTGRES_USER=app, POSTGRES_PASSWORD=app, POSTGRES_DB=app]
+    volumes: [db-data:/var/lib/postgresql/data]
+  cache:
+    image: redis:7-alpine
+    volumes: [cache-data:/data]
+volumes:
+  db-data:
+  cache-data:

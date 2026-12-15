@@ -1,0 +1,83 @@
+// What flow's app API says when it refuses, as one sentence a person can read: never its JSON, a pid or a stack.
+import { sshProblem } from './machines'
+
+/** One sentence from an error answer: the engine's `{error, reason}` (or plain text), or the status when it said nothing. */
+export function apiError(status: number, body: string): string {
+  let error = body.trim()
+  let reason = ''
+  try {
+    const j = JSON.parse(error) as { error?: unknown; reason?: unknown; message?: unknown }
+    if (j && typeof j === 'object') {
+      error = typeof j.error === 'string' ? j.error : typeof j.message === 'string' ? j.message : ''
+      reason = typeof j.reason === 'string' ? j.reason : ''
+    }
+  } catch {
+    // plain text
+  }
+  if (status === 404 && (!error || /no such endpoint/i.test(error)))
+    return 'This copy of Flow is too old for that. Update Flow, then try again.'
+  if (!error && !reason) return status >= 500 ? 'Flow ran into a problem. Try again.' : `Flow did not accept that (${status}).`
+  return sentence(reason && reason !== error ? (error ? `${clause(error)}: ${clause(reason)}` : reason) : error)
+}
+
+/** The engine's words, tidied: the first line, no pid, no trailing period (the sentence adds one). */
+const clause = (s: string) =>
+  s.split('\n')[0].replace(/\s*\(pid \d+\)/g, '').replace(/\s+/g, ' ').trim().replace(/[.:;,]+$/, '')
+
+/** Capitalised, ended, and short. */
+export function sentence(s: string): string {
+  let t = clause(s)
+  if (!t) return ''
+  if (t.length > 200) t = `${t.slice(0, 197).trimEnd()}…`
+  t = t[0].toUpperCase() + t.slice(1)
+  return /[.!?…]$/.test(t) ? t : `${t}.`
+}
+
+/** An error as the renderer gets it from the main process, without Electron's "Error invoking remote method" wrapper. */
+export function plainError(e: unknown): string {
+  const m = String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[\w-]+': (?:\w*Error: )?/, '').trim()
+  // ssh's own words never reach the person: another machine that couldn't be reached says so plainly.
+  const out = m.startsWith('{') ? apiError(0, m) : sentence(m)
+  return sshProblem(m.startsWith('{') ? out : m) ?? out
+}
+
+/** A failed action as a toast says it: "Couldn't approve the plan: the worktree has uncommitted changes." */
+export function couldnt(verb: string, e: unknown): string {
+  // "Flow approve stopped: <why>" says the verb twice; the reason is what is left.
+  const why = (e == null || e === '' ? '' : plainError(e)).replace(/^Flow \w+ (?:stopped|failed|refused)(?::\s*|\.$)/, '')
+  if (!why) return `Couldn't ${verb}.`
+  // "The worktree…" reads on after the colon in lower case; "GitHub…" and "PR…" keep theirs.
+  const rest = /^[A-Z][a-z]*(?=[\s,.:;']|$)/.test(why) && !/^I\b/.test(why) ? why[0].toLowerCase() + why.slice(1) : why
+  return `Couldn't ${verb}: ${rest}`
+}
+
+const VERBS: Record<string, string> = {
+  approve: 'approve the plan',
+  run: 'start building',
+  finish: 'finish',
+  stop: 'stop',
+  test: 'start the test',
+  draft: 'draft the comments',
+  post: 'post the review',
+  followup: 'check the new commits',
+  review: 'start the review',
+  'run-code': 'run their code',
+  fix: 'make the fixes',
+  'update-base': 'bring in the base branch',
+  'update-base-push': 'push the update',
+  'update-base-undo': 'undo the update'
+}
+
+/** The words for an action in "Couldn't …". */
+export const actionVerb = (action: string) => VERBS[action] ?? action
+
+/** What the main process says when flow home runs but is too busy to answer in time (a Mac under load): the service
+ * is there and the app is waiting on it, which is not the same as "Can't reach Flow". */
+export const FLOW_BUSY = 'Flow is busy — reconnecting…'
+
+/** A card's line while its status cannot be read: busy or unreachable, then that it shows the `what` as it last was. */
+export function offlineLine(error: string | null | undefined, what: 'change' | 'review'): string {
+  return (error ?? '').includes(FLOW_BUSY)
+    ? `${FLOW_BUSY} This is the ${what} as it last was; its actions wait until Flow answers.`
+    : `Can't reach Flow. This is the ${what} as it last was; its actions wait until Flow is back.`
+}

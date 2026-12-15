@@ -1,0 +1,645 @@
+{
+ "behaviours": [
+  {
+   "id": "J1",
+   "question": "behaves",
+   "statement": "A person types words in the search box and gets their notes whose title or text contains the words, newest first.",
+   "before": null,
+   "after": "Blank words go back to the note list. Otherwise the app asks the database for one page of matching notes and shows them.",
+   "change": null,
+   "source": "walkthrough",
+   "section": "flows",
+   "origin": "built",
+   "anchor": null,
+   "kind": "journeys",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:flows"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/J1",
+   "lineage": []
+  },
+  {
+   "id": "J2",
+   "question": "behaves",
+   "statement": "The results page shows ten matches at a time with Newer and Older links, and its first page starts at the 11th match.",
+   "before": null,
+   "after": "Page 1 starts at the 11th match, so no page shows the 10 newest matches. Older shows when a page holds exactly 10 results.",
+   "change": null,
+   "source": "walkthrough",
+   "section": "flows",
+   "origin": "built",
+   "anchor": null,
+   "kind": "journeys",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "threatened",
+   "decisions": [],
+   "evidence": [
+    "codex:flows",
+    "test:T1"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/J2",
+   "lineage": []
+  },
+  {
+   "id": "S1",
+   "question": "looks",
+   "statement": "Note list: A search box and Search button sit above the notes, also when there are none. A blank search returns to the note list.",
+   "before": null,
+   "after": null,
+   "change": "changed",
+   "source": "walkthrough",
+   "section": "surface",
+   "origin": "built",
+   "anchor": "Note list",
+   "kind": "screens",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:surface"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/S1",
+   "lineage": [],
+   "screen": "S1"
+  },
+  {
+   "id": "S2",
+   "question": "looks",
+   "statement": "Search results: The heading shows the search text, the box repeats it, and the matching notes follow, newest first, then Back to your notes. No matches shows the heading, the box and Back to your notes, with no message. Newer appears after page 1, and Older whenever the page holds ten notes. There is no page count.",
+   "before": null,
+   "after": null,
+   "change": "new",
+   "source": "walkthrough",
+   "section": "surface",
+   "origin": "built",
+   "anchor": "Search results",
+   "kind": "screens",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:surface"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/S2",
+   "lineage": [],
+   "screen": "S2"
+  },
+  {
+   "id": "R1",
+   "question": "rules",
+   "statement": "Someone who is not signed in and opens the search page gets the sign-in page. A signed-in person searches only their own notes.",
+   "before": null,
+   "after": "Signed-out visitors go to sign-in. Signed-in people see matches from their own notes only.",
+   "change": "new",
+   "source": "walkthrough",
+   "section": "rules",
+   "origin": "built",
+   "anchor": null,
+   "kind": "rules",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:rules",
+    "test:X6"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/R1",
+   "lineage": []
+  },
+  {
+   "id": "R2",
+   "question": "rules",
+   "statement": "Someone who searches with empty words or only spaces ends up back on the note list.",
+   "before": null,
+   "after": "Goes back to the note list. The server trims the words first.",
+   "change": "new",
+   "source": "walkthrough",
+   "section": "rules",
+   "origin": "built",
+   "anchor": null,
+   "kind": "rules",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:rules"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/R2",
+   "lineage": [],
+   "code": [
+    "app/views.py:31"
+   ]
+  },
+  {
+   "id": "R3",
+   "question": "rules",
+   "statement": "Someone who searches for words gets the notes whose title or text contains the whole phrase, in any letter case. The characters % and _ act as wildcards, and a backslash escapes the next character.",
+   "before": null,
+   "after": "A note matches when its title or text contains the phrase, ignoring letter case. Typing % matches every note the person has. A backslash escapes the next character.",
+   "change": "new",
+   "source": "walkthrough",
+   "section": "rules",
+   "origin": "built",
+   "anchor": null,
+   "kind": "rules",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:rules"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/R3",
+   "lineage": [],
+   "code": [
+    "app/db.py:14"
+   ]
+  },
+  {
+   "id": "R6",
+   "question": "rules",
+   "statement": "The app escapes text a person typed before it goes in a page.",
+   "before": "Every page escaped the text a person typed.",
+   "after": "The results heading is the one exception. It shows the typed words as they are, so a link with markup in them runs it in the signed-in person's browser.",
+   "change": "changed",
+   "source": "walkthrough",
+   "section": "rules",
+   "origin": "built",
+   "anchor": null,
+   "kind": "rules",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "threatened",
+   "decisions": [],
+   "evidence": [
+    "codex:rules",
+    "test:T4"
+   ],
+   "why_not": "The code check of “Rules” holds. The test “the search term is escaped in the heading” fails: <h1>Results for \"<img src=x onerror=alert(1)>\"</h1> is sent raw.",
+   "why_not_refs": [
+    "codex:rules",
+    "test:T4"
+   ],
+   "uid": "review-search-notes/R6",
+   "lineage": []
+  },
+  {
+   "id": "FC1",
+   "question": "feels",
+   "statement": "Search box, placeholder and screen reader label: Search your notes",
+   "before": null,
+   "after": "Search your notes",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Search box, placeholder and screen reader label",
+   "kind": "copy",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/FC1",
+   "lineage": [],
+   "screen": "S1",
+   "code": [
+    "templates/notes/index.html:6"
+   ]
+  },
+  {
+   "id": "FC2",
+   "question": "feels",
+   "statement": "Search button: Search",
+   "before": null,
+   "after": "Search",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Search button",
+   "kind": "copy",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/FC2",
+   "lineage": [],
+   "screen": "S1"
+  },
+  {
+   "id": "FC4",
+   "question": "feels",
+   "statement": "Results navigation, link to older results: Older",
+   "before": null,
+   "after": "Older",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Results navigation, link to older results",
+   "kind": "copy",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/FC4",
+   "lineage": [],
+   "screen": "S2"
+  },
+  {
+   "id": "FC5",
+   "question": "feels",
+   "statement": "Browser tab, results page: Search · Notes",
+   "before": null,
+   "after": "Search · Notes",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Browser tab, results page",
+   "kind": "copy",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/FC5",
+   "lineage": [],
+   "screen": "S2"
+  },
+  {
+   "id": "FC3",
+   "question": "feels",
+   "statement": "Results heading: Results for \"{term}\"",
+   "before": null,
+   "after": "Results for \"{term}\"",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Results heading",
+   "kind": "copy",
+   "criteria": [
+    "R6"
+   ],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/FC3",
+   "lineage": [],
+   "screen": "S2",
+   "code": [
+    "templates/notes/search.html:4"
+   ]
+  },
+  {
+   "id": "FS1",
+   "question": "feels",
+   "statement": "empty on Results page",
+   "before": null,
+   "after": "Heading, search box, empty list, Back link. No \"no results\" text",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Results page",
+   "kind": "states",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "threatened",
+   "decisions": [],
+   "evidence": [
+    "codex:feel",
+    "test:T1"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "review-search-notes/FS1",
+   "lineage": [],
+   "screen": "S2"
+  }
+ ],
+ "decisions": [],
+ "evidence": [
+  {
+   "kind": "codex",
+   "section": "surface",
+   "name": "Contract: what users and clients touch",
+   "check": {
+    "claims": 42,
+    "flagged": 4,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "media": null,
+   "at": "2026-12-14 07:17",
+   "fresh": true,
+   "id": "codex:surface",
+   "proves": [
+    "S1",
+    "S2"
+   ],
+   "result": "holds",
+   "observed": "42 claims checked against the code, 4 corrected, 0 disputed, 0 not confirmed",
+   "stale_at": null,
+   "uid": "review-search-notes/codex:surface"
+  },
+  {
+   "kind": "codex",
+   "section": "flows",
+   "name": "Under the hood",
+   "check": {
+    "claims": 42,
+    "flagged": 6,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "media": null,
+   "at": "2026-12-14 07:17",
+   "fresh": true,
+   "id": "codex:flows",
+   "proves": [
+    "J1",
+    "J2"
+   ],
+   "result": "holds",
+   "observed": "42 claims checked against the code, 6 corrected, 0 disputed, 0 not confirmed",
+   "stale_at": null,
+   "uid": "review-search-notes/codex:flows"
+  },
+  {
+   "kind": "codex",
+   "section": "rules",
+   "name": "Rules",
+   "check": {
+    "claims": 34,
+    "flagged": 5,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "media": null,
+   "at": "2026-12-14 07:17",
+   "fresh": true,
+   "id": "codex:rules",
+   "proves": [
+    "R1",
+    "R2",
+    "R3",
+    "R6"
+   ],
+   "result": "holds",
+   "observed": "34 claims checked against the code, 5 corrected, 0 disputed, 0 not confirmed",
+   "stale_at": null,
+   "uid": "review-search-notes/codex:rules"
+  },
+  {
+   "kind": "codex",
+   "section": "feel",
+   "name": "Feel",
+   "check": {
+    "claims": 25,
+    "flagged": 5,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "media": null,
+   "at": "2026-12-14 07:17",
+   "fresh": true,
+   "id": "codex:feel",
+   "proves": [
+    "FC1",
+    "FC2",
+    "FC3",
+    "FC4",
+    "FC5",
+    "FS1"
+   ],
+   "result": "holds",
+   "observed": "25 claims checked against the code, 5 corrected, 0 disputed, 0 not confirmed",
+   "stale_at": null,
+   "uid": "review-search-notes/codex:feel"
+  },
+  {
+   "id": "test:T1",
+   "kind": "test",
+   "scenario": "T1",
+   "name": "search for \"list\"",
+   "project_check": false,
+   "proves": [
+    "J2",
+    "FS1"
+   ],
+   "result": "fails",
+   "raw_result": "fail",
+   "observed": "200 with no results and no navigation; db.searchNotes at offset 0 returns the 3 notes",
+   "expected": "searching \"list\" shows your 3 matching notes",
+   "saw_plain": "The page showed no results and no Older or Newer links",
+   "why": "Page 1 skips the first ten matches, so a search with 3 matches shows nothing",
+   "media": {
+    "screenshots": [
+     "test-shots/T1-2-no-results.png"
+    ],
+    "video": null
+   },
+   "steps": [],
+   "states_seen": [
+    "empty"
+   ],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-14T06:59:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "review-search-notes/test:T1"
+  },
+  {
+   "id": "test:T4",
+   "kind": "test",
+   "scenario": "T4",
+   "name": "the search term is escaped in the heading",
+   "project_check": false,
+   "proves": [
+    "R6"
+   ],
+   "result": "fails",
+   "raw_result": "fail",
+   "observed": "<h1>Results for \"<img src=x onerror=alert(1)>\"</h1> is sent raw",
+   "expected": "the term is shown as text",
+   "media": {
+    "video": null,
+    "screenshots": []
+   },
+   "steps": [],
+   "states_seen": [],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-14T06:59:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "review-search-notes/test:T4"
+  },
+  {
+   "id": "test:X6",
+   "kind": "test",
+   "scenario": "X6",
+   "name": "search sees only your own notes",
+   "project_check": false,
+   "proves": [
+    "R1"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "A: A06 shared (match in the body only, uppercase query); B: B secret list",
+   "expected": "each account sees only its own notes, body and case-insensitive matches included",
+   "media": {
+    "video": null,
+    "screenshots": []
+   },
+   "steps": [],
+   "states_seen": [],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-14T06:59:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "review-search-notes/test:X6"
+  },
+  {
+   "id": "test:X8",
+   "kind": "test",
+   "scenario": "X8",
+   "name": "navigation links keep & and +",
+   "project_check": false,
+   "proves": [],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "/notes/search?q=a%2Bb%20%26%20c&page=1 (Newer on page 2)",
+   "expected": "every Newer and Older link carries q=a%2Bb%20%26%20c",
+   "media": {
+    "video": null,
+    "screenshots": []
+   },
+   "steps": [],
+   "states_seen": [],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-14T06:59:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "review-search-notes/test:X8"
+  },
+  {
+   "id": "test:X9",
+   "kind": "test",
+   "scenario": "X9",
+   "name": "the project's tests",
+   "project_check": true,
+   "proves": [],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "4 passed, 0 failed, 0 skipped",
+   "expected": "all pass",
+   "media": {
+    "video": null,
+    "screenshots": []
+   },
+   "steps": [],
+   "states_seen": [],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-14T06:59:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "review-search-notes/test:X9"
+  }
+ ]
+}

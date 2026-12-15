@@ -1,0 +1,151 @@
+{
+ "plan": {
+  "title": "Add retries to webhook delivery",
+  "questions": {
+   "behaves": {
+    "intended": "A failed delivery is retried with backoff until it lands or a day has passed."
+   },
+   "looks": {
+    "intended": "The webhook log shows each attempt and when the next one is due."
+   },
+   "feels": {
+    "intended": "Customers stop seeing gaps after a short outage of their endpoint."
+   },
+   "rules": {
+    "intended": "Up to 8 attempts over 24 hours; a 4xx other than 429 is not retried."
+   }
+  },
+  "criteria": [
+   {
+    "id": "A1",
+    "question": "behaves",
+    "text": "A delivery that fails with a 5xx or a timeout is retried (T1)."
+   },
+   {
+    "id": "A2",
+    "question": "behaves",
+    "text": "Retries stop as soon as one attempt succeeds (T1)."
+   },
+   {
+    "id": "A3",
+    "question": "looks",
+    "text": "The webhook log lists every attempt with its status code and the next attempt's time (T2)."
+   },
+   {
+    "id": "A4",
+    "question": "feels",
+    "text": "An endpoint that was down for ten minutes receives every event once it is back (T1)."
+   },
+   {
+    "id": "A5",
+    "question": "rules",
+    "text": "At most 8 attempts over 24 hours, then the delivery is marked failed (T3)."
+   },
+   {
+    "id": "A6",
+    "question": "rules",
+    "text": "A 4xx other than 429 is never retried (T4)."
+   },
+   {
+    "id": "A7",
+    "question": "rules",
+    "text": "Events reach an endpoint in the order they happened, even across retries (T5)."
+   }
+  ],
+  "scenarios": [
+   {
+    "id": "T1",
+    "question": "behaves",
+    "proves": [
+     "A1",
+     "A2",
+     "A4"
+    ],
+    "name": "An endpoint that is down for ten minutes gets every event",
+    "expected": "Every event arrives once, in order, after the endpoint is back."
+   },
+   {
+    "id": "T2",
+    "question": "looks",
+    "proves": [
+     "A3"
+    ],
+    "name": "The webhook log shows each attempt",
+    "expected": "Each attempt with its status and the next attempt's time."
+   },
+   {
+    "id": "T3",
+    "question": "rules",
+    "proves": [
+     "A5"
+    ],
+    "name": "A dead endpoint stops being retried after a day",
+    "expected": "8 attempts, then the delivery is marked failed and the owner is emailed."
+   },
+   {
+    "id": "T4",
+    "question": "rules",
+    "proves": [
+     "A6"
+    ],
+    "name": "A 410 Gone is not retried",
+    "expected": "One attempt; the delivery is marked failed at once."
+   },
+   {
+    "id": "T5",
+    "question": "rules",
+    "proves": [
+     "A7"
+    ],
+    "name": "Retried events keep their order",
+    "expected": "Event 2 waits for event 1 to land."
+   }
+  ],
+  "open_decisions": [
+   {
+    "id": "Q1",
+    "question": "Should a 429 wait for the endpoint's Retry-After?",
+    "recommended": "Yes, up to an hour",
+    "answer": "Yes, up to an hour",
+    "settles": "rules"
+   },
+   {
+    "id": "Q2",
+    "question": "Email the owner when a delivery finally fails?",
+    "recommended": "Once a day at most",
+    "answer": "Once a day at most",
+    "settles": "feels"
+   }
+  ]
+ },
+ "decisions": [
+  {
+   "subject": "plan:Q1",
+   "source": "plan",
+   "question": "Should a 429 wait for the endpoint's Retry-After?",
+   "answer": "Yes, up to an hour",
+   "reason": "",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q1"
+   },
+   "at": "2026-12-12T08:00:00",
+   "status": "current",
+   "settles": "rules"
+  },
+  {
+   "subject": "plan-review:PLAN-1",
+   "source": "plan_review",
+   "question": "Retries could reorder events",
+   "answer": "changed",
+   "reason": "added T5 and the ordering rule",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Plan review responses"
+   },
+   "at": "2026-12-12T08:05:00",
+   "status": "current",
+   "settles": "rules"
+  }
+ ]
+}

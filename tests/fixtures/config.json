@@ -1,0 +1,128 @@
+{
+  "work_dir": "~/work",
+  "base_branches": [
+    "origin/main",
+    "main"
+  ],
+  "exclude": [
+    "docker-compose.dev.yml"
+  ],
+  "max_gate_retries": 2,
+  "autopilot": false,
+  "run_doc": true,
+  "review_fix_rounds": 3,
+  "delta_reviews": [
+    "review-bugs",
+    "review-bugs-codex",
+    "review-security",
+    "review-impact",
+    "review-robustness"
+  ],
+  "fix_check_review_passes": 1,
+  "walk_lookahead": 3,
+  "address_batch_size": 5,
+  "address_lint_every": 10,
+  "ui_patterns": [
+    "^frontend/"
+  ],
+  "integration_triggers": [
+    "\\bfetch\\(",
+    "\\baxios(\\.(get|post|put|patch|delete|request|create))?\\(",
+    "\\brequest\\.(get|post|put|patch|delete|request)\\(",
+    "\\bhttps?\\.(request|get)\\(",
+    "\\bgot\\(",
+    "new WebSocket\\(",
+    "await [\\w.]*[cC]lient\\.\\w+\\(",
+    "@aws-sdk/",
+    "@google-cloud/",
+    "googleapis",
+    "@azure/",
+    "@octokit/",
+    "nodemailer",
+    "requests\\.(get|post|put|patch|delete|request)\\(",
+    "http\\.(Get|Post|NewRequest|DefaultClient)",
+    "\\.Do\\(req"
+  ],
+  "integration_doc_triggers": [
+    "~/\\.[\\w.-]+(/[\\w./-]+)?\\.(toml|json|ya?ml)\\b"
+  ],
+  "doc_verify": true,
+  "test_interactive": true,
+  "doc_shell_fences": [
+    "bash",
+    "sh",
+    "shell",
+    "zsh",
+    "console",
+    "powershell"
+  ],
+  "doc_command_skip": [
+    "cd",
+    "ls",
+    "cat",
+    "echo",
+    "export",
+    "source",
+    "mkdir",
+    "cp",
+    "mv",
+    "rm",
+    "chmod",
+    "curl",
+    "wget",
+    "acme"
+  ],
+  "worktree_roots": [],
+  "related_repos": [],
+  "user_text_paths": [
+    "^docs/",
+    "\\.mdx?$",
+    "^templates/",
+    "^examples/",
+    "^frontend/src/.*\\.tsx$"
+  ],
+  "user_text_lines": [
+    "\\.describe\\(",
+    "\\b(Markdown)?Description:\\s*",
+    "\\b(Short|Long|Example):\\s*[`\"]",
+    "\\.(AddError|AddAttributeError|AddWarning|AddAttributeWarning)\\(",
+    "new \\w+Error\\(\\s*\\{?\\s*(message:)?\\s*[\"'`]",
+    "^\\s*message:\\s*[\"'`]"
+  ],
+  "skim": [
+    "(^|/)package-lock\\.json$",
+    "(^|/)(yarn\\.lock|pnpm-lock\\.yaml|go\\.sum|Cargo\\.lock|poetry\\.lock)$",
+    "\\.snap$"
+  ],
+  "groups": [
+    {
+      "name": "Tests",
+      "patterns": [
+        "(^|/)(__tests__|tests?|e2e)/",
+        "\\.(test|spec)\\.[jt]sx?$",
+        "_test\\.go$",
+        "(^|/)test_[^/]+\\.py$"
+      ]
+    },
+    {
+      "name": "Docs",
+      "patterns": [
+        "^docs/",
+        "\\.mdx?$"
+      ]
+    },
+    {
+      "name": "Other",
+      "patterns": [
+        ".*"
+      ]
+    }
+  ],
+  "match_order": [
+    "Tests",
+    "Docs",
+    "Other"
+  ],
+  "codex_model": "test-model",
+  "codex_effort": "xhigh"
+}

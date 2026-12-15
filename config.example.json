@@ -1,0 +1,22 @@
+{
+  "codex_effort": "high",
+  "review_fix_rounds": 2,
+  "base_branches": [
+    "origin/main",
+    "main"
+  ],
+  "related_repos": [
+    {
+      "repo": "example/cli",
+      "when": [
+        "api/client",
+        "openapi"
+      ],
+      "paths": [
+        "internal/api"
+      ],
+      "local": "~/src/cli*",
+      "about": "the CLI that calls this API"
+    }
+  ]
+}

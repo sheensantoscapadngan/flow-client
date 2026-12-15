@@ -1,0 +1,157 @@
+// A card's end (design.md section 23): Done means merged. The person merges from the app when GitHub says they can
+// (`flow merge`), or marks the card done; either way, and when GitHub reports the PR merged or closed by anyone, Flow
+// cleans up after the card (`flow done`, lib/flowdone.py): the stack, test files, the worktree and its branch. The
+// record stays. No Node, no DOM: unit-tested.
+import type { PrRef, TaskSummary } from './types'
+
+export interface DoneView {
+  state: 'running' | 'done' | 'failed'
+  why: 'merged' | 'closed' | 'marked' | null
+  /** While it runs: the step, as "Removing the stack… 2 of 4". */
+  step: { n: number; of: number; label: string } | null
+  /** What was removed and the space freed, in one quiet line. */
+  line: string | null
+  /** Why a worktree stays ("Kept the worktree: 2 commits not pushed"); `canForce`: "Delete anyway" can remove it. */
+  kept: string | null
+  canForce: boolean
+  worktreeRemoved: boolean
+  /** The browser pane profiles (by the slot's stack and number) the app still has to clear. */
+  browser: { stack: string; slot: number }[]
+  /** When the cleanup finished (local time, no zone, as the events have it). */
+  finished: string | null
+  error: string | null
+}
+
+export interface MergePr {
+  repo: string | null
+  number: number | null
+  url: string
+  title: string | null
+  ready: boolean
+  why: string | null
+  method: string | null
+}
+
+export interface MergeReadiness {
+  ready: boolean
+  /** What is missing, in one plain line ("It is waiting for an approval"). */
+  why: string | null
+  /** The person can merge every one of them (a review card offers Merge only then). */
+  canMerge: boolean
+  method: MergeMethod | null
+  methods: MergeMethod[]
+  /** In the order they merge: a card's other repositories first, then its own. */
+  prs: MergePr[]
+}
+
+export type MergeMethod = 'squash' | 'merge' | 'rebase'
+export const METHODS: MergeMethod[] = ['squash', 'merge', 'rebase']
+export const METHOD_LABEL: Record<MergeMethod, string> = { squash: 'Squash and merge', merge: 'Merge commit', rebase: 'Rebase and merge' }
+
+type Raw = Record<string, unknown>
+const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+const obj = (v: unknown): Raw | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Raw) : null)
+
+/** Status's `done` (lib/flowdone.py view) as the app shows it; null before a cleanup. */
+export function toDone(raw: unknown): DoneView | null {
+  const r = obj(raw)
+  if (!r) return null
+  const state = r.state === 'running' || r.state === 'failed' ? r.state : 'done'
+  const step = obj(r.step)
+  return {
+    state,
+    why: r.why === 'merged' || r.why === 'closed' || r.why === 'marked' ? r.why : null,
+    step: step && num(step.n) && num(step.of) ? { n: num(step.n)!, of: num(step.of)!, label: str(step.label) ?? 'Cleaning up' } : null,
+    line: str(r.line),
+    kept: str(r.kept),
+    canForce: r.can_force === true,
+    worktreeRemoved: r.worktree_removed === true,
+    browser: (Array.isArray(r.browser) ? r.browser : []).map(obj).filter((b): b is Raw => Boolean(b && str(b.stack) && num(b.slot)))
+      .map((b) => ({ stack: str(b.stack)!, slot: num(b.slot)! })),
+    finished: str(r.finished),
+    error: str(r.error)
+  }
+}
+
+/** GET /api/tasks/<t>/merge (lib/flowmerge.py readiness) as the app shows it. */
+export function toMerge(raw: unknown): MergeReadiness {
+  const r = obj(raw) ?? {}
+  const methods = (Array.isArray(r.methods) ? r.methods : []).filter((m): m is MergeMethod => METHODS.includes(m as MergeMethod))
+  return {
+    ready: r.ready === true,
+    why: str(r.why),
+    canMerge: r.can_merge === true,
+    method: methods.includes(r.method as MergeMethod) ? (r.method as MergeMethod) : methods[0] ?? null,
+    methods,
+    prs: (Array.isArray(r.prs) ? r.prs : []).map(obj).filter((p): p is Raw => Boolean(p && str(p.url))).map((p) => ({
+      repo: str(p.repo), number: num(p.number), url: str(p.url)!, title: str(p.title), ready: p.ready === true, why: str(p.why),
+      method: str(p.method)
+    }))
+  }
+}
+
+/** Every PR the card has is merged or closed (a card without one never is). */
+export function prsClosed(pr: PrRef | null | undefined, repos?: { pr?: PrRef | null }[]): 'merged' | 'closed' | null {
+  const all = [pr, ...(repos ?? []).map((r) => r.pr)].filter((p): p is PrRef => Boolean(p?.url))
+  const seen = new Map(all.map((p) => [p.url, p.state]))
+  if (!seen.size || [...seen.values()].some((s) => s !== 'merged' && s !== 'closed')) return null
+  return [...seen.values()].every((s) => s === 'merged') ? 'merged' : 'closed'
+}
+
+/** A card is in Done once its PRs are merged or closed, or the person marked it done (its cleanup has started). */
+export function isDone(t: Pick<TaskSummary, 'pr' | 'repos' | 'done'>): boolean {
+  return Boolean(t.done) || prsClosed(t.pr, t.repos) !== null
+}
+
+/** What the card offers for its end, in its header strip: merge (when GitHub says it can), mark done, or nothing. */
+export type EndOffer =
+  | { kind: 'none' }
+  /** The PR is open: Merge when ready (and, on a review, when the person can), else the line saying what is missing. */
+  | { kind: 'open' }
+  /** Merged or closed on GitHub, not cleaned up yet: Mark done right away. */
+  | { kind: 'closed'; state: 'merged' | 'closed' }
+  | { kind: 'done' }
+
+export function endOffer(t: Pick<TaskSummary, 'pr' | 'repos' | 'done'>): EndOffer {
+  if (t.done) return { kind: 'done' }
+  const closed = prsClosed(t.pr, t.repos)
+  if (closed) return { kind: 'closed', state: closed }
+  const prs = [t.pr, ...(t.repos ?? []).map((r) => r.pr)].filter((p): p is PrRef => Boolean(p?.url))
+  return prs.some((p) => p.state === 'open' || p.state === 'draft') ? { kind: 'open' } : { kind: 'none' }
+}
+
+/** What ended the card, for its stage line and tile: "Merged 2h ago", "Closed 3d ago", "Marked done". A PR merged
+ * after the card was marked done says Merged; the time is the cleanup's, which runs once GitHub says so. */
+export function endWords(t: Pick<TaskSummary, 'pr' | 'repos' | 'done'>, ago: (at: string) => string): string {
+  const closed = prsClosed(t.pr, t.repos)
+  const why = closed === 'merged' ? 'merged' : t.done?.why ?? closed ?? 'marked'
+  if (why === 'marked') return 'Marked done'
+  const at = t.done?.state === 'done' && t.done.finished ? ago(t.done.finished) : ''
+  return [why === 'merged' ? 'Merged' : 'Closed', at].filter(Boolean).join(' ')
+}
+
+/** The running cleanup's words: "Removing the stack… 2 of 4". */
+export function stepWords(done: DoneView | null): string | null {
+  if (!done || done.state !== 'running') return null
+  return done.step ? `${done.step.label}… ${done.step.n} of ${done.step.of}` : 'Cleaning up…'
+}
+
+/** A Reopen is offered while the work is not merged: a merged card's follow-up is a new card. */
+export function canReopen(t: Pick<TaskSummary, 'pr' | 'repos' | 'done'>): boolean {
+  return Boolean(t.done && t.done.state !== 'running') && prsClosed(t.pr, t.repos) !== 'merged' && t.done?.why !== 'merged'
+}
+
+/** A line of `flow merge`/`flow done --json` as progress for the dialog: a cleanup step {label, n, of}, with what
+ * the step counts ("3 of 5 containers", the stack's teardown) as `detail`, or a PR merging/merged. */
+export function progressOf(line: Raw): { label: string; n: number; of: number; detail: string | null } | { merged: string } | { merging: string } | null {
+  if (line.type !== 'flow') return null
+  if (line.event === 'progress' && num(line.step) && num(line.of)) {
+    const count = obj(line.count)
+    const detail = count && num(count.of) ? `${num(count.done) ?? 0} of ${num(count.of)} ${str(count.unit) ?? ''}`.trim() : null
+    return { label: str(line.label) ?? 'Cleaning up', n: num(line.step)!, of: num(line.of)!, detail }
+  }
+  if (line.event === 'merging') return { merging: `${str(line.repo) ?? ''}#${num(line.number) ?? ''}` }
+  if (line.event === 'merged') return { merged: `${str(line.repo) ?? ''}#${num(line.number) ?? ''}` }
+  return null
+}

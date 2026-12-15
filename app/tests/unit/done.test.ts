@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest'
+import { canReopen, endOffer, endWords, isDone, prsClosed, progressOf, stepWords, toDone, toMerge } from '../../src/shared/done'
+import { summarize } from '../../src/shared/logic'
+import { BUILD_STAGES, columnOf } from '../../src/shared/stages'
+import type { PrRef, TaskStatus } from '../../src/shared/types'
+
+const pr = (n: number, state: PrRef['state']): PrRef => ({ url: `https://github.com/acme/app/pull/${n}`, number: n, state } as PrRef)
+
+describe("a card's end", () => {
+  it('reads the cleanup as flow done reports it, and leaves out what it does not know', () => {
+    expect(toDone(null)).toBeNull()
+    expect(toDone('done')).toBeNull()
+    const d = toDone({ state: 'running', why: 'marked', step: { n: 2, of: 4, label: 'Removing the stack' }, browser: [{ stack: 'acme', slot: 2 }, { stack: 'x' }] })!
+    expect(d).toMatchObject({ state: 'running', why: 'marked', step: { n: 2, of: 4, label: 'Removing the stack' }, browser: [{ stack: 'acme', slot: 2 }] })
+    expect(stepWords(d)).toBe('Removing the stack… 2 of 4')
+    const kept = toDone({ state: 'done', why: 'merged', line: 'Removed its stack and data', kept: 'Kept the worktree: 2 commits not pushed', can_force: true })!
+    expect(kept).toMatchObject({ state: 'done', kept: 'Kept the worktree: 2 commits not pushed', canForce: true, worktreeRemoved: false })
+    expect(stepWords(kept)).toBeNull()
+    expect(toDone({ state: 'odd' })!.state).toBe('done')
+  })
+
+  it('reads whether GitHub lets the person merge, keeping only the methods it knows', () => {
+    const m = toMerge({ ready: false, why: 'It is waiting for an approval', can_merge: true, method: 'squash', methods: ['squash', 'octopus', 'rebase'],
+      prs: [{ repo: 'acme/app', number: 4, url: 'https://github.com/acme/app/pull/4', ready: false, why: 'It is waiting for an approval' }, { repo: 'x' }] })
+    expect(m).toMatchObject({ ready: false, why: 'It is waiting for an approval', canMerge: true, method: 'squash', methods: ['squash', 'rebase'] })
+    expect(m.prs).toHaveLength(1)
+    expect(toMerge({ methods: ['rebase'], method: 'merge' }).method).toBe('rebase')
+    expect(toMerge(null)).toMatchObject({ ready: false, canMerge: false, method: null, methods: [], prs: [] })
+  })
+
+  it('is done once every PR is merged or closed, or once the person marked it done', () => {
+    expect(prsClosed(null)).toBeNull()
+    expect(prsClosed(pr(1, 'merged'))).toBe('merged')
+    expect(prsClosed(pr(1, 'merged'), [{ pr: pr(2, 'closed') }])).toBe('closed')
+    expect(prsClosed(pr(1, 'merged'), [{ pr: pr(2, 'open') }])).toBeNull()
+    // The card's own PR listed again among its repositories counts once.
+    expect(prsClosed(pr(1, 'merged'), [{ pr: pr(1, 'merged') }, { pr: null }])).toBe('merged')
+    expect(isDone({ pr: pr(1, 'open'), done: null })).toBe(false)
+    expect(isDone({ pr: pr(1, 'open'), done: toDone({ state: 'running' }) })).toBe(true)
+    expect(isDone({ pr: pr(1, 'closed'), done: null })).toBe(true)
+  })
+
+  it('offers Merge or Mark done while a PR is open, Mark done once it is merged, and Reopen only before a merge', () => {
+    expect(endOffer({ pr: null })).toEqual({ kind: 'none' })
+    expect(endOffer({ pr: pr(1, 'open') })).toEqual({ kind: 'open' })
+    expect(endOffer({ pr: pr(1, 'draft') })).toEqual({ kind: 'open' })
+    expect(endOffer({ pr: pr(1, 'merged') })).toEqual({ kind: 'closed', state: 'merged' })
+    const done = toDone({ state: 'done', why: 'marked' })
+    expect(endOffer({ pr: pr(1, 'open'), done })).toEqual({ kind: 'done' })
+    expect(canReopen({ pr: pr(1, 'open'), done })).toBe(true)
+    expect(canReopen({ pr: pr(1, 'merged'), done })).toBe(false)
+    expect(canReopen({ pr: pr(1, 'closed'), done: toDone({ state: 'done', why: 'merged' }) })).toBe(false)
+    expect(canReopen({ pr: pr(1, 'open'), done: toDone({ state: 'running' }) })).toBe(false)
+  })
+
+  it('says how a done card ended: merged or closed (with when), or marked done', () => {
+    const ago = (at: string) => `at ${at}`
+    const finished = { state: 'done', why: 'merged', finished: '2026-12-13T02:00:00' }
+    expect(endWords({ pr: pr(1, 'merged'), done: toDone(finished) }, ago)).toBe('Merged at 2026-12-13T02:00:00')
+    // Merged on GitHub, not cleaned up yet: no time to give.
+    expect(endWords({ pr: pr(1, 'merged'), done: null }, ago)).toBe('Merged')
+    expect(endWords({ pr: pr(1, 'closed'), done: toDone({ ...finished, why: 'closed' }) }, ago)).toBe('Closed at 2026-12-13T02:00:00')
+    expect(endWords({ pr: pr(1, 'open'), done: toDone({ ...finished, why: 'marked' }) }, ago)).toBe('Marked done')
+    // Marked done, then merged by someone: it says Merged.
+    expect(endWords({ pr: pr(1, 'merged'), done: toDone({ ...finished, why: 'marked' }) }, ago)).toBe('Merged at 2026-12-13T02:00:00')
+    // While the cleanup runs there is no time yet.
+    expect(endWords({ pr: pr(1, 'merged'), done: toDone({ state: 'running', why: 'merged' }) }, ago)).toBe('Merged')
+  })
+
+  it("follows flow merge and flow done's lines as progress", () => {
+    expect(progressOf({ type: 'flow', event: 'progress', step: 3, of: 4, label: 'Removing test files' })).toEqual({ label: 'Removing test files', n: 3, of: 4, detail: null })
+    expect(progressOf({ type: 'flow', event: 'merging', repo: 'acme/app', number: 4 })).toEqual({ merging: 'acme/app#4' })
+    expect(progressOf({ type: 'flow', event: 'merged', repo: 'acme/app', number: 4 })).toEqual({ merged: 'acme/app#4' })
+    expect(progressOf({ type: 'assistant', event: 'progress', step: 1, of: 4 })).toBeNull()
+    // What the stack's teardown removes, counted inside "Removing the stack".
+    expect(progressOf({ type: 'flow', event: 'progress', command: 'done', step: 2, of: 4, label: 'Removing the stack', count: { done: 3, of: 5, unit: 'containers' } }))
+      .toEqual({ label: 'Removing the stack', n: 2, of: 4, detail: '3 of 5 containers' })
+  })
+
+  it('has no Done column: a merged change leaves the board, and its summary carries the cleanup', () => {
+    expect(BUILD_STAGES.map((c) => c.label)).toEqual(['Planning', 'Building', 'Discussion', 'In review'])
+    expect(columnOf({ kind: 'build', phase: 'finished', next: null, running: false })).toBe('in_review')
+    const s = { task: { name: 'x', title: 'X', branch: 'x', worktree: '/w/app', kind: 'build' }, phase: 'finished', pr: { url: 'https://github.com/acme/app/pull/1', number: 1, state: 'merged' },
+      done: { state: 'done', why: 'merged', line: 'Removed the worktree' } } as unknown as TaskStatus
+    expect(summarize(s)!.done).toMatchObject({ state: 'done', line: 'Removed the worktree' })
+    // A done card waits on no one: its stops do not count.
+    const stopped = { ...s, needs_you: [{ code: 'x', title: 'X', blocks: true }] } as unknown as TaskStatus
+    expect(summarize(stopped)!.needsYou).toBe(0)
+    expect(summarize({ ...stopped, pr: { ...s.pr, state: 'open' }, done: null } as unknown as TaskStatus)!.needsYou).toBe(1)
+  })
+})

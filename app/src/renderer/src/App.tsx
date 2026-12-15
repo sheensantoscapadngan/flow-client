@@ -1,0 +1,459 @@
+// The app shell: a quiet sidebar (Build, Review, Chat; Machines and Settings at the foot) and the page. Navigation is plain state; there are no routes.
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { TabId } from '../../shared/logic'
+import { columnOf } from '../../shared/stages'
+import { isDone } from '../../shared/done'
+import type { CardRequest, DoctorItem, MachineInfo, StreamLine, TaskSummary } from '../../shared/types'
+import type { RepoChat } from '../../shared/chats'
+import type { CardRepoRequest } from '../../shared/multi'
+import { flow, usePoll, useRepeat } from './api'
+import { NewCard, NewCardProgress } from './components/NewCard'
+import { NewReview } from './components/NewReview'
+import { NewChat } from './components/NewChat'
+import { Chats, type BuildBody } from './views/Chats'
+import { Palette } from './components/Palette'
+import { Board, type BoardKind, type BoardOffline } from './views/Board'
+import { Card, type CardNav } from './views/Card'
+import { Machine, shownChecks } from './views/Machine'
+import { ReviewCard } from './views/ReviewCard'
+import { Settings, useSettingsEverywhere } from './views/Settings'
+import { setSettingsOpener } from './views/settings-open'
+import { rememberMachines, setMachineOpener, useMachines } from './components/Machines'
+import { attention, localStatus, remoteStatus } from '../../shared/fleet'
+import { SignInBanner } from './components/SignInAgain'
+import { useUpdate } from './components/Update'
+import { InboxPreviewPage, useInbox } from './components/Inbox'
+import { mineFor, waitingTiles, type InboxPr } from '../../shared/inbox'
+import { publishInbox } from './components/address/mine'
+import { Check, CircleAlert, GitPullRequest, Hammer, MessagesSquare, RefreshCw, Server, Settings as SettingsIcon, X } from 'lucide-react'
+import { plainError } from '../../shared/errors'
+import { appName, onlyStopped } from '../../shared/setup'
+import { active, furthest } from '../../shared/progress'
+import type { ReactNode } from 'react'
+import { Button } from './ui/button'
+import { cn } from './ui/cn'
+import { Page, PageHeader, TopBarSlot } from './ui/page'
+
+type Nav =
+  | { view: 'board'; kind: BoardKind }
+  | ({ view: 'card' } & CardNav)
+  | { view: 'review'; name: string }
+  /** The Machines page, or one machine's (`id`: "local" for this Mac). */
+  | { view: 'machine'; id?: string }
+  /** One setup for every machine (design.md section 34): Models and Review lanes. */
+  | { view: 'settings' }
+  /** A card being made: by New change, or by Build this from a chat (`run`). */
+  | { view: 'new'; req: CardRequest; title: string; run?: (onLine: (l: StreamLine) => void) => Promise<{ ok: boolean; error?: string; task?: string }> }
+  /** Chat (design.md section 37): the chats about a repository, one of them open. */
+  | { view: 'chats'; id?: string | null }
+  | { view: 'inbox'; pr: InboxPr }
+
+export function App() {
+  const [nav, setNav] = useState<Nav>({ view: 'board', kind: 'build' })
+  const [creating, setCreating] = useState<BoardKind | 'chat' | null>(null)
+  // The waiting PR New review opens on, from the empty Review board.
+  const [reviewPr, setReviewPr] = useState<string | undefined>()
+  const [machine, setMachine] = useState<MachineInfo>()
+  const [tasks, refreshTasks, tasksError] = usePoll(() => flow().tasks(), 2000, [machine?.source])
+  // Chat (design.md section 37): the chats about a repository, asked often while the page is open and now and then
+  // otherwise (the sidebar, ⌘K). Null from a Flow without Chat: it is not offered.
+  const onChats = nav.view === 'chats'
+  const [chatList, refreshChats] = usePoll(() => flow().repoChats.list(), onChats ? 2500 : 20_000, [machine?.source, onChats])
+  // A chat just started shows before the list has it.
+  const [madeChat, setMadeChat] = useState<RepoChat | null>(null)
+  const repoChats = chatList === null ? null : chatList && madeChat && !chatList.some((c) => c.id === madeChat.id) ? [madeChat, ...chatList] : chatList
+  const chatsOffered = Array.isArray(repoChats)
+  const [toastText, setToastText] = useState<{ text: string; tone: 'error' | 'info'; action?: { label: string; run: () => void } } | null>(null)
+  const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const [topBar, setTopBar] = useState<HTMLElement | null>(null)
+  // Every machine (design.md section 13): the Machines page, a card's head says where it runs and opens that machine.
+  const [machines] = useMachines()
+  useEffect(() => rememberMachines(tasks), [tasks])
+  useEffect(() => {
+    setMachineOpener((id) => setNav({ view: 'machine', id }))
+    setSettingsOpener(() => setNav({ view: 'settings' }))
+    return () => (setMachineOpener(null), setSettingsOpener(null))
+  }, [])
+
+  const [setupDone, setSetupDone] = useState(true)
+  // Setup runs from the app (not for demo data, nor with FLOW_APP_SETUP=0): This Mac is then the setup checklist until done.
+  const [setupAuto, setSetupAuto] = useState(false)
+  // This build was replaced on disk while it runs (a new package): offer the restart into the new one.
+  const [updated, setUpdated] = useState(false)
+  useEffect(() => {
+    flow().updated.state().then(setUpdated, () => {})
+    return flow().updated.on(setUpdated)
+  }, [])
+
+  // A newer version downloaded from GitHub Releases (main/autoupdate.ts): the same bar offers Restart into it.
+  const update = useUpdate()
+
+  // Containers installed but stopped (Docker not running at launch): this Mac is set up; the boards show with a line
+  // that starts them, never "This Mac isn't set up yet" (2026-12-14).
+  const [stoppedApp, setStoppedApp] = useState<'OrbStack' | 'Docker' | null>(null)
+  // This Mac's doctor as setup last read it (each board visit), for the banner of sign-ins that end (SignInAgain.tsx).
+  const [setupDoctor, setSetupDoctor] = useState<DoctorItem[] | null>(null)
+  // `fresh`: the Mac checked now (a board visit), not doctor's answer from the last half minute (main/doctor.ts).
+  const checkSetup = useCallback(async (fresh = false) => {
+    const s = await flow().setup.state(fresh)
+    setSetupDoctor(s.probe.doctor)
+    const stopped = onlyStopped(s)
+    setSetupDone(s.done || Boolean(stopped))
+    setStoppedApp(stopped)
+    return { s, stopped }
+  }, [])
+  useEffect(() => {
+    flow().machine().then(setMachine).catch(() => {})
+    // The app opens on setup while something flow needs is missing (not when demo data was chosen on purpose).
+    void (async () => {
+      if (!(await flow().setup.auto())) return
+      setSetupAuto(true)
+      const { s, stopped } = await checkSetup()
+      if (!s.done && !stopped) setNav({ view: 'machine', id: 'local' })
+    })().catch(() => {})
+  }, [checkSetup])
+  // Asked again, not kept from launch: on each visit to a board (checked then), and every 8 s while something is
+  // missing or stopped, so a Docker started anywhere (or a step done on This Mac) shows soon.
+  const onBoard = nav.view === 'board'
+  const settled = setupDone && !stoppedApp
+  useEffect(() => {
+    if (setupAuto && onBoard) void checkSetup(true).catch(() => {})
+  }, [setupAuto, onBoard, checkSetup])
+  // Settled, it is asked again every few minutes, so a sign-in that ends shows its banner without leaving the board.
+  // Never two at once (useRepeat); between visits the main process answers from doctor's last half minute.
+  useRepeat(() => checkSetup(), settled ? 5 * 60_000 : 8000, [checkSetup], { on: setupAuto && onBoard, immediate: false })
+  const [starting, setStarting] = useState<string | null>(null)
+  const startContainers = async () => {
+    setStarting('Starting…')
+    const r = await flow().setup.run('containers', {}, () => {}).catch((e) => ({ ok: false, error: String(e?.message ?? e) }))
+    setStarting(null)
+    if (!r.ok) toast(`Couldn't start ${appName(stoppedApp ?? 'Docker')}: ${r.error ?? 'it did not start'}`)
+    await checkSetup().catch(() => {})
+  }
+
+  // A toast is one sentence: an error stays until dismissed; a note goes by itself.
+  const toast = useCallback((t: string, tone: 'error' | 'info' = 'error', action?: { label: string; run: () => void }) => {
+    setToastText({ text: tone === 'error' ? plainError(t) : t, tone, action })
+    clearTimeout(toastTimer.current)
+    // A note with a link stays long enough to reach it.
+    if (tone === 'info') toastTimer.current = setTimeout(() => setToastText(null), action ? 8000 : 4000)
+  }, [])
+
+  // The board's connection: a failing poll first says it is reconnecting (the main process starts flow home again);
+  // when it keeps failing, that Flow stopped, with Retry.
+  const [downSince, setDownSince] = useState<number | null>(null)
+  const [now, setNow] = useState(0)
+  useEffect(() => {
+    if (!tasksError) return setDownSince(null)
+    setDownSince((d) => d ?? Date.now())
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [tasksError])
+  const offline: BoardOffline = machine?.source === 'none' ? { state: 'stopped', why: machine.note ?? null }
+    : downSince ? { state: now - downSince > 8000 ? 'stopped' : 'reconnecting', why: tasksError } : null
+  const retry = async () => {
+    setDownSince(Date.now())
+    setMachine(await flow().reconnect().catch(() => machine))
+    refreshTasks()
+  }
+
+  // Every PR on GitHub waiting on your review (design.md section 6), read by this Mac's Flow: shown once, however many
+  // machines the boards merge.
+  const inbox = useInbox(setupDone && machine?.source !== 'none')
+  // Every linked machine on This Mac's Models and Review lanes, without opening Settings (design.md section 34).
+  useSettingsEverywhere(setupDone && Boolean(machine) && machine?.source !== 'none' && machine?.source !== 'fixtures')
+  const waiting = waitingTiles(inbox.inbox, tasks).length
+  // The same inbox says which of your own PRs have reviewers waiting on you (design.md section 21): a card reads it.
+  useEffect(() => publishInbox(inbox.inbox, inbox.refresh), [inbox.inbox, inbox.refresh])
+  const reviewersWaiting = (t: TaskSummary) => (mineFor(inbox.inbox, t.pr?.url)?.waiting ?? 0) > 0
+  // Build counts the cards that need you; Review counts its "Your turn" column, as the board shows it,
+  // and the PRs waiting for you.
+  // Cards whose command is working now, for the sidebar's running mark, and the Dock's bar for the furthest along.
+  const working = (kind: BoardKind) => (tasks ?? []).filter((t) => (t.kind ?? 'build') === kind && active(t.working) && t.working.state !== 'stopped').length
+  useEffect(() => {
+    const show = () => flow().dockProgress(furthest((tasks ?? []).map((t) => t.working)))
+    show()
+    const t = setInterval(show, 10_000)
+    return () => clearInterval(t)
+  }, [tasks])
+  const needs = (kind: BoardKind) => (tasks ?? []).filter((t) => (t.kind ?? 'build') === kind
+    && (kind === 'review' ? !isDone(t) && columnOf(t) === 'your_turn' : t.needsYou > 0 || reviewersWaiting(t))).length
+    + (kind === 'review' ? waiting : 0)
+  // Setup not finished: the boards say so instead of showing anything that looks like work.
+  const notSetUp = !setupDone
+  const section: BoardKind | 'machine' | 'settings' | 'chat' =
+    nav.view === 'chats' ? 'chat' : nav.view === 'settings' ? 'settings' : nav.view === 'machine' ? 'machine' : nav.view === 'review' || nav.view === 'inbox' || (nav.view === 'board' && nav.kind === 'review') ? 'review' : 'build'
+  // Build this (design.md section 37): the card is made as New change makes it, from the chat, and opens in Build.
+  const buildFromChat = (chat: RepoChat, body: BuildBody) => {
+    const repos: CardRepoRequest[] = chat.repos.map((r) => (r.repo ? { repo: r.repo } : { github: r.github ?? r.name }))
+    const req: CardRequest = { ...(repos.length > 1 ? { repos } : repos[0] ?? {}), ...(body.base ? { base: body.base } : {}), description: body.notes || body.title }
+    setNav({ view: 'new', req, title: body.title, run: (onLine) => flow().repoChats.build(chat.id, body, onLine) })
+  }
+  const open = (t: TaskSummary, tab?: TabId) => setNav(t.kind === 'review' ? { view: 'review', name: t.name } : { view: 'card', name: t.name, ...(tab ? { tab } : {}) })
+  // Merged and cleaned up: the change leaves the board, which it goes back to, and the toast keeps the way to its PR.
+  const merged = (kind: BoardKind) => (pr: string | null) => {
+    setNav({ view: 'board', kind })
+    refreshTasks()
+    toast('Merged and cleaned up', 'info', pr ? { label: 'Open the pull request', run: () => void flow().openGithub(pr) } : undefined)
+  }
+
+  // How many machines need the person (not set up, not reachable, something to fix): red when one has something to
+  // fix. Only a required check counts for this Mac: an optional one is for its own page.
+  const needsLook = attention([
+    ...(machine ? [localStatus(shownChecks(machine), setupDone, machines?.find((m) => m.this))] : []),
+    ...(machines ?? []).filter((m) => !m.this).map(remoteStatus)
+  ])
+
+  // ⌘K go to anything, ⌘N a new change (or review), ⌘1 / ⌘2 the boards, ⌘, Settings (as in any Mac app).
+  const [palette, setPalette] = useState(false)
+  const closePalette = useCallback(() => setPalette(false), [])
+  const keys = useRef({ nav, creating, chats: chatsOffered })
+  keys.current = { nav, creating, chats: chatsOffered }
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (!e.metaKey || e.altKey || e.ctrlKey || keys.current.creating) return
+      const n = keys.current.nav
+      if (['n', '1', '2', '3', ','].includes(e.key)) setPalette(false)
+      if (e.key === 'k') {
+        e.preventDefault()
+        setPalette((p) => !p)
+      } else if (e.key === 'n') {
+        e.preventDefault()
+        setReviewPr(undefined)
+        setCreating(n.view === 'chats' ? 'chat' : n.view === 'review' || n.view === 'inbox' || (n.view === 'board' && n.kind === 'review') ? 'review' : 'build')
+      } else if (e.key === '1' || e.key === '2') {
+        e.preventDefault()
+        setNav({ view: 'board', kind: e.key === '1' ? 'build' : 'review' })
+      } else if (e.key === '3' && keys.current.chats) {
+        e.preventDefault()
+        setNav({ view: 'chats' })
+      } else if (e.key === ',') {
+        e.preventDefault()
+        setNav({ view: 'settings' })
+      }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
+  // The same shortcuts, and the pane's ⌘T and ⌘B, while the page in the pane has the keyboard: main hands them over
+  // (shared/shortcuts.ts) and they are pressed here, so every listener above and in the cards gets them as usual.
+  useEffect(() => flow().app.onShortcut?.((k) =>
+    void window.dispatchEvent(new KeyboardEvent('keydown', { key: k, metaKey: true, bubbles: true, cancelable: true }))), [])
+
+  return (
+    <div className="shell flex h-full">
+      <aside className="sidebar flex w-[220px] flex-none flex-col border-r border-border bg-sidebar px-2 pb-2 [-webkit-app-region:drag]">
+        {/* The traffic lights sit in this strip (hiddenInset). */}
+        <div className="h-10 flex-none" />
+        <nav className="flex flex-col gap-px pt-2 [-webkit-app-region:no-drag]">
+          <NavRow icon={<Hammer />} label="Build" active={section === 'build'} count={needs('build')} onClick={() => setNav({ view: 'board', kind: 'build' })} testid="nav-build"
+            trail={<WorkingMark n={working('build')} />} />
+          <NavRow icon={<GitPullRequest />} label="Review" active={section === 'review'} count={needs('review')} onClick={() => setNav({ view: 'board', kind: 'review' })} testid="nav-review"
+            trail={<WorkingMark n={working('review')} />} />
+          {/* After the boards, so ⌘1 ⌘2 ⌘3 read top to bottom: talk an idea through here, then it becomes a change in Build. */}
+          {chatsOffered && (
+            <NavRow icon={<MessagesSquare />} label="Chat" active={section === 'chat'} onClick={() => setNav({ view: 'chats' })} testid="nav-chat"
+              trail={<WorkingMark n={(repoChats ?? []).filter((c) => c.running).length} what="chat" />} />
+          )}
+        </nav>
+        <div className="flex-1" />
+        {machine?.source === 'fixtures' && (
+          <div className="px-2 pb-2 text-[11px] text-muted [-webkit-app-region:no-drag]" data-testid="source-note">Demo data. Nothing here runs.</div>
+        )}
+        <div className="flex flex-col gap-px [-webkit-app-region:no-drag]">
+          <NavRow icon={<Server />} label="Machines" active={section === 'machine'} onClick={() => setNav({ view: 'machine' })} testid="nav-machine"
+            trail={needsLook && (
+              <span className="flex flex-none items-center gap-1 text-[11px] text-muted tabular-nums" data-testid="machine-attention"
+                title={`${needsLook.count} machine${needsLook.count === 1 ? ' needs' : 's need'} a look`}>
+                <span className={`size-1.5 rounded-full ${needsLook.tone === 'failed' ? 'bg-failed' : 'bg-needs'}`} data-testid="machine-dot" aria-hidden />
+                {needsLook.count}
+              </span>
+            )} />
+          <NavRow icon={<SettingsIcon />} label="Settings" active={section === 'settings'} onClick={() => setNav({ view: 'settings' })} testid="nav-settings" />
+        </div>
+      </aside>
+      <main className="main relative flex min-w-0 flex-1 flex-col overflow-hidden bg-bg">
+        <div className="flex h-10 flex-none items-center gap-2 border-b border-border px-4 [-webkit-app-region:drag]" ref={setTopBar} data-testid="top-bar" />
+        {(updated || update?.phase === 'ready') && (
+          <div className="flex flex-none items-center gap-3 border-b border-border px-4 py-1.5 text-[12px]" role="status" data-testid="update-bar">
+            <RefreshCw className="size-3.5 text-muted" />
+            <span className="flex-1">{updated ? 'Flow was updated. Restart to use the new version.' : 'A new version of Flow is ready.'}</span>
+            <Button variant="default" size="sm" onClick={() => void (updated ? flow().updated.restart() : flow().update.restart())}
+              data-testid="update-restart">Restart</Button>
+          </div>
+        )}
+        <TopBarSlot.Provider value={topBar}>
+        <div className="content relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+          {nav.view === 'board' && notSetUp && (
+            <Page narrow>
+              <PageHeader title={nav.kind === 'build' ? 'Build' : 'Review'} />
+              <div className="flex flex-col items-start gap-3 rounded-lg border border-border bg-surface p-4" data-testid="board-not-set-up">
+                <div className="text-[13px] font-medium">This Mac isn't set up yet</div>
+                <Button variant="default" onClick={() => setNav({ view: 'machine', id: 'local' })}>Set up this Mac</Button>
+              </div>
+            </Page>
+          )}
+          {nav.view === 'board' && !notSetUp && stoppedApp && (
+            <div className="flex items-center gap-3 px-6 pt-4" data-testid="containers-stopped">
+              <div className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg border border-border bg-surface px-4 py-2.5 text-[13px]">
+                <span className="size-1.5 flex-none rounded-full bg-needs" aria-hidden />
+                <span className="min-w-0 flex-1">{appName(stoppedApp)} isn't running, so changes can't run their app or tests until it is.</span>
+                <Button variant="outline" size="sm" loading={Boolean(starting)} onClick={() => void startContainers()} data-testid="start-containers">
+                  Start {appName(stoppedApp)}
+                </Button>
+              </div>
+            </div>
+          )}
+          {nav.view === 'board' && !notSetUp && (
+            <SignInBanner thisMac={setupDoctor ?? machine?.doctor} here={setupAuto} onMachines={() => setNav({ view: 'machine' })}
+              onSignedIn={() => void checkSetup().catch(() => {})} />
+          )}
+          {nav.view === 'board' && !notSetUp && (
+            <Board key={nav.kind} kind={nav.kind} tasks={tasks} offline={offline} onRetry={() => void retry()}
+              onOpen={open} onNew={(pr) => (setReviewPr(pr), setCreating(nav.kind))}
+              inbox={nav.kind === 'review' ? inbox : undefined} reviewers={nav.kind === 'build' ? inbox.inbox : undefined} onPreview={(pr) => setNav({ view: 'inbox', pr })} />
+          )}
+          {nav.view === 'inbox' && (
+            <InboxPreviewPage key={nav.pr.key} pr={inbox.inbox?.prs.find((p) => p.key === nav.pr.key) ?? nav.pr}
+              onBack={() => setNav({ view: 'board', kind: 'review' })}
+              onStarted={() => (inbox.refresh(), setNav({ view: 'board', kind: 'review' }))}
+              onOpenCard={(name) => (refreshTasks(), setNav({ view: 'review', name }))}
+              onHidden={() => {
+                inbox.refresh()
+                setNav({ view: 'board', kind: 'review' })
+                toast('Hidden. It comes back if your review is asked again.', 'info')
+              }} />
+          )}
+          {nav.view === 'card' && <Card key={nav.name} nav={nav} onBack={() => setNav({ view: 'board', kind: 'build' })} onMerged={merged('build')} toast={toast} />}
+          {nav.view === 'review' && <ReviewCard key={nav.name} name={nav.name} onBack={() => setNav({ view: 'board', kind: 'review' })} toast={toast} />}
+          {nav.view === 'machine' && (
+            <Machine key={nav.id ?? 'list'} id={nav.id} info={machine} setup={setupAuto} setupDone={setupDone} onChange={setMachine} tasks={tasks}
+              onOpenMachine={(id) => setNav({ view: 'machine', ...(id ? { id } : {}) })} onOpenCard={(t) => open(t)}
+              onSetupDone={async () => {
+                setSetupDone(true)
+                setMachine(await flow().reconnect())
+                refreshTasks()
+                setNav({ view: 'board', kind: 'build' })
+              }}
+            />
+          )}
+          {nav.view === 'settings' && <Settings tasks={tasks} />}
+          {nav.view === 'chats' && (
+            <Chats chats={repoChats ?? undefined} refresh={refreshChats} openId={nav.id ?? null} toast={toast}
+              onOpen={(id) => setNav({ view: 'chats', id })}
+              onNew={() => setCreating('chat')}
+              onOpenCard={(name) => setNav({ view: 'card', name, tab: 'conversation' })}
+              onBuild={buildFromChat} />
+          )}
+          {nav.view === 'new' && (
+            <NewCardProgress
+              req={nav.req}
+              title={nav.title}
+              run={nav.run}
+              onReady={(name) => (refreshTasks(), nav.run && refreshChats(), setNav({ view: 'card', name, tab: 'conversation' }))}
+              onBack={() => setNav({ view: 'board', kind: 'build' })}
+            />
+          )}
+        </div>
+        </TopBarSlot.Provider>
+        {toastText?.text.trim() && (
+          <div className="toast absolute right-4 bottom-4 z-30 flex w-[360px] max-w-[calc(100%-32px)] items-start gap-2.5 rounded-lg border border-border-strong bg-surface-raised py-2.5 pr-2 pl-3 text-[13px] leading-snug text-text shadow-[var(--shadow-raised)]"
+            role={toastText.tone === 'error' ? 'alert' : 'status'} data-testid="toast" data-tone={toastText.tone}>
+            {toastText.tone === 'error' ? <CircleAlert className="mt-px size-4 flex-none text-failed" aria-hidden /> : <Check className="mt-px size-4 flex-none text-ready" aria-hidden />}
+            <span className="min-w-0 flex-1">
+              {toastText.text}
+              {toastText.action && (
+                <>
+                  <span className="text-faint"> · </span>
+                  <button type="button" onClick={() => (toastText.action!.run(), setToastText(null))} data-testid="toast-action"
+                    className="cursor-pointer rounded-sm font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
+                    {toastText.action.label}
+                  </button>
+                </>
+              )}
+            </span>
+            <button type="button" aria-label="Dismiss" onClick={() => setToastText(null)}
+              className="-my-0.5 inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded text-faint hover:bg-hover hover:text-text [&_svg]:size-3.5">
+              <X />
+            </button>
+          </div>
+        )}
+      </main>
+      {palette && (
+        <Palette tasks={tasks} chats={repoChats} onClose={closePalette} onOpen={open} onOpenChat={(id) => setNav({ view: 'chats', id })}
+          onGo={(to) => {
+            if (to === 'new-card' || to === 'new-review') return (setReviewPr(undefined), setCreating(to === 'new-card' ? 'build' : 'review'))
+            if (to === 'new-chat') return setCreating('chat')
+            setNav(to === 'build' || to === 'review' ? { view: 'board', kind: to } : to === 'chat' ? { view: 'chats' } : to === 'settings' ? { view: 'settings' } : { view: 'machine' })
+          }} />
+      )}
+      {creating === 'build' && (
+        <NewCard
+          onClose={() => setCreating(null)}
+          onStart={(req, title) => {
+            setCreating(null)
+            setNav({ view: 'new', req, title })
+          }}
+        />
+      )}
+      {creating === 'chat' && (
+        <NewChat onClose={() => setCreating(null)}
+          onStarted={(c) => {
+            setCreating(null)
+            setMadeChat(c)
+            refreshChats()
+            setNav({ view: 'chats', id: c.id })
+          }} />
+      )}
+      {creating === 'review' && (
+        <NewReview initial={reviewPr}
+          onClose={() => setCreating(null)}
+          onSignIn={() => {
+            setCreating(null)
+            setNav({ view: 'machine', id: 'local' })
+          }}
+          onStarted={(name) => {
+            setCreating(null)
+            refreshTasks()
+            setNav({ view: 'review', name })
+          }}
+          onPlaced={() => {
+            setCreating(null)
+            inbox.refresh()
+            setNav({ view: 'board', kind: 'review' })
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+/** How many cards are working now: a small pulsing mark and its count beside a board's row in the sidebar. */
+function WorkingMark({ n, what = 'card' }: { n: number; what?: string }) {
+  if (!n) return null
+  return (
+    <span className="flex flex-none items-center gap-1 text-[11px] text-muted tabular-nums" title={`${n} ${what}${n === 1 ? '' : 's'} working`} data-testid="nav-working">
+      <span className="size-1.5 animate-pulse rounded-full bg-running" aria-hidden />{n}
+    </span>
+  )
+}
+
+/** A sidebar row: icon, label, and on the right a small count of cards that need you (or another mark). */
+function NavRow({ icon, label, active, count, trail, onClick, testid }: {
+  icon: ReactNode; label: string; active: boolean; count?: number; trail?: ReactNode; onClick: () => void; testid: string
+}) {
+  return (
+    <button
+      className={cn(
+        'nav flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted transition-colors duration-150 ease-out hover:bg-hover hover:text-text focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-4 [&_svg]:flex-none',
+        active && 'active bg-hover font-medium text-text'
+      )}
+      onClick={onClick} data-testid={testid} aria-current={active ? 'page' : undefined}
+    >
+      {icon}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {count ? <span className="count text-[11px] font-medium text-needs tabular-nums" title={`${count} need${count === 1 ? 's' : ''} you`}>{count}</span> : null}
+      {trail}
+    </button>
+  )
+}

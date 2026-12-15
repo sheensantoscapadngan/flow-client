@@ -1,0 +1,450 @@
+// Other machines (design.md section 13): the registry, adding one, placement and the queue, as the engine gives them
+// (docs/shapes-machines.md), and the plain words the app shows for them. No Node, no DOM: unit-tested.
+import { lineWords, type SignInEnd } from './signins'
+
+export interface Capacity {
+  host?: string
+  cpus?: number | null
+  load?: number[] | null
+  memory?: { total: number; available: number } | null
+  slots?: { repo: string; in_use: number | null; total: number }[]
+  headroom?: number
+  reason?: string
+}
+
+export interface MachineEntry {
+  /** "local" for this Mac, else the host as ssh knows it. */
+  id: string
+  host: string | null
+  name: string
+  this: boolean
+  source: 'this' | 'sync' | 'added' | 'settings'
+  reachable: boolean
+  latency_ms: number | null
+  error: string | null
+  /** The Flow it runs: its commit, and the level of the routes it has for the app (flowops.API_LEVEL). */
+  flow?: { commit?: string | null; bundled?: boolean; api?: number } | null
+  /** `signins`: Claude's and Codex's sign-ins there that end soon or have ended (lib/flowsignin.py). */
+  doctor: { ok: boolean; failing: string[]; signins?: Partial<Record<'claude' | 'codex' | 'gemini', SignInEnd>> } | null
+  capacity: Capacity | null
+}
+
+export interface PlacedMachine {
+  id: string
+  name: string
+  this: boolean
+  eligible: boolean
+  room: boolean
+  reason: string | null
+  why_not: string | null
+  /** What follows the change there (flowmachines.judge): repositories cloned, stacks whose data is sent first. */
+  follow?: { clone: string[]; data: string[] }
+}
+
+export interface Placement {
+  repos: string[]
+  choice: string | null
+  queued: boolean
+  reason: string
+  machines: PlacedMachine[]
+}
+
+export interface QueuedCard {
+  id: string
+  state: 'queued' | 'starting' | 'started' | 'failed' | 'cancelled'
+  reason: string | null
+  repos: string[]
+  queued_at: string | null
+  machine: string | null
+  task: string | null
+  error: string | null
+  ticket: string | null
+  notes: string
+  position?: number
+}
+
+/** The registry's machines, this Mac first; a reply that is not one is no machines. */
+export function toMachines(data: unknown): MachineEntry[] {
+  const list = (data as { machines?: unknown })?.machines
+  if (!Array.isArray(list)) return []
+  return list.filter((m): m is MachineEntry => Boolean(m) && typeof (m as MachineEntry).id === 'string')
+}
+
+export function toPlacement(data: unknown): Placement | null {
+  const p = data as Placement
+  return p && Array.isArray(p.machines) && typeof p.reason === 'string' ? p : null
+}
+
+export function toQueue(data: unknown): QueuedCard[] {
+  const list = (data as { cards?: unknown })?.cards
+  return Array.isArray(list) ? list.filter((c): c is QueuedCard => Boolean(c) && typeof (c as QueuedCard).id === 'string') : []
+}
+
+/** The cards waiting for room, oldest first, with their place in line; ones starting now stay until they are cards. */
+export function waiting(queue: QueuedCard[]): QueuedCard[] {
+  let n = 0
+  return queue
+    .filter((c) => c.state === 'queued' || c.state === 'starting' || c.state === 'failed')
+    .map((c) => (c.state === 'queued' ? { ...c, position: ++n } : c))
+}
+
+/** What a person calls a machine: this Mac, else the name it gives itself (its host when it has not said). */
+/**
+ * Repair with Claude (`flow fix` as a conversation, design.md section 13) is named as a card would be, so its turns
+ * reach that machine's own Flow as a card's do: `@repair` on this Mac, `<machine>:@repair` on another. No task is
+ * ever called this; the service sends its session to /api/machine/repair.
+ */
+export const REPAIR_TASK = '@repair'
+export const repairTask = (machine: string | null) => (machine ? `${machine}:${REPAIR_TASK}` : REPAIR_TASK)
+/** The machine a repair conversation's name is on (null: this Mac), or undefined when it is not one. */
+export function repairMachine(name: string): string | null | undefined {
+  if (name === REPAIR_TASK) return null
+  return name.endsWith(`:${REPAIR_TASK}`) ? name.slice(0, -REPAIR_TASK.length - 1) : undefined
+}
+
+/** Where a repair stands, from its conversation: started, its backup (what Undo puts back), undone, ended by Done. */
+export interface RepairStage {
+  started: boolean
+  backup: string | null
+  undone: boolean
+  ended: boolean
+}
+
+export function repairStage(lines: readonly { type?: unknown; event?: unknown; backup?: unknown }[]): RepairStage {
+  const out: RepairStage = { started: false, backup: null, undone: false, ended: false }
+  for (const l of lines) {
+    if (l.type === 'user_message') out.started = true
+    if (l.type !== 'flow') continue
+    if (l.event === 'backup') Object.assign(out, { started: true, backup: typeof l.backup === 'string' ? l.backup : null, undone: false, ended: false })
+    else if (l.event === 'turn_start') Object.assign(out, { started: true, ended: false })
+    else if (l.event === 'undone') out.undone = true
+    else if (l.event === 'done') out.ended = true
+  }
+  return out
+}
+
+export function machineName(m: Pick<MachineEntry, 'this' | 'name' | 'host' | 'id'>): string {
+  return m.this ? 'This Mac' : m.name || m.host || m.id
+}
+
+export const gb = (b: number) => `${(b / 2 ** 30).toFixed(b >= 10 * 2 ** 30 ? 0 : 1)} GB`
+
+/**
+ * One line of how busy a machine is: what runs there and the room left, memory, and "Busy" when its processors are all
+ * in use ("2 running · room for 4 more · 36 GB free"). The engine's slots are never named: to the person a machine runs
+ * things and has room or not. Never "load 2.1" (QA fresh P11).
+ */
+export function capacityLine(c: Capacity | null | undefined): string {
+  if (!c) return ''
+  const parts: string[] = []
+  const slots = (c.slots ?? []).filter((s) => s.in_use !== null && s.in_use !== undefined)
+  if (slots.length) {
+    const used = slots.reduce((n, s) => n + (s.in_use ?? 0), 0)
+    const total = slots.reduce((n, s) => n + s.total, 0)
+    parts.push(used >= total ? `Full · ${used} running` : `${used} running · room for ${total - used} more`)
+  }
+  if (c.memory?.available) parts.push(`${gb(c.memory.available)} free`)
+  if (c.load?.length && c.cpus && c.load[0] >= c.cpus) parts.push('Busy')
+  return parts.join(' · ')
+}
+
+// The doctor's ids, said the way This Mac says them.
+const CHECKS: Record<string, string> = {
+  'docker.running': 'Docker isn’t running',
+  'docker.installed': 'Docker isn’t installed',
+  'signin.gh': 'GitHub isn’t signed in',
+  'signin.claude': 'Claude isn’t signed in',
+  'signin.codex': 'Codex isn’t signed in',
+  'git.identity': 'Git has no name and email',
+  'tool.claude': 'Claude Code isn’t installed',
+  'tool.codex': 'Codex isn’t installed',
+  'tool.gh': 'The GitHub CLI isn’t installed',
+  'tool.npx': 'Node.js isn’t installed',
+  'install.link': 'Flow isn’t in Terminal',
+  'install.skills.claude': 'Flow’s skills aren’t installed for Claude',
+  'install.skills.codex': 'Flow’s skills aren’t installed for Codex'
+}
+
+export function checkWords(id: string): string {
+  return CHECKS[id] ?? id.replace(/[._]/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
+}
+
+export type MachineState = 'ready' | 'problem' | 'away'
+
+/** A machine's state for its dot: away (not reachable, or flow not answering), a problem (doctor), or ready. */
+export function machineState(m: MachineEntry): MachineState {
+  if (!m.reachable || !m.capacity) return 'away'
+  return m.doctor && !m.doctor.ok ? 'problem' : 'ready'
+}
+
+// What ssh says when it can't connect, as a person would say it: [pattern, sentence for the machine's name]. No
+// commands and no SSH words: what ssh said goes under Details.
+const SSH_ERRORS: [RegExp, (name: string) => string][] = [
+  [/timed out/i, (n) => `Can't reach ${n}. Is it on and on this network?`],
+  [/could not resolve hostname|nodename nor servname|name or service not known/i, (n) => `Can't find ${n}. Check its name or address.`],
+  [/connection refused/i, (n) => `${n} is on but isn't letting Flow in. Check that remote login is turned on there.`],
+  [/permission denied/i, (n) => `${n} doesn't know this Mac yet. Set up signs in to it once.`],
+  [/host key verification failed|remote host identification has changed/i,
+    (n) => `${n} isn't the machine Flow connected to before. If it was rebuilt, forget it and add it again.`],
+  [/no route to host|network is unreachable/i, (n) => `Can't reach ${n} from this network. Check you're on the right network or VPN.`],
+  [/closed by remote host|connection reset|broken pipe|connection dropped/i, (n) => `${n} dropped the connection. Try again in a moment.`]
+]
+
+/** Why a machine can't be reached, in a plain sentence; `details` is what ssh said, for a Details disclosure. */
+export function reachProblem(m: Pick<MachineEntry, 'this' | 'name' | 'host' | 'id' | 'error'>): { line: string; details: string | null } {
+  const name = machineName(m)
+  const raw = m.error?.trim().replace(/^ssh: /, '') || null
+  const known = raw ? SSH_ERRORS.find(([re]) => re.test(raw)) : undefined
+  return { line: known ? known[1](name) : `Can't reach ${name}. Is it on and on this network?`, details: raw }
+}
+
+/**
+ * What ssh said, wherever it surfaces (a change made on another machine that couldn't be reached, a review started
+ * there), as the plain line reachProblem gives; null when the text isn't ssh's. The host is the one ssh names.
+ */
+export function sshProblem(text: string): string | null {
+  const t = text.trim()
+  if (!/(^|\s)ssh: |connect to host |could not resolve hostname|connection closed by|kex_exchange_identification|host key verification failed|could not reach \S+ over ssh/i.test(t)) return null
+  const host = t.match(/(?:connect to host|resolve hostname|closed by(?: remote host)?|reach) ([\w.@:-]+?)(?:[:\s]|$)/i)?.[1] ?? 'the machine'
+  return reachProblem({ this: false, name: host, host, id: host, error: t }).line
+}
+
+/**
+ * The one thing another machine's row offers (QA fresh P11: Set up sat beside Update and Repair on a healthy machine):
+ * Set up while something is missing there and nothing else is wrong (Flow doesn't answer, a tool isn't installed, a
+ * sign-in or Git's name), Repair with Claude while any check fails that setting up doesn't cover (Docker not running,
+ * settings), and nothing once it is ready.
+ */
+export function machineAction(m: MachineEntry): 'setup' | 'repair' | null {
+  if (m.this) return null
+  const state = machineState(m)
+  if (state === 'away') return 'setup'
+  if (state === 'ready') return null
+  const failing = m.doctor?.failing ?? []
+  return failing.length && failing.every((id) => SETUP_CHECK.test(id)) ? 'setup' : 'repair'
+}
+/** The checks Set up's checklist settles: something not installed or not signed in. */
+const SETUP_CHECK = /^(signin\.|tool\.|install\.|git\.identity$|docker\.installed$)/
+
+/** Whether a machine runs another Flow than this Mac's app: its row says so and offers Update. */
+export function olderFlow(m: MachineEntry, list: MachineEntry[]): boolean {
+  const here = list.find((x) => x.this)?.flow?.commit
+  return !m.this && m.reachable && Boolean(here && m.flow?.commit && m.flow.commit !== here)
+}
+
+/** What is wrong with a machine, in plain lines; nothing when it is fine. */
+export function problems(m: MachineEntry): string[] {
+  if (!m.reachable) return [reachProblem(m).line]
+  if (!m.capacity) return [m.error ?? "Flow didn't answer there."]
+  return (m.doctor?.failing ?? []).map(checkWords)
+}
+
+// The sign-ins the doctor checks on every machine, and the command it names for each (flowops.SIGN_INS). The app
+// never signs in for anyone: it shows the command to run on that machine, as Add a machine's sign_in_needed does.
+export const SIGN_INS = [
+  { tool: 'gh', title: 'GitHub', command: 'gh auth login' },
+  { tool: 'claude', title: 'Claude', command: 'claude auth login' },
+  { tool: 'codex', title: 'Codex', command: 'codex login --device-auth' }
+] as const
+
+/** `out` with why "expired": it was signed in, and the sign-in ended; `ending`: signed in, and it ends soon (why says
+ * when: "ends by Dec 17"). */
+export type SignIn = { state: 'in' | 'missing' } | { state: 'out'; why?: string } | { state: 'unknown' | 'ending'; why: string }
+
+/**
+ * Whether `tool` is signed in on a machine, from its doctor's report (`{ok, failing}`: the required checks that
+ * aren't ok). The sign-in check is required, so `signin.<tool>` failing is signed out and `tool.<tool>` failing is not
+ * installed; neither, from a doctor that ran, is signed in. Without a report it can't be told, and the why says so.
+ */
+export function signIn(m: MachineEntry, tool: string): SignIn {
+  if (!m.reachable) return { state: 'unknown', why: 'not reachable' }
+  if (!m.capacity) return { state: 'unknown', why: 'Flow isn’t answering there' }
+  const failing = m.doctor?.failing
+  if (!failing) return { state: 'unknown', why: 'Flow hasn’t checked it' }
+  if (failing.includes('doctor')) return { state: 'unknown', why: 'Flow’s check didn’t finish' }
+  if (failing.includes(`tool.${tool}`)) return { state: 'missing' }
+  const end = m.doctor?.signins?.[tool as 'claude' | 'codex']
+  if (failing.includes(`signin.${tool}`)) return end?.state === 'expired' ? { state: 'out', why: 'expired' } : { state: 'out' }
+  const ends = end?.state === 'ends_soon' ? lineWords(end) : null
+  return ends ? { state: 'ending', why: ends } : { state: 'in' }
+}
+
+/** "This Mac", "This Mac and mini", "This Mac, mini and build-box". */
+export function names(list: string[]): string {
+  return list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
+}
+
+/** One line of a Connections row: the machines in one state, in the machines' order. */
+export interface SignInLine { state: SignIn['state']; why: string | null; machines: string[]; thisMac: boolean
+  /** The other machines' ids (their hosts), in the same order, for Sign in there. */
+  hosts: string[] }
+
+/** A sign-in on every machine, as lines: one per state (and per reason it can't be told), signed in first. */
+export function signInLines(list: MachineEntry[], tool: string): SignInLine[] {
+  const lines: SignInLine[] = []
+  for (const m of list) {
+    const s = signIn(m, tool)
+    const why = 'why' in s ? s.why ?? null : null
+    let line = lines.find((l) => l.state === s.state && l.why === why)
+    if (!line) lines.push((line = { state: s.state, why, machines: [], thisMac: false, hosts: [] }))
+    line.machines.push(machineName(m))
+    line.thisMac ||= m.this
+    if (!m.this) line.hosts.push(m.id)
+  }
+  const order = ['in', 'ending', 'out', 'missing', 'unknown']
+  return lines.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state))
+}
+
+/** Why a machine cannot run a card, in the app's words rather than the engine's (no commands, no check ids). */
+export function plainWhyNot(text: string): string {
+  const t = text.trim()
+  let m: RegExpMatchArray | null
+  if (/^not reachable/i.test(t)) return "Can't reach it"
+  if (/^flow on .+ is too old for this app/i.test(t)) return 'Its Flow is too old for this app: update it'
+  if ((m = t.match(/^flow doctor fails on [^:]+: (.+)$/))) return `Needs fixing: ${m[1].split(/,\s*/).map(checkWords).join(', ')}`
+  if (/^flow (is not installed|capacity|did not answer)/i.test(t)) return "Flow isn't answering there"
+  if (/attachments are on this Mac/.test(t)) return 'Its files are on this Mac'
+  if ((m = t.match(/^(.+?) is a checkout with no GitHub origin/))) return `Only this Mac has ${m[1].split('/').pop()}`
+  if ((m = t.match(/^No machine can run it/))) return 'No machine can run it'
+  return t.replace(/^\w/, (c) => c.toUpperCase())
+}
+
+/**
+ * New change's quiet "Runs on …" line (design.md section 13): where it will run, whether Flow picked it or the
+ * person did, so the line never asks for a choice. Null while Flow is still looking (nothing is shown then).
+ */
+export function runsOnLabel(p: Placement | null, picked: string): string | null {
+  const named = (id: string) => {
+    const m = p?.machines.find((x) => x.id === id)
+    return m ? (m.this ? 'This Mac' : m.name) : id === 'local' ? 'This Mac' : id
+  }
+  if (picked !== 'auto') return `Runs on ${named(picked)}`
+  if (!p) return null
+  if (p.choice) return `Runs on ${named(p.choice)}`
+  return p.queued ? 'Waits for room on your machines' : 'No machine can run it now'
+}
+
+/** One machine's line in the Runs on menu, in plain words: why it can't, that it is full, or that it has room. */
+export function placeLine(m: PlacedMachine): string {
+  if (!m.eligible) return plainWhyNot(m.why_not ?? '')
+  if (!m.room) return 'No room now'
+  const gets = [...new Set([...(m.follow?.clone ?? []), ...(m.follow?.data ?? [])])]
+  return gets.length ? `Has room · gets ${names(gets)} first` : 'Has room'
+}
+
+/** New change's progress while what it needs follows it to another machine (`following` lines), or null. */
+export function followingLine(lines: readonly { type?: unknown; event?: unknown; step?: unknown; repo?: unknown }[]): string | null {
+  const last = [...lines].reverse().find((l) => l.type === 'flow' && l.event === 'following')
+  if (!last || last.step === 'done') return null
+  return last.step === 'data' ? `Copying ${String(last.repo)}'s data` : 'Copying your settings'
+}
+
+/** The machines a "No machine has room: inference-2 (all 6 app slots in use); this Mac (…)" names, with why. */
+function full(reason: string | null): { name: string; why: string }[] {
+  const m = reason?.match(/^No machine has room: (.+)$/)
+  if (!m) return []
+  return m[1].split(/;\s*/).map((part) => {
+    const x = part.match(/^(.+?) \((.+)\)$/)
+    return x ? { name: x[1], why: x[2] } : { name: part, why: '' }
+  })
+}
+
+/** What a queued change waits for: "a change on inference-2 finishes" (one or two machines), else "a machine has room". */
+export function waitsFor(reason: string | null): string {
+  const names = full(reason).map((f) => f.name)
+  if (names.length === 1) return `a change on ${names[0]} finishes`
+  if (names.length === 2) return `a change on ${names[0]} or ${names[1]} finishes`
+  return 'a machine has room'
+}
+
+/** The engine's reason without its machine talk, for a tooltip: "inference-2: all 6 app slots in use; this Mac: …". */
+export function roomDetails(reason: string | null): string | undefined {
+  const list = full(reason)
+  if (!list.length) return reason ?? undefined
+  return list.map((f) => (f.why ? `${f.name}: ${f.why}` : f.name)).join('; ')
+}
+
+/** The repositories a card's placement is asked about: owner/name where known, else the checkout's path. */
+export function placementRepos(req: { repo?: string; github?: string; repos?: { repo?: string; github?: string }[] }): string[] {
+  const list = req.repos?.length ? req.repos : [{ repo: req.repo, github: req.github }]
+  return list.map((r) => r.github || r.repo || '').filter(Boolean)
+}
+
+// ---------------------------------------------------------------------------------------------- adding a machine
+
+export const ADD_STEPS: { id: string; title: string }[] = [
+  { id: 'install', title: 'Install what Flow needs' },
+  { id: 'sign-ins', title: 'Sign in' },
+  { id: 'clone', title: 'Get Flow' },
+  { id: 'autoupdate', title: 'Turn on updates' },
+  { id: 'sync', title: 'Send your settings' },
+  { id: 'doctor', title: 'Check the machine' }
+]
+
+export interface AddStep {
+  id: string
+  title: string
+  state: 'pending' | 'running' | 'done' | 'failed'
+  error?: string
+}
+
+export interface AddProgress {
+  steps: AddStep[]
+  signIns: { tool: string; command: string }[]
+  output: string[]
+  done: boolean
+  ok: boolean
+  error: string | null
+  failing: string[]
+}
+
+/** An error from adding, setting up or updating a machine, as a plain line and, apart, what ssh said: "Couldn't reach
+ * x over SSH: <ssh's words>" (the engine's and Set up's) reads as reachProblem does. */
+export function addError(text: string): { line: string; details: string | null } {
+  const reach = /^could(?:n't| not) reach (\S+) over SSH(?::\s*(.*))?$/is.exec(text.trim())
+  if (reach) return reachProblem({ this: false, name: reach[1], host: reach[1], id: reach[1], error: (reach[2] ?? '').replace(/[.]$/, '') || null })
+  const s = text.trim().replace(/^could not /i, "Couldn't ")
+  return { line: /[.!?]$/.test(s) ? s : `${s}.`, details: null }
+}
+
+const TOOL: Record<string, string> = { gh: 'GitHub', claude: 'Claude', codex: 'Codex', gemini: 'Gemini' }
+export const toolName = (t: string) => TOOL[t] ?? t
+
+/** Where adding a machine stands, from the lines of POST /api/machines so far. */
+export function addProgress(lines: Record<string, unknown>[]): AddProgress {
+  const steps: AddStep[] = ADD_STEPS.map((s) => ({ ...s, state: 'pending' }))
+  const out: AddProgress = { steps, signIns: [], output: [], done: false, ok: false, error: null, failing: [] }
+  const step = (id: unknown) => steps.find((s) => s.id === id)
+  for (const l of lines) {
+    if (l.event === 'machine_step') {
+      const s = step(l.id)
+      if (s) s.state = 'running'
+    } else if (l.event === 'machine_step_end') {
+      const s = step(l.id)
+      // The doctor's own verdict is the machine's state, not this step's: it ran.
+      if (s) s.state = l.ok || l.id === 'doctor' ? 'done' : 'failed'
+      if (s && !l.ok && l.error) s.error = String(l.error)
+    } else if (l.event === 'sign_in_needed') {
+      out.signIns.push({ tool: String(l.tool), command: String(l.command) })
+    } else if (l.event === 'output' && typeof l.text === 'string') {
+      out.output.push(l.text)
+    } else if (l.event === 'machine_added') {
+      out.done = true
+      out.ok = Boolean(l.ok)
+      out.error = l.ok ? null : String(l.error ?? 'It did not finish.')
+      out.failing = ((l.doctor as { failing?: string[] } | null)?.failing ?? []).filter((f) => !/^signin\./.test(f))
+    } else if (l.event === 'exit' && !out.done) {
+      out.done = true
+      out.ok = !Number(l.code ?? 0)
+      out.error = out.ok ? null : String(l.error ?? 'It stopped before the end.')
+    }
+  }
+  if (out.done && !out.ok) {
+    const running = steps.find((s) => s.state === 'running')
+    if (running) {
+      running.state = 'failed'
+      running.error = running.error ?? out.error ?? undefined
+    }
+  }
+  return out
+}

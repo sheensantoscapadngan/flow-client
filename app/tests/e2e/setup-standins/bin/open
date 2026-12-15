@@ -1,0 +1,5 @@
+#!/bin/sh
+# `open -a OrbStack`: the container runtime answers a second later. Anything else is recorded, never opened.
+echo "$*" >> "$FLOW_SETUP_STATE/opened"
+[ "$1" = "-a" ] && (sleep 1; touch "$FLOW_SETUP_STATE/docker.running") >/dev/null 2>&1 &
+exit 0

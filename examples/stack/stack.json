@@ -1,0 +1,16 @@
+{
+  "checkout_markers": ["app", "docker/Dockerfile.dev"],
+  "env_file": "~/src/myapp/.env",
+  "slots": 2,
+  "web_port_base": 8300,
+  "db_port_base": 5600,
+  "health": [{"path": "/healthz", "timeout": 300}, {"path": "/", "timeout": 120}],
+  "database": {"service": "db", "volume": "db-data", "path": "/var/lib/postgresql/data", "image": "postgres:16-alpine",
+               "user": "app", "name": "app", "password": "app"},
+  "keep_tables": ["sessions"],
+  "volumes": [{"volume": "cache-data", "reset": true}],
+  "images": {"web": {"image": "myapp-web:dev", "dockerfile": "docker/Dockerfile.dev", "context": "."}},
+  "env_services": ["web"],
+  "restart_on_checkout": ["web"],
+  "login_file": "test-login"
+}

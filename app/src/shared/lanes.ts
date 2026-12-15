@@ -1,0 +1,95 @@
+// Review lanes (design.md section 34): which of Flow's reviews run on a change, for every repository or one, and
+// lanes of the person's own in plain words. The engine's view (`flow lanes --json`, lib/flowlanes.py) as the Settings
+// page shows it, and the one change each control sends (`flow lanes set`).
+
+export interface Lane {
+  /** The review stage: "review-bugs", "gate", "review-lane-rate-limits". */
+  id: string
+  name: string
+  /** What it looks at, in a line; for one's own, what it looks for. */
+  says: string
+  custom: boolean
+  look_for?: string
+}
+
+export interface LanePreset {
+  id: 'thorough' | 'standard' | 'quick' | string
+  name: string
+  says: string
+  lanes: string[]
+}
+
+export interface LaneChoice {
+  on: string[]
+  /** The preset these built-in lanes are, or null for a choice of one's own. */
+  preset: string | null
+}
+
+export interface RepoLanes extends LaneChoice {
+  repo: string
+  /** It has a choice of its own; otherwise it follows the default. */
+  own: boolean
+}
+
+export interface LanesView {
+  lanes: Lane[]
+  presets: LanePreset[]
+  default: LaneChoice
+  repos: RepoLanes[]
+  custom_max: number
+  /** The setting as kept, for every other machine to take as it is ({ replace: stored }). */
+  stored: Record<string, unknown>
+}
+
+/** Where a change applies: every repository ("default"), or one as owner/name. */
+export type LaneScope = 'default' | string
+
+export type LanesPatch =
+  | { scope?: LaneScope; on: string[] }
+  | { scope?: LaneScope; preset: string }
+  | { scope: LaneScope; inherit: true }
+  | { scope?: LaneScope; add: { name: string; look_for: string } }
+  | { edit: { id: string; name?: string; look_for?: string } }
+  | { remove: string }
+  | { replace: Record<string, unknown> }
+
+/** The choice shown for a scope: the default's, or a repository's (its own, or the default it follows). */
+export function choiceFor(view: LanesView, scope: LaneScope): LaneChoice & { own: boolean } {
+  if (scope === 'default') return { ...view.default, own: true }
+  const r = view.repos.find((x) => x.repo.toLowerCase() === scope.toLowerCase())
+  return r ? { on: r.on, preset: r.preset, own: r.own } : { ...view.default, own: false }
+}
+
+/** Turning one lane on or off there: the lanes that then run. At least one stays on (the engine refuses none). */
+export function toggled(on: string[], id: string, wanted: boolean): string[] {
+  return wanted ? [...new Set([...on, id])] : on.filter((x) => x !== id)
+}
+
+/** "Thorough", "Quick, plus Rate limits", or "4 of 12 lanes" for a choice of one's own. */
+export function choiceLine(view: LanesView, c: LaneChoice): string {
+  const own = new Set(view.lanes.filter((l) => l.custom).map((l) => l.id))
+  const extra = c.on.filter((id) => own.has(id)).map((id) => view.lanes.find((l) => l.id === id)?.name ?? id)
+  const preset = view.presets.find((p) => p.id === c.preset)
+  if (preset) return preset.name + (extra.length ? `, plus ${extra.join(', ')}` : '')
+  return `${c.on.length} of ${view.lanes.length} lanes`
+}
+
+/** The repositories Settings offers a choice for: each card's, by GitHub's owner/name when it has one, else its
+ * folder's name (the engine matches either); a folder that is one of those owner/names' last part goes with it. */
+export function laneRepos(tasks: { repo?: string | null; pr?: { url: string } | null; repos?: { name: string; github: string | null }[] }[]): string[] {
+  const github: string[] = []
+  const folders: string[] = []
+  for (const t of tasks) {
+    for (const r of t.repos ?? []) (r.github ? github : folders).push(r.github ?? r.name)
+    const fromPr = /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(t.pr?.url ?? '')?.[1]
+    if (fromPr) github.push(fromPr)
+    else if (t.repo && !t.repos?.length) folders.push(t.repo)
+  }
+  const out: string[] = []
+  const seen = new Set<string>()
+  const add = (n: string) => !seen.has(n.toLowerCase()) && (seen.add(n.toLowerCase()), out.push(n))
+  github.forEach(add)
+  const last = new Set(github.map((g) => g.split('/').pop()!.toLowerCase()))
+  folders.filter((f) => !last.has(f.toLowerCase())).forEach(add)
+  return out.sort((a, b) => a.localeCompare(b))
+}

@@ -1,0 +1,227 @@
+{
+  "roles": [
+    {
+      "id": "default",
+      "label": "Default",
+      "hint": "Chat and anything not listed below.",
+      "tip": "Your everyday model.",
+      "mix": false,
+      "set": null,
+      "effective": {
+        "runner": "claude",
+        "model": null,
+        "effort": null,
+        "source": "flow"
+      },
+      "mixed": null,
+      "recommended": {
+        "runner": "claude",
+        "model": null,
+        "effort": null
+      },
+      "warnings": {
+        "claude": [],
+        "codex": [
+          "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; its sandbox keeps its edits inside the change's folders."
+        ],
+        "gemini": [
+          "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
+        ]
+      }
+    },
+    {
+      "id": "build",
+      "label": "Building",
+      "hint": "Planning with you, building, the test pass, review fixes, the final check.",
+      "tip": "The strongest model you have: it writes the code.",
+      "mix": false,
+      "set": null,
+      "effective": {
+        "runner": "claude",
+        "model": null,
+        "effort": null,
+        "source": "flow"
+      },
+      "mixed": null,
+      "recommended": {
+        "runner": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "high"
+      },
+      "warnings": {
+        "claude": [],
+        "codex": [
+          "Codex can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
+          "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; its sandbox keeps its edits inside the change's folders."
+        ],
+        "gemini": [
+          "Gemini CLI can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
+          "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
+        ]
+      }
+    },
+    {
+      "id": "plan_review",
+      "label": "Plan review",
+      "hint": "Checks each plan before anything is built.",
+      "tip": "The strongest model you have: plan review catches design mistakes before anything is built.",
+      "mix": false,
+      "set": null,
+      "effective": {
+        "runner": "claude",
+        "model": "fable",
+        "effort": null,
+        "source": "flow"
+      },
+      "mixed": null,
+      "recommended": {
+        "runner": "claude",
+        "model": "claude-fable-5-2",
+        "effort": null
+      },
+      "warnings": {
+        "claude": [],
+        "codex": [],
+        "gemini": []
+      }
+    },
+    {
+      "id": "code_review",
+      "label": "Code review",
+      "hint": "Every review of a change, and the check of what they find.",
+      "tip": "A second tool catches different mistakes than the one that built it.",
+      "mix": true,
+      "set": null,
+      "effective": {
+        "runner": "claude",
+        "model": null,
+        "effort": null,
+        "source": "flow"
+      },
+      "mixed": [
+        "claude",
+        "codex"
+      ],
+      "recommended": {
+        "runner": "codex",
+        "model": null,
+        "effort": null
+      },
+      "warnings": {
+        "claude": [],
+        "codex": [],
+        "gemini": []
+      }
+    },
+    {
+      "id": "writeups",
+      "label": "Write-ups",
+      "hint": "The walkthrough, drafted comments and records, wording passes.",
+      "tip": "A lighter model is fine here: write-ups run often.",
+      "mix": false,
+      "set": null,
+      "effective": {
+        "runner": "claude",
+        "model": "sonnet",
+        "effort": "xhigh",
+        "source": "flow"
+      },
+      "mixed": null,
+      "recommended": {
+        "runner": "claude",
+        "model": "claude-sonnet-5-5",
+        "effort": null
+      },
+      "warnings": {
+        "claude": [],
+        "codex": [
+          "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; its sandbox keeps its edits inside the change's folders."
+        ],
+        "gemini": [
+          "Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; it runs without a sandbox on this machine."
+        ]
+      }
+    }
+  ],
+  "tools": [
+    {
+      "id": "claude",
+      "title": "Claude Code",
+      "caps": [
+        "browser",
+        "chrome",
+        "fork",
+        "guard",
+        "images",
+        "read_only",
+        "resume",
+        "stream",
+        "terminal",
+        "web"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "models": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+        "claude-fable-5-2"
+      ],
+      "installed": true,
+      "signed_in": true,
+      "used": true
+    },
+    {
+      "id": "codex",
+      "title": "Codex",
+      "caps": [
+        "browser",
+        "fork",
+        "images",
+        "read_only",
+        "resume",
+        "sandbox",
+        "stream",
+        "web"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "models": [],
+      "installed": true,
+      "signed_in": true,
+      "used": true
+    },
+    {
+      "id": "gemini",
+      "title": "Gemini CLI",
+      "caps": [
+        "browser",
+        "images",
+        "read_only",
+        "resume",
+        "stream",
+        "web"
+      ],
+      "efforts": [],
+      "models": [],
+      "installed": false,
+      "signed_in": false,
+      "used": false
+    }
+  ],
+  "used": [
+    "claude",
+    "codex"
+  ],
+  "used_set": false,
+  "stages": {}
+}

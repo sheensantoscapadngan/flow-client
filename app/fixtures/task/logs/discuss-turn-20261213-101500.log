@@ -1,0 +1,6 @@
+$ claude -p --resume 7f3c2a1e --dangerously-skip-permissions --settings /tmp/flow-guard.json --output-format stream-json --verbose --include-partial-messages <prompt>
+
+--- prompt ---
+Why does the export queue a job?
+--- stderr ---
+API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}

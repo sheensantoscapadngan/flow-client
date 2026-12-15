@@ -1,0 +1,2288 @@
+{
+ "behaviours": [
+  {
+   "id": "A1",
+   "question": "behaves",
+   "statement": "Submitting the organization step with a valid name still creates the admin account and organization and signs the admin in, in v1 and v2.",
+   "before": null,
+   "after": null,
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "shows": [],
+   "facets": [
+    "J1",
+    "U4",
+    "S1",
+    "FW2",
+    "FS5",
+    "FS13"
+   ],
+   "context": false,
+   "short": "Valid name",
+   "status": "built",
+   "decisions": [
+    "walkthrough:DC5"
+   ],
+   "evidence": [
+    "test:T1",
+    "test:X1",
+    "codex:flows",
+    "codex:surface",
+    "test:T2",
+    "codex:feel"
+   ],
+   "criteria": [],
+   "why_not": "The test “Valid name creates the instance owner and organization” holds (and 4 more); the test “v2 valid submission creates the instance” couldn’t be tested: live route redirects to /admin/signup; preview submit returns before the API call",
+   "why_not_refs": [
+    "test:T1",
+    "codex:flows",
+    "codex:surface",
+    "test:T2",
+    "codex:feel",
+    "test:X1"
+   ],
+   "delivered_by": [
+    "J1",
+    "S1",
+    "FW2",
+    "FS13"
+   ],
+   "uid": "proof/A1"
+  },
+  {
+   "id": "A2",
+   "question": "feels",
+   "statement": "Submitting the organization step with the name empty shows \"Organization name is required\" under the field, in v1 (`/admin/signup`) and v2 (`/v2/admin/signup`), and no request is sent.",
+   "before": null,
+   "after": null,
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "shows": [],
+   "facets": [
+    "J1",
+    "U1",
+    "S1",
+    "S2",
+    "R1",
+    "R5",
+    "FW1",
+    "FW3",
+    "FS1",
+    "FS10",
+    "FS8",
+    "FS9",
+    "FC1"
+   ],
+   "context": false,
+   "short": "Empty name",
+   "status": "proven",
+   "decisions": [
+    "plan:Q1",
+    "walkthrough:DC5"
+   ],
+   "evidence": [
+    "test:T2",
+    "test:T3",
+    "codex:flows",
+    "codex:surface",
+    "test:T4",
+    "codex:rules",
+    "codex:feel"
+   ],
+   "criteria": [],
+   "why_not": null,
+   "why_not_refs": [],
+   "delivered_by": [
+    "J1",
+    "S1",
+    "S2",
+    "R1",
+    "R5",
+    "FW1",
+    "FW3",
+    "FS1",
+    "FS10"
+   ],
+   "uid": "proof/A2"
+  },
+  {
+   "id": "A3",
+   "question": "feels",
+   "statement": "A name of only spaces is treated as empty and shows \"Organization name is required\".",
+   "before": null,
+   "after": null,
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "shows": [],
+   "facets": [
+    "J2",
+    "U2",
+    "S1",
+    "S2",
+    "R1",
+    "FW4",
+    "FS2"
+   ],
+   "context": false,
+   "short": "Blank name",
+   "status": "proven",
+   "decisions": [
+    "plan:Q1",
+    "walkthrough:DC3"
+   ],
+   "evidence": [
+    "test:T4",
+    "codex:flows",
+    "codex:surface",
+    "test:T2",
+    "test:T3",
+    "codex:rules",
+    "codex:feel"
+   ],
+   "criteria": [],
+   "why_not": null,
+   "why_not_refs": [],
+   "delivered_by": [
+    "J2",
+    "S1",
+    "S2",
+    "R1",
+    "FW4",
+    "FS2"
+   ],
+   "uid": "proof/A3"
+  },
+  {
+   "id": "A4",
+   "question": "feels",
+   "statement": "A name longer than 64 characters still shows \"Name must be 64 or fewer characters\".",
+   "before": null,
+   "after": null,
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "shows": [],
+   "facets": [
+    "J2",
+    "U3",
+    "S1",
+    "S2",
+    "R2",
+    "FW5",
+    "FS3"
+   ],
+   "context": false,
+   "short": "Too-long name",
+   "status": "proven",
+   "decisions": [
+    "walkthrough:DC4"
+   ],
+   "evidence": [
+    "test:T5",
+    "codex:flows",
+    "codex:surface",
+    "test:T2",
+    "test:T3",
+    "codex:rules",
+    "codex:feel"
+   ],
+   "criteria": [],
+   "why_not": null,
+   "why_not_refs": [],
+   "delivered_by": [
+    "J2",
+    "S1",
+    "S2",
+    "R2",
+    "FW5",
+    "FS3"
+   ],
+   "uid": "proof/A4"
+  },
+  {
+   "id": "A5",
+   "question": "feels",
+   "statement": "A name with a disallowed character still shows \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\".",
+   "before": null,
+   "after": null,
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "shows": [],
+   "facets": [
+    "J2",
+    "S1",
+    "S2",
+    "R3",
+    "FW6",
+    "FS4"
+   ],
+   "context": false,
+   "short": "Disallowed character",
+   "status": "proven",
+   "decisions": [
+    "walkthrough:DC4"
+   ],
+   "evidence": [
+    "test:T6",
+    "codex:flows",
+    "test:T2",
+    "codex:surface",
+    "test:T3",
+    "codex:rules",
+    "codex:feel"
+   ],
+   "criteria": [],
+   "why_not": null,
+   "why_not_refs": [],
+   "delivered_by": [
+    "J2",
+    "S1",
+    "S2",
+    "R3",
+    "FW6",
+    "FS4"
+   ],
+   "uid": "proof/A5"
+  },
+  {
+   "id": "A6",
+   "question": "rules",
+   "statement": "`GenericResourceNameSchema` is unchanged, so other forms (for example Create Organization) keep their current messages.",
+   "before": null,
+   "after": null,
+   "source": "plan",
+   "origin": "intended",
+   "kind": "criterion",
+   "shows": [],
+   "facets": [
+    "J1",
+    "U5",
+    "R4",
+    "FS11"
+   ],
+   "context": false,
+   "short": "Other forms keep the shared messages",
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T7",
+    "codex:flows",
+    "codex:surface",
+    "codex:rules",
+    "codex:feel"
+   ],
+   "criteria": [],
+   "why_not": null,
+   "why_not_refs": [],
+   "delivered_by": [
+    "J1",
+    "R4",
+    "FS11"
+   ],
+   "uid": "proof/A6"
+  },
+  {
+   "id": "J1",
+   "question": "behaves",
+   "statement": "An empty organization name is stopped by a required check before the shared name rules run, and nothing is sent.",
+   "before": "The shared name rules ran first and an empty name showed their length message, Name must be at least 1 character.",
+   "after": "A required check runs first and shows Organization name is required, and any name with text goes to the unchanged shared rules.",
+   "change": null,
+   "source": "walkthrough",
+   "section": "flows",
+   "origin": "built",
+   "anchor": null,
+   "kind": "journeys",
+   "criteria": [
+    "A1",
+    "A2",
+    "A6"
+   ],
+   "shows": [
+    "A1",
+    "A2",
+    "A6"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [
+    "plan:Q2"
+   ],
+   "evidence": [
+    "codex:flows"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/J1"
+  },
+  {
+   "id": "J2",
+   "question": "behaves",
+   "statement": "Empty and blank names get the new required message, and every other name gets the same message or result as before.",
+   "before": "Empty and blank names showed Name must be at least 1 character.",
+   "after": "Empty and blank names show Organization name is required, and the length, character and valid-name outcomes are unchanged.",
+   "change": null,
+   "source": "walkthrough",
+   "section": "flows",
+   "origin": "built",
+   "anchor": null,
+   "kind": "journeys",
+   "criteria": [
+    "A3",
+    "A4",
+    "A5"
+   ],
+   "shows": [
+    "A3",
+    "A4",
+    "A5"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:flows"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/J2"
+  },
+  {
+   "id": "U1",
+   "question": "behaves",
+   "statement": "Empty name submitted on the organization step",
+   "before": "\"Name must be at least 1 character\"",
+   "after": "\"Organization name is required\"",
+   "change": null,
+   "source": "walkthrough",
+   "section": "surface",
+   "origin": "built",
+   "anchor": null,
+   "kind": "existing_users",
+   "criteria": [],
+   "shows": [
+    "A2"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:surface"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/U1"
+  },
+  {
+   "id": "U2",
+   "question": "behaves",
+   "statement": "Name of only spaces",
+   "before": "\"Name must be at least 1 character\"",
+   "after": "\"Organization name is required\"",
+   "change": null,
+   "source": "walkthrough",
+   "section": "surface",
+   "origin": "built",
+   "anchor": null,
+   "kind": "existing_users",
+   "criteria": [],
+   "shows": [
+    "A3"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:surface"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/U2"
+  },
+  {
+   "id": "U3",
+   "question": "behaves",
+   "statement": "Name over 64 characters, or with a character such as !",
+   "before": "The shared messages",
+   "after": "Same messages",
+   "change": null,
+   "source": "walkthrough",
+   "section": "surface",
+   "origin": "built",
+   "anchor": null,
+   "kind": "existing_users",
+   "criteria": [],
+   "shows": [
+    "A4"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:surface"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/U3"
+  },
+  {
+   "id": "U4",
+   "question": "behaves",
+   "statement": "A valid name",
+   "before": "Sent to the server trimmed",
+   "after": "Sent trimmed, as before",
+   "change": null,
+   "source": "walkthrough",
+   "section": "surface",
+   "origin": "built",
+   "anchor": null,
+   "kind": "existing_users",
+   "criteria": [],
+   "shows": [
+    "A1"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:surface"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/U4"
+  },
+  {
+   "id": "U5",
+   "question": "behaves",
+   "statement": "Other forms using the shared name rules",
+   "before": "Their current messages",
+   "after": "Unchanged: the Admin console Add Organization dialog still says \"Name must be at least 1 character\" for an empty name",
+   "change": null,
+   "source": "walkthrough",
+   "section": "surface",
+   "origin": "built",
+   "anchor": null,
+   "kind": "existing_users",
+   "criteria": [],
+   "shows": [
+    "A6"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:surface"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/U5"
+  },
+  {
+   "id": "U6",
+   "question": "behaves",
+   "statement": "Scripts calling POST /api/v1/admin/signup",
+   "before": "Server checks the name with the shared rules",
+   "after": "Unchanged, the server is not edited",
+   "change": null,
+   "source": "walkthrough",
+   "section": "surface",
+   "origin": "built",
+   "anchor": null,
+   "kind": "existing_users",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:surface"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/U6"
+  },
+  {
+   "id": "S1",
+   "question": "looks",
+   "statement": "Create your organization, /admin/signup: An empty or blank organization name shows \"Organization name is required\" under the field and sends no request; the 64-character and allowed-character messages are unchanged",
+   "before": null,
+   "after": null,
+   "change": "changed",
+   "source": "walkthrough",
+   "section": "surface",
+   "origin": "built",
+   "anchor": "Create your organization, /admin/signup",
+   "kind": "screens",
+   "criteria": [
+    "A1",
+    "A2",
+    "A3",
+    "A4",
+    "A5"
+   ],
+   "shows": [
+    "A1",
+    "A2",
+    "A3",
+    "A4",
+    "A5"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T2",
+    "codex:surface"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/S1"
+  },
+  {
+   "id": "S2",
+   "question": "looks",
+   "statement": "Create your organization, /v2/admin/signup: Same error states as v1, with the message in the v2 field error slot; seen only through the preview (?preview=organization), which never submits, so the account-created state was not seen and its submit code is unchanged",
+   "before": null,
+   "after": null,
+   "change": "changed",
+   "source": "walkthrough",
+   "section": "surface",
+   "origin": "built",
+   "anchor": "Create your organization, /v2/admin/signup",
+   "kind": "screens",
+   "criteria": [
+    "A2",
+    "A3",
+    "A4",
+    "A5"
+   ],
+   "shows": [
+    "A2",
+    "A3",
+    "A4",
+    "A5"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T3",
+    "codex:surface"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/S2"
+  },
+  {
+   "id": "R1",
+   "question": "rules",
+   "statement": "An empty or spaces-only organization name on the admin sign-up's organization step is refused with \"Organization name is required\", in v1 and v2, and nothing is sent. The v2 scenarios ran in the dev preview only, which never submits.",
+   "before": "Refused with \"Name must be at least 1 character\".",
+   "after": "Refused with \"Organization name is required\".",
+   "change": "changed",
+   "source": "walkthrough",
+   "section": "rules",
+   "origin": "built",
+   "anchor": null,
+   "kind": "rules",
+   "criteria": [
+    "A2",
+    "A3"
+   ],
+   "shows": [
+    "A2",
+    "A3"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T2",
+    "test:T3",
+    "test:T4",
+    "codex:rules"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/R1"
+  },
+  {
+   "id": "R2",
+   "question": "rules",
+   "statement": "A name over 64 characters is refused with \"Name must be 64 or fewer characters\".",
+   "before": "Refused with \"Name must be 64 or fewer characters\".",
+   "after": "Refused with \"Name must be 64 or fewer characters\".",
+   "change": "kept",
+   "source": "walkthrough",
+   "section": "rules",
+   "origin": "built",
+   "anchor": null,
+   "kind": "rules",
+   "criteria": [
+    "A4"
+   ],
+   "shows": [
+    "A4"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T5",
+    "codex:rules"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/R2"
+  },
+  {
+   "id": "R3",
+   "question": "rules",
+   "statement": "A name with a character other than ASCII letters, digits, dashes, underscores or whitespace is refused with \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\".",
+   "before": "Refused with the same message.",
+   "after": "Refused with the same message.",
+   "change": "kept",
+   "source": "walkthrough",
+   "section": "rules",
+   "origin": "built",
+   "anchor": null,
+   "kind": "rules",
+   "criteria": [
+    "A5"
+   ],
+   "shows": [
+    "A5"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T6",
+    "codex:rules"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/R3"
+  },
+  {
+   "id": "R4",
+   "question": "rules",
+   "statement": "The shared name rules are untouched, so every other form that uses them keeps its messages.",
+   "before": "Shared rules used directly by the pages.",
+   "after": "Shared rules used as the second stage of each page's check, unchanged.",
+   "change": "kept",
+   "source": "walkthrough",
+   "section": "rules",
+   "origin": "built",
+   "anchor": null,
+   "kind": "rules",
+   "criteria": [
+    "A6"
+   ],
+   "shows": [
+    "A6"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T7",
+    "codex:rules"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/R4"
+  },
+  {
+   "id": "R5",
+   "question": "rules",
+   "statement": "The v1 and v2 admin sign-up pages carry the same check and the same message.",
+   "before": "Both pages used the shared rules directly.",
+   "after": "Both pages carry the same required check ahead of the shared rules. v1 was exercised live, v2 in the dev preview only.",
+   "change": "kept",
+   "source": "walkthrough",
+   "section": "rules",
+   "origin": "built",
+   "anchor": null,
+   "kind": "rules",
+   "criteria": [
+    "A2"
+   ],
+   "shows": [
+    "A2"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T2",
+    "test:T3",
+    "codex:rules"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/R5"
+  },
+  {
+   "id": "R6",
+   "question": "rules",
+   "statement": "POST /api/v1/admin/signup still treats organizationName as optional, so a request that leaves it out is accepted, and a request that sends an empty string gets the server's own \"Name must be at least 1 character\".",
+   "before": "The server accepts an omitted organizationName and answers an empty one with \"Name must be at least 1 character\".",
+   "after": "Unchanged; the new wording exists only in the two sign-up pages.",
+   "change": "kept",
+   "source": "walkthrough",
+   "section": "rules",
+   "origin": "built",
+   "anchor": null,
+   "kind": "rules",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:rules"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/R6"
+  },
+  {
+   "id": "FW1",
+   "question": "feels",
+   "statement": "Submit an empty name (v1): 0.0 s",
+   "before": null,
+   "after": "The error under the field",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": null,
+   "kind": "waits",
+   "criteria": [
+    "A2"
+   ],
+   "shows": [
+    "A2"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T2",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FW1"
+  },
+  {
+   "id": "FW2",
+   "question": "feels",
+   "statement": "Create the organization (v1): 3.6 s",
+   "before": null,
+   "after": "A spinner on Create organization for about the first second, then the plain button until setup loads",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": null,
+   "kind": "waits",
+   "criteria": [
+    "A1"
+   ],
+   "shows": [
+    "A1"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T1",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FW2"
+  },
+  {
+   "id": "FW3",
+   "question": "feels",
+   "statement": "Submit an empty name (v2): 0.0 s",
+   "before": null,
+   "after": "The error under the field",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": null,
+   "kind": "waits",
+   "criteria": [
+    "A2"
+   ],
+   "shows": [
+    "A2"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T3",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FW3"
+  },
+  {
+   "id": "FW4",
+   "question": "feels",
+   "statement": "Submit a spaces-only name (v1 and v2): 0.0 s",
+   "before": null,
+   "after": "The error under the field",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": null,
+   "kind": "waits",
+   "criteria": [
+    "A3"
+   ],
+   "shows": [
+    "A3"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T4",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FW4"
+  },
+  {
+   "id": "FW5",
+   "question": "feels",
+   "statement": "Submit a 65-character name (v1 and v2): 0.0 s",
+   "before": null,
+   "after": "\"Name must be 64 or fewer characters\" under the field",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": null,
+   "kind": "waits",
+   "criteria": [
+    "A4"
+   ],
+   "shows": [
+    "A4"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T5",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FW5"
+  },
+  {
+   "id": "FW6",
+   "question": "feels",
+   "statement": "Submit \"Acme!\" (v1 and v2): 0.0 s",
+   "before": null,
+   "after": "The allowed-characters message under the field",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": null,
+   "kind": "waits",
+   "criteria": [
+    "A5"
+   ],
+   "shows": [
+    "A5"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T6",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FW6"
+  },
+  {
+   "id": "FS1",
+   "question": "feels",
+   "statement": "error on Empty name, v1",
+   "before": null,
+   "after": "\"Organization name is required\" under a red-outlined field",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Empty name, v1",
+   "kind": "states",
+   "criteria": [
+    "A2"
+   ],
+   "shows": [
+    "A2"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T2",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS1"
+  },
+  {
+   "id": "FS10",
+   "question": "feels",
+   "statement": "error on Empty name, v2",
+   "before": null,
+   "after": "The same message, with a warning icon",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Empty name, v2",
+   "kind": "states",
+   "criteria": [
+    "A2"
+   ],
+   "shows": [
+    "A2"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T3",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS10"
+  },
+  {
+   "id": "FS2",
+   "question": "feels",
+   "statement": "error on Spaces-only name, v1 and v2",
+   "before": null,
+   "after": "The same message",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Spaces-only name, v1 and v2",
+   "kind": "states",
+   "criteria": [
+    "A3"
+   ],
+   "shows": [
+    "A3"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T4",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS2"
+  },
+  {
+   "id": "FS5",
+   "question": "feels",
+   "statement": "loading on Create organization, v1",
+   "before": null,
+   "after": "A spinner in place of the label",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Create organization, v1",
+   "kind": "states",
+   "criteria": [],
+   "shows": [
+    "A1"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T1",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS5"
+  },
+  {
+   "id": "FS13",
+   "question": "feels",
+   "statement": "success on After Create organization, v1",
+   "before": null,
+   "after": "Signed in on the setup screen, \"Control who can join\"",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "After Create organization, v1",
+   "kind": "states",
+   "criteria": [
+    "A1"
+   ],
+   "shows": [
+    "A1"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T1",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS13"
+  },
+  {
+   "id": "FS8",
+   "question": "feels",
+   "statement": "empty on v1, before submit",
+   "before": null,
+   "after": "Focused empty field, \"Organization name\" as placeholder, no label",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "v1, before submit",
+   "kind": "states",
+   "criteria": [],
+   "shows": [
+    "A2"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T2",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS8"
+  },
+  {
+   "id": "FS9",
+   "question": "feels",
+   "statement": "empty on v2, before submit",
+   "before": null,
+   "after": "Focused empty field, \"Organization name\" as a label above",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "v2, before submit",
+   "kind": "states",
+   "criteria": [],
+   "shows": [
+    "A2"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T3",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS9"
+  },
+  {
+   "id": "FS3",
+   "question": "feels",
+   "statement": "error on 65-character name, v1 and v2",
+   "before": null,
+   "after": "\"Name must be 64 or fewer characters\"",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "65-character name, v1 and v2",
+   "kind": "states",
+   "criteria": [
+    "A4"
+   ],
+   "shows": [
+    "A4"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T5",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS3"
+  },
+  {
+   "id": "FS4",
+   "question": "feels",
+   "statement": "error on \"Acme!\", v1 and v2",
+   "before": null,
+   "after": "\"Name can only contain alphanumeric characters, dashes, underscores, and spaces\"",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "\"Acme!\", v1 and v2",
+   "kind": "states",
+   "criteria": [
+    "A5"
+   ],
+   "shows": [
+    "A5"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T6",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS4"
+  },
+  {
+   "id": "FS11",
+   "question": "feels",
+   "statement": "error on Admin console Add Organization dialog, empty name",
+   "before": null,
+   "after": "\"Name must be at least 1 character\"",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Admin console Add Organization dialog, empty name",
+   "kind": "states",
+   "criteria": [
+    "A6"
+   ],
+   "shows": [
+    "A6"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "test:T7",
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS11"
+  },
+  {
+   "id": "FS12",
+   "question": "feels",
+   "statement": "loading on Create organization, v2",
+   "before": null,
+   "after": "A pending state while the request runs",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Create organization, v2",
+   "kind": "states",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": true,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS12"
+  },
+  {
+   "id": "FS6",
+   "question": "feels",
+   "statement": "error on Alert above the field",
+   "before": null,
+   "after": "The server's message, or \"Unable to create the instance. Please try again.\"",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Alert above the field",
+   "kind": "states",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": true,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS6"
+  },
+  {
+   "id": "FS7",
+   "question": "feels",
+   "statement": "no permission on /admin/signup and /v2/admin/signup on a set-up instance",
+   "before": null,
+   "after": "A signed-out visitor is redirected to the login page, and a signed-in one to organization selection or their organization",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "/admin/signup and /v2/admin/signup on a set-up instance",
+   "kind": "states",
+   "criteria": [],
+   "shows": [],
+   "facets": [],
+   "context": true,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FS7"
+  },
+  {
+   "id": "FC1",
+   "question": "feels",
+   "statement": "Organization name, empty or spaces only (v1 and v2): Organization name is required",
+   "before": null,
+   "after": "Organization name is required",
+   "change": null,
+   "source": "walkthrough",
+   "section": "feel",
+   "origin": "built",
+   "anchor": "Organization name, empty or spaces only (v1 and v2)",
+   "kind": "copy",
+   "criteria": [],
+   "shows": [
+    "A2"
+   ],
+   "facets": [],
+   "context": false,
+   "short": null,
+   "status": "proven",
+   "decisions": [],
+   "evidence": [
+    "codex:feel"
+   ],
+   "why_not": null,
+   "why_not_refs": [],
+   "uid": "proof/FC1"
+  }
+ ],
+ "decisions": [
+  {
+   "id": "plan:Q1",
+   "subject": "plan:Q1",
+   "question": "Should a name of only spaces also say \"Organization name is required\"?",
+   "options": [
+    "yes; the value is trimmed first, as the account step does for first name and email.",
+    "yes, a name of only spaces is treated as empty and says \"Organization name is required\"."
+   ],
+   "chosen": "yes, a name of only spaces is treated as empty and says \"Organization name is required\".",
+   "recommended": "yes; the value is trimmed first, as the account step does for first name and email.",
+   "why": "The shared rules report their own length message first and the form shows the first issue, so a chained message never shows (Add Organization still says Name must be at least 1 character, T7)",
+   "who": "user",
+   "at": "2026-12-12T10:48:00",
+   "source": "plan",
+   "ref": null,
+   "from": null,
+   "about": [
+    "A2",
+    "A3"
+   ],
+   "pending": false,
+   "sources": [
+    "plan",
+    "walkthrough"
+   ],
+   "also": [
+    {
+     "id": "walkthrough:DC1",
+     "source": "walkthrough",
+     "ref": {
+      "file": "walkthrough.json",
+      "anchor": "DC1"
+     },
+     "question": "Pipe the required check into the shared name rules, or chaining a not-empty check onto the shared rules?",
+     "options": [
+      "Pipe the required check into the shared name rules",
+      "Chaining a not-empty check onto the shared rules"
+     ],
+     "chosen": "Pipe the required check into the shared name rules",
+     "why": "The shared rules report their own length message first and the form shows the first issue, so a chained message never shows (Add Organization still says Name must be at least 1 character, T7)",
+     "precedent": "Audit Log hook names and key rotation key names use the same trim, required, pipe shape. New for organization names"
+    }
+   ],
+   "conflicts": [],
+   "conflict_details": [],
+   "supersedes": null,
+   "superseded_by": null,
+   "kind": "behaviour",
+   "status": "current",
+   "settles": "feels",
+   "expect": [
+    {
+     "id": "E1",
+     "what": "Submitting the organization step with the name empty shows \"Organization name is required\" under the field, in v1 (`/admin/signup`) and v2 (`/v2/admin/signup`), and no request is sent.",
+     "via": "test",
+     "from": "A2",
+     "state": "followed",
+     "refs": [
+      "test:T2",
+      "test:T3",
+      "test:T4"
+     ]
+    },
+    {
+     "id": "E2",
+     "what": "A name of only spaces is treated as empty and shows \"Organization name is required\".",
+     "via": "test",
+     "from": "A3",
+     "state": "followed",
+     "refs": [
+      "test:T4",
+      "test:T2",
+      "test:T3"
+     ]
+    }
+   ],
+   "followed": {
+    "state": "followed",
+    "why": "Seen in the test “Empty name, v1” (and 2 more).",
+    "refs": [
+     "test:T2",
+     "test:T3",
+     "test:T4"
+    ],
+    "checked_at": "2026-12-12T11:50:00"
+   },
+   "uid": "proof/plan:Q1"
+  },
+  {
+   "id": "plan:Q2",
+   "subject": "plan:Q2",
+   "question": "Define the schema inline in each of the two pages, or add a shared `OrganizationNameSchema` to `lib/schemas`?",
+   "options": [
+    "inline in each page; it is two lines, and a shared export invites the other org-name forms to adopt it, which is out of scope.",
+    "inline in each of the two pages."
+   ],
+   "chosen": "inline in each of the two pages.",
+   "recommended": "inline in each page; it is two lines, and a shared export invites the other org-name forms to adopt it, which is out of scope.",
+   "why": "It is two lines, and a shared export invites other forms to adopt it, which is out of scope",
+   "who": "user",
+   "at": "2026-12-12T10:48:00",
+   "source": "plan",
+   "ref": null,
+   "from": null,
+   "about": [
+    "J1"
+   ],
+   "pending": false,
+   "sources": [
+    "plan",
+    "walkthrough"
+   ],
+   "also": [
+    {
+     "id": "walkthrough:DC2",
+     "source": "walkthrough",
+     "ref": {
+      "file": "walkthrough.json",
+      "anchor": "DC2"
+     },
+     "question": "Define the schema inline in each page, or A new shared organization-name schema?",
+     "options": [
+      "Define the schema inline in each page",
+      "A new shared organization-name schema"
+     ],
+     "chosen": "Define the schema inline in each page",
+     "why": "It is two lines, and a shared export invites other forms to adopt it, which is out of scope",
+     "precedent": "The account step also defines its own required messages"
+    }
+   ],
+   "conflicts": [],
+   "conflict_details": [],
+   "supersedes": null,
+   "superseded_by": null,
+   "kind": "build",
+   "status": "current",
+   "settles": null,
+   "expect": [
+    {
+     "id": "E1",
+     "what": "An empty organization name is stopped by a required check before the shared name rules run, and nothing is sent.",
+     "via": "test",
+     "from": "J1",
+     "state": "unchecked",
+     "refs": [
+      "codex:flows"
+     ]
+    }
+   ],
+   "followed": {
+    "state": "unchecked",
+    "why": "Only checked in the code, not seen running.",
+    "refs": [
+     "codex:flows"
+    ],
+    "checked_at": null
+   },
+   "uid": "proof/plan:Q2"
+  },
+  {
+   "id": "walkthrough:DC3",
+   "subject": "walkthrough:DC3",
+   "question": "Trim before the required check, or leaving blanks to the shared rules?",
+   "options": [
+    "Trim before the required check",
+    "Leaving blanks to the shared rules"
+   ],
+   "chosen": "Trim before the required check",
+   "recommended": null,
+   "why": "Without it, three spaces would pass the required check and then get the old length message",
+   "who": "claude",
+   "at": "2026-12-12 14:15",
+   "source": "walkthrough",
+   "ref": {
+    "file": "walkthrough.json",
+    "anchor": "DC3"
+   },
+   "from": null,
+   "about": [
+    "A3"
+   ],
+   "precedent": "First name and email on the account step",
+   "conflicts": [],
+   "conflict_details": [],
+   "sources": [
+    "walkthrough"
+   ],
+   "also": [],
+   "supersedes": null,
+   "superseded_by": null,
+   "kind": "build",
+   "status": "current",
+   "settles": null,
+   "expect": [
+    {
+     "id": "E1",
+     "what": "A name of only spaces is treated as empty and shows \"Organization name is required\".",
+     "via": "test",
+     "from": "A3",
+     "state": "followed",
+     "refs": [
+      "test:T4",
+      "test:T2",
+      "test:T3"
+     ]
+    }
+   ],
+   "followed": {
+    "state": "followed",
+    "why": "Seen in the test “Blank name” (and 2 more).",
+    "refs": [
+     "test:T4",
+     "test:T2",
+     "test:T3"
+    ],
+    "checked_at": "2026-12-12T11:50:00"
+   },
+   "uid": "proof/walkthrough:DC3"
+  },
+  {
+   "id": "walkthrough:DC4",
+   "subject": "walkthrough:DC4",
+   "question": "Reuse the shared rules for the rest, or copying the 64-character and character rules into each page?",
+   "options": [
+    "Reuse the shared rules for the rest",
+    "Copying the 64-character and character rules into each page"
+   ],
+   "chosen": "Reuse the shared rules for the rest",
+   "recommended": null,
+   "why": "Those rules and messages stay in one place, and other forms are untouched",
+   "who": "claude",
+   "at": "2026-12-12 14:15",
+   "source": "walkthrough",
+   "ref": {
+    "file": "walkthrough.json",
+    "anchor": "DC4"
+   },
+   "from": null,
+   "about": [
+    "A4",
+    "A5"
+   ],
+   "precedent": "The shared name rules every organization-name form uses",
+   "conflicts": [],
+   "conflict_details": [],
+   "sources": [
+    "walkthrough"
+   ],
+   "also": [],
+   "supersedes": null,
+   "superseded_by": null,
+   "kind": "build",
+   "status": "current",
+   "settles": null,
+   "expect": [
+    {
+     "id": "E1",
+     "what": "A name longer than 64 characters still shows \"Name must be 64 or fewer characters\".",
+     "via": "test",
+     "from": "A4",
+     "state": "followed",
+     "refs": [
+      "test:T5",
+      "test:T2",
+      "test:T3"
+     ]
+    },
+    {
+     "id": "E2",
+     "what": "A name with a disallowed character still shows \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\".",
+     "via": "test",
+     "from": "A5",
+     "state": "followed",
+     "refs": [
+      "test:T6",
+      "test:T2",
+      "test:T3"
+     ]
+    }
+   ],
+   "followed": {
+    "state": "followed",
+    "why": "Seen in the test “Too-long name” (and 3 more).",
+    "refs": [
+     "test:T5",
+     "test:T2",
+     "test:T3",
+     "test:T6"
+    ],
+    "checked_at": "2026-12-12T11:50:00"
+   },
+   "uid": "proof/walkthrough:DC4"
+  },
+  {
+   "id": "walkthrough:DC5",
+   "subject": "walkthrough:DC5",
+   "question": "Change v1 and v2 together, or v1 only?",
+   "options": [
+    "Change v1 and v2 together",
+    "v1 only"
+   ],
+   "chosen": "Change v1 and v2 together",
+   "recommended": null,
+   "why": "The v2 sign-up route is fully ported and both apps run side by side",
+   "who": "claude",
+   "at": "2026-12-12 14:15",
+   "source": "walkthrough",
+   "ref": {
+    "file": "walkthrough.json",
+    "anchor": "DC5"
+   },
+   "from": null,
+   "about": [
+    "A1",
+    "A2"
+   ],
+   "precedent": "Repo rule for frontend changes",
+   "conflicts": [],
+   "conflict_details": [],
+   "sources": [
+    "walkthrough"
+   ],
+   "also": [],
+   "supersedes": null,
+   "superseded_by": null,
+   "kind": "build",
+   "status": "current",
+   "settles": null,
+   "expect": [
+    {
+     "id": "E1",
+     "what": "Submitting the organization step with a valid name still creates the admin account and organization and signs the admin in, in v1 and v2.",
+     "via": "test",
+     "from": "A1",
+     "state": "unchecked",
+     "refs": [
+      "test:X1"
+     ]
+    },
+    {
+     "id": "E2",
+     "what": "Submitting the organization step with the name empty shows \"Organization name is required\" under the field, in v1 (`/admin/signup`) and v2 (`/v2/admin/signup`), and no request is sent.",
+     "via": "test",
+     "from": "A2",
+     "state": "followed",
+     "refs": [
+      "test:T2",
+      "test:T3",
+      "test:T4"
+     ]
+    }
+   ],
+   "followed": {
+    "state": "unchecked",
+    "why": "Submitting the organization step with a valid name still creates the admin acco…: the test “v2 valid submission creates the instance” couldn’t show it: live route redirects to /admin/signup; preview submit returns before the API call.",
+    "refs": [
+     "test:X1"
+    ],
+    "checked_at": "2026-12-12T11:50:00"
+   },
+   "uid": "proof/walkthrough:DC5"
+  },
+  {
+   "id": "rec:1",
+   "subject": "rec:1",
+   "question": "Which real change should the milestone 1 proof run build in Acme?",
+   "options": [
+    "The admin sign-up's empty organization name message",
+    "A larger feature",
+    "A backend validation change"
+   ],
+   "chosen": "The admin sign-up's empty organization name message: \"Organization name is required\" instead of \"Name must be at least 1 character\"",
+   "recommended": null,
+   "why": "Small and safe (one message on two pages, nothing shared changes), and provable end to end on an empty instance without any account or outside service, which is what a fresh slot gives. Chosen by the proof run while the user was away.",
+   "who": "claude",
+   "at": "2026-12-12T11:55:44",
+   "source": "recorded",
+   "ref": {
+    "file": "record.json",
+    "anchor": "rec:1"
+   },
+   "from": null,
+   "about": [],
+   "settles": null,
+   "conflicts": [],
+   "conflict_details": [],
+   "check": {
+    "at": "2026-12-12T11:55:58",
+    "verdict": "clear"
+   },
+   "kind": "process",
+   "sources": [
+    "recorded"
+   ],
+   "also": [],
+   "supersedes": null,
+   "superseded_by": null,
+   "status": "current",
+   "expect": [],
+   "followed": null,
+   "uid": "proof/rec:1"
+  }
+ ],
+ "evidence": [
+  {
+   "id": "test:T1",
+   "kind": "test",
+   "scenario": "T1",
+   "name": "Valid name creates the instance owner and organization",
+   "proves": [
+    "A1",
+    "FW2",
+    "FS5",
+    "FS13"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "v1: POST /api/v1/admin/signup 200 with organizationName \"Acme\", org Acme (acme-7f2k) created, admin user, landed on /admin/setup; v2 preview: name accepted, no error",
+   "expected": "admin and Acme org created, admin signed in",
+   "media": {
+    "video": null,
+    "screenshots": [
+     "test-shots/T1-1-v1-valid-name.png",
+     "test-shots/T1-2-v1-signed-in-setup.png"
+    ]
+   },
+   "steps": [
+    {
+     "name": "create the organization and land on setup",
+     "ms": 3570
+    }
+   ],
+   "states_seen": [
+    "loading",
+    "success"
+   ],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-12T11:50:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "proof/test:T1"
+  },
+  {
+   "id": "test:T2",
+   "kind": "test",
+   "scenario": "T2",
+   "name": "Empty name, v1",
+   "proves": [
+    "A2",
+    "S1",
+    "R1",
+    "R5",
+    "FW1",
+    "FS1",
+    "FS8"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "\"Organization name is required\" under the red-outlined field; no request after the click",
+   "expected": "\"Organization name is required\" under the field, no request",
+   "media": {
+    "video": null,
+    "screenshots": [
+     "test-shots/T2-1-empty-error.png"
+    ]
+   },
+   "steps": [
+    {
+     "name": "submit the empty organization name",
+     "ms": 0
+    }
+   ],
+   "states_seen": [
+    "error"
+   ],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-12T11:50:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "proof/test:T2"
+  },
+  {
+   "id": "test:T3",
+   "kind": "test",
+   "scenario": "T3",
+   "name": "Empty name, v2",
+   "proves": [
+    "A2",
+    "S2",
+    "R1",
+    "R5",
+    "FW3",
+    "FS10",
+    "FS9"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "\"Organization name is required\" under the field; no /api/ request; old wording absent",
+   "expected": "\"Organization name is required\" under the field, no request",
+   "media": {
+    "video": null,
+    "screenshots": [
+     "test-shots/T3-1-v2-empty-error.png"
+    ]
+   },
+   "steps": [
+    {
+     "name": "submit the empty organization name",
+     "ms": 0
+    }
+   ],
+   "states_seen": [
+    "loading",
+    "error"
+   ],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-12T11:50:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "proof/test:T3"
+  },
+  {
+   "id": "test:T4",
+   "kind": "test",
+   "scenario": "T4",
+   "name": "Blank name",
+   "proves": [
+    "A3",
+    "R1",
+    "FW4",
+    "FS2"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "both show \"Organization name is required\"; no request",
+   "expected": "\"Organization name is required\"",
+   "media": {
+    "video": null,
+    "screenshots": [
+     "test-shots/T4-1-v1-blank-error.png",
+     "test-shots/T4-2-v2-blank-error.png"
+    ]
+   },
+   "steps": [
+    {
+     "name": "submit a blank organization name",
+     "ms": 0
+    }
+   ],
+   "states_seen": [
+    "error"
+   ],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-12T11:50:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "proof/test:T4"
+  },
+  {
+   "id": "test:T5",
+   "kind": "test",
+   "scenario": "T5",
+   "name": "Too-long name",
+   "proves": [
+    "A4",
+    "R2",
+    "FW5",
+    "FS3"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "both show \"Name must be 64 or fewer characters\"; no request",
+   "expected": "\"Name must be 64 or fewer characters\"",
+   "media": {
+    "video": null,
+    "screenshots": [
+     "test-shots/T5-1-v1-too-long.png",
+     "test-shots/T5-2-v2-too-long.png"
+    ]
+   },
+   "steps": [
+    {
+     "name": "submit a 65-character name",
+     "ms": 0
+    }
+   ],
+   "states_seen": [
+    "error"
+   ],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-12T11:50:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "proof/test:T5"
+  },
+  {
+   "id": "test:T6",
+   "kind": "test",
+   "scenario": "T6",
+   "name": "Disallowed character",
+   "proves": [
+    "A5",
+    "R3",
+    "FW6",
+    "FS4"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "both show \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\"; no request",
+   "expected": "allowed-characters message",
+   "media": {
+    "video": null,
+    "screenshots": [
+     "test-shots/T6-1-v1-bad-char.png",
+     "test-shots/T6-2-v2-bad-char.png"
+    ]
+   },
+   "steps": [
+    {
+     "name": "submit \"Acme!\"",
+     "ms": 0
+    }
+   ],
+   "states_seen": [
+    "error"
+   ],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-12T11:50:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "proof/test:T6"
+  },
+  {
+   "id": "test:T7",
+   "kind": "test",
+   "scenario": "T7",
+   "name": "Other forms keep the shared messages",
+   "proves": [
+    "A6",
+    "R4",
+    "FS11"
+   ],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "no diff; dialog shows \"Name must be at least 1 character\" (shared schema message)",
+   "expected": "no diff; dialog message unchanged from main",
+   "media": {
+    "video": null,
+    "screenshots": [
+     "test-shots/T7-1-add-org-empty.png"
+    ]
+   },
+   "steps": [
+    {
+     "name": "submit Add Organization with an empty name",
+     "ms": 0
+    }
+   ],
+   "states_seen": [
+    "error"
+   ],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-12T11:50:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "proof/test:T7"
+  },
+  {
+   "id": "test:X1",
+   "kind": "test",
+   "scenario": "X1",
+   "name": "v2 valid submission creates the instance",
+   "proves": [
+    "A1"
+   ],
+   "result": "unsure",
+   "raw_result": "untestable",
+   "observed": "live route redirects to /admin/signup; preview submit returns before the API call",
+   "expected": "v2 submit creates the admin and org",
+   "media": {
+    "video": null,
+    "screenshots": []
+   },
+   "steps": [],
+   "states_seen": [],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-12T11:50:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "proof/test:X1"
+  },
+  {
+   "id": "test:X2",
+   "kind": "test",
+   "scenario": "X2",
+   "name": "oxlint on changed pages",
+   "proves": [],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "exit 0",
+   "expected": "exit 0",
+   "media": {
+    "video": null,
+    "screenshots": []
+   },
+   "steps": [],
+   "states_seen": [],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-12T11:50:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "proof/test:X2"
+  },
+  {
+   "id": "test:X3",
+   "kind": "test",
+   "scenario": "X3",
+   "name": "oxfmt check on changed pages",
+   "proves": [],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "All matched files use the correct format",
+   "expected": "exit 0",
+   "media": {
+    "video": null,
+    "screenshots": []
+   },
+   "steps": [],
+   "states_seen": [],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-12T11:50:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "proof/test:X3"
+  },
+  {
+   "id": "test:X4",
+   "kind": "test",
+   "scenario": "X4",
+   "name": "frontend type check",
+   "proves": [],
+   "result": "holds",
+   "raw_result": "pass",
+   "observed": "exit 0 (119 s)",
+   "expected": "exit 0",
+   "media": {
+    "video": null,
+    "screenshots": []
+   },
+   "steps": [],
+   "states_seen": [],
+   "apps": [],
+   "decisions": [],
+   "at": "2026-12-12T11:50:00",
+   "fresh": true,
+   "stale_at": null,
+   "uid": "proof/test:X4"
+  },
+  {
+   "kind": "codex",
+   "section": "surface",
+   "name": "Contract: what users and clients touch",
+   "check": {
+    "claims": 32,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "media": null,
+   "at": "2026-12-12 14:15",
+   "fresh": true,
+   "id": "codex:surface",
+   "proves": [
+    "U1",
+    "U2",
+    "U3",
+    "U4",
+    "U5",
+    "U6",
+    "S1",
+    "S2"
+   ],
+   "result": "holds",
+   "observed": "32 claims checked against the code, 0 corrected, 0 disputed, 0 not confirmed",
+   "stale_at": null,
+   "uid": "proof/codex:surface"
+  },
+  {
+   "kind": "codex",
+   "section": "flows",
+   "name": "Under the hood",
+   "check": {
+    "claims": 42,
+    "flagged": 2,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "media": null,
+   "at": "2026-12-12 14:15",
+   "fresh": true,
+   "id": "codex:flows",
+   "proves": [
+    "J1",
+    "J2"
+   ],
+   "result": "holds",
+   "observed": "42 claims checked against the code, 2 corrected, 0 disputed, 0 not confirmed",
+   "stale_at": null,
+   "uid": "proof/codex:flows"
+  },
+  {
+   "kind": "codex",
+   "section": "rules",
+   "name": "Rules",
+   "check": {
+    "claims": 24,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "media": null,
+   "at": "2026-12-12 14:15",
+   "fresh": true,
+   "id": "codex:rules",
+   "proves": [
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "R6"
+   ],
+   "result": "holds",
+   "observed": "24 claims checked against the code, 0 corrected, 0 disputed, 0 not confirmed",
+   "stale_at": null,
+   "uid": "proof/codex:rules"
+  },
+  {
+   "kind": "codex",
+   "section": "feel",
+   "name": "Feel",
+   "check": {
+    "claims": 39,
+    "flagged": 1,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "media": null,
+   "at": "2026-12-12 14:15",
+   "fresh": true,
+   "id": "codex:feel",
+   "proves": [
+    "FW1",
+    "FW2",
+    "FW3",
+    "FW4",
+    "FW5",
+    "FW6",
+    "FS1",
+    "FS10",
+    "FS2",
+    "FS5",
+    "FS13",
+    "FS8",
+    "FS9",
+    "FS3",
+    "FS4",
+    "FS11",
+    "FS12",
+    "FS6",
+    "FS7",
+    "FC1"
+   ],
+   "result": "holds",
+   "observed": "39 claims checked against the code, 1 corrected, 0 disputed, 0 not confirmed",
+   "stale_at": null,
+   "uid": "proof/codex:feel"
+  }
+ ],
+ "summary": {
+  "decisions": 6,
+  "open": 0,
+  "behaviours": 8,
+  "proven": 7,
+  "stale": 0,
+  "threatened": 0,
+  "conflicts": 0,
+  "decisions_followed": {
+   "not_followed": 0,
+   "unchecked": 2,
+   "stale": 0,
+   "followed": 3
+  }
+ }
+}

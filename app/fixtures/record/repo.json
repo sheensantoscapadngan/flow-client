@@ -1,0 +1,755 @@
+{
+ "query": "",
+ "repo": "app",
+ "cards": [
+  {
+   "card": "org-invites",
+   "kind": "build",
+   "title": "Org invites",
+   "repo": "app",
+   "ticket": null,
+   "branch": "org-invites",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/3",
+    "number": 3,
+    "title": "Org invites",
+    "state": "merged"
+   },
+   "merge_commit": "4be1d0a",
+   "saved": "2026-12-03T17:30:00",
+   "live": false,
+   "summary": null,
+   "media": [
+    "test-shots/T2-1-expired.png"
+   ]
+  },
+  {
+   "card": "invoice-export",
+   "kind": "build",
+   "title": "Export invoices as CSV",
+   "repo": "app",
+   "ticket": null,
+   "branch": "invoice-export",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/1",
+    "number": 1,
+    "title": "Export invoices as CSV",
+    "state": "merged"
+   },
+   "merge_commit": "91c3e2f",
+   "saved": "2026-11-21T10:30:00",
+   "live": false,
+   "summary": null,
+   "media": [],
+   "repos": [
+    {
+     "name": "app",
+     "repo": "acme/app"
+    },
+    {
+     "name": "billing",
+     "repo": "acme/billing"
+    }
+   ]
+  },
+  {
+   "card": "empty-states",
+   "kind": "build",
+   "title": "Empty states for lists",
+   "repo": "app",
+   "ticket": null,
+   "branch": "empty-states",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/2",
+    "number": 2,
+    "title": "Empty states for lists",
+    "state": "merged"
+   },
+   "merge_commit": "5d2e8a0",
+   "saved": "2026-12-01T16:00:00",
+   "live": false,
+   "summary": null,
+   "media": []
+  },
+  {
+   "card": "invoice-totals",
+   "kind": "build",
+   "title": "Round totals on the invoices page",
+   "repo": "app",
+   "ticket": null,
+   "branch": "invoice-totals",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/4",
+    "number": 4,
+    "title": "Round totals on the invoices page",
+    "state": "merged"
+   },
+   "merge_commit": "8b41c07",
+   "saved": "2026-11-24T17:00:00",
+   "live": false,
+   "summary": null,
+   "media": []
+  }
+ ],
+ "hits": [
+  {
+   "kind": "decision",
+   "id": "discuss:D1",
+   "card": "org-invites",
+   "title": "Org invites",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/3",
+    "number": 3,
+    "title": "Org invites",
+    "state": "merged"
+   },
+   "merge_commit": "4be1d0a",
+   "score": 0,
+   "at": "2026-12-03T15:12:00",
+   "entity": {
+    "id": "discuss:D1",
+    "subject": "discuss:D1",
+    "question": "How long do links in our emails last?",
+    "settles": "rules",
+    "options": [
+     "Never expire",
+     "7 days, for every emailed link",
+     "24 hours"
+    ],
+    "chosen": "7 days, for every emailed link",
+    "recommended": null,
+    "why": "People open emails late; one rule for every link is easier to explain.",
+    "who": "user",
+    "at": "2026-12-03T15:12:00",
+    "source": "discuss",
+    "from": {
+     "conversation": "discuss-1a2b",
+     "kind": "discuss",
+     "turn": 3,
+     "quote": "An invite that works forever is a door we forgot to close. 7 days, and let's use that for every link we email."
+    },
+    "about": [
+     "R1"
+    ],
+    "supersedes": "plan:Q1",
+    "superseded_by": null,
+    "conflicts": [],
+    "conflict_details": [],
+    "status": "current",
+    "uid": "org-invites/discuss:D1"
+   }
+  },
+  {
+   "kind": "decision",
+   "id": "plan:Q1",
+   "card": "org-invites",
+   "title": "Org invites",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/3",
+    "number": 3,
+    "title": "Org invites",
+    "state": "merged"
+   },
+   "merge_commit": "4be1d0a",
+   "score": 0,
+   "at": "2026-12-02T10:20:00",
+   "entity": {
+    "id": "plan:Q1",
+    "subject": "plan:Q1",
+    "question": "Should invites expire?",
+    "settles": "rules",
+    "options": [
+     "Never",
+     "After 7 days"
+    ],
+    "chosen": "Invites never expire",
+    "recommended": null,
+    "why": "Fewer support tickets about dead links.",
+    "who": "claude-recommended",
+    "at": "2026-12-02T10:20:00",
+    "source": "plan",
+    "from": null,
+    "about": [
+     "R1"
+    ],
+    "supersedes": null,
+    "superseded_by": "discuss:D1",
+    "conflicts": [],
+    "conflict_details": [],
+    "status": "superseded",
+    "uid": "org-invites/plan:Q1"
+   }
+  },
+  {
+   "kind": "decision",
+   "id": "thread-INV-2",
+   "card": "org-invites",
+   "title": "Org invites",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/3",
+    "number": 3,
+    "title": "Org invites",
+    "state": "merged"
+   },
+   "merge_commit": "4be1d0a",
+   "score": 0,
+   "at": "2026-12-03T16:40:00",
+   "entity": {
+    "id": "thread-INV-2",
+    "subject": "INV-2@77ab",
+    "question": "Does the email say when the link expires?",
+    "settles": "looks",
+    "options": [
+     "comment",
+     "drop",
+     "ask"
+    ],
+    "chosen": "comment",
+    "recommended": null,
+    "why": "People should know before the link stops working, not after.",
+    "who": "reviewer",
+    "at": "2026-12-03T16:40:00",
+    "source": "triage",
+    "from": {
+     "conversation": "thread-INV-2",
+     "kind": "thread",
+     "turn": 1,
+     "quote": "Please say in the email when it expires."
+    },
+    "about": [
+     "O1"
+    ],
+    "supersedes": null,
+    "superseded_by": null,
+    "conflicts": [],
+    "conflict_details": [],
+    "status": "current",
+    "uid": "org-invites/thread-INV-2"
+   }
+  },
+  {
+   "kind": "behaviour",
+   "id": "R1",
+   "card": "org-invites",
+   "title": "Org invites",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/3",
+    "number": 3,
+    "title": "Org invites",
+    "state": "merged"
+   },
+   "merge_commit": "4be1d0a",
+   "score": 0,
+   "at": "2026-12-02T10:00:00",
+   "entity": {
+    "id": "R1",
+    "question": "rules",
+    "statement": "An invite link works for 7 days, then asks the admin to send a new one.",
+    "before": "Invite links never expired.",
+    "after": "They expire after 7 days.",
+    "source": "walkthrough",
+    "origin": "built",
+    "kind": "rules",
+    "section": "rules",
+    "criteria": [
+     "A1"
+    ],
+    "status": "proven",
+    "decisions": [
+     "plan:Q1",
+     "discuss:D1"
+    ],
+    "evidence": [
+     "test:T2"
+    ],
+    "at": "2026-12-02T10:00:00",
+    "uid": "org-invites/R1"
+   }
+  },
+  {
+   "kind": "behaviour",
+   "id": "A2",
+   "card": "org-invites",
+   "title": "Org invites",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/3",
+    "number": 3,
+    "title": "Org invites",
+    "state": "merged"
+   },
+   "merge_commit": "4be1d0a",
+   "score": 0,
+   "at": "2026-12-02T10:00:00",
+   "entity": {
+    "id": "A2",
+    "question": "behaves",
+    "statement": "An admin can resend an invite, and the old link stops working.",
+    "source": "plan",
+    "origin": "intended",
+    "kind": "criterion",
+    "criteria": [],
+    "status": "proven",
+    "decisions": [],
+    "evidence": [
+     "test:T3"
+    ],
+    "at": "2026-12-02T10:00:00",
+    "uid": "org-invites/A2"
+   }
+  },
+  {
+   "kind": "behaviour",
+   "id": "O1",
+   "card": "org-invites",
+   "title": "Org invites",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/3",
+    "number": 3,
+    "title": "Org invites",
+    "state": "merged"
+   },
+   "merge_commit": "4be1d0a",
+   "score": 0,
+   "at": "2026-12-02T10:00:00",
+   "entity": {
+    "id": "O1",
+    "question": "looks",
+    "statement": "email Your invite to Acme",
+    "after": "This link works until 10 December.",
+    "source": "walkthrough",
+    "origin": "built",
+    "kind": "outputs",
+    "criteria": [],
+    "status": "proven",
+    "decisions": [
+     "thread-INV-2"
+    ],
+    "evidence": [
+     "obs:1"
+    ],
+    "at": "2026-12-02T10:00:00",
+    "uid": "org-invites/O1"
+   }
+  },
+  {
+   "kind": "evidence",
+   "id": "test:T2",
+   "card": "org-invites",
+   "title": "Org invites",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/3",
+    "number": 3,
+    "title": "Org invites",
+    "state": "merged"
+   },
+   "merge_commit": "4be1d0a",
+   "score": 0,
+   "at": "2026-12-03T17:00:00",
+   "entity": {
+    "id": "test:T2",
+    "kind": "test",
+    "scenario": "T2",
+    "name": "An invite older than 7 days asks for a new one",
+    "proves": [
+     "R1"
+    ],
+    "result": "holds",
+    "observed": "Day 8: the link shows 'This invite has expired' with a way to ask for a new one.",
+    "media": {
+     "video": null,
+     "screenshots": [
+      "test-shots/T2-1-expired.png"
+     ]
+    },
+    "at": "2026-12-03T17:00:00",
+    "fresh": true,
+    "uid": "org-invites/test:T2"
+   }
+  },
+  {
+   "kind": "evidence",
+   "id": "test:T3",
+   "card": "org-invites",
+   "title": "Org invites",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/3",
+    "number": 3,
+    "title": "Org invites",
+    "state": "merged"
+   },
+   "merge_commit": "4be1d0a",
+   "score": 0,
+   "at": "2026-12-03T17:00:00",
+   "entity": {
+    "id": "test:T3",
+    "kind": "test",
+    "scenario": "T3",
+    "name": "Resending an invite retires the old link",
+    "proves": [
+     "A2"
+    ],
+    "result": "holds",
+    "observed": "The old link answered 410; the new one signed the member in.",
+    "media": {
+     "video": null,
+     "screenshots": []
+    },
+    "at": "2026-12-03T17:00:00",
+    "fresh": true,
+    "uid": "org-invites/test:T3"
+   }
+  },
+  {
+   "kind": "evidence",
+   "id": "obs:1",
+   "card": "org-invites",
+   "title": "Org invites",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/3",
+    "number": 3,
+    "title": "Org invites",
+    "state": "merged"
+   },
+   "merge_commit": "4be1d0a",
+   "score": 0,
+   "at": "2026-12-03T17:20:00",
+   "entity": {
+    "id": "obs:1",
+    "kind": "observation",
+    "who": "user",
+    "proves": [
+     "O1"
+    ],
+    "result": "holds",
+    "observed": "The email ends with 'This link works until 10 December'.",
+    "media": null,
+    "at": "2026-12-03T17:20:00",
+    "fresh": true,
+    "uid": "org-invites/obs:1"
+   }
+  },
+  {
+   "kind": "behaviour",
+   "id": "A1",
+   "card": "invoice-export",
+   "title": "Export invoices as CSV",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/1",
+    "number": 1,
+    "title": "Export invoices as CSV",
+    "state": "merged"
+   },
+   "merge_commit": "91c3e2f",
+   "score": 0,
+   "at": "2026-11-20T09:00:00",
+   "entity": {
+    "id": "A1",
+    "question": "behaves",
+    "statement": "An admin exports a year of invoices as one CSV, sent by email.",
+    "source": "plan",
+    "origin": "intended",
+    "kind": "criterion",
+    "criteria": [],
+    "status": "proven",
+    "decisions": [
+     "plan:Q1"
+    ],
+    "evidence": [
+     "test:T1"
+    ],
+    "at": "2026-11-20T09:00:00",
+    "uid": "invoice-export/A1"
+   }
+  },
+  {
+   "kind": "decision",
+   "id": "plan:Q1",
+   "card": "invoice-export",
+   "title": "Export invoices as CSV",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/1",
+    "number": 1,
+    "title": "Export invoices as CSV",
+    "state": "merged"
+   },
+   "merge_commit": "91c3e2f",
+   "score": 0,
+   "at": "2026-11-20T09:30:00",
+   "entity": {
+    "id": "plan:Q1",
+    "subject": "plan:Q1",
+    "question": "Send the file, or a link to it?",
+    "settles": "behaves",
+    "options": [
+     "Attach the file",
+     "Email a link"
+    ],
+    "chosen": "Email a link",
+    "recommended": null,
+    "why": "Invoices can be large; links keep mailboxes small.",
+    "who": "user",
+    "at": "2026-11-20T09:30:00",
+    "source": "plan",
+    "from": null,
+    "about": [
+     "A1"
+    ],
+    "supersedes": null,
+    "superseded_by": null,
+    "conflicts": [],
+    "conflict_details": [],
+    "status": "current",
+    "uid": "invoice-export/plan:Q1"
+   }
+  },
+  {
+   "kind": "evidence",
+   "id": "test:T1",
+   "card": "invoice-export",
+   "title": "Export invoices as CSV",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/1",
+    "number": 1,
+    "title": "Export invoices as CSV",
+    "state": "merged"
+   },
+   "merge_commit": "91c3e2f",
+   "score": 0,
+   "at": "2026-11-21T10:00:00",
+   "entity": {
+    "id": "test:T1",
+    "kind": "test",
+    "scenario": "T1",
+    "name": "An admin exports 2025's invoices",
+    "proves": [
+     "A1"
+    ],
+    "result": "holds",
+    "observed": "One CSV with 1,204 rows, emailed as a link.",
+    "media": {
+     "video": null,
+     "screenshots": []
+    },
+    "at": "2026-11-21T10:00:00",
+    "fresh": true,
+    "uid": "invoice-export/test:T1"
+   }
+  },
+  {
+   "card": "empty-states",
+   "title": "Empty states for lists",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/2",
+    "number": 2,
+    "title": "Empty states for lists",
+    "state": "merged"
+   },
+   "merge_commit": "5d2e8a0",
+   "score": 0,
+   "kind": "decision",
+   "id": "plan:Q1",
+   "at": "2026-12-01T10:20:00",
+   "entity": {
+    "id": "plan:Q1",
+    "subject": "plan:Q1",
+    "question": "What does an empty list page show?",
+    "settles": "looks",
+    "options": [
+     "Nothing",
+     "A line and the first action"
+    ],
+    "chosen": "A line and the first action",
+    "recommended": "A line and the first action",
+    "why": "An empty table reads as broken; people need the next step.",
+    "who": "user",
+    "at": "2026-12-01T10:20:00",
+    "source": "plan",
+    "from": {
+     "conversation": "plan",
+     "kind": "plan",
+     "turn": 3,
+     "quote": "An empty table looks like the page failed to load."
+    },
+    "about": [
+     "E1"
+    ],
+    "supersedes": null,
+    "superseded_by": null,
+    "conflicts": [],
+    "conflict_details": [],
+    "status": "current",
+    "uid": "empty-states/plan:Q1"
+   }
+  },
+  {
+   "card": "empty-states",
+   "title": "Empty states for lists",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/2",
+    "number": 2,
+    "title": "Empty states for lists",
+    "state": "merged"
+   },
+   "merge_commit": "5d2e8a0",
+   "score": 0,
+   "kind": "behaviour",
+   "id": "E1",
+   "at": "2026-12-01T10:00:00",
+   "entity": {
+    "id": "E1",
+    "kind": "criterion",
+    "question": "looks",
+    "statement": "An empty list page says what goes there and offers the first step.",
+    "before": "An empty list page showed an empty table.",
+    "after": "An empty list page says what goes there and offers the first step.",
+    "status": "proven",
+    "origin": "intended",
+    "decisions": [
+     "plan:Q1"
+    ],
+    "evidence": [
+     "test:T1"
+    ],
+    "refs": [],
+    "scenarios": [
+     "T1"
+    ],
+    "at": "2026-12-01T10:00:00",
+    "uid": "empty-states/E1"
+   },
+   "lineage": [],
+   "later": []
+  },
+  {
+   "card": "empty-states",
+   "title": "Empty states for lists",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/2",
+    "number": 2,
+    "title": "Empty states for lists",
+    "state": "merged"
+   },
+   "merge_commit": "5d2e8a0",
+   "score": 0,
+   "kind": "evidence",
+   "id": "test:T1",
+   "at": "2026-12-01T15:00:00",
+   "entity": {
+    "id": "test:T1",
+    "kind": "test",
+    "scenario": "T1",
+    "name": "An empty members page offers Invite member",
+    "proves": [
+     "E1"
+    ],
+    "result": "holds",
+    "observed": "The page said no one is here yet and showed Invite member.",
+    "media": {
+     "video": null,
+     "screenshots": []
+    },
+    "at": "2026-12-01T15:00:00",
+    "fresh": true,
+    "uid": "empty-states/test:T1"
+   }
+  },
+  {
+   "card": "invoice-totals",
+   "title": "Round totals on the invoices page",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/4",
+    "number": 4,
+    "title": "Round totals on the invoices page",
+    "state": "merged"
+   },
+   "merge_commit": "8b41c07",
+   "score": 0,
+   "kind": "decision",
+   "id": "plan:Q1",
+   "at": "2026-11-24T10:30:00",
+   "entity": {
+    "id": "plan:Q1",
+    "subject": "plan:Q1",
+    "question": "How should totals round?",
+    "settles": "rules",
+    "options": [
+     "round half up",
+     "round half to even"
+    ],
+    "chosen": "round half up",
+    "recommended": "round half up",
+    "why": "Accountants check the totals by hand, and that is how they round.",
+    "who": "user",
+    "at": "2026-11-24T10:30:00",
+    "source": "plan",
+    "from": {
+     "conversation": "plan",
+     "kind": "plan",
+     "turn": 2,
+     "quote": "Our customers' accountants redo the sums by hand."
+    },
+    "about": [
+     "T1"
+    ],
+    "supersedes": null,
+    "superseded_by": null,
+    "conflicts": [],
+    "conflict_details": [],
+    "status": "current",
+    "uid": "invoice-totals/plan:Q1"
+   }
+  },
+  {
+   "card": "invoice-totals",
+   "title": "Round totals on the invoices page",
+   "repo": "app",
+   "pr": {
+    "url": "https://github.com/acme/app/pull/4",
+    "number": 4,
+    "title": "Round totals on the invoices page",
+    "state": "merged"
+   },
+   "merge_commit": "8b41c07",
+   "score": 0,
+   "kind": "behaviour",
+   "id": "T1",
+   "at": "2026-11-24T10:00:00",
+   "entity": {
+    "id": "T1",
+    "kind": "criterion",
+    "question": "rules",
+    "statement": "Invoice totals round half up to the cent.",
+    "before": "Totals were cut off at the cent.",
+    "after": "Totals round half up to the cent.",
+    "status": "proven",
+    "origin": "intended",
+    "decisions": [
+     "plan:Q1"
+    ],
+    "evidence": [],
+    "refs": [],
+    "scenarios": [],
+    "at": "2026-11-24T10:00:00",
+    "uid": "invoice-totals/T1"
+   },
+   "lineage": [],
+   "later": []
+  }
+ ]
+}

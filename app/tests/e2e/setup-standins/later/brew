@@ -1,0 +1,7 @@
+#!/bin/sh
+# Homebrew: `brew install gh` puts the GitHub CLI stand-in on PATH.
+if [ "$1" = install ]; then
+  for t in "$@"; do [ "$t" = install ] || { cp "$FLOW_SETUP_LATER/$t" "$FLOW_SETUP_BIN/$t"; chmod +x "$FLOW_SETUP_BIN/$t"; echo "==> Installed $t"; }; done
+  exit 0
+fi
+echo "Homebrew 4.9.0 (stand-in)"

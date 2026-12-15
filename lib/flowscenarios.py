@@ -1,0 +1,419 @@
+"""The test cases a person adds to a card in plain words ("a name with an emoji should be accepted"), and the checks
+they add to a scenario that is already there ("also check that no request is sent").
+
+Claude drafts each one (skills/draft-scenario, `flow test --add`) into a scenario with steps, checks and what it is
+about; the person keeps it in one click (`flow test --keep H1`) or corrects it in a line (`flow test --add "..."
+--correct H1`). Kept ones live in the card's folder (scenarios.added.json), run with every later test pass under
+their own ids (H1, H2, ...: H for human-written; T and X are the pass's own, U the walkthrough's rows), and count as
+evidence like the others. A check added to a scenario (T2+1, T2+2, ...: its scenario's id and a number) is checked
+whenever that scenario runs.
+
+The file: {"scenarios": [{id, name, via, steps, checks: [{what}], proves, decisions, asked, status, added_by,
+created, kept?}], "checks": [{id, of, what, asked, status, created, kept?}]}; status is "draft" until kept.
+"""
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+FILE = "scenarios.added.json"
+VIA = ("ui", "api", "cli", "suite")
+SCENARIO_ID = re.compile(r"^H\d+$")
+CHECK_ID = re.compile(r"^[THX]\d+\+\d+$")
+# A line of the test pass's progress file that records a scenario's result ("- H1: fail, the name was refused").
+PROGRESS_LINE = re.compile(r"^\s*(?:[-*]\s*)?\**([THX]\d+)\**\b[^\n]*?\b(pass|fail|needs-you|untestable)\b", re.M | re.I)
+# A step a test pass left for the person (`needs-you`) that is Flow's own to do with its copy of the app: its note
+# names something the change's own stack does (reset its slot, seed data, make an account, start on a fresh instance)
+# and nothing only a person can (a code on their phone, a hardware key, their own account or inbox, a judgement).
+# Flow then does it by itself (lib/flowautoprove.py) instead of asking. Kept in step with app/src/shared/step.ts
+# (flowCanDo), which shows it that way on the card.
+SELF_STEP = re.compile(
+    r"\bflow stack (?:reset|restart|up)\b|\breset (?:the|its|this|your) (?:slot|stack|data(?:base)?|instance)\b"
+    r"|\b(?:without|no|needs?|may not|not allowed to|can't|cannot) (?:a )?(?:slot )?reset\b"
+    r"|\bseed(?:ed)? (?:the )?(?:data|database)\b"
+    r"|\bcreate (?:an? |the |another )?(?:account|user|organi[sz]ation|org|admin)\b", re.I)
+PERSON_STEP = re.compile(
+    r"\b(?:phone|sms|text message|authenticator|2fa|two-factor|hardware|security key|yubikey|passkey|device"
+    r"|your own|their own|own (?:inbox|account|phone|email|login)|real (?:account|provider|inbox|email)|judge|decide"
+    r"|looks right to you)\b", re.I)
+# What the person did so a waiting step can run (POST /api/tasks/<task>/scenarios/<id>/unblock): {id: {kind, at,
+# file?}}. `stand-in`: Flow may use a mock for what the step needed (an inbox, a third-party service); `login`: the
+# person gave a key or login, kept in given/<id> (owner only). The agent never sees it: `flow stack env set <NAME>
+# --given <id>` puts it in the slot's environment, hidden, and the prompt names neither the value nor the file. `flow
+# pr` refuses to push a change that carries one (given_in); Done removes given/ and these entries.
+UNBLOCKED = "unblocked.json"
+UNBLOCK_KINDS = ("stand-in", "login")
+
+
+class ScenarioError(Exception):
+    pass
+
+
+# An older report's note saying the person asked to skip a scenario (newer ones record `by: "you"`).
+SKIPPED_BY_YOU = re.compile(r"\b(?:you|the (?:user|person))\b[^.]{0,40}\b(?:asked|said|chose|decided|wanted)\b[^.]{0,20}"
+                            r"\bskip|\bskipped\b[^.]{0,30}\b(?:by you|at (?:your|the user's|the person's) request)", re.I)
+
+
+def person_skipped(sc):
+    """Whether the person said to skip this scenario: `by: "you"`, or an older report's note that says so."""
+    return sc.get("by") == "you" or bool(SKIPPED_BY_YOU.search(str(sc.get("note") or "")))
+
+
+EXCHANGES_MAX = 4
+EXCHANGE_TEXT_MAX = 3000
+# A credential in what a test sent or got back: kept by name, never by value.
+SECRET_HEADER = re.compile(r"(?im)^((?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token)"
+                           r"[ \t]*:[ \t]*(?:(?:bearer|basic|token)[ \t]+)?)(?![ \t<]|(?i:bearer|basic|token)[ \t]+<)[^\r\n]+")
+SECRET_PARAM = re.compile(r"(?i)((?:password|passwd|secret|token|api_key|apikey|access_key|client_secret)"
+                          r"[\"']?[ \t]*[:=][ \t]*[\"']?)(?![ \t\"'<])[^\s\"'&,}]+")
+BEARER = re.compile(r"(?i)\b(bearer[ \t]+)(?!<)[A-Za-z0-9._~+/=-]{8,}")
+
+
+def hide_secrets(text):
+    """`text` with credentials replaced by <hidden>: auth and cookie headers, bearer tokens, password and token fields."""
+    text = BEARER.sub(lambda m: m.group(1) + "<hidden>", text)
+    text = SECRET_HEADER.sub(lambda m: m.group(1) + "<hidden>", text)
+    return SECRET_PARAM.sub(lambda m: m.group(1) + "<hidden>", text)
+
+
+def exchanges(sc):
+    """A scenario's `exchanges` as the app shows them: what an API or command-line test sent and what came back, as
+    {kind, request, response, status?}, at most four, each part cut to a few kilobytes, credentials hidden. A test
+    no one can watch in a browser still shows what it did."""
+    out = []
+    for x in (sc.get("exchanges") if isinstance(sc, dict) else None) or []:
+        if not isinstance(x, dict) or not isinstance(x.get("request"), str) or not x["request"].strip():
+            continue
+        cut = lambda v: v if len(v) <= EXCHANGE_TEXT_MAX else v[:EXCHANGE_TEXT_MAX - 1].rstrip() + "\n…"
+        item = {"kind": "cli" if x.get("kind") == "cli" else "http",
+                "request": cut(hide_secrets(x["request"].strip("\n"))),
+                "response": cut(hide_secrets(x["response"].strip("\n"))) if isinstance(x.get("response"), str) else ""}
+        if isinstance(x.get("status"), int) and not isinstance(x.get("status"), bool):
+            item["status"] = x["status"]
+        out.append(item)
+        if len(out) == EXCHANGES_MAX:
+            break
+    return out
+
+
+def your_step(sc):
+    """Whether a scenario of a test pass waits on the person: `needs-you`, or `untestable` on one that proves a
+    behaviour (an older pass gave up on it, and a blocked test is never a dead end: it becomes their step), unless the
+    person said to skip it."""
+    if not isinstance(sc, dict):
+        return False
+    if sc.get("result") == "needs-you":
+        return True
+    return sc.get("result") == "untestable" and bool(sc.get("proves")) and not person_skipped(sc)
+
+
+def self_doable(scenario):
+    """Whether a scenario waiting on the person (their step) waits on something Flow can do itself."""
+    if not your_step(scenario):
+        return False
+    note = str(scenario.get("note") or "")
+    return bool(SELF_STEP.search(note)) and not PERSON_STEP.search(note)
+
+
+def unblocked(task_dir):
+    try:
+        data = json.loads((Path(task_dir) / UNBLOCKED).read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def unblock(task_dir, sid, kind, value=None):
+    """Records what the person did so scenario `sid` can run (a stand-in allowed, or a key or login given), for the
+    next test pass that runs it (step_lines). A given value goes to given/<sid>, readable by the owner only."""
+    if kind not in UNBLOCK_KINDS:
+        raise ScenarioError("kind is one of %s" % ", ".join(UNBLOCK_KINDS))
+    entry = {"kind": kind, "at": now()}
+    if kind == "login":
+        value = str(value or "").strip()
+        if not value or len(value) > 4000:
+            raise ScenarioError("give the key or login Flow should use")
+        folder = Path(task_dir) / "given"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        path = folder / sid
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(value + "\n")
+        entry["file"] = str(path)
+    data = unblocked(task_dir)
+    data[sid] = entry
+    tmp = Path(task_dir) / (UNBLOCKED + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(str(tmp), str(Path(task_dir) / UNBLOCKED))
+    return entry
+
+
+def given_parts(value):
+    """The parts of a key or login the person gave that would give it away: each piece of 8 or more characters with a
+    digit or a symbol in it, or of 16 or more, that is not an email address or a URL."""
+    words = [w for w in value.split() if not re.match(r"^[a-z][a-z0-9+.-]*://", w, re.I)]
+    pieces = {p.strip(",;\"'()[]{}<>") for w in words for p in re.split(r"[=:]", w)}
+    return sorted(p for p in pieces if len(p) >= 8 and (len(p) >= 16 or re.search(r"[^A-Za-z]", p))
+                  and not re.match(r"^[^@\s]+@[^@\s]+\.[A-Za-z]+$", p))
+
+
+def given_in(task_dir, text):
+    """The scenarios whose given key or login (given/<id>) shows in `text`: a PR or its commits must never carry one."""
+    folder = Path(task_dir) / "given"
+    found = []
+    for f in sorted(folder.iterdir()) if folder.is_dir() else []:
+        try:
+            parts = given_parts(f.read_text())
+        except (OSError, UnicodeDecodeError):
+            continue
+        if any(p in text for p in parts):
+            found.append(f.name)
+    return found
+
+
+def step_lines(task_dir, last, only):
+    """The test pass's lines for the scenarios it reruns (`only`) that the last pass (its scenarios, `last`) left
+    waiting on the person: the steps Flow can do itself, to do this time, and what the person did for the others."""
+    if not only:
+        return []
+    waiting = {str(s.get("id")): s for s in last or [] if your_step(s) and str(s.get("id")) in only}
+    given = unblocked(task_dir)
+    own = [(i, s) for i, s in waiting.items() if self_doable(s) and i not in given]
+    lines = []
+    if own:
+        lines.append("- Steps the last pass left for the person that Flow can do itself. Do them yourself this time and "
+                     "run each scenario for real; when one needs a fresh slot, run `flow stack reset` from this "
+                     "worktree (its own slot only). Never mark one `needs-you` again for that step:")
+        lines += ["  - %s: %s" % (i, " ".join(str(s.get("note") or "").split())[:600]) for i, s in own]
+    done = [(i, given[i]) for i in only if isinstance(given.get(i), dict)]
+    if done:
+        lines.append("- What the person did so these scenarios can run (each waited on it before). Run each for real:")
+        for i, g in done:
+            was = " ".join(str((waiting.get(i) or {}).get("note") or "").split())[:400]
+            if g.get("kind") == "login":
+                what = ("they gave the key or login it needed, which Flow keeps and never shows you: put it in the "
+                        "slot's environment under the variable the app reads with `flow stack env set <NAME> --given "
+                        "%s` from the worktree (a value of several lines sets <NAME>_1, <NAME>_2, ...; run it again "
+                        "after a `flow stack reset`). Never look for, print or copy the value itself" % i)
+            else:
+                what = ("use a stand-in for what it needed: the stack's own mock (`flow stack mocks --json`) or one "
+                        "you add (`flow stack mocks add`), and say in its note what the stand-in replaced")
+            lines.append("  - %s: %s.%s" % (i, what, " It waited on: %s" % was if was else ""))
+    return lines
+
+
+def now():
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def load(task_dir):
+    try:
+        data = json.loads((Path(task_dir) / FILE).read_text())
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return {"scenarios": [s for s in data.get("scenarios") or [] if isinstance(s, dict) and s.get("id")],
+            "checks": [c for c in data.get("checks") or [] if isinstance(c, dict) and c.get("id")]}
+
+
+def save(task_dir, data):
+    path = Path(task_dir) / FILE
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1) + "\n")
+    os.replace(str(tmp), str(path))
+
+
+def next_id(items, prefix):
+    used = [int(i["id"][len(prefix):]) for i in items if str(i.get("id", "")).startswith(prefix)
+            and str(i["id"])[len(prefix):].isdigit()]
+    return "%s%d" % (prefix, max(used + [0]) + 1)
+
+
+def _text(value, limit=300):
+    return " ".join(str(value).split())[:limit] if value is not None else ""
+
+
+def _ids(value):
+    return [str(v).strip() for v in value if isinstance(v, (str, int)) and str(v).strip()] \
+        if isinstance(value, list) else []
+
+
+def draft_input(words, check_of=None, correct=None, report=(), added=None, behaviours=(), criteria=(), decisions=(),
+                kind="build", suite=False):
+    """What the draft pass reads: the person's words, what they are adding to (a scenario, for a check; the draft
+    they are correcting), and the card's scenarios, behaviours, acceptance criteria and decisions to link it to."""
+    words = _text(words, 600)
+    if not words:
+        raise ScenarioError("say in a few words what to try")
+    added = added or {"scenarios": [], "checks": []}
+    given = {"words": words, "card_kind": kind, "suite": bool(suite), "asks_for": "check" if check_of else "scenario",
+             "scenarios": [{k: sc.get(k) for k in ("id", "name", "did", "expected", "via", "result")
+                            if sc.get(k) not in (None, "")} for sc in report if isinstance(sc, dict)]
+             + [{"id": s["id"], "name": s.get("name"), "via": s.get("via"), "steps": s.get("steps")}
+                for s in added["scenarios"] if s.get("status") == "kept"],
+             "behaviours": [{"id": b.get("id"), "statement": b.get("statement")} for b in behaviours
+                            if isinstance(b, dict) and b.get("id")],
+             "criteria": [{"id": c.get("id"), "text": c.get("text")} for c in criteria if isinstance(c, dict) and c.get("id")],
+             "decisions": [{"id": d.get("id"), "question": d.get("question"), "chosen": d.get("chosen")}
+                           for d in decisions if isinstance(d, dict) and d.get("id")]}
+    if check_of:
+        known = {str(s.get("id")) for s in given["scenarios"]}
+        if check_of not in known:
+            raise ScenarioError("there is no scenario %s on this card to add a check to (%s)"
+                                % (check_of, ", ".join(sorted(known)) or "none yet"))
+        given["of"] = next(s for s in given["scenarios"] if str(s.get("id")) == check_of)
+    if correct:
+        was = find(added, correct)
+        if not was:
+            raise ScenarioError("there is no added case %s to correct" % correct)
+        given["correcting"] = {k: v for k, v in was.items() if k not in ("status", "created", "kept", "added_by")}
+        if CHECK_ID.match(correct):
+            given["asks_for"] = "check"
+            given["of"] = next((s for s in given["scenarios"] if str(s.get("id")) == was.get("of")), {"id": was.get("of")})
+    return given
+
+
+def parse(obj, given):
+    """The draft pass's answer as the case to store: for a scenario {name, via, steps, checks, proves, decisions},
+    for a check {what}. Links to ids the card does not have are dropped."""
+    if not isinstance(obj, dict):
+        raise ScenarioError("the answer is not a JSON object")
+    if given.get("asks_for") == "check":
+        c = obj.get("check") if isinstance(obj.get("check"), dict) else obj
+        what = _text(c.get("what"))
+        if not what:
+            raise ScenarioError("the check says nothing to check")
+        return {"what": what}
+    s = obj.get("scenario") if isinstance(obj.get("scenario"), dict) else obj
+    name = _text(s.get("name"), 120)
+    steps = [_text(x, 200) for x in s.get("steps") or [] if _text(x, 200)] if isinstance(s.get("steps"), list) else []
+    checks = [{"what": _text(c.get("what") if isinstance(c, dict) else c)} for c in s.get("checks") or []
+              if _text(c.get("what") if isinstance(c, dict) else c)] if isinstance(s.get("checks"), list) else []
+    if not name or not steps or not checks:
+        raise ScenarioError("a scenario needs a name, its steps and at least one check")
+    links = {str(x.get("id")) for x in given.get("behaviours", []) + given.get("criteria", [])}
+    decided = {str(d.get("id")) for d in given.get("decisions", [])}
+    via = s.get("via") if s.get("via") in VIA else ("suite" if given.get("suite") else "ui")
+    return {"name": name, "via": via, "steps": steps[:12], "checks": checks[:8],
+            "proves": [p for p in _ids(s.get("proves")) if p in links],
+            # A decision id may name one of its expectations ("plan:Q1/E2").
+            "decisions": [d for d in _ids(s.get("decisions")) if d.split("/E")[0] in decided]}
+
+
+def find(data, case_id):
+    return next((x for x in data["scenarios"] + data["checks"] if x.get("id") == case_id), None)
+
+
+def store_draft(task_dir, drafted, given, check_of=None, correct=None):
+    """Keeps the drafted case as a draft (a correction replaces the draft it corrects, under the same id) and
+    returns it."""
+    data = load(task_dir)
+    words = given["words"]
+    if correct:
+        was = find(data, correct)
+        item = dict(was, **drafted)
+        item.update({"status": "draft", "corrections": (was.get("corrections") or []) + [words]})
+        item.pop("kept", None)
+        key = "checks" if CHECK_ID.match(correct) else "scenarios"
+        data[key] = [item if x.get("id") == correct else x for x in data[key]]
+    elif check_of:
+        item = dict(drafted, id=next_id(data["checks"], check_of + "+"), of=check_of, asked=words, status="draft",
+                    added_by="you", created=now())
+        data["checks"].append(item)
+    else:
+        item = dict(drafted, id=next_id(data["scenarios"], "H"), asked=words, status="draft", added_by="you",
+                    created=now())
+        data["scenarios"].append(item)
+    save(task_dir, data)
+    return item
+
+
+def keep(task_dir, case_id):
+    data = load(task_dir)
+    item = find(data, case_id)
+    if not item:
+        raise ScenarioError("there is no added case %s on this card" % case_id)
+    item.update({"status": "kept", "kept": now()})
+    save(task_dir, data)
+    return item
+
+
+def remove(task_dir, case_id):
+    """Takes an added case off the card; a scenario's own checks go with it."""
+    data = load(task_dir)
+    item = find(data, case_id)
+    if not item:
+        raise ScenarioError("there is no added case %s on this card" % case_id)
+    data["scenarios"] = [s for s in data["scenarios"] if s.get("id") != case_id]
+    data["checks"] = [c for c in data["checks"] if c.get("id") != case_id and c.get("of") != case_id]
+    save(task_dir, data)
+    return item
+
+
+def kept(task_dir):
+    """The kept scenarios and checks: what every test pass runs from now on."""
+    data = load(task_dir)
+    return ([s for s in data["scenarios"] if s.get("status") == "kept"],
+            [c for c in data["checks"] if c.get("status") == "kept"])
+
+
+def prompt_lines(task_dir, only=None, suite=False):
+    """The test pass's lines for the cases the person added: each kept scenario to run under its own id, and each
+    kept check to add to its scenario's `checks`."""
+    scenarios, checks = kept(task_dir)
+    if only:
+        scenarios = [s for s in scenarios if s["id"] in only]
+        checks = [c for c in checks if c.get("of") in only]
+    lines = []
+    if scenarios:
+        lines.append("- Scenarios the person added (run each one too, under its own id, with these steps and checks; "
+                     "report each check in its `checks` with its own result, keep `added_by` \"you\", and copy its "
+                     "`proves` and `decisions`)%s:" % (
+                         ". With no app to run, write each as a small test in the suite copy and run it there"
+                         if suite else ""))
+        for s in scenarios:
+            lines.append("  - %s" % json.dumps({k: s.get(k) for k in ("id", "name", "via", "steps", "checks", "proves",
+                                                                         "decisions")}))
+    if checks:
+        lines.append("- Checks the person added to scenarios (check each whenever its scenario runs, and report it in "
+                     "that scenario's `checks` with its own result):")
+        for c in checks:
+            lines.append("  - %s: %s" % (c.get("of"), c.get("what")))
+    return lines
+
+
+def view(task_dir):
+    """The added cases as status shows them: drafts and kept ones, newest last."""
+    data = load(task_dir)
+    shown = ("id", "name", "via", "steps", "checks", "proves", "decisions", "asked", "status", "created", "kept",
+             "corrections", "of", "what")
+    return {key: [{k: x[k] for k in shown if x.get(k) not in (None, "", [])} for x in data[key]]
+            for key in ("scenarios", "checks")}
+
+
+def counted(path, expected, since=None):
+    """How far a running pass is, for its progress line ("3 of 8 scenarios"): the scenarios it has to report that its
+    progress file has a result for. A file last written before `since` (the pass's start) counts none yet."""
+    if not expected:
+        return None
+    try:
+        if since and Path(path).stat().st_mtime < since:
+            return 0, len(expected), "scenarios"
+    except OSError:
+        return 0, len(expected), "scenarios"
+    done = progress(path)
+    return sum(1 for i in expected if str(i).upper() in done), len(expected), "scenarios"
+
+
+def progress(path):
+    """The results a running pass has recorded so far in its progress file: {scenario id: result}."""
+    try:
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return {}
+    found = {}
+    for m in PROGRESS_LINE.finditer(text):
+        found[m.group(1).upper()] = m.group(2).lower()
+    return found

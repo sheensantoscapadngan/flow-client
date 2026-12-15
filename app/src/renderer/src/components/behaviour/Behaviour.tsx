@@ -1,0 +1,426 @@
+// The Behaviour view (design.md sections 17 and 18): what the change does for people, and nothing that asks the person
+// for anything (QA 2026-12-13: one job per tab). One list and nothing below it (2026-12-14): what the change is
+// (a headline and its scope), what it does, one row per behaviour with one status, each opening in place to its before
+// and now, who it affects and its proof, with the walkthrough's rules, contracts and cases for existing users folded
+// into the rows they belong to (shared/fold.ts); then the things around it, unchanged. How the code does it and what it
+// touches underneath is the How it's built tab's (HowBuilt.tsx). What needs a choice is the Decisions tab's; all the
+// proof is also in Evidence. Before the build,
+// the plan's intended behaviour; on a review card it is the Overview: the author's words until Flow's reading is ready.
+import { MessageSquare, MessageSquarePlus } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  behaviourModel,
+  itemKeys,
+  checkRows,
+  freshness,
+  intended,
+  planFromMarkdown,
+  withRecord,
+  toWalkthrough,
+  type BehaviourModel,
+  type BehaviourRead,
+  type CodeRef,
+  type Intended,
+  type Walkthrough
+} from '../../../../shared/behaviour'
+import { nowDoing } from '../../../../shared/logic'
+import { couldnt } from '../../../../shared/errors'
+import { runs } from '../../../../shared/running'
+import { behaviourRows } from '../../../../shared/fold'
+import { cardRecord, contextOf, passageKey, passagePreface } from '../../../../shared/record'
+import { toPrDetails } from '../../../../shared/github'
+import type { TaskStatus } from '../../../../shared/types'
+import { flow } from '../../api'
+import { Button } from '../../ui/button'
+import { cn } from '../../ui/cn'
+import { Banner, EmptyState, Skeleton } from '../../ui/feedback'
+import { usePublished } from '../record/store'
+import { StaleMark } from './StaleMark'
+import { Askable, BehaviourProvider, type AskKind, type BehaviourCtx, type Quote } from './context'
+import { MediaViewer, type Zoomed } from '../Media'
+import { askChapter } from './DetailsByArea'
+import { cardEnded } from '../Done'
+import { useInlineAsk } from '../InlineAsk'
+import { IntendedView } from './Intended'
+import { Md } from './Md'
+import { Lead, WhatItDoes } from './Layers'
+import { GlanceStrip } from './Parts'
+import { AskSheet, CodeSheet, CommentSheet } from './Side'
+
+export interface BehaviourProps {
+  task: string
+  kind: 'build' | 'review'
+  s: TaskStatus
+  /** The conversation "Ask about this" goes to: the plan's before the build, the discussion after. */
+  session: 'plan' | 'discuss'
+}
+
+/** Whether the task has a walkthrough: D1's status says; a review lists its pages; else only reading tells. */
+function hasWalkthrough(s: TaskStatus): boolean | null {
+  const d1 = (s as { walkthrough?: unknown }).walkthrough
+  if (d1 !== undefined) return Boolean(d1)
+  if (s.pages) return s.pages.some((p) => p.name === 'walkthrough')
+  return null
+}
+
+/** What makes the walkthrough or plan worth reading again: a new page, a stage finishing, the plan changing. */
+function readKey(s: TaskStatus): string {
+  const d1 = (s as { walkthrough?: { generated?: unknown; diff?: unknown } | null }).walkthrough
+  return JSON.stringify([d1?.generated, d1?.diff, s.pages?.map((p) => p.href), s.phase, (s.stages ?? []).map((st) => st.finished ?? st.status)])
+}
+
+const hasCriteria = (s: TaskStatus) => {
+  const p = (s.plan ?? {}) as Record<string, unknown>
+  return Array.isArray(p.acceptance_criteria ?? p.criteria) && ((p.acceptance_criteria ?? p.criteria) as unknown[]).length > 0
+}
+
+/**
+ * The walkthrough and the plan as this card's status has them, read again when either changes: what the Behaviour
+ * view reads, and what the Decisions and Evidence tabs take their change-wide parts from.
+ */
+/** The last read of each card's walkthrough, so another tab reading it starts with it rather than an empty frame
+ * that fills a moment later and pushes the page down (Decisions and Evidence read it too). Read again each time. */
+const lastRead = new Map<string, BehaviourRead>()
+/** A read under way, shared by everything on the page that wants the same one (the page's counts and the open tab). */
+const reading = new Map<string, Promise<BehaviourRead>>()
+
+export function useWalkthrough(task: string, kind: 'build' | 'review', s: TaskStatus, enabled = true) {
+  const key = readKey(s)
+  const has = hasWalkthrough(s)
+  const wantPlan = kind === 'build' && Boolean(s.plan?.exists) && !hasCriteria(s)
+  const cacheKey = `${task}\n${key}\n${has}\n${wantPlan}`
+  const [read, setRead] = useState<BehaviourRead | null>(() => lastRead.get(cacheKey) ?? null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!enabled) return
+    let live = true
+    let pending = reading.get(cacheKey)
+    if (!pending) {
+      const p = flow().behaviour(task, { walkthrough: has !== false, plan: wantPlan })
+      const done = () => reading.get(cacheKey) === p && reading.delete(cacheKey)
+      p.then(done, done)
+      reading.set(cacheKey, (pending = p))
+    }
+    pending
+      .then((r) => {
+        lastRead.delete(cacheKey)
+        lastRead.set(cacheKey, r)
+        if (lastRead.size > 20) lastRead.delete(lastRead.keys().next().value!)
+        if (live) (setRead(r), setError(null))
+      }, (e) => live && setError(couldnt('read the walkthrough', e)))
+    return () => {
+      live = false
+    }
+  }, [task, key, has, wantPlan, cacheKey, enabled])
+
+  const w = useMemo(() => (read?.walkthrough ? toWalkthrough(read.walkthrough) : null), [read])
+  // The record decides what is proven (the card's header counts from it); the plan and the test pass only without one.
+  const plan = useMemo(() => withRecord(intended(s, read?.plan ? planFromMarkdown(read.plan) : null, w?.tests ?? []), cardRecord(s)), [s, read, w])
+  return { read, error, w, plan }
+}
+
+export function Behaviour({ task, kind, s, session }: BehaviourProps) {
+  const { read, error, w, plan } = useWalkthrough(task, kind, s)
+  if (error && !read) return <Banner className="mt-2" testid="behaviour-error">{error}</Banner>
+  if (!read)
+    return (
+      <div className="flex flex-col gap-3 pt-2" data-testid="behaviour-loading">
+        <Skeleton className="h-5 w-2/3" />
+        <Skeleton className="h-20" />
+        <Skeleton className="h-40" />
+      </div>
+    )
+  if (w) return <Reading task={task} kind={kind} s={s} session={session} w={w} plan={plan} />
+  return (
+    <Shell task={task} kind={kind} session={session} w={null} ended={cardEnded(s)}>
+      {kind === 'review' ? <ReviewReading s={s} /> : plan.proven ? <Unwritten task={task} s={s} plan={plan} /> : <IntendedView plan={plan} />}
+    </Shell>
+  )
+}
+
+/** A tested card Flow wrote no walkthrough for: the plan and its tests read back in the past tense, then a quiet line
+ * saying so with a way to write it. Not an amber warning to open on: nothing is wrong with the change
+ * (QA fresh P6). */
+function Unwritten({ task, s, plan }: { task: string; s: TaskStatus; plan: Intended }) {
+  const update = useUpdate(task, s)
+  return (
+    <>
+      {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
+      <IntendedView plan={plan} done />
+      {update.writing ? (
+        <p className="m-0 mt-4 text-[12px] text-muted" data-testid="updating">Writing this change's behaviours. This page follows when it is done.</p>
+      ) : (
+        <p className="m-0 mt-4 flex flex-wrap items-baseline gap-x-2 text-[12px] text-muted" data-testid="unwritten">
+          Flow didn't write this change's behaviours, so this is its plan and what its tests showed.
+          {!cardEnded(s) && <Button size="sm" variant="link" className="text-[12px]" onClick={update.run} data-testid="write-now">Write them now</Button>}
+        </p>
+      )}
+    </>
+  )
+}
+
+// ------------------------------------------------------------------------------------------------ the frame
+
+/**
+ * What every part can reach: the slide-overs, the media viewer, chapters, and asking about a selection. Exported for
+ * the walkthrough's parts on the Decisions and Evidence tabs (`testid` names that frame).
+ */
+export function Shell({ task, kind, session, w, openChapter, ended = false, testid = 'behaviour', children }: {
+  task: string
+  kind: 'build' | 'review'
+  session: 'plan' | 'discuss'
+  w: Walkthrough | null
+  openChapter?: (id: string) => void
+  ended?: boolean
+  testid?: string
+  children: ReactNode
+}) {
+  const [asking, setAsking] = useState<{ q: Quote; kind: AskKind } | null>(null)
+  const [code, setCode] = useState<CodeRef | null>(null)
+  const [zoomed, setZoomed] = useState<Zoomed | null>(null)
+  const root = useRef<HTMLDivElement>(null)
+  // On a card, asking opens in line under the part (InlineAsk), and the card's highlight pill serves the view; a
+  // comment on a review still drafts in the slide-over.
+  const inline = useInlineAsk()
+  const ask = useCallback((q: Quote, k: AskKind = 'ask') => {
+    const from = document.activeElement
+    if (inline && k !== 'comment' && from && root.current?.contains(from)) {
+      const key = k === 'discuss' && q.item ? q.item : q.about ? passageKey(`behaviour ${q.about.id}`, '') : passageKey(q.where, q.text)
+      return inline.open(from, { key, task, quote: q, preface: key.startsWith('ask:') ? passagePreface(q.where, q.text) : undefined })
+    }
+    setCode(null)
+    setAsking({ q, kind: k })
+  }, [inline, task])
+  const keys = useMemo(() => (w ? itemKeys(w) : null), [w])
+  const pub = usePublished(task)
+  const open = pub?.open
+  // "Details by area" is How it's built's: a link to a chapter opens it there (DetailsByArea.tsx).
+  const toChapter = useCallback((id: string) => (askChapter(task, id), open?.('built')), [task, open])
+  const ctx: BehaviourCtx = useMemo(() => ({
+    task, kind, w,
+    openRef: (r) => (setAsking(null), setCode(r)),
+    ask,
+    zoom: (src, caption, items) => setZoomed({ ...(items?.find((m) => m.src === src) ?? { src, caption }), items }),
+    openChapter: openChapter ?? toChapter,
+    keys,
+    ended
+  }), [task, kind, w, ask, openChapter, toChapter, keys, ended])
+
+  return (
+    <BehaviourProvider value={ctx}>
+      {/* Room on the right of each row for its ask buttons (Askable): one on a build card, two on a review. */}
+      <div ref={root} className={cn('behaviour relative', kind === 'review' ? '[--ask-gutter:9.5rem]' : '[--ask-gutter:4.25rem]')} data-testid={testid}>
+        {children}
+        {!inline && <SelectionAsk root={root} kind={kind} onAsk={ask} />}
+      </div>
+      {asking && (asking.kind === 'comment' && kind === 'review'
+        ? <CommentSheet key={asking.q.text} task={task} quote={asking.q} onClose={() => setAsking(null)} />
+        : <AskSheet task={task} session={session} quote={asking.q} kind={asking.kind} onClose={() => setAsking(null)} />)}
+      {/* One sheet per file: another file's chip clicked with the sheet open reads that file, not the last one's. */}
+      {code && <CodeSheet key={code.repo + ':' + code.path} task={task} at={code} onClose={() => setCode(null)} />}
+      {zoomed && <MediaViewer zoom={zoomed} onClose={() => setZoomed(null)} />}
+    </BehaviourProvider>
+  )
+}
+
+/** Select any text in the view and ask about it (or, on a review, raise it as a finding of your own). */
+function SelectionAsk({ root, kind, onAsk }: { root: React.RefObject<HTMLDivElement | null>; kind: 'build' | 'review'; onAsk: (q: Quote, k: AskKind) => void }) {
+  const [at, setAt] = useState<{ x: number; y: number; q: Quote } | null>(null)
+  useEffect(() => {
+    const el = root.current
+    if (!el) return
+    const up = () => {
+      const sel = window.getSelection()
+      const text = sel?.toString().trim() ?? ''
+      if (!sel || sel.rangeCount === 0 || text.length < 3 || !el.contains(sel.anchorNode)) return setAt(null)
+      const r = sel.getRangeAt(0).getBoundingClientRect()
+      const host = el.getBoundingClientRect()
+      const part = (sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement)?.closest('[data-part]')?.getAttribute('data-part')
+      setAt({ x: r.left + r.width / 2 - host.left, y: r.top - host.top, q: { text, where: part ?? 'Behaviour' } })
+    }
+    const clear = () => !window.getSelection()?.toString().trim() && setAt(null)
+    el.addEventListener('mouseup', up)
+    document.addEventListener('selectionchange', clear)
+    return () => {
+      el.removeEventListener('mouseup', up)
+      document.removeEventListener('selectionchange', clear)
+    }
+  }, [root])
+  if (!at) return null
+  const go = (k: AskKind) => (onAsk(at.q, k), window.getSelection()?.removeAllRanges(), setAt(null))
+  return (
+    <div className="absolute z-20 flex -translate-x-1/2 -translate-y-full gap-1 rounded-[10px] border border-border bg-surface-raised p-1 shadow-[var(--shadow-raised)]"
+      style={{ left: Math.max(at.x, 80), top: at.y - 6 }} data-testid="selection-ask" onMouseDown={(e) => e.preventDefault()}>
+      <Button variant="ghost" size="sm" onClick={() => go('ask')}><MessageSquare />Ask about this</Button>
+      {kind === 'review' && <Button variant="ghost" size="sm" onClick={() => go('comment')} data-testid="raise-finding"><MessageSquarePlus />Raise as finding</Button>}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------------------------------------ the reading
+
+/**
+ * The reading (design.md section 18): what the change is and what it does, each behaviour opening in place to its own
+ * before and now, who it affects and its proof; then, behind one quiet line, the things around it, unchanged.
+ */
+function Reading({ task, kind, s, session, w, plan }: BehaviourProps & { w: Walkthrough; plan: Intended }) {
+  // Always the latest: a later round changes the rows themselves, and each changed row says what changed since you
+  // read it (design.md section 28). There is no version to pick (2026-12-15).
+  const m = useMemo(() => behaviourModel(w, null), [w])
+  const ended = cardEnded(s)
+  const fresh = freshness(s, w)
+  // The record decides what is proven (the card's header counts from it); the plan's own reading only without one.
+  const record = useMemo(() => cardRecord(s), [s])
+  // The record's rows, then the walkthrough's rules, contracts and cases for existing users folded into them, or rows
+  // of their own where they belong to none.
+  const { items, folded } = useMemo(() => behaviourRows(plan, record, m, m.w.tests), [plan, record, m])
+  // The rows around the change: once, apart, uncounted.
+  const around = useMemo(() => contextOf(record), [record])
+  const update = useUpdate(task, s)
+  // Out of date or being written again: a quiet mark beside the headline, never a banner (design.md section 30).
+  const mark = update.writing || fresh.stale
+    ? <StaleMark s={s} written={fresh.written ?? null} ended={Boolean(ended)} writing={update.writing} onUpdate={update.run} />
+    : null
+  return (
+    <Shell task={task} kind={kind} session={session} w={w} ended={ended}>
+      {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
+      <div className="pt-4" data-testid="first-screen">
+        <Lead m={m} mark={mark} written={m.inputs || m.story || m.overview.rest || m.overview.glance.length ? <AsWritten m={m} /> : null} />
+        <WhatItDoes items={items} folded={folded} record={record} m={m} around={around} />
+      </div>
+
+    </Shell>
+  )
+}
+
+/** The change in the walkthrough's own words (its story, its overview and what each input gets), behind the lead's
+ * quiet "As written": the same change the list says, for whoever wants it whole. */
+function AsWritten({ m }: { m: BehaviourModel }) {
+  return (
+    <>
+      {/* Each passage can be asked or commented about as a whole, as the rows can; text in it can be selected too. */}
+      {m.inputs && <Written text={m.inputs} where="What each input gets" attrs={{ 'data-testid': 'inputs' }} />}
+      {m.story && <Written text={m.story} where="The story" />}
+      {m.overview.rest && <Written text={m.overview.rest} where="Overview" className={m.story || m.inputs ? 'mt-3' : undefined} />}
+      <GlanceStrip items={m.overview.glance} />
+    </>
+  )
+}
+
+/** One passage of the change as written, asked about with its words quoted. */
+function Written({ text, where, attrs, className }: { text: string; where: string; attrs?: Record<string, string>; className?: string }) {
+  return (
+    <Askable quote={() => ({ text, where })} attrs={{ 'data-part': where, ...attrs }} className={cn('pr-[var(--ask-gutter,4rem)]', className)}>
+      <Md text={text} where={where} />
+    </Askable>
+  )
+}
+
+/** A heading over reference rows: How it's built's parts. */
+export function Cluster({ title, testid, children }: { title: string; testid: string; children: ReactNode }) {
+  return (
+    <section className="mt-5" data-testid={testid}>
+      <h3 className="m-0 mb-1 text-[12px] font-medium text-muted">{title}</h3>
+      {/* Rows a part groups itself (the rules) read as the cluster's own: one hairline between rows. */}
+      <div className="border-t border-border [&_.show-rows]:border-t-0 [&_.show-rows>*]:border-b">{children}</div>
+    </section>
+  )
+}
+
+/** Whether flow doc runs for this task: its lock, its command, or its stage. */
+export const docRuns = (s: TaskStatus) =>
+  (s.running ?? []).some((r) => r.lock === 'doc' || /(^|\s)(flow\s+)?doc(\s|$)/.test(r.command)) || (s.stages ?? []).some((st) => st.name === 'doc' && st.status === 'running')
+
+/**
+ * Update: flow doc, detached (POST …/doc). Writing shows from the click until flow's run ends; the page then reads the
+ * new walkthrough.json by itself, since its status says it changed.
+ */
+function useUpdate(task: string, s: TaskStatus) {
+  const [phase, setPhase] = useState<'idle' | 'starting' | 'seen'>('idle')
+  const [error, setError] = useState<string | null>(null)
+  const runs = docRuns(s)
+  // When the walkthrough was written, as status has it: a new one ends the wait even if no poll saw flow doc run.
+  const written = JSON.stringify((s as { walkthrough?: { generated?: unknown } | null }).walkthrough?.generated ?? null)
+  const [at, setAt] = useState(written)
+  useEffect(() => {
+    if (phase === 'starting' && runs) setPhase('seen')
+    else if ((phase === 'seen' && !runs) || (phase !== 'idle' && written !== at)) setPhase('idle')
+  }, [phase, runs, written, at])
+  // A run that ends before the card's next poll sees it: stop waiting after a while.
+  useEffect(() => {
+    if (phase !== 'starting') return
+    const t = setTimeout(() => setPhase('idle'), 20_000)
+    return () => clearTimeout(t)
+  }, [phase])
+  const run = () => {
+    setError(null)
+    setAt(written)
+    setPhase('starting')
+    flow().behaviourDoc(task).catch((e) => (setPhase('idle'), setError(couldnt('write the walkthrough again', e))))
+  }
+  return { writing: runs || phase === 'starting', run, error }
+}
+
+/** A part Codex did not check while others were checked. */
+export function unchecked(m: BehaviourModel, id: string): boolean {
+  const sec = m.w.sections.find((x) => x.id === id)
+  return Boolean(sec?.md && !sec.check && checkRows(m.w).some((r) => r.check))
+}
+
+// ------------------------------------------------------------------------------------------------ a review, before the reading
+
+/** Until Flow's reading is ready: the PR in the author's words, and how far Flow has got. */
+function ReviewReading({ s }: { s: TaskStatus }) {
+  const stages = (s.stages ?? []).filter((st) => !st.skipped)
+  const done = stages.filter((st) => st.status === 'done').length
+  const now = stages.find((st) => st.status === 'running')
+  const running = runs(s).length > 0 || Boolean(now)
+  return (
+    <>
+      <div className="rounded-[10px] border border-border bg-surface px-4 py-3" data-testid="reading">
+        <div className="flex items-center gap-2 text-[13px] font-medium">
+          {running && <span className="size-1.5 animate-pulse rounded-full bg-running" aria-hidden />}
+          {running ? 'Flow is reading the change' : 'Flow has not read this change'}
+          <span className="flex-1" />
+          {stages.length > 0 && <span className="text-[12px] font-normal text-muted tabular-nums" data-testid="reading-progress">{done} of {stages.length} steps done</span>}
+        </div>
+        <p className="m-0 mt-0.5 text-[12px] text-muted">
+          {running ? `${now ? `Now: ${nowDoing(now.name)}. ` : ''}The behaviour, screens and rules show here once the reviews finish.` : 'Start the review to have Flow read it.'}
+        </p>
+        {stages.length > 0 && (
+          <div className="mt-2.5 flex h-1 gap-px overflow-hidden rounded-full" aria-hidden>
+            {/* One colour, how far it has got: not pass and fail. */}
+            {/* Filled from the left, as many as are done: reviews finish in any order. */}
+            {stages.map((st, i) => <div key={st.name ?? i} className={cn('h-full flex-1', i < done ? 'bg-running' : 'bg-running/20')} />)}
+          </div>
+        )}
+      </div>
+      <AuthorWords s={s} />
+    </>
+  )
+}
+
+/** The PR in its author's words on its own, with the view's highlight-to-ask: what a person can read while the review
+ * runs (components/RunGate.tsx). */
+export function ReviewAuthorWords({ s }: { s: TaskStatus }) {
+  return (
+    <Shell task={s.task?.name ?? ''} kind="review" session="discuss" w={null} ended={cardEnded(s)}>
+      <AuthorWords s={s} />
+    </Shell>
+  )
+}
+
+/** The PR as its author described it. */
+function AuthorWords({ s }: { s: TaskStatus }) {
+  const body = toPrDetails(s.pr)?.body?.trim() ?? ''
+  return (
+    <div className="mt-6">
+      <div className="mb-2 text-[12px] font-medium text-muted">In the author's words</div>
+      {body ? (
+        <div className="rounded-[10px] border border-border px-4 py-1" data-part="PR description" data-testid="author-words">
+          <Md text={body} where="PR description" />
+        </div>
+      ) : <EmptyState className="mt-6" title="No description" line="The author left the PR description empty." />}
+    </div>
+  )
+}

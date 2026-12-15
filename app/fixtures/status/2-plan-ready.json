@@ -1,0 +1,228 @@
+{
+ "task": {
+  "name": "average-empty-lists",
+  "folder": "/fixture/work/average-empty-lists",
+  "kind": "build",
+  "title": "make average handle empty lists",
+  "ticket": "average-empty-lists",
+  "request": "make average handle empty lists",
+  "branch": "average-empty-lists",
+  "worktree": "/fixture/repo",
+  "created": "2026-12-12T00:28:13"
+ },
+ "stages": [
+  {
+   "name": "plan",
+   "status": "done"
+  },
+  {
+   "name": "plan-review",
+   "status": "done",
+   "verdict": "approve"
+  },
+  {
+   "name": "approve",
+   "status": "pending"
+  },
+  {
+   "name": "implement",
+   "status": "pending"
+  },
+  {
+   "name": "gate",
+   "status": "pending"
+  },
+  {
+   "name": "review-bugs",
+   "status": "pending"
+  },
+  {
+   "name": "review-bugs-codex",
+   "status": "pending"
+  },
+  {
+   "name": "review-security",
+   "status": "pending"
+  },
+  {
+   "name": "review-conventions",
+   "status": "pending"
+  },
+  {
+   "name": "review-impact",
+   "status": "pending"
+  },
+  {
+   "name": "review-usability",
+   "status": "pending"
+  },
+  {
+   "name": "review-robustness",
+   "status": "pending"
+  },
+  {
+   "name": "review-maintainability",
+   "status": "pending"
+  },
+  {
+   "name": "review-integration",
+   "status": "pending"
+  },
+  {
+   "name": "review-writing",
+   "status": "pending"
+  },
+  {
+   "name": "review-cross-repo",
+   "status": "pending"
+  },
+  {
+   "name": "autofix",
+   "status": "pending"
+  },
+  {
+   "name": "test",
+   "status": "pending"
+  },
+  {
+   "name": "discuss",
+   "status": "pending"
+  },
+  {
+   "name": "finish",
+   "status": "pending"
+  },
+  {
+   "name": "pr",
+   "status": "pending"
+  }
+ ],
+ "next": {
+  "action": "approve",
+  "why": "plan.md needs your approval (`flow approve`), or more work in `flow plan`"
+ },
+ "running": [],
+ "events": 7,
+ "phase": "planning",
+ "needs_you": [],
+ "plan": {
+  "exists": true,
+  "valid": true,
+  "title": "Plan",
+  "open_decisions": [
+   {
+    "id": "Q1",
+    "question": "Round?",
+    "recommended": "round half up",
+    "answer": "round half up"
+   }
+  ],
+  "ready": true,
+  "unanswered": [],
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "average"
+   },
+   {
+    "id": "T2",
+    "name": "empty"
+   }
+  ],
+  "review": {
+   "verdict": "approve",
+   "last_verdict": "approve",
+   "round": 2,
+   "current": true,
+   "findings": [
+    {
+     "id": "PLAN-1",
+     "severity": "high",
+     "status": "resolved",
+     "title": "misses the empty list",
+     "problem": "...",
+     "consequence": "...",
+     "suggestion": "..."
+    }
+   ]
+  },
+  "responses": [
+   {
+    "id": "PLAN-1",
+    "outcome": "changed",
+    "text": "round 1"
+   }
+  ],
+  "approved": false,
+  "plan_review_enabled": true
+ },
+ "run": {
+  "deviations": [],
+  "blocked": null,
+  "gate": null,
+  "loop": {
+   "rounds": 0,
+   "max": 3,
+   "history": [],
+   "ledger": []
+  },
+  "alarm": null
+ },
+ "findings": {
+  "open": [],
+  "blocking": [],
+  "error": null
+ },
+ "test": {
+  "status": "pending",
+  "skipped": null,
+  "failed": [],
+  "report": null,
+  "scenarios": []
+ },
+ "discuss": {
+  "points": []
+ },
+ "decisions": [
+  {
+   "subject": "plan:Q1",
+   "source": "plan",
+   "question": "Round?",
+   "answer": "round half up",
+   "reason": "",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q1"
+   },
+   "at": "2026-12-12T00:28:16",
+   "status": "current"
+  },
+  {
+   "subject": "plan-review:PLAN-1",
+   "source": "plan_review",
+   "question": "misses the empty list",
+   "answer": "changed",
+   "reason": "round 1",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Plan review responses"
+   },
+   "at": "2026-12-12T00:28:18",
+   "status": "current"
+  }
+ ],
+ "pr": {
+  "url": null,
+  "number": null,
+  "title": null,
+  "state": null,
+  "source": null,
+  "checked": null,
+  "head_sha": null
+ },
+ "slot": {
+  "number": "1",
+  "url": "http://slot1.localhost:8201",
+  "running": true
+ }
+}

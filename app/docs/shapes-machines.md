@@ -1,0 +1,132 @@
+# Machines, placement and the queue (milestone 2 engine, 2a1bd54)
+
+These shapes are for design.md section 13. The code is in `lib/flowmachines.py`, and the tests in
+`tests/machines_test.py` use a stand-in ssh.
+
+## Registry
+
+`flow machines [--json]` lists this Mac first, then three more sources in order:
+1. hosts `flow sync` has synced with;
+2. hosts `flow machine add` set up (kept in `~/.local/state/flow/machines.json`);
+3. the hosts listed under machine.json's `"machines"`.
+
+`flow machines forget <host> [--json]` takes a host off the list, whether `flow machine add` set it up or `flow
+sync` synced with it (it also drops what the last sync kept for it). A host in machine.json's `"machines"` gives a
+409 and is taken out there. DELETE /api/machines/<host> runs it and returns `{forgot: host}`, or 404 for a host
+that is not on the list. Cards already on the machine keep running.
+
+GET /api/machines[?fresh=1] is cached for 30 s:
+
+```
+{machines: [{id: "local"|host, host|null, name, this, source: this|sync|added|settings, reachable, latency_ms,
+             error, flow: {commit, bundled, dirty, api}|null, doctor: {ok, failing, signins?}|null,
+             capacity: <flow capacity --json>|null, checked}], checked}
+```
+
+Each machine is probed with two ssh calls, all machines in parallel. The calls use ControlMaster=auto,
+BatchMode and ConnectTimeout=5. `doctor.signins` (when there is something to say): Claude's and Codex's sign-ins
+there that end soon or have ended, `{claude?: {state: ends_soon|expired, from, ends, source}, codex?: ...}`
+(lib/flowsignin.py).
+
+## Add a machine
+
+POST /api/machines `{host, with_ngrok?, sync?: false, data?: false}` streams NDJSON:
+
+- `machine_step {step 1-6, of, id: install|sign-ins|clone|autoupdate|sync|doctor, title, host}`
+- `output {step, text}`
+- `sign_in_needed {tool: gh|claude|codex, command}`: the app can't sign in for you, so this names the command
+  to run on that machine.
+- `machine_step_end {step, id, ok, error?}`
+- `machine_added {ok, error?, doctor: {ok, failing}, notes: [...]}`
+- `exit {code}`
+
+The private folder is sent with `--yes`, because adding the machine in the app counts as consent. A host that
+looks like a command-line option gets a 400. In the terminal, `flow machine add` behaves as before.
+
+Where flow comes from: a checkout clones its origin and follows its branch. The Flow app's copy (no .git) clones
+the origin and commit `.bundled` records and stays on that commit, or sends the copy itself over the shared
+connection when the repository doesn't have that commit. machine.json's `flow_origin` names the repository when
+neither says.
+
+## Update a machine
+
+The app shows "Flow on X is older than this app" when a machine's `flow.commit` differs from this Mac's.
+POST /api/machines/<host>/update `{force?}`, or `flow machine update <host> [--force] [--json]`, streams
+`machine_step {step: 1, of: 1, id: update}`, `output`, then `machine_updated {ok, commit, error?, running?}`. It
+puts the machine on this copy's commit the way Add does, keeps its settings and cards, and stops its `flow home`
+so the next call starts the new code. While cards are running there it stops with `running: [task, ...]`, unless
+`force`.
+
+## Placement
+
+GET /api/placement?repos=owner/a,owner/b[&fresh=1]:
+
+```
+{repos, choice: id|null, queued: bool, reason: "inference-2, 2 of 6 slots in use",
+ machines: [ranked {id, name, this, eligible, room, score, reason, why_not, warm,
+                    slots: [{repo, in_use, total}], latency_ms, headroom}]}
+```
+
+A machine is eligible when all of these hold:
+- it is reachable;
+- its flow has the routes this Mac's app uses: `flow.api` at least this Mac's (`flowops.API_LEVEL`); a different
+  commit is fine;
+- `flow doctor` passes;
+- every repository is there (or no machine has it yet, in which case the card clones it);
+- no stack data is missing.
+
+A machine has room when the repository's slots aren't all in use and its headroom is above 0.
+
+Ranking:
+- The score is the headroom, plus 15 when every stack the card needs has a fresh baseline.
+- Ties go to the lowest latency.
+- All of a card's repositories go on one machine.
+
+`why_not` reads plainly, for example "flow doctor fails on X: docker" or "app is not cloned on X".
+
+## Remote home
+
+POST /api/machines/<host>/home, or `flow machine home <host> --json`:
+
+```
+{host, remote_port, token, version, page_key, port_taken, ssh: [argv with the shared ControlPath],
+ forward: ["-N", "-L", "{local}:127.0.0.1:<remote_port>", host]}
+```
+
+It starts `flow home` on the machine if it isn't running, and reuses it if it is. The app runs the ssh argv with
+`{local}` filled in, or `-O forward` on the same ControlPath. An unreachable machine gives a 502 with reason
+`unreachable`.
+
+## Cards and the queue
+
+POST /api/cards takes `machine`:
+- omitted or `"local"`: a card on this Mac, as today;
+- a host: the card is made on that machine;
+- `"auto"`: placement chooses.
+
+When a card is placed:
+- The stream starts with `{event: "placed", machine, auto, reason}`.
+- A remote card goes through `flow machine call <host> POST /api/cards`. A local checkout is sent as
+  `{github: owner/name}`.
+- `card_created` and `card_ready` carry `machine`.
+- A card with attachments, or one from a checkout with no GitHub origin, stays on this Mac.
+
+What `"auto"` returns:
+- No room anywhere: 202 `{queued: {id: "Q<n>", state: "queued", reason, repos, queued_at, started_at, machine,
+  task, error, ticket, notes, position}, placement}`.
+- No machine can run it at all: 409 with reason `no_machine`.
+
+An unknown host gives a 404.
+
+The queue routes:
+- GET /api/queue returns `{cards: [... state: queued|starting|started|failed]}`.
+- DELETE /api/queue/<id> cancels a waiting card or clears one that failed to start, and gives a 409 for any
+  other state.
+- POST /api/queue/check returns `{started: [{id, machine}], waiting}`.
+
+The queue file is `work/.card-queue.json`. The service checks the queue in three cases:
+- when a card's app stops;
+- every 60 s while cards wait;
+- on board polls.
+
+Each check starts one card.

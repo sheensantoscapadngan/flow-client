@@ -1,0 +1,1497 @@
+// A DataSource over app/fixtures/: real `flow status --json` snapshots and events from a stand-in build and a
+// stand-in review, played as a small board of demo cards. Buttons move a card along the captured phases the way flow
+// would, so the whole slice can be driven (and tested) without the engine's service. Review snapshots are shaped per
+// design.md section 6 until R1 lands (see fixtures/review/README.md).
+import type { ReadSeen } from '../shared/readmarks'
+import { standInStatus } from './behaviour'
+import { readFileSync, existsSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join, normalize } from 'node:path'
+import { summarize } from '../shared/logic'
+import type {
+  ActionName,
+  ActionOptions,
+  BatchDecision,
+  BrowserInfo,
+  CardRequest,
+  Decision,
+  DecisionChoice,
+  DiscussPoint,
+  Finding,
+  FlowEvent,
+  OwnFinding,
+  ReviewRequest,
+  StreamLine,
+  TaskStatus,
+  TaskSummary,
+  TriageChoice,
+  TriageDecision,
+  WaitingPr
+} from '../shared/types'
+import { toConnections, toTicket, type Ticket, type TicketRef } from '../shared/tickets'
+import { githubName, toBranches, toRepoSearch } from '../shared/repos'
+import { DemoMachines } from './fixtures-machines'
+import { DemoInbox } from './fixtures-inbox'
+import { DemoAddress } from './fixtures-address'
+import { DemoReadMarks } from './fixtures-read'
+import { toAddress, type AddressDecision, type FixOptions } from '../shared/address'
+import { DemoMocks } from './fixtures-mocks'
+import { DemoRepair } from './fixtures-repair'
+import { DemoLanes } from './fixtures-lanes'
+import { DemoModels } from './fixtures-models'
+import type { LanesPatch } from '../shared/lanes'
+import type { ModelsPatch } from '../shared/models'
+import { DemoProgress } from './fixtures-progress'
+import { ChatDemo, DemoPending } from './fixtures-chat'
+import { DemoBase } from './fixtures-base'
+import type { TryAsk } from '../shared/tryit'
+import type { Attachment } from '../shared/chat'
+import type { DataSource, SessionKind, Upload } from './datasource'
+import { cardRecord, historyOf, intoRepo, recentOf, toRepoRecord, type DecisionRequest, type EvidenceRequest } from '../shared/record'
+import { toDraft, type DraftAsk } from '../shared/draft'
+import { fixtureDraft } from './fixtures-draft'
+import { DemoTests } from './fixtures-tests'
+import { DemoTrust } from './fixtures-trust'
+import { autoProveDemo } from './fixtures-autoprove'
+import { DemoSteps } from './fixtures-step'
+import type { StepMark, StepUnblock } from '../shared/step'
+import type { CaseOp } from '../shared/tests'
+import { prRef } from '../shared/review'
+import type { CommentDraft } from '../shared/behaviour'
+import { applyFlowStep, applyProgress, type StackSetup } from '../shared/stacksetup'
+import { MultiDemo } from './fixtures-multi'
+import { demoDiff } from './fixtures-diff'
+import { DemoDone } from './fixtures-done'
+import { withDemoChecks } from './fixtures-checks'
+import { DemoRounds } from './fixtures-rounds'
+import type { RoundReply } from '../shared/rounds'
+import { toMerge, type MergeMethod } from '../shared/done'
+import { toChat } from '../shared/chat'
+import { conversationName } from '../shared/record'
+import { DemoShow } from './fixtures-showit'
+import { DemoRetest, retestDemo } from './fixtures-retest'
+import type { RetestAnswer, RetestQueue } from '../shared/retest'
+import { DemoChats } from './fixtures-chats'
+import type { ChatRepo } from '../shared/chats'
+
+const SNAPSHOTS = ['1-planning-open-decision', '2-plan-ready', '3-approved', '4-building', '5-needs-you',
+  '6-ready-to-test', '7-finished'] as const
+const AT = Object.fromEntries(SNAPSHOTS.map((s, i) => [s, i])) as Record<(typeof SNAPSHOTS)[number], number>
+
+const REVIEW_SNAPSHOTS = ['1-reviewing', '2-ready-to-read', '3-triage', '4-to-draft', '5-comments', '6-waiting',
+  '7-author-pushed', '8-followup'] as const
+const RAT = Object.fromEntries(REVIEW_SNAPSHOTS.map((s, i) => [s, i])) as Record<(typeof REVIEW_SNAPSHOTS)[number], number>
+
+interface Card {
+  kind: 'build' | 'review'
+  name: string
+  title: string
+  at: number
+  transcript: Record<string, StreamLine[]>
+  decided: { subject: string; choice: DecisionChoice; reason: string }[]
+  // reviews
+  number?: number
+  author?: string
+  triaged?: Map<string, TriageDecision> // the person's triage decisions, over the snapshot's
+  undone?: Set<string> // snapshot decisions taken back (Undo: `flow decide KEY undecided`)
+  own?: DiscussPoint[] // findings the person raised themselves (Add a finding, a highlight, the pane)
+  edits?: Map<number, string> // edited drafts
+  stale?: Set<number> // drafts whose decision changed after they were written (changeDecision)
+  held?: number[] // drafts held back when the review was posted
+  busy?: string | null // a command running for the card
+  created?: string // a card made in the app: now, not the recording's time
+  proved?: Set<string> // scenarios rerun with Prove it (test --only): fresh again
+  ticket?: TicketRef & Partial<Ticket> // the ticket a card was started from
+  recorded?: { decisions: Record<string, unknown>[]; evidence: Record<string, unknown>[] } // what the person recorded
+  setup?: StackSetup // setting up how the repo runs (stack-init), as stack-setup.json holds it
+  stack?: boolean // the stack profile is written
+  setupDone?: boolean // the setup ended ready (stack-init's done)
+  dismissed?: Set<string> // stops set aside (flow dismiss)
+  merge?: 'unchecked' | 'checked' // a merge from the base branch (FLOW_APP_DEMO_MERGE), before and after Check the merge
+}
+
+/** The cards FLOW_APP_DEMO_MERGE names (comma-separated): each has a merge from the base branch no check has seen. */
+function mergeCards(): Set<string> {
+  return new Set((process.env.FLOW_APP_DEMO_MERGE ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+}
+
+/** The demo merge, and what its check finds: one stale finding, as `flow merge-check` reports it (merge: key). */
+const DEMO_MERGE = '3f2a9c1d7e05b8a4c6d2e1f09a8b7c6d5e4f3a2b'
+const DEMO_MERGE_FINDING: Finding = {
+  key: 'merge:MRG-1@5b1e07', id: 'MRG-1', review: `review-merge@${DEMO_MERGE.slice(0, 12)}`, severity: 'medium',
+  title: 'The CSV export lists the columns main renamed under their old names',
+  failure_scenario: 'Main renamed `joined` to `joined_at`; the export still writes the old header, so a spreadsheet built on the new name comes out empty.',
+  fix: 'Take the header from the renamed field list, as main does now.', file: 'src/members/export.ts', line: 18, kind: 'bug'
+}
+
+/** The cards FLOW_APP_DEMO_STOPS (comma-separated) gives a test step only the person can do. */
+function demoStopCards(): Set<string> {
+  return new Set((process.env.FLOW_APP_DEMO_STOPS ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+}
+
+/** The cards FLOW_APP_DEMO_APP starts without a stack profile ("no_setup"), as DemoSlots reads it. */
+function noSetupCards(): Set<string> {
+  try {
+    const plan = JSON.parse(process.env.FLOW_APP_DEMO_APP || '{}') as Record<string, string>
+    return new Set(Object.keys(plan).filter((k) => plan[k] === 'no_setup'))
+  } catch {
+    return new Set()
+  }
+}
+
+const DEMO: [string, string, number][] = [
+  ['invoices-empty-state', 'Show an empty state on the invoices page', AT['1-planning-open-decision']],
+  ['webhook-retries', 'Add retries to webhook delivery', AT['2-plan-ready']],
+  ['login-rate-limit', 'Rate limit the login endpoint', AT['4-building']],
+  ['average-empty-lists', 'Make average handle empty lists', AT['5-needs-you']],
+  ['members-csv', 'Export members as CSV', AT['6-ready-to-test']],
+  ['report-timezones', 'Show reports in the viewer’s timezone', AT['7-finished']]
+]
+
+// Review demo cards: one per column, each its own PR. The main one (PR #7) is the stand-in review mid-triage.
+const REVIEW_DEMO: [string, string, number, string, number][] = [
+  ['review-fix-average', 'Fix average', 7, 'teammate', RAT['3-triage']],
+  ['review-search-filters', 'Add filters to search', 12, 'devon', RAT['1-reviewing']],
+  ['review-onboarding-copy', 'Rewrite the onboarding emails', 18, 'teammate', RAT['2-ready-to-read']],
+  ['review-billing-retries', 'Retry failed card payments', 15, 'priya', RAT['5-comments']],
+  ['review-csv-import', 'Import members from CSV', 9, 'devon', RAT['6-waiting']],
+  ['review-dark-mode', 'Dark mode for the dashboard', 21, 'priya', RAT['7-author-pushed']]
+]
+
+const WAITING: WaitingPr[] = [
+  { url: 'https://github.com/acme/app/pull/31', number: 31, title: 'Cache the pricing table', author: 'devon', repo: 'acme/app', updatedAt: '2026-12-11T09:12:00Z' },
+  { url: 'https://github.com/acme/app/pull/33', number: 33, title: 'Retry failed exports', author: 'priya', repo: 'acme/app', updatedAt: '2026-12-10T16:40:00Z' }
+]
+
+// The engine's connections and tickets as it reports them (design.md section 11), for the demo and the tests: one
+// source, connected with a pasted key, and the tickets it knows by ID and by link.
+const SOURCES = [{ source: 'linear', title: 'Linear', key_help: 'https://linear.app/settings/account/security', web_host: 'linear.app' }]
+// As lib/flowtickets.py details() gives them: fetch()'s fields (names as strings) and the card fields.
+const TICKET_ENG_142 = {
+  source: 'linear', id: 'b7c1', key: 'ENG-142', title: 'Archive old projects from the sidebar',
+  body: 'Projects nobody touches clutter the sidebar. Add an Archive action; archived projects leave the sidebar but stay searchable.',
+  url: 'https://linear.app/acme/issue/ENG-142/archive-old-projects-from-the-sidebar', branch: 'eng-142-archive-old-projects',
+  state: 'Todo', team: 'Engineering', assignee: null as string | null, labels: ['Feature', 'Web'] as string[],
+  state_type: 'unstarted', state_color: '#e2e2e2', assignee_avatar: null as string | null, priority: 2, priority_label: 'High' as string | null,
+  label_colors: { Feature: '#bb87fc', Web: '#4ea7fc' } as Record<string, string>, updated: '2026-12-11T09:00:00Z'
+}
+const TICKET_ENG_150: typeof TICKET_ENG_142 = {
+  source: 'linear', id: 'c2d4', key: 'ENG-150', title: 'Show who archived a project',
+  body: 'The archive list should say who archived each project and when.',
+  url: 'https://linear.app/acme/issue/ENG-150/show-who-archived-a-project', branch: 'eng-150-show-who-archived',
+  state: 'In Progress', team: 'Engineering', assignee: 'Demo Person', labels: [],
+  state_type: 'started', state_color: '#f2c94c', assignee_avatar: null, priority: 3, priority_label: 'Medium',
+  label_colors: {}, updated: '2026-12-12T07:30:00Z'
+}
+const TICKETS: Record<string, typeof TICKET_ENG_142> = {
+  'ENG-142': TICKET_ENG_142, [TICKET_ENG_142.url]: TICKET_ENG_142, 'ENG-150': TICKET_ENG_150, [TICKET_ENG_150.url]: TICKET_ENG_150
+}
+/** Open tickets assigned to the demo person, newest first. */
+const MINE = [TICKET_ENG_150, { ...TICKET_ENG_142, assignee: 'Demo Person' }]
+
+// GitHub as `gh` sees it for New card (design.md section 14): the person's and their organisations' repositories, one
+// organisation that hides its repositories until single sign-on is authorized, and branches per repository.
+const GITHUB_REPOS = [
+  { full_name: 'acme/app', default_branch: 'main', private: true },
+  { full_name: 'acme/web', default_branch: 'trunk', private: true },
+  { full_name: 'acme/api', default_branch: 'main', private: true },
+  { full_name: 'acme/design-system', default_branch: 'main', private: false },
+  { full_name: 'acme/billing', default_branch: 'main', private: true },
+  { full_name: 'acme/mobile', default_branch: 'main', private: true },
+  { full_name: 'acme/infra', default_branch: 'main', private: true },
+  { full_name: 'acme/docs', default_branch: 'main', private: false },
+  { full_name: 'acme/analytics', default_branch: 'main', private: true },
+  { full_name: 'acme/auth', default_branch: 'main', private: true },
+  { full_name: 'demo-person/dotfiles', default_branch: 'main', private: false }
+]
+const SSO = [{ org: 'globex', url: 'https://github.com/orgs/globex/sso' }]
+const BRANCHES: Record<string, string[]> = {
+  'acme/web': ['trunk', 'next', 'release/4.2'],
+  default: ['main', 'develop', 'release/2.0', 'fix/flaky-export']
+}
+
+/** A PR's details as lib/flowgithub.py pr_details() gives them, for the demo cards (design.md section 15). */
+function demoPrDetails(number: number, author: string, review: boolean) {
+  const url = `https://github.com/acme/app/pull/${number}`
+  const avatar = (login: string) => `https://avatars.githubusercontent.com/${login}?s=80`
+  const who = (login: string) => ({ login, name: null, avatar: avatar(login), bot: false })
+  return {
+    author: who(author),
+    body: review
+      ? 'Round half up in `average`, and a title helper for the report header.\n\n- `average([])` returns 0\n- `title(name)` escapes the name\n\nCloses ENG-131.'
+      : 'Lets people archive projects they no longer use. Archived projects leave the sidebar and stay searchable.\n\n## Testing\nArchived a project, searched for it, restored it.',
+    labels: [{ name: review ? 'bug' : 'feature', color: review ? 'd73a4a' : '0e8a16', description: null }, { name: 'web', color: '1d76db', description: null }],
+    additions: review ? 48 : 212, deletions: review ? 9 : 31, changed_files: review ? 3 : 11,
+    mergeable: 'mergeable', conflicts: false,
+    review_decision: review ? 'review_required' : 'approved',
+    reviews: review
+      ? [{ ...who('demo-person'), state: 'requested', team: false }, { ...who('sam'), state: 'commented', team: false }]
+      : [{ ...who('priya'), state: 'approved', team: false }, { ...who('sam'), state: 'commented', team: false }],
+    // Failing on two reviews only, so the board shows what a failing check looks like without every PR looking broken.
+    checks: review && (number === 7 || number === 12)
+      ? { state: 'failing', total: 4, passing: 2, failing: 1, running: 1, skipped: 0, items: [
+          { name: 'unit', workflow: 'CI', state: 'failing', conclusion: 'failure', url: `${url}/checks`, duration: 74 },
+          { name: 'e2e', workflow: 'CI', state: 'running', conclusion: null, url: `${url}/checks`, duration: null },
+          { name: 'lint', workflow: 'CI', state: 'passing', conclusion: 'success', url: `${url}/checks`, duration: 21 },
+          { name: 'typecheck', workflow: 'CI', state: 'passing', conclusion: 'success', url: `${url}/checks`, duration: 38 }] }
+      : { state: 'passing', total: 3, passing: 3, failing: 0, running: 0, skipped: 0, items: [
+          { name: 'unit', workflow: 'CI', state: 'passing', conclusion: 'success', url: `${url}/checks`, duration: 68 },
+          { name: 'e2e', workflow: 'CI', state: 'passing', conclusion: 'success', url: `${url}/checks`, duration: 245 },
+          { name: 'lint', workflow: 'CI', state: 'passing', conclusion: 'success', url: `${url}/checks`, duration: 19 }] },
+    comments: { count: 3, latest: [{ ...who('sam'), body: review ? 'Does `title` need to handle an empty name?' : 'Nice. Can archived projects be restored from search?', truncated: false, created: '2026-12-12T07:40:00Z', url: `${url}#issuecomment-1` }] },
+    links: { conversation: url, files: `${url}/files`, checks: `${url}/checks`, commits: `${url}/commits` },
+    updated: '2026-12-12T07:40:00Z'
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+// What Preview shows for a demo card's slot: a stand-in for the app the change runs in.
+const DEMO_APP = `<!doctype html><meta charset="utf-8"><title>Members</title>
+<style>body{font:15px -apple-system,sans-serif;margin:0;background:#f7f7f5;color:#222}header{background:#20242c;color:#fff;
+padding:14px 24px;font-weight:600}main{padding:24px}table{border-collapse:collapse;width:100%;background:#fff}
+td,th{border-bottom:1px solid #eee;padding:10px;text-align:left}button{font:inherit;padding:8px 14px;border-radius:8px;
+border:1px solid #ccc;background:#fff;cursor:pointer;margin-bottom:14px}</style>
+<header>Acme · Members</header><main><button onclick="this.textContent='members.csv downloaded'">Export as CSV</button>
+<table><tr><th>Name</th><th>Email</th><th>Joined</th></tr><tr><td>Ada Byron</td><td>ada@example.com</td><td>2026-03-02</td></tr>
+<tr><td>Grace Hopper</td><td>grace@example.com</td><td>2026-05-19</td></tr><tr><td>Alan Kay</td><td>alan@example.com</td>
+<td>2026-08-07</td></tr></table></main>`
+
+export class FixtureSource implements DataSource {
+  readonly kind = 'fixtures' as const
+  private cards = new Map<string, Card>()
+  private snapshots: TaskStatus[]
+  private reviewSnapshots: TaskStatus[]
+  private allEvents: FlowEvent[]
+  private reviewEvents: FlowEvent[]
+  private turnLines: StreamLine[]
+  private demoServer: Server | null = null
+  private connected = new Set<string>()
+  private demoUrl = process.env.FLOW_APP_SLOT_URL || ''
+  private files = new Map<string, Upload & { kind: Attachment['kind'] }>()
+  private stops = new Set<string>()
+  /** Set by a test: the next setup's build fails with this output (the stack-setup spec's failure). */
+  setupFails: string | null = null
+  /** Cards across repositories (FLOW_APP_DEMO_MULTI=1). */
+  private multi = new MultiDemo()
+  /** A review's second round: priya's replies and commits, your replies (fixtures-rounds.ts). */
+  private rounds = new DemoRounds()
+  /** Cards' ends: merge, mark done, the cleanup (FLOW_APP_DEMO_DONE). */
+  private demoDone?: DemoDone
+  private get ending(): DemoDone {
+    return (this.demoDone ??= new DemoDone(this.speed))
+  }
+  /** What the stand-in agent was sent for each turn with attachments, as Claude's stream-json user message. */
+  readonly sent: { session: string; message: unknown }[] = []
+
+  constructor(private dir: string, private speed = 1) {
+    this.snapshots = SNAPSHOTS.map((s) => JSON.parse(readFileSync(join(dir, 'status', `${s}.json`), 'utf8')))
+    this.reviewSnapshots = REVIEW_SNAPSHOTS.map((s) => JSON.parse(readFileSync(join(dir, 'review', 'status', `${s}.json`), 'utf8')))
+    this.allEvents = this.jsonl('task/events.jsonl') as FlowEvent[]
+    this.reviewEvents = this.jsonl('review/task/events.jsonl') as FlowEvent[]
+    this.turnLines = this.jsonl('turn.jsonl') as StreamLine[]
+    for (const [name, title, at] of DEMO) this.cards.set(name, { kind: 'build', name, title, at, transcript: {}, decided: [], ...(mergeCards().has(name) ? { merge: 'unchecked' as const } : {}) })
+    for (const [name, title, number, author, at] of REVIEW_DEMO) this.cards.set(name, this.reviewCard(name, title, number, author, at))
+    // The proof run as a finished card, FLOW_APP_DEMO_PROOF=1: its real record (fixtures/record/proof.json)
+    // and its own plan, test pass and walkthrough (fixtures/behaviour/proof/: status.json, walkthrough.json).
+    // A review shaped like the sandbox's "Search your notes" (FLOW_APP_DEMO_SEARCH=1): its behaviours only checked in
+    // the code, a failing test on one, the project's own tests apart (fixtures/record/review-search-notes.json).
+    if (process.env.FLOW_APP_DEMO_SEARCH === '1')
+      this.cards.set('review-search-notes', this.reviewCard('review-search-notes', 'Search your notes', 1, 'teammate', RAT['3-triage']))
+    if (process.env.FLOW_APP_DEMO_PROOF === '1')
+      this.cards.set('proof', { kind: 'build', name: 'proof', title: 'Say “Organization name is required” at sign-up', at: AT['7-finished'], transcript: {}, decided: [] })
+  }
+
+  private reviewCard(name: string, title: string, number: number, author: string, at: number): Card {
+    return { kind: 'review', name, title, number, author, at, transcript: {}, decided: [], triaged: new Map(), edits: new Map(), held: [], busy: null }
+  }
+
+  private jsonl(file: string): unknown[] {
+    return readFileSync(join(this.dir, file), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  }
+
+  private card(name: string): Card {
+    const c = this.cards.get(name)
+    if (!c) throw new Error(`no task ${name}`)
+    return c
+  }
+
+  private overlays = new Map<string, (Partial<TaskStatus> & Record<string, unknown>) | null>()
+  /** The cases the person added to each card's tests, and the runs (fixtures-tests.ts). */
+  private tests = new DemoTests()
+  /** Show it working (`flow test --show`, fixtures-showit.ts). */
+  private show = new DemoShow()
+  /** Test again asked while the card was busy (fixtures-retest.ts). */
+  private retests = new DemoRetest()
+  /** The steps a test pass left for the person (FLOW_APP_DEMO_STEP, fixtures-step.ts). */
+  private steps = new DemoSteps()
+  /** Reviews whose author Flow does not trust, until Run their code (FLOW_APP_DEMO_UNTRUSTED, fixtures-trust.ts). */
+  private trust = new DemoTrust()
+
+  /** A demo card's own status fields (fixtures/behaviour/<card>/status.json): its plan, test pass and decisions. */
+  private overlay(c: Card, s: TaskStatus): TaskStatus {
+    if (!this.overlays.has(c.name)) {
+      const path = join(this.dir, 'behaviour', c.name, 'status.json')
+      this.overlays.set(c.name, existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null)
+    }
+    // Update in the Behaviour view: the stand-in rewrite (src/main/behaviour.ts) while it runs and once it is done.
+    const over = this.overlays.get(c.name)
+    if (!over) return standInStatus(c.name, s)
+    const out = { ...s, ...over } as TaskStatus
+    if (over.plan && s.plan) out.plan = { ...s.plan, ...over.plan }
+    // Before the build there is no test pass to lay over.
+    if (over.test && (s.test?.status ?? 'pending') === 'pending') out.test = s.test
+    return standInStatus(c.name, out)
+  }
+
+  /** A card's status, with its end laid over (FLOW_APP_DEMO_DONE). */
+  private status(c: Card): TaskStatus {
+    return this.ending.over(c.name, this.statusOf(c))
+  }
+
+  private statusOf(c: Card): TaskStatus {
+    const s = c.kind === 'review' ? this.trust.over(c.name, c.author ?? 'priya', this.withRecord(c, this.overlay(c, this.reviewStatus(c))))
+      : this.withRecord(c, this.overlay(c, this.buildStatus(c)))
+    // Each thread's turns, as `flow status` counts them from threads/*.json.
+    const threads = Object.fromEntries(Object.entries(c.transcript).filter(([k]) => k.startsWith('thread:'))
+      .map(([k, lines]) => [k.slice('thread:'.length), lines.filter((l) => l.type === 'flow' && (l as { event?: string }).event === 'turn_start').length] as const)
+      .filter(([, n]) => n > 0))
+    // Each passage thread's first message, which quotes the passage (flow keeps it in threads/ask_*.json).
+    const passages = Object.fromEntries(Object.entries(c.transcript).filter(([k]) => /^thread:ask:/.test(k)).flatMap(([k, lines]) => {
+      const first = lines.find((l) => l.type === 'flow' && (l as { event?: string }).event === 'turn_start') as { text?: string } | undefined
+      return first?.text ? [[k.slice('thread:'.length), first.text] as const] : []
+    }))
+    // Tests out of date from the start, and Flow proving what is not proven by itself (src/main/fixtures-autoprove.ts).
+    const proving = c.kind === 'build' ? autoProveDemo(c.name, s, c.proved, Boolean(c.busy) || this.tests.running(c.name),
+      (only) => void this.action(c.name, 'test', { only }).catch(() => {})) : s
+    // A test that failed on its last run and passes when it runs again (FLOW_APP_DEMO_RETEST, fixtures-retest.ts).
+    const flaky = c.kind === 'build' ? retestDemo(c.name, proving, c.proved) : proving
+    // A step Flow can do itself, Flow does at once (fixtures-step.ts): a test run of just that scenario.
+    const stepped = this.steps.over(c.name, withDemoChecks(c.name, { ...flaky, threads, passages }), (id) => this.tests.ran(c.name, id),
+      (only) => this.startTest(c, only), () => this.tests.running(c.name))
+    // What waited for the card goes once it is free (lib/flowapi.py queue_next): Show it working, then Test again.
+    const out = this.retests.over(c.name, this.show.over(c.name, this.multi.status(c.name, this.tests.status(c.name, c.kind, stepped)), !c.busy && !this.tests.running(c.name)),
+      () => !this.busy(c), (ids) => void this.action(c.name, 'test', ids ? { only: ids } : {}).catch(() => {}))
+    // A running command's progress (FLOW_APP_DEMO_PROGRESS, src/main/fixtures-progress.ts).
+    const working = this.demoProgress.working(c.name)
+    return this.chatsDemo.status(c.name, this.baseDemo.status(c.name, this.chatDemo.status(c.name, working ? { ...out, working } : out)))
+  }
+
+  private records = new Map<string, Record<string, unknown> | null>()
+
+  /** A demo card's record as the engine writes it (fixtures/record/<card>.json), with what the person recorded. */
+  private withRecord(c: Card, s: TaskStatus): TaskStatus {
+    if (!this.records.has(c.name)) {
+      const path = join(this.dir, 'record', `${c.name}.json`)
+      this.records.set(c.name, existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null)
+    }
+    const rec = this.rounds.has(c.name) ? this.rounds.record(c.at === RAT['8-followup']) : this.records.get(c.name)
+    if (!rec && !c.recorded && !c.proved?.size) return s
+    // Recorded on a card with no record file: lay it over what the app derives, as the engine would hold it.
+    // The file's counts no longer hold once something is recorded: left out, the app counts for itself.
+    const { summary, ...base } = (rec ?? cardRecord(s)) as unknown as Record<string, unknown[]>
+    const mine = c.recorded ?? { decisions: [], evidence: [] }
+    // A scenario rerun with Prove it is fresh again, as test --only leaves it; the others keep their state.
+    const proved = (e: unknown) => {
+      const o = e as Record<string, unknown>
+      return o.kind === 'test' && c.proved?.has(String(o.scenario)) ? { ...o, fresh: true, result: 'holds', at: new Date().toISOString() } : o
+    }
+    const changed = c.recorded || c.proved?.size
+    return { ...s, record: { ...base, ...(changed ? {} : { summary }), decisions: [...(base.decisions ?? []), ...mine.decisions],
+      evidence: [...(base.evidence ?? []).map(proved), ...mine.evidence] } } as TaskStatus
+  }
+
+  private buildStatus(c: Card): TaskStatus {
+    const s: TaskStatus = structuredClone(this.snapshots[c.at])
+    if (s.task) Object.assign(s.task, { name: c.name, title: c.title, branch: c.name, request: c.title }, c.created ? { created: c.created } : {})
+    s.ticket = c.ticket ?? null
+    if (s.pr?.url) Object.assign(s.pr, demoPrDetails(s.pr.number ?? 42, 'demo-person', false))
+    if (s.pr?.url && this.addressDemo.has(c.name)) s.pr.reviews = this.addressDemo.reviews(s.pr.reviews as { login: string }[])
+    // The stand-in's slot URL answers nothing here; demo cards show the stand-in app once there is a change to try.
+    s.slot = c.at >= AT['5-needs-you'] && c.at < AT['7-finished'] ? this.demoSlot() : null
+    if (c.busy) {
+      s.running = [{ lock: 'run', command: c.busy, pid: 1 }]
+      s.next = { action: 'wait', why: `${c.busy} is running` }
+    }
+    // A repository with no stack: the test pass was skipped, and the card says so once, with the way through.
+    if (noSetupCards().has(c.name) && !c.stack && c.at >= AT['6-ready-to-test'] && c.at < AT['7-finished']) {
+      s.slot = null
+      if (c.dismissed?.has('no_stack')) s.dismissed_stops = ['no_stack']
+      else s.needs_you = [...(s.needs_you ?? []), { code: 'no_stack', title: "Flow can't run this yet, so nothing was tested in a browser",
+        detail: 'This repository has no stack: how to start its app in a slot on this Mac.', action: 'stack_init',
+        action_label: 'Set up how it runs', blocks: false }]
+    }
+    // A merge from the base branch: a stop with Check the merge until it is checked, then what the check found.
+    if (c.merge === 'unchecked' && !c.busy)
+      s.needs_you = [...(s.needs_you ?? []), { code: 'merges_unchecked', title: 'The merge from the base branch is not checked',
+        detail: 'Claude looks for what it broke or left stale, without reviewing the whole change again.', action: 'merge-check',
+        action_label: 'Check the merge', blocks: false, merges: [DEMO_MERGE] }]
+    // A test step only the person can do (FLOW_APP_DEMO_STOPS names the cards), as a stop that holds the card.
+    if (demoStopCards().has(c.name) && c.at >= AT['6-ready-to-test'] && c.at < AT['7-finished']) {
+      s.needs_you = [...(s.needs_you ?? []), { code: 'test_needs_you', title: 'A test needs a step only you can do',
+        detail: 'Sign in with the emailed code, then the test goes on.', action: 'test', scenarios: ['T1'] }]
+      if (!c.busy) s.phase = 'needs_you'
+    }
+    if (c.merge === 'checked' && s.findings) s.findings = { ...s.findings, open: [...(s.findings.open ?? []), DEMO_MERGE_FINDING] }
+    // The card that set its app up says what the setup left for the person (the profile's left_for_you).
+    if (c.setupDone) s.stack_setup = { left: ['Sign-in with Google needs real keys in the env file'], summary: c.setup?.summary ?? null }
+    return s
+  }
+
+  /** A review card: its snapshot, renamed to its own PR, with the person's decisions, edits and holds laid over. */
+  private reviewStatus(c: Card): TaskStatus {
+    // Each demo card is its own PR: the stand-in's links to PR #7 become links to this card's.
+    const s: TaskStatus = JSON.parse(JSON.stringify(this.reviewSnapshots[c.at]).replace(/\/pull\/7(?=\D)/g, `/pull/${c.number}`))
+    if (s.task) Object.assign(s.task, { name: c.name, title: c.title, ticket: `PR #${c.number}` })
+    if (s.pr) Object.assign(s.pr, demoPrDetails(c.number ?? 7, c.author ?? 'priya', true), { number: c.number, title: c.title })
+    s.slot = c.at >= RAT['2-ready-to-read'] && c.at <= RAT['5-comments'] ? this.demoSlot() : null
+    if (c.busy) {
+      s.running = [{ lock: 'run', command: c.busy, pid: 1 }]
+      s.next = { action: 'wait', why: `${c.busy} is running` }
+    }
+    if (s.triage && c.undone?.size) {
+      s.triage.decisions = s.triage.decisions.filter((d) => !c.undone!.has(d.key))
+      s.triage.undecided = [...new Set([...s.triage.undecided, ...c.undone].filter((k) => !c.triaged?.has(k)))]
+      s.decisions = (s.decisions ?? []).filter((d) => !(d.source === 'triage' && c.undone!.has(d.subject)))
+    }
+    if (c.own?.length) s.discuss = { points: [...(s.discuss?.points ?? []), ...c.own] }
+    if (s.triage && c.triaged?.size) {
+      const mine = [...c.triaged.values()]
+      s.triage.decisions = [...s.triage.decisions.filter((d) => !c.triaged!.has(d.key)), ...mine]
+      s.triage.undecided = s.triage.undecided.filter((k) => !c.triaged!.has(k))
+      s.triage.started = true
+      const found = new Map((s.findings?.open ?? []).map((f) => [f.key, f]))
+      const own: Decision[] = mine.map((d) => ({
+        // As bin/flow names it: the finding's key, so a decision made here replaces the captured one for that finding.
+        subject: d.key || `triage:${d.id}`,
+        source: 'triage',
+        question: d.note || found.get(d.key)?.title || d.id,
+        answer: d.decision,
+        reason: d.reason ?? '',
+        ref: { file: 'triage-notes.md', anchor: d.id },
+        at: new Date().toISOString(),
+        status: 'current',
+        // Where it was decided, as lib/flowrecord.py reads it from the finding's thread: what the person last said there.
+        ...threadFrom(c.transcript[`thread:${d.key}`], d.key)
+      }))
+      const ids = new Set(own.map((d) => d.subject))
+      s.decisions = [...(s.decisions ?? []).filter((d) => !ids.has(d.subject)), ...own]
+    }
+    for (const d of s.comments?.drafts ?? []) {
+      const body = c.edits?.get(d.n)
+      if (body !== undefined) d.body = body
+      if (c.stale?.has(d.n)) d.stale = true
+      if (c.held?.includes(d.n)) d.posted = false
+    }
+    if (c.held?.length) {
+      const heldIds = new Set((s.comments?.drafts ?? []).filter((d) => c.held!.includes(d.n)).flatMap((d) => d.ids))
+      if (s.comments) s.comments.posted = s.comments.posted.filter((p) => !p.ids.some((id) => heldIds.has(id)))
+      if (s.followup) s.followup.points = s.followup.points.filter((p) => !heldIds.has(p.id))
+    }
+    if (this.rounds.has(c.name) && c.at >= RAT['7-author-pushed']) return this.rounds.over(s, c.at === RAT['8-followup'], c.number ?? 7)
+    return s
+  }
+
+  private reviewKeys(c: Card): string[] {
+    return (this.reviewSnapshots[c.at].triage?.groups ?? []).flatMap((g) => g.keys)
+  }
+
+  /** Records triage decisions, as `flow decide` does; once every finding has one, triage is done and the raised
+   * findings wait for their drafts. */
+  private triage(c: Card, items: { key: string; decision: TriageChoice | 'undecided'; note?: string }[]) {
+    // Undo right after the last decision: the drafts have not started in the stand-in, so the review is back in triage.
+    if (c.at === RAT['4-to-draft'] && items.some((i) => i.decision === 'undecided')) c.at = RAT['3-triage']
+    if (c.at !== RAT['2-ready-to-read'] && c.at !== RAT['3-triage']) throw new Error('This review is past its findings.')
+    const found = new Map((this.reviewSnapshots[c.at].findings?.open ?? []).map((f) => [f.key, f]))
+    for (const it of items) {
+      const f = found.get(it.key)
+      if (!f) throw new Error(`no finding ${it.key}`)
+      if (it.decision === 'undecided') {
+        c.triaged!.delete(it.key)
+        ;(c.undone ??= new Set()).add(it.key)
+        continue
+      }
+      c.undone?.delete(it.key)
+      c.triaged!.set(it.key, { id: f.id, key: it.key, decision: it.decision, note: it.note ?? '', reason: it.note ?? '', file: f.file ?? null, line: f.line ?? null })
+    }
+    const snap = this.reviewSnapshots[c.at].triage
+    const decided = new Set([...(snap?.decisions ?? []).map((d) => d.key).filter((k) => !c.undone?.has(k)), ...c.triaged!.keys()])
+    if (this.reviewKeys(c).every((k) => decided.has(k))) c.at = RAT['4-to-draft']
+    else if (c.at === RAT['2-ready-to-read']) c.at = RAT['3-triage']
+  }
+
+  private demoSlot() {
+    return { url: this.demoUrl || 'about:blank', running: true, number: 1, stack: 'demo' }
+  }
+
+  /** Serves the stand-in app on a free local port, once, unless FLOW_APP_SLOT_URL names one. */
+  private async ensureDemoApp() {
+    if (this.demoUrl || this.demoServer) return
+    const server = createServer((_q, r) => r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(DEMO_APP))
+    this.demoServer = server
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    server.unref()
+    this.demoUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
+  }
+
+  async browser(): Promise<BrowserInfo> {
+    // Demo data has no agent of its own; a test or a curious person can point the pane at any Chrome.
+    const endpoint = process.env.FLOW_APP_BROWSER_ENDPOINT || null
+    return { running: Boolean(endpoint), endpoint }
+  }
+
+  async machine() {
+    // FLOW_APP_DEMO_DOCTOR=1: this Mac's checks fail until Repair with Claude fixes them (src/main/fixtures-repair.ts).
+    const doctor = this.repairDemo.doctor()
+    return { source: 'fixtures' as const, flowVersion: 'fixtures', ...(doctor ? { doctor } : {}),
+      note: 'Demo data: real flow snapshots captured with stand-in agents. Nothing here runs.' }
+  }
+
+  private demoRepair?: DemoRepair
+  private get repairDemo(): DemoRepair {
+    return (this.demoRepair ??= new DemoRepair(this.speed, (m, ids) => this.machinesDemo.setFailing(m, ids)))
+  }
+
+  async repairUndo(name: string) {
+    return this.repairDemo.undo(name)
+  }
+
+  private demoModels: DemoModels | null = null
+  async models(machine: string | null) {
+    return (this.demoModels ??= new DemoModels(this.dir)).get(machine)
+  }
+
+  async setModels(machine: string | null, patch: ModelsPatch) {
+    return (this.demoModels ??= new DemoModels(this.dir)).set(machine, patch)
+  }
+
+  private demoLanes: DemoLanes | null = null
+  async lanes(_machine: string | null, repos: string[]) {
+    return (this.demoLanes ??= new DemoLanes(this.dir)).view(repos)
+  }
+
+  async setLanes(_machine: string | null, patch: LanesPatch, repos: string[]) {
+    return (this.demoLanes ??= new DemoLanes(this.dir)).set(patch, repos)
+  }
+
+  async tasks(): Promise<TaskSummary[]> {
+    const list = [...this.cards.values()].map((c) => summarize(this.status(c))!).filter(Boolean)
+    // With demo machines (FLOW_APP_DEMO_MACHINES), each card says where it runs, as the merged boards do.
+    return list.map((t) => {
+      const machine = this.machinesDemo.label(t.name)
+      return machine === undefined ? t : { ...t, machine }
+    })
+  }
+
+  /** Other machines (src/main/fixtures-machines.ts): only this Mac unless FLOW_APP_DEMO_MACHINES is set. */
+  private demoMachines?: DemoMachines
+  /** Long commands' progress (src/main/fixtures-progress.ts): none unless FLOW_APP_DEMO_PROGRESS is set. */
+  private demoProgress = new DemoProgress()
+  /** The card's mocks (src/main/fixtures-mocks.ts): none unless FLOW_APP_DEMO_MOCKS=1. */
+  private demoMocks = new DemoMocks()
+  /** The change's chat: the plan reopened, what waits for the PR, Try it's terminal (src/main/fixtures-chat.ts). */
+  private chatDemoOf?: ChatDemo
+  /** Bringing a card up to date with main (FLOW_APP_DEMO_BASE, fixtures-base.ts). */
+  private baseDemoOf?: DemoBase
+  private get baseDemo(): DemoBase {
+    return (this.baseDemoOf ??= new DemoBase(this.speed))
+  }
+  private get chatDemo(): ChatDemo {
+    return (this.chatDemoOf ??= new ChatDemo(this.speed))
+  }
+  /** More than one chat on a card, and the chats about a repository (design.md section 37, fixtures-chats.ts). */
+  private chatsDemoOf?: DemoChats
+  private get chatsDemo(): DemoChats {
+    return (this.chatsDemoOf ??= new DemoChats(this.speed))
+  }
+  async prAdd(name: string, a: { where: 'comment' | 'description'; body: string }) {
+    return this.chatDemo.prAdd(name, a)
+  }
+  async prDrop(name: string, id: string) {
+    this.chatDemo.prDrop(name, id)
+  }
+  tryRun(name: string, ask: TryAsk, onLine: (l: StreamLine) => void) {
+    return this.chatDemo.tryRun(name, ask, onLine)
+  }
+  async tryStop(name: string, log = false) {
+    return this.chatDemo.tryStop(name, log)
+  }
+  async appMocks(_name: string) {
+    return this.demoMocks.report('app')
+  }
+  private get machinesDemo(): DemoMachines {
+    return (this.demoMachines ??= DemoMachines.fromEnv(this.speed, (req, onLine) => this.createCard({ ...req, machine: undefined }, onLine)))
+  }
+
+  machines() {
+    return this.machinesDemo
+  }
+
+  async task(name: string) {
+    await this.ensureDemoApp()
+    return this.status(this.card(name))
+  }
+
+  async events(name: string, after: number) {
+    const c = this.card(name)
+    const count = Number(this.status(c).events || 0)
+    return [...(c.kind === 'review' ? this.reviewEvents : this.allEvents).slice(0, count), ...this.tests.events(name)].filter((e) => e.seq > after)
+  }
+
+  async transcript(name: string, session: string) {
+    if (session === 'repair') return [...this.repairDemo.transcript(name)]
+    if (session === 'repo') return [...this.chatsDemo.repo(name).lines]
+    const c = this.card(name)
+    if (session.startsWith('chat:') && !c.transcript[session]) {
+      const seeded = this.chatsDemo.seed(name, session.slice('chat:'.length))
+      if (seeded) c.transcript[session] = seeded
+    }
+    return c.transcript[session] ?? []
+  }
+
+  async upload(_name: string, file: Upload): Promise<Attachment> {
+    const kind = file.type.startsWith('image/') ? 'image' : 'file'
+    const id = `${Date.now()}-${this.files.size}-${file.name.replace(/[^\w.-]+/g, '_')}`
+    this.files.set(id, { ...file, kind })
+    return { id, name: file.name, kind, size: file.bytes.length }
+  }
+
+  async stopTurn(name: string, session: string) {
+    if (session === 'repair') return this.repairDemo.stop(name)
+    this.stops.add(`${name}\u0000${session}`)
+  }
+
+  async turn(name: string, session: SessionKind | `thread:${string}`, message: string, attachments: string[], onLine: (l: StreamLine) => void) {
+    if (session === 'repair') return this.repairDemo.turn(name, message, onLine)
+    const stopKey = `${name}\u0000${session}`
+    if (session === 'repo') {
+      this.stops.delete(stopKey)
+      return this.chatsDemo.repoTurn(name, message, onLine, () => this.stops.delete(stopKey))
+    }
+    const c = this.card(name)
+    const refused = this.chatDemo.refuses(name, session, this.status(c))
+    if (refused) throw new Error(refused)
+    // A card's extra chat (fixtures-chats.ts): questions while the plan is open; after approval it may edit, one
+    // editing turn on the card at a time, the main discussion's included.
+    const st = this.status(c)
+    const planning = st.phase === 'planning' || Boolean(st.replan?.open)
+    if (session === 'discuss' && c.kind === 'build' && this.chatsDemo.holds(name, session))
+      throw new Error('another chat on this change is working; try again when it finishes')
+    let finished: (() => void) | null = null
+    if (session.startsWith('chat:')) {
+      finished = this.chatsDemo.begin(name, session, message, c.kind === 'build' && !planning)
+      c.transcript[session] ??= this.chatsDemo.seed(name, session.slice('chat:'.length)) ?? []
+    }
+    try {
+      await this.turnOn(c, session, message, attachments, onLine, finished ? this.chatsDemo.reply(c.kind, planning, message) : null)
+    } finally {
+      finished?.()
+    }
+  }
+
+  private async turnOn(c: Card, session: SessionKind | `thread:${string}`, message: string, attachments: string[], onLine: (l: StreamLine) => void,
+    reply: StreamLine[] | null) {
+    const name = c.name
+    this.chatDemo.turned(name, session, message)
+    const opening = this.chatDemo.opening(name, session, message, this.status(c))
+    const lines = (c.transcript[session] ??= [])
+    const stopKey = `${name}\u0000${session}`
+    this.stops.delete(stopKey)
+    const push = (l: StreamLine) => {
+      lines.push(l)
+      onLine(l)
+    }
+    const files = attachments.flatMap((id) => (this.files.has(id) ? [{ id, ...this.files.get(id)! }] : []))
+    push({ type: 'flow', event: 'turn_start', at: new Date().toISOString(), text: message,
+      attachments: files.map((f) => ({ id: f.id, name: f.name, kind: f.kind, size: f.bytes.length })) })
+    if (files.length)
+      // Images go to Claude as image blocks, other files by path (design.md section 12).
+      this.sent.push({ session, message: { type: 'user', message: { role: 'user', content: [
+        ...files.filter((f) => f.kind === 'image').map((f) => ({ type: 'image', source: { type: 'base64', media_type: f.type, data: Buffer.from(f.bytes).toString('base64') } })),
+        { type: 'text', text: [message, ...files.filter((f) => f.kind === 'file').map((f) => `Attached: attachments/${f.id}`)].join('\n') }
+      ] } } })
+    const end = () => push({ type: 'flow', event: 'turn_end', code: 0, at: new Date().toISOString() })
+    // A long command the person can stop, for "Run the whole suite".
+    if (/^run the whole suite/i.test(message)) {
+      const id = `msg_long_${lines.length}`
+      push({ type: 'stream_event', event: { type: 'message_start', message: { id } } })
+      push({ type: 'assistant', message: { id, content: [{ type: 'text', text: 'Running the whole suite now.' }] } })
+      push({ type: 'assistant', message: { id, content: [{ type: 'tool_use', id: `toolu_${id}`, name: 'Bash', input: { command: 'npm test', description: 'Run the test suite' } }] } })
+      for (let waited = 0; waited < 4000 && !this.stops.has(stopKey); waited += 50) await sleep(50)
+      if (this.stops.delete(stopKey)) {
+        push({ type: 'flow', event: 'turn_end', code: 143, at: new Date().toISOString() })
+        push({ type: 'flow', event: 'exit', code: 143, stopped: true, at: new Date().toISOString() })
+        return
+      }
+      push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${id}`, content: 'Tests: 42 passed' }] } })
+      push({ type: 'assistant', message: { id: `${id}_b`, content: [{ type: 'text', text: 'All 42 tests pass.' }] } })
+      push({ type: 'result', subtype: 'success', duration_ms: 4100 })
+      return end()
+    }
+    const play = async (turn: StreamLine[], pause: number) => {
+      for (const l of turn) {
+        if (this.stops.delete(stopKey)) {
+          push({ type: 'flow', event: 'turn_end', code: 143, at: new Date().toISOString() })
+          push({ type: 'flow', event: 'exit', code: 143, stopped: true, at: new Date().toISOString() })
+          return false
+        }
+        if (l.type === 'stream_event') await sleep(pause / this.speed)
+        push(l)
+      }
+      return true
+    }
+    if (session.startsWith('thread:')) {
+      if (await play(this.threadReply(c, session.slice('thread:'.length), message), 12)) end()
+      return
+    }
+    if (reply) {
+      if (await play(reply, 12)) end()
+      return
+    }
+    if (session === 'stack-init') return this.stackTurn(c, message, push, end, stopKey)
+    if (opening) {
+      if (await play(opening, 8)) end()
+      return
+    }
+    // A turn that edits files, for "Fix …": the edits show as diffs.
+    const turn = /^fix\b/i.test(message) ? (this.jsonl('chat/edit-turn.jsonl') as StreamLine[]).filter((l) => l.type !== 'flow') : this.turnLines
+    if (!(await play(turn, 8))) return
+    if (session === 'plan' && c.at === AT['1-planning-open-decision']) {
+      push({ type: 'flow', event: 'plan_updated' })
+      c.at = AT['2-plan-ready']
+    }
+    end()
+  }
+
+  /** A record thread's reply (Ask about this on a decision or evidence): what the entity rests on, from the record. */
+  private recordReply(c: Card, id: string): string {
+    const rec = ((this.status(c) as { record?: unknown }).record ?? {}) as { decisions?: Record<string, unknown>[]; evidence?: Record<string, unknown>[] }
+    const d = rec.decisions?.find((x) => x.id === id)
+    if (d) return `This chose **${String(d.chosen ?? 'nothing yet')}**${d.why ? ` because ${String(d.why).replace(/\.$/, '')}` : ''}. ` +
+      `The other options were ${((d.options as string[] | undefined) ?? []).filter((o) => o !== d.chosen).join(', ') || 'not written down'}. (Demo data: the stand-in answers from the record.)`
+    const e = rec.evidence?.find((x) => x.id === id)
+    if (e) return `It shows: ${String(e.observed || e.name || e.title || 'what the check saw')}. It covers ${((e.proves as string[] | undefined) ?? []).length || 'no'} behaviours, and it is ${e.fresh === false ? 'out of date' : 'current'} for this code. (Demo data: the stand-in answers from the record.)`
+    return 'I could not find that in this change’s record.'
+  }
+
+  /** A finding thread's reply, streamed the way Claude streams: what the finding rests on, from the review. */
+  private threadReply(c: Card, key: string, _message: string): StreamLine[] {
+    const f = (this.reviewSnapshots[c.at].findings?.open ?? []).find((x) => x.key === key)
+    const text = f
+      ? `Looking at \`${f.file}${f.line ? `:${f.line}` : ''}\`: ${f.problem ?? f.title}\n\n` +
+        (f.likelihood_why ? `**How likely:** ${f.likelihood_why}.\n\n` : '') +
+        (f.impact_why ? `**If it happens:** ${f.impact_why}.\n\n` : '') +
+        (f.fix ? `If you raise it, a concrete ask helps: ${f.fix}` : '')
+      : key.startsWith(`${c.name}/`) ? this.recordReply(c, key.slice(c.name.length + 1))
+      : key.startsWith('ask:') ? 'That passage says what the change does at that point; the code behind it is where the plan said it would be. (Demo data: the stand-in answers every highlighted passage the same way.)'
+      : /^(raise:\d+|disputed:[\w-]+:\d+|[a-z]+:[A-Z]{1,3}\d+)$/.test(key)
+        ? `This is ${key} on the walkthrough, with the code it names in view. (Demo data: the stand-in answers every walkthrough item the same way.)`
+        : 'I could not find that finding in this review.'
+    const id = `msg_thread_${key}_${(c.transcript[`thread:${key}`]?.length ?? 0)}`
+    const words = text.split(/(?<= )/)
+    const lines: StreamLine[] = [{ type: 'stream_event', event: { type: 'message_start', message: { id } } }]
+    for (let i = 0; i < words.length; i += 4)
+      lines.push({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: words.slice(i, i + 4).join('') } } })
+    lines.push({ type: 'assistant', message: { id, content: [{ type: 'text', text }] } })
+    lines.push({ type: 'result', subtype: 'success', duration_ms: 1800 })
+    return lines
+  }
+
+  /**
+   * A stack-init turn as the stand-in agent plays it: the first reads the repository, reports its steps with
+   * `flow stack progress` and asks where the env file and baseline data are; the next writes the profile and proves it.
+   */
+  private async stackTurn(c: Card, message: string, push: (l: StreamLine) => void, end: () => void, stopKey: string) {
+    const first = !c.setup
+    let n = (c.transcript['stack-init']?.length ?? 0) * 10
+    const say = (text: string) => {
+      const id = `msg_stack_${n++}`
+      push({ type: 'stream_event', event: { type: 'message_start', message: { id } } })
+      push({ type: 'assistant', message: { id, content: [{ type: 'text', text }] } })
+    }
+    const progress = async (text: string, flag: '--done' | '--failed' | '--ask' | '--ready' | null = null) => {
+      const id = `toolu_stack_${n++}`
+      const command = `flow stack progress "${text}"${flag ? ` ${flag}` : ''}`
+      push({ type: 'assistant', message: { id: `msg_stack_${n++}`, content: [{ type: 'tool_use', id, name: 'Bash', input: { command, description: 'Report progress' } }] } })
+      c.setup = applyProgress(c.setup ?? { state: 'working', steps: [], question: null, summary: null }, text, flag)
+      push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] } })
+      await sleep(500 / this.speed)
+      return !this.stops.has(stopKey)
+    }
+    const stopped = () => {
+      this.stops.delete(stopKey)
+      push({ type: 'flow', event: 'turn_end', code: 143, at: new Date().toISOString() })
+      push({ type: 'flow', event: 'exit', code: 143, stopped: true, at: new Date().toISOString() })
+    }
+    const result = () => push({ type: 'flow', event: 'result', stack: Boolean(c.stack), setup: structuredClone(c.setup) })
+    if (first) {
+      say("I'll read the repository and work out how its app runs.")
+      for (const step of ['Reading the repository', 'Finding the services and data stores', 'Writing down how it starts', 'Starting it once to check'])
+        if (!(await progress(step))) return stopped()
+      if (!(await progress('Starting it once to check', '--done'))) return stopped()
+      await progress('Where the env file lives, and where the baseline data comes from', '--ask')
+      say('The app runs: an API, a web front end and Postgres, with Stripe mocked. Two things only you know:\n\n' +
+        '1. **Where the env file lives.** It needs `DATABASE_URL` and `STRIPE_KEY`; a path on this Mac is enough.\n' +
+        '2. **Where the baseline data comes from.** A dump or snapshot to restore, or start empty and seed only what the app needs.')
+    } else {
+      if (!(await progress(/empty/i.test(message) ? 'Starting the database empty' : 'Using your answers'))) return stopped()
+      // A build: flow words the agent's step with its estimate while it runs, a stack_setup line in the stream.
+      if (!(await progress('Building the app image'))) return stopped()
+      if (this.setupFails) {
+        // The build fails: the command and what it said, then the step marked failed and Claude's one line why.
+        const id = `toolu_stack_${n++}`
+        push({ type: 'assistant', message: { id: `msg_stack_${n++}`, content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'docker compose build api', description: 'Build the app image' } }] } })
+        push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: this.setupFails }] } })
+        this.setupFails = null
+        await progress('Building the app image', '--failed')
+        say("The app image didn't build: its Dockerfile needs a package registry this Mac can't reach.")
+        push({ type: 'result', subtype: 'success', duration_ms: 2400 })
+        result()
+        return end()
+      }
+      push({ type: 'flow', event: 'stack_setup', state: 'running', step: 'Building the app image, about 2 min', by: 'flow',
+        replaces: 'Building the app image', since: new Date().toISOString(), at: new Date().toISOString() })
+      c.setup = applyFlowStep(c.setup!, { step: 'Building the app image, about 2 min', replaces: 'Building the app image', since: new Date().toISOString() })
+      await sleep(16000 / this.speed)
+      if (this.stops.has(stopKey)) return stopped()
+      if (!(await progress('Starting it once more with your answers'))) return stopped()
+      c.stack = true
+      await progress('It starts with its API, web front end and Postgres; Stripe is mocked', '--ready')
+      say('Done. The app starts on this Mac: API, web and Postgres, with Stripe mocked.')
+    }
+    push({ type: 'result', subtype: 'success', duration_ms: 2400 })
+    result()
+    end()
+  }
+
+  async done(name: string, session: SessionKind, onLine: (l: StreamLine) => void) {
+    if (session === 'repair') return this.repairDemo.done(name, onLine)
+    const c = this.card(name)
+    if (session === 'stack-init') {
+      const ready = Boolean(c.stack)
+      c.setupDone = ready
+      onLine({ type: 'flow', event: 'done', outcome: ready ? 'ready' : 'no_stack', stack: ready, setup: structuredClone(c.setup ?? null),
+        message: ready ? null : 'The repository has no stack profile yet; keep going in the conversation.' })
+      return
+    }
+    if (session === 'plan') {
+      onLine({ type: 'flow', event: 'review_started' })
+      await sleep(400 / this.speed)
+      onLine({ type: 'flow', event: 'review_done' })
+      if (c.at < AT['2-plan-ready']) c.at = AT['2-plan-ready']
+    }
+  }
+
+  async action(name: string, action: ActionName, opts?: ActionOptions) {
+    const c = this.card(name)
+    if (action === 'test' && opts?.show?.length) {
+      // Show it working: while another run holds the card, the behaviours wait in its queue, as the engine's do.
+      if (c.busy || this.tests.running(c.name) || this.show.running(c.name)) return this.show.queue(c.name, opts.show)
+      return this.show.start(c.name, opts.show, this.status(c))
+    }
+    // Stop ends what runs and what waits to be shown working or tested again.
+    if (action === 'stop') {
+      this.show.clear(c.name)
+      this.retests.clear(c.name)
+    }
+    if (c.kind === 'review') return this.reviewAction(c, action, opts)
+    if (this.chatDemo.action(name, action, this.status(c))) return
+    if (this.baseDemo.action(name, action, this.status(c))) return
+    if (action === 'approve' || action === 'run') {
+      if (c.at > AT['3-approved'] && action === 'approve') return
+      c.at = AT['4-building']
+      // The run moves on by itself, as flow run does, and stops for the deferred high finding.
+      setTimeout(() => {
+        if (c.at === AT['4-building']) c.at = AT['5-needs-you']
+      }, 2500 / this.speed)
+    } else if (action === 'merge-check') {
+      // flow merge-check: refused while something holds the card, or with nothing left to check.
+      if (c.busy) throw new Error(`flow ${c.busy} is already running for this task`)
+      if (c.merge !== 'unchecked') throw new Error('Every merge from the base branch is checked.')
+      c.busy = 'merge-check'
+      // Not scaled by the speed: the card's poll has to see the check running.
+      setTimeout(() => {
+        c.busy = null
+        c.merge = 'checked'
+      }, 3000)
+    } else if (action === 'stop' && c.busy === 'merge-check') {
+      c.busy = null
+    } else if (action === 'stop' && c.at === AT['4-building']) {
+      c.at = AT['3-approved']
+    } else if (action === 'finish' && c.at >= AT['6-ready-to-test'] && this.demoProgress.on) {
+      // With demo progress, Finish takes its three steps (running, so the card shows them) before it is finished.
+      c.busy = 'finish'
+      this.demoProgress.start(c.name, 'finish', () => {
+        c.busy = null
+        c.at = AT['7-finished']
+      })
+    } else if (action === 'finish' && c.at >= AT['6-ready-to-test']) {
+      c.at = AT['7-finished']
+    } else if (action === 'test') {
+      // Run all, run one or the failed ones, and Prove it (test --only): the engine refuses ids it does not know, as
+      // here, before it takes a slot. Each scenario's progress and result come from the demo's tests.
+      const known = new Set([...this.scenarioIds(c), ...this.tests.ids(c.name)])
+      const only = opts?.only?.length ? opts.only : null
+      const unknown = (only ?? []).filter((id) => !known.has(id))
+      if (unknown.length) throw new Error(`No test scenario ${unknown.join(', ')} in this card.`)
+      if (c.busy || this.tests.running(c.name)) throw new Error(`${c.busy ?? 'flow test'} is already running for this card.`)
+      c.busy = 'test'
+      // As long as the run (not scaled by the speed: the card's 1.5 s poll has to see each scenario run).
+      const ms = this.tests.run(c.name, only, (this.status(c).test?.scenarios ?? []).map((t) => t.id))
+      setTimeout(() => {
+        c.busy = null
+        c.proved = new Set([...(c.proved ?? []), ...(only ?? known)])
+      }, ms)
+    }
+  }
+
+  /** The card's test scenarios: its test pass's, and the ones its record's evidence names. */
+  private scenarioIds(c: Card): string[] {
+    const s = this.overlay(c, this.buildStatus(c))
+    const rec = this.records.get(c.name) as { evidence?: { scenario?: string }[] } | null | undefined
+    return [...(s.test?.scenarios ?? []).map((t) => t.id), ...(s.plan?.scenarios ?? []).map((t) => t.id), ...(rec?.evidence ?? []).flatMap((e) => (e.scenario ? [e.scenario] : []))]
+  }
+
+  private reviewAction(c: Card, action: ActionName, opts?: ActionOptions) {
+    if (action === 'draft' && !c.busy && (c.at === RAT['4-to-draft'] || (c.at === RAT['5-comments'] && c.stale?.size))) {
+      // As `flow comments --draft-only`: a moment of drafting, then the drafts. A redraft writes only the drafts
+      // whose decision changed; the others keep the person's edits.
+      c.busy = 'comments'
+      this.demoProgress.start(c.name, 'draft-comments', () => {
+        c.busy = null
+        for (const n of c.stale ?? []) c.edits?.delete(n)
+        c.stale?.clear()
+        c.at = RAT['5-comments']
+      }, 2500)
+    } else if (action === 'post' && c.at === RAT['5-comments']) {
+      c.held = [...(opts?.hold ?? [])]
+      c.at = RAT['6-waiting']
+    } else if (action === 'post' && c.at === RAT['8-followup'] && this.rounds.has(c.name)) {
+      // Round 2's new comment, posted after the replies (fixtures-rounds.ts).
+      if (!this.rounds.postComments()) throw new Error('No new comments to post.')
+    } else if (action === 'followup' && c.at === RAT['7-author-pushed'] && !c.busy) {
+      c.busy = 'followup'
+      setTimeout(() => {
+        c.busy = null
+        c.at = RAT['8-followup']
+      }, 1500 / this.speed)
+    } else if (action === 'stop') {
+      c.busy = null
+    } else if (action === 'run-code' && !c.busy && this.trust.allow(c.name)) {
+      // flow review --run-code: allowed for this PR, then the test pass runs on its code.
+      this.tests.run(c.name, null, (this.status(c).test?.scenarios ?? []).map((t) => t.id))
+    } else if (action === 'test' && this.trust.waiting(c.name)) {
+      throw new Error(`${c.author} isn't a member of this repository, so Flow hasn't run their code. Run their code to allow it for this PR.`)
+    } else if (action === 'test' && !c.busy && !this.tests.running(c.name) && !this.show.running(c.name)) {
+      // The PR's slot runs the tests as a build card's does; nothing goes to GitHub.
+      this.tests.run(c.name, opts?.only?.length ? opts.only : null, (this.status(c).test?.scenarios ?? []).map((t) => t.id))
+    } else {
+      throw new Error(`Can't ${action} this review now.`)
+    }
+  }
+
+  /** As POST /api/tasks/<id>/title: whitespace collapsed, 1 to 120 characters. */
+  async rename(name: string, title: string) {
+    const t = title.replace(/\s+/g, ' ').trim()
+    if (!t || t.length > 120) throw new Error('A title is 1 to 120 characters.')
+    this.card(name).title = t
+  }
+
+  /** As POST /api/tasks/<id>/stops/<code>/dismiss: only no_stack is set aside, anything else is refused. */
+  async dismissStop(name: string, code: string) {
+    if (code !== 'no_stack') throw new Error(`${code} is not a stop you can set aside (only no_stack)`)
+    ;(this.card(name).dismissed ??= new Set()).add(code)
+    return true
+  }
+
+  private reads = new DemoReadMarks()
+
+  async readMarks(name: string) {
+    this.card(name)
+    return this.reads.marks(name)
+  }
+
+  async markRead(name: string, key: string, hash: string | null, seen?: ReadSeen | null) {
+    this.card(name)
+    return this.reads.mark(name, key, hash, seen)
+  }
+
+  async decideBatch(name: string, items: BatchDecision[]) {
+    this.triage(this.card(name), items)
+  }
+
+  /** As `flow comment-draft` with {own: true}: the person's words kept as a comment to draft, as a discussion point. */
+  async ownFinding(name: string, f: OwnFinding): Promise<CommentDraft> {
+    const c = this.card(name)
+    if (c.kind !== 'review') throw new Error("Findings of your own are for reviews of someone else's PR.")
+    const words = f.text.replace(/\s+/g, ' ').trim()
+    const id = this.nextPoint(c)
+    const point: DiscussPoint = { id, decision: 'comment', status: 'recorded', note: words, summary: words.split(/(?<=[.!?])\s/)[0].slice(0, 120),
+      source: 'own', ...(f.file ? { file: f.file, line: f.line ?? 1 } : {}), ...(f.path ? { page: f.path } : {}),
+      ...(f.screenshot ? { screenshot: { id: f.screenshot, name: f.screenshot.split('-').pop() ?? f.screenshot } } : {}) }
+    ;(c.own ??= []).push(point)
+    const anchor: CommentDraft['anchor'] = f.file ? { file: f.file, line: f.line ?? 1, exact: true, how: 'reference' } : { file: null, line: null, exact: false, how: 'none' }
+    return { point: { ...point, id }, draft: null, anchor, item: { key: null, kind: 'own', part: null, id: null, title: point.summary ?? words } }
+  }
+
+  /** A comment draft's point, from the stand-in (src/main/behaviour.ts): kept in the review's notes as flow does. */
+  async keepPoint(name: string, p: Omit<DiscussPoint, 'id'>): Promise<string> {
+    const c = this.card(name)
+    const id = this.nextPoint(c)
+    ;(c.own ??= []).push({ ...p, id } as DiscussPoint)
+    return id
+  }
+
+  private nextPoint(c: Card): string {
+    return `D${(c.own?.length ?? 0) + 1}`
+  }
+
+  /** As `flow decide` changing the decision draft `n` was written for, after drafting (tests and the demo). */
+  async changeDecision(name: string, n: number) {
+    const c = this.card(name)
+    if (c.at !== RAT['5-comments']) throw new Error('No drafts to change a decision under.')
+    ;(c.stale ??= new Set()).add(n)
+  }
+
+  async editDraft(name: string, n: number, body: string) {
+    const c = this.card(name)
+    const drafts = this.reviewSnapshots[c.at].comments?.drafts
+    if (c.kind !== 'review' || !drafts?.some((d) => d.n === n && !d.posted)) throw new Error(`no draft ${n} to edit`)
+    c.edits!.set(n, body)
+  }
+
+  async refreshPr() {}
+
+  /** A card's end (src/main/fixtures-done.ts): as FLOW_APP_DEMO_DONE says, else as the PR's details say. */
+  async mergeCheck(name: string) {
+    return toMerge(this.ending.check(name, this.status(this.card(name))))
+  }
+
+  async merge(name: string, method: MergeMethod | null, onLine: (l: StreamLine) => void) {
+    await this.ending.merge(name, this.status(this.card(name)), method, onLine)
+  }
+
+  async markDone(name: string, force: boolean, onLine: (l: StreamLine) => void) {
+    this.card(name)
+    await this.ending.markDone(name, force, onLine)
+  }
+
+  async reopen(name: string) {
+    this.ending.reopen(name)
+  }
+
+  async doneBrowser(name: string, stack: string, slot: number) {
+    this.ending.browserCleared(name, stack, slot)
+  }
+
+  async reviewsWaiting(_repos: string[]) {
+    const reviewed = new Set([...this.cards.values()].map((c) => c.number))
+    // Found in the fixture checkout of acme/app, as flow finds them in the checkouts it is given.
+    return WAITING.filter((w) => !reviewed.has(w.number)).map((w) => ({ ...w, repoPath: w.repo === 'acme/app' ? '/fixture/repo' : undefined }))
+  }
+
+  /** The Review board's inbox (src/main/fixtures-inbox.ts): empty unless FLOW_APP_DEMO_INBOX is set. */
+  private demoInbox?: DemoInbox
+  private demoAddress?: DemoAddress
+  get inboxDemo(): DemoInbox {
+    return (this.demoInbox ??= DemoInbox.fromEnv(this.speed, async (url, title, author) => {
+      const name = await this.createReview({ repo: '/fixture/repo', pr: url })
+      Object.assign(this.card(name), { title, author })
+      return name
+    }))
+  }
+  async inbox(opts: { fresh?: boolean; after?: number; wait?: number }) {
+    const i = await this.inboxDemo.inbox(opts)
+    // Your own PR with review comments (FLOW_APP_DEMO_REVIEWERS), as the inbox's `mine` carries it.
+    return { ...i, mine: this.addressDemo.mine().map((m) => ({ url: m.url, waiting: m.waiting, changesRequested: m.changes_requested })) }
+  }
+
+  /** Reviewers said (src/main/fixtures-address.ts): review comments on one finished card's PR. */
+  get addressDemo(): DemoAddress {
+    return (this.demoAddress ??= new DemoAddress(this.speed))
+  }
+  async address(name: string) {
+    return this.addressDemo.has(name) ? this.addressDemo.view() : toAddress({ pr: null, threads: [] })
+  }
+  addressDecide(name: string, key: string, body: AddressDecision) {
+    if (!this.addressDemo.has(name)) throw new Error('This card has no review comments.')
+    return this.addressDemo.decide(key, body)
+  }
+  addressRedraft(name: string, key: string, hint: string) {
+    if (!this.addressDemo.has(name)) throw new Error('This card has no review comments.')
+    return this.addressDemo.redraft(key, hint)
+  }
+  addressPost(name: string, replies: { key: string; text: string }[], push: boolean) {
+    if (!this.addressDemo.has(name)) throw new Error('This card has no review comments.')
+    return this.addressDemo.post(replies, push)
+  }
+  inboxPreview(key: string) {
+    return this.inboxDemo.preview(key)
+  }
+  inboxGlance(key: string, _head?: string | null, start?: boolean) {
+    return this.inboxDemo.glance(key, start)
+  }
+  inboxHide(key: string) {
+    return this.inboxDemo.hide(key)
+  }
+  async inboxStart(key: string, machine?: string, related?: string[], wait = false) {
+    // New review's PR need not be in the demo inbox: it starts as New review does on this Mac.
+    if (this.inboxDemo.has(key) && !related?.length) {
+      const r = await this.inboxDemo.startReview(key, machine)
+      while (wait && !r.card && this.inboxDemo.starting(key)) await sleep(100)
+      return wait && !r.card ? { card: this.inboxDemo.cardOf(key) } : r
+    }
+    const [repo, number] = key.split('#')
+    return { card: await this.createReview({ repo: '/fixture/repo', pr: `https://github.com/${repo}/pull/${number}`, related }) }
+  }
+
+  async clone(repo: string, onLine: (l: StreamLine) => void) {
+    const name = repo.replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '')
+    for (const percent of [0, 35, 70, 100]) {
+      onLine({ type: 'flow', event: 'clone', repo: name, phase: percent < 100 ? 'receiving objects' : 'done', percent })
+      await sleep(150 / this.speed)
+    }
+    const path = `~/src/${name.split('/')[1]}`
+    onLine({ type: 'flow', event: 'exit', code: 0, path })
+    return path
+  }
+
+  async createReview(req: ReviewRequest) {
+    const m = /^(?:https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/)?#?(\d+)\/?$/.exec(req.pr.trim())
+    if (!m) throw new Error('That is not a GitHub PR link.')
+    const number = Number(m[1])
+    const known = [...this.cards.values()].find((c) => c.number === number)
+    if (known) return known.name
+    const w = WAITING.find((x) => x.number === number)
+    const name = `review-pr-${number}`
+    const c = this.reviewCard(name, w?.title ?? `PR #${number}`, number, w?.author ?? 'teammate', RAT['1-reviewing'])
+    this.cards.set(name, c)
+    this.multi.atStart(name, req.related)
+    // The review runs in the background and lands in triage, as flow review does.
+    setTimeout(() => {
+      if (c.at === RAT['1-reviewing']) c.at = RAT['2-ready-to-read']
+    }, 3000 / this.speed)
+    return name
+  }
+
+  async fix(name: string, key: string | null, onLine: (l: StreamLine) => void, opts: FixOptions = {}) {
+    const c = this.card(name)
+    if (key) c.decided.push({ subject: key, choice: 'fix', reason: '' })
+    // Reviewers said's fixes (design.md section 21): made and checked, and no run after; the e2e spec reads what was asked.
+    if (opts.message) (globalThis.__flowFixes ??= []).push({ name, message: opts.message, noNext: Boolean(opts.noNext) })
+    const steps = opts.noNext ? ['discuss', 'check'] : ['discuss', 'check', 'next']
+    const labels: Record<string, string> = { discuss: 'Make the fixes', check: 'Check the edits', next: 'Go on with the run' }
+    // The progress lines /fix streams (lib/flowprogress.py's shape).
+    const progress = (n: number, state: string) => onLine({ type: 'flow', event: 'progress', command: 'fix', phase: steps[n - 1], step: n,
+      of: steps.length, label: labels[steps[n - 1]], steps: steps.map((x) => labels[x]), count: null, started: new Date().toISOString().slice(0, 19),
+      estimate_s: 600, later_s: 300 * (steps.length - n), took: [], state })
+    for (const [i, step] of steps.entries()) {
+      progress(i + 1, 'running')
+      onLine({ type: 'flow', event: 'step', step })
+      await sleep(300 / this.speed)
+    }
+    progress(steps.length, 'done')
+    if (c.at === AT['5-needs-you']) c.at = AT['6-ready-to-test']
+    onLine({ type: 'flow', event: 'exit', code: 0, step: opts.noNext ? 'check' : 'next' })
+  }
+
+  async decide(name: string, subject: string, choice: DecisionChoice, reason: string) {
+    const c = this.card(name)
+    if (c.kind === 'review') return this.triage(c, [{ key: subject, decision: choice as TriageChoice, note: reason }])
+    c.decided.push({ subject, choice, reason })
+    if (c.at === AT['5-needs-you']) c.at = AT['6-ready-to-test']
+  }
+
+  async connections() {
+    return toConnections(SOURCES.map((x) => ({ ...x, connected: this.connected.has(x.source), account: this.connected.has(x.source) ? { name: 'Demo Person' } : null })))
+  }
+
+  async connectSource(source: string, key: string) {
+    if (!SOURCES.some((x) => x.source === source)) throw new Error(`No source called ${source}.`)
+    // The stand-in takes any key that looks like one; a short one is turned down, the way a real source would.
+    if (key.trim().length < 12) throw new Error('That key was not accepted. Copy it again from the key page and paste it here.')
+    this.connected.add(source)
+  }
+
+  async disconnectSource(source: string) {
+    this.connected.delete(source)
+  }
+
+  async ticket(ref: string) {
+    const t = TICKETS[ref.trim()]
+    if (!t) return { kind: 'none' as const }
+    if (!this.connected.has(t.source)) return { kind: 'not-connected' as const, source: t.source, title: SOURCES.find((x) => x.source === t.source)!.title }
+    return { kind: 'ticket' as const, ticket: toTicket(t)! }
+  }
+
+  async repos(q: string, known: string[]) {
+    // The checkouts here: the app's own repos; the fixture repo is acme/app's checkout.
+    const local = known.map((path) => ({ path, github: path === '/fixture/repo' ? 'acme/app' : null, default_branch: 'main' }))
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean)
+    const remote = GITHUB_REPOS.filter((r) => words.every((w) => r.full_name.includes(w)))
+      .map((r) => ({ ...r, clone_to: `~/src/${r.full_name.split('/')[1]}` }))
+    // A pasted link or owner/name: a repository GitHub has, here or not, or a public one anyone can clone.
+    const named = githubName(q)
+    const resolved = named
+      ? named.includes('missing') ? null
+        : (GITHUB_REPOS.find((r) => r.full_name === named) ?? { full_name: named, default_branch: 'main', private: false })
+      : null
+    return toRepoSearch({
+      recent: local.slice(0, 1), local, remote: named ? [] : remote, sso_required: SSO,
+      resolved: resolved && { ...resolved, clone_to: `~/src/${resolved.full_name.split('/')[1]}` },
+      resolve_error: named && !resolved ? { reason: 'not_found', message: `GitHub has no repository ${named} that this Mac can see` } : null
+    })
+  }
+
+  async branches(repo: string) {
+    const list = BRANCHES[repo] ?? BRANCHES.default
+    return toBranches({ default: list[0], branches: list })
+  }
+
+  async myTickets() {
+    const connections = await this.connections()
+    const tickets = MINE.filter((t) => this.connected.has(t.source)).map((t) => toTicket(t)!)
+    return { tickets, connections, error: null }
+  }
+
+  async createCard(req: CardRequest, onLine: (l: StreamLine) => void): Promise<string> {
+    if (req.machine) return this.machinesDemo.create(req, onLine)
+    // Not on this Mac yet: flow clones it first, with progress.
+    if (req.github) {
+      for (const [percent, text] of [[0, 'Cloning into ~/src'], [35, 'Receiving objects'], [70, 'Resolving deltas'], [100, 'Done']] as const) {
+        onLine({ type: 'flow', event: 'clone', repo: req.github, percent, text })
+        await sleep(400 / this.speed)
+      }
+    }
+    await this.multi.clones(req, onLine, this.speed)
+    // A ticket from a connected source names the branch and titles the card; otherwise the ref is the description.
+    const found = req.ticket ? await this.ticket(req.ticket) : null
+    const ticket = found?.kind === 'ticket' ? found.ticket : null
+    const text = (req.description ?? req.ticket ?? '').trim()
+    const notes = ticket && req.description?.trim() ? `\n\n${req.description.trim()}` : ''
+    const base = (req.branch || ticket?.branch || text).toLowerCase().replace(/[^a-z0-9/]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'card'
+    let name = base
+    for (let i = 2; this.cards.has(name); i++) name = `${base}-${i}`
+    onLine({ type: 'flow', event: 'card_created', branch: name, repo: req.repo ?? req.github, base: req.base ?? 'main', ...this.multi.created(name, req) })
+    this.cards.set(name, { kind: 'build', name, title: ticket?.title ?? text, at: AT['1-planning-open-decision'], transcript: {}, decided: [], created: new Date().toISOString(),
+      ticket: ticket ? { ...ticket, assignee: ticket.assignee, labels: ticket.labels, priority: ticket.priority, description: ticket.description } : undefined })
+    await this.turn(name, 'plan', ticket ? `${ticket.key}: ${ticket.title}${notes}` : text, req.attachments ?? [], onLine)
+    onLine({ type: 'flow', event: 'card_ready', task: name })
+    return name
+  }
+
+  // ---- chats (design.md section 37, fixtures-chats.ts)
+
+  async chats(name: string) {
+    this.card(name)
+    return this.chatsDemo.list(name)
+  }
+  async chatNew(name: string, title?: string) {
+    this.card(name)
+    return this.chatsDemo.create(name, title)
+  }
+  async chatSet(name: string, id: string, op: 'rename' | 'close' | 'reopen', title?: string) {
+    return this.chatsDemo.set(name, id, op, title)
+  }
+  async repoChats() {
+    return this.chatsDemo.repoList()
+  }
+  async repoChatNew(repos: ({ repo: string } | { github: string })[]) {
+    const known = (r: { repo: string } | { github: string }): ChatRepo => 'repo' in r
+      ? { name: r.repo.split('/').pop() || r.repo, repo: r.repo, github: r.repo === '/fixture/repo' ? 'acme/app' : null }
+      : { name: r.github.split('/').pop() || r.github, repo: null, github: r.github }
+    return this.chatsDemo.repoNew(repos.map(known))
+  }
+  repoChatUpload(_id: string, file: Upload) {
+    return this.upload('', file)
+  }
+  repoChatBrief(id: string) {
+    return this.chatsDemo.brief(id)
+  }
+  async repoChatDismiss(id: string) {
+    return this.chatsDemo.dismiss(id)
+  }
+  async repoChatSet(id: string, op: 'rename' | 'close' | 'reopen' | 'delete', title?: string) {
+    return this.chatsDemo.repoSet(id, op, title)
+  }
+  /** Build this: the card made as New change makes it, from the chat's repositories and the brief. */
+  async repoChatBuild(id: string, body: { title: string; notes: string; base?: string }, onLine: (l: StreamLine) => void) {
+    const chat = this.chatsDemo.repo(id)
+    const one = (r: ChatRepo, base?: string) => ({ ...(r.repo ? { repo: r.repo } : { github: r.github ?? r.name }), ...(base ? { base } : {}) })
+    const where: CardRequest = chat.repos.length > 1 ? { repos: chat.repos.map((r, i) => one(r, i === 0 ? body.base : undefined)) } : one(chat.repos[0], body.base)
+    const branch = body.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'from-chat'
+    const name = await this.createCard({ ...where, branch, description: body.notes.trim() || body.title }, onLine)
+    this.card(name).title = body.title
+    this.chatsDemo.built(id, name, body.title)
+    return name
+  }
+
+  /** "Add a related PR" on a review card (FLOW_APP_DEMO_MULTI=1 shows the result on the card). */
+  async relatedPr(name: string, pr: string, onLine: (l: StreamLine) => void) {
+    if (this.card(name).kind !== 'review') throw new Error('Related PRs are for review cards.')
+    await this.multi.related(name, pr, onLine, this.speed)
+  }
+
+  /** A finished card's media from the record's store: here fixtures/record/media/<card>/. */
+  async recordMedia(_repo: string, card: string, path: string) {
+    const root = join(this.dir, 'record', 'media', card)
+    const target = normalize(join(root, path))
+    if (!target.startsWith(root + '/') || !existsSync(target)) return new Response('Not found', { status: 404 })
+    const type = target.endsWith('.png') ? 'image/png' : target.endsWith('.webm') ? 'video/webm' : 'application/octet-stream'
+    return new Response(readFileSync(target), { headers: { 'Content-Type': type } })
+  }
+
+  async file(name: string, path: string) {
+    // Uploaded attachments live in memory, at the path the engine keeps them under.
+    const upload = path.startsWith('attachments/') ? this.files.get(path.slice('attachments/'.length)) : undefined
+    if (upload) return new Response(upload.bytes as Uint8Array<ArrayBuffer>, { headers: { 'Content-Type': upload.type || 'application/octet-stream' } })
+    // A demo card's own Behaviour files (fixtures/behaviour/<card>/, scripts/make-behaviour-fixtures.py) come first.
+    const own = join(this.dir, 'behaviour', name)
+    const mine = normalize(join(own, path))
+    const root = mine.startsWith(own + '/') && existsSync(mine) ? own : join(this.dir, this.cards.get(name)?.kind === 'review' ? 'review/task' : 'task')
+    const target = normalize(join(root, path))
+    if (!target.startsWith(root + '/') || !existsSync(target)) return new Response('Not found', { status: 404 })
+    const type = target.endsWith('.png') ? 'image/png' : target.endsWith('.webm') ? 'video/webm'
+      : target.endsWith('.mp4') ? 'video/mp4' : target.endsWith('.md') ? 'text/plain; charset=utf-8' : target.endsWith('.html') ? 'text/html; charset=utf-8'
+      : target.endsWith('.json') ? 'application/json' : 'application/octet-stream'
+    if (path === 'walkthrough.json') return new Response(this.multi.walkthrough(name, readFileSync(target, 'utf8')), { headers: { 'Content-Type': type } })
+    return new Response(readFileSync(target), { headers: { 'Content-Type': type } })
+  }
+
+  /** The repo's record: the store of finished cards (fixtures/record/repo.json) and every demo card's own. */
+  async record(_repo: string | null, _q: string) {
+    let repo = toRepoRecord(JSON.parse(readFileSync(join(this.dir, 'record', 'repo.json'), 'utf8')))
+    for (const c of this.cards.values()) {
+      const s = this.status(c)
+      const pr = prRef(s.pr)
+      // The demo cards are all acme/app's, which the record keeps as `app`.
+      repo = intoRepo(repo, cardRecord(s), { task: c.name, title: c.title, pr: pr ? { number: pr.number, url: pr.url } : null, finished: s.phase === 'finished', repo: 'app' })
+    }
+    return repo
+  }
+
+  /** As GET /api/record/recent: what changed lately in the demo record, shaped as the engine shapes it. */
+  async recordRecent(repo: string | null) {
+    return recentOf(await this.record(repo, ''))
+  }
+
+  /** As GET /api/record/behaviour: the behaviour's line across the demo record's cards. */
+  async recordBehaviour(repo: string | null, uid: string) {
+    const found = historyOf(await this.record(repo, ''), uid)
+    if (!found) throw new Error('That behaviour is not in the record.')
+    return found
+  }
+
+  /** As POST /api/decisions: stored after a conflict check that takes a moment, and returned as stored. */
+  async recordDecision(d: DecisionRequest) {
+    const c = this.card(d.task)
+    c.recorded ??= { decisions: [], evidence: [] }
+    const { task: _task, ...rest } = d
+    await new Promise((r) => setTimeout(r, 800))
+    const at = new Date().toISOString()
+    const decision = { ...rest, id: `rec:${c.recorded.decisions.length + 1}`, uid: `${c.name}/rec:${c.recorded.decisions.length + 1}`, subject: null, source: 'recorded',
+      status: 'current', at, supersedes: d.supersedes ?? null, superseded_by: null, conflicts: [], conflict_details: [], check: { at, verdict: 'clear' }, pending: false }
+    c.recorded.decisions.push(decision)
+    return { recorded: true, decision }
+  }
+
+  /** As POST /api/tasks/<id>/scenarios/draft, keep and remove: the demo's stand-in (fixtures-tests.ts). */
+  async cases(name: string, op: CaseOp) {
+    return this.tests.cases(name, op, await this.task(name))
+  }
+
+  /** As POST /api/tasks/<id>/scenarios/<id>/mark: It worked or It didn't on a step (fixtures-step.ts). */
+  async markStep(name: string, id: string, mark: StepMark) {
+    this.steps.mark(name, await this.task(name), id, mark)
+    return true
+  }
+
+  /** As POST /api/tasks/<id>/scenarios/<id>/unblock: what blocked a step removed, and Flow runs it again. */
+  async unblockStep(name: string, id: string, unblock: StepUnblock) {
+    this.steps.unblock(name, await this.task(name), id, unblock, (only) => this.startTest(this.card(name), only))
+    return true
+  }
+
+  /** Whether a run holds the card: its command, a test pass, or Show it working. */
+  private busy(c: Card): boolean {
+    return Boolean(c.busy) || this.tests.running(c.name) || this.show.running(c.name)
+  }
+
+  /** As POST /api/tasks/<id>/retest: these tests (null: every one) again now, or once the card is free. */
+  async retest(name: string, scenarios: string[] | null): Promise<RetestAnswer> {
+    const c = this.card(name)
+    return this.retests.ask(name, scenarios, this.busy(c), this.tests.covers(name), (ids) => this.action(name, 'test', ids ? { only: ids } : {}))
+  }
+
+  /** As POST /api/tasks/<id>/retest/cancel. */
+  async retestCancel(name: string, scenarios: string[] | null): Promise<RetestQueue> {
+    return this.retests.cancel(name, scenarios)
+  }
+
+  /** A test run of just these scenarios, started by Flow itself; false while something else holds the card. */
+  private startTest(c: Card, only: string[]): boolean {
+    if (c.busy || this.tests.running(c.name)) return false
+    void this.action(c.name, 'test', { only }).catch(() => {})
+    return true
+  }
+
+  /** As POST /api/tasks/<id>/record/draft: the demo's stand-in for the draft pass (fixtures-draft.ts), in a moment. */
+  private pendingDemo = new DemoPending()
+  async draftRecord(name: string, ask: DraftAsk) {
+    const waiting = this.pendingDemo.answer(name, ask)
+    if (waiting) return toDraft(waiting)
+    const c = this.card(name)
+    const s = await this.task(name)
+    const rec = ((s as { record?: unknown }).record ?? {}) as { behaviours?: { id: string; statement?: string }[]; decisions?: { id: string; question?: string; chosen?: string; status?: string }[] }
+    const known = {
+      behaviours: (rec.behaviours ?? []).map((b) => ({ id: b.id, statement: b.statement ?? '' })),
+      decisions: (rec.decisions ?? []).filter((d) => (d.status ?? 'current') === 'current' && d.chosen).map((d) => ({ id: d.id, question: d.question ?? '', chosen: d.chosen! }))
+    }
+    await new Promise((r) => setTimeout(r, 600 / this.speed))
+    const draft = fixtureDraft(c.kind, c.transcript[ask.session] ?? [], known, ask)
+    return toDraft(ask.item ? draft : this.pendingDemo.keep(name, ask.session, draft, ask.hint ? ask.proposal?.id : undefined))
+  }
+
+  async addEvidence(e: EvidenceRequest) {
+    const c = this.card(e.task)
+    c.recorded ??= { decisions: [], evidence: [] }
+    const { task: _task, screenshot, ...rest } = e
+    // An attachment id becomes the path the engine keeps it under; anything else is already a task-folder path.
+    const path = screenshot && this.files.has(screenshot) ? `attachments/${screenshot}` : screenshot
+    // Numbered after the card's own observations, as the engine does.
+    const base = (this.records.get(c.name) as { evidence?: { id?: string }[] } | null | undefined)?.evidence ?? []
+    const n = [...base, ...c.recorded.evidence].filter((x) => String(x.id).startsWith('obs:')).length + 1
+    c.recorded.evidence.push({ ...rest, id: `obs:${n}`, uid: `${c.name}/obs:${n}`, kind: 'observation', who: 'user',
+      media: { screenshots: path ? [path] : [], video: null }, at: new Date().toISOString(), fresh: true })
+    return { recorded: true }
+  }
+
+  async diff(name: string, since?: string | null) {
+    return demoDiff(name, this.cards.get(name)?.kind, since)
+  }
+
+  /** As `flow followup --post-replies` (fixtures-rounds.ts): nothing leaves the machine. */
+  async postReplies(name: string, replies: RoundReply[]) {
+    const c = this.card(name)
+    if (!this.rounds.has(name) || c.at !== RAT['8-followup']) throw new Error('This review has no round to reply on.')
+    return this.rounds.postReplies(replies)
+  }
+
+  /** As `flow followup --raise`: the round's finding becomes a comment to post, and Claude drafts it. */
+  async raiseFinding(name: string, id: string) {
+    this.card(name)
+    if (!this.rounds.has(name)) throw new Error(`round 1 found nothing with id ${id}`)
+    this.rounds.raise(id)
+  }
+}
+
+/** A triage decision's `from`: the finding's thread and the person's last words in it, when they said any. */
+function threadFrom(lines: StreamLine[] | undefined, key: string): { from?: { conversation: string; turn: number; quote: string } } {
+  const turns = toChat(lines ?? [])
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const quote = turns[i].user?.text.trim()
+    if (quote) return { from: { conversation: conversationName(`thread:${key}`), turn: i + 1, quote } }
+  }
+  return {}
+}

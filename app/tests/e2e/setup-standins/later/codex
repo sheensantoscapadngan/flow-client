@@ -1,0 +1,16 @@
+#!/bin/sh
+# The Codex CLI: a browser sign-in with a local callback.
+case "$1 $2" in
+  "login status") [ -f "$FLOW_SETUP_STATE/signin.codex" ] && { echo "Logged in using ChatGPT"; exit 0; }; echo "Not logged in"; exit 1 ;;
+  "login ")
+    echo "Starting local login server on http://localhost:1455."
+    echo "If your browser did not open, navigate to this URL to authenticate:"
+    echo
+    echo "https://auth.openai.com/oauth/authorize?client_id=stand-in&state=x"
+    sleep 1
+    touch "$FLOW_SETUP_STATE/signin.codex"
+    rm -f "$FLOW_SETUP_STATE/signin-ends.codex" "$FLOW_SETUP_STATE/signin-ended.codex"
+    echo "Successfully logged in"
+    exit 0 ;;
+esac
+exit 1

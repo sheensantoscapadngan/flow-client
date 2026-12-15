@@ -1,0 +1,130 @@
+import { describe, expect, it } from 'vitest'
+import { active, duration, fraction, furthest, progressLine, stepList, timeLeft, timing, toWorking, whenWords } from '../../src/shared/progress'
+import { activity, primaryAction } from '../../src/shared/logic'
+import { toGlance, toInboxPr } from '../../src/shared/inbox'
+import { toAppLine } from '../../src/main/preview'
+import type { FlowEvent, TaskStatus } from '../../src/shared/types'
+
+const local = (ms: number) => {
+  const d = new Date(ms)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+const NOW = new Date(2026, 11, 13, 10, 0, 0).getTime()
+const ago = (s: number) => local(NOW - s * 1000)
+const raw = (over: Record<string, unknown> = {}) => ({
+  command: 'finish', phase: 'verify', step: 2, of: 3, label: 'Check what changed',
+  steps: ['Run the tests again', 'Check what changed', 'Write the PR description'], count: null,
+  started: ago(60), command_started: ago(400), estimate_s: 300, later_s: 180, took: [340],
+  last_output: ago(5), pid: 42, state: 'running', ...over
+})
+const w = (over: Record<string, unknown> = {}) => toWorking(raw(over))!
+
+describe('reading progress', () => {
+  it('reads the engine shape, and nothing else', () => {
+    expect(w()).toMatchObject({ command: 'finish', step: 2, of: 3, estimate: 300, later: 180, took: [340], state: 'running' })
+    expect(toWorking(null)).toBeNull()
+    expect(toWorking({ command: 'finish' })).toBeNull()
+    expect(toWorking(raw({ state: 'weird' }))!.state).toBe('running')
+    expect(active(w())).toBe(true)
+    expect(active(w({ state: 'stalled' }))).toBe(true)
+    expect(active(w({ state: 'done' }))).toBe(false)
+    expect(active(null)).toBe(false)
+  })
+})
+
+describe('time left', () => {
+  it('counts down between polls from the step estimate and the steps after it', () => {
+    expect(timing(w(), NOW)).toMatchObject({ took: 60, left: 240 + 180, over: false, idle: 5 })
+    expect(timing(w(), NOW + 120_000).left).toBe(120 + 180)
+  })
+  it('says longer than usual once the step runs past its estimate, with no fake precision', () => {
+    expect(timing(w({ started: ago(400) }), NOW)).toMatchObject({ over: true, left: 180 })
+    expect(whenWords(w({ started: ago(400) }), NOW)).toBe('longer than usual')
+    expect(whenWords(w({ estimate_s: null }), NOW)).toBe('')
+  })
+  it('rounds to plain words', () => {
+    expect(timeLeft(30)).toBe('less than a minute left')
+    expect(timeLeft(4 * 60 + 10)).toBe('about 4 min left')
+    expect(timeLeft(80 * 60)).toBe('about 1 h 20 min left')
+    expect(timeLeft(120 * 60)).toBe('about 2 h left')
+    expect(duration(40)).toBe('40 s')
+    expect(duration(0.2)).toBe('under a second')
+    expect(duration(6 * 60)).toBe('6 min')
+    expect(duration(65 * 60)).toBe('1 h 5 min')
+  })
+})
+
+describe('stalled and stopped', () => {
+  it('says so plainly', () => {
+    expect(whenWords(w({ state: 'stalled', last_output: ago(360) }), NOW)).toBe('No output for 6 min, still running')
+    expect(whenWords(w({ state: 'stopped' }), NOW)).toBe('Stopped before it finished')
+    expect(progressLine(w({ state: 'stalled', last_output: ago(360) }), NOW)).toBe('Final checks · 2 of 3: check what changed · No output for 6 min, still running')
+  })
+})
+
+describe('the line and the bar', () => {
+  it('says the command, the step and the time left in one line', () => {
+    expect(progressLine(w(), NOW)).toBe('Final checks · 2 of 3: check what changed · about 7 min left')
+    expect(progressLine(w({ command: 'run', phase: 'reviews', step: 3, of: 5, label: 'Review it', count: { done: 6, of: 10, unit: 'reviews' } }), NOW))
+      .toBe('Building · 3 of 5: review it (6 of 10 reviews) · about 7 min left')
+    expect(progressLine(w({ command: 'machine-update', step: 1, of: 1, label: "Put this app's Flow there", estimate_s: null }), NOW))
+      .toBe("Updating Flow · put this app's Flow there")
+  })
+  it('fills with the steps done, and this one by its count or its time', () => {
+    expect(fraction(w(), NOW)).toBeCloseTo((1 + 60 / 300) / 3)
+    expect(fraction(w({ count: { done: 5, of: 10, unit: 'reviews' } }), NOW)).toBeCloseTo(1.5 / 3)
+    expect(fraction(w({ started: ago(9999) }), NOW)).toBeCloseTo((1 + 0.95) / 3)
+    expect(fraction(w({ state: 'done' }), NOW)).toBe(1)
+  })
+  it('lists the steps with how long each took', () => {
+    expect(stepList(w(), NOW)).toEqual([
+      { label: 'Run the tests again', state: 'done', took: 340 },
+      { label: 'Check what changed', state: 'current', took: 60 },
+      { label: 'Write the PR description', state: 'next', took: null }
+    ])
+  })
+  it('the Dock shows the furthest along of the running ones, and nothing when none runs', () => {
+    expect(furthest([w(), w({ step: 3 }), w({ step: 3, state: 'stopped' }), null], NOW)).toBeCloseTo((2 + 60 / 300) / 3)
+    expect(furthest([w({ state: 'done' }), undefined], NOW)).toBeNull()
+  })
+})
+
+describe('activity', () => {
+  it('a command is one row with its step count and how long it took, kept up to date', () => {
+    const ev = (seq: number, over: Record<string, unknown>) => ({ seq, at: ago(100 - seq), type: 'progress', ...raw(over) }) as unknown as FlowEvent
+    const running = activity([ev(1, { step: 1, label: 'Run the tests again', command_started: ago(400) }), ev(2, { command_started: ago(400) })])
+    expect(running.map((i) => [i.tone, i.text])).toEqual([['info', 'Final checks · 2 of 3: check what changed']])
+    const done = activity([ev(1, { step: 1, command_started: ago(400) }), ev(3, { step: 3, state: 'done', command_started: ago(400) })])
+    expect(done).toEqual([expect.objectContaining({ seq: 1, tone: 'good', text: 'Final checks · 3 steps', took: 400 - 97 })])
+    // A command that failed says so in its own exit row; its progress row goes.
+    expect(activity([ev(1, { step: 1 }), ev(2, { state: 'failed' })])).toEqual([])
+  })
+  it('a stage that ended says how long it ran', () => {
+    const st = (seq: number, stage: string, status: string, at: string) => ({ seq, at, type: 'stage', stage, status }) as FlowEvent
+    const items = activity([st(1, 'implement', 'running', ago(600)), st(2, 'implement', 'done', ago(240))])
+    expect(items[1]).toMatchObject({ text: 'Built', took: 360 })
+  })
+})
+
+describe('the home server’s own long work', () => {
+  it('a clone counts in percent, and each command has its words', () => {
+    expect(progressLine(w({ command: 'review-start', step: 1, of: 2, label: 'Get the code', count: { done: 42, of: 100, unit: 'percent' }, estimate_s: null }), NOW))
+      .toBe('Starting the review · 1 of 2: get the code (42%)')
+    expect(progressLine(w({ command: 'app', step: 1, of: 4, label: 'Get the app image', estimate_s: 240, started: ago(60), later_s: 0 }), NOW))
+      .toBe('Starting it · 1 of 4: get the app image · about 3 min left')
+    expect(progressLine(w({ command: 'glance', step: 2, of: 2, label: 'Say what it changes', estimate_s: 45, started: ago(5), later_s: 0 }), NOW))
+      .toBe('Reading the PR · 2 of 2: say what it changes · less than a minute left')
+  })
+  it('a starting PR, a glance and an app start carry it', () => {
+    const working = raw({ command: 'review-start', step: 2, of: 2, label: 'Make the review card' })
+    expect(toInboxPr({ repo: 'acme/app', number: 7, starting: true, working })!.working).toMatchObject({ command: 'review-start', step: 2 })
+    expect(toInboxPr({ repo: 'acme/app', number: 7 })!.working).toBeNull()
+    expect(toGlance({ state: 'running', working: raw({ command: 'glance' }) }).working?.command).toBe('glance')
+    expect(toAppLine({ type: 'flow', event: 'progress', ...raw({ command: 'app' }) })).toMatchObject({ kind: 'progress', working: { command: 'app' } })
+  })
+  it('a test pass the person started shows in its own button, as Finish does', () => {
+    const s = { phase: 'ready_to_test', running: [{ lock: '.lock', command: 'test', pid: 1 }], task: { title: 'x' } } as unknown as TaskStatus
+    expect(primaryAction(s)).toEqual({ kind: 'wait', label: 'Run tests' })
+  })
+})

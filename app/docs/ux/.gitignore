@@ -1,0 +1,3 @@
+# The e2e specs write every view here on each run. Only the shots the docs show are tracked (they still show as
+# changed when a run redraws them); any other is ignored. To add one to a doc, `git add -f` it.
+*.png

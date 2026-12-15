@@ -1,0 +1,475 @@
+{
+ "plan": {
+  "exists": true,
+  "valid": true,
+  "title": "Say \"Organization name is required\" on the admin sign-up organization step",
+  "open_decisions": [
+   {
+    "id": "Q1",
+    "question": "Should a name of only spaces also say \"Organization name is required\"?",
+    "recommended": "yes; the value is trimmed first, as the account step does for first name and email.",
+    "answer": "yes, a name of only spaces is treated as empty and says \"Organization name is required\"."
+   },
+   {
+    "id": "Q2",
+    "question": "Define the schema inline in each of the two pages, or add a shared `OrganizationNameSchema` to `lib/schemas`?",
+    "recommended": "inline in each page; it is two lines, and a shared export invites the other org-name forms to adopt it, which is out of scope.",
+    "answer": "inline in each of the two pages."
+   }
+  ],
+  "ready": true,
+  "unanswered": [],
+  "scenarios": [
+   {
+    "how": "on an empty instance, open `/admin/signup`, fill the account step with valid values, select Continue, enter \"Acme\", select Create organization. Repeat on a second empty instance (or reset) at `/v2/admin/signup`.",
+    "expected": "the admin and the \"Acme\" organization are created and the admin lands signed in, as today.",
+    "proves": [
+     "A1"
+    ],
+    "id": "T1",
+    "name": "Valid name creates the instance owner and organization.",
+    "question": "behaves"
+   },
+   {
+    "how": "on an empty instance open `/admin/signup`, fill the account step, Continue, leave the organization name empty, select Create organization.",
+    "expected": "\"Organization name is required\" under the field; no create-admin request in the network log.",
+    "proves": [
+     "A2"
+    ],
+    "id": "T2",
+    "name": "Empty name, v1.",
+    "question": "feels"
+   },
+   {
+    "how": "same as T2 at `/v2/admin/signup`.",
+    "expected": "\"Organization name is required\" under the field; no request sent.",
+    "proves": [
+     "A2"
+    ],
+    "id": "T3",
+    "name": "Empty name, v2.",
+    "question": "feels"
+   },
+   {
+    "how": "on the organization step (v1 and v2), enter three spaces and submit.",
+    "expected": "\"Organization name is required\".",
+    "proves": [
+     "A3"
+    ],
+    "id": "T4",
+    "name": "Blank name.",
+    "question": "feels"
+   },
+   {
+    "how": "on the organization step (v1 and v2), enter 65 letters and submit.",
+    "expected": "\"Name must be 64 or fewer characters\".",
+    "proves": [
+     "A4"
+    ],
+    "id": "T5",
+    "name": "Too-long name.",
+    "question": "feels"
+   },
+   {
+    "how": "on the organization step (v1 and v2), enter \"Acme!\" and submit.",
+    "expected": "\"Name can only contain alphanumeric characters, dashes, underscores, and spaces\".",
+    "proves": [
+     "A5"
+    ],
+    "id": "T6",
+    "name": "Disallowed character.",
+    "question": "feels"
+   },
+   {
+    "how": "`git diff main -- web/src/lib/schemas` is empty; after setup, open Create Organization from the organization switcher and submit an empty name.",
+    "expected": "no diff, and that dialog's message is whatever it shows on `main` (unchanged).",
+    "proves": [
+     "A6"
+    ],
+    "id": "T7",
+    "name": "Other forms keep the shared messages.",
+    "question": "rules"
+   }
+  ],
+  "acceptance_criteria": [
+   "Submitting the organization step with a valid name still creates the admin account and organization and signs the admin in, in v1 and v2.",
+   "Submitting the organization step with the name empty shows \"Organization name is required\" under the field, in v1 (`/admin/signup`) and v2 (`/v2/admin/signup`), and no request is sent.",
+   "A name of only spaces is treated as empty and shows \"Organization name is required\".",
+   "A name longer than 64 characters still shows \"Name must be 64 or fewer characters\".",
+   "A name with a disallowed character still shows \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\".",
+   "`GenericResourceNameSchema` is unchanged, so other forms (for example Create Organization) keep their current messages."
+  ],
+  "criteria": [
+   {
+    "id": "A1",
+    "text": "Submitting the organization step with a valid name still creates the admin account and organization and signs the admin in, in v1 and v2.",
+    "question": "behaves"
+   },
+   {
+    "id": "A2",
+    "text": "Submitting the organization step with the name empty shows \"Organization name is required\" under the field, in v1 (`/admin/signup`) and v2 (`/v2/admin/signup`), and no request is sent.",
+    "question": "feels"
+   },
+   {
+    "id": "A3",
+    "text": "A name of only spaces is treated as empty and shows \"Organization name is required\".",
+    "question": "feels"
+   },
+   {
+    "id": "A4",
+    "text": "A name longer than 64 characters still shows \"Name must be 64 or fewer characters\".",
+    "question": "feels"
+   },
+   {
+    "id": "A5",
+    "text": "A name with a disallowed character still shows \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\".",
+    "question": "feels"
+   },
+   {
+    "id": "A6",
+    "text": "`GenericResourceNameSchema` is unchanged, so other forms (for example Create Organization) keep their current messages.",
+    "question": "rules"
+   }
+  ],
+  "questions": {
+   "behaves": {
+    "intended": "Unchanged. A valid organization name creates the admin and organization as today.",
+    "criteria": [
+     "A1"
+    ],
+    "scenarios": [
+     "T1"
+    ]
+   },
+   "looks": {
+    "intended": "Unchanged. The message appears in the same place and style under the organization name field.",
+    "criteria": [],
+    "scenarios": []
+   },
+   "feels": {
+    "intended": "An empty or blank organization name says \"Organization name is required\"; other organization-name messages are unchanged.",
+    "criteria": [
+     "A2",
+     "A3",
+     "A4",
+     "A5"
+    ],
+    "scenarios": [
+     "T2",
+     "T3",
+     "T4",
+     "T5",
+     "T6"
+    ]
+   },
+   "rules": {
+    "intended": "The organization-name rules on this step are unchanged (required, at most 64 characters, letters, digits, dashes, underscores and spaces); `GenericResourceNameSchema` and every other form using it are untouched.",
+    "criteria": [
+     "A6"
+    ],
+    "scenarios": [
+     "T7"
+    ]
+   }
+  },
+  "approved": true
+ },
+ "test": {
+  "status": "done",
+  "skipped": null,
+  "failed": [],
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "Valid name creates the instance owner and organization.",
+    "via": "ui",
+    "did": "v1 /admin/signup: account step, Continue, org name \"  Acme \", Create organization; v2 preview: same name submitted",
+    "expected": "admin and Acme org created, admin signed in",
+    "actual": "v1: POST /api/v1/admin/signup 200 with organizationName \"Acme\", org Acme (acme-7f2k) created, admin user, landed on /admin/setup; v2 preview: name accepted, no error",
+    "result": "pass",
+    "note": "v2 can't submit live (route is v1-only for signed-out flows); see X1",
+    "screenshots": [
+     "test-shots/T1-1-v1-valid-name.png",
+     "test-shots/T1-2-v1-signed-in-setup.png"
+    ],
+    "question": "behaves",
+    "proves": [
+     "A1"
+    ],
+    "steps": [
+     {
+      "name": "create the organization and land on setup",
+      "ms": 3570
+     }
+    ],
+    "states_seen": [
+     "loading",
+     "success"
+    ],
+    "fresh": true
+   },
+   {
+    "id": "T2",
+    "name": "Empty name, v1.",
+    "via": "ui",
+    "did": "v1 /admin/signup org step, empty name, Create organization",
+    "expected": "\"Organization name is required\" under the field, no request",
+    "actual": "\"Organization name is required\" under the red-outlined field; no request after the click",
+    "result": "pass",
+    "note": "Before shot skipped: the flow guard blocked starting the base commit in slot 2. On base the message was \"Name must be at least 1 character\".",
+    "screenshots": [
+     "test-shots/T2-1-empty-error.png"
+    ],
+    "question": "feels",
+    "proves": [
+     "A2"
+    ],
+    "steps": [
+     {
+      "name": "submit the empty organization name",
+      "ms": 0
+     }
+    ],
+    "states_seen": [
+     "error"
+    ],
+    "fresh": true
+   },
+   {
+    "id": "T3",
+    "name": "Empty name, v2.",
+    "via": "ui",
+    "did": "/v2/admin/signup?preview=organization, empty name, Create organization",
+    "expected": "\"Organization name is required\" under the field, no request",
+    "actual": "\"Organization name is required\" under the field; no /api/ request; old wording absent",
+    "result": "pass",
+    "note": "v2 page only renders via dev preview; live /v2/admin/signup redirects to v1 (LEGACY_ONLY_ROUTES); Before shot skipped: the flow guard blocked starting the base commit in slot 2. On base the message was \"Name must be at least 1 character\".",
+    "screenshots": [
+     "test-shots/T3-1-v2-empty-error.png"
+    ],
+    "question": "feels",
+    "proves": [
+     "A2"
+    ],
+    "steps": [
+     {
+      "name": "submit the empty organization name",
+      "ms": 0
+     }
+    ],
+    "states_seen": [
+     "loading",
+     "error"
+    ],
+    "fresh": true
+   },
+   {
+    "id": "T4",
+    "name": "Blank name.",
+    "via": "ui",
+    "did": "org step on v1 and v2 (preview), three spaces, submit",
+    "expected": "\"Organization name is required\"",
+    "actual": "both show \"Organization name is required\"; no request",
+    "result": "pass",
+    "note": "Before shot skipped: the flow guard blocked starting the base commit in slot 2. On base the message was \"Name must be at least 1 character\".",
+    "screenshots": [
+     "test-shots/T4-1-v1-blank-error.png",
+     "test-shots/T4-2-v2-blank-error.png"
+    ],
+    "question": "feels",
+    "proves": [
+     "A3"
+    ],
+    "steps": [
+     {
+      "name": "submit a blank organization name",
+      "ms": 0
+     }
+    ],
+    "states_seen": [
+     "error"
+    ],
+    "fresh": true
+   },
+   {
+    "id": "T5",
+    "name": "Too-long name.",
+    "via": "ui",
+    "did": "org step on v1 and v2 (preview), 65 letters, submit",
+    "expected": "\"Name must be 64 or fewer characters\"",
+    "actual": "both show \"Name must be 64 or fewer characters\"; no request",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T5-1-v1-too-long.png",
+     "test-shots/T5-2-v2-too-long.png"
+    ],
+    "question": "feels",
+    "proves": [
+     "A4"
+    ],
+    "steps": [
+     {
+      "name": "submit a 65-character name",
+      "ms": 0
+     }
+    ],
+    "states_seen": [
+     "error"
+    ],
+    "fresh": true
+   },
+   {
+    "id": "T6",
+    "name": "Disallowed character.",
+    "via": "ui",
+    "did": "org step on v1 and v2 (preview), \"Acme!\", submit",
+    "expected": "allowed-characters message",
+    "actual": "both show \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\"; no request",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T6-1-v1-bad-char.png",
+     "test-shots/T6-2-v2-bad-char.png"
+    ],
+    "question": "feels",
+    "proves": [
+     "A5"
+    ],
+    "steps": [
+     {
+      "name": "submit \"Acme!\"",
+      "ms": 0
+     }
+    ],
+    "states_seen": [
+     "error"
+    ],
+    "fresh": true
+   },
+   {
+    "id": "T7",
+    "name": "Other forms keep the shared messages.",
+    "via": "ui",
+    "did": "git diff of web/src/lib/schemas vs base and main; Admin console > Organizations > Add Organization, empty name, submit",
+    "expected": "no diff; dialog message unchanged from main",
+    "actual": "no diff; dialog shows \"Name must be at least 1 character\" (shared schema message)",
+    "result": "pass",
+    "note": "Create Organization is no longer reachable from the org switcher (NewOrgDialog is mounted but never opened), so the Add Organization dialog stood in as the shared-schema sibling",
+    "screenshots": [
+     "test-shots/T7-1-add-org-empty.png"
+    ],
+    "question": "rules",
+    "proves": [
+     "A6"
+    ],
+    "steps": [
+     {
+      "name": "submit Add Organization with an empty name",
+      "ms": 0
+     }
+    ],
+    "states_seen": [
+     "error"
+    ],
+    "fresh": true
+   },
+   {
+    "id": "X1",
+    "name": "v2 valid submission creates the instance",
+    "via": "ui",
+    "did": "tried /v2/admin/signup live (with v2-app=on) and in preview",
+    "expected": "v2 submit creates the admin and org",
+    "actual": "live route redirects to /admin/signup; preview submit returns before the API call",
+    "result": "untestable",
+    "note": "Signed-out v2 routes are v1-only for everyone (LEGACY_ONLY_ROUTES in web/src/routes/legacy.ts), and preview mode never submits. The submit code after validation is unchanged by this diff.",
+    "screenshots": [],
+    "question": "behaves",
+    "proves": [
+     "A1"
+    ],
+    "steps": [],
+    "states_seen": [],
+    "fresh": true
+   },
+   {
+    "id": "X2",
+    "name": "oxlint on changed pages",
+    "via": "suite",
+    "did": "npx --no-install oxlint --type-aware ... on both changed files",
+    "expected": "exit 0",
+    "actual": "exit 0",
+    "result": "pass",
+    "screenshots": [],
+    "question": "rules",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "fresh": true
+   },
+   {
+    "id": "X3",
+    "name": "oxfmt check on changed pages",
+    "via": "suite",
+    "did": "npx --no-install oxfmt --check on both changed files",
+    "expected": "exit 0",
+    "actual": "All matched files use the correct format",
+    "result": "pass",
+    "screenshots": [],
+    "question": "rules",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "fresh": true
+   },
+   {
+    "id": "X4",
+    "name": "frontend type check",
+    "via": "suite",
+    "did": "cd web && npm run type:check",
+    "expected": "exit 0",
+    "actual": "exit 0 (119 s)",
+    "result": "pass",
+    "screenshots": [],
+    "question": "rules",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "fresh": true
+   }
+  ]
+ },
+ "decisions": [
+  {
+   "subject": "plan:Q1",
+   "source": "plan",
+   "question": "Should a name of only spaces also say \"Organization name is required\"?",
+   "answer": "yes, a name of only spaces is treated as empty and says \"Organization name is required\".",
+   "reason": "",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q1"
+   },
+   "at": "2026-12-12T10:48:02",
+   "status": "current"
+  },
+  {
+   "subject": "plan:Q2",
+   "source": "plan",
+   "question": "Define the schema inline in each of the two pages, or add a shared `OrganizationNameSchema` to `lib/schemas`?",
+   "answer": "inline in each of the two pages.",
+   "reason": "",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q2"
+   },
+   "at": "2026-12-12T10:48:02",
+   "status": "current"
+  }
+ ],
+ "walkthrough": {
+  "generated": "2026-12-12 14:15",
+  "diff": "895a7ec59120800a",
+  "code_fresh": true,
+  "fresh": true,
+  "commits_since": 0
+ }
+}

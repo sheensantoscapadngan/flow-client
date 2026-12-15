@@ -1,0 +1,314 @@
+// Where the app's data comes from. The renderer only ever talks to a DataSource through IPC, so switching between the
+// captured fixtures and the real flow service changes nothing above this file.
+import type { MarkSet, ReadSeen } from '../shared/readmarks'
+import type { LanesPatch, LanesView } from '../shared/lanes'
+import type { ModelsPatch, ModelsView } from '../shared/models'
+import type {
+  ActionName,
+  ActionOptions,
+  BatchDecision,
+  ReviewRequest,
+  WaitingPr,
+  BrowserInfo,
+  CardRequest,
+  DecisionChoice,
+  DoctorItem,
+  FlowEvent,
+  MachineInfo,
+  PrAddition,
+  DiscussPoint,
+  OwnFinding,
+  ScreenComment,
+  StreamLine,
+  TaskStatus,
+  TaskSummary
+} from '../shared/types'
+import type { Attachment } from '../shared/chat'
+import type { CardChat, ChatBrief, RepoChat } from '../shared/chats'
+import type { Connection, TicketLookup } from '../shared/tickets'
+import type { Branches, MyTickets, RepoSearch } from '../shared/repos'
+import type { AppAction, EngineSlot } from '../shared/browser'
+import type { TryAsk } from '../shared/tryit'
+import type { DecisionRequest, EvidenceRequest } from '../shared/record'
+import type { Draft, DraftAsk } from '../shared/draft'
+import type { CaseOp, CaseResult } from '../shared/tests'
+import type { StepMark, StepUnblock } from '../shared/step'
+import type { RetestAnswer, RetestQueue } from '../shared/retest'
+import type { MachinesApi } from './machines'
+import type { CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
+import type { PatchEntry } from '../shared/diff'
+import type { RepliesPosted, RoundReply } from '../shared/rounds'
+import type { Glance, Inbox, InboxPreview } from '../shared/inbox'
+import type { MergeMethod, MergeReadiness } from '../shared/done'
+import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
+
+/** A card's conversations, the machine's repair, and the chats (shared/chats.ts): `chat:<id>` is a card's extra chat,
+ * and `repo` a repository chat, named by its id where a card's name goes. */
+export type SessionKind = 'plan' | 'discuss' | 'stack-init' | 'repair' | 'repo' | `chat:${string}`
+
+export interface DataSource {
+  readonly kind: 'fixtures' | 'service' | 'none'
+  machine(): Promise<Omit<MachineInfo, 'doctor' | 'engine'> & { doctor?: DoctorItem[] }>
+  tasks(): Promise<TaskSummary[]>
+  task(name: string): Promise<TaskStatus>
+  events(name: string, after: number): Promise<FlowEvent[]>
+  transcript(name: string, session: SessionKind | `thread:${string}`): Promise<StreamLine[]>
+  /**
+   * Sends one message with the files uploaded for it (their ids); `onLine` gets each line of the turn as it streams.
+   * Resolves when the turn ends, stopped or not.
+   */
+  turn(name: string, session: SessionKind | `thread:${string}`, message: string, attachments: string[], onLine: (l: StreamLine) => void): Promise<void>
+  /** Stores a file for the task's next message; the agent sees an image as an image, other files by path. */
+  upload(name: string, file: Upload): Promise<Attachment>
+  /** Interrupts the session's running turn; the session survives and the next message resumes it. */
+  stopTurn(name: string, session: SessionKind | `thread:${string}`): Promise<void>
+  /** What leaving a session does in the terminal: validate the plan and run Fable's review, or the fixes check. */
+  done(name: string, session: SessionKind, onLine: (l: StreamLine) => void): Promise<void>
+  action(name: string, action: ActionName, opts?: ActionOptions): Promise<void>
+  /**
+   * Repair with Claude's Undo (`flow fix --undo`, POST /api/machine/repair/undo): the private folder back from the
+   * backup this repair made, and only that one. `name` is the repair's (shared/machines.ts repairTask).
+   */
+  repairUndo?(name: string): Promise<{ restored: string }>
+  /**
+   * Which AI runs what on a machine (`flow models --json` there, GET /api/machine/models; design.md section 33), and a
+   * change to it. `machine`: null for this Mac; a home already on that machine ignores it (the demo data does not).
+   */
+  models?(machine: string | null): Promise<ModelsView>
+  setModels?(machine: string | null, patch: ModelsPatch): Promise<ModelsView>
+  /**
+   * Which reviews run on a change (`flow lanes --json` there, GET /api/machine/lanes; design.md section 34), for every
+   * repository and the ones named in `repos`, and one change to it. `machine` as for models.
+   */
+  lanes?(machine: string | null, repos: string[]): Promise<LanesView>
+  setLanes?(machine: string | null, patch: LanesPatch, repos: string[]): Promise<LanesView>
+  /**
+   * "Fix it" in one step: records a finding's fix when `key` is given, has Claude make every fix decided, checks its
+   * edits, then resumes the run. Streams each step's lines.
+   */
+  fix(name: string, key: string | null, onLine: (l: StreamLine) => void, opts?: FixOptions): Promise<void>
+  /** One decision: a build finding (fix/drop/note/defer, with a reason) or a review finding (comment/drop/ask, with a note). */
+  decide(name: string, subject: string, choice: DecisionChoice, reason: string): Promise<void>
+  /** Renames the card (POST /api/tasks/<id>/title): its display title only; the branch and folder keep their names. */
+  rename(name: string, title: string): Promise<void>
+  /**
+   * Sets a stop aside on the card for good (POST /api/tasks/<id>/stops/<code>/dismiss; only no_stack). False when the
+   * engine is older than that route, so the app keeps the choice itself.
+   */
+  dismissStop(name: string, code: string): Promise<boolean>
+  /** The person's read marks on the card (GET /api/tasks/<id>/read): item key to the hash of what they read, and what
+   * they saw on it in words where that was kept. */
+  readMarks?(name: string): Promise<MarkSet>
+  /** Marks one item read as it is now, with what it says (`seen`), or unmarks it with a null hash (POST
+   * /api/tasks/<id>/read); answers every mark. */
+  markRead?(name: string, key: string, hash: string | null, seen?: ReadSeen | null): Promise<MarkSet>
+  /** Several triage decisions at once: the clear defects list, a pick list. */
+  decideBatch(name: string, items: BatchDecision[]): Promise<void>
+  /** Rewrites one comment draft of a review. */
+  editDraft(name: string, n: number, body: string): Promise<void>
+  /** Asks GitHub about the task's PR now instead of waiting for the cached answer to age. */
+  refreshPr(name: string): Promise<void>
+  /**
+   * A card's end (design.md section 23): whether its PRs can be merged now by the person, as GitHub has it (kept
+   * briefly; `fresh` asks again). The rest merge it with the person's gh and clean up after it, mark it done
+   * (`force`: a kept worktree deleted anyway), take it out of Done, and say the app cleared a slot's browser profile.
+   * Absent where the engine has no such routes.
+   */
+  mergeCheck?(name: string, fresh?: boolean): Promise<MergeReadiness>
+  merge?(name: string, method: MergeMethod | null, onLine: (l: StreamLine) => void): Promise<void>
+  markDone?(name: string, force: boolean, onLine: (l: StreamLine) => void): Promise<void>
+  reopen?(name: string): Promise<void>
+  doneBrowser?(name: string, stack: string, slot: number): Promise<void>
+  /** PRs waiting on the person's review, across the repositories the app knows. */
+  reviewsWaiting(repos: string[]): Promise<WaitingPr[]>
+  /**
+   * The Review board's inbox (design.md section 6): every open PR on GitHub waiting on you, read through gh, nothing
+   * cloned. `after` and `wait`: answer when a PR arrives after that `seq`, or after `wait` seconds. Absent where the
+   * engine has no inbox (flowops.API_LEVEL below 3; the glance, below 4).
+   */
+  inbox?(opts: { fresh?: boolean; after?: number; wait?: number; signal?: AbortSignal }): Promise<Inbox>
+  /** A PR's light preview from GitHub (`key` owner/name#number): description, files, checks, reviewers. */
+  inboxPreview?(key: string): Promise<InboxPreview>
+  /** What a PR changes, from its description and diff, before the review (skills/glance-pr): started when asked,
+   * kept per head commit; `running` until it is ready. */
+  inboxGlance?(key: string, head?: string | null, start?: boolean): Promise<Glance>
+  /** "Not for me": hidden on this Mac until your review is asked again. Nothing is written to GitHub. */
+  inboxHide?(key: string): Promise<void>
+  /** Start review from the inbox, or from New review when there are other machines: the card is made in the
+   * background (cloning first if needed); `machine` "auto" lets flow place it, and `related` PRs go with it. Resolves
+   * with the card when it already exists, or with `wait`, once it is handed over (the card, when it was made here). */
+  inboxStart?(key: string, machine?: string, related?: string[], wait?: boolean): Promise<{ card: string | null }>
+  /** Clones a GitHub repository into the clones folder (or reuses it), streaming progress; resolves with its path. */
+  clone(repo: string, onLine: (l: StreamLine) => void): Promise<string>
+  /** Starts a review of a PR: a worktree for its branch, then flow review. Returns the task. */
+  createReview(req: ReviewRequest): Promise<string>
+  /** Makes the branch and worktree, then runs the first planning turn on the description, streaming it. */
+  createCard(req: CardRequest, onLine: (l: StreamLine) => void): Promise<string>
+  /** A review card's "Add a related PR" (design.md section 20): another repository's PR checked out and linked to the
+   * review, streaming its progress; absent where the engine cannot. */
+  relatedPr?(name: string, pr: string, onLine: (l: StreamLine) => void): Promise<void>
+  /** A task file (screenshot, video, report) as an HTTP response, for the flow-file:// protocol. */
+  file(name: string, path: string, range: string | null): Promise<Response>
+  /** The change, file by file, as `flow diff --json` lists it (shared/diff.ts reads it); with `since`, only what
+   * changed after that commit (the one a reviewer last reviewed). */
+  diff(name: string, since?: string | null): Promise<PatchEntry[]>
+  /** The agent's browser and its debugging endpoint, for the live pane; `task`: the card's, on that card's machine
+   * (this Mac's without one). */
+  browser(task?: string): Promise<BrowserInfo>
+  /** The ticket sources the engine knows (Linear today), each connected or not and as whom. */
+  connections(): Promise<Connection[]>
+  /** Connects a source with a key the person pasted. Throws with one line saying why it was not accepted. */
+  connectSource(source: string, key: string): Promise<void>
+  disconnectSource(source: string): Promise<void>
+  /** What a pasted ref is: a ticket from a connected source, a source not connected, or nothing (a description). */
+  ticket(ref: string, repo?: string): Promise<TicketLookup>
+  /** New card's repositories: checkouts on this Mac (with `known`, the app's own), and GitHub's matching `q`. */
+  repos(q: string, known: string[]): Promise<RepoSearch>
+  /** A repository's branches (its `owner/name` or checkout path), the default first. */
+  branches(repo: string): Promise<Branches>
+  /** Open tickets assigned to the person, from every connected source. */
+  myTickets(): Promise<MyTickets>
+  /** The task's app for the browser pane (GET /api/tasks/<id>/app); absent where the engine has no such route. */
+  app?(name: string): Promise<EngineSlot>
+  /** Starts, stops or restarts the task's app, streaming its steps; the last line is `exit` with the final state. */
+  appAction?(name: string, body: { action: AppAction; slot?: number }, onLine: (l: StreamLine) => void): Promise<void>
+  /** The output of the app's last start. */
+  appLog?(name: string): Promise<string>
+  /** What the mocks of the card's running app received (GET /api/tasks/<id>/app/mocks, src/shared/mocks.ts). */
+  appMocks?(name: string): Promise<unknown>
+  /** Try it's terminal (POST /api/tasks/<id>/try, …/try/stop): one command in the change's worktree, streamed. */
+  tryRun?(name: string, ask: TryAsk, onLine: (l: StreamLine) => void): Promise<void>
+  tryStop?(name: string, log?: boolean): Promise<{ result: string }>
+  /** What goes on the pull request from the chat (POST /api/tasks/<id>/pr-additions, DELETE …/<id>): kept until Flow
+   * opens the PR or pushes to it; never posted from here. */
+  prAdd?(name: string, addition: { where: 'comment' | 'description'; body: string }): Promise<PrAddition>
+  prDrop?(name: string, id: string): Promise<void>
+  /**
+   * A repository's record (GET /api/record, design.md section 19): behaviours, decisions and evidence across its
+   * cards, finished ones included. `repo` is a repository's name or checkout, or null for every one.
+   */
+  record?(repo: string | null, q: string): Promise<unknown>
+  /** What changed lately (GET /api/record/recent, src/shared/record.ts toRecent); null where flow cannot say. */
+  recordRecent?(repo: string | null): Promise<unknown>
+  /** A behaviour's history across cards, oldest first (GET /api/record/behaviour, src/shared/record.ts toHistory). */
+  recordBehaviour?(repo: string | null, uid: string): Promise<unknown>
+  /** A finished card's media from the record's store (GET /api/record/media); 404 when it is not there. */
+  recordMedia?(repo: string, card: string, path: string, range: string | null): Promise<Response>
+  /** Records a decision from a conversation (POST /api/decisions); `recorded` is false where flow cannot yet. */
+  recordDecision?(d: DecisionRequest): Promise<{ recorded: boolean; decision?: unknown }>
+  /** Records what a person saw for themselves (POST /api/evidence); `recorded` is false where flow cannot yet. */
+  addEvidence?(e: EvidenceRequest): Promise<{ recorded: boolean }>
+  /**
+   * What one of the card's conversations settled, proposed for the record (POST /api/tasks/<id>/record/draft,
+   * skills/draft-record); null where flow cannot draft yet, so the app shows its form.
+   */
+  draftRecord?(name: string, ask: DraftAsk): Promise<Draft | null>
+  /**
+   * The test cases a person adds in plain words (POST /api/tasks/<id>/scenarios/draft, …/<id>/keep, …/<id>/remove):
+   * Claude's draft, kept so every later test pass runs it, or taken off; null where flow cannot yet (API level 5).
+   */
+  cases?(name: string, op: CaseOp): Promise<CaseResult | null>
+  /**
+   * A step only the person could do, done (POST /api/tasks/<id>/scenarios/<id>/mark, `flow test --mark`): the
+   * scenario that waited on them passes or fails with what they saw. False where flow cannot yet (API level 9).
+   */
+  markStep?(name: string, id: string, mark: StepMark): Promise<boolean>
+  /**
+   * What blocked such a step, removed (POST /api/tasks/<id>/scenarios/<id>/unblock): a stand-in allowed, or a key or
+   * login given; Flow then runs that test again by itself. False where flow cannot yet (API level 10).
+   */
+  unblockStep?(name: string, id: string, unblock: StepUnblock): Promise<boolean>
+  /**
+   * Test again (POST /api/tasks/<id>/retest, API level 11): these tests (null: every one, the person's own cases too)
+   * on the code as it is; started now, or waiting until the card is free. Null where flow has no such route yet.
+   */
+  retest?(name: string, scenarios: string[] | null): Promise<RetestAnswer | null>
+  /** A waiting Test again taken out of the card's queue (POST /api/tasks/<id>/retest/cancel); null: every one. */
+  retestCancel?(name: string, scenarios: string[] | null): Promise<RetestQueue>
+  /**
+   * Reviewers said (design.md section 21, GET /api/tasks/<id>/address): the review comments waiting on the person on
+   * their own PR, each with Claude's proposal; null where flow cannot list them yet (flowops.API_LEVEL below 5).
+   */
+  address?(name: string): Promise<AddressView | null>
+  /** The person's decision on one thread: fix (then `applied` once made), reply, or skip, with the reply to post. */
+  addressDecide?(name: string, key: string, body: AddressDecision): Promise<AddressView>
+  /** Claude's proposal for a thread again, changed by the person's one-line correction. */
+  addressRedraft?(name: string, key: string, hint: string): Promise<AddressView>
+  /** The only step that writes to GitHub, from the person's click: commits and pushes the fixes, then posts exactly these replies. */
+  addressPost?(name: string, replies: { key: string; text: string }[], push: boolean): Promise<AddressPosted>
+  /** A review's next round (design.md section 29): posts the replies the person confirmed on their own threads,
+   * resolving the ones they marked done. Writes to GitHub, only from the person's click on Post. */
+  postReplies?(name: string, replies: RoundReply[]): Promise<RepliesPosted>
+  /** Keeps a new finding of the latest round as a comment to post with the others. */
+  raiseFinding?(name: string, id: string): Promise<void>
+  /** Other machines (design.md section 13, src/main/machines.ts): the registry, adding one, placement, the queue. */
+  machines?(): MachinesApi
+  /** The Behaviour view's actions (src/main/behaviour.ts stands in where these are missing): write the walkthrough
+   * again (POST …/doc), draft a review comment on an item (POST …/comment-drafts), read a file at a commit (GET …/file). */
+  doc?(name: string, force: boolean): Promise<void>
+  commentDraft?(name: string, about: CommentAbout | null, text: string | null, screen?: ScreenComment): Promise<CommentDraft>
+  /** A finding the reviewer raises themselves (POST …/comment-drafts {own: true}): kept as a comment to draft. */
+  ownFinding?(name: string, f: OwnFinding): Promise<CommentDraft>
+  /** The demo data's own: keeps a point the stand-in comment draft made, as flow keeps it in the review's notes, and
+   * says its id. */
+  keepPoint?(name: string, p: Omit<DiscussPoint, 'id'>): Promise<string>
+  fileAt?(name: string, path: string, repo: string, rev: string): Promise<FileAt>
+  /**
+   * A card's extra chats (design.md section 37, GET/POST /api/tasks/<id>/chats, …/<id>/rename|close|reopen); their
+   * turns go through transcript/turn/stopTurn as the session `chat:<id>`. `chats` is null where flow has none yet.
+   */
+  chats?(name: string): Promise<CardChat[] | null>
+  chatNew?(name: string, title?: string): Promise<CardChat>
+  chatSet?(name: string, id: string, op: ChatOp, title?: string): Promise<CardChat>
+  /**
+   * Chats about a repository before there is a card (GET/POST /api/chats): null where flow has none yet. Their turns go
+   * through transcript/turn/stopTurn as the session `repo`, the chat's id in the card's place.
+   */
+  repoChats?(): Promise<RepoChat[] | null>
+  repoChatNew?(repos: ({ repo: string } | { github: string })[]): Promise<RepoChat>
+  repoChatUpload?(id: string, file: Upload): Promise<Attachment>
+  /** What to build, drafted now from the conversation (Build this with nothing proposed). */
+  repoChatBrief?(id: string): Promise<ChatBrief>
+  repoChatDismiss?(id: string): Promise<RepoChat>
+  /** Makes the build card from the chat, streaming as New change does; resolves with the card. */
+  repoChatBuild?(id: string, body: { title: string; notes: string; base?: string }, onLine: (l: StreamLine) => void): Promise<string>
+  repoChatSet?(id: string, op: ChatOp | 'delete', title?: string): Promise<RepoChat | null>
+}
+
+/** What can be done to a chat besides talking in it. */
+export type ChatOp = 'rename' | 'close' | 'reopen'
+
+export interface Upload {
+  name: string
+  type: string
+  bytes: Uint8Array
+}
+
+/** What the agent can take: images it sees (png, jpeg, gif, webp up to 5 MB) and other files it reads by path. */
+export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
+export const MAX_IMAGE = 5 * 1024 * 1024
+
+export class ServiceUnavailable extends Error {}
+
+/**
+ * No Flow to talk to: not on this Mac yet, or its service would not start (`why`). Boards are empty and every other
+ * call says why; nothing pretends to be real data.
+ */
+export function offlineSource(why: string): DataSource {
+  const fail = async () => {
+    throw new ServiceUnavailable(why)
+  }
+  const known: Partial<DataSource> = {
+    kind: 'none',
+    machine: async () => ({ source: 'none' as const, flowVersion: null }),
+    tasks: async () => [],
+    reviewsWaiting: async () => [],
+    connections: async () => [],
+    ticket: async () => ({ kind: 'none' as const }),
+    repos: async () => ({ recent: [], local: [], remote: [], sso: [], resolved: null, error: why, resolveError: null }),
+    branches: async () => ({ default: null, branches: [] }),
+    myTickets: async () => ({ tickets: [], connections: [], error: null })
+  }
+  // Not a thenable: `await` asks every object for `then`, and a function there would make this a failing promise.
+  return new Proxy(known as DataSource, { get: (t, k) => (k in t ? t[k as keyof DataSource] : k === 'then' || typeof k === 'symbol' ? undefined : fail) })
+}

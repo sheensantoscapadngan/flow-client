@@ -1,0 +1,80 @@
+// The browser pane's Test logins: the accounts and values a test pass used, read from test-report.md's final JSON
+// block, tolerant of an old report, a half-written one, and fields of the wrong shape.
+import { describe, expect, it } from 'vitest'
+import { hasTestAccess, lastJsonBlock, madeByWords, testAccess, usedInWords } from '../../src/shared/test-logins'
+
+const report = (data: unknown) => `# Tests\n\n## Findings\n\n\`\`\`json\n${JSON.stringify(data)}\n\`\`\`\n`
+
+describe('testAccess', () => {
+  it('reads the logins and values of the final JSON block', () => {
+    const a = testAccess(report({
+      report: 'test-report', scenarios: [{ id: 'T1' }],
+      logins: [
+        { where: 'The app', user: 'admin@example.test', password: 'Flow-test-1!', role: 'Admin', made_by: 'seeded' },
+        { where: 'The app', user: 'member@example.test', password: 'pw2', made_by: 'T2', note: 'Invited by the admin' }
+      ],
+      values: [{ label: 'Workspace', value: 'Acme test', used_in: ['T1', 'T2'], note: 'Pick it after signing in' }]
+    }))
+    expect(a.logins).toEqual([
+      { where: 'The app', user: 'admin@example.test', password: 'Flow-test-1!', role: 'Admin', madeBy: 'seeded', note: null },
+      { where: 'The app', user: 'member@example.test', password: 'pw2', role: null, madeBy: 'T2', note: 'Invited by the admin' }
+    ])
+    expect(a.values).toEqual([{ label: 'Workspace', value: 'Acme test', usedIn: ['T1', 'T2'], note: 'Pick it after signing in' }])
+    expect(hasTestAccess(a)).toBe(true)
+  })
+
+  it('has nothing for a report without them, an unreadable block, or no report', () => {
+    for (const r of [report({ report: 'test-report', scenarios: [] }), '# Tests\n\n```json\n{"logins": [\n```\n', '# Tests, no block', '', null, undefined,
+      report([{ user: 'a' }]), report('logins')]) {
+      expect(testAccess(r)).toEqual({ logins: [], values: [] })
+      expect(hasTestAccess(testAccess(r))).toBe(false)
+    }
+  })
+
+  it('reads only the last block, and only a fence that starts its line', () => {
+    const md = `${report({ logins: [{ user: 'old', password: 'x' }] })}\n+\`\`\`json\n{"logins": [{"user": "quoted"}]}\n\`\`\`\n\n${report({ logins: [{ user: 'new', password: 'y' }] })}`
+    expect(testAccess(md).logins.map((l) => l.user)).toEqual(['new'])
+    expect(lastJsonBlock('no block')).toBeNull()
+  })
+
+  it('drops rows of the wrong shape and keeps a login without a password', () => {
+    const a = testAccess(report({
+      logins: [null, 'admin', ['a'], { password: 'no user' }, { user: '  ' }, { user: 'link@example.test', where: 'The app' },
+        { user: 42, password: 1234, role: ['x'], made_by: {} }],
+      values: [{ label: 'No value' }, { value: 'no label' }, { label: 'Port', value: 3000, used_in: 'T1' }, { label: 'Code', value: 'ABC', used_in: ['T1', 7, null, ''] }]
+    }))
+    expect(a.logins).toEqual([
+      { where: 'The app', user: 'link@example.test', password: '', role: null, madeBy: null, note: null },
+      { where: '', user: '42', password: '1234', role: null, madeBy: null, note: null }
+    ])
+    expect(a.values).toEqual([
+      { label: 'Port', value: '3000', usedIn: [], note: null },
+      { label: 'Code', value: 'ABC', usedIn: ['T1', '7'], note: null }
+    ])
+  })
+
+  it('lists the same account once, and cuts a runaway list', () => {
+    const same = { where: 'The app', user: 'a@example.test', password: 'p' }
+    expect(testAccess(report({ logins: [same, same, { ...same, made_by: 'T3' }] })).logins).toHaveLength(1)
+    const many = Array.from({ length: 100 }, (_, i) => ({ user: `u${i}`, password: 'p' }))
+    expect(testAccess(report({ logins: many })).logins).toHaveLength(40)
+  })
+})
+
+describe('madeByWords and usedInWords', () => {
+  const scenarios = [{ id: 'T1', name: 'An admin exports members' }, { id: 'T2' }]
+
+  it('names the test that made an account, or the seed data', () => {
+    expect(madeByWords('T1', scenarios)).toBe('Made by the test “An admin exports members”')
+    expect(madeByWords('T2', scenarios)).toBe('Made by test T2')
+    expect(madeByWords('T9', null)).toBe('Made by test T9')
+    expect(madeByWords('seeded', scenarios)).toBe("Comes with the app's seed data")
+    expect(madeByWords(null, scenarios)).toBeNull()
+  })
+
+  it('names the tests a value was used in', () => {
+    expect(usedInWords([], scenarios)).toBeNull()
+    expect(usedInWords(['T1'], scenarios)).toBe('Used in “An admin exports members”')
+    expect(usedInWords(['T1', 'T2', 'T3'], scenarios)).toBe('Used in “An admin exports members”, test T2 and test T3')
+  })
+})

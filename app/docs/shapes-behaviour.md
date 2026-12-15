@@ -1,0 +1,79 @@
+# Behaviour data shapes (D2, as of fe330cc)
+
+The behaviour-engine track reported these shapes, and the Behaviour view, record track and record app track
+build on them. The source is `bin/flow`'s DocBuilder, plus the walkthrough-doc, plan-task and implement-plan
+skills.
+
+## walkthrough.json `sections`
+
+`sections` holds the parts in this order: surface, flows, rules, feel, risk, raise.
+- Each part is `{id, title, md, raw, check, data}`. `md` never contains the JSON block; `raw` does.
+- `data` is null for risk and raise, and for any part written before D2.
+- When there was no test pass, feel's `data` is null and its `md` is "".
+
+```
+surface.data = {part:"surface", summary,
+ inventory:[{id:"I1", surface, kind: endpoint|field|cli|terraform|sdk|webhook|event|audit|screen|email|config|operator,
+             change: new|changed|removed, what, why, who, public: bool}],
+ screens:[{id:"S1", journey, screen, change, what, states:[default|empty|loading|error|no permission|after],
+           criteria:["A1"], shots:[{shot:"test-shots/..png", caption, state}]}],   // flow fills shots from illustrations
+ contracts:[{id:"C1", kind: http|cli|terraform|sdk|webhook|event|crd, change, method (null if not http),
+             path (command/resource/event when not http), request, response, errors:[{status, when}], who,
+             fields_by_role:[{field, roles}], sibling:{name, shape, differences:[..]}|null,
+             before:{request, response, errors}|null}],
+ existing_users:[{id:"U1", situation, before, after}],
+ outputs:[{id:"O1", kind, name, sample}]}
+
+flows.data = {part:"flows",
+ journeys:[{id:"J1", title, statement, before|null, after, criteria:[..]}],
+ decisions:[{id:"DC1", choice, instead_of, why, precedent, about:["J1"]}]}
+
+rules.data = {part:"rules", summary:"2 new, 1 changed: ...",
+ rules:[{id:"R1", kind: permission|limit|validation|default|state|invariant|contract,
+         change: new|changed|removed|kept, statement, before|null, after|null,
+         evidence:{scenarios:["T3"], refs:["path:line"]}, criteria:["A2"]}],
+ permissions:{roles:[..], rows:[{action, cells:{role: "yes"|"no (was yes)"}}]}|null,
+ states:[{id:"ST1", thing, diagram: mermaid stateDiagram-v2 text|null, moves:[{move, when, before}]}]}
+
+feel.data = {part:"feel", summary,                       // written after the test pass, rewritten when it changes
+ waits:[{id:"FW1", step, ms, shows, scenario:"T1", slow: bool, criteria:[..]}],
+ states:[{id:"FS1", state, where, shows, scenario:"T2"|null (null = not met in the test pass), criteria:[..]}],
+ copy:[{id:"FC1", where, text}]}
+```
+
+## Tests
+
+`walkthrough.json` `tests[]` and status `test.scenarios[]` also carry:
+- `steps: [{name, ms|null}]`
+- `states_seen: [..]`
+- `question`: behaves|looks|feels|rules
+- `proves: ["A1"]`: the report's own value, else the plan scenario's.
+
+## Plan (status.plan)
+
+- `acceptance_criteria` stays a list of strings.
+- `criteria: [{id:"A1", text, question|null}]`.
+- `questions: {behaves|looks|feels|rules: {intended, criteria:[A ids], scenarios:[T ids]}}`, or null for older
+  plans.
+- `scenarios[]` gain `question` and `proves`.
+
+## Findings (status findings.open / folded / stale)
+
+- `question`: behaves|looks|feels|rules. It is absent when the finding is about the code alone.
+- `failure_scenario`: one sentence. Where the confirmation and the review differ, the confirmation's values
+  win.
+- A failing test scenario gets `question` "behaves" (or its plan scenario's question) and `failure_scenario`
+  "<did>: expected <x>, but <y>."
+
+## Ids (per task, stable)
+
+- Plan: criteria `A1..`, scenarios `T1..` (with `proves: [A ids]`), decisions `Q1..`.
+- Test-pass scenarios: `T` ids (the plan's own) and `X1..` (added), each with `proves`.
+- Walkthrough: `J`, `DC`, `I`, `S`, `C`, `U`, `O`, `R`, `ST`, `FW`, `FS`, `FC`, each numbered from 1.
+- Findings: the existing `key` (`ID@hash`).
+
+How ids stay stable:
+- Skills keep an item's id across revisions, trims and follow-up edits, and never reuse a dropped id.
+- A part rewritten for newer code is shown the earlier walkthrough.json so it can reuse ids.
+- Rules link to evidence through `evidence.scenarios`. Built items link back to intended ones through
+  `criteria`.

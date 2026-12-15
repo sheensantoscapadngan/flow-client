@@ -1,0 +1,88 @@
+# Writing rules
+
+These rules apply to everything Flow writes for a person to read. That includes the walkthrough, plans, findings,
+review comments, PR drafts, decisions, behaviours and record entries. They come from the writing rules of
+ASD-STE100 Simplified Technical English. They do not use its aerospace dictionary, which is too narrow for software.
+
+`lib/flowwriting.py` checks the rules it can count. After a writer finishes, Flow gives the writer one revision pass
+with what the check flagged. A second miss shows as a note. It never blocks the work.
+
+These rules are the base. The review-writing skill's step 5 has the longer list of what makes a sentence hard to
+read. That list applies here too. The app's copy rules in `app/docs/design.md` §10 are the same rules applied to
+labels and placeholders.
+
+## Sentences
+
+- **One topic per sentence.** Split a sentence that joins two facts with "and", ";" or a comma.
+  - Not: "The export runs in the background and the admin gets a link that works for 24 hours."
+  - Write: "The export runs in the background. The admin gets a link. The link works for 24 hours."
+- **Keep sentences short.** A step has at most 20 words. A description has at most 25 words.
+- **Use active voice and present tense.** Name who or what acts.
+  - Not: "The header is dropped on cross-origin redirects."
+  - Write: "httpx drops the header on a redirect to another origin."
+- **One instruction per sentence, with the action first.**
+  - Not: "To check it, you should open the Members page and click Export CSV."
+  - Write: "Open the Members page. Click **Export CSV**."
+- **Do not stack nouns.** At most three nouns in a row. Use "of", or a possessive, to break the stack.
+  - Not: "sign-up form name field validation message"
+  - Write: "the message under the sign-up form's name field"
+- **Use a verb, not an -ing noun, where a verb works.**
+  - Not: "Handling of retries is done by the queue."
+  - Write: "The queue retries the request."
+- **Say what happens, not what a thing "allows" or "enables".**
+  - Not: "This enables admins to export members."
+  - Write: "Admins can export members."
+
+## Words
+
+- **Use the same word for the same thing every time.** Do not change words for variety. A reader thinks two words
+  mean two things. The glossary below gives Flow's own words.
+- **Write numbers and names exactly as the screen shows them.** Use "Organization name is required", not "a
+  required-field message". Use "24 hours", not "a day". Use **Export CSV** for a button. Give the label exactly as
+  shown.
+- **Keep code out of prose that the app shows as plain text.** A behaviour, a title, a finding's sentence, a chip or
+  a reason renders without code formatting. Do not put backticks, file paths, function names or engine ids (`A1`,
+  `T3`, `FS13`, `DC5`, `Q1:`, `test:T1`) in it. Say what the code does instead. A walkthrough paragraph renders
+  code formatting, so a path or a name in backticks is fine there.
+
+## Words to leave out
+
+Each of these words hides what happens. Use the plain word after the arrow, or say the specific thing.
+
+- `various`, `several different` → name them, or give the number
+- `properly`, `correctly`, `appropriately` → say what correct is: "returns 404"
+- `leverage`, `utilize` → use
+- `ensure` → say what checks or makes it so: "the form checks that…"
+- `robust` → say what it survives: "retries three times"
+- `seamless`, `seamlessly` → leave it out
+- `facilitate` → help, or say what happens
+- `comprehensive` → say what it covers
+- `streamline` → say what got shorter
+- `simply` → leave it out
+- `in order to` → to
+- `it's important to note that`, `note that` → leave it out
+- `a wide range of` → name them
+
+## Glossary
+
+Each term has one meaning. Use the term, not the words in the last column. The check flags a text that uses a term
+and one of its other words together.
+
+| Term | Means | Not |
+|---|---|---|
+| card | One piece of work in Flow, from the plan to the PR, or one PR you review. | task |
+| behaviour | One thing the change makes the product do, that a person can see or check. | criterion, behavior |
+| decision | A choice a person made, with its reason. | |
+| evidence | What shows that a behaviour holds: a test, a check against the code, CI, or what you saw. | |
+| proven | Every piece of evidence for the behaviour holds and is current. | verified |
+| out of date | Evidence from before the code last changed. | stale |
+| finding | A problem that a review found in a change. | candidate |
+| review | Flow's check of a change, or a card for someone else's PR. | |
+| walkthrough | The page that explains a change to a reviewer. | write-up |
+| slot | One running copy of a card's app on a machine. | sandbox |
+| stack | How a repository's app runs: its services, data stores and mocks. | |
+| mock | A stand-in for an outside service that the app cannot reach on a machine. | stub |
+| machine | A computer that runs Flow's work: This Mac, or another one. | box |
+| record | What a repository's cards decided, built and proved. | |
+| repository | A Git repository. | repo |
+| folder | A folder on disk. | directory |

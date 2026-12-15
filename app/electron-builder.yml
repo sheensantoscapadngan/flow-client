@@ -1,0 +1,44 @@
+# Packaging for macOS: a Flow.app for Apple silicon and Intel, built into release/, each also zipped with a blockmap and
+# described in latest-mac.yml, which is what Flow's updater reads (design.md section 35). `npm run package` leaves it
+# unsigned (no Developer ID needed; see README for opening it on another Mac); `npm run package:signed` signs it with
+# this Mac's Developer ID Application certificate under the hardened runtime and, given a notary login, notarizes it
+# (scripts/package-signed.mjs); `npm run release` does that and publishes it as a GitHub Release (scripts/release.mjs).
+# Nothing here publishes by itself: every build passes --publish never, and only release.mjs uploads.
+appId: dev.flow.desktop
+productName: Flow
+copyright: Flow
+directories:
+  output: release
+files:
+  - out/**
+  - fixtures/**
+  - package.json
+asar: true
+extraResources:
+  - from: resources/askpass.sh
+    to: askpass.sh
+  # Flow itself, at the commit the app is built from (scripts/bundle-engine.mjs; design.md section 9, step 1).
+  - from: build/engine
+    to: flow
+    filter: ['**/*', '.bundled']
+mac:
+  category: public.app-category.developer-tools
+  icon: build/icon.icns # from build/icon/icon.svg: node scripts/make-icon.mjs
+  # Signed only by package:signed: `package` turns off finding a certificate (CSC_IDENTITY_AUTO_DISCOVERY=false).
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  # The zip is what Squirrel.Mac installs an update from. Both arches in one run share one latest-mac.yml, and the
+  # updater picks the file with arm64 in its name on Apple silicon.
+  target:
+    - target: zip
+      arch: [arm64, x64]
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  darkModeSupport: true
+# Where Flow looks for updates (electron-updater, src/main/autoupdate.ts): the public repository's GitHub Releases,
+# the newest one that is not a draft or prerelease. electron-builder writes it into the app as app-update.yml.
+publish:
+  provider: github
+  owner: sheensantoscapadngan
+  repo: flow-client
+  releaseType: release

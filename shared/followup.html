@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<script data-flow-vendor="marked.min.js"></script>
+<style>
+:root {
+  --bg: #ffffff; --panel: #f6f8fa; --text: #1f2328; --muted: #59636e; --border: #d1d9e0;
+  --accent: #0969da; --code-bg: #f6f8fa;
+  --high: #cf222e; --medium: #bc4c00; --low: #6e7781; --pass: #1a7f37; --unsure: #8250df;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117; --panel: #151b23; --text: #e6edf3; --muted: #9198a1; --border: #3d444d;
+    --accent: #4493f8; --code-bg: #151b23;
+    --high: #f85149; --medium: #db6d28; --low: #9198a1; --pass: #3fb950; --unsure: #ab7df8;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+a { color: var(--accent); }
+nav { position: fixed; top: 0; left: 0; bottom: 0; width: 270px; overflow-y: auto; padding: 20px 16px;
+  border-right: 1px solid var(--border); background: var(--panel); font-size: 13px; }
+nav .title { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+nav .sub { color: var(--muted); margin-bottom: 16px; }
+nav ol { list-style: none; padding: 0; margin: 0; }
+nav li a { display: block; padding: 4px 8px; border-radius: 6px; color: var(--text); text-decoration: none; }
+nav li a:hover { background: var(--border); }
+nav li a.active { background: var(--accent); color: #fff; }
+nav .count { float: right; color: var(--muted); font-size: 12px; }
+nav li a.active .count { color: #fff; }
+main { margin-left: 270px; padding: 32px 48px 120px; max-width: 1120px; }
+header h1 { font-size: 26px; margin: 0 0 4px; }
+header .meta { color: var(--muted); margin-bottom: 8px; }
+section { border-top: 1px solid var(--border); padding-top: 24px; margin-top: 32px; scroll-margin-top: 16px; }
+section > h2 { font-size: 21px; margin: 0 0 4px; }
+.ref { display: inline-block; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--accent);
+  text-decoration: none; white-space: nowrap; vertical-align: 1px; }
+.ref::before { content: "</> "; color: var(--muted); }
+a.ref:hover { border-color: var(--accent); }
+h3 { font-size: 17px; margin-top: 28px; }
+pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px;
+  overflow-x: auto; font-size: 13px; line-height: 1.45; }
+pre code.hljs { background: transparent; padding: 0; }
+code { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+:not(pre) > code { background: var(--code-bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; }
+table { border-collapse: collapse; margin: 12px 0; display: block; overflow-x: auto; }
+th, td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: var(--panel); }
+figure { margin: 16px 0; }
+figure img { display: block; max-width: 100%; border: 1px solid var(--border); border-radius: 6px; }
+figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; }
+img.thumb { height: 56px; margin: 6px 6px 0 0; border: 1px solid var(--border); border-radius: 4px; vertical-align: top; }
+.check.unchecked { font-size: 13px; color: var(--medium); margin: 0 0 12px; }
+.unconfirmed { color: var(--medium); font-style: italic; }
+del, .del-block { background: color-mix(in srgb, var(--high) 16%, transparent); text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--high) 70%, transparent); }
+ins, .ins-block { background: color-mix(in srgb, var(--pass) 18%, transparent); text-decoration: none; }
+.del-block, .ins-block { border-radius: 6px; padding: 2px 10px; margin: 8px 0; }
+.del-block { border-left: 3px solid var(--high); } .ins-block { border-left: 3px solid var(--pass); }
+.chg { border-left: 3px solid var(--medium); padding-left: 10px; margin: 8px 0; }
+.cause, .nochange { font-size: 13px; color: var(--muted); margin: 0 0 12px; }
+.changes-toggle { display: flex; gap: 12px; align-items: center; font-size: 13px; padding: 8px 12px; margin: 0 0 16px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+body.clean .v-diff, body.clean .v-diff-only { display: none; }
+body:not(.clean) .v-clean { display: none; }
+.point { border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; margin: 12px 0; scroll-margin-top: 16px; }
+.point h4 { margin: 0 0 6px; font-size: 15px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.badge { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
+.badge.open, .badge.reopened { color: var(--high); } .badge.partly { color: var(--medium); }
+.badge.pushed-back { color: var(--unsure); } .badge.addressed { color: var(--pass); }
+.mine { color: var(--muted); font-size: 14px; border-left: 3px solid var(--border); padding-left: 10px; margin: 8px 0; }
+.meta2 { color: var(--muted); font-size: 13px; }
+details > summary { cursor: pointer; }
+.mermaid { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 12px; overflow-x: auto; }
+.res.pass { color: var(--pass); } .res.fail { color: var(--high); } .res.other { color: var(--medium); }
+.muted { color: var(--muted); }
+@media (max-width: 900px) {
+  nav { position: static; width: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  main { margin-left: 0; padding: 20px 16px 80px; }
+}
+</style>
+</head>
+<body>
+<nav id="nav"></nav>
+<main id="main"></main>
+<script type="application/json" id="fu-data">__DATA__</script>
+<script>
+/*__SAFE_HTML__*/
+const data = JSON.parse(document.getElementById("fu-data").textContent);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+marked.setOptions({ gfm: true, headerIds: false, mangle: false });
+const md = s => safeHtml(marked.parse(s || ""));
+function followupHtml(f) {
+  const titles = Object.fromEntries([["overview", "Overview"], ["testing", "Test it yourself"]].concat(
+    (data.sections || []).map(c => [c.id, c.title]), data.chapters.map((c, i) => [c.id, `${i + 1}. ${c.title}`])));
+  const last = p => (p.history || []).slice(-1)[0];
+  const labels = { open: "Not addressed", partly: "Partly addressed", reopened: "Reopened", "pushed-back": "Pushed back", addressed: "Addressed" };
+  const card = p => {
+    const h = last(p);
+    const where = p.file ? ` <code>${esc(p.file)}${p.line ? ":" + p.line : ""}</code>` : "";
+    const parts = h && (h.parts || []).length ? `<p class="meta2">In the walkthrough: ${h.parts.map(k =>
+      `<a href="../walkthrough.html?v=${data.round + 1}#${encodeURIComponent(k)}">${esc(titles[k] || k)}</a>`).join(", ")}</p>` : "";
+    const now = h ? md(h.what_changed || "") + (h.reason ? `<p><strong>Why:</strong> ${esc(h.reason)}</p>` : "") +
+      ((h.refs || []).length ? `<p>${h.refs.map(r => `<code>${esc(r)}</code>`).join(" ")}</p>` : "")
+      : `<p class="meta2">Not assessed yet.</p>`;
+    return `<div class="point" id="fu-${esc(p.id)}"><h4><span class="badge ${esc(p.status)}">${esc(labels[p.status] || p.status)}</span>` +
+      `${esc(p.id)}${where}<span class="meta2">${p.raised ? `raised in round ${p.raised}` : "raised in your review"}</span></h4>` +
+      `<div class="mine">${md(p.body)}</div>${now}${parts}</div>`;
+  };
+  const needs = f.points.filter(p => ["open", "partly", "reopened", "pushed-back"].includes(p.status))
+    .sort((a, b) => (a.status === "pushed-back") - (b.status === "pushed-back") || (a.raised || 0) - (b.raised || 0));
+  const now = f.points.filter(p => p.status === "addressed" && (last(p) || {}).round === f.round);
+  const earlier = f.points.filter(p => p.status === "addressed" && (last(p) || {}).round !== f.round);
+  let html = `<h2>Follow-up round ${f.round}</h2><p>${needs.length ? `${needs.length} point${needs.length === 1 ? " needs" : "s need"} you.`
+    : "Every point you raised is addressed."} ${now.length} addressed this round, ${earlier.length} settled earlier, ` +
+    `${f.other.length} other change${f.other.length === 1 ? "" : "s"}. Walkthrough v${f.round + 1} shows the code after this round.</p>`;
+  if (needs.length) html += `<h3>Needs you</h3>` + needs.map(card).join("");
+  if (now.length) html += `<h3>Addressed this round</h3>` + now.map(card).join("");
+  if (f.other.length) html += `<h3>Other changes this round</h3><p class="meta2">Not tied to your comments.</p>` +
+    f.other.map(o => `<div class="point">${md(o.summary)}` + (o.concern ? `<p><strong>Worth a look:</strong> ${esc(o.concern)}</p>` : "") +
+      ((o.refs || []).length ? `<p>${o.refs.map(r => `<code>${esc(r)}</code>`).join(" ")}</p>` : "") + `</div>`).join("");
+  if (earlier.length) html += `<h3>Settled earlier</h3><details><summary>${earlier.length} point${earlier.length === 1 ? "" : "s"} ` +
+    `addressed in earlier rounds and unchanged since</summary>${earlier.map(card).join("")}</details>`;
+  return { html, needs: needs.length };
+}
+
+
+const f = followupHtml(data);
+const sevOrder = { high: 0, medium: 1, low: 2 };
+const found = (data.findings || []).slice().sort((a, b) => (sevOrder[a.severity] ?? 3) - (sevOrder[b.severity] ?? 3));
+const reviewNote = data.reviewError
+  ? `<p class="meta2"><strong>Some of this round's reviews did not finish</strong>, so the findings below may be ` +
+    `incomplete. <code>flow followup --force</code> runs the round again.</p><pre>${esc(data.reviewError)}</pre>`
+  : "";
+const findingsHtml = reviewNote && !found.length
+  ? `<h3>New findings in this round</h3>${reviewNote}<p class="meta2">The reviews that finished found nothing new.</p>`
+  : found.length ? `<h3>New findings in this round</h3>${reviewNote}<p class="meta2">The reviews ran on this round's changes only, and each ` +
+    `finding was checked against the code. To raise one: <code>flow triage --since ${esc(data.reviewSince)}</code>, then ` +
+    `<code>flow comments --since ${esc(data.reviewSince)}</code>.</p>` + found.map(x => `<div class="point">` +
+    `<h4><span class="badge ${x.severity === "high" ? "open" : x.severity === "medium" ? "partly" : "addressed"}">${esc(x.confirmation_verdict === "unsure" ? "unsure" : x.severity)}</span>` +
+    `${esc(x.id)}${x.file ? ` <code>${esc(x.file)}${x.line ? ":" + x.line : ""}</code>` : ""}</h4><p><strong>${esc(x.title)}</strong></p>` +
+    (x.problem ? md(x.problem) : "") + (x.fix ? `<p><strong>Fix:</strong> ${esc(x.fix)}</p>` : "") + `</div>`).join("")
+  : `<h3>New findings in this round</h3><p class="meta2">The reviews found nothing new in this round's changes.</p>`;
+document.getElementById("main").innerHTML = `<section id="top"><header><h1>Follow-up round ${data.round}</h1><div class="meta">` +
+  `${esc(data.title)}${safeUrl(data.url) ? ` · <a href="${esc(data.url)}">${esc(data.url)}</a>` : ""} · written ${esc(data.generated)}</div></header>` +
+  f.html.replace(/^<h2>[^<]*<\/h2>/, "") + findingsHtml + `</section>`;
+document.getElementById("nav").innerHTML = `<div class="title">${esc(data.title)}</div><div class="sub">Follow-up round ${data.round}</div><ol>` +
+  `<li><a href="../walkthrough.html?v=${data.round + 1}">Walkthrough v${data.round + 1}</a></li>` +
+  data.chapters.map((c, i) => `<li><a href="../walkthrough.html?v=${data.round + 1}#${esc(c.id)}">${i + 1}. ${esc(c.title)}</a></li>`).join("") + "</ol>" +
+  `<div class="sub" style="margin-top:16px">Follow-ups</div><ol>` +
+  data.pages.map(p => `<li><a href="${esc(p.href)}"${p.round === data.round ? ' class="active"' : ""}>Round ${p.round}${p.needs ? `<span class="count">${p.needs} open</span>` : ""}</a></li>`).join("") + "</ol>";
+const files = new Set(data.files);
+const linkBases = data.linkBases || {};
+const resolve = name => files.has(name) ? name : (c => c.length === 1 ? c[0] : null)(data.files.filter(f => f.endsWith("/" + name)));
+// `name:path:line` is a file in a linked repository; anything else is this repository's `path:line`.
+function refOf(text) {
+  const linkedRef = text.match(/^([\w.-]+):([\w.@\/\[\]$-]+?)(?::(\d+)(?:-(\d+))?)?$/);
+  if (linkedRef && linkedRef[1] in linkBases) {
+    const want = linkedRef[1] + ":" + linkedRef[2];
+    const path = files.has(want) ? want : (c => c.length === 1 ? c[0] : null)(
+      data.files.filter(f => f.startsWith(linkedRef[1] + ":") && f.endsWith("/" + linkedRef[2])));
+    return path && { repo: linkedRef[1], path: path.slice(linkedRef[1].length + 1), l1: linkedRef[3], l2: linkedRef[4] };
+  }
+  const m = text.match(/^([\w.@\/\[\]$-]+?)(?::(\d+)(?:-(\d+))?)?$/);
+  const path = m && resolve(m[1]);
+  return path && !path.includes(":") && { repo: "", path, l1: m[2], l2: m[3] };
+}
+document.querySelectorAll("main :not(pre) > code").forEach(el => {
+  const r = refOf(el.textContent.trim());
+  if (!r) return;
+  const lines = r.l1 ? ":" + r.l1 + (r.l2 ? "-" + r.l2 : "") : "";
+  const base = r.repo ? linkBases[r.repo] : (data.linkBase || data.localBase);
+  const ref = document.createElement(base ? "a" : "span");
+  ref.className = "ref";
+  ref.title = (r.repo ? r.repo + ":" : "") + r.path + lines;
+  ref.textContent = (r.repo ? r.repo + ": " : "") + r.path.split("/").pop() + lines;
+  if (base) {
+    ref.href = base + r.path + (base.startsWith("https://github.com/") && r.l1 ? `#L${r.l1}` + (r.l2 ? `-L${r.l2}` : "") : "");
+    ref.target = "_blank";
+  }
+  el.replaceWith(ref);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<link rel="stylesheet" data-flow-vendor="highlight-github.min.css" media="(prefers-color-scheme: light)">
+<link rel="stylesheet" data-flow-vendor="highlight-github-dark.min.css" media="(prefers-color-scheme: dark)">
+<script data-flow-vendor="marked.min.js"></script>
+<script data-flow-vendor="highlight.min.js"></script>
+<script data-flow-vendor="mermaid.min.js"></script>
+<style>
+:root {
+  --bg: #ffffff; --panel: #f6f8fa; --text: #1f2328; --muted: #59636e; --border: #d1d9e0;
+  --accent: #0969da; --code-bg: #f6f8fa;
+  --high: #cf222e; --medium: #bc4c00; --low: #6e7781; --pass: #1a7f37; --unsure: #8250df;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117; --panel: #151b23; --text: #e6edf3; --muted: #9198a1; --border: #3d444d;
+    --accent: #4493f8; --code-bg: #151b23;
+    --high: #f85149; --medium: #db6d28; --low: #9198a1; --pass: #3fb950; --unsure: #ab7df8;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+a { color: var(--accent); }
+nav { position: fixed; top: 0; left: 0; bottom: 0; width: 270px; overflow-y: auto; padding: 20px 16px;
+  border-right: 1px solid var(--border); background: var(--panel); font-size: 13px; }
+nav .title { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+nav .sub { color: var(--muted); margin-bottom: 16px; }
+nav ol { list-style: none; padding: 0; margin: 0; }
+nav li a { display: block; padding: 4px 8px; border-radius: 6px; color: var(--text); text-decoration: none; }
+nav li a:hover { background: var(--border); }
+nav li a.active { background: var(--accent); color: #fff; }
+nav .count { float: right; color: var(--muted); font-size: 12px; }
+nav li a.active .count { color: #fff; }
+main { margin-left: 270px; padding: 32px 48px 120px; max-width: 1120px; }
+header h1 { font-size: 26px; margin: 0 0 4px; }
+header .meta { color: var(--muted); margin-bottom: 8px; }
+section { border-top: 1px solid var(--border); padding-top: 24px; margin-top: 32px; scroll-margin-top: 16px; }
+section > h2 { font-size: 21px; margin: 0 0 4px; }
+.ref { display: inline-block; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--accent);
+  text-decoration: none; white-space: nowrap; vertical-align: 1px; }
+.ref::before { content: "</> "; color: var(--muted); }
+a.ref:hover { border-color: var(--accent); }
+h3 { font-size: 17px; margin-top: 28px; }
+pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px;
+  overflow-x: auto; font-size: 13px; line-height: 1.45; }
+pre code.hljs { background: transparent; padding: 0; }
+code { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+:not(pre) > code { background: var(--code-bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; }
+table { border-collapse: collapse; margin: 12px 0; display: block; overflow-x: auto; }
+th, td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: var(--panel); }
+figure { margin: 16px 0; }
+figure img, figure video { display: block; max-width: 100%; border: 1px solid var(--border); border-radius: 6px; }
+figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; }
+img.thumb { height: 56px; margin: 6px 6px 0 0; border: 1px solid var(--border); border-radius: 4px; vertical-align: top; }
+.check.unchecked { font-size: 13px; color: var(--medium); margin: 0 0 12px; }
+.unconfirmed { color: var(--medium); font-style: italic; }
+.since-box { border: 1px solid var(--medium); border-radius: 8px; padding: 8px 14px; margin: 0 0 16px; font-size: 14px; }
+.since-box strong { display: block; margin-bottom: 4px; }
+.since-box ul { margin: 0; padding-left: 20px; }
+.changes-toggle { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 13px; padding: 8px 12px;
+  margin: 0 0 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.point { border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; margin: 12px 0; scroll-margin-top: 16px; }
+.point h4 { margin: 0 0 6px; font-size: 15px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.badge { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
+.badge.open, .badge.reopened { color: var(--high); } .badge.partly { color: var(--medium); }
+.badge.pushed-back { color: var(--unsure); } .badge.addressed { color: var(--pass); }
+.mine { color: var(--muted); font-size: 14px; border-left: 3px solid var(--border); padding-left: 10px; margin: 8px 0; }
+.meta2 { color: var(--muted); font-size: 13px; }
+details > summary { cursor: pointer; }
+blockquote { margin: 12px 0; padding: 6px 14px; border-left: 4px solid var(--medium); background: var(--panel); border-radius: 0 6px 6px 0; }
+nav .group { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; margin: 14px 8px 4px; }
+.reference-note { color: var(--muted); font-size: 14px; margin: 0 0 8px; }
+details.chapter { border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px; margin: 8px 0; scroll-margin-top: 16px; }
+details.chapter > summary { font-weight: 600; }
+details.chapter[open] > summary { margin-bottom: 8px; }
+.verify td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.mermaid { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 12px; overflow-x: auto; }
+.res.pass { color: var(--pass); } .res.fail { color: var(--high); } .res.other { color: var(--medium); }
+.muted { color: var(--muted); }
+.answer { font-size: 16px; margin: 4px 0 8px; }
+h3.part-head { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
+  border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-top: 32px; }
+.part { scroll-margin-top: 16px; }
+.states { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 13px; }
+.state { border: 1px solid var(--border); border-radius: 999px; padding: 1px 10px; background: var(--panel); }
+td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+img.zoom, a.zoom-link img { cursor: zoom-in; }
+table.proof td:first-child { font-weight: 600; text-align: center; }
+#lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.88); display: none; align-items: center; justify-content: center;
+  flex-direction: column; gap: 8px; z-index: 100; cursor: zoom-out; padding: 24px; }
+#lightbox.open { display: flex; }
+#lightbox img { max-width: 100%; max-height: calc(100vh - 80px); border-radius: 6px; border: 1px solid var(--border); }
+#lightbox .cap { color: #c9d1d9; font-size: 13px; }
+@media (max-width: 900px) {
+  nav { position: static; width: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  main { margin-left: 0; padding: 20px 16px 80px; }
+}
+</style>
+</head>
+<body>
+<nav id="nav"></nav>
+<main id="main"></main>
+<script type="application/json" id="doc-data">__DATA__</script>
+<script>
+/*__SAFE_HTML__*/
+const data = JSON.parse(document.getElementById("doc-data").textContent);
+const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+marked.setOptions({ gfm: true, headerIds: false, mangle: false });
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const md = s => safeHtml(marked.parse(s || "")).split("(not confirmed in the code)").join('<span class="unconfirmed">(not confirmed in the code)</span>');
+const checkLine = c => c || !data.verify ? "" :
+  `<p class="check unchecked">This part could not be checked against the code. Treat its claims with care.</p>`;
+
+// Versions: v1 is the walkthrough as first written, and each follow-up round adds the next. Every version is
+// the complete text for the code at that point; the latest carries the screenshots.
+const versions = data.versions || [];
+const params = new URLSearchParams(location.search);
+const latest = versions.length ? versions[versions.length - 1].v : 0;
+const v = versions.length ? Math.min(Math.max(parseInt(params.get("v") || latest, 10) || latest, 1), latest) : 0;
+const ver = versions.find(x => x.v === v);
+const isLatest = !versions.length || v === latest;
+const textOf = (key, fallback) => isLatest || !ver ? fallback : (ver.parts[key] || "");
+const summaryOf = key => (ver && ver.summaries[key]) || [];
+const changedIn = key => ver && v > 1 && (summaryOf(key).length || (ver.added || []).includes(key));
+const bullets = items => `<ul>${items.map(x => `<li>${md(x).replace(/^<p>|<\/p>\s*$/g, "")}</li>`).join("")}</ul>`;
+function partBox(key) {
+  if (!changedIn(key)) return "";
+  const items = summaryOf(key);
+  const what = (ver.added || []).includes(key) ? `New in v${v}` : `Changed in v${v}`;
+  return `<div class="since-box"><strong>${what}</strong>${items.length ? bullets(items) : ""}</div>`;
+}
+const chapters = data.chapters.filter(c => isLatest || !ver || c.id in ver.parts);
+const docSections = (data.sections || []).filter(c => (isLatest || !ver) ? c.md : ver.parts[c.id]);
+const titleOf = key => key === "overview" ? "Overview" : key === "testing" ? "Test it yourself"
+  : (docSections.find(c => c.id === key) || {}).title
+  || ((i => i >= 0 ? `${i + 1}. ${chapters[i].title}` : key)(chapters.findIndex(c => c.id === key)));
+
+const sections = [];
+let versionBar = "";
+if (versions.length) {
+  const tabs = versions.map(x => x.v === v ? `<strong>v${x.v}</strong>` : `<a href="?v=${x.v}">v${x.v}</a>`).join(" · ");
+  const about = v === 1 ? "as first written, for the code you reviewed"
+    : `after follow-up round ${ver.round} (<a href="followup/round-${ver.round}.html">your points in round ${ver.round}</a>)`;
+  const keys = ["overview"].concat(docSections.map(c => c.id), chapters.map(c => c.id), ["testing"]).filter(changedIn);
+  versionBar = `<div class="changes-toggle"><span>Version: ${tabs}</span><span class="meta2">v${v}${isLatest && v > 1 ? " (latest)" : ""}, ${about}</span></div>` +
+    (keys.length ? `<div class="since-box"><strong>What changed in v${v}</strong>` + keys.map(k =>
+      `<p style="margin:6px 0 2px"><a href="#${esc(k)}">${esc(titleOf(k))}</a></p>` + (summaryOf(k).length ? bullets(summaryOf(k)) : "")).join("") + `</div>` : "");
+}
+sections.push({ id: "overview", nav: "Overview", count: changedIn("overview") ? `v${v}` : 0, html:
+  `<header><h1>${esc(data.title)}</h1><div class="meta">${esc(data.subtitle)}${safeUrl(data.url) ? ` · <a href="${esc(data.url)}">${esc(data.url)}</a>` : ""} · written ${esc(data.generated)}</div></header>` +
+  versionBar + checkLine(data.overviewCheck) + partBox("overview") + md(textOf("overview", data.overview)) });
+// The reading is ordered by the four questions every change is judged on: how it behaves, how it looks, how it
+// feels, and what its rules are; then Risks and Worth raising. Parts keep their own ids (#flows, #surface, #rules,
+// #feel), so links from the version box and the follow-up pages still land.
+const resClass = r => r === "pass" ? "pass" : r === "fail" ? "fail" : "other";
+const tests = isLatest ? data.tests || [] : [];
+const part = id => docSections.find(c => c.id === id);
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+// A Contract, Rules or Feel part ends with a JSON block for the app; the page shows only the Markdown. flow strips
+// it from the latest text, and an earlier version's text is stripped here.
+function stripData(text) {
+  const s = text || "", i = s.lastIndexOf("```json");
+  const m = i >= 0 && s.slice(i).match(/^```json[ \t]*\n([\s\S]*?)\n```\s*$/);
+  if (!m) return s;
+  try {
+    const d = JSON.parse(m[1]);
+    return d && typeof d === "object" && (d.part || d.inventory || d.journeys || d.rules || d.waits) ? s.slice(0, i).trimEnd() + "\n" : s;
+  } catch (e) { return s; }
+}
+const textFor = c => stripData(textOf(c.id, c.md));
+const head = (title, c) => `<h3 class="part-head">${esc(title)}</h3>` + (c ? checkLine(c.check) + partBox(c.id) : "");
+const answer = text => text ? `<p class="answer">${esc(text)}</p>` : "";
+// Rules and Feel open with their one-line answer to the question, so that line is the section's answer.
+const lead = html => html.replace(/^<p>/, '<p class="answer">');
+// The Contract part answers two questions: its Screens and Outputs show how the change looks, and the rest (the
+// inventory, the contracts, what changes for existing users) sits with the rules integrators build on. A part with
+// no such headings, written before the four questions, stays whole with the rules.
+function splitSurface(text) {
+  const code = text.match(/\n<details>\s*\n<summary>Where this is in the code<\/summary>[\s\S]*?<\/details>\s*$/);
+  const body = code ? text.slice(0, code.index) : text;
+  const looks = [], rest = [];
+  body.split(/\n(?=### )/).forEach((chunk, i) =>
+    (i > 0 || chunk.startsWith("### ")) && /^###\s*(\d+\.\s*)?(Screens|Outputs)\b/i.test(chunk) ? looks.push(chunk) : rest.push(chunk));
+  return { looks: looks.join("\n"), contracts: rest.join("\n") + (code ? code[0] : "") };
+}
+function question(id, nav, title, line, blocks) {
+  const html = blocks.filter(Boolean).join("");
+  if (!html) return;
+  const count = docSections.some(c => changedIn(c.id) && html.includes(`id="${c.id}"`)) ? `v${v}` : 0;
+  sections.push({ id, nav, count, html: `<h2>${esc(title)}</h2>` + answer(line) + html });
+}
+const surface = part("surface"), flows = part("flows"), rules = part("rules"), feel = part("feel");
+const split = surface ? splitSurface(textFor(surface)) : { looks: "", contracts: "" };
+const surfaceData = (isLatest && surface && surface.data) || null;
+let surfacePlaced = false;
+const surfaceBlock = (text, title) => {
+  if (!text.trim()) return "";
+  const first = !surfacePlaced;
+  surfacePlaced = true;
+  return `<div class="part" ${first ? 'id="surface"' : ""}>` + (title ? head(title, first ? surface : null) : first ? checkLine(surface.check) + partBox("surface") : "") + md(text) + "</div>";
+};
+
+// 1. How it behaves: the journeys and how the parts hand work to each other, then the proof.
+const passed = tests.filter(s => s.result === "pass").length, failed = tests.filter(s => s.result === "fail").length;
+const proof = tests.length ? `<div class="part" id="proof">` + head("Proof it works") +
+  `<p class="muted">The end-to-end test pass against this code, in a running app.</p>` +
+  `<table class="proof"><tr><th></th><th>Scenario</th><th>Done</th><th>Observed</th></tr>` +
+  tests.map(s => `<tr><td class="res ${resClass(s.result)}">${s.result === "pass" ? "✓" : esc(s.result)}</td>` +
+    `<td>${esc(s.name)}${s.note ? `<div class="muted">${esc(s.note)}</div>` : ""}</td><td>${esc(s.did || "")}</td>` +
+    `<td>${esc(s.actual || "")}${(s.screenshots || []).filter(p => safeUrl(p, true)).length ? `<div>${s.screenshots.filter(p => safeUrl(p, true)).map(p =>
+      `<img class="thumb zoom" src="${esc(p)}" alt="${esc(s.name)}" loading="lazy">`).join("")}</div>` : ""}</td></tr>`).join("") +
+  "</table></div>" : "";
+question("behaves", "Behaves", "How it behaves",
+  tests.length ? `${passed} of ${plural(tests.length, "scenario")} pass${failed ? `, ${failed} fail` : ""}.` : "",
+  [flows && `<div class="part" id="flows">` + head(flows.title, flows) + md(textFor(flows)) + "</div>", proof]);
+
+// 2. How it looks: every screen in its states, and every output, from the Contract part.
+const looksLine = surfaceData && Array.isArray(surfaceData.screens) ? [
+  surfaceData.screens.length && plural(surfaceData.screens.length, "screen"),
+  (surfaceData.outputs || []).length && plural(surfaceData.outputs.length, "output")].filter(Boolean).join(", ") : "";
+question("looks", "Looks", "How it looks", looksLine && looksLine + ".", [surfaceBlock(split.looks)]);
+
+// 3. How it feels: how long things take and what the user sees while waiting, failing, empty or not allowed, from
+// the test pass's timings and the states it met; the journeys as videos.
+const secs = ms => ms == null ? "not measured" : ms < 1000 ? `${Math.round(ms / 10) * 10} ms` : `${(ms / 1000).toFixed(1)} s`;
+const steps = s => (s.steps || []).filter(x => x && x.name);
+const timed = tests.filter(s => steps(s).length);
+const videos = tests.filter(s => s.video && safeUrl(s.video)).map(s => `<figure><video controls preload="metadata" src="${esc(s.video)}"></video>` +
+  `<figcaption>${esc(s.id)} ${esc(s.name)}: <span class="res ${resClass(s.result)}">${esc(s.result)}</span>` +
+  (steps(s).length ? ` · ${steps(s).map(x => `${esc(x.name)} ${secs(x.ms)}`).join(" · ")}` : "") + `</figcaption></figure>`).join("");
+const met = {};
+tests.forEach(s => (s.states_seen || []).forEach(st => { (met[st] = met[st] || []).push(s.id); }));
+const strip = Object.keys(met).length ? `<p class="states"><span class="muted">States the test pass met:</span> ` +
+  Object.keys(met).map(st => `<span class="state" title="${esc(met[st].join(", "))}">${esc(st)} <span class="muted">${esc(met[st].join(", "))}</span></span>`).join("") + "</p>" : "";
+const stepTable = timed.length ? `<details><summary>Details: every step the test pass timed</summary><table><tr><th>Scenario</th><th>Step</th><th>Took</th></tr>` +
+  timed.map(s => steps(s).map((x, i) => `<tr><td>${i ? "" : esc(s.id + " " + (s.name || ""))}</td><td>${esc(x.name)}</td><td class="num">${secs(x.ms)}</td></tr>`).join("")).join("") +
+  "</table></details>" : "";
+question("feels", "Feels", "How it feels", "",
+  [feel && `<div class="part" id="feel">` + checkLine(feel.check) + partBox("feel") + lead(md(textFor(feel))) + "</div>",
+   (videos || strip || stepTable) && `<div class="part" id="journeys">` + (feel ? head("The journeys") : "") + strip + videos + stepTable + "</div>"]);
+
+// 4. Its rules: what the system enforces, each before and after with its evidence, then the contracts integrators
+// build on, from the Contract part.
+question("rules-q", "Rules", "Its rules", "",
+  [rules && `<div class="part" id="rules">` + checkLine(rules.check) + partBox("rules") + lead(md(textFor(rules))) + "</div>",
+   surfaceBlock(split.contracts, surface && surface.title)]);
+
+// Then the risks and what is worth raising, each on its own, as before.
+docSections.filter(c => !["surface", "flows", "rules", "feel"].includes(c.id)).forEach(c => {
+  sections.push({ id: c.id, nav: c.title, count: changedIn(c.id) ? `v${v}` : 0, html:
+    `<h2>${esc(c.title)}</h2>` + checkLine(c.check) + partBox(c.id) + md(textFor(c)) });
+});
+
+// How the page itself was checked: each part against the code, and the agent reviews. It is the line between what
+// the page shows with evidence and what the reader takes on trust.
+const parts = [["overview", "Overview", data.overviewCheck]].concat(
+  docSections.map(c => [c.id, c.title, c.check]), chapters.map((c, i) => [c.id, `${i + 1}. ${c.title}`, c.check]),
+  data.testing ? [["testing", "Test it yourself", data.testingCheck]] : []);
+const checkRow = ([id, title, c]) => `<tr><td><a href="#${esc(id)}">${esc(title)}</a></td>` + (c
+  ? `<td class="num">${c.claims}</td><td class="num">${c.flagged}</td><td class="num">${c.disputed || 0}</td><td class="num">${c.unconfirmed}</td>`
+  : `<td colspan="4" class="res other">not checked</td>`) + "</tr>";
+const verified = (data.reviews ? `<p>Agent reviews: ${esc(data.reviews.summary)}. <a href="${esc(safeUrl(data.reviews.href))}">All findings</a></p>` : "") +
+  (data.verify && isLatest ? `<details><summary>The page against the code</summary><p class="muted">Claude wrote each part and Codex checked it against the code. Disputed points are marked where they appear; read those yourself.</p>` +
+  `<table class="verify"><tr><th>Part</th><th>Claims checked</th><th>Corrected</th><th>Disputed</th><th>Not confirmed</th></tr>${parts.map(checkRow).join("")}</table></details>` : "");
+if (verified) sections.push({ id: "verified", nav: "How this page was checked", html: `<h2>How this page was checked</h2>` + verified });
+
+// Reference: one closed card per area of the change, opened only to check a point. They are not reading, so they
+// stay out of the way of it; a link to a card (#G3) opens it.
+const firstRef = sections.length;
+if (chapters.length) sections.push({ id: "reference", nav: `Reference (${chapters.length} areas)`,
+  count: chapters.some(c => changedIn(c.id)) ? `v${v}` : 0, html: `<h2>Reference</h2>` +
+  `<p class="reference-note">One card per area of the change. Open one when you need to check a point or answer a specific question.</p>` +
+  chapters.map((c, i) => `<details class="chapter" id="${esc(c.id)}"><summary>${i + 1}. ${esc(c.title)}` +
+    (changedIn(c.id) ? ` <span class="meta2">changed in v${v}</span>` : "") + `</summary>` +
+    checkLine(c.check) + partBox(c.id) + md(textOf(c.id, c.md)) + `</details>`).join("") });
+const testing = textOf("testing", data.testing);
+if (testing) sections.push({ id: "testing", nav: "Test it yourself", count: changedIn("testing") ? `v${v}` : 0, html:
+  `<h2>Test it yourself</h2>` + checkLine(data.testingCheck) + partBox("testing") + md(testing) });
+document.getElementById("main").innerHTML = sections.map(s => `<section id="${esc(s.id)}">${s.html}</section>`).join("");
+const followupNav = (data.followupPages || []).length ? `<div class="sub" style="margin-top:16px">Follow-ups</div><ol>` +
+  data.followupPages.map(f => `<li><a href="${esc(f.href)}">Round ${f.round} → v${f.round + 1}${f.needs ? `<span class="count">${f.needs} open</span>` : ""}</a></li>`).join("") + "</ol>" : "";
+document.getElementById("nav").innerHTML = `<div class="title">${esc(data.title)}</div><div class="sub">${esc(data.subtitle)}</div><ol>` +
+  sections.map((s, i) => (i === firstRef && i < sections.length ? `</ol><div class="group">Reference</div><ol>` : "") +
+    `<li><a href="#${esc(s.id)}" data-id="${esc(s.id)}">${esc(s.nav)}${s.count ? `<span class="count">${s.count}</span>` : ""}</a></li>`).join("") + "</ol>" + followupNav;
+
+const files = new Set(data.files);
+const linkBases = data.linkBases || {};
+const resolve = name => files.has(name) ? name : (c => c.length === 1 ? c[0] : null)(data.files.filter(f => f.endsWith("/" + name)));
+// `name:path:line` is a file in a linked repository; anything else is this repository's `path:line`.
+function refOf(text) {
+  const linkedRef = text.match(/^([\w.-]+):([\w.@\/\[\]$-]+?)(?::(\d+)(?:-(\d+))?)?$/);
+  if (linkedRef && linkedRef[1] in linkBases) {
+    const want = linkedRef[1] + ":" + linkedRef[2];
+    const path = files.has(want) ? want : (c => c.length === 1 ? c[0] : null)(
+      data.files.filter(f => f.startsWith(linkedRef[1] + ":") && f.endsWith("/" + linkedRef[2])));
+    return path && { repo: linkedRef[1], path: path.slice(linkedRef[1].length + 1), l1: linkedRef[3], l2: linkedRef[4] };
+  }
+  const m = text.match(/^([\w.@\/\[\]$-]+?)(?::(\d+)(?:-(\d+))?)?$/);
+  const path = m && resolve(m[1]);
+  return path && !path.includes(":") && { repo: "", path, l1: m[2], l2: m[3] };
+}
+document.querySelectorAll("main :not(pre) > code").forEach(el => {
+  const r = refOf(el.textContent.trim());
+  if (!r) return;
+  const lines = r.l1 ? ":" + r.l1 + (r.l2 ? "-" + r.l2 : "") : "";
+  const base = r.repo ? linkBases[r.repo] : (data.linkBase || data.localBase);
+  const ref = document.createElement(base ? "a" : "span");
+  ref.className = "ref";
+  ref.title = (r.repo ? r.repo + ":" : "") + r.path + lines;
+  ref.textContent = (r.repo ? r.repo + ": " : "") + r.path.split("/").pop() + lines;
+  if (base) {
+    ref.href = base + r.path + (base.startsWith("https://github.com/") && r.l1 ? `#L${r.l1}` + (r.l2 ? `-L${r.l2}` : "") : "");
+    ref.target = "_blank";
+  }
+  el.replaceWith(ref);
+});
+document.querySelectorAll("main img:not(.thumb)").forEach(img => {
+  const fig = document.createElement("figure"), a = document.createElement("a");
+  a.href = img.getAttribute("src");
+  a.className = "zoom-link";
+  const holder = img.parentElement.tagName === "P" && img.parentElement.childNodes.length === 1 ? img.parentElement : img;
+  holder.replaceWith(fig);
+  img.loading = "lazy";
+  a.appendChild(img);
+  fig.appendChild(a);
+  if (img.alt) {
+    const cap = document.createElement("figcaption");
+    cap.textContent = img.alt;
+    fig.appendChild(cap);
+  }
+});
+document.querySelectorAll("pre code").forEach(el => {
+  if (el.classList.contains("language-mermaid")) {
+    const div = document.createElement("div");
+    div.className = "mermaid";
+    // A sequence diagram ends a statement at ";", so a semicolon in a message breaks the whole diagram.
+    div.textContent = /^\s*sequenceDiagram/.test(el.textContent) ? el.textContent.replace(/;/g, "#59;") : el.textContent;
+    el.parentElement.replaceWith(div);
+  } else {
+    hljs.highlightElement(el);
+  }
+});
+mermaid.initialize({ startOnLoad: false, theme: dark ? "dark" : "default", securityLevel: "strict" });
+// A diagram inside a closed card has no size to lay out in, so each card draws its own diagrams when it opens.
+const unrendered = root => [...root.querySelectorAll(".mermaid:not([data-processed])")];
+mermaid.run({ nodes: unrendered(document).filter(n => !n.closest("details:not([open])")) }).catch(() => {});
+document.querySelectorAll("details").forEach(d => d.addEventListener("toggle", () => {
+  if (d.open) mermaid.run({ nodes: unrendered(d).filter(n => !n.closest("details:not([open])")) }).catch(() => {});
+}));
+const openTarget = () => {
+  const el = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+  if (el && el.tagName === "DETAILS") { el.open = true; el.scrollIntoView(); }
+};
+window.addEventListener("hashchange", openTarget);
+openTarget();
+
+// Screenshots open full size over the page; a click anywhere or Esc closes it.
+const lightbox = document.createElement("div");
+lightbox.id = "lightbox";
+lightbox.innerHTML = `<img alt=""><div class="cap"></div>`;
+document.body.appendChild(lightbox);
+const openShot = (src, caption) => {
+  lightbox.querySelector("img").src = src;
+  lightbox.querySelector(".cap").textContent = caption || "";
+  lightbox.classList.add("open");
+};
+document.querySelectorAll("main a.zoom-link").forEach(a => a.addEventListener("click", e => {
+  e.preventDefault();
+  openShot(a.getAttribute("href"), (a.parentElement.querySelector("figcaption") || {}).textContent);
+}));
+document.querySelectorAll("main img.zoom").forEach(img => img.addEventListener("click", () => openShot(img.src, img.alt)));
+lightbox.addEventListener("click", () => lightbox.classList.remove("open"));
+document.addEventListener("keydown", e => { if (e.key === "Escape") lightbox.classList.remove("open"); });
+
+const links = [...document.querySelectorAll("nav a[data-id]")];
+const spy = new IntersectionObserver(entries => entries.forEach(e => {
+  if (!e.isIntersecting) return;
+  links.forEach(a => a.classList.toggle("active", a.dataset.id === e.target.id));
+}), { rootMargin: "0px 0px -70% 0px" });
+document.querySelectorAll("main section").forEach(s => spy.observe(s));
+</script>
+</body>
+</html>

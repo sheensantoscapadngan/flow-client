@@ -1,0 +1,350 @@
+// The renderer's only door to the app: named calls over IPC. No Node, no token, no file system.
+import type { MarkSet, ReadSeen } from '../shared/readmarks'
+import type { LanesPatch, LanesView } from '../shared/lanes'
+import type { UpdateView } from '../shared/update'
+import type { ModelsPatch, ModelsView } from '../shared/models'
+import type { Attachment } from '../shared/chat'
+import type { CardChat, ChatBrief, RepoChat } from '../shared/chats'
+import type { Connection, TicketLookup } from '../shared/tickets'
+import type { Branches, MyTickets, RepoSearch } from '../shared/repos'
+import { contextBridge, ipcRenderer } from 'electron'
+import type { BehaviourRead, CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
+import type { PatchEntry } from '../shared/diff'
+import type { RepliesPosted, RoundReply } from '../shared/rounds'
+import type { DecisionRequest, EvidenceRequest } from '../shared/record'
+import type { Draft, DraftAsk } from '../shared/draft'
+import type { CaseOp, CaseResult } from '../shared/tests'
+import type { StepMark, StepUnblock } from '../shared/step'
+import type { RetestAnswer, RetestQueue } from '../shared/retest'
+import type { AppAction, AppLine, AppState } from '../shared/browser'
+import type { TryAsk } from '../shared/tryit'
+import type { RemoteLogin, SetupLine, SetupState, SetupStepId } from '../shared/setup'
+import type { MachineEntry, Placement, QueuedCard } from '../shared/machines'
+import type { MockReport } from '../shared/mocks'
+import type { Glance, Inbox, InboxPreview } from '../shared/inbox'
+import type { MergeMethod, MergeReadiness } from '../shared/done'
+import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
+import type { ActionName, ActionOptions, BatchDecision, CardRequest, DecisionChoice, ReviewRequest, WaitingPr, FlowEvent, LiveFrame, LiveInput, LiveStatus, MachineInfo, PrAddition, OwnFinding, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
+
+type Result = { ok: boolean; error?: string }
+
+/** A call the main process answers as {ok, value} or {ok: false, error} (index.ts `polled`): the value, or that error thrown. */
+async function polled<T>(channel: string, ...args: unknown[]): Promise<T> {
+  const r = (await ipcRenderer.invoke(channel, ...args)) as { ok: boolean; value?: T; error?: string }
+  if (!r.ok) throw new Error(r.error ?? 'Flow did not answer.')
+  return r.value as T
+}
+
+const api = {
+  /** The app was replaced on disk while running (true once, then for good), and a restart into the new one. */
+  updated: {
+    state: (): Promise<boolean> => ipcRenderer.invoke('app-updated'),
+    on: (cb: (v: boolean) => void) => listen('app-updated', cb),
+    restart: (): Promise<void> => ipcRenderer.invoke('app-restart')
+  },
+  /** Flow updating itself (main/autoupdate.ts): where it stands, its changes, a check now, and Restart into it. */
+  update: {
+    state: (): Promise<UpdateView> => ipcRenderer.invoke('update-state'),
+    on: (cb: (v: UpdateView) => void) => listen('update-state', cb),
+    check: (): Promise<UpdateView> => ipcRenderer.invoke('update-check'),
+    restart: (): Promise<void> => ipcRenderer.invoke('update-restart')
+  },
+  /** `fresh`: check the Mac now rather than answer from the last half minute's check. */
+  machine: (fresh?: boolean): Promise<MachineInfo> => ipcRenderer.invoke('machine', fresh),
+  reconnect: (): Promise<MachineInfo> => ipcRenderer.invoke('reconnect'),
+  tasks: (): Promise<TaskSummary[]> => polled('tasks'),
+  task: (name: string): Promise<TaskStatus> => polled('task', name),
+  events: (name: string, after: number): Promise<FlowEvent[]> => polled('events', name, after),
+  /** After the Mac wakes, or a machine comes back: each card's events it missed (by key), and who didn't answer. */
+  onCaughtUp: (cb: (c: { cards: { task: string; events: FlowEvent[] }[]; unreachable: { machine: string; error: string }[] }) => void) =>
+    listen('caught-up', cb),
+  transcript: (name: string, session: string): Promise<StreamLine[]> => polled('transcript', name, session),
+  /** Sends a message with the attachments uploaded for it; `onLine` receives the turn as it streams. */
+  turn: (name: string, session: string, message: string, attachments: string[], onLine: (l: StreamLine) => void): Promise<Result> =>
+    streamed((id) => ipcRenderer.invoke('turn', id, name, session, message, attachments), onLine),
+  /** Interrupts the running turn; the next message resumes the session. */
+  stopTurn: (name: string, session: string): Promise<Result> => ipcRenderer.invoke('stop-turn', name, session),
+  /** Stores a file for the next message: an image Claude sees, or a file it reads by path. */
+  upload: (name: string, file: { name: string; type: string; bytes: ArrayBuffer }): Promise<Result & { value?: Attachment }> =>
+    ipcRenderer.invoke('upload', name, file),
+  /** A card's extra chats (design.md section 37): each a session `chat:<id>` for transcript, turn and stopTurn. `list`
+   * answers null where this Flow keeps one chat only. */
+  chats: {
+    list: (name: string): Promise<CardChat[] | null> => polled('chats', name),
+    create: (name: string, title?: string): Promise<Result & { value?: CardChat }> => ipcRenderer.invoke('chat-new', name, title),
+    rename: (name: string, id: string, title: string): Promise<Result & { value?: CardChat }> => ipcRenderer.invoke('chat-set', name, id, 'rename', title),
+    close: (name: string, id: string): Promise<Result & { value?: CardChat }> => ipcRenderer.invoke('chat-set', name, id, 'close'),
+    reopen: (name: string, id: string): Promise<Result & { value?: CardChat }> => ipcRenderer.invoke('chat-set', name, id, 'reopen')
+  },
+  /** Chats about a repository before there is a card (the Chat page): the session `repo`, the chat's id as its name.
+   * `list` answers null where this Flow has no Chat yet. */
+  repoChats: {
+    list: (): Promise<RepoChat[] | null> => polled('repo-chats'),
+    create: (repos: ({ repo: string } | { github: string })[]): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-new', repos),
+    upload: (id: string, file: { name: string; type: string; bytes: ArrayBuffer }): Promise<Result & { value?: Attachment }> =>
+      ipcRenderer.invoke('repo-chat-upload', id, file),
+    /** What to build, drafted now from the conversation. */
+    brief: (id: string): Promise<Result & { value?: ChatBrief }> => ipcRenderer.invoke('repo-chat-brief', id),
+    dismiss: (id: string): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-dismiss', id),
+    /** Makes the build card, streaming as New change does; `task` is the card. */
+    build: (id: string, body: { title: string; notes: string; base?: string }, onLine: (l: StreamLine) => void): Promise<Result & { task?: string }> =>
+      streamed((sid) => ipcRenderer.invoke('repo-chat-build', sid, id, body), onLine) as Promise<Result & { task?: string }>,
+    rename: (id: string, title: string): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-set', id, 'rename', title),
+    close: (id: string): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-set', id, 'close'),
+    reopen: (id: string): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-set', id, 'reopen'),
+    remove: (id: string): Promise<Result> => ipcRenderer.invoke('repo-chat-set', id, 'delete')
+  },
+  done: (name: string, session: 'plan' | 'discuss' | 'stack-init' | 'repair', onLine: (l: StreamLine) => void): Promise<Result> =>
+    streamed((id) => ipcRenderer.invoke('done', id, name, session), onLine),
+  /** Repair with Claude's Undo: the settings back from the backup this repair made (`flow fix --undo`). */
+  repairUndo: (name: string): Promise<Result & { value?: { restored: string } }> => ipcRenderer.invoke('repair-undo', name),
+  /** Which AI runs what on a machine (null: This Mac), and a change to it (design.md section 33). */
+  models: (machine: string | null): Promise<Result & { value?: ModelsView }> => ipcRenderer.invoke('models', machine),
+  setModels: (machine: string | null, patch: ModelsPatch): Promise<Result & { value?: ModelsView }> => ipcRenderer.invoke('set-models', machine, patch),
+  /** Which reviews run on a change, for every repository and those in `repos`, and one change (design.md section 34). */
+  lanes: (machine: string | null, repos: string[]): Promise<Result & { value?: LanesView }> => ipcRenderer.invoke('lanes', machine, repos),
+  setLanes: (machine: string | null, patch: LanesPatch, repos: string[]): Promise<Result & { value?: LanesView }> =>
+    ipcRenderer.invoke('set-lanes', machine, patch, repos),
+  action: (name: string, action: ActionName, opts?: ActionOptions): Promise<Result> => ipcRenderer.invoke('action', name, action, opts),
+  /** "Fix it": the fix recorded (with a finding's key), made, checked, and the run resumed, as one stream. */
+  fix: (name: string, key: string | null, onLine: (l: StreamLine) => void, opts?: FixOptions): Promise<Result> =>
+    streamed((id) => ipcRenderer.invoke('fix', id, name, key, opts), onLine),
+  decide: (name: string, subject: string, choice: DecisionChoice, reason: string): Promise<Result> =>
+    ipcRenderer.invoke('decide', name, subject, choice, reason),
+  /** Several triage decisions at once (the clear defects list, a pick list). */
+  decideBatch: (name: string, items: BatchDecision[]): Promise<Result> => ipcRenderer.invoke('decide-batch', name, items),
+  /** Renames the card; its branch and folder keep their names. */
+  rename: (name: string, title: string): Promise<Result> => ipcRenderer.invoke('rename', name, title),
+  /** Sets a stop aside on the card; `value` is false when the engine is older than the route. */
+  dismissStop: (name: string, code: string): Promise<Result & { value?: boolean }> => ipcRenderer.invoke('dismiss-stop', name, code),
+  editDraft: (name: string, n: number, body: string): Promise<Result> => ipcRenderer.invoke('edit-draft', name, n, body),
+  /** The person's read marks on the card: item key to the hash of what they read, and what they saw where kept. */
+  readMarks: (name: string): Promise<Result & { value?: MarkSet }> => ipcRenderer.invoke('read-marks', name),
+  /** Marks one item read as it is now, with what it says (`seen`), or unmarks it (`hash` null); `value` is every mark. */
+  markRead: (name: string, key: string, hash: string | null, seen?: ReadSeen | null): Promise<Result & { value?: MarkSet }> =>
+    ipcRenderer.invoke('mark-read', name, key, hash, seen ?? null),
+  /** PRs waiting on your review; `error` when GitHub could not be asked (signed out, offline). */
+  reviewsWaiting: (): Promise<Result & { value?: WaitingPr[] }> => ipcRenderer.invoke('reviews-waiting'),
+  /** The Review board's inbox: every PR on GitHub waiting on you. With `after` (the last `seq`) and `wait` (seconds),
+   * it answers as soon as a PR arrives. */
+  inbox: (opts: { fresh?: boolean; after?: number; wait?: number } = {}): Promise<Result & { value?: Inbox }> => ipcRenderer.invoke('inbox', opts),
+  /** Ends this window's waiting `inbox` call (the board stopped listening). */
+  inboxStop: (): Promise<void> => ipcRenderer.invoke('inbox-stop'),
+  /** A PR's light preview from GitHub; nothing is cloned. */
+  inboxPreview: (key: string): Promise<Result & { value?: InboxPreview }> => ipcRenderer.invoke('inbox-preview', key),
+  /** What a PR changes, from its diff, before the review; `running` until it is ready. */
+  /** `start`: the person asked (Read what it changes); without it nothing is read, only a glance already made is given. */
+  inboxGlance: (key: string, head?: string | null, start?: boolean): Promise<Result & { value?: Glance }> => ipcRenderer.invoke('inbox-glance', key, head, start),
+  /** "Not for me": hidden on this Mac until your review is asked again. */
+  inboxHide: (key: string): Promise<Result> => ipcRenderer.invoke('inbox-hide', key),
+  /** Start review from the inbox or New review (`related`: other repositories' PRs that go with it); `value.card`
+   * when the card already exists. `wait`: answer once it is handed over, with the card when it was made here. */
+  inboxStart: (key: string, machine?: string, related?: string[], wait?: boolean): Promise<Result & { value?: { card: string | null } }> =>
+    ipcRenderer.invoke('inbox-start', key, machine, related, wait),
+  /** Clones a GitHub repository (or finds it cloned), with progress; `path` is the checkout. */
+  clone: (repo: string, onLine: (l: StreamLine) => void): Promise<Result & { path?: string }> =>
+    streamed((id) => ipcRenderer.invoke('clone', id, repo), onLine) as Promise<Result & { path?: string }>,
+  refreshPr: (name: string): Promise<Result> => ipcRenderer.invoke('refresh-pr', name),
+  /** A card's end (design.md section 23): whether GitHub lets the person merge its PRs now. */
+  mergeCheck: (name: string, fresh?: boolean): Promise<Result & { value?: MergeReadiness }> => ipcRenderer.invoke('merge-check', name, fresh),
+  /** Merges the card's PRs with the person's gh (they confirmed), then cleans up after it, with progress. */
+  merge: (name: string, method: MergeMethod | null, onLine: (l: StreamLine) => void): Promise<Result> =>
+    streamed((id) => ipcRenderer.invoke('card-merge', id, name, method), onLine),
+  /** Marks the card done and cleans up after it; `force` deletes a kept worktree anyway. */
+  markDone: (name: string, force: boolean, onLine: (l: StreamLine) => void): Promise<Result> =>
+    streamed((id) => ipcRenderer.invoke('card-done', id, name, force), onLine),
+  reopen: (name: string): Promise<Result> => ipcRenderer.invoke('card-reopen', name),
+  /** Clears the browser pane's profile of a slot a done card gave back, then tells flow. */
+  clearSlotProfile: (stack: string, slot: number): Promise<Result> => ipcRenderer.invoke('clear-slot-profile', stack, slot),
+  doneBrowser: (name: string, stack: string, slot: number): Promise<Result> => ipcRenderer.invoke('done-browser', name, stack, slot),
+  createReview: (req: ReviewRequest): Promise<Result & { task?: string }> => ipcRenderer.invoke('create-review', req),
+  /** Opens a GitHub page in the default browser. Anything else is refused (false). */
+  openGithub: (url: string): Promise<boolean> => ipcRenderer.invoke('open-github', url),
+  /** A page of a connected ticket source (a ticket, where its key lives); anything else is refused. */
+  openSourceUrl: (url: string): Promise<boolean> => ipcRenderer.invoke('open-source-url', url),
+  connections: (): Promise<Connection[]> => ipcRenderer.invoke('connections'),
+  connectSource: (source: string, key: string): Promise<Result> => ipcRenderer.invoke('connection-connect', source, key),
+  disconnectSource: (source: string): Promise<Result> => ipcRenderer.invoke('connection-disconnect', source),
+  ticket: (ref: string, repo?: string): Promise<TicketLookup> => ipcRenderer.invoke('ticket', ref, repo),
+  /** New card's repository picker: checkouts here and what GitHub has for `q` (`home` shortens paths to ~). */
+  repos: (q: string): Promise<Result & { value?: RepoSearch & { home: string } }> => ipcRenderer.invoke('repos', q),
+  branches: (repo: string): Promise<Result & { value?: Branches }> => ipcRenderer.invoke('branches', repo),
+  myTickets: (): Promise<Result & { value?: MyTickets }> => ipcRenderer.invoke('my-tickets'),
+  /** Makes the card and runs its first planning turn; `onLine` receives that turn as it streams. */
+  createCard: (req: CardRequest, onLine: (l: StreamLine) => void): Promise<Result & { task?: string }> =>
+    streamed((id) => ipcRenderer.invoke('create-card', id, req), onLine) as Promise<Result & { task?: string }>,
+  /** A review card's "Add a related PR": the PR's repository cloned if needed, the PR checked out and linked. */
+  relatedPr: (name: string, pr: string, onLine: (l: StreamLine) => void): Promise<Result> =>
+    streamed((id) => ipcRenderer.invoke('related-pr', id, name, pr), onLine),
+  diff: (name: string, since?: string | null): Promise<PatchEntry[]> => ipcRenderer.invoke('diff', name, since ?? null),
+  /** The Behaviour view's walkthrough data (walkthrough.json, or the page's embedded data) and plan.md when asked. */
+  behaviour: (name: string, want: { walkthrough?: boolean; plan?: boolean }): Promise<BehaviourRead> => ipcRenderer.invoke('behaviour', name, want),
+  /** Writes the walkthrough again for the code as it is now (Behaviour's Update); progress comes through events. */
+  behaviourDoc: (name: string, force = false): Promise<void> => ipcRenderer.invoke('behaviour-doc', name, force),
+  /** A review comment draft on a walkthrough item or quote, anchored to the line it is about. */
+  commentDraft: (name: string, about: CommentAbout, text: string | null): Promise<CommentDraft> => ipcRenderer.invoke('comment-draft', name, about, text),
+  /** A finding of the reviewer's own, in their words (and where, when they know): Flow drafts its comment. */
+  ownFinding: (name: string, f: OwnFinding): Promise<Result & { value?: CommentDraft }> => ipcRenderer.invoke('own-finding', name, f),
+  /** A file of the task's worktrees at a commit (`repo` "" for the main one). */
+  fileAt: (name: string, path: string, repo: string, rev: string): Promise<FileAt> => ipcRenderer.invoke('file-at', name, path, repo, rev),
+  /** A repository's record (behaviours, decisions, evidence across its cards; null for every repository). */
+  record: (repo: string | null, q: string): Promise<Result & { value?: unknown }> => ipcRenderer.invoke('record', repo, q),
+  /** What changed lately in a repository's record (GET /api/record/recent); null from a Flow without it. */
+  recordRecent: (repo: string | null): Promise<Result & { value?: unknown }> => ipcRenderer.invoke('record-recent', repo),
+  /** One behaviour's history across cards, oldest first (`<card>/<id>`). */
+  recordBehaviour: (repo: string | null, uid: string): Promise<Result & { value?: unknown }> => ipcRenderer.invoke('record-behaviour', repo, uid),
+  /** Records a decision from a conversation and returns it as stored, after flow checks it against earlier ones (seconds);
+   *  `recorded` false: flow cannot yet, and the app says it in the chat. */
+  recordDecision: (body: DecisionRequest): Promise<Result & { value?: { recorded: boolean; decision?: unknown } }> => ipcRenderer.invoke('record-decision', body),
+  /** Records what the person saw, with a screenshot already uploaded to the task. */
+  addEvidence: (body: EvidenceRequest): Promise<Result & { value?: { recorded: boolean } }> => ipcRenderer.invoke('add-evidence', body),
+  /** What a conversation settled, proposed for the record; `value` null: this flow cannot draft, so the app shows its form. */
+  draftRecord: (name: string, ask: DraftAsk): Promise<Result & { value?: Draft | null }> => ipcRenderer.invoke('draft-record', name, ask),
+  /** A test case in the person's words, drafted, kept or removed; `value` null: this flow cannot add cases yet. */
+  cases: (name: string, op: CaseOp): Promise<Result & { value?: CaseResult | null }> => ipcRenderer.invoke('cases', name, op),
+  /** A step only the person could do, done: It worked or It didn't on the scenario; `value` false: this flow cannot yet. */
+  markStep: (name: string, id: string, mark: StepMark): Promise<Result & { value?: boolean }> => ipcRenderer.invoke('mark-step', name, id, mark),
+  /** What blocked such a step, removed (a stand-in allowed, a key given): Flow runs that test again; `value` false: this flow cannot yet. */
+  unblockStep: (name: string, id: string, unblock: StepUnblock): Promise<Result & { value?: boolean }> => ipcRenderer.invoke('unblock-step', name, id, unblock),
+  /** Test again: these tests (null: every one) on the code as it is, now or once the card is free; `value` null: this
+   * flow has no such route, so the app starts the run itself. */
+  retest: (name: string, scenarios: string[] | null): Promise<Result & { value?: RetestAnswer | null }> => ipcRenderer.invoke('retest', name, scenarios),
+  /** A waiting Test again cancelled (null: every one); answers what still waits. */
+  retestCancel: (name: string, scenarios: string[] | null): Promise<Result & { value?: RetestQueue }> => ipcRenderer.invoke('retest-cancel', name, scenarios),
+  /** Keeps a comment or a line for the description for the pull request; Flow posts it when it opens the PR or pushes. */
+  prAdd: (name: string, where: 'comment' | 'description', body: string): Promise<Result & { value?: PrAddition }> => ipcRenderer.invoke('pr-add', name, where, body),
+  prDrop: (name: string, id: string): Promise<Result> => ipcRenderer.invoke('pr-drop', name, id),
+  /** Try it's terminal: one command in the change's worktree, its output streamed ({event: started|output|exit}). */
+  tryRun: (name: string, ask: TryAsk, onLine: (l: StreamLine) => void): Promise<Result> =>
+    streamed((id) => ipcRenderer.invoke('try-run', id, name, ask), onLine),
+  /** Stops the command, or with `log` the run log it follows. */
+  tryStop: (name: string, log?: boolean): Promise<Result & { value?: { result: string } }> => ipcRenderer.invoke('try-stop', name, log),
+  /** Reviewers said: the review comments waiting on you on your PR; `value` null: this Flow cannot list them yet. */
+  address: (name: string): Promise<Result & { value?: AddressView | null }> => ipcRenderer.invoke('address', name),
+  addressDecide: (name: string, key: string, body: AddressDecision): Promise<Result & { value?: AddressView }> => ipcRenderer.invoke('address-decide', name, key, body),
+  addressRedraft: (name: string, key: string, hint: string): Promise<Result & { value?: AddressView }> => ipcRenderer.invoke('address-redraft', name, key, hint),
+  /** Commits and pushes the fixes, then posts exactly these replies: only from the person's click on Post. */
+  addressPost: (name: string, replies: { key: string; text: string }[], push: boolean): Promise<Result & { value?: AddressPosted }> => ipcRenderer.invoke('address-post', name, replies, push),
+  postReplies: (name: string, replies: RoundReply[]): Promise<Result & { value?: RepliesPosted }> => ipcRenderer.invoke('post-replies', name, replies),
+  raiseFinding: (name: string, id: string): Promise<Result> => ipcRenderer.invoke('raise-finding', name, id),
+  settings: (): Promise<{ repos?: string[]; newCard?: { repo?: string; base?: string } }> => ipcRenderer.invoke('settings'),
+  setSettings: (patch: Record<string, unknown>) => ipcRenderer.invoke('set-settings', patch),
+  pickFolder: (): Promise<string | null> => ipcRenderer.invoke('pick-folder'),
+  openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
+  /** The Dock's progress bar: how far along the most advanced running command is (0..1), or null for none. */
+  dockProgress: (fraction: number | null) => ipcRenderer.send('dock-progress', fraction),
+  /** Puts text on the clipboard (the window need not have focus, as navigator.clipboard does). */
+  copy: (text: string): Promise<void> => ipcRenderer.invoke('copy-text', text),
+  /** Other machines (design.md section 13): the list, adding one (streamed), where a card would run, the queue. */
+  machines: {
+    list: (fresh = false): Promise<Result & { value?: MachineEntry[] }> => ipcRenderer.invoke('machines', fresh),
+    add: (host: string, onLine: (l: StreamLine) => void): Promise<Result> => streamed((id) => ipcRenderer.invoke('machine-add', id, host), onLine),
+    /** Puts a machine on this app's Flow; without `force`, `running` names the cards that stopped it. */
+    update: (host: string, force: boolean, onLine: (l: StreamLine) => void = () => {}): Promise<Result & { running?: string[] }> =>
+      streamed((id) => ipcRenderer.invoke('machine-update', id, host, force), onLine),
+    forget: (host: string): Promise<Result> => ipcRenderer.invoke('machine-forget', host),
+    placement: (repos: string[]): Promise<Result & { value?: Placement | null }> => ipcRenderer.invoke('placement', repos),
+    queue: (): Promise<Result & { value?: QueuedCard[] }> => ipcRenderer.invoke('queue'),
+    cancel: (id: string): Promise<Result> => ipcRenderer.invoke('queue-cancel', id),
+    /** Setting up another machine with This Mac's checklist, its commands over SSH; close forgets its sudo password. */
+    setup: {
+      state: (host: string): Promise<Result & { value?: SetupState; login?: RemoteLogin }> => ipcRenderer.invoke('machine-setup-state', host),
+      /** Signs in there once with its password and puts Flow's key there; then its checklist. */
+      login: (host: string, password: string): Promise<Result & { value?: SetupState; login?: RemoteLogin }> => ipcRenderer.invoke('machine-setup-login', host, password),
+      run: (host: string, step: SetupStepId, input: Record<string, unknown>, onLine: (l: SetupLine) => void): Promise<Result> =>
+        streamed((id) => ipcRenderer.invoke('machine-setup-run', id, host, step, input), onLine as unknown as (l: StreamLine) => void),
+      input: (host: string, step: string, text: string): Promise<boolean> => ipcRenderer.invoke('machine-setup-input', host, step, text),
+      stop: (host: string, step: string): Promise<boolean> => ipcRenderer.invoke('machine-setup-stop', host, step),
+      identity: (host: string): Promise<{ name: string; email: string }> => ipcRenderer.invoke('machine-setup-identity', host),
+      close: (host: string): Promise<void> => ipcRenderer.invoke('machine-setup-close', host)
+    }
+  },
+  /** Setting up this Mac: where it stands, one step at a time with its output, and text for a step's terminal. */
+  setup: {
+    state: (fresh?: boolean): Promise<SetupState> => ipcRenderer.invoke('setup-state', fresh),
+    auto: (): Promise<boolean> => ipcRenderer.invoke('setup-auto'),
+    run: (step: SetupStepId, input: Record<string, unknown>, onLine: (l: SetupLine) => void): Promise<Result> =>
+      streamed((id) => ipcRenderer.invoke('setup-run', id, step, input), onLine as unknown as (l: StreamLine) => void),
+    input: (step: string, text: string): Promise<boolean> => ipcRenderer.invoke('setup-input', step, text),
+    stop: (step: string): Promise<boolean> => ipcRenderer.invoke('setup-stop', step),
+    identity: (): Promise<{ name: string; email: string }> => ipcRenderer.invoke('setup-identity')
+  },
+  /** The card's app for the browser pane: its state, start/stop/restart (streamed), and its pages. The main process
+   * gives URLs; nothing here builds one. */
+  app: {
+    state: (task: string): Promise<AppState> => ipcRenderer.invoke('app-state', task),
+    /** The page to load and the webview's session, once the app runs; `repo`: that repository's app of a card across
+     * several. */
+    open: (task: string, repo?: string): Promise<{ url: string; partition: string } | null> => ipcRenderer.invoke('app-open', task, repo),
+    /** The URL for a path (or a pasted URL of the same app) typed in the address bar; null for anything else. */
+    go: (task: string, input: string, repo?: string): Promise<string | null> => ipcRenderer.invoke('app-go', task, input, repo),
+    log: (task: string): Promise<string> => ipcRenderer.invoke('app-log', task),
+    action: (task: string, action: AppAction, slot: number | undefined, onLine: (l: AppLine) => void): Promise<Result> =>
+      streamed((id) => ipcRenderer.invoke('app-action', id, task, action, slot), onLine as unknown as (l: StreamLine) => void),
+    /** Whether Claude's browser is open, on the card's machine. */
+    agent: (task: string): Promise<boolean> => ipcRenderer.invoke('app-agent', task),
+    /** One of this window's webviews as a PNG. */
+    capture: (webContentsId: number): Promise<Uint8Array | null> => ipcRenderer.invoke('app-capture', webContentsId),
+    devtools: (webContentsId: number): Promise<void> => ipcRenderer.invoke('app-devtools', webContentsId),
+    copy: (url: string): Promise<void> => ipcRenderer.invoke('app-copy', url),
+    external: (url: string): Promise<void> => ipcRenderer.invoke('app-external', url),
+    /** A page asked for a new window: its webview's id and the URL, for a new tab in the pane. */
+    onNewTab: (cb: (t: { from: number; url: string }) => void) => listen('app-new-tab', cb),
+    /** One of Flow's shortcuts pressed while the page in the pane had the keyboard (shared/shortcuts.ts). */
+    onShortcut: (cb: (key: string) => void) => listen('app-shortcut', cb),
+    /** A page's server is not answering yet (main/unanswered.ts): waiting, then reloaded once it answered, or given up. */
+    onUnanswered: (cb: (n: { from: number; waiting: boolean; answered?: boolean }) => void) => listen('app-unanswered', cb),
+    /** What the card's mocks received, and screenshots for "Add as evidence": a mock's page, or part of this window. */
+    mocks: (task: string): Promise<Result & { value?: MockReport[] }> => ipcRenderer.invoke('app-mocks', task),
+    /** A mock's page to load in the pane: on another machine, its port joins the card's proxy first. */
+    mockOpen: (task: string, url: string, repo?: string | null): Promise<Result & { value?: { url: string; partition: string | null } }> =>
+      ipcRenderer.invoke('mock-open', task, url, repo),
+    mockPageShot: (task: string, url: string, repo?: string | null): Promise<Result & { value?: Uint8Array }> =>
+      ipcRenderer.invoke('mock-page-shot', task, url, repo),
+    mockLineShot: (line: { mock: string; title: string; detail?: string | null; code?: 'title' | 'detail' }): Promise<Result & { value?: Uint8Array }> =>
+      ipcRenderer.invoke('mock-line-shot', line)
+  },
+  /** The agent's browser, live: frames and status arrive through the listeners; input counts only while taken over. */
+  live: {
+    /** Claude's browser on the card's machine. */
+    start: (task: string): Promise<LiveStatus> => ipcRenderer.invoke('live-start', task),
+    stop: (): Promise<void> => ipcRenderer.invoke('live-stop'),
+    takeOver: (on: boolean): Promise<boolean> => ipcRenderer.invoke('live-takeover', on),
+    input: (e: LiveInput): Promise<boolean> => ipcRenderer.invoke('live-input', e),
+    /** Back, forward or reload in Claude's page, while taken over. */
+    history: (dir: 'back' | 'forward' | 'reload'): Promise<boolean> => ipcRenderer.invoke('live-history', dir),
+    navigate: (url: string): Promise<boolean> => ipcRenderer.invoke('live-navigate', url),
+    capture: (): Promise<Uint8Array | null> => ipcRenderer.invoke('live-capture'),
+    onFrame: (cb: (f: LiveFrame) => void) => listen('live-frame', cb),
+    onStatus: (cb: (s: LiveStatus) => void) => listen('live-status', cb)
+  }
+}
+
+function listen<T>(channel: string, cb: (v: T) => void): () => void {
+  const listener = (_e: unknown, v: T) => cb(v)
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
+let next = 0
+/** A streamed call: lines arrive on 'turn-line', then the result as the last message (the invoke's own reply can
+ * arrive before the last lines, so it only matters when the main process failed before it could answer). */
+function streamed(start: (id: string) => Promise<Result>, onLine: (l: StreamLine) => void): Promise<Result> {
+  const id = `t${Date.now()}-${next++}`
+  return new Promise((resolve) => {
+    const done = (r: Result) => {
+      ipcRenderer.removeListener('turn-line', listener)
+      resolve(r)
+    }
+    const listener = (_e: unknown, msg: { id: string; line?: StreamLine; end?: Result }) => {
+      if (msg.id !== id) return
+      if (msg.end) done(msg.end)
+      else if (msg.line) onLine(msg.line)
+    }
+    ipcRenderer.on('turn-line', listener)
+    start(id).catch((e) => done({ ok: false, error: String(e?.message ?? e) }))
+  })
+}
+
+contextBridge.exposeInMainWorld('flow', api)
+export type FlowApi = typeof api

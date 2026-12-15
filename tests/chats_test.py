@@ -1,0 +1,452 @@
+#!/usr/bin/python3
+"""Tests chats (lib/flowchats.py, app/docs/design.md section 37): python3 tests/chats_test.py [unit|card|repo]
+
+More chats on a card beside its main one, each with its own history: read-only while the card plans, a discussion of
+its own once the plan is approved (its edits checked by Done discussing, one editing turn at a time), and on a
+review read-only. And chats about repositories before there is a card: read-only in the repository's checkout, a
+cheap pass after each turn that proposes a build card, and Build this making the card as New change does, its
+planning started from the chat. The unit part runs lib/flowchats.py on bare folders; the card and repo parts run
+flow itself and the API's routes with the stand-in agents (tests/fake_agent.py) and a throwaway HOME, as
+tests/record_test.py does. (tests/run.py has a suite named chat_test, about one conversation's turns; this file is
+chats_test.)
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import record_test as rt  # noqa: E402
+
+sys.path.insert(0, os.path.join(rt.ROOT, "lib"))
+import flowapi  # noqa: E402
+import flowchats as fc  # noqa: E402
+
+check = rt.check
+
+
+def ndjson(text):
+    out = []
+    for raw in (text or "").splitlines():
+        try:
+            out.append(json.loads(raw))
+        except ValueError:
+            continue
+    return out
+
+
+def events(lines, name):
+    return [x for x in lines if x.get("type") == "flow" and x.get("event") == name]
+
+
+def api_for(e):
+    return flowapi.Api([sys.executable, rt.FLOW], e.work, "t", "test",
+                       env={k: v for k, v in e.env.items() if k.startswith(("FLOW_", "FAKE_")) or k == "PATH"})
+
+
+def refused(api, method, path, body=None):
+    try:
+        code, out = api.route(method, path, {}, body)
+    except flowapi.ApiError as x:
+        return x.code, str(x)
+    return code, out
+
+
+def stream(api, path, body):
+    code, lines = api.route("POST", path, {}, body)
+    return code, list(lines)
+
+
+def prompts(e, kind):
+    path = os.path.join(e.count, "%s-turn-prompts" % kind)
+    return [json.loads(l) for l in open(path)] if os.path.exists(path) else []
+
+
+class Holder:
+    """A process standing in for a flow command that holds one of a folder's locks."""
+
+    def __init__(self, folder, lock, command):
+        self.proc = subprocess.Popen(["sleep", "60"])
+        self.path = os.path.join(folder, lock)
+        open(self.path, "w").write("%d %s" % (self.proc.pid, command))
+
+    def end(self):
+        self.proc.kill()
+        self.proc.wait()
+        if os.path.exists(self.path):
+            os.remove(self.path)
+
+
+def unit_test():
+    print("== chats: titles, ids, and lists that tolerate missing or corrupt files")
+    d = Path(rt.TMP) / "chats-unit"
+    d.mkdir()
+    check(fc.title_from("\n  How does   the cache expire?\nmore") == "How does the cache expire?",
+          "a chat's title is its first message's first line")
+    long = fc.title_from("word " * 30)
+    check(len(long) <= fc.TITLE_MAX + 1 and long.endswith("…"), "a long first line is cut to about 60 characters")
+    check(fc.card_list(d) == [], "a card with no chats lists none")
+    (d / "chats.json").write_text("{not json")
+    check(fc.card_list(d) == [], "a corrupt chats file lists none, and does not fail")
+    (d / "chats.json").write_text(json.dumps({"chats": [{"id": "c1", "title": "x"}, "junk", {"id": "../x"}]}))
+    check([c["id"] for c in fc.card_list(d)] == ["c1"], "entries that are not chats are left out")
+    c2 = fc.card_new(d, "Edge cases")
+    c3 = fc.card_new(d)
+    check(c2["id"] == "c2" and c3["id"] == "c3" and c2["title"] == "Edge cases" and c3["title"] is None,
+          "new chats take the next id, c1, c2, ...")
+    listed = fc.card_list(d)
+    check([c["id"] for c in listed] == ["c1", "c2", "c3"] and set(listed[1]) == {
+        "id", "title", "created", "updated", "turns", "closed", "running"} and listed[2]["title"] == "New chat",
+        "the list is oldest first, in the contract's shape")
+    sleeper = Holder(str(d), ".lock-chat-c2", "chat")
+    check(fc.card_list(d)[1]["running"] and not fc.card_list(d)[2]["running"], "a chat whose turn runs says so")
+    sleeper.end()
+    try:
+        fc.card_get(d, "c9")
+        missing = None
+    except fc.ChatError as x:
+        missing = x.code
+    check(missing == 404, "an unknown chat is a 404")
+
+    work = Path(rt.TMP) / "chats-unit-work"
+    check(fc.repo_list(work) == [], "no repository chats when the folder is missing")
+    a = fc.repo_new(work, [{"name": "app", "repo": "/x/app", "github": "acme/app"}])
+    time.sleep(1.1)
+    b = fc.repo_new(work, [{"name": "api", "repo": None, "github": "acme/api"}], title="Rate limits")
+    (work / ".chats" / "rc-0000beef").mkdir()
+    (work / ".chats" / "rc-0000beef" / "chat.json").write_text("[]")
+    (work / ".chats" / "notachat").mkdir()
+    listed = fc.repo_list(work)
+    check([c["id"] for c in listed] == [b["id"], a["id"]] and listed[0]["title"] == "Rate limits"
+          and listed[1]["title"] == "app" and set(listed[0]) == {"id", "title", "repos", "created", "updated",
+                                                                   "turns", "running", "closed", "cards", "proposal"},
+          "repository chats list newest first, skip corrupt folders, and are in the contract's shape")
+    check(fc.REPO_ID.match(a["id"]) and str(fc.repo_folder(work, a["id"])).startswith(str(work / ".chats")),
+          "a repository chat lives in the work folder's .chats")
+    try:
+        fc.repo_folder(work, "../../etc")
+        bad = None
+    except fc.ChatError as x:
+        bad = x.code
+    check(bad == 404, "an id that is not a chat's never names a folder")
+    try:
+        fc.repo_new(work, [{"name": str(i)} for i in range(4)])
+        many = None
+    except fc.ChatError as x:
+        many = x.code
+    check(many == 400, "a chat is about at most three repositories")
+
+
+def card_test():
+    print("== chats on a card: read-only while planning, a discussion of its own once approved, checked by Done "
+          "discussing, one editing turn at a time")
+    e = rt.Env("chats-card")
+    rt.new_card(e, "TEST-80")
+    task = os.path.join(e.work, "TEST-80")
+    api = api_for(e)
+
+    out = e.json("chat", "--new", "--json")
+    check(out.get("id") == "c1" and out.get("turns") == 0 and not out.get("closed"), "flow chat --new opens c1")
+    r = e.run("chat", "c1", "--turn", "--message", "How does average handle negatives?\nAnd zero?")
+    lines = ndjson(r.stdout)
+    res = events(lines, "result")
+    check(r.returncode == 0 and events(lines, "turn_start")[0]["text"].startswith("How does average")
+          and any(x.get("type") == "assistant" for x in lines) and res and res[-1]["can_edit"] is False,
+          "a chat's turn streams like the main chat's, and says it cannot edit while planning")
+    check(res and res[-1]["chat"]["running"] is False, "the turn's result says the chat is no longer running")
+    first = prompts(e, "chat")[0]["prompt"]
+    check("several chats on this change" in first and os.path.join(task, "plan.md") in first
+          and "Do not edit any file, the plan included" in first and "Change the plan" in first
+          and first.rstrip().endswith("And zero?"),
+          "its first turn gets the card's context, what it may not do, and that there can be several chats")
+    check("--disallowedTools Edit,Write,MultiEdit,NotebookEdit" in open(e.count + "/chat-turn-args").read(),
+          "while planning, a chat's agent cannot use the editing tools")
+    chats = e.json("status", "--json").get("chats") or []
+    check(len(chats) == 1 and chats[0]["id"] == "c1" and chats[0]["title"] == "How does average handle negatives?"
+          and chats[0]["turns"] == 1 and chats[0]["updated"] and not chats[0]["running"],
+          "flow status --json lists the chat, titled by its first message's first line")
+    sid = json.load(open(os.path.join(task, "chats.json")))["chats"][0]["session_id"]
+    check(os.path.exists(os.path.join(task, "conversations", "chat-%s.jsonl" % sid)),
+          "its transcript is kept beside the main chat's")
+    r = e.run("chat", "c1", "--turn", "--message", "thanks")
+    check(prompts(e, "chat")[-1]["resume"] and prompts(e, "chat")[-1]["prompt"] == "thanks",
+          "a later turn resumes the chat's own session with only the person's words")
+
+    closed = e.json("chat", "c1", "--close", "--json")
+    r = e.run("chat", "c1", "--turn", "--message", "more", expect=1)
+    check(closed.get("closed") is True and "closed" in r.stderr, "a closed chat takes no turn until it is reopened")
+    check(e.json("chat", "--list", "--json")["chats"][0]["closed"], "a closed chat stays listed")
+    check(e.json("chat", "c1", "--reopen", "--json").get("closed") is False, "and it can be reopened")
+    renamed = e.json("chat", "c1", "--rename", "Negatives", "--json")
+    check(renamed.get("title") == "Negatives", "a chat can be renamed")
+
+    draft = e.json("record", "--draft", "TEST-80", "--session", "chat:c1", "--json", env={"FAKE_DRAFT": "decision"})
+    check(draft.get("conversation") == "chat-%s" % sid and draft.get("proposals")
+          and draft["proposals"][0]["quote"] == "thanks",
+          "the record is drafted from a chat as from the main chat (chat:<id>)")
+    check(e.run("record", "--draft", "TEST-80", "--session", "chat:c9", "--json", expect=1).returncode == 1,
+          "an unknown chat has nothing to draft from")
+
+    # Not signed in on this machine: the turn says so, and which tool, never only "exited with code 1".
+    r = e.run("chat", "c1", "--turn", "--message", "again?", env={"FAKE_AUTH": "claude-signed-out"}, expect=None)
+    err = events(ndjson(r.stdout), "error")
+    check(err and err[-1].get("signin") == "claude" and "Claude isn't signed in on this machine" in err[-1]["message"]
+          and "Not logged in" in (err[-1].get("line") or "") and "exited with code" not in err[-1]["message"],
+          "a turn refused because Claude is not signed in says so plainly, with the tool (%r)" % err[-1:])
+
+    # The API's routes, on the same card.
+    code, out = api.route("GET", "/api/tasks/TEST-80/chats", {}, None)
+    check(code == 200 and [c["id"] for c in out["chats"]] == ["c1"], "GET /chats lists the card's chats")
+    code, made = api.route("POST", "/api/tasks/TEST-80/chats", {}, {"title": "Edge cases"})
+    check(code == 201 and made["id"] == "c2" and made["title"] == "Edge cases" and made["turns"] == 0,
+          "POST /chats opens an empty chat, with the title given")
+    code, lines = stream(api, "/api/tasks/TEST-80/chats/c2/turn", {"message": "What about an empty list?"})
+    check(code == 200 and events(lines, "exit")[-1]["code"] == 0 and events(lines, "result")
+          and events(lines, "result")[-1]["chat"]["title"] == "Edge cases",
+          "POST /chats/<id>/turn streams a turn; a chat given a title keeps it")
+    code, got = api.route("GET", "/api/tasks/TEST-80/chats/c2", {}, None)
+    check(code == 200 and got["chat"]["turns"] == 1 and events(got["lines"], "turn_start"),
+          "GET /chats/<id> gives the chat and its transcript's lines")
+    for path, want in (("/api/tasks/TEST-80/chats/c2/close", True), ("/api/tasks/TEST-80/chats/c2/reopen", False)):
+        code, got = api.route("POST", path, {}, {})
+        check(code == 200 and got["closed"] is want, "POST %s" % path.rsplit("/", 1)[1])
+    code, got = api.route("POST", "/api/tasks/TEST-80/chats/c2/rename", {}, {"title": "Empty lists"})
+    check(code == 200 and got["title"] == "Empty lists", "POST /chats/<id>/rename")
+    check(refused(api, "POST", "/api/tasks/TEST-80/chats/c9/turn", {"message": "x"})[0] == 404
+          and refused(api, "GET", "/api/tasks/TEST-80/chats/..", None)[0] == 404, "an unknown chat is a 404")
+    code, out = api.route("POST", "/api/tasks/TEST-80/chats/c2/stop", {}, {})
+    check(code == 200 and out == {"stopped": False}, "stopping a chat with no turn running stops nothing")
+    holder = Holder(task, ".lock-chat-c2", "chat")
+    code, why = refused(api, "POST", "/api/tasks/TEST-80/chats/c2/turn", {"message": "again"})
+    check(code == 409, "a second turn of the same chat is refused while one runs")
+    holder.end()
+    holder = Holder(task, ".lock-discuss", "discuss")
+    code, lines = stream(api, "/api/tasks/TEST-80/chats/c2/turn", {"message": "still planning?"})
+    check(code == 200 and events(lines, "exit")[-1]["code"] == 0,
+          "while planning, a chat edits nothing, so a discussion turn does not hold it up")
+    holder.end()
+    code, s = api.route("GET", "/api/tasks/TEST-80", {}, None)
+    check(code == 200 and [c["id"] for c in s.get("chats") or []] == ["c1", "c2"],
+          "the card's status in the API carries its chats")
+    code, d = api.route("POST", "/api/tasks/TEST-80/record/draft", {}, {"session": "chat:c2"})
+    check(code == 200 and d["conversation"].startswith("chat-"), "POST /record/draft takes chat:<id>")
+
+    # Approved: a chat may edit, its edits checked with the discussion's.
+    e.run("approve")
+    calc = open(os.path.join(e.repo, "calc.js")).read()
+    out = e.json("chat", "--new", "--json")
+    reviews = e.n("review-security")
+    r = e.run("chat", out["id"], "--turn", "--message", "Rename the helper", env={"FAKE_CHAT_EDIT": "1"})
+    lines = ndjson(r.stdout)
+    res = events(lines, "result")[-1] if events(lines, "result") else {}
+    check(r.returncode == 0 and res.get("can_edit") is True and res.get("edited") is True and res.get("check_due")
+          and res.get("points", 0) >= 1 and not events(lines, "warning"),
+          "after approval, a chat edits the branch, records its point in the discussion's notes, and owes the check")
+    check("--disallowedTools" not in open(e.count + "/chat-turn-args").read()
+          and "chat edit" in open(os.path.join(e.repo, "calc.js")).read() != calc,
+          "its agent may use the editing tools")
+    edit_prompt = prompts(e, "chat")[-1]["prompt"]
+    check("discuss-change/SKILL.md" in edit_prompt and "Done discussing" in edit_prompt
+          and os.path.join(task, "discuss-notes.md") in edit_prompt and "several chats on this change" in edit_prompt,
+          "its first turn is the discussion's opening, with the same notes file and Done discussing")
+    state = json.load(open(os.path.join(task, "state.json")))
+    check(state.get("fix_check"), "the check of the fixes is owed")
+    r = e.run("chat", "c1", "--turn", "--message", "now that it is approved?")
+    moved = prompts(e, "chat")[-1]["prompt"]
+    check(r.returncode == 0 and "moved on" in moved and "discuss-change/SKILL.md" in moved
+          and moved.rstrip().endswith("now that it is approved?"),
+          "a chat from planning is told, on its next turn, that it may now edit and how")
+    holder = Holder(task, ".lock-discuss", "discuss")
+    code, why = refused(api, "POST", "/api/tasks/TEST-80/chats/%s/turn" % out["id"], {"message": "more"})
+    check(code == 409 and why == "another chat on this change is working; try again when it finishes",
+          "a second turn that can edit gets 409 while another holds the card")
+    r = e.run("chat", out["id"], "--turn", "--message", "more", expect=1)
+    check("another chat on this change is working" in r.stderr, "and the command refuses it too")
+    holder.end()
+    r = e.run("discuss", "--done")
+    done = events(ndjson(r.stdout), "done")
+    state = json.load(open(os.path.join(task, "state.json")))
+    check(r.returncode == 0 and done and done[-1]["outcome"] == "checked" and e.n("review-security") > reviews
+          and not state.get("fix_check"),
+          "Done discussing checks the chat's edits, with no main discussion started")
+    r = e.run("chat", out["id"], "--turn", "--message", "one more", env={"FAKE_CHAT_EDIT": "1"})
+    reviews = e.n("review-security")
+    code, lines = stream(api, "/api/tasks/TEST-80/chats/%s/done" % out["id"], {})
+    check(code == 200 and events(lines, "done") and events(lines, "done")[-1]["outcome"] == "checked"
+          and e.n("review-security") > reviews, "POST /chats/<id>/done runs the same check from the chat")
+    r = e.run("chat", "c2", "--done", expect=1)
+    check("nothing of it to check" in r.stderr, "a chat that never edited has nothing to check")
+
+    # Done: the chats go, their transcripts stay.
+    import flowdone
+    cleanup = flowdone.Cleanup(Path(task), [sys.executable, rt.FLOW], ["true"], env=e.env)
+    cleanup.rec = {}
+    cleanup.step_scratch({})
+    check(not os.path.exists(os.path.join(task, "chats.json"))
+          and os.path.exists(os.path.join(task, "conversations", "chat-%s.jsonl" % sid))
+          and fc.card_list(task) == [], "Done's cleanup removes the card's chats and keeps their transcripts")
+
+
+def repo_test():
+    print("== chats about repositories: read-only in the checkout, a build card proposed, Build this, close and "
+          "delete")
+    e = rt.Env("chats-repo")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+    machine = os.path.join(rt.CONFIG, "machine.json")
+    settings = json.load(open(machine))
+    json.dump(dict(settings, agents={"build": {"runner": "claude", "model": "planning-model"}}), open(machine, "w"))
+    api = api_for(e)
+    repo = os.path.realpath(e.repo)
+
+    out = e.json("repo-chat", "--new", "--repo", e.repo, "--json")
+    cid = out.get("id", "")
+    folder = os.path.join(e.work, ".chats", cid)
+    check(fc.REPO_ID.match(cid) and out["repos"] == [{"name": "repo", "repo": repo, "github": None}]
+          and os.path.isfile(os.path.join(folder, "chat.json"))
+          and not os.path.exists(os.path.join(rt.CONFIG, ".chats")),
+          "flow repo-chat --new opens a chat in the work folder, never the private folder")
+    r = e.run("repo-chat", cid, "--turn", "--message", "How is average computed?")
+    lines = ndjson(r.stdout)
+    res = events(lines, "result")
+    check(r.returncode == 0 and events(lines, "turn_start") and any(x.get("type") == "assistant" for x in lines)
+          and res and res[-1]["chat"]["turns"] == 1 and res[-1]["chat"]["title"] == "How is average computed?"
+          and not events(lines, "proposal"), "a turn streams; nothing settled, so nothing is proposed")
+    first = prompts(e, "repochat")[0]["prompt"]
+    check("brainstorming and exploring" in first and "Build this" in first and "Edit nothing" in first
+          and repo in first, "its first turn says what the chat is, that Flow can make it a card, and that it edits "
+                             "nothing")
+    args = open(e.count + "/repochat-turn-args").read()
+    where = json.load(open(e.count + "/repochat-turn-cwd"))
+    check("--disallowedTools Edit,Write,MultiEdit,NotebookEdit" in args and "--model planning-model" in args
+          and os.path.realpath(where["cwd"]) == repo and where["FLOW_WORKTREE"] == folder,
+          "it runs read-only in the repository's checkout, on the planning model, the guard writing only its folder")
+    check(e.n("draft-build") == 1 and "--tools Read,Grep,Glob" in open(e.count + "/draft-build-args").read(),
+          "a cheap read-only pass reads the conversation after the turn")
+
+    r = e.run("repo-chat", cid, "--turn", "--message", "Return 0 for an empty list. Build it.")
+    lines = ndjson(r.stdout)
+    prop = events(lines, "proposal")
+    kinds = [x.get("event") for x in lines if x.get("type") == "flow"]
+    check(r.returncode == 0 and prop and prop[0]["title"] == "Average of an empty list is 0" and prop[0]["notes"]
+          and kinds.index("proposal") < kinds.index("result"),
+          "once the conversation settles something to build, a proposal line comes before the result")
+    given = json.load(open(e.count + "/draft-build-given.json"))
+    check(given["mode"] == "propose" and len(given["turns"]) == 2 and given["repos"][0]["name"] == "repo",
+          "the pass is given the turns and the repositories")
+    chat = e.json("repo-chat", cid, "--json")
+    check(chat["proposal"] == {"title": prop[0]["title"], "notes": prop[0]["notes"]} and chat["transcript"],
+          "the chat keeps the proposal")
+    chat = e.json("repo-chat", cid, "--dismiss", "--json")
+    check(chat["proposal"] is None, "Not yet clears the proposal")
+    brief = e.json("repo-chat", cid, "--brief", "--json")
+    check(brief.get("title") and brief.get("notes")
+          and json.load(open(e.count + "/draft-build-given.json"))["mode"] == "brief"
+          and json.load(open(e.count + "/draft-build-given.json"))["dismissed"],
+          "the brief is drafted on demand, and the pass knows what was set aside")
+
+    # The API's routes.
+    code, out = api.route("GET", "/api/chats", {}, None)
+    check(code == 200 and [c["id"] for c in out["chats"]] == [cid], "GET /api/chats lists the chats")
+    code, got = api.route("GET", "/api/chats/%s" % cid, {}, None)
+    check(code == 200 and got["chat"]["turns"] == 2 and events(got["lines"], "turn_start"),
+          "GET /api/chats/<id> gives the chat and its transcript")
+    code, got = api.route("POST", "/api/chats/%s/brief" % cid, {}, {})
+    check(code == 200 and got["title"] and got["notes"], "POST /api/chats/<id>/brief drafts the brief now")
+    code, lines = stream(api, "/api/chats/%s/turn" % cid, {"message": "OK, build it now"})
+    check(code == 200 and events(lines, "exit")[-1]["code"] == 0 and events(lines, "proposal"),
+          "POST /api/chats/<id>/turn streams a turn and its proposal")
+    code, att = api.route("POST", "/api/chats/%s/attachments" % cid, {}, {"raw": b"1, 2, 3\n", "filename": "n.txt"})
+    check(code == 201 and att["kind"] == "file" and os.path.isfile(os.path.join(folder, "attachments", att["id"])),
+          "POST /api/chats/<id>/attachments keeps a file in the chat's folder")
+    code, lines = stream(api, "/api/chats/%s/turn" % cid, {"message": "these numbers", "attachments": [att["id"]]})
+    check(code == 200 and events(lines, "turn_start")[0].get("attachments") == [att]
+          and os.path.join(folder, "attachments", att["id"]) in prompts(e, "repochat")[-1]["prompt"],
+          "a turn sends the chat's attachments")
+    code, got = api.route("POST", "/api/chats/%s/proposal/dismiss" % cid, {}, {})
+    check(code == 200 and got["proposal"] is None, "POST /api/chats/<id>/proposal/dismiss")
+    check(refused(api, "POST", "/api/chats", {"repos": []})[0] == 400
+          and refused(api, "POST", "/api/chats", {"repos": [{"repo": "relative/path"}]})[0] == 400
+          and refused(api, "POST", "/api/chats", {"repos": [{"repo": "/nope/not/here"}]})[0] == 400
+          and refused(api, "GET", "/api/chats/rc-00000000", None)[0] == 404,
+          "bad repositories and unknown chats are refused")
+
+    code, lines = stream(api, "/api/chats/%s/build" % cid, {"title": "Empty average is zero",
+                                                            "notes": "Make average return 0 for an empty list."})
+    ready = events(lines, "card_ready")
+    task = ready[0]["task"] if ready else None
+    check(code == 200 and events(lines, "card_created") and task, "Build this makes the card, as New change does")
+    state = json.load(open(os.path.join(e.work, task, "state.json"))) if task else {}
+    plan_prompt = prompts(e, "plan")[0]["prompt"] if prompts(e, "plan") else ""
+    kept = os.path.join(e.work, task or "x", "from-chat.md")
+    check(state.get("title") == "Empty average is zero" and "Make average return 0" in (state.get("request") or "")
+          and os.path.isfile(kept) and "How is average computed?" in open(kept).read()
+          and kept in plan_prompt and "starts from a conversation" in plan_prompt,
+          "the card is titled and noted from the chat, and its first planning turn is told the chat's transcript")
+    chat = e.json("repo-chat", cid, "--json")
+    check(chat["cards"] == [{"task": task, "title": "Empty average is zero"}] and chat["proposal"] is None,
+          "the chat lists the card it started, and its proposal clears")
+    check(refused(api, "POST", "/api/chats/%s/build" % cid, {"title": "", "notes": "x"})[0] == 400
+          and refused(api, "POST", "/api/cards", {"repo": e.repo, "notes": "x", "from_chat": "rc-00000000"})[0] == 404,
+          "a build without a title, or from a chat that is not there, is refused")
+
+    code, got = api.route("POST", "/api/chats/%s/rename" % cid, {}, {"title": "Averages"})
+    check(code == 200 and got["title"] == "Averages", "POST /api/chats/<id>/rename")
+    code, got = api.route("POST", "/api/chats/%s/close" % cid, {}, {})
+    check(code == 200 and got["closed"], "POST /api/chats/<id>/close")
+    check(refused(api, "POST", "/api/chats/%s/turn" % cid, {"message": "x"})[0] == 409, "a closed chat takes no turn")
+    code, got = api.route("POST", "/api/chats/%s/reopen" % cid, {}, {})
+    check(code == 200 and not got["closed"], "POST /api/chats/<id>/reopen")
+
+    holder = Holder(folder, ".lock-chat", "repo-chat")
+    check(e.json("repo-chat", "--list", "--json")["chats"][0]["running"], "a chat whose turn runs says so")
+    code, _ = refused(api, "DELETE", "/api/chats/%s" % cid)
+    r = e.run("repo-chat", cid, "--delete", expect=1)
+    check(code == 409 and "working" in r.stderr and os.path.isdir(folder), "a chat is not deleted while it works")
+    holder.end()
+    code, made = api.route("POST", "/api/chats", {}, {"repos": [{"repo": e.repo}], "title": "Throwaway"})
+    check(code == 201 and made["title"] == "Throwaway" and made["repos"][0]["repo"] == repo,
+          "POST /api/chats opens a chat")
+    code, got = api.route("DELETE", "/api/chats/%s" % made["id"], {}, None)
+    check(code == 200 and got == {"deleted": made["id"]}
+          and not os.path.exists(os.path.join(e.work, ".chats", made["id"])), "DELETE /api/chats/<id> removes it")
+    r = e.run("repo-chat", "--new", "--github", "acme/nothing-here", "--json")
+    out = ndjson(r.stdout)
+    check(r.returncode == 0 and out and out[-1]["repos"][0] == {"name": "nothing-here", "repo": None,
+                                                                "github": "acme/nothing-here"},
+          "a GitHub repository not on this machine is named now and cloned on the first turn")
+    check(e.run("repo-chat", "--new", "--repo", "/nope", expect=1).returncode == 1,
+          "a folder that is not a checkout is refused")
+    help_text = e.run("repo-chat", "--help").stdout
+    check("--build" in help_text and "--brief" in help_text and "flow repo-chat" in e.run("--help").stdout,
+          "flow repo-chat is documented in --help")
+
+
+def main():
+    which = sys.argv[1:] or ["unit", "card", "repo"]
+    try:
+        if "unit" in which:
+            unit_test()
+        if "card" in which or "repo" in which:
+            rt.setup_home()
+        if "card" in which:
+            card_test()
+        if "repo" in which:
+            repo_test()
+    finally:
+        import shutil
+        shutil.rmtree(rt.TMP, ignore_errors=True)
+    failures = rt.failures
+    print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED:\n  %s" % (len(failures), "\n  ".join(failures))))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

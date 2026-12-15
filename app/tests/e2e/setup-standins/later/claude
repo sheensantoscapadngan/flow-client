@@ -1,0 +1,19 @@
+#!/bin/sh
+# Claude Code: `claude auth login` opens the browser and, when the page shows a code, waits for it pasted back.
+case "$1 $2" in
+  "auth status") if [ -f "$FLOW_SETUP_STATE/signin.claude" ]; then echo '{"loggedIn": true}'; else echo '{"loggedIn": false}'; fi; exit 0 ;;
+  "auth login")
+    echo "Opening browser to sign in…"
+    echo "Browser didn't open? Use the url below to sign in:"
+    echo
+    echo "https://claude.ai/oauth/authorize?code=true&client_id=stand-in"
+    echo
+    printf 'Paste code here if prompted > '
+    read -r code
+    [ -n "$code" ] || exit 1
+    touch "$FLOW_SETUP_STATE/signin.claude"
+    rm -f "$FLOW_SETUP_STATE/signin-ends.claude" "$FLOW_SETUP_STATE/signin-ended.claude"
+    echo "Login successful."
+    exit 0 ;;
+esac
+exit 1

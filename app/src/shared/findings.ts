@@ -1,0 +1,238 @@
+// A review card's Findings (design.md section 32): one row per problem, however many places found it. flow already
+// puts the reviews' repeats and the failing tests under the finding they show (bin/flow fold_findings,
+// attach_scenarios); the walkthrough's risks to decide and points worth raising restate the same problems in prose, so
+// each goes under the finding it is about, and stands as a row of its own only when it is about none. The person's
+// own findings (Add a finding, a highlight, the pane) join the list as Yours. Each row ends as your comment on the PR
+// or dropped; nothing is decided by default.
+import type { ChangeChoice } from './behaviour'
+import { LIKELIHOOD_LABEL, type ReviewView } from './review'
+import type { DiscussPoint, Finding, FindingScenario, OwnFinding } from './types'
+
+export type RowState = 'open' | 'comment' | 'drop'
+
+export interface FindingRow {
+  /** What a decision is kept under: the finding's key, `own:<point id>`, or the walkthrough's `risk:1` / `raise:2`. */
+  key: string
+  source: 'found' | 'own' | 'point'
+  title: string
+  /** What goes wrong, in plain words. */
+  what: string | null
+  /** Who it hits, and when. */
+  who: string | null
+  severity: string | null
+  /** everyday, realistic, contrived; null when not judged. */
+  likelihood: string | null
+  /** About the code alone (a cleanup): folded at the end. */
+  tidy: boolean
+  /** The check could not confirm it. */
+  unsure: boolean
+  /** A confirmed defect: one of "Comment on all N clear defects". */
+  clear: boolean
+  finding: Finding | null
+  /** The failing tests that show it. */
+  scenarios: FindingScenario[]
+  /** What the walkthrough says about it: its risk or point worth raising. */
+  points: ChangeChoice[]
+  /** The walkthrough's own risk or point, on a row of its own. */
+  choice: ChangeChoice | null
+  /** The person's own point (a finding of their own). */
+  point: DiscussPoint | null
+  state: RowState
+  /** What goes up as your comment: the draft once Flow has written it, else the point you raise. */
+  comment: { text: string; drafted: boolean; posted: boolean } | null
+  /** The comment Flow suggests when you click Comment on it. */
+  suggested: string
+}
+
+export interface FindingsModel {
+  /** Yours first, then the rest by severity and likelihood. */
+  rows: FindingRow[]
+  /** Tidy-ups, in the same order. */
+  tidy: FindingRow[]
+  /** The walkthrough's choices that went under a finding: their decisions are the finding's. */
+  folded: Set<string>
+  tally: Tally
+}
+
+export interface Tally {
+  comments: number
+  dropped: number
+  /** Distinct problems still to decide. */
+  left: number
+  total: number
+}
+
+const SEVERITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 }
+const LIKELIHOOD_RANK: Record<string, number> = { everyday: 0, realistic: 1, contrived: 2 }
+const IMPACT_RANK: Record<string, number> = { serious: 0, moderate: 1, minor: 2 }
+
+/** The likelihood as a small word on the row ("Likely", "Uncommon", "Unlikely"); null when not judged. */
+export function likelihoodWord(l: string | null | undefined): string | null {
+  return l && l !== 'unknown' ? LIKELIHOOD_LABEL[l] ?? null : null
+}
+
+/** Severity, then likelihood, then impact: the order the rows are read in. */
+export function rowOrder(a: Pick<FindingRow, 'severity' | 'likelihood' | 'finding'>, b: Pick<FindingRow, 'severity' | 'likelihood' | 'finding'>): number {
+  const s = (r: typeof a) => SEVERITY_RANK[r.severity ?? ''] ?? 4
+  const l = (r: typeof a) => LIKELIHOOD_RANK[r.likelihood ?? ''] ?? 3
+  const i = (r: typeof a) => IMPACT_RANK[r.finding?.impact ?? ''] ?? 3
+  return s(a) - s(b) || l(a) - l(b) || i(a) - i(b)
+}
+
+const STOP = new Set(['that', 'this', 'with', 'from', 'when', 'what', 'which', 'their', 'there', 'they', 'them', 'have', 'into',
+  'than', 'then', 'only', 'also', 'does', 'each', 'every', 'more', 'most', 'some', 'same', 'will', 'would', 'could', 'should',
+  'your', 'yours', 'about', 'after', 'before', 'while', 'where', 'other', 'these', 'those', 'still', 'even', 'just', 'like',
+  'page', 'user', 'users', 'shows', 'show'])
+
+/** The words that say what a text is about: lower case, four letters or more, with plural and -ing/-ed endings off. */
+function words(text: string): Set<string> {
+  const out = new Set<string>()
+  for (const w of text.toLowerCase().match(/[a-z][a-z0-9]+/g) ?? []) {
+    if (w.length < 4 || STOP.has(w)) continue
+    out.add(w.replace(/(?:ing|ed|es|s)$/, '') || w)
+  }
+  return out
+}
+
+const findingText = (f: Finding) => [f.title, f.problem, f.consequence, f.failure_scenario, f.trigger].filter(Boolean).join(' ')
+
+/**
+ * The finding a walkthrough choice restates: for a point worth raising, the one at the code it names (the same line,
+ * else the nearest within three lines of the same file); otherwise the one whose words it shares most, by at least
+ * three words and more than any other. Null when it is about none.
+ */
+export function matchChoice(c: Pick<ChangeChoice, 'title' | 'detail' | 'ref' | 'body'>, found: Finding[]): Finding | null {
+  const ref = c.ref ? /^(?:[\w.-]+:)?([^:\s]+):(\d+)/.exec(c.ref) : null
+  if (ref) {
+    const [file, line] = [ref[1], Number(ref[2])]
+    const near = found.filter((f) => f.file && (f.file === file || f.file.endsWith(`/${file}`) || file.endsWith(`/${f.file}`)) && f.line != null && Math.abs(f.line - line) <= 3)
+      .sort((a, b) => Math.abs(a.line! - line) - Math.abs(b.line! - line))
+    if (near[0]) return near[0]
+  }
+  const mine = words([c.title, c.detail, c.body].filter(Boolean).join(' '))
+  const scored = found.map((f) => ({ f, n: [...words(findingText(f))].filter((w) => mine.has(w)).length })).sort((a, b) => b.n - a.n)
+  if (!scored[0] || scored[0].n < 3 || (scored[1] && scored[1].n === scored[0].n)) return null
+  return scored[0].f
+}
+
+/** A failing test as its card shows it: its name, what it expected and what it got, each as a sentence. */
+export function scenarioParts(s: FindingScenario): { name: string; expected: string; got: string } {
+  return {
+    name: s.name ? s.name.replace(/^["“]|["”]$/g, '') : `Test ${s.id}`,
+    expected: sentence(upperFirst(stripEnd(s.expected ?? ''))),
+    got: sentence(upperFirst(stripEnd(s.actual || s.note || '')))
+  }
+}
+
+const upperFirst = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
+const stripEnd = (t: string) => t.trim().replace(/[.;:,]+$/, '')
+const lowerFirst = (t: string) => (/^[A-Z][a-z]/.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t)
+const sentence = (t: string | null | undefined) => {
+  const x = (t ?? '').replace(/\s+/g, ' ').trim()
+  return x ? (/[.!?]$/.test(x) ? x : `${x}.`) : ''
+}
+
+/** The comment Flow suggests for a finding: what goes wrong, then what to ask, in the reviewer's voice. */
+export function suggestComment(f: Pick<Finding, 'failure_scenario' | 'consequence' | 'problem' | 'fix'> | null, points: Pick<ChangeChoice, 'detail' | 'kind'>[] = [], fallback = ''): string {
+  const what = sentence(f?.failure_scenario || f?.consequence || f?.problem || fallback)
+  const asked = points.find((p) => p.kind === 'raise' && p.detail)?.detail
+  const ask = asked ? sentence(asked.charAt(0).toUpperCase() + asked.slice(1)) : f?.fix ? sentence(`Suggested fix: ${lowerFirst(f.fix)}`) : ''
+  return [what, ask].filter(Boolean).join(' ')
+}
+
+export interface FindingsInput {
+  v: Pick<ReviewView, 'findings' | 'groups' | 'decisions' | 'drafts' | 'posted'>
+  /** The review's discussion points (status `discuss.points`): the person's own findings among them. */
+  points?: DiscussPoint[]
+  /** The walkthrough's risks to decide and points worth raising. */
+  choices?: ChangeChoice[]
+  /** What was answered for a walkthrough choice ("Comment on it", "Drop it"), as the record has it. */
+  answered?: (c: ChangeChoice) => string | null
+}
+
+const isOwn = (p: DiscussPoint) => !p.finding && !p.round && (p.decision === 'comment' || p.decision === 'ask')
+
+export function findingsModel({ v, points = [], choices = [], answered = () => null }: FindingsInput): FindingsModel {
+  const keys = (['judgment', 'defect', 'cleanup', 'unsure'] as const).flatMap((g) => v.groups[g])
+  const found = keys.map((k) => v.findings.get(k)).filter((f): f is Finding => Boolean(f))
+  // A comment's text: the draft once written (posted or not), else the point you raise.
+  const draftOf = (id: string) => v.drafts.find((d) => d.ids.includes(id)) ?? null
+  const postedOf = (id: string) => v.posted.some((p) => p.ids.includes(id))
+  const comment = (id: string, note: string | null | undefined, fallback: string) => {
+    const d = draftOf(id)
+    return { text: d?.body || note || fallback, drafted: Boolean(d), posted: Boolean(d?.posted) || postedOf(id) }
+  }
+  // The walkthrough's choices: under the finding each restates, else rows of their own.
+  const under = new Map<string, ChangeChoice[]>()
+  const folded = new Set<string>()
+  const alone: ChangeChoice[] = []
+  for (const c of choices) {
+    const f = matchChoice(c, found)
+    if (f) (under.set(f.key, [...(under.get(f.key) ?? []), c]), folded.add(c.id))
+    else alone.push(c)
+  }
+  const rows: FindingRow[] = []
+  for (const f of found) {
+    const d = v.decisions.get(f.key)
+    const ps = under.get(f.key) ?? []
+    const state: RowState = !d ? 'open' : d.decision === 'drop' ? 'drop' : 'comment'
+    rows.push({
+      key: f.key, source: 'found', title: f.title, what: f.failure_scenario || f.consequence || f.problem || null,
+      who: f.trigger || f.likelihood_why || null, severity: f.severity ?? null, likelihood: f.likelihood ?? null,
+      tidy: f.kind === 'cleanup', unsure: Boolean(f.unsure), clear: f.kind === 'defect' && !f.unsure,
+      finding: f, scenarios: f.scenarios ?? [], points: ps, choice: null, point: null, state,
+      comment: state === 'comment' ? comment(f.id, d?.note, f.title) : null,
+      suggested: suggestComment(f, ps, f.title)
+    })
+  }
+  // A comment you raised on a walkthrough point that stands alone is that point's: the row shows it.
+  const ownPoints = points.filter(isOwn)
+  const aboutChoice = (p: DiscussPoint, c: ChangeChoice) => p.about === c.id || (typeof p.about === 'object' && p.about?.quote === c.title)
+  for (const c of alone) {
+    const p = ownPoints.find((x) => aboutChoice(x, c)) ?? null
+    const said = answered(c)
+    const state: RowState = p || /^comment|^raise/i.test(said ?? '') ? 'comment' : said ? 'drop' : 'open'
+    rows.push({
+      key: c.id, source: 'point', title: c.title, what: c.detail, who: null, severity: null, likelihood: null, tidy: false,
+      unsure: false, clear: false, finding: null, scenarios: [], points: [], choice: c, point: p, state,
+      comment: state === 'comment' ? comment(p?.id ?? c.id, p?.note, c.title) : null,
+      suggested: suggestComment(null, [c], [c.title, c.detail].filter(Boolean).join('. '))
+    })
+  }
+  const mine: FindingRow[] = ownPoints.filter((p) => !alone.some((c) => aboutChoice(p, c))).map((p) => ({
+    key: `own:${p.id}`, source: 'own', title: p.summary || p.note || 'Your finding', what: p.summary && p.note !== p.summary ? p.note ?? null : null,
+    who: null, severity: null, likelihood: null, tidy: false, unsure: false, clear: false, finding: null, scenarios: [], points: [],
+    choice: null, point: p, state: 'comment', comment: comment(p.id ?? '', p.note, p.summary ?? ''), suggested: p.note ?? ''
+  }))
+  const sorted = rows.filter((r) => !r.tidy).sort(rowOrder)
+  const tidy = rows.filter((r) => r.tidy).sort(rowOrder)
+  // Yours newest first: the one just added is at the top, where you added it.
+  const yours = [...mine].reverse()
+  const all = [...yours, ...sorted, ...tidy]
+  const tally: Tally = {
+    comments: all.filter((r) => r.state === 'comment').length,
+    dropped: all.filter((r) => r.state === 'drop').length,
+    left: all.filter((r) => r.state === 'open').length,
+    total: all.length
+  }
+  return { rows: [...yours, ...sorted], tidy, folded, tally }
+}
+
+/** "Your review so far: 3 comments · 2 dropped · 6 to go"; null before anything is decided or raised. */
+export function tallyLine(t: Tally): string | null {
+  if (!t.comments && !t.dropped) return null
+  const parts = [t.comments ? `${t.comments} comment${t.comments === 1 ? '' : 's'}` : '', t.dropped ? `${t.dropped} dropped` : '',
+    t.left ? `${t.left} to go` : 'all decided']
+  return `Your review so far: ${parts.filter(Boolean).join(' · ')}`
+}
+
+/** The clear defects not decided yet: what "Comment on all N clear defects" comments on. */
+export function clearDefects(m: Pick<FindingsModel, 'rows'>): FindingRow[] {
+  return m.rows.filter((r) => r.clear && r.state === 'open')
+}
+
+/** Pulls `path/to/file.ts:12` out of a line someone typed, as where the finding is. */
+export function ownFindingOf(text: string): OwnFinding {
+  const m = /(?:^|\s)`?([\w./-]+\.[a-z]\w*):(\d+)`?/i.exec(text)
+  return { text: text.trim(), ...(m ? { file: m[1], line: Number(m[2]) } : {}) }
+}

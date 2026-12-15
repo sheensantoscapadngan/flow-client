@@ -1,0 +1,434 @@
+// A review card's Findings tab (design.md section 32): what Flow found and what you found, one row per problem, each
+// ending as your comment on the PR or dropped. A row shows what goes wrong and who it hits; opened, the failing tests
+// that show it in plain words and the walkthrough's reasoning, with the raw test lines and the code behind Details.
+// Comment on it takes effect at once with Flow's suggested words (Edit changes them, Undo takes it back); Drop it the
+// same. Nothing is decided by default; "Comment on all N clear defects" is one explicit click, with Undo. Add a finding
+// takes your own, in a line, and Flow drafts the comment with the others.
+import { ChevronRight, MessageSquarePlus, Plus, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { behaviourModel, changeChoices, type ChangeChoice } from '../../../../shared/behaviour'
+import { displayText, displayTitle } from '../../../../shared/display'
+import { couldnt } from '../../../../shared/errors'
+import { clearDefects, findingsModel, likelihoodWord, ownFindingOf, scenarioParts, tallyLine, type FindingRow, type FindingsModel } from '../../../../shared/findings'
+import { decisionRequest, repliesLine, type CardRecord } from '../../../../shared/record'
+import { codeLink, type ReviewView } from '../../../../shared/review'
+import type { FindingScenario, TaskStatus } from '../../../../shared/types'
+import { fileUrl, flow } from '../../api'
+import type { Toast } from '../../starting'
+import { Badge } from '../../ui/badge'
+import { Button } from '../../ui/button'
+import { cn } from '../../ui/cn'
+import { useWalkthrough } from '../behaviour/Behaviour'
+import { useFocus } from './Decisions'
+import { Chat } from '../Chat'
+import { cardEnded } from '../Done'
+import { FileChip, Fold, Severity } from '../panels'
+import { openGithub } from '../PrChip'
+import { useRowKeys } from './Ask'
+import { peekFocus, watchFocus } from './store'
+
+/** The answer the record holds for a walkthrough choice, as its question names it. */
+const answerOf = (record: CardRecord | null, c: ChangeChoice) =>
+  record?.decisions.find((d) => !d.superseded_by && d.chosen !== null && d.title === c.question)?.chosen ?? null
+
+/** The review's findings as rows (shared/findings.ts), for the tab, its count and the Next panel. */
+export function useFindings(task: string, s: TaskStatus | null | undefined, v: ReviewView | null, record: CardRecord | null): FindingsModel | null {
+  const { w } = useWalkthrough(task, 'review', s ?? ({} as TaskStatus), Boolean(s))
+  const ended = s ? cardEnded(s) : true
+  const choices = useMemo(() => (w && !ended ? changeChoices(behaviourModel(w, null), 'review') : []), [w, ended])
+  const points = s?.discuss?.points
+  return useMemo(() => (v ? findingsModel({ v, points, choices, answered: (c) => answerOf(record, c) }) : null), [v, points, choices, record])
+}
+
+/** The first row still to decide: where Go through findings goes. */
+export const firstOpen = (m: FindingsModel | null) => [...(m?.rows ?? []), ...(m?.tidy ?? [])].find((r) => r.state === 'open')?.key ?? null
+
+export function Findings({ s, v, model, record, toast, onChanged }: {
+  s: TaskStatus
+  v: ReviewView
+  model: FindingsModel
+  record: CardRecord | null
+  toast: Toast
+  onChanged: () => void
+}) {
+  const task = s.task!.name
+  const editable = !cardEnded(s) && ['ready_to_read', 'triage', 'comments'].includes(v.stage)
+  // The row open now: the first one not decided, until the person opens or closes another (Go through findings sends
+  // it to the first one again).
+  const [open, setOpen] = useState<string | null>(() => peekFocus(task) ?? firstOpen(model))
+  const [asking, setAsking] = useState<string | null>(null)
+  const [tidyOpen, setTidyOpen] = useState(() => model.tidy.some((r) => r.key === peekFocus(task)))
+  // Opened at a row (a banner's link, Go through findings): it opens here first, then useFocus scrolls to it and marks
+  // it, as Decisions' rows are.
+  useEffect(() => watchFocus((t) => {
+    const id = t === task ? peekFocus(task) : null
+    if (id) (setOpen(id), model.tidy.some((r) => r.key === id) && setTidyOpen(true))
+  }), [task, model.tidy])
+  const root = useFocus(task)
+  useRowKeys(root, (id) => setAsking((a) => (a === id ? a : id)))
+
+  const decide = useCallback(async (r: FindingRow, choice: 'comment' | 'drop' | 'undecided', note = '') => {
+    if (r.source === 'found') {
+      const res = await flow().decide(task, r.key, choice, note)
+      if (!res.ok) return toast(couldnt(choice === 'undecided' ? 'undo it' : 'save the decision', res.error))
+    } else if (r.source === 'point' && r.choice) {
+      const c = r.choice
+      if (choice === 'comment') {
+        // A comment on the walkthrough's point: noted at the line it is about; Flow drafts it with the others.
+        try {
+          await flow().commentDraft(task, c.kind === 'raise' ? c.id as `raise:${number}` : { quote: c.title, part: 'risk' }, null)
+        } catch (e) {
+          return toast(couldnt('add the comment', e))
+        }
+      }
+      if (choice !== 'undecided') {
+        const req = decisionRequest({ task, question: c.question, chosen: choice === 'comment' ? 'Comment on it' : 'Drop it', why: '', options: c.options, conversation: 'discuss', kind: 'process' })
+        if (!('error' in req)) {
+          const res = await flow().recordDecision(req)
+          if (!res.ok) toast(couldnt('record that', res.error))
+        }
+      }
+    }
+    onChanged()
+  }, [task, toast, onChanged])
+
+  // After deciding, the next one opens: going through the list is one click per row.
+  const after = (r: FindingRow) => {
+    const order = [...model.rows, ...model.tidy]
+    const next = order.slice(order.indexOf(r) + 1).find((x) => x.state === 'open') ?? order.find((x) => x.state === 'open' && x.key !== r.key)
+    setOpen(next?.key ?? null)
+  }
+
+  const clear = clearDefects(model)
+  const [bulk, setBulk] = useState<{ keys: string[]; busy: boolean } | null>(null)
+  const commentAll = async () => {
+    const items = clear.map((r) => ({ key: r.key, decision: 'comment' as const, note: r.suggested }))
+    setBulk({ keys: items.map((i) => i.key), busy: true })
+    const res = await flow().decideBatch(task, items)
+    if (!res.ok) (toast(couldnt('comment on them', res.error)), setBulk(null))
+    else setBulk({ keys: items.map((i) => i.key), busy: false })
+    onChanged()
+  }
+  const undoAll = async () => {
+    if (!bulk) return
+    setBulk({ ...bulk, busy: true })
+    const res = await flow().decideBatch(task, bulk.keys.map((key) => ({ key, decision: 'undecided' as const })))
+    if (!res.ok) toast(couldnt('undo it', res.error))
+    setBulk(null)
+    onChanged()
+  }
+
+  const tally = tallyLine(model.tally)
+  const row = (r: FindingRow) => (
+    <Row key={r.key} task={task} r={r} v={v} editable={editable} open={open === r.key} asking={asking === r.key} replies={s.threads?.[threadKey(r)]}
+      onToggle={() => setOpen((o) => (o === r.key ? null : r.key))} onAsk={() => setAsking((a) => (a === r.key ? null : r.key))}
+      onDecide={async (c, note) => {
+        await decide(r, c, note)
+        if (c !== 'undecided') after(r)
+      }} toast={toast} onChanged={onChanged} />
+  )
+  return (
+    <div ref={root} className="flex flex-col gap-4" data-testid="findings">
+      {editable && <AddFinding task={task} toast={toast} onAdded={onChanged} />}
+      {(tally || (editable && clear.length > 1) || bulk) && (
+        <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-2">
+          {tally && <span className="min-w-0 flex-1 text-[13px] text-muted" data-testid="findings-tally">{tally}</span>}
+          {!tally && <span className="flex-1" />}
+          {bulk && !bulk.busy ? (
+            <span className="inline-flex items-center gap-2 text-[12px] text-muted" data-testid="comment-all-done">
+              Commented on {bulk.keys.length}
+              <Button variant="ghost" size="sm" onClick={() => void undoAll()} data-testid="comment-all-undo">Undo</Button>
+            </span>
+          ) : editable && clear.length > 1 && (
+            <Button variant="outline" size="sm" loading={bulk?.busy} onClick={() => void commentAll()} data-testid="comment-all"
+              title="Each gets Flow's suggested comment, which you can edit">
+              <MessageSquarePlus />Comment on all {clear.length} clear defects
+            </Button>
+          )}
+        </div>
+      )}
+      {model.rows.length > 0 && <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid="findings-list">{model.rows.map(row)}</div>}
+      {!model.rows.length && !model.tidy.length && (
+        <p className="m-0 text-[13px] text-muted" data-testid="findings-none">{v.stage === 'reviewing' ? 'The reviews are still running. What they find lands here.' : 'Flow found nothing worth a comment. Anything you notice, add above.'}</p>
+      )}
+      {model.tidy.length > 0 && (
+        <section className="flex flex-col gap-2" data-testid="tidy">
+          <Fold open={tidyOpen} onToggle={() => setTidyOpen((x) => !x)} testid="tidy-toggle">
+            Tidy-ups · {model.tidy.length}{model.tidy.some((r) => r.state === 'open') ? ` · ${model.tidy.filter((r) => r.state === 'open').length} to go` : ''}
+          </Fold>
+          {tidyOpen && <div className="divide-y divide-border rounded-[10px] border border-border bg-surface">{model.tidy.map(row)}</div>}
+        </section>
+      )}
+    </div>
+  )
+}
+
+/** A finding's thread: the one it had in triage (its key); a row of the walkthrough's or yours, its own. */
+const threadKey = (r: FindingRow) => r.key
+
+const STATE_LABEL: Record<FindingRow['state'], string> = { open: '', comment: 'Your comment', drop: 'Dropped' }
+
+function Row({ task, r, v, editable, open, asking, replies, onToggle, onAsk, onDecide, toast, onChanged }: {
+  task: string
+  r: FindingRow
+  v: ReviewView
+  editable: boolean
+  open: boolean
+  asking: boolean
+  replies?: number
+  onToggle: () => void
+  onAsk: () => void
+  onDecide: (c: 'comment' | 'drop' | 'undecided', note?: string) => Promise<void>
+  toast: Toast
+  onChanged: () => void
+}) {
+  const [busy, setBusy] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
+  const go = async (c: 'comment' | 'drop' | 'undecided', note?: string) => {
+    setBusy(c)
+    await onDecide(c, note)
+    setBusy(null)
+  }
+  const likely = likelihoodWord(r.likelihood)
+  const f = r.finding
+  // Flow's findings take Undo; yours and the walkthrough's points are kept as decided (the Comments tab holds one back).
+  const undoable = r.source === 'found'
+  const draftN = r.comment?.drafted ? v.drafts.find((d) => d.ids.some((id) => id === (f?.id ?? r.point?.id)))?.n ?? null : null
+  const canEdit = editable && !r.comment?.posted && (r.source === 'found' || draftN != null)
+  return (
+    <div className="group/row flex min-w-0 flex-col outline-none focus-visible:bg-hover data-[focused=true]:bg-hover data-[focused=true]:shadow-[inset_2px_0_0_var(--accent)]" data-testid="finding-row" data-entity={r.key}
+      data-ask-row={r.key} data-state={r.state} data-source={r.source} tabIndex={0}>
+      <div className="flex min-h-11 min-w-0 items-center gap-2.5 px-4 py-2 text-[13px]">
+        <button type="button" onClick={onToggle} aria-expanded={open} data-testid="finding-open"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none focus-visible:underline">
+          <ChevronRight className={cn('size-3.5 flex-none text-faint transition-transform duration-150', open && 'rotate-90')} aria-hidden />
+          {r.source === 'own' ? <Badge className="flex-none" data-testid="finding-yours">Yours</Badge> : <Severity s={r.severity ?? undefined} />}
+          <span className={cn('min-w-0 flex-1 truncate', r.state !== 'open' && 'text-muted')} data-testid="finding-title">{displayTitle(r.title)}</span>
+        </button>
+        {likely && <span className="flex-none text-[12px] text-muted" data-testid="finding-likely">{likely}</span>}
+        {r.unsure && <span className="flex-none text-[12px] text-muted" title="The check could not confirm it">Not confirmed</span>}
+        {replies ? <span className="flex-none rounded-full bg-surface-2 px-2 text-[11px] font-medium leading-5 text-muted" data-testid="ask-replies">{repliesLine(replies)}</span> : null}
+        {r.state !== 'open' ? (
+          <Badge tone={r.state === 'comment' ? 'running' : 'neutral'} className="flex-none" data-testid="finding-state">{r.comment?.posted ? 'Posted' : STATE_LABEL[r.state]}</Badge>
+        ) : editable && (
+          <div className="flex flex-none items-center gap-1" data-testid="finding-act">
+            <Button variant="outline" size="sm" loading={busy === 'comment'} disabled={busy !== null} onClick={() => void go('comment', r.suggested)} data-testid="finding-comment">Comment on it</Button>
+            <Button variant="ghost" size="sm" loading={busy === 'drop'} disabled={busy !== null} onClick={() => void go('drop', 'dropped in the app')} data-testid="finding-drop">Drop it</Button>
+          </div>
+        )}
+        <Button variant="ghost" size="sm" onClick={onAsk} title="Ask about this (a)" data-testid="finding-ask"
+          className={cn('flex-none', !asking && 'text-muted')}>{asking ? 'Close' : 'Ask'}</Button>
+      </div>
+      {r.state !== 'open' && (
+        <div className="flex min-w-0 flex-col gap-1.5 px-4 pb-3 pl-10" data-testid="finding-decided">
+          {r.state === 'comment' && r.comment && !editing && (
+            <blockquote className="m-0 border-l-2 border-border pl-2.5 text-[13px] whitespace-pre-wrap text-text" data-testid="finding-your-comment">
+              {displayText(r.comment.text)}
+            </blockquote>
+          )}
+          {editing && r.comment && (
+            <EditComment text={r.comment.text} onCancel={() => setEditing(false)} onKeep={async (text) => {
+              if (draftN != null) {
+                const res = await flow().editDraft(task, draftN, text)
+                if (!res.ok) return void toast(couldnt('save the comment', res.error))
+                onChanged()
+              } else await onDecide('comment', text)
+              setEditing(false)
+            }} />
+          )}
+          {!editing && (
+            <div className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted">
+              {r.state === 'comment' && !r.comment?.posted && <span>{r.comment?.drafted ? 'Drafted. It goes up when you post your review.' : r.source === 'found' ? 'Flow drafts it with your other comments.' : 'Flow drafts it with your other comments; you read them all before anything goes up.'}</span>}
+              {canEdit && r.state === 'comment' && <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setEditing(true)} data-testid="finding-edit">Edit</Button>}
+              {editable && undoable && !r.comment?.posted && (
+                <Button variant="link" size="sm" className="text-[12px] text-muted" disabled={busy !== null} onClick={() => void go('undecided')} data-testid="finding-undo">Undo</Button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {open && <RowDetail task={task} r={r} v={v} />}
+      {asking && (
+        <div className="px-4 pb-4 pl-10">
+          <div className="overflow-hidden rounded-lg border border-border [&_.convo]:h-auto [&_.convo]:min-h-0 [&_.convo:has([data-testid=turn])]:h-[300px]" data-testid="thread">
+            <Chat task={task} session={`thread:${threadKey(r)}`} empty="" className="rounded-none border-0" compact autoFocus
+              suggestions={['Is this real?', 'Is it worth a comment?', 'What would you ask the author?']} />
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Opened: what goes wrong, then each part under a label of its own in a column beside it (who it hits, the failing
+ * tests, why, the fix); each failing test a small card of what it expected and what it got. Raw lines and code behind
+ * Details. */
+function RowDetail({ task, r, v }: { task: string; r: FindingRow; v: ReviewView }) {
+  const [details, setDetails] = useState(false)
+  const f = r.finding
+  const reasons = r.points.map((p) => [p.title, p.body || p.detail].filter(Boolean).join('. ')).filter(Boolean)
+  const url = f ? f.link ?? codeLink(v.pr, f.file, f.line) : null
+  const raw = Boolean(f?.file || f?.confirmation_evidence || r.scenarios.some((x) => x.did) || r.point?.page)
+  const parts = Boolean(r.who || r.scenarios.length || reasons.length || f?.fix)
+  return (
+    <div className="flex min-w-0 flex-col gap-3.5 px-4 pb-4 pl-10 text-[13px]" data-testid="finding-detail">
+      {r.what && displayText(r.what) !== displayTitle(r.title) && <p className="m-0 leading-relaxed" data-testid="finding-what">{displayText(r.what)}</p>}
+      {parts && (
+        <dl className="m-0 grid min-w-0 grid-cols-[96px_minmax(0,1fr)] gap-x-5 gap-y-3.5 border-t border-border pt-3.5 max-[640px]:grid-cols-1 max-[640px]:gap-y-1">
+          {r.who && <Line label="Who it hits" testid="finding-who">{displayText(r.who)}</Line>}
+          {r.scenarios.length > 0 && (
+            <Line label={r.scenarios.length === 1 ? 'Failing test' : 'Failing tests'} testid="finding-tests">
+              <ul className="m-0 flex list-none flex-col gap-1.5 p-0">{r.scenarios.map((x) => <TestCard key={x.key} s={x} />)}</ul>
+            </Line>
+          )}
+          {reasons.length > 0 && (
+            <Line label="Why" testid="finding-reasons">
+              <ul className="m-0 flex list-none flex-col gap-1.5 p-0">{reasons.map((t, i) => <Clamped key={i} text={displayText(t)} />)}</ul>
+            </Line>
+          )}
+          {f?.fix && <Line label="The fix" testid="finding-fix"><CodeText text={displayText(f.fix)} /></Line>}
+        </dl>
+      )}
+      {r.point?.screenshot && (
+        <img src={fileUrl(task, `attachments/${r.point.screenshot.id}`)} alt={`Screenshot of ${r.point.page ?? 'the page'}`} data-testid="finding-screenshot"
+          className="max-h-56 max-w-full self-start rounded-md border border-border object-contain" />
+      )}
+      {raw && (
+        <div>
+          <Fold open={details} onToggle={() => setDetails((x) => !x)} testid="finding-details">Details</Fold>
+          {details && (
+            <div className="mt-1.5 flex flex-col items-start gap-1.5 pl-4 text-[12px] text-muted" data-testid="finding-raw">
+              {f?.file && (url ? (
+                <button type="button" onClick={() => openGithub(url)} title="Open on GitHub" data-testid="finding-where" className="cursor-pointer hover:[&>span]:text-text">
+                  <FileChip file={f.file} line={f.line} />
+                </button>
+              ) : <FileChip file={f.file} line={f.line} />)}
+              {r.scenarios.filter((x) => x.did).map((x) => <code key={x.key} className="font-mono text-[11px] [overflow-wrap:anywhere]">{x.id}: {x.did}</code>)}
+              {f?.confirmation_evidence && <p className="m-0">{displayText(f.confirmation_evidence)}</p>}
+              {r.point?.page && <p className="m-0">On {r.point.page}</p>}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** A label in the left column, its text beside it (above it, when narrow). */
+function Line({ label, testid, children }: { label: string; testid: string; children: ReactNode }) {
+  return (
+    <div className="contents" data-testid={testid}>
+      <dt className="pt-px text-[12px] leading-5 font-medium text-muted">{label}</dt>
+      <dd className="m-0 min-w-0 leading-relaxed max-[640px]:mb-2">{children}</dd>
+    </div>
+  )
+}
+
+/** A failing test: its name, then what it expected and what it got, two lines each until clicked. */
+function TestCard({ s }: { s: FindingScenario }) {
+  const [all, setAll] = useState(false)
+  const p = scenarioParts(s)
+  const long = p.expected.length + p.got.length > 160
+  return (
+    <li className="min-w-0 rounded-md border border-border px-3 py-2" data-testid="finding-test">
+      <div className="flex min-w-0 items-start gap-2">
+        <X className="mt-[3px] size-3.5 flex-none text-failed" strokeWidth={2.5} aria-label="Failed" />
+        <span className="min-w-0 font-medium">{displayText(p.name)}</span>
+      </div>
+      {(p.expected || p.got) && (
+        <dl className="m-0 mt-1 grid min-w-0 grid-cols-[64px_minmax(0,1fr)] gap-x-2 gap-y-0.5 pl-[22px] text-[12px] leading-[18px]">
+          {p.expected && <><dt className="text-muted">Expected</dt><dd className={cn('m-0 min-w-0', !all && 'line-clamp-2')}>{displayText(p.expected)}</dd></>}
+          {p.got && <><dt className="text-muted">Got</dt><dd className={cn('m-0 min-w-0', !all && 'line-clamp-2')} data-testid="finding-test-got">{displayText(p.got)}</dd></>}
+        </dl>
+      )}
+      {long && (
+        <Button variant="link" size="sm" className="mt-0.5 ml-[22px] text-[12px] text-muted" onClick={() => setAll((x) => !x)} aria-expanded={all}>
+          {all ? 'Less' : 'More'}
+        </Button>
+      )}
+    </li>
+  )
+}
+
+/** Text whose `code` reads as code. */
+function CodeText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(`[^`]+`)/).map((part, i) => part.length > 2 && part.startsWith('`') && part.endsWith('`')
+        ? <code key={i} className="rounded bg-surface-2 px-1 py-px font-mono text-[12px] [overflow-wrap:anywhere]">{part.slice(1, -1)}</code>
+        : part)}
+    </>
+  )
+}
+
+/** A long paragraph shows three lines until More. */
+function Clamped({ text }: { text: string }) {
+  const [all, setAll] = useState(false)
+  const long = text.length > 240
+  return (
+    <li className="min-w-0">
+      <span className={cn(long && !all && 'line-clamp-3')}>{text}</span>
+      {long && (
+        <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setAll((x) => !x)} aria-expanded={all}>{all ? 'Less' : 'More'}</Button>
+      )}
+    </li>
+  )
+}
+
+function EditComment({ text, onKeep, onCancel }: { text: string; onKeep: (text: string) => Promise<void>; onCancel: () => void }) {
+  const [value, setValue] = useState(text)
+  const [busy, setBusy] = useState(false)
+  const keep = async () => {
+    if (!value.trim()) return
+    setBusy(true)
+    await onKeep(value.trim())
+    setBusy(false)
+  }
+  return (
+    <div className="flex flex-col gap-2" data-testid="finding-editing">
+      <textarea value={value} onChange={(e) => setValue(e.target.value)} rows={4} autoFocus aria-label="Your comment" data-testid="finding-edit-text"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) (e.preventDefault(), void keep())
+          if (e.key === 'Escape') (e.preventDefault(), onCancel())
+        }}
+        className="resize-y rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60" />
+      <div className="flex items-center gap-2">
+        <Button variant="default" size="sm" loading={busy} disabled={!value.trim()} onClick={() => void keep()} kbd="⌘↵" data-testid="finding-keep">Keep</Button>
+        <Button variant="ghost" size="sm" onClick={onCancel}>Cancel</Button>
+      </div>
+    </div>
+  )
+}
+
+/** Something you noticed, in a line: it joins the list as Yours, and Flow drafts the comment with the others. */
+export function AddFinding({ task, toast, onAdded }: { task: string; toast: Toast; onAdded: () => void }) {
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const box = useRef<HTMLInputElement>(null)
+  // ⌘K's Add a finding, and the Next panel's, put the cursor here.
+  useEffect(() => {
+    const focus = () => box.current?.focus()
+    window.addEventListener('flow-add-finding', focus)
+    return () => window.removeEventListener('flow-add-finding', focus)
+  }, [])
+  const add = async () => {
+    if (!text.trim() || busy) return
+    setBusy(true)
+    const res = await flow().ownFinding(task, ownFindingOf(text))
+    setBusy(false)
+    if (!res.ok) return toast(couldnt('add the finding', res.error))
+    setText('')
+    onAdded()
+  }
+  return (
+    <form className="flex min-w-0 items-center gap-2" data-testid="add-finding" onSubmit={(e) => (e.preventDefault(), void add())}>
+      <div className="relative min-w-0 flex-1">
+        <Plus className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" aria-hidden />
+        <input ref={box} value={text} onChange={(e) => setText(e.target.value)} disabled={busy} data-testid="add-finding-text"
+          aria-label="Add a finding" placeholder="Add a finding: something you noticed, in a line (a file:line if you know it)"
+          className="h-8 w-full rounded-md border border-border bg-surface pr-2.5 pl-8 text-[13px] text-text outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60" />
+      </div>
+      <Button type="submit" variant="outline" loading={busy} disabled={!text.trim()} data-testid="add-finding-go">Add</Button>
+    </form>
+  )
+}

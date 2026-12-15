@@ -1,0 +1,194 @@
+# The engine, as the app sees it
+
+What flow already is, written for whoever builds the app on top of it. Read with `../PLAN.md` (product
+direction) and `design.md` (the interface the app needs). Written 2026-12-11 from a full read of the
+repository and a run of the build path with the stand-in agents (`tests/fake_agent.py`).
+
+## Shape of the repository
+
+| Path | What | Size |
+|---|---|---|
+| `bin/flow` | The whole driver: one Python 3.9 file, standard library only, ~9,700 lines | the engine |
+| `lib/flowhome.py` | `flow home`: a stdlib HTTP server on 127.0.0.1 that lists worktrees, slots, tasks, and serves task pages and videos (with Range support) | 236 |
+| `lib/flowstack.py` | `flow stack`: Docker Compose slots with fixed ports, baseline DB, kept rows, overlays, seeds | ~1,060 |
+| `lib/flowops.py` | `doctor` (has `--json`), `update`, `sync`, fix backups | ~730 |
+| `skills/*/SKILL.md` | 24 skills: the instructions every agent stage follows | |
+| `shared/` | `review-common.md` (rules every review applies), HTML templates for the walkthrough, follow-up and test report | |
+| `hooks/guard.py` | PreToolUse hook every flow-started Claude runs with: blocks commits, pushes, GitHub writes, edits outside the worktree/task folder | |
+| `tests/run.py` | 37 suites driving real `bin/flow` against throwaway git repos, a throwaway HOME, and stand-ins for claude/codex/gh/flow-stack | |
+| `install.sh` | links `bin/flow` to `~/bin/flow` and each skill into `~/.claude/skills` and `~/.codex/skills`. Nothing else. | |
+
+Constraints that come from how flow is distributed: every machine runs a git clone of this repo, and
+`flow update` / `flow autoupdate` pull it. `flow update` refuses when the checkout has local changes
+(`git status --porcelain`), so anything the app builds (node_modules, out/) must be gitignored.
+`install.sh` must keep linking only what it links. The CLI must stay stdlib Python with no Node on its path.
+
+## How a build task works
+
+A task belongs to a branch in a worktree. `Task()` is constructed from the current directory: it reads
+`git rev-parse --show-toplevel` and the branch, and the task folder is `<work_dir>/<branch>` (work_dir
+defaults to `~/work`, overridable by `FLOW_WORK_DIR` and the `work_dir` setting). Review tasks live in
+`review-<branch>`, address tasks in `address-<branch>`, checks of fixes in `fixes-<branch>-<snapshot>`. A
+same-named branch in another repository gets `<branch>@<repo>`.
+
+**Consequence for the app:** every flow command must run with its cwd inside the task's worktree, on the
+task's branch. Starting a card therefore means creating a branch and a worktree first.
+
+### Stages and commands
+
+```
+flow plan  -> interactive Claude session (plan-task skill) writes plan.md
+           -> on exit: validate plan.md; if no open decisions, Fable reviews it (review-plan, headless, read-only)
+           -> verdict revise: flow reopens the SAME session with the findings; loop until approve or plan unchanged
+flow approve -> refuses while open decisions or Fable has not approved; then (autopilot) runs flow run
+flow run   -> implement (headless Claude, implement-plan) -> deviations.md (may set blocked)
+           -> simplicity gate (Codex) up to 2 retries back to implement, then let through
+           -> 10 reviews in parallel (Codex and Claude) -> confirmation (Claude) -> review-fix loop
+              (autofix rounds, ledger in state.json, rework alarm) -> delta reviews of fixes
+           -> end-to-end test pass in a slot (headless Claude + Playwright MCP, live stream-json to stdout)
+           -> show_findings() printout; notify("ready for you" | "needs you")
+flow discuss -> interactive Claude session (discuss-change); open findings shown first
+           -> on exit: the fixes check (gate + reviews of what the session changed, confirm, loop)
+flow finish -> refuses while a high finding is undecided; headless verify (implement-plan, verify mode)
+           -> writes pr.md, finish-report.md; autopilot: commit (titled from pr.md), push, gh pr create
+```
+
+`flow status` prints every stage and the next step (`next_action(t)` returns `(action, why)`, the single
+best source for "what now"). `flow next` runs that step.
+
+### Where state lives (one task folder)
+
+Real listing after a stand-in run: `plan.md plan-review.md plan-review/round-N.md deviations.md manifest.md
+review-*.md (11) finding-confirmations/ findings.md autofix/round-N/{findings.json,findings.md,report.md}
+autofix-report.md test-report.md test-report.html test-shots/ test-videos/ test-progress.md walkthrough.html
+discuss-notes.md finish-report.md pr.md logs/*.log state.json .pending/ .lock*`.
+
+`state.json` (written through `Task.save()`, which merges with disk under a file lock so two flow processes
+can save concurrently):
+
+```
+ticket, request, branch, worktree, repo, created, kind ("build" default), linked[], rework[], findings_summary
+stages.<name> = {status: pending|running|done|failed|blocked|incomplete, started, finished, error,
+                 inputs: {plan, diff, ...}   <- freshness fingerprint; a done stage with changed inputs is "stale"
+                 session_id                  <- Claude session (plan, discuss, implement, test, finish...)}
+stages.plan-review = {verdict: approve|revise, plan: <plan hash>, round}
+stages.approve     = {plan: <plan hash>, plan_review: approve|skipped}
+stages.implement   = {mode, attempt, snapshot{ref,commit}, gate_report}
+stages.gate        = {verdict: pass|fail, retries, accepted, auto_accepted}
+stages.<review>    = {findings: n, skipped: why, carried, delta_round, fallback}
+stages.autofix     = {rounds, ledger[{key, round, decision: applied|deferred|out_of_scope|rejected|screened,
+                       reason, finding{...}}], history[{round, scope, raised, screened, applied, ...}],
+                       alarm{reviews, findings[]}, last{counts}}
+stages.test        = {failed[], skipped, progress_inputs}
+stages.finish      = {failed_diff}
+stages.pr          = {url, companions[]}
+```
+
+"Stale" and "fresh" are computed, not stored: `fresh(t, name)` compares the stage's recorded `inputs` with
+`current_inputs(t, name)` (plan hash, diff hash, skill hashes, report hashes). So the stored status alone
+does not say whether a stage is current; only flow can say.
+
+### Agent outputs: Markdown ending in a JSON block
+
+Every agent writes Markdown that ends with a fenced JSON block, read by `last_json(path)`. The JSON is the
+contract; the Markdown is for people. Formats that matter to the app:
+
+| File | JSON block |
+|---|---|
+| `plan.md` | `{"plan", "open_decisions": [{"id","question","answer"}], "test_scenarios": [{"id","name"}], "linked_worktrees"}` |
+| `plan-review.md` | `{"review","round","verdict","findings":[{"id":"PLAN-n","severity","status":open|resolved|withdrawn,"title","problem","consequence","suggestion"}]}` |
+| `deviations.md` | `{"deviations":[{"summary","reason"}],"blocked","blocked_reason"}` |
+| `review-*.md` | `{"findings":[{"id","file","line","severity","title"}], "files_reviewed", gate: "verdict"}`; Problem/Fix/Trigger text only in Markdown `### ID: title` blocks |
+| `autofix/round-N/report.md` | `{"applied":[{"id","summary"}],"deferred":[{"id","reason"}],"out_of_scope":[...],"rejected":[...]}` |
+| `test-report.md` | `{"scenarios":[{"id","name","via","did","expected","actual","result":pass|fail|needs-you|untestable,"note","file","line","screenshots"}]}`; videos are `test-videos/<id>.mp4|webm` by convention |
+| `discuss-notes.md` | `{"points":[{"id":"D1","decision":change|note|drop,"status","finding":<key>,"file","line","note","summary"}]}` |
+| `finish-report.md` | `{"verification":[{"command","result"}],"status"}` |
+| `pr.md` | plain Markdown, first line `# <title>` |
+
+### Findings and decisions
+
+- Findings come from `report_findings()` (JSON plus fields scraped from the Markdown blocks with the
+  `FINDING_BLOCK` / `FINDING_FIELD` regexes), are confirmed by `confirm-findings` (cached in
+  `finding-confirmations/<key>.md`), folded (`fold_findings`), and keyed `ID@hash` (`finding_key`) because
+  rounds reuse IDs.
+- `open_findings(t)` is the list that still needs the user: current findings the loop did not settle, stale
+  ones, ones the loop deferred, merge-check findings, minus those a discuss point or a walk decision
+  settled. It uses `cached_findings`, so it never starts an agent: safe to call for status.
+- `blocking_findings(t)` = open, high severity, not "unsure". These stop `flow finish` and `flow pr`, and
+  stop the unattended run with "needs you".
+- Decisions today, by source: plan open decisions (JSON `answer`; the recommended answer is Markdown only),
+  plan review responses (Markdown lines `- **PLAN-1:** changed: ...` under `## Plan review responses`,
+  no JSON), the review-fix ledger (state.json), deviations.md, discuss-notes.md points, walk decisions
+  (walkthrough-notes.md), triage decisions (review tasks), `followup/ledger.json`.
+
+### The "needs you" stops of a build
+
+1. Plan has open decisions (answer them in the planning session).
+2. Fable asks for changes (go through `PLAN-n` findings in the planning session).
+3. Implementation blocked (`deviations.md` `blocked`; `next_action` returns `needs-you`).
+4. High-severity finding or failing scenario open after the loop (run ends with "needs you"; settle in
+   discuss).
+5. Rework alarm (the loop stopped patching; keep patching or rethink).
+6. Test scenario `needs-you` (a step only the user can do; `flow test` hands the session over).
+7. Final verification failed (`finish-report.md`).
+8. A merge from the base branch not checked / with findings.
+
+Today each is a printed message plus `notify()` (macOS notification or terminal bell). None is data.
+
+## How flow runs agents
+
+- `spawn()` starts every agent as a subprocess with `t.env()` (FLOW_WORKTREE, FLOW_TASK_DIR, linked
+  worktrees, slot project for the guard), logs to `logs/<label>-<time>.log`, and tracks it in `CHILDREN`.
+- Headless Claude: `claude -p --session-id <uuid> --dangerously-skip-permissions --settings <guard> ...`,
+  `--output-format text` (final message saved to a file) or `stream-json --verbose` (the test pass, shown
+  live through `render_stream_line`). Codex: `codex exec ... -o <file> -` with the prompt on stdin.
+- Interactive Claude (`interactive()`): `claude --session-id <uuid> <prompt>` or `claude --resume <id>
+  [message]`, inheriting the terminal. Used by plan, discuss, triage, walk, ui, address, and the test
+  hand-off. The session id is kept in `state.json`, so a later `flow plan` resumes the same conversation.
+  What happens after the session (validation, plan review, fixes check) runs when the process exits:
+  **exiting the session is the "I'm done" signal.**
+- `setup_chat()` (a short question before a run) only runs on a TTY and is skipped with `FLOW_SETUP=0`.
+- Locks: `.lock` (run, plan, finish) and `.lock-<name>` (discuss, ui, merge-check) hold `pid command`;
+  `lock_holder` checks the pid is alive. `flow home` shows "running: <command>" from these.
+- `notify()` prints `>> message` and sends a macOS notification. `FLOW_NO_NOTIFY=1` silences it.
+- Model choice per stage: `claude_models` (plan review on Fable by default).
+
+## Browser and slots
+
+- `machine.json` `browser`: `chrome-extension` (default on a Mac: Claude in Chrome for ui/finish),
+  `cdp-container` (Linux container Chrome), `cdp-local` (a Chrome you started with a debugging port).
+- The test pass always uses the Playwright MCP because only it records video: on a Mac in the default mode
+  it is **headless and isolated**, so nobody can watch it; in the cdp modes it attaches to that Chrome over
+  `cdp_endpoint` and opens its own tab.
+- Slots: `flow stack up|ls|url` (Docker Compose, Postgres required by `stack.json`). `ensure_slot` starts
+  one for the task's worktree when none runs. Slot URLs are `http://slot<N>.localhost:<base+N>`. A repo
+  with no stack profile gets a "NOT TESTED" report and the run goes on.
+- `flow home` already serves `/tasks/<task>/<file>` for page files (`.html .md .png .jpg .webp .gif .mp4
+  .webm`) with byte ranges, and `/health` with version and pid. `flow home start` replaces a server left
+  running by an older flow (version = hash of bin/flow, flowhome.py, flowstack.py).
+
+## What is fragile for an app (to fix in the engine)
+
+These are the places where today's behavior is printed text or Markdown scraping, which an app cannot
+depend on:
+
+1. **Progress and outcome are prints.** "Ready for you", "needs you", per-round counts, reasons: only in
+   stdout and notifications. *(E1 added `events.jsonl`: stage changes, stops and commands as data.)*
+2. **Freshness is only computable by flow.** The app cannot tell stale from done by reading state.json.
+3. **Interactive sessions need a TTY**, and "done" is signalled by exiting the process.
+4. **Decision data is split between JSON and Markdown:** the plan's recommended answers and the plan review
+   responses exist only as Markdown; finding Problem/Fix text is regex-scraped from Markdown blocks.
+5. **Videos are found by filename convention** (`test-videos/<scenario id>.<ext>`).
+6. **`notify()` is the only "needs you" signal**, and it fires only from some paths (run, finish, test).
+   *(E1: every stop is now also a `needs_you` event with a code.)*
+7. **Machine setup is checked only by `flow doctor`'s report**, which has `--json` (items with level,
+   area, message, fix): usable as is.
+
+## This Mac (2026-12-11)
+
+`flow doctor --offline` on the build Mac: claude signed in, Chrome and Docker.app installed. Failing:
+Codex CLI not installed, `gh` not signed in, no git identity, Docker not answering, flow not installed
+(`install.sh` not run), no private folder (`~/.config/flow`), no `~/work`, no ffmpeg, no Playwright ffmpeg.
+So this machine cannot run a real `flow run` (the gate and most reviews need Codex) or a slot until those
+are fixed. The app must therefore show machine readiness plainly, and the proof run needs either this Mac
+set up or a stand-in for the missing tools.

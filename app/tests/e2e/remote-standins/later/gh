@@ -1,0 +1,17 @@
+#!/bin/sh
+# The GitHub CLI: a device-code sign-in that waits for Enter, as gh does in a terminal.
+case "$1 $2" in
+  "auth status") [ -f "$FLOW_SETUP_STATE/signin.gh" ] && exit 0; echo "You are not logged into any GitHub hosts." >&2; exit 1 ;;
+  "auth login")
+    printf '\033[0;33m!\033[0m First copy your one-time code: \033[1mAB12-CD34\033[0m\n'
+    printf 'Press Enter to open https://github.com/login/device in your browser... '
+    read -r _
+    sleep 1
+    touch "$FLOW_SETUP_STATE/signin.gh"
+    echo "✓ Authentication complete."
+    echo "✓ Logged in as tess"
+    exit 0 ;;
+  "auth setup-git") exit 0 ;;
+  "api user") printf 'Tess Tester\ttess@example.com\n'; exit 0 ;;
+esac
+exit 1

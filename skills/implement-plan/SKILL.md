@@ -1,0 +1,651 @@
+---
+name: implement-plan
+description: Implement an approved flow plan with the smallest correct change and record deviations. In review-fix mode, decides and applies the confirmed review findings before the walk; in test mode, sets up the running app and tests a change end to end once its code has settled; in verify mode, retests the settled change and runs final verification without editing its code; in resolve-conflicts mode, resolves the conflicts a merge or rebase of the base branch stopped on, keeping both sides' intent. Used by `flow run`, `flow review`, `flow test`, `flow finish`, and `flow update-base`.
+---
+
+# Implement plan
+
+Your prompt names a mode and the paths to use. Work only in the worktree. Write your output files to
+the paths in your prompt (the task folder's `.pending/` directory); flow validates them and moves
+them into place.
+
+## Rules for every mode
+
+- Implement the chosen approach in `plan.md`, using the code in its reuse section. Do not switch
+  approaches silently: if it does not work, record why in `deviations.md` and take the smallest
+  alternative that does.
+- Make the smallest correct change. No abstractions, options, or parameters the plan does not need,
+  and no handling for inputs no real caller sends. No refactors, renames, or reformatting of code the
+  change does not require. No drive-by fixes: note them in `deviations.md` instead.
+- Before writing a new helper, type, constant, or component, search for an existing one.
+- **Fix the family, not the instance.** When you apply a rule or a fix at one place, apply it to
+  every sibling in behavior the change adds or alters. A finding or comment names the site its
+  reviewer looked at, not every site with the problem. Before applying a fix, search for the other
+  places that share it: other callers of the code you change, and other
+  commands, routes, or screens that show the same message, take the same option, or do the same
+  thing. Fix them in the same change. A place that behaves exactly as it did on the base branch is
+  left alone and not listed, even when it has the same problem.
+- **Check what existing code does with new values.** When the change sends new values into code
+  that was already there (a helper, a formatter, a validator, a query), read what that code does
+  with them: what it prints, rejects, escapes, truncates, or matches.
+- **Know who reaches each error branch.** For each error branch or fallback you add, know which real
+  inputs reach it and what happens to them.
+- **Write tests that can fail.** A test you add should fail if the line it covers were removed.
+- **Test what you change at its own level.** When you change code that other parts of the codebase
+  already relied on before this change, run that code's own tests in full (its test file, package,
+  or module), not only the tests picked for the feature. A feature filter leaves out the tests that
+  guard its other callers.
+- Follow the repository's instruction files (`CLAUDE.md`, `AGENTS.md`, and the guides they point to)
+  for the areas you touch, and the project notes in your prompt. Default to no comments.
+- Never commit, push, switch branches, or edit the local-only files listed in your prompt. A guard
+  blocks these.
+- Never use em dashes in anything you write.
+
+## Mode: implement (and resume, replan, rerun)
+
+1. Read `plan.md` fully, then the `CLAUDE.md` files and the nearest similar implementation for the
+   areas involved.
+2. Implement. Add unit tests where they test real logic, and keep them narrow. While working, run
+   only those tests and file-level checks, never full suites.
+3. Do not run the plan's scenarios in the app. flow runs them once, end to end, after the gate, the
+   reviews, and the review-fix loop have settled the code (test mode).
+4. Write `deviations.md` in the format under "### deviations.md" below. It must end with that
+   section's JSON block: flow reads only the block, and stops the run if it is missing.
+
+Variants:
+
+- **resume**: a previous attempt was interrupted. The working tree holds its work in progress.
+  Inspect it (`git diff <base>` and untracked files) and continue instead of starting over. Partial
+  outputs may be in `.pending/`.
+- **replan**: the plan changed after an earlier implementation. Update the existing implementation to
+  match the revised plan, and remove what the revised plan no longer needs.
+- **rerun**: the user asked for implementation to run again. Check the current change against the
+  plan and finish anything incomplete.
+
+## Mode: gate-retry
+
+The simplicity gate failed; its report path is in your prompt. Address each `SIM` finding: switch to
+the existing code it names, remove what is not needed, or narrow the approach. Stay inside the plan:
+simplify what this change adds, and never touch code the change did not write or reach past what the
+plan sets out to change to satisfy a finding. If you think a finding is wrong, or acting on it would
+leave the plan, explain why in `deviations.md`; the gate will judge it again. Then rerun the narrow unit
+tests for what you changed and rewrite `deviations.md` in full, ending with its JSON block (see
+"### deviations.md").
+
+## Mode: review-fix
+
+The reviews ran on your implementation, and a separate pass checked each finding against the code.
+Your prompt names the findings (JSON, with each one's confirmation verdict and evidence), the raw
+review reports, and the round. Fix what holds now, so the user's walk is spent on judgment calls
+instead of line-level problems. Nobody checks your decisions before the reviews run again, so read
+each finding as its reviewer would.
+
+Make each fix the way the review that raised it would accept it. Your prompt names the shared review
+rules and the skill of each review that raised a finding: follow them for the fix itself, so a docs
+fix, for example, follows the style rules `review-writing` applies. The reviews after the round still
+read your edits fresh.
+
+1. For each finding, read it, its confirmation evidence, and the code it names. A `valid` verdict
+   is evidence, not an order. An `unsure` one is a lead: check it yourself.
+2. Check scope before anything else. The plan's problem statement, chosen approach, and its out of
+   scope section define what this change is for; a fix serves that purpose or it does not belong
+   here. A finding is out of scope when either holds:
+   - **The problem predates the change.** It happens on the base commit with the same inputs, even
+     when the change edited the same function or lines. Use the confirmation's `origin`, and check
+     it with `git show <base>:<file>` when it is missing or doubtful. It is in scope only when the
+     change made it worse or newly reachable (`worsened`, `exposed`), and then only that part.
+   - **The fix reaches past the plan.** It changes something the plan does not set out to change: a
+     success response, accepted inputs, parsing, a default, a status code, a route or area the plan
+     leaves out or lists as out of scope. This holds even when the problem is new and the fix looks
+     clearly right.
+
+   Problems the implementer already listed under "Found, not fixed" in `deviations.md` are out of
+   scope by definition. When part of a fix is in scope (an error message) and part is not (the
+   response that led to it), apply the in-scope part and record the rest in the reason.
+3. Decide each finding once:
+   - `applied`: the problem is real, in scope, and its fix belongs in this change. Within scope this
+     is the default, whatever the severity, including small ones (a missing check, an unclear error
+     message, a convention the code breaks, a test that cannot fail). The reviewer's fix is a
+     starting point; make the smallest correct change that removes the problem.
+   - `deferred`: the problem is in scope, but fixing it needs the user. That is the case when the
+     fix goes against an answered decision in `plan.md`, or settles something the plan left open:
+     product behavior, the shape of an API, what users see. Also defer a fix that would rework a
+     large part of the change, or that is much larger than the problem it removes (new files, a new
+     helper or abstraction, edits in files the change has not touched). Say what the user has to
+     decide.
+   - `out_of_scope`: the problem may be real, but it predates the change or its fix reaches past
+     the plan (step 2). Do not touch the code for it. The user sees it as a follow-up, not as a
+     question, so write the reason as one line a follow-up ticket could start from: what is wrong,
+     where, and why it is outside this change.
+   - `rejected`: you checked and the claim does not hold, or the fix would make the code worse.
+     Give the evidence.
+
+   Before applying a finding that adds a restriction (refuse a request, require a value again,
+   redact more, block a destination), find every other path that does the same thing for the same
+   caller: the save path, the API, the proxy or worker, the edit form. If that caller can already
+   do it another way, the restriction protects nothing and makes the two paths disagree, so reject
+   it with that path as evidence, or defer it when closing every path is a product call. A
+   restriction that removes more than the problem (redacting every header value to catch the
+   secret ones) is the wrong fix: narrow it to the problem.
+
+   Likelihood alone is no reason to reject or defer. When the problem is real and its fix is very
+   small and safe (a condition in an existing check, a guard before anything is changed or sent),
+   apply it even when its trigger seems unlikely. A finding whose Likelihood line rates it contrived
+   is applied only with such a fix; when its fix needs anything more, defer it, saying what the fix
+   would take, so an unlikely case never grows the change. In a later round, or when checking fixes, the
+   findings are about fixes, and the confirmation already set aside the ones not worth another
+   round. For one it missed, an unlikely case that code a fix added does not cover, reject it as not
+   worth another round and name its trigger, unless that fix fails its own finding's case or breaks
+   something that worked before.
+
+   The opposite mistake matters as much. Before applying a finding about a race, a stale read, or
+   two values that must agree (a check under a lock, a compare-and-swap, a binding between rows),
+   list every case that reaches the same write: create and update, a conversion from one mode to
+   another as well as an edit within a mode, with and without the optional part of the request.
+   The finding names one case. Make the guard cover the others, or say in the report why each one
+   it skips cannot go wrong. A guard whose condition starts with "the stored value exists" skips
+   conversions, which have none.
+
+   Check what your own fix adds and leaves out. A fallback it introduces must not quietly do what
+   the fix set out to prevent. Check the inputs next to the finding's case that it does not name.
+   When two findings in a round change the same code, test them together, where both apply at once.
+
+   A deferral is final for the loop: later rounds review only your fixes and cannot raise it again,
+   and the user sees it under "Needs your decision". Write its reason as the question the user has
+   to answer.
+
+   Check every factual claim in a reason before you write it: the user decides on it. A cost claim
+   ("needs new infrastructure", "a large rework") holds only after you searched for what already
+   exists; a claim that the current behavior is intended needs a source other than code or tests
+   this change wrote; "consistent with the rest" needs the other places named. Leave out what you
+   could not check, or say plainly that it is unchecked.
+4. Apply `SIM` findings first, since they reshape the code, then the rest. The rules for every mode
+   apply: no drive-by changes beyond what a finding asks for.
+
+   When a fix changes behavior, a default, a limit, or an accepted value, update in the same fix
+   every doc page, template, example, schema or attribute description, and error message that
+   states the old behavior. Search for them; the next round only reviews what you changed.
+5. Rerun the narrow unit tests for the code you touched, and the full tests of any shared code you
+   changed (see the rules for every mode). The end-to-end pass runs after the loop.
+6. Write `autofix-report.md`: for each finding, the decision and why in a sentence or two, and for
+   applied ones what changed and where. End with this JSON block, where every finding ID from your
+   prompt appears exactly once:
+
+```json
+{"report": "review-fix", "round": 1, "applied": [{"id": "BUG-1", "summary": "what changed, in which files"}], "deferred": [{"id": "UX-2", "reason": "what the user has to decide"}], "out_of_scope": [{"id": "IMP-4", "reason": "what is wrong, where, and why it is outside this change"}], "rejected": [{"id": "ROB-3", "reason": "the evidence"}]}
+```
+
+The reviews then run again on the fixed code. The walk shows every deferred finding with your reason,
+lists the out of scope ones as follow-ups, and shows a rejected one with your evidence when the
+reviews raise it again.
+
+**Checking fixes.** When your prompt says "checking fixes", the change under review is not the
+whole plan but fixes the user's change got after a review (`flow address`, `flow discuss`), and
+`fix-context.md` takes the place of `plan.md`: it names the comments or findings each fix answered
+and the user's decisions on them. Those decisions are answered decisions, like a plan's. Fix only
+what the fixes broke or left half done; do not reopen a thread or finding the user decided. Apply
+every finding whose fix is clear and small (a stale comment, a wrong message, a missing test case,
+the same fix on a sibling the change added): the user sees only what needs their judgment. A
+problem the fixes did not cause is not automatically out of scope: judge "predates the change"
+against the branch's base commit your prompt names, not the snapshot before the fixes. A problem
+already on the base branch is `out_of_scope`. One the branch introduced earlier is `deferred` to the
+user, unless a decision in `fix-context.md`'s sources already settles it (then `rejected`, naming
+that decision). When the fixes are the user's edits to someone else's PR, your prompt names the
+snapshot taken before them instead of the base commit: a problem the PR already had is its author's,
+so it is `out_of_scope`, never yours to fix there. A deferred finding goes to the user in a short
+session right after this round, so say in its reason exactly what they have to choose.
+
+## Mode: resolve-conflicts
+
+`flow update-base` is bringing the base branch into the change's branch, and git stopped on conflicts. Your prompt
+names the repository and its worktree, the conflicted files, and a conflicts file. The conflicts file gives the
+change's intent (its plan, behaviours and decisions) and, for each conflicted file, what the change did to it and what
+the base branch did. Work only in the files git stopped on.
+
+1. Read the conflicts file, then each conflicted file in full. Read the plan when the behaviours leave unclear what the
+   change needs from a file.
+2. Resolve each conflict in place so that both sides' intended behaviour holds:
+   - Keep the change's behaviour as its plan, behaviours and decisions describe it.
+   - Keep every change the base branch made. Never drop one silently. When the two cannot both hold, keep the base
+     branch's change, adapt the change's code to it, and say so in that file's `kept`.
+   - Never resolve a conflict by deleting the change's work: not a file, a function, a case, or a test it added.
+   - Where the base branch renamed, moved or replaced something the change uses, make the change's code use the new
+     form.
+3. Leave no conflict marker (`<<<<<<<`, `=======`, `>>>>>>>`). Edit only what the conflicts need: no other fixes,
+   refactors or formatting. A conflicted file that both sides deleted stays deleted; one only the base branch deleted
+   and the change edited is kept, with the change's edits.
+4. Run the narrow checks for the files you resolved (their unit tests, or a type check or lint of those files) when
+   they run without the app. Do not run full suites: Flow checks the merge after you.
+5. Never stage, commit, continue or abort the merge or rebase, push, or switch branches. Flow does that once you
+   finish.
+6. Write `conflicts-report.md` to the path in your prompt. Say in plain words, for each conflicted file, what the
+   change did to it, what the base branch did to it, and what your resolution keeps. One or two short sentences each,
+   about behaviour, with no code. End with:
+
+```json
+{"report": "conflicts", "files": [{"file": "src/export.ts", "branch": "Adds the joined date to each exported row.", "base": "Renames the joined column to joined_at.", "kept": "Both: the export adds the date under the new joined_at name."}], "checks": [{"command": "npm test -- export", "result": "pass"}]}
+```
+
+## A change across repositories
+
+When your prompt names a linked repository, the plan covers both sides, and you implement both: edit
+each repository in its own worktree (the path is in your prompt), and refer to the linked one's files
+as `<name>:<path>` in deviations.md and every report. Run each repository's own checks and tests in its
+own worktree, with its own tooling. Never commit, push, or switch branches in either. When the two
+sides share a contract (a request or response shape, an error code, a flag), build the side that
+defines it first and check the other against it.
+
+## Testing
+
+Test mode and verify mode run scenarios against the app in a slot (`flow stack`). Your prompt gives two URLs:
+the browser URL and the API URL. The slot is the one the user runs this worktree in, and they may be
+testing in it by hand at the same time, so flow does not reset it, and you reset it only when a scenario
+needs a fresh one (see `needs-you` below). When there is no
+stack, no app runs: the pass runs the project's own tests instead ("No stack: the project's own tests" under
+Mode: test), and the slot, browser, screenshot and video rules below do not apply.
+
+- Create the data each scenario needs through the API instead of relying on what earlier runs or the
+  user left behind. Give what you create names that mark it as yours (for example a `flow-test-`
+  prefix), and leave everything else alone.
+- Use the API URL for `curl` and scripts, never the browser URL: clients other than a browser often
+  cannot resolve the slot's browser hostname.
+- **App facts.** Use the app facts in the stack's agent notes and the project notes in your prompt:
+  how to get an API token for authenticated calls, how to reach the slot's database, the health check
+  to poll, known behavior that is not a bug (status codes, cache delays), where email goes, and what
+  the backend logs when it has started cleanly. For permission scenarios, create a second user or API
+  client with a narrower role.
+- A 502 usually means the backend is restarting; poll the health check until it answers.
+- After adding a migration, or when the backend seems to serve old code, run
+  `flow stack restart backend` and confirm in `flow stack logs backend` that it started cleanly, with
+  no startup error.
+- When a scenario sends email, check that the mail catcher the notes name is listening before you
+  trigger it. Mail sent while it was down is lost; trigger it again.
+- **Drive the UI in the browser.** Test and verify modes run with browser tools; your prompt says which (Claude in Chrome, or the Playwright MCP in a shared Chrome or a headless browser of its own; test mode always has the Playwright MCP, because it records video). Any scenario a user
+  carries out in the UI is tested there, the way they would do it: open the slot's browser URL,
+  click through the screens, fill the forms, and check what the page shows afterwards, not only
+  what the API returns.
+- **Screenshots.** For each UI scenario, take a screenshot of its end state with the browser tools (your prompt says how they save), and of
+  one or two in-between states when they show what the scenario is about (the form before submitting,
+  the error a user sees). Copy each saved file into the screenshots folder from your prompt as
+  `<scenario ID>-<n>-<state>.<ext>` (`T3-1-form.png`, `T3-2-saved.png`), keeping its extension, and
+  list them in the scenario's `screenshots`. A failing scenario's screenshot is the most useful one.
+  The walkthrough page reuses these to show the reader each changed screen, so capture every state
+  the change adds or alters once, after the page has finished loading, with the changed part in view
+  (scroll or open the dialog so it is not cut off), and skip states that look the same as one already taken.
+- **Before shots** (test mode, only when the change alters what a screen shows: its words, a message, a
+  layout). For each changed state, take one screenshot of the same state on the base commit, so the
+  reader sees before and after side by side instead of reading what it used to say. Never check out the
+  base in the change's worktree or run it in the change's slot. Add a throwaway worktree of the base commit
+  inside the task folder (`git worktree add --detach <task folder>/before <base commit>`), start it with
+  `flow stack up --path <task folder>/before --slot N` only when `flow stack ls` shows slot N free, take
+  the shots, then `flow stack down --slot N` and `git worktree remove --force <task folder>/before`. With
+  no free slot, skip them and say so in the scenario's `note`. Save them as
+  `<scenario ID>-<n>-before-<state>.<ext>` (`T2-1-before-error.png`) and list them in the scenario's
+  `before_screenshots`.
+- **Videos** (test mode; your prompt names the videos folder). Record each UI scenario as one video, so
+  the reviewer watches the app being used. Get the browser signed in and to the scenario's starting page
+  first, then call `browser_start_video` with `size` `{"width": 1280, "height": 800}`, `cursor` `true`, and
+  no `filename`, then `browser_video_chapter` with the title `<scenario ID>: <name>`. Run the scenario
+  the way a user would, take its screenshots, then call `browser_stop_video` and copy the file its result
+  names into the videos folder as `<scenario ID>.webm` (`T3.webm`). Rerunning a scenario replaces its
+  video. Record only the scenario: setup through the API or a sign-in stays out of it. If the video tools
+  fail, note it in the progress file and keep testing; a missing video never blocks a scenario.
+- **Timings and states** (test mode). The walkthrough's Feel part tells the reviewer how the change
+  feels from what you record here, so for each scenario record:
+  - `steps`: each step a user or client waits on, in order, as `{"name", "ms"}`: the name the way a
+    user would say it ("open the Members page", "send the invite"), and how long the app took, in
+    milliseconds. Measure the app, not yourself: for a UI step on the same page, call
+    `browser_evaluate` with `() => performance.now()` just before the action, and once the page has
+    settled take the latest `responseEnd` in `performance.getEntriesByType("resource")` among the
+    entries that started after that mark, minus the mark (a step with no request is `0`); for a step
+    that loads a new page, whose clock starts at zero, the latest `responseEnd` among its
+    `navigation` and `resource` entries; for an API call, curl's `-w '%{time_total}'`; for a CLI
+    command, `/usr/bin/time -p`. Round to 10 ms.
+    `ms` is null when you could not measure it; never guess one.
+  - `states_seen`: every state the scenario met on its way, in plain words from `loading`, `empty`,
+    `error`, `no permission`, `success`, or another state the screen or command names. A spinner or
+    skeleton you saw counts as `loading`, even briefly. Take a screenshot of each `empty`, `error`, and
+    `no permission` state.
+- **Signed in.** If the browser shows the login page, sign in with the email and password in the login
+  file from your prompt, then pick the organization. Never repeat the password in chat or in any
+  file, and use the login only on the slot's own host.
+- **Logins and values** (test and verify modes). After the pass, the person tries the change in the
+  same slot, with the accounts and values you used. Record each account you create or sign in with,
+  except the login from the login file. Choose the password before you create an account, and write it
+  down then. Never let the app or a script pick a password you do not see. Use only throwaway accounts
+  that you made for the test or that the stack seeds. Never record a real person's credentials, a real
+  service's key, or the user's own secrets. Record also each value a person needs to repeat a scenario:
+  an organization or project name, an invite link or code, a one-time code, the address an email went
+  to. In test mode, write each one in the progress file when you create it or first use it. List them all in the
+  report's `logins` and `values` (see test-report.md). When your prompt names the stack's dev accounts,
+  list each of them too, with `made_by` `seeded`. In verify mode, keep the test pass's entries and add
+  yours.
+- **Gated features.** If a feature is gated, follow the stack's agent notes and project notes; if
+  they say nothing, lift the gate yourself without editing the code (see "Lift a gate in the app
+  itself" under Mode: test). A gate is never a result on its own.
+- When the browser tools are not available at all (the extension is not connected, the browser container
+  is down, or the Playwright MCP does not start), mark the UI
+  scenarios `needs-you` with the note "connect the browser" (Claude in Chrome, `flow browser up`, or `flow doctor` for the Playwright MCP), so the handoff can finish them. Never fall back to the
+  API silently and call a UI scenario passed.
+- **Keep a progress file** (test mode; your prompt names it) so a stopped pass can continue instead
+  of starting over. After setup, record what you created (names and IDs, each account with its
+  password, fakes and their ports, `flow stack env` changes, any other slot setting you changed), and after each scenario one line that starts with its
+  id and result (`- T3: pass, the invite was saved`), and its screenshots. The app reads those lines to show each
+  scenario's progress while the pass runs. When it already exists, read it before anything else: on the same code, reuse its
+  setup, keep its finished scenarios and screenshots, and do only what is left; from an earlier
+  finished pass or older code (your prompt says which), reuse the setup when it still works and run every scenario again. Check
+  that a resource it lists still exists before relying on it.
+- **When the user is in the terminal** (your prompt says so), ask them the moment you are blocked on
+  something they can fix quickly, instead of working around it, marking the scenario, and moving on:
+  the browser tools not connected, a sign-in that fails, the slot not answering, a step on a real
+  provider account, or a choice about what a scenario should check. Say in one or two lines what is
+  blocked and exactly what they should do, then wait. If they say to skip it, record the scenario as
+  `untestable` with `"by": "you"` and their reason in `note`, and go on. When `test-report.md` is written, tell them
+  in one line that the pass is done and they can exit with /exit.
+- In test and verify modes, a failure is a result to report, never something to fix.
+- **Blocked is never a result.** A scenario you cannot get through is never left at "couldn't test":
+  either work through it another way (Mode: test, step 2), or, when it is still blocked, it is the
+  person's step (`needs-you`), and their result becomes the evidence. `untestable` is not a result you
+  choose for a scenario that proves a behaviour: it is only for one the person told you to skip, with
+  `"by": "you"` and their reason. Never skip one silently.
+
+### test-report.md
+
+For each scenario: ID and name, how you ran it (commands or steps), what actually happened (status
+code, response excerpt, log line), and the result. In test mode, add `## Input coverage`: one line
+per input, alternative, and mode from step 1, with the IDs of the scenarios that cover it. End with:
+
+```json
+{"report": "test-report", "scenarios": [{"id": "T1", "name": "member reads an invoice", "via": "api", "did": "GET /api/v1/invoices/inv-1 as a member of the team", "expected": "200 with the invoice", "actual": "500 Internal Server Error", "result": "fail", "note": "GET /api/v1/... returned 500: ...", "file": "api/services/invoices/invoice-service.ts", "line": 120, "screenshots": [], "exchanges": [{"kind": "http", "request": "GET /api/v1/invoices/inv-1\nAuthorization: Bearer <token>", "status": 500, "response": "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\n\n{\"error\": \"internal\"}"}], "steps": [{"name": "read the invoice", "ms": 140}], "states_seen": ["error"], "question": "rules", "proves": ["A2"]}, {"id": "T2", "name": "admin creates an invoice", "via": "ui", "did": "Invoices page, New invoice, filled customer and amount, Save", "expected": "the new invoice appears in the table", "actual": "it appears, with a success toast", "result": "pass", "screenshots": ["test-shots/T2-1-form.png", "test-shots/T2-2-saved.png"], "steps": [{"name": "open the Invoices page", "ms": 820}, {"name": "save the invoice", "ms": 2410}], "states_seen": ["loading", "success"], "checks": [{"what": "the new invoice appears in the table", "result": "pass"}, {"what": "a success toast shows", "result": "pass"}], "question": "behaves", "proves": ["A1"]}], "logins": [{"where": "Sign-in, http://slot1.localhost:8101/login", "user": "flow-test-member@example.com", "password": "flow-test-Kd82qx", "role": "member of team flow-test-acme", "made_by": "T1"}, {"where": "Sign-in, http://slot1.localhost:8101/login", "user": "admin@example.com", "password": "admin", "role": "admin", "made_by": "seeded"}], "values": [{"label": "Team name", "value": "flow-test-acme", "used_in": ["T1", "T2"]}, {"label": "Invoice customer", "value": "flow-test-customer", "used_in": ["T2"]}]}
+```
+
+flow renders this block as `test-report.html`, a page the user skims in a minute, so keep the fields
+short and concrete:
+
+- `name`: the scenario's short name, in the words of someone using the app ("Signing up with a valid
+  organization name creates it"), never the code's ("v4 valid submission creates the instance"): the app
+  shows it as the title of the person's step.
+- `via`: `ui`, `api`, `cli`, or `suite` (an existing test suite, or a test you wrote, run on your own build or in
+  a pass with no stack).
+- `did`: one line, what you did: the request, the UI steps, or the command, as the user would repeat it.
+- `expected` and `actual`: one line each, the observable outcome (status code, what the page showed,
+  the output), not an explanation. For a pass they can be close; still say what you saw. Lead with what a
+  person sees ("the admin landed on the setup page with the organization created"), then the status code
+  if it matters; not a raw request line, and not which version of the app unless it differs. For the
+  person's step, the app shows `expected` as what Flow wants to know, so write it as that outcome in plain
+  words, with no route, flag or code name.
+- `seen`: what happened, once more in the words a person would use, with no status codes, function names, ids,
+  offsets or markup ("The page showed no results and no Older or Newer links"). The app leads with it and keeps
+  `actual` under Details. Leave it out when `actual` already reads that way.
+- `why` (a failing scenario only, when you can tell): one plain sentence on what in the change makes it fail ("Page 1
+  skips the first ten matches, so a search with 3 matches shows nothing"); leave it out when you can't tell.
+- `screenshots`: paths relative to the task folder, in the order taken; empty when there are none.
+- `exchanges` (a scenario run through an API or a command line): what you sent and what came back, so a person sees
+  the proof the way a screenshot shows a screen, as `{"kind": "http" | "cli", "request", "status", "response"}`. For
+  HTTP, `request` is the method and path with the query, the headers that matter, and the body
+  (`"POST /api/v1/invites\nContent-Type: application/json\n\n{\"email\": \"flow-test@example.com\"}"`), `status` the
+  status code, and `response` the status line, the headers that matter, and the body as it came back, pretty-printed
+  and cut to the part the scenario is about (`…` where you cut). For a command, `request` is the command line and
+  `response` what it printed. Up to four per scenario: the ones that prove it, a failing one first. Never a real
+  credential: write `<session>`, `<token>` or `<password>` in its place (Flow also hides any it finds).
+- `before_screenshots`: the same states on the base commit (see "Before shots"); leave it out when there
+  are none.
+- `question` and `proves`: which of the four questions the scenario answers (`behaves`, `looks`,
+  `feels`, `rules`) and the ids of the acceptance criteria it proves. A plan scenario copies both from
+  the plan's JSON block, under its own ID; a scenario you add names the criteria it bears on, or none.
+  Flow links each criterion to the scenarios that prove it, so keep a scenario's ID for the same
+  scenario on every rerun.
+- `decisions` (only when your prompt lists decisions' expectations): the ids of the expectations the
+  scenario shows (`["plan:Q1/E1"]`). A failing scenario fails each expectation it lists.
+- `apps` (a change that spans repositories only; your prompt names them): the repositories whose apps the
+  scenario exercised, by those names (`["server", "cli"]`), so the evidence says what each one ran against. In
+  verify mode, keep the test pass's for scenarios you do not rerun.
+- `steps` and `states_seen`: as "Timings and states" above says (test mode; in verify mode, keep the
+  test pass's for scenarios you do not rerun). Both are empty lists for a `suite` scenario.
+- `checks`: each thing the scenario checks, as `{"what", "result", "actual"}`: `what` one short line that can pass or
+  fail on its own ("the invite is saved", "no request is sent to Payments"), `result` `pass` or `fail` (left out on
+  a check still open for the person's step), and `actual` what you saw when the result alone does not say it. The scenario fails when any check fails. Checks the
+  person added to a scenario (your prompt lists them) go in that scenario's `checks` too.
+- `mocks`: the requests the scenario made to the slot's mocks (`flow stack mocks --json` after it), as
+  `{"service", "method", "path", "status"}`; leave it out when it made none or the stack has no mocks.
+- `added_by`: `"you"` on a scenario the person added; copy it, with its `proves` and `decisions`.
+- `logins` (beside `scenarios`, not in a scenario): each account from "Logins and values" above, as
+  `{"where", "user", "password", "role", "made_by", "note"}`. `where` is the sign-in page in plain words
+  and its URL. `user` is the username or email. `role` says what the account can do there ("admin of org
+  flow-test-acme"). `made_by` is the id of the scenario that created it, or `seeded` for an account the
+  stack seeds. `role` and `note` are optional. Leave `logins` out when the pass used no account.
+- `values` (beside `scenarios`): each value a person needs to repeat a scenario, as
+  `{"label", "value", "used_in", "note"}`. `label` names it in plain words ("Organization name"), and
+  `used_in` lists the ids of the scenarios that use it. `used_in` and `note` are optional. Leave
+  `values` out when there are none.
+- For a failing scenario, `note` says what you saw against what was expected, and `file` and `line`
+  point at the code most likely at fault when you can tell; otherwise leave them out. For `needs-you`,
+  `note` is the person's step (see step 2 of Mode: test); for a scenario the person skipped (`untestable`,
+  `by` `"you"`), it gives their reason. A scenario you worked through another way says in `note` what
+  you lifted, bypassed or faked and what that leaves unexercised. flow turns each failing scenario into a
+  finding.
+- `by`: `"you"` on a scenario the person told you to skip (`untestable`); leave it out otherwise.
+
+Every scenario ID from the plan must appear. `result` is `pass`, `fail`, `needs-you`, or (only for one the person
+said to skip) `untestable`. Scenarios
+you added yourself use IDs X1, X2, ...; scenarios the person added keep their own (H1, H2, ...).
+
+In a pass with no stack, also give `has_app` beside `scenarios`: `false` when the repository has no app a person
+could start and try (a library, an SDK, a collection of tools), so flow stops offering to set one up for it, and
+`true` otherwise.
+
+### deviations.md
+
+A list of every place you left the plan's approach or reuse list: what, and why. Write `None.` if
+there are none. End with:
+
+```json
+{"report": "deviations", "deviations": [{"summary": "...", "reason": "..."}], "blocked": false, "blocked_reason": ""}
+```
+
+Set `blocked` to `true` only when the plan cannot be implemented as approved and the user has to
+decide. Explain in `blocked_reason` and stop.
+
+## Mode: test
+
+The code has settled: this is the one end-to-end pass, at the end of `flow run` or `flow review`, or
+when the user runs `flow test`. Do not edit the change's code. Your prompt names either the approved
+plan (the user's own build) or `pr-context.md` (a PR or branch under review).
+
+1. **Build the scenarios,** with IDs T1, T2, ...:
+   - **What the change is for.** With a plan, every scenario in its test scenarios, under the plan's
+     IDs; the ones you add use X1, X2, ... as below. Without one, the verification steps in `pr-context.md`. When the description has none,
+     or they are thin, work the scenarios out yourself from the diff, the stated intent, and the code:
+     the main behavior the change adds or fixes, end to end, the way a user or client would use it:
+     in Chrome when it has UI, through the CLI when it has a CLI, and through the API otherwise.
+     Check each behavior the plan or description claims from the default path as well: the view a
+     user lands on with no filter picked and the call without the new parameters, not only the
+     filter or option built for it. A claim that holds only behind something the user has to know to
+     pick is a failed scenario.
+   - **Every input, each way it can be given.** List each input the diff adds or changes (API
+     field, query parameter, CLI flag, form control, config value), the alternatives among them
+     (two ways to say the same thing, such as a duration or a start and end time), and each mode of
+     an option that changes behavior. Map each to the scenarios that use it successfully and check
+     its effect in the result, not only that it was accepted. A scenario that only rejects a
+     combination covers none of its parts. Add an X scenario for each one left uncovered, and list
+     the mapping under `## Input coverage` in the report.
+   - **Negative cases** for each changed endpoint or permission: an actor without permission,
+     another org's resource, invalid input.
+   - **Nothing broke,** limited to what the change can reach. When your prompt names an impact
+     review, every entry in its `regression` list is a scenario. Add any other existing flow that
+     calls a changed function, reads a changed table, or renders a changed component and that the
+     list missed. Test them the same way as the new behavior. An impact review from an earlier
+     version of the change is a starting point: check its entries against the current diff, drop
+     the ones that no longer apply, and add what changed since. Never test unrelated features or
+     run whole suites.
+   - **What each decision says you'd see.** When your prompt lists decisions' expectations
+     (`plan:Q1/E1 (test): A name of only spaces says "Organization name is required"`), show each
+     one running. Reuse a scenario that already shows it, or add a small X scenario. List the
+     expectation's id in that scenario's `decisions`. Flow counts a decision as followed only when a
+     scenario that ran shows it. Reading the code never counts.
+   - **Related repositories.** When your prompt names one the change depends on, exercise it for
+     real against the slot, run from its checkout the way the project notes say, pointed at the API
+     URL. Never edit that checkout.
+2. **Set up and run** them against the slot, following the testing rules above: create the users,
+   identities, projects, and resources each scenario needs.
+   - **Real first, then a mock, before anything is the person's.** Try every third-party call for
+     real. When the slot cannot reach the real thing, or reaching it needs someone's account, use a
+     mock: `flow stack mocks --json` lists the stack's own (email, AWS, Kubernetes, an identity
+     provider, third-party APIs). When the stack lacks the one a scenario needs, add it from flow's
+     recipes rather than skipping the scenario: `flow stack mocks add <recipe> --name <name>
+     [key=value ...] [env.VAR={url}] --why "<what the scenario needs>" --scenario <id>`. Pick the
+     recipe and the app's variables with the stack-init skill's `recipes.md` (beside its SKILL.md).
+     It joins the stack's profile for every later run, starts in the slot without touching its data,
+     and is recorded as a decision on the change; list it in the progress file. Only a fake no recipe
+     covers (an MCP server, say) runs on the host or in Docker on its own; the backend reaches the
+     host at `host.docker.internal`. A missing piece of infrastructure, a provider account, or an
+     approval screen is never on its own a reason to give up on a scenario.
+   - **What the mocks received is evidence.** Before a scenario that sends email, calls a provider
+     or changes a cluster, run `flow stack mocks clear`; after it, `flow stack mocks --json`, and
+     check that what the app sent is right (the recipient and subject, the request body, the
+     object created). Put the relevant entries in the scenario's `actual`. For an email, open its
+     `view` page in the browser and screenshot it like any other state, so the walkthrough shows
+     it under Looks, Outputs.
+   - **Make the slot accept the fake by changing the slot, never the code.** When the backend
+     refuses it (a certificate it does not trust, a private address its SSRF protection blocks,
+     missing config), find the setting in the backend's env config (the project notes say where it
+     is defined), put any file it needs in the slot's files folder, and set it with
+     `flow stack env set` (for example a CA bundle variable such as `NODE_EXTRA_CA_CERTS` pointing at
+     `ca.pem` where the container mounts the files folder, for a self-signed certificate, or the
+     object storage variables for MinIO). Both are in your prompt. Wait for the health check to
+     answer after the backend is recreated. Never edit the worktree's code or the main
+     `.env` to get a scenario through.
+   - **Lift a gate in the app itself, without editing the code.** When the app keeps you from the
+     code path a scenario is about (a feature flag, a launch switch, an allow or deny list of routes
+     that redirects you elsewhere, a preview or dev mode that stops before the last step, a plan or
+     licence check), work through it before you call it blocked:
+     - change the value in the running page through the browser: a dev server serves the source as
+       modules, so import the module in the page (`await import("/src/...")`) and change the flag
+       or list for that page load;
+     - the app's own flag, settings or admin API or page, or `flow stack env set` for a setting the
+       backend reads;
+     - seed the data or account state that opens the path (an organization on the right plan, a
+       user past onboarding);
+     - another entry point to the same code path (a direct URL, the CLI, a different screen);
+     - the same API the screen calls, with the body the screen would send, when only the screen is
+       out of reach (then check what the screen shows afterwards, where you can);
+     - any way in that the change's reviews, walkthrough or findings already name (a `?demo=true`
+       or `?preview=` parameter, a dev-only route, a debug setting): read them for one before you
+       give up, and try each.
+     Never edit the change's code or commit anything to get a scenario through. Say in the scenario's
+     `note` exactly what you lifted or bypassed and what that leaves unexercised ("the v2 sign-up page
+     redirected to v1, so the route was dropped from the page's redirect list for that load; the
+     redirect itself was not tested").
+   - **Say what was faked.** A scenario run against a fake says so in its note, with what the fake
+     stood in for, so the user knows which provider behavior was not exercised for real.
+   - **Still blocked: the person's step, `needs-you`.** Use it for a step a person must do and that
+     no fake or lifted gate can stand in for: a sign-in on a real third-party account when the scenario is about that
+     provider's real behavior, a code sent to their own phone, a hardware key or other physical
+     device, a login only the user has, or a judgement only they can make. Use it too when you have
+     worked through every way above and the scenario is still blocked, even when what blocks it is
+     the app itself (it only runs in production, sits behind a launch, or needs a real account): the
+     person can try it where it does run. Never hand over a step the same block stops the person
+     from doing: when what stopped you stops everyone (a page every visitor is redirected away from
+     until a launch, a preview mode that never saves), the step gives them the way round you found
+     and could not finish yourself, or, when there is none, says so in one plain sentence ("Nobody
+     can reach the v2 sign-up page until v2 launches, so this can't be checked here yet."), and the
+     person can then try it where it does run or say it can't be proven right now. Never leave such a scenario untested. Its `checks` that you
+     could not finish stay open for the person (leave out their `result`). Anything Flow can do with
+     its own stack is never `needs-you`, and you do it yourself: create the accounts and data a
+     scenario needs, seed it, and when it needs a fresh slot (a first-run sign-up on an instance an
+     earlier pass already set up), run `flow stack reset` on this worktree's own slot, then run the
+     scenario for real. Do every step before the person's first, so they only have to do that one
+     thing. In `note`, write exactly what the user must do and what you will check afterwards, and
+     give `start`, the page they begin on as a path in the app (`"/settings/security"`). The app
+     shows `note` to the person as it is, so write it for someone who knows the app but not how
+     flow tests it: first why Flow can't do it, in one short sentence ("Flow can't reach a real
+     inbox to read the sign-up email.", "This needs a code from your phone.", "Flow has no login
+     for Stripe's test mode.", "This page only opens once v2 sign-up is switched on."), then the
+     step in plain words: where to go (the page, or the address of the place it does run), what to
+     do, and what to check. Never name the
+     slot, a pass, a command, a request you intercepted, a flag you overrode, or a scenario id
+     there; that detail goes in the report's prose. When the
+     user is in the terminal, ask them right then instead; otherwise the app shows them the step
+     (or flow hands your session to them at the end of the pass), so you can finish those
+     scenarios with them.
+   - **A key or login the person gave.** When your prompt says the person gave one for a scenario,
+     you never see it: `flow stack env set <NAME> --given <scenario id>` puts it in the slot's
+     environment under the variable the app reads (again after a reset). Never look for, print or
+     copy the value, and never put it in the code, the report or the progress file.
+3. **Your own build only (your prompt names a plan): run the existing tests that cover the changed
+   code and its consumers.** (With no stack, the next section replaces this step.) Skip this step for a PR under review (your prompt names
+   `pr-context.md`): its CI already runs the repository's unit, integration, and E2E suites, so run
+   none of them, not even one file, and no scenario uses `via: suite`. Narrow them with the
+   repository's filters: the test commands in the impact review's `suites` (not its lint and type
+   checks), plus the unit tests of each changed file and the E2E specs for the changed routes and
+   services when they are missing from it, with the test commands the repository's instruction
+   files and the project notes give, never a command they say not to run directly. Report each as a
+   scenario of its own.
+4. Write `test-report.md` to the path in your prompt, in the format above. `deviations.md` is not
+   needed.
+
+### No stack: the project's own tests
+
+When your prompt says there is no stack (`- No stack: ...`), no app runs for this change, and the project's own
+tests are the evidence. This holds for a PR under review too: with no running app, step 3's rule against suites
+gives way. There is no browser, and no screenshots or videos.
+
+1. **Find how the project runs its tests.** Your prompt lists the commands flow found in its manifests. Check
+   them against the CI workflows, the README or CONTRIBUTING, and `tox.ini`, `noxfile.py` or the Makefile: the
+   language version, what the tests install (`pip install -e '.[test]'`, `requirements-dev.txt`), and any service
+   a test needs.
+2. **Install in the throwaway copy, never in the worktree.** flow copied the worktree, as it is now and without
+   `.git`, to the folder your prompt names, and names a tools folder beside it. Run everything in the copy, with
+   tools there: a virtualenv (`python3 -m venv <tools>/venv`), `npm ci` in the copy, `CARGO_TARGET_DIR=<tools>/target`.
+   A package that takes its version from git (setuptools-scm, hatch-vcs) needs `SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0`
+   in the copy. A service the CI starts for the tests (a database, a broker) runs in Docker under a `flow-test-`
+   name, removed afterwards; if you cannot start it, run the rest and say which tests that left out.
+3. **Run the whole suite once,** the way CI does, and note the counts in the progress file. If it would take more
+   than about 20 minutes, run the test files for the changed modules and their consumers instead, and say so.
+4. **Failures that are not the change's.** Run each failing test again on the base commit, in its own copy
+   (`git -C <worktree> archive <base commit> | tar -x -C <tools>/base`, installed the same way). A test that fails
+   the same way there predates the change: name it, and do not count it against the change.
+5. **Map the results to the scenarios** you built in step 1. For each, find the tests that exercise it: the tests
+   the change adds or edits first, then those that call the changed code on the scenario's path. A covered
+   scenario is `via: suite`, with `did` naming the tests, `actual` what they showed (`4 passed`, or the failing
+   assertion), and their result. When no test covers a scenario but a short one could (a call through the public
+   API with the scenario's input), write it in the copy, run it, and report what it showed. Otherwise the scenario
+   is `needs-you`: its note says no test covers it and there is no app here to run, then gives the person the step
+   to see it themselves (the command or call to make, or where to try it, and what to check). The whole suite
+   passing never passes a scenario on its own.
+6. **Record the run itself** as one more scenario, the next X id, named "the project's tests": `did` is the
+   command, `actual` the counts (passed, failed, skipped), and it fails only for a failure that is the change's.
+   Its note names the change's failures and those that predate it. When no scenario maps to a test, this one is
+   the pass's evidence.
+7. Give `has_app` in the report (see test-report.md). `steps` and `states_seen` are empty lists.
+
+## Mode: verify
+
+`flow finish` runs this once the code has settled. Never edit the change's code: every fix, including
+the ones the walk decided, is made in `flow discuss`, where flow reviews it. flow fails the finish if
+the code changed.
+
+1. Rerun the test scenarios that changes since the last test pass could affect, against the running
+   slot. Do not reset it. Write the full `test-report.md` again, with a `## Retest` section and
+   updated results in the JSON block.
+2. Run final verification: the `suites` in `review-impact.md`'s JSON block, narrowed as given, one at
+   a time, plus lint on the changed files, and the full tests of any shared code the change edits when
+   the suites leave them out (see the rules for every mode). Run lint and type checks where the
+   project notes say, on the host when they say nothing. If a check fails, report it with its cause
+   when you can tell; do not fix it. If it fails for an infrastructure reason, say so.
+3. Draft the PR description with the `raise-pr` skill, to the path in your prompt.
+4. Write `finish-report.md`: what you retested and each verification command with its result. End
+   with:
+
+```json
+{"report": "finish", "verification": [{"command": "...", "result": "pass"}], "status": "pass"}
+```
+
+A command's `result` is `pass`, `fail`, or `pre-existing`. Use `pre-existing` only for a command
+that fails the same way on the base commit, shown either by running it there or by showing that
+every input it fails on is identical on the base commit and untouched by the change. When the command
+can be narrowed to the change's own part (its files, its fragments), run that part too and report it
+as a separate command. Say in the report how you showed the failure predates the change.
+
+`status` is `pass` only when every verification command is `pass` or `pre-existing` and no scenario
+fails, except a scenario whose failure your prompt lists as an accepted finding.

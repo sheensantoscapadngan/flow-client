@@ -1,0 +1,449 @@
+"""How far along a long command is, and roughly how long is left: one shape for every one (app/docs/shapes-progress.md).
+
+A `progress` event (in a task's events.jsonl, or a line of a streamed route) is
+  {command, phase, step, of, label, steps, count, started, command_started, estimate_s, eta_s, later_s, took,
+   last_output, pid, state}
+`step` is 1-based and the steps are fixed per command (STEPS); `count` is a step's inner count ({done, of, unit}) when
+it has one. `estimate_s` is the step's usual length, `later_s` the steps after it, `eta_s` what is left of the whole
+command when it was written, `took` how long each step before this one took (seconds). `state` is running, done, failed or stopped.
+
+For a task, the running command keeps `progress.json` in the task folder current: a Ticker reads what the command is
+doing (its stages in state.json, the agents it started and the files they wrote) every few seconds and at once on
+every stage change, and appends a progress event whenever the step or a count changes. `last_output` is the last time
+the command's agents wrote anything (its logs), kept in progress.json only. judge() turns that file into what status
+shows: still running, stalled (nothing written for STALL_S while the process lives), or stopped (the process is gone).
+
+Estimates are medians of earlier runs of the same step (durations.jsonl in flow's state folder): this repository's,
+otherwise every repository's, otherwise the step's default."""
+import json
+import os
+import re
+import statistics
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+FILE = "progress.json"
+STALL_S = 300
+TICK_S = 5
+# How many of the latest runs of a step its estimate is the median of.
+RECENT = 20
+
+
+def stamp(t=None):
+    return datetime.fromtimestamp(time.time() if t is None else t).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def seconds(text):
+    """Epoch seconds from an event time (local, as flow writes them), or None."""
+    try:
+        return datetime.strptime(str(text)[:19], "%Y-%m-%dT%H:%M:%S").timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+# ------------------------------------------------------------------------------------------------ estimates
+
+def history_path():
+    return Path(os.environ.get("FLOW_STATE_DIR") or os.path.expanduser("~/.local/state/flow")) / "durations.jsonl"
+
+
+def remember(command, phase, repo, took):
+    """One finished step's length, for later estimates. Never fails the command."""
+    if not took or took < 1:
+        return
+    try:
+        path = history_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(path), "a") as f:
+            f.write(json.dumps({"command": command, "phase": phase, "repo": repo, "s": round(took), "at": stamp()}) + "\n")
+    except OSError:
+        pass
+
+
+def estimate(command, phase, repo, default):
+    """The step's usual length in seconds: the median of its latest runs on this repository, otherwise on every
+    repository, otherwise `default`."""
+    try:
+        lines = history_path().read_text().splitlines()[-2000:]
+    except OSError:
+        lines = []
+    mine, every = [], []
+    for line in lines:
+        try:
+            x = json.loads(line)
+        except ValueError:
+            continue
+        if x.get("command") != command or x.get("phase") != phase or not isinstance(x.get("s"), (int, float)):
+            continue
+        every.append(x["s"])
+        if repo and x.get("repo") == repo:
+            mine.append(x["s"])
+    for found in (mine, every):
+        if found:
+            return int(statistics.median(found[-RECENT:]))
+    return default
+
+
+# ------------------------------------------------------------------------------------------------ one command
+
+class Progress:
+    """A long command's progress: `step(n)`, `count(done, of, unit)`, `output()` when it writes anything, `end(state)`.
+    `emit(event)` gets each progress event (a dict); with `path`, progress.json there is kept current too. `steps`
+    is [(phase, label, default seconds, ...)], or plain labels (each a phase of its own, 60 s by default)."""
+
+    def __init__(self, command, steps, emit=None, repo=None, path=None, pid=None, clock=time.time, first=1):
+        self.command, self.emit, self.repo = command, emit, repo
+        self.steps = [(x, x, 60) if isinstance(x, str) else tuple(x[:3]) for x in steps]
+        self.path, self.pid, self.clock = path, pid or os.getpid(), clock
+        self.lock = threading.RLock()
+        self.n = 0
+        self.counted = None
+        self.began = self.clock()
+        self.step_began = self.began
+        self.last_output = self.began
+        self.tail = []
+        self.took = []  # each finished step's length, in seconds
+        self.state = "running"
+        self.estimates = [estimate(command, phase, repo, default) for phase, _, default in self.steps]
+        self.step(first)
+
+    def event(self):
+        phase, label, _ = self.steps[self.n - 1]
+        now = self.clock()
+        est = self.estimates[self.n - 1]
+        later = sum(self.estimates[self.n:])
+        left = max(est - (now - self.step_began), 0) + later
+        return {"command": self.command, "phase": phase, "step": self.n, "of": len(self.steps), "label": label,
+                "steps": [s[1] for s in self.steps], "count": self.counted, "started": stamp(self.step_began),
+                "command_started": stamp(self.began), "estimate_s": est, "later_s": later,
+                "eta_s": int(left) if self.state == "running" else 0, "took": list(self.took),
+                "last_output": stamp(self.last_output),
+                "pid": self.pid, "state": self.state}
+
+    def _changed(self):
+        ev = self.event()
+        if self.emit:
+            try:
+                self.emit(ev)
+            except Exception:  # noqa: BLE001 - progress never fails the command
+                pass
+        self._write(ev)
+
+    def _write(self, ev=None):
+        if not self.path:
+            return
+        try:
+            tmp = Path(str(self.path) + ".tmp")
+            tmp.write_text(json.dumps(dict(ev or self.event(), written=stamp(self.clock()), output=self.tail)) + "\n")
+            os.replace(str(tmp), str(self.path))
+        except OSError:
+            pass
+
+    def step(self, n):
+        """Moves to step `n` (1-based); a step already passed is never gone back to."""
+        with self.lock:
+            n = max(1, min(int(n), len(self.steps)))
+            if n <= self.n or self.state != "running":
+                return
+            now = self.clock()
+            if self.n:
+                remember(self.command, self.steps[self.n - 1][0], self.repo, now - self.step_began)
+                # Steps passed over without being seen count as taking no time.
+                self.took += [int(now - self.step_began)] + [0] * (n - self.n - 1)
+            self.n, self.counted, self.step_began = n, None, now
+            self._changed()
+
+    def expect(self, seconds):
+        """This step should take about `seconds` (a live estimate the work itself gives, such as an image build's
+        from the last build of it)."""
+        with self.lock:
+            if self.state == "running" and seconds and int(seconds) != self.estimates[self.n - 1]:
+                self.estimates[self.n - 1] = int(seconds)
+                self._changed()
+
+    def count(self, done, of, unit):
+        with self.lock:
+            counted = {"done": int(done), "of": int(of), "unit": unit} if of else None
+            if counted != self.counted and self.state == "running":
+                self.counted = counted
+                self._changed()
+
+    def output(self, at=None, tail=None):
+        """The command wrote something (at `at`, epoch seconds; `tail`, its last lines): kept in progress.json, not as
+        an event."""
+        with self.lock:
+            at = self.clock() if at is None else at
+            if at > self.last_output + 1:
+                self.last_output = at
+                if tail is not None:
+                    self.tail = tail
+                self._write()
+
+    def end(self, state="done"):
+        with self.lock:
+            if self.state != "running":
+                return
+            if state == "done":
+                remember(self.command, self.steps[self.n - 1][0], self.repo, self.clock() - self.step_began)
+                self.took.append(int(self.clock() - self.step_began))
+            self.state = state
+            self._changed()
+
+
+# ------------------------------------------------------------------------------------------------ a task's command
+
+class Snap:
+    """What a task's command is doing now, for STEPS' rules: its stages (state.json), the agents it started
+    ([{label, start, end}]), the task folder's pending files, and when the command started."""
+
+    def __init__(self, stages, procs, pending, began):
+        self.stages, self.procs, self.pending, self.began = stages or {}, procs or [], pending, began
+
+    def running(self, *names):
+        return any(_named(n, names) and (s or {}).get("status") == "running" for n, s in self.stages.items())
+
+    def this_run(self, *names):
+        """The stages named that ran (or run) in this command: running, or finished since it started."""
+        out = []
+        for n, s in self.stages.items():
+            s = s or {}
+            if not _named(n, names):
+                continue
+            finished = seconds(s.get("finished"))
+            if s.get("status") == "running" or (finished and finished >= self.began - 1):
+                out.append(s)
+        return out
+
+    def reached(self, *names):
+        """Whether the command got to these stages: running now, or finished since it started (a step can be over
+        between two looks)."""
+        return self.running(*names) or bool(self.this_run(*names))
+
+    def agents(self, prefix):
+        return [p for p in self.procs if str(p.get("label") or "").startswith(prefix)]
+
+    def wrote(self, name):
+        return bool(self.pending) and (Path(self.pending) / name).exists()
+
+
+def _named(name, names):
+    base = name.split("@", 1)[0]
+    return any(base.startswith(p) if p.endswith("-") else base == p for p in names)
+
+
+def _reviews(s):
+    ran = s.this_run("review-")
+    waiting = [x for n, x in s.stages.items() if _named(n, ("review-",)) and (x or {}).get("status") == "pending"]
+    if not ran:
+        return None
+    done = sum(1 for x in ran if x.get("status") != "running")
+    return done, len(ran) + len(waiting), "reviews"
+
+
+def _parts(s):
+    jobs = s.agents("doc-")
+    return (sum(1 for j in jobs if j.get("end")), len(jobs), "parts") if jobs else None
+
+
+# Each command's steps: (phase, label, default seconds, reached(snap), count(snap) -> (done, of, unit) | None). The
+# first step is where a command starts; a later one is current once reached() holds, and the command never goes
+# back. Labels are the app's words: short, plain, no command names.
+STEPS = {
+    "plan": [("plan", "Write the plan", 600, None, None),
+             # The review's stage is written only when it ends; its agent says it has started.
+             ("plan-review", "Review the plan", 300, lambda s: bool(s.agents("plan-review")) or s.reached("plan-review"),
+              None)],
+    "run": [("implement", "Build it", 1200, None, None),
+            ("simplicity", "Check it is as simple as it can be", 300, lambda s: s.reached("gate"), None),
+            ("reviews", "Review it", 600, lambda s: s.reached("review-"), _reviews),
+            ("autofix", "Fix what the reviews found", 900, lambda s: s.reached("autofix"), None),
+            ("test", "Try it end to end", 900, lambda s: s.reached("test"), None)],
+    "test": [("app", "Start the app", 180, None, None),
+             ("test", "Try each scenario", 900, lambda s: s.reached("test"), None)],
+    "finish": [("retest", "Run the tests again", 600, None, None),
+               ("verify", "Check what changed", 300, lambda s: s.wrote("test-report.md"), None),
+               ("pr", "Write the PR description", 180, lambda s: s.wrote("pr.md"), None)],
+    "doc": [("doc", "Write the walkthrough", 900, None, _parts)],
+    # Bringing in the base branch (flow update-base): a clean merge goes from the first step to the last.
+    "update-base": [("merge", "Bring in the base branch", 30, None, None),
+                    ("resolve", "Resolve the conflicts", 300, lambda s: bool(s.agents("implement-conflicts")), None),
+                    ("check", "Check the merge", 300, lambda s: bool(s.agents("merge-check")), None)],
+    # The walkthrough is written beside the reviews and the test pass; it is the step only once they are done.
+    "review": [("reviews", "Review it", 600, None, _reviews),
+               ("test", "Try it end to end", 900, lambda s: s.reached("test"), None),
+               ("doc", "Write the walkthrough", 600,
+                lambda s: bool(s.agents("doc-")) and not s.running("review-", "test") and bool(s.this_run("review-")),
+                _parts)],
+    # Started by `flow comments --draft-only` itself (not by its name): posting is not drafting.
+    "draft-comments": [("draft", "Write a comment for each finding raised", 90, None, None)],
+    "stack-init": [("stack-init", "Work out how to run the app", 1800, None, None)],
+    # Streamed (flow machine add|update --json): the steps are moved by the command itself.
+    "machine-add": [("install", "Install what Flow needs", 300, None, None),
+                    ("sign-ins", "Check the sign-ins", 30, None, None),
+                    ("clone", "Put Flow there", 60, None, None),
+                    ("autoupdate", "Turn on updates", 10, None, None),
+                    ("sync", "Send your settings", 60, None, None),
+                    ("doctor", "Check the machine", 60, None, None)],
+    "machine-update": [("update", "Put this app's Flow there", 60, None, None)],
+    # Moved by the home server (lib/flowapi.py, lib/flowpreview.py, lib/flowinbox.py) as the work goes.
+    "fix": [("discuss", "Make the fixes", 600, None, None),
+            ("check", "Check the edits", 300, None, None)],
+    "app": [("building", "Get the app image", 30, None, None),
+            ("restoring", "Restore its data", 60, None, None),
+            ("starting", "Start it", 60, None, None),
+            ("waiting", "Wait for it to answer", 60, None, None)],
+    "glance": [("read", "Read the PR and its diff", 10, None, None),
+               ("glance", "Say what it changes", 45, None, None)],
+    "review-start": [("clone", "Get the code", 120, None, None),
+                     ("card", "Make the review card", 20, None, None)],
+}
+def steps_for(command):
+    return STEPS.get(command)
+
+
+class Ticker:
+    """Keeps a task's running command's progress current: every TICK_S, and at once on poke() (a stage change).
+    `stages()` reads the task's stages, `procs()` the agents the command started; `logs` and `pending` are the task's
+    folders, whose newest file is the last output."""
+
+    def __init__(self, command, task_dir, logs, pending, stages, procs, emit, repo=None, clock=time.time):
+        self.rules = steps_for(command)
+        self.task_dir, self.logs, self.pending = Path(task_dir), logs, pending
+        self.stages, self.procs = stages, procs
+        self.progress = Progress(command, self.rules, emit=emit, repo=repo,
+                                 path=self.task_dir / FILE, clock=clock)
+        # A count the command knows itself, by step (flow test: the scenarios its progress file has results for):
+        # count_from(phase) -> (done, of, unit) | None, for a step whose rule has no count of its own.
+        self.count_from = None
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def poke(self):
+        try:
+            snap = Snap(self.stages(), self.procs(), self.pending, self.progress.began)
+            reached = max([i for i, r in enumerate(self.rules) if i == 0 or (r[3] and r[3](snap))])
+            self.progress.step(reached + 1)
+            rule = self.rules[self.progress.n - 1]
+            counted = rule[4](snap) if rule[4] else None
+            if not counted and self.count_from:
+                counted = self.count_from(rule[0])
+            if counted:
+                self.progress.count(*counted)
+            newest, path = latest_file([self.logs, self.pending])
+            if newest:
+                self.progress.output(newest, tail(path))
+        except Exception:  # noqa: BLE001 - progress never fails the command
+            pass
+
+    def _loop(self):
+        while not self.stop_event.wait(TICK_S):
+            self.poke()
+
+    def end(self, state):
+        self.stop_event.set()
+        self.poke()
+        self.progress.end(state)
+
+
+def latest_file(folders):
+    """(mtime, path) of the newest file in these folders, or (None, None)."""
+    newest, path = 0, None
+    for folder in folders:
+        try:
+            for e in os.scandir(str(folder)):
+                try:
+                    if e.is_file() and e.stat().st_mtime > newest:
+                        newest, path = e.stat().st_mtime, e.path
+                except OSError:
+                    pass
+        except OSError:
+            pass
+    return (newest or None), path
+
+
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def tail(path, lines=12):
+    """The last lines a log has, after its prompt (flow's logs hold the prompt first, then `--- output ---`)."""
+    try:
+        with open(str(path), "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 8000))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    if "--- output ---" in text:
+        text = text.split("--- output ---", 1)[1]
+    elif "--- prompt ---" in text:
+        return []
+    out = [ANSI.sub("", l).rstrip()[:300] for l in text.splitlines()]
+    return [l for l in out if l.strip()][-lines:]
+
+
+# ------------------------------------------------------------------------------------------------ reading it
+
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def judge(working, now=None, is_alive=alive):
+    """progress.json as status shows it: the same fields, with `state` running, stalled (nothing written for STALL_S
+    while the process lives), stopped (the process is gone before it ended), done or failed; `idle_s`; `eta_s`
+    counted down to now; `over` once the step has run past its estimate."""
+    if not isinstance(working, dict) or not working.get("command"):
+        return None
+    out = dict(working)
+    out.pop("written", None)
+    now = time.time() if now is None else now
+    last = seconds(out.get("last_output")) or seconds(out.get("started")) or now
+    out["idle_s"] = max(0, int(now - last))
+    if out.get("state") != "running":
+        out["over"] = False
+        return out
+    if not is_alive(out.get("pid")):
+        out["state"] = "stopped"
+    elif out["idle_s"] >= STALL_S:
+        out["state"] = "stalled"
+    began = seconds(out.get("started")) or now
+    est = out.get("estimate_s")
+    took = max(0, now - began)
+    out["over"] = bool(est) and took > est
+    if isinstance(est, (int, float)):
+        out["eta_s"] = int(max(est - took, 0) + (out.get("later_s") or 0))
+    return out
+
+
+def free(task_dir, pid=None):
+    """Whether this process may keep the task's progress.json: no other live process's command is running there."""
+    w = read(task_dir)
+    return not w or w.get("state") not in ("running", "stalled") or w.get("pid") == (pid or os.getpid())
+
+
+def text_of(line):
+    """The words a streamed line carries (Claude's text, or a command's output line), as lines; [] for anything else."""
+    if not isinstance(line, dict):
+        return []
+    if line.get("type") == "flow" and line.get("event") == "output":
+        return [ANSI.sub("", str(line.get("text") or "")).rstrip()[:300]]
+    if line.get("type") == "assistant":
+        blocks = (line.get("message") or {}).get("content") or []
+        text = "\n".join(b.get("text") or "" for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+        return [l.rstrip()[:300] for l in text.splitlines() if l.strip()]
+    return []
+
+
+def read(task_dir, now=None, is_alive=alive):
+    """The task's current progress as judge() says it, or None when no command has kept one."""
+    try:
+        return judge(json.loads((Path(task_dir) / FILE).read_text()), now=now, is_alive=is_alive)
+    except (OSError, ValueError):
+        return None

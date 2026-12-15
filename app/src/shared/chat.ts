@@ -1,0 +1,521 @@
+// The chat model: what a conversation with an agent shows, whatever the agent. A session's lines (flow's own events
+// and the agent's stream, live or from the transcript) fold into turns: what the person said with what they
+// attached, the agent's steps in order (text, thinking, tool calls with their results and edits as diffs), and
+// flow's notes (the plan was updated, a review started). Claude's stream-json is the one agent read today; another
+// agent adds its own reader beside `claudeLine` and the same model holds it.
+
+export interface Attachment {
+  id: string
+  name: string
+  kind: 'image' | 'file'
+  size?: number
+  /** A local preview (a data: URL) for what this app just sent; transcripts name the stored file by id only. */
+  preview?: string
+}
+
+export type ToolKind = 'read' | 'search' | 'edit' | 'run' | 'web' | 'agent' | 'other'
+
+export interface Hunk {
+  removed: string[]
+  added: string[]
+}
+
+export interface FileDiff {
+  path: string
+  hunks: Hunk[]
+  created?: boolean
+}
+
+export interface ToolCall {
+  id: string
+  name: string
+  kind: ToolKind
+  /** One line in plain words: "Read calc.js", "Ran npm test". */
+  title: string
+  /** The file, command or pattern the call is about, in full. */
+  target?: string
+  input: unknown
+  status: 'running' | 'done' | 'error'
+  output?: string
+  diff?: FileDiff[]
+}
+
+export type Step =
+  | { type: 'text'; id: string; text: string; streaming: boolean }
+  | { type: 'reasoning'; id: string; text: string; streaming: boolean }
+  | { type: 'tool'; id: string; call: ToolCall }
+
+export type Note =
+  | { id: string; kind: 'plan-updated' }
+  | { id: string; kind: 'status'; text: string; tone: 'info' | 'good' | 'bad' }
+
+export interface ChatTurn {
+  id: string
+  /** What the person said; null for a turn flow started on its own (the first planning turn). */
+  user: { text: string; attachments: Attachment[] } | null
+  steps: Step[]
+  notes: Note[]
+  state: 'running' | 'done' | 'stopped' | 'failed'
+  /** Why the turn failed, in plain words. */
+  error?: string
+  /** The turn's log (an absolute path on the card's machine) when flow kept one: Show log reads it. */
+  log?: string
+  /** The tool that refused the turn because it isn't signed in on the card's machine (flow's error `signin`). */
+  signin?: 'claude' | 'codex' | 'gemini'
+  /** Milliseconds since the epoch, when known. */
+  startedAt: number | null
+  endedAt: number | null
+  durationMs: number | null
+}
+
+type Raw = Record<string, any>
+
+const time = (v: unknown): number | null => {
+  if (typeof v === 'number') return v
+  if (typeof v !== 'string' || !v) return null
+  const t = Date.parse(v)
+  return Number.isNaN(t) ? null : t
+}
+
+const basename = (p: string) => p.replace(/\/+$/, '').split('/').pop() || p
+
+const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
+
+function attachmentsOf(v: unknown): Attachment[] {
+  if (!Array.isArray(v)) return []
+  return v.flatMap((a): Attachment[] => {
+    if (!a || typeof a !== 'object') return []
+    const r = a as Raw
+    const id = typeof r.id === 'string' ? r.id : ''
+    const name = typeof r.name === 'string' ? r.name : basename(id)
+    if (!id && !name) return []
+    return [{ id: id || name, name, kind: r.kind === 'image' ? 'image' : 'file', size: typeof r.size === 'number' ? r.size : undefined,
+      preview: typeof r.preview === 'string' && r.preview.startsWith('data:') ? r.preview : undefined }]
+  })
+}
+
+// ------------------------------------------------------------------------------------------------ tools
+
+/** What a Claude tool does, in kinds the work summary counts. */
+const CLAUDE_TOOLS: Record<string, ToolKind> = {
+  Read: 'read', NotebookRead: 'read',
+  Grep: 'search', Glob: 'search', LS: 'search',
+  Edit: 'edit', MultiEdit: 'edit', Write: 'edit', NotebookEdit: 'edit',
+  Bash: 'run', BashOutput: 'run', KillShell: 'run',
+  WebFetch: 'web', WebSearch: 'web',
+  Task: 'agent', Agent: 'agent'
+}
+
+const lines = (s: unknown) => (typeof s === 'string' && s ? s.replace(/\n$/, '').split('\n') : [])
+
+function diffOf(name: string, input: Raw): FileDiff[] | undefined {
+  const path = typeof input.file_path === 'string' ? input.file_path : typeof input.notebook_path === 'string' ? input.notebook_path : ''
+  if (!path) return undefined
+  if (name === 'Edit') return [{ path, hunks: [{ removed: lines(input.old_string), added: lines(input.new_string) }] }]
+  if (name === 'MultiEdit' && Array.isArray(input.edits))
+    return [{ path, hunks: input.edits.map((e: Raw) => ({ removed: lines(e?.old_string), added: lines(e?.new_string) })) }]
+  if (name === 'Write') return [{ path, created: true, hunks: [{ removed: [], added: lines(input.content) }] }]
+  if (name === 'NotebookEdit') return [{ path, hunks: [{ removed: [], added: lines(input.new_source) }] }]
+  return undefined
+}
+
+/** A Claude tool call in plain words. */
+export function claudeTool(id: string, name: string, input: unknown): ToolCall {
+  const i: Raw = input && typeof input === 'object' ? (input as Raw) : {}
+  const kind = CLAUDE_TOOLS[name] ?? 'other'
+  const file = String(i.file_path ?? i.notebook_path ?? i.path ?? '')
+  const s = (v: unknown) => (typeof v === 'string' ? v : '')
+  let title: string
+  let target: string | undefined
+  switch (kind) {
+    case 'read':
+      title = `Read ${basename(file) || 'a file'}`
+      target = file || undefined
+      break
+    case 'search':
+      target = s(i.pattern) || file
+      title = name === 'LS' ? `Listed ${basename(file) || 'a folder'}` : `Searched for ${clip(target || 'files', 60)}`
+      break
+    case 'edit':
+      title = `${name === 'Write' ? 'Wrote' : 'Edited'} ${basename(file) || 'a file'}`
+      target = file || undefined
+      break
+    case 'run':
+      target = s(i.command) || undefined
+      title = s(i.description) || (target ? `Ran ${clip(target.split('\n')[0], 80)}` : 'Ran a command')
+      break
+    case 'web':
+      target = s(i.url) || s(i.query) || undefined
+      title = name === 'WebSearch' ? `Searched the web for ${clip(s(i.query), 60)}` : `Read ${target ? clip(target.replace(/^https?:\/\//, ''), 60) : 'a page'}`
+      break
+    case 'agent':
+      title = s(i.description) || 'Ran a helper agent'
+      break
+    default: {
+      const label = name.startsWith('mcp__') ? name.split('__').slice(1).join(' · ') : name
+      const what = s(i.description) || s(i.skill) || s(i.url) || s(i.query) || ''
+      title = what ? `${label}: ${clip(what, 80)}` : label
+    }
+  }
+  return { id, name, kind, title, target, input, status: 'running', diff: kind === 'edit' ? diffOf(name, i) : undefined }
+}
+
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content))
+    return content
+      .map((c) => (c && typeof c === 'object' ? ((c as Raw).type === 'image' ? '[image]' : typeof (c as Raw).text === 'string' ? (c as Raw).text : '') : ''))
+      .filter(Boolean)
+      .join('\n')
+  return ''
+}
+
+// ------------------------------------------------------------------------------------------------ flow's notes
+
+const GOOD_OUTCOMES = new Set(['ready', 'checked'])
+
+/** flow's own lines, in words; null for bookkeeping. */
+function flowNote(line: Raw): { text: string; tone: 'info' | 'good' | 'bad' } | null {
+  // The engine names the reviewing model ("Fable approved the plan"); the app says what it is.
+  const message = typeof line.message === 'string' ? line.message.replace(/\bFable\b/g, 'The plan review') : ''
+  switch (line.event) {
+    case 'review_started':
+      return { text: 'Reviewing the plan…', tone: 'info' }
+    case 'review_done':
+      return { text: line.verdict ? `Plan review: ${line.verdict === 'approve' ? 'approved' : 'asks for changes'}` : 'The plan review finished',
+        tone: line.verdict === 'approve' ? 'good' : 'info' }
+    case 'review_failed':
+      return { text: message || 'The plan review did not finish', tone: 'bad' }
+    case 'check_started':
+      return { text: 'Checking the fixes…', tone: 'info' }
+    case 'warning':
+      return message ? { text: message, tone: 'info' } : null
+    case 'done': {
+      const outcome = String(line.outcome ?? '')
+      const text = message || (outcome === 'checked' ? 'The fixes check out' : outcome === 'check_pending' ? 'The fixes still need work' : outcome)
+      return text ? { text, tone: GOOD_OUTCOMES.has(outcome) ? 'good' : outcome === 'review_failed' ? 'bad' : 'info' } : null
+    }
+    case 'card_created':
+      return { text: `Card created on branch ${String(line.branch ?? '')}`, tone: 'good' }
+    default:
+      return null
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ the fold
+
+/**
+ * Folds a session's lines into turns. Live lines (Claude's partial messages) and transcript lines (whole messages
+ * only) give the same turns; a whole message replaces what streamed for it.
+ */
+export function toChat(input: readonly Raw[]): ChatTurn[] {
+  const turns: ChatTurn[] = []
+  let n = 0
+  const id = (p: string) => `${p}${n++}`
+  let turn = null as ChatTurn | null
+  // Claude's streamed blocks by message id and block index, until the whole block arrives.
+  const streaming = new Map<string, Step>()
+  const tools = new Map<string, ToolCall>()
+  let message = ''
+
+  const open = (user: ChatTurn['user'], at: number | null): ChatTurn => {
+    finish()
+    turn = { id: id('t'), user, steps: [], notes: [], state: 'running', startedAt: at, endedAt: null, durationMs: null }
+    turns.push(turn)
+    return turn
+  }
+  // Lines outside a turn (flow's notes after Done) belong to the turn before them.
+  const current = (): ChatTurn => turn ?? turns[turns.length - 1] ?? open(null, null)
+  const finish = () => {
+    for (const s of streaming.values()) if (s.type !== 'tool') s.streaming = false
+    streaming.clear()
+    turn = null
+  }
+  const end = (t: ChatTurn, at: number | null, state?: ChatTurn['state']) => {
+    if (state) t.state = state
+    else if (t.state === 'running') t.state = 'done'
+    if (at != null) t.endedAt = at
+    if (t.durationMs == null && t.startedAt != null && t.endedAt != null) t.durationMs = Math.max(0, t.endedAt - t.startedAt)
+    for (const c of tools.values()) if (c.status === 'running') c.status = t.state === 'done' ? 'done' : 'error'
+    finish()
+  }
+
+  const userTurn = (text: string, attachments: Attachment[], at: number | null) => {
+    // flow records what the person said when the turn starts; the app has usually shown it already.
+    const last = turns[turns.length - 1]
+    if (turn && last === turn && last.user && last.user.text === text && !last.steps.length) {
+      if (last.startedAt == null) last.startedAt = at
+      if (!last.user.attachments.length) last.user.attachments = attachments
+      return
+    }
+    open({ text, attachments }, at)
+  }
+
+  for (const line of input) {
+    const at = time(line.at)
+    switch (line.type) {
+      case 'user_message':
+        userTurn(String(line.text ?? ''), attachmentsOf(line.attachments), at)
+        break
+      case 'flow':
+        if (line.event === 'turn_start') {
+          const text = typeof line.text === 'string' ? line.text : ''
+          if (text || attachmentsOf(line.attachments).length) userTurn(text, attachmentsOf(line.attachments), at)
+          else if (!turn || turn.steps.length) open(null, at)
+          else if (turn.startedAt == null) turn.startedAt = at
+        } else if (line.event === 'turn_end') {
+          const t = turn
+          if (t) end(t, at, Number(line.code ?? 0) && t.state === 'running' ? 'failed' : undefined)
+        } else if (line.event === 'exit') {
+          const t = current()
+          if (line.stopped) {
+            t.error = undefined
+            t.notes = t.notes.filter((x) => !(x.kind === 'status' && x.tone === 'bad'))
+            end(t, at, 'stopped')
+          } else if (Number(line.code ?? 0)) {
+            const text = `flow stopped${line.error ? `: ${String(line.error).split('\n').pop()}` : ''}`
+            // A turn that was running failed; after one (flow's Done step), it is a note.
+            if (t === turn) {
+              t.error ??= text
+              end(t, at, 'failed')
+            } else if (!t.error) t.notes.push({ id: id('n'), kind: 'status', text, tone: 'bad' })
+          } else if (turn) end(t, at)
+        } else if (line.event === 'error') {
+          const t = current()
+          if (t.state === 'stopped') break
+          // flow's own words name the exit code and the log's path; the person gets a sentence and Show log.
+          const log = typeof line.log === 'string' && line.log ? line.log : /; see (\S+\.log)$/.exec(String(line.message ?? ''))?.[1]
+          if (log) t.log = log
+          // Not signed in there: flow's own sentence says which tool, never the CLI's "run /login".
+          const signin = ['claude', 'codex', 'gemini'].includes(String(line.signin)) ? line.signin as ChatTurn['signin'] : undefined
+          if (signin) t.signin = signin
+          t.error = signin ? String(line.message ?? '') : t.log ? t.error ?? 'Flow stopped before it finished.' : String(line.message ?? 'Something went wrong')
+          if (t === turn) t.state = 'failed'
+          else t.notes.push({ id: id('n'), kind: 'status', text: t.error, tone: 'bad' })
+        } else if (line.event === 'plan_updated') {
+          const t = current()
+          if (!t.notes.some((x) => x.kind === 'plan-updated')) t.notes.push({ id: id('n'), kind: 'plan-updated' })
+        } else {
+          const shown = flowNote(line)
+          if (shown) current().notes.push({ id: id('n'), kind: 'status', ...shown })
+        }
+        break
+      default:
+        claudeLine(line)
+    }
+  }
+  return turns
+
+  // Claude's stream-json: partial messages while live, whole messages always, tool results, and the result.
+  function claudeLine(line: Raw) {
+    if (line.type === 'stream_event') {
+      const ev: Raw = line.event ?? {}
+      if (ev.type === 'message_start') message = ev.message?.id ?? line.api_message_id ?? ''
+      const key = `${message}:${ev.index}`
+      if (ev.type === 'content_block_start') {
+        const b: Raw = ev.content_block ?? {}
+        const t = current()
+        let step: Step | null = null
+        if (b.type === 'text') step = { type: 'text', id: id('s'), text: b.text ?? '', streaming: true }
+        else if (b.type === 'thinking') step = { type: 'reasoning', id: id('s'), text: b.thinking ?? '', streaming: true }
+        else if (b.type === 'tool_use' && b.id) {
+          const call = claudeTool(b.id, String(b.name ?? 'tool'), b.input)
+          tools.set(call.id, call)
+          step = { type: 'tool', id: call.id, call }
+        }
+        if (step) {
+          t.steps.push(step)
+          streaming.set(key, step)
+        }
+      } else if (ev.type === 'content_block_delta') {
+        const d: Raw = ev.delta ?? {}
+        let step = streaming.get(key)
+        if (!step && (d.type === 'text_delta' || d.type === 'thinking_delta')) {
+          // A delta whose block start was not seen.
+          step = d.type === 'text_delta' ? { type: 'text', id: id('s'), text: '', streaming: true } : { type: 'reasoning', id: id('s'), text: '', streaming: true }
+          current().steps.push(step)
+          streaming.set(key, step)
+        }
+        if (step?.type === 'text' && d.type === 'text_delta') step.text += d.text ?? ''
+        if (step?.type === 'reasoning' && d.type === 'thinking_delta') step.text += d.thinking ?? ''
+      }
+      return
+    }
+    if (line.type === 'assistant') {
+      const msg: Raw = line.message ?? {}
+      const content: Raw[] = Array.isArray(msg.content) ? msg.content : []
+      const t = current()
+      for (const c of content) {
+        // The whole block replaces the one that streamed for it: same message, same kind, still streaming.
+        const streamed = [...streaming.entries()].find(([k, s]) =>
+          (!msg.id || k.startsWith(`${msg.id}:`)) &&
+          (c.type === 'text' ? s.type === 'text' : c.type === 'thinking' ? s.type === 'reasoning' : s.type === 'tool' && s.id === c.id))
+        if (c.type === 'text' && typeof c.text === 'string') {
+          if (streamed?.[1].type === 'text') {
+            streamed[1].text = c.text
+            streamed[1].streaming = false
+            streaming.delete(streamed[0])
+          } else if (c.text.trim()) t.steps.push({ type: 'text', id: id('s'), text: c.text, streaming: false })
+        } else if (c.type === 'thinking' || c.type === 'redacted_thinking') {
+          const text = typeof c.thinking === 'string' ? c.thinking : ''
+          if (streamed?.[1].type === 'reasoning') {
+            if (text) streamed[1].text = text
+            streamed[1].streaming = false
+            streaming.delete(streamed[0])
+          } else t.steps.push({ type: 'reasoning', id: id('s'), text, streaming: false })
+        } else if (c.type === 'tool_use' && c.id) {
+          const known = tools.get(c.id)
+          const call = claudeTool(c.id, String(c.name ?? 'tool'), c.input)
+          if (known) {
+            Object.assign(known, { ...call, status: known.status, output: known.output })
+            if (streamed) streaming.delete(streamed[0])
+          } else {
+            tools.set(call.id, call)
+            t.steps.push({ type: 'tool', id: call.id, call })
+          }
+        }
+      }
+      return
+    }
+    if (line.type === 'user') {
+      const content: Raw[] = Array.isArray(line.message?.content) ? line.message.content : []
+      for (const c of content) {
+        if (c?.type !== 'tool_result') continue
+        const call = tools.get(c.tool_use_id)
+        if (!call) continue
+        call.output = resultText(c.content)
+        call.status = c.is_error ? 'error' : 'done'
+      }
+      return
+    }
+    if (line.type === 'result') {
+      const t = current()
+      if (line.duration_ms != null) t.durationMs = Number(line.duration_ms)
+      if (line.subtype !== 'success' || line.is_error) {
+        if (t.state !== 'stopped') {
+          t.error = line.result ? String(line.result) : line.subtype === 'error_max_turns'
+            ? 'This reply ran too long and stopped before it finished.' : 'Flow stopped before it finished.'
+          t.state = 'failed'
+        }
+      }
+      // The turn ends with flow's turn_end when flow wraps it; on its own, the result ends it.
+      if (t === turn) {
+        for (const s of streaming.values()) if (s.type !== 'tool') s.streaming = false
+        streaming.clear()
+        if (t.state === 'running') t.state = 'done'
+        for (const c of tools.values()) if (c.status === 'running') c.status = t.state === 'done' ? 'done' : 'error'
+      }
+    }
+  }
+}
+
+/** Whether the last turn is still going. */
+export function chatBusy(turns: ChatTurn[]): boolean {
+  return turns[turns.length - 1]?.state === 'running'
+}
+
+// ------------------------------------------------------------------------------------------------ how a turn reads
+
+/**
+ * A turn as the chat draws it: the work (everything up to the agent's last tool call or thought, folded into one
+ * row) and the answer (the text after it).
+ */
+export function splitTurn(t: ChatTurn): { work: Step[]; answer: Step[] } {
+  let last = -1
+  t.steps.forEach((s, i) => {
+    if (s.type !== 'text') last = i
+  })
+  const answer = t.steps.slice(last + 1).filter((s) => s.type === 'text' && (s.text.trim() || s.streaming))
+  return { work: t.steps.slice(0, last + 1), answer }
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+export function formatDuration(ms: number): string {
+  const s = Math.max(1, Math.round(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  return s % 60 ? `${m}m ${s % 60}s` : `${m}m`
+}
+
+/** "read 4 files, ran 2 commands, edited 1 file" */
+export function workCounts(steps: Step[]): string {
+  const calls = steps.flatMap((s) => (s.type === 'tool' ? [s.call] : []))
+  const files = (k: ToolKind) => new Set(calls.filter((c) => c.kind === k).map((c) => c.target ?? c.id)).size
+  const count = (k: ToolKind) => calls.filter((c) => c.kind === k).length
+  const parts: string[] = []
+  if (files('read')) parts.push(`read ${plural(files('read'), 'file', 'files')}`)
+  if (count('search')) parts.push(`searched ${count('search') === 1 ? 'once' : `${count('search')} times`}`)
+  if (count('run')) parts.push(`ran ${plural(count('run'), 'command', 'commands')}`)
+  if (files('edit')) parts.push(`edited ${plural(files('edit'), 'file', 'files')}`)
+  if (count('web')) parts.push(`read ${plural(count('web'), 'web page', 'web pages')}`)
+  if (count('agent')) parts.push(`ran ${plural(count('agent'), 'helper agent', 'helper agents')}`)
+  if (count('other')) parts.push(`used ${plural(count('other'), 'other tool', 'other tools')}`)
+  return parts.join(', ')
+}
+
+/** The folded row's words: "Worked for 12s · read 4 files, ran 2 commands" or "Thought for 3s". */
+export function workSummary(t: ChatTurn, work: Step[]): string {
+  const counts = workCounts(work)
+  const verb = counts ? 'Worked' : 'Thought'
+  const head = t.durationMs != null ? `${verb} for ${formatDuration(t.durationMs)}` : counts ? 'Worked' : 'Thought'
+  return counts ? `${head} · ${counts}` : head
+}
+
+const LIVE: Record<ToolKind, string> = {
+  read: 'Reading', search: 'Searching', edit: 'Editing', run: 'Running', web: 'Reading the web', agent: 'Running a helper agent', other: 'Using'
+}
+
+/** One line while the agent works: what it is doing now. */
+export function liveStatus(t: ChatTurn): string {
+  const last = t.steps[t.steps.length - 1]
+  if (!last) return 'Starting…'
+  if (last.type === 'reasoning') return last.streaming ? 'Thinking…' : 'Working…'
+  if (last.type === 'text') return last.streaming ? 'Writing…' : 'Working…'
+  const c = last.call
+  if (c.status !== 'running') return 'Working…'
+  switch (c.kind) {
+    case 'read':
+    case 'edit':
+      return `${LIVE[c.kind]} ${c.target ? basename(c.target) : 'a file'}…`
+    case 'run':
+      return `${c.title.replace(/\.$/, '')}…`
+    case 'search':
+      return c.target ? `Searching for ${clip(c.target, 40)}…` : 'Searching…'
+    case 'other':
+      return `${c.title}…`
+    default:
+      return `${LIVE[c.kind]}…`
+  }
+}
+
+/** The text of a turn's answer, for Copy. */
+export function answerText(t: ChatTurn): string {
+  return splitTurn(t).answer.map((s) => (s.type === 'text' ? s.text : '')).join('\n\n').trim()
+}
+
+/**
+ * Finding keys, decision IDs and scenario IDs in a reply, as links to their panels. Only IDs the card knows are
+ * linked; code spans are left alone.
+ */
+export function linkIds(text: string, known: Record<string, string>): string {
+  const ids = Object.keys(known)
+  if (!ids.length) return text
+  const pattern = new RegExp(`(^|[^\\w\`/[-])(${ids.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).sort((a, b) => b.length - a.length).join('|')})(?![\\w-])`, 'g')
+  // Leave fenced blocks and inline code as they are.
+  return text
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/)
+    .map((part, i) => (i % 2 ? part : part.replace(pattern, (_m, pre, key) => `${pre}[${key}](#flow/${known[key]}/${encodeURIComponent(key)})`)))
+    .join('')
+}
+
+/** The longest edge an image is sent at; larger ones are scaled down in the app first. */
+export const MAX_IMAGE_EDGE = 1568
+
+/** An image's size scaled to fit `max` on its long edge, or null when it already fits. */
+export function fitWithin(width: number, height: number, max = MAX_IMAGE_EDGE): { width: number; height: number } | null {
+  const long = Math.max(width, height)
+  if (long <= max) return null
+  const k = max / long
+  return { width: Math.max(1, Math.round(width * k)), height: Math.max(1, Math.round(height * k)) }
+}

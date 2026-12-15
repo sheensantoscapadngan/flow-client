@@ -1,0 +1,46 @@
+import { describe, expect, it } from 'vitest'
+import { apiError, couldnt, plainError, sentence } from '@shared/errors'
+
+describe('errors as one sentence', () => {
+  it("never shows ssh's own words: another machine that couldn't be reached says so plainly", () => {
+    expect(plainError(new Error('ssh: connect to host gpu-1 port 22: Operation timed out'))).toBe("Can't reach gpu-1. Is it on and on this network?")
+    expect(plainError("Error invoking remote method 'create-card': Error: gpu-1 could not start it: ssh: Could not resolve hostname gpu-1: nodename nor servname provided"))
+      .toBe("Can't find gpu-1. Check its name or address.")
+    expect(plainError('{"error": "box could not start it: Connection closed by remote host box port 22"}')).toBe('box dropped the connection. Try again in a moment.')
+    expect(plainError('the worktree has uncommitted changes')).toBe('The worktree has uncommitted changes.')
+  })
+  it("turns the engine's {error} into a sentence, without the pid", () => {
+    expect(apiError(409, '{"error": "flow approve (pid 71510) is already running for this task"}')).toBe('Flow approve is already running for this task.')
+  })
+  it('puts error and reason together', () => {
+    expect(apiError(400, '{"error": "the draft was not saved", "reason": "comment 3 is already posted."}')).toBe('The draft was not saved: comment 3 is already posted.')
+    expect(apiError(400, '{"reason": "no plan yet"}')).toBe('No plan yet.')
+  })
+  it('says an old engine is too old, not "no such endpoint"', () => {
+    expect(apiError(404, '{"error": "no such endpoint"}')).toBe('This copy of Flow is too old for that. Update Flow, then try again.')
+    expect(apiError(404, '')).toBe('This copy of Flow is too old for that. Update Flow, then try again.')
+  })
+  it('keeps plain text to its first line, and says something when there is nothing', () => {
+    expect(apiError(500, 'Traceback (most recent call last):\n  File "x.py"')).toBe('Traceback (most recent call last).')
+    expect(apiError(500, '')).toBe('Flow ran into a problem. Try again.')
+    expect(apiError(400, '{}')).toBe('Flow did not accept that (400).')
+  })
+  it('cuts a long message', () => {
+    expect(sentence('x'.repeat(400))).toHaveLength(198)
+  })
+  it("drops Electron's wrapper and reads JSON that slipped through", () => {
+    expect(plainError(new Error("Error invoking remote method 'tasks': TypeError: fetch failed"))).toBe('Fetch failed.')
+    expect(plainError('{"error": "flow run (pid 3) is already running for this task"}')).toBe('Flow run is already running for this task.')
+    expect(plainError('approve did not start')).toBe('Approve did not start.')
+  })
+})
+
+describe('couldnt', () => {
+  it('says what failed and why, once', () => {
+    expect(couldnt('approve the plan', '{"error": "flow approve (pid 7) stopped", "reason": "the worktree has uncommitted changes."}'))
+      .toBe("Couldn't approve the plan: the worktree has uncommitted changes.")
+    expect(couldnt('finish', "Error invoking remote method 'action': Error: The plan is not approved")).toBe("Couldn't finish: the plan is not approved.")
+    expect(couldnt('post the review', 'GitHub said no')).toBe("Couldn't post the review: GitHub said no.")
+    expect(couldnt('stop', undefined)).toBe("Couldn't stop.")
+  })
+})

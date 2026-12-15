@@ -1,0 +1,436 @@
+{
+ "task": {
+  "name": "average-empty-lists",
+  "folder": "/fixture/work/average-empty-lists",
+  "kind": "build",
+  "title": "make average handle empty lists",
+  "ticket": "average-empty-lists",
+  "request": "make average handle empty lists",
+  "branch": "average-empty-lists",
+  "worktree": "/fixture/repo",
+  "created": "2026-12-12T00:28:13"
+ },
+ "stages": [
+  {
+   "name": "plan",
+   "status": "done"
+  },
+  {
+   "name": "plan-review",
+   "status": "done",
+   "verdict": "approve"
+  },
+  {
+   "name": "approve",
+   "status": "done"
+  },
+  {
+   "name": "implement",
+   "status": "done",
+   "started": "2026-12-12T00:28:19",
+   "finished": "2026-12-12T00:28:21"
+  },
+  {
+   "name": "gate",
+   "status": "done",
+   "findings": 0,
+   "verdict": "pass",
+   "started": "2026-12-12T00:28:29",
+   "finished": "2026-12-12T00:28:31"
+  },
+  {
+   "name": "review-bugs",
+   "status": "done",
+   "findings": 0,
+   "started": "2026-12-12T00:28:31",
+   "finished": "2026-12-12T00:28:32"
+  },
+  {
+   "name": "review-bugs-codex",
+   "status": "done",
+   "findings": 0,
+   "started": "2026-12-12T00:28:31",
+   "finished": "2026-12-12T00:28:32"
+  },
+  {
+   "name": "review-security",
+   "status": "done",
+   "findings": 0,
+   "started": "2026-12-12T00:28:32",
+   "finished": "2026-12-12T00:28:32"
+  },
+  {
+   "name": "review-conventions",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:28:24",
+   "finished": "2026-12-12T00:28:24"
+  },
+  {
+   "name": "review-impact",
+   "status": "done",
+   "findings": 0,
+   "started": "2026-12-12T00:28:32",
+   "finished": "2026-12-12T00:28:32"
+  },
+  {
+   "name": "review-usability",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:28:24",
+   "finished": "2026-12-12T00:28:24"
+  },
+  {
+   "name": "review-robustness",
+   "status": "done",
+   "findings": 0,
+   "started": "2026-12-12T00:28:32",
+   "finished": "2026-12-12T00:28:32"
+  },
+  {
+   "name": "review-maintainability",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:28:24",
+   "finished": "2026-12-12T00:28:24"
+  },
+  {
+   "name": "review-integration",
+   "status": "done",
+   "findings": 0,
+   "started": "2026-12-12T00:28:24",
+   "finished": "2026-12-12T00:28:24"
+  },
+  {
+   "name": "review-writing",
+   "status": "done",
+   "skipped": "the change adds no text users read",
+   "findings": 0,
+   "finished": "2026-12-12T00:28:24"
+  },
+  {
+   "name": "review-cross-repo",
+   "status": "done",
+   "skipped": "the change is in one repository",
+   "findings": 0,
+   "finished": "2026-12-12T00:28:24"
+  },
+  {
+   "name": "autofix",
+   "status": "done",
+   "started": "2026-12-12T00:28:27",
+   "finished": "2026-12-12T00:28:32"
+  },
+  {
+   "name": "test",
+   "status": "done",
+   "started": "2026-12-12T00:28:32",
+   "finished": "2026-12-12T00:28:32"
+  },
+  {
+   "name": "discuss",
+   "status": "pending"
+  },
+  {
+   "name": "finish",
+   "status": "pending"
+  },
+  {
+   "name": "pr",
+   "status": "pending"
+  }
+ ],
+ "next": {
+  "action": "finish",
+  "why": "test the change in the app and `flow discuss` what you'd change; then `flow finish` verifies and drafts the PR"
+ },
+ "running": [],
+ "events": 53,
+ "phase": "needs_you",
+ "needs_you": [
+  {
+   "code": "high_findings",
+   "title": "High-severity findings need a decision",
+   "detail": "BUG-1@8bcf29",
+   "keys": [
+    "BUG-1@8bcf29"
+   ],
+   "action": "discuss"
+  }
+ ],
+ "plan": {
+  "exists": true,
+  "valid": true,
+  "title": "Plan",
+  "open_decisions": [
+   {
+    "id": "Q1",
+    "question": "Round?",
+    "recommended": "round half up",
+    "answer": "round half up"
+   }
+  ],
+  "ready": true,
+  "unanswered": [],
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "average"
+   },
+   {
+    "id": "T2",
+    "name": "empty"
+   }
+  ],
+  "review": {
+   "verdict": "approve",
+   "last_verdict": "approve",
+   "round": 2,
+   "current": true,
+   "findings": [
+    {
+     "id": "PLAN-1",
+     "severity": "high",
+     "status": "resolved",
+     "title": "misses the empty list",
+     "problem": "...",
+     "consequence": "...",
+     "suggestion": "..."
+    }
+   ]
+  },
+  "responses": [
+   {
+    "id": "PLAN-1",
+    "outcome": "changed",
+    "text": "round 1"
+   }
+  ],
+  "approved": true,
+  "plan_review_enabled": true
+ },
+ "run": {
+  "deviations": [],
+  "blocked": null,
+  "gate": {
+   "verdict": "pass",
+   "retries": null,
+   "accepted": false,
+   "auto_accepted": null
+  },
+  "loop": {
+   "rounds": 1,
+   "max": 3,
+   "history": [
+    {
+     "round": 1,
+     "scope": "whole change",
+     "raised": 8,
+     "screened": 0,
+     "applied": 7,
+     "deferred": 1,
+     "out_of_scope": 0,
+     "rejected": 0
+    }
+   ],
+   "ledger": [
+    {
+     "key": "BUG-1@8bcf29",
+     "round": 1,
+     "decision": "deferred",
+     "reason": "scope",
+     "id": "BUG-1",
+     "title": "off by one in average()",
+     "severity": "high",
+     "review": "review-bugs"
+    },
+    {
+     "key": "CDX-1@f1666c",
+     "round": 1,
+     "decision": "applied",
+     "reason": "fixed",
+     "id": "CDX-1",
+     "title": "an empty input is treated as a final answer",
+     "severity": "medium",
+     "review": "review-bugs-codex"
+    },
+    {
+     "key": "SEC-1@4e0d8c",
+     "round": 1,
+     "decision": "applied",
+     "reason": "fixed",
+     "id": "SEC-1",
+     "title": "x",
+     "severity": "low",
+     "review": "review-security"
+    },
+    {
+     "key": "CON-1@d03d12",
+     "round": 1,
+     "decision": "applied",
+     "reason": "fixed",
+     "id": "CON-1",
+     "title": "x",
+     "severity": "low",
+     "review": "review-conventions"
+    },
+    {
+     "key": "IMP-1@fc08e9",
+     "round": 1,
+     "decision": "applied",
+     "reason": "fixed",
+     "id": "IMP-1",
+     "title": "x",
+     "severity": "low",
+     "review": "review-impact"
+    },
+    {
+     "key": "UX-1@1e6763",
+     "round": 1,
+     "decision": "applied",
+     "reason": "fixed",
+     "id": "UX-1",
+     "title": "x",
+     "severity": "low",
+     "review": "review-usability"
+    },
+    {
+     "key": "ROB-1@985ef3",
+     "round": 1,
+     "decision": "applied",
+     "reason": "fixed",
+     "id": "ROB-1",
+     "title": "x",
+     "severity": "low",
+     "review": "review-robustness"
+    },
+    {
+     "key": "QUA-1@dad27c",
+     "round": 1,
+     "decision": "applied",
+     "reason": "fixed",
+     "id": "QUA-1",
+     "title": "x",
+     "severity": "low",
+     "review": "review-maintainability"
+    }
+   ]
+  },
+  "alarm": null
+ },
+ "findings": {
+  "open": [
+   {
+    "key": "BUG-1@8bcf29",
+    "id": "BUG-1",
+    "review": "review-bugs",
+    "severity": "high",
+    "title": "off by one in average()",
+    "failure_scenario": "A one-item list averages to 0 instead of the item.", "problem": "The loop starts at index 1, so the first value is never added.",
+    "fix": "Start the loop at index 0.",
+    "file": "calc.js",
+    "line": 2,
+    "round": 1,
+    "deferred_reason": "scope",
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "kind": "defect",
+    "thread": false,
+    "pending_fix": false
+   }
+  ],
+  "blocking": [
+   "BUG-1@8bcf29"
+  ],
+  "error": null
+ },
+ "test": {
+  "status": "done",
+  "skipped": null,
+  "failed": [],
+  "report": "test-report.html",
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "average",
+    "via": "ui",
+    "did": "opened the average page",
+    "expected": "the average",
+    "actual": "the average",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T1-1-end.png"
+    ],
+    "video": "test-videos/T1.webm"
+   },
+   {
+    "id": "T2",
+    "name": "empty",
+    "result": "pass",
+    "note": "returned NaN",
+    "file": "calc.js",
+    "line": 2,
+    "screenshots": [],
+    "video": null
+   }
+  ]
+ },
+ "discuss": {
+  "points": []
+ },
+ "decisions": [
+  {
+   "subject": "plan:Q1",
+   "source": "plan",
+   "question": "Round?",
+   "answer": "round half up",
+   "reason": "",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q1"
+   },
+   "at": "2026-12-12T00:28:16",
+   "status": "current"
+  },
+  {
+   "subject": "plan-review:PLAN-1",
+   "source": "plan_review",
+   "question": "misses the empty list",
+   "answer": "changed",
+   "reason": "round 1",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Plan review responses"
+   },
+   "at": "2026-12-12T00:28:18",
+   "status": "current"
+  },
+  {
+   "subject": "BUG-1@8bcf29",
+   "source": "review_fix_loop",
+   "question": "off by one in average()",
+   "answer": "deferred",
+   "reason": "scope",
+   "ref": {
+    "file": "autofix/round-1/report.md",
+    "anchor": "BUG-1"
+   },
+   "at": null,
+   "status": "current"
+  }
+ ],
+ "pr": {
+  "url": null,
+  "number": null,
+  "title": null,
+  "state": null,
+  "source": null,
+  "checked": null,
+  "head_sha": null
+ },
+ "slot": {
+  "number": "1",
+  "url": "http://slot1.localhost:8201",
+  "running": true
+ }
+}

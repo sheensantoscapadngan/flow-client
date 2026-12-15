@@ -1,0 +1,559 @@
+// A review card, the same anatomy as a build card (design.md section 24): the PR's title as the heading, a head row
+// (PR, repo, author), the labelled stepper and the Next panel, then the tabs that have something in them.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { codeNotRun, runs, summarize, untestedNoStack } from '../../../shared/logic'
+import { defaultReviewTab, draftsDueKey, prRef, reviewSecondary, reviewView, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
+import { REVIEW_STAGES, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
+import { endOffer } from '../../../shared/done'
+import type { ActionName, ActionOptions } from '../../../shared/types'
+import { flow, useLastKnown, usePoll, usePrRefresh } from '../api'
+import { Banner } from '../ui/feedback'
+import { Activity, Changes } from '../components/panels'
+import { PrChip } from '../components/PrChip'
+import { PrHeaderLine, PrPanel } from '../components/PrDetails'
+import { Avatar } from '../components/TicketCard'
+import { toPrDetails } from '../../../shared/github'
+import { CommentsPanel, FollowupPanel, OverviewPanel } from '../components/review'
+import { Findings, firstOpen, useFindings } from '../components/record/Findings'
+import { Button } from '../ui/button'
+import { Confirm } from '../ui/confirm'
+import { MoreMenu } from '../ui/menu'
+import { CardSkeleton, TabRow } from '../ui/card-parts'
+import { Page, PageHeader } from '../ui/page'
+import { CardEnd, cardEnded, cardEndLine, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
+import { actKey, NextPanel, Stepper } from '../components/Next'
+import { useAction, type Toast } from '../starting'
+import { BrowserPane, BrowserSplit, ScreenNote, useAppState, usePaneLayout } from '../components/BrowserPane'
+import { TryItButton } from '../components/TryIt'
+import { RepoChips, RepoPrStrip } from '../components/RepoChips'
+import { AddRelatedPr } from '../components/RelatedPr'
+import { spansRepos, toCardRepos } from '../../../shared/multi'
+import { reviewConversations, reviewSince, stateCounts } from '../../../shared/rounds'
+import { decisionRequest, type RecDecision } from '../../../shared/record'
+import { couldnt, offlineLine } from '../../../shared/errors'
+import { displayText, displayTitle, noTicks } from '../../../shared/display'
+import '../components/record/Slots'
+import { Decisions } from '../components/record/Decisions'
+import { HowBuilt, useHowBuilt } from '../components/behaviour/HowBuilt'
+import { Evidence } from '../components/record/Evidence'
+import { RecordDecision } from '../components/record/RecordDecision'
+import { MachineLabel } from '../components/Machines'
+import { openStackSetup, useStackSetupUnderway } from '../components/StackSetup'
+import { ChevronRight } from 'lucide-react'
+import { InlineAsk } from '../components/InlineAsk'
+import { RunGate } from '../components/RunGate'
+import { ReviewAuthorWords } from '../components/behaviour/Behaviour'
+import { Chat, type Pending } from '../components/Chat'
+import { ChatStrip, useCardChats } from '../components/CardChats'
+import { cardChatEmpty, chatSession, MAIN_CHAT } from '../../../shared/chats'
+import { useYourStep, YourStepPanel } from '../components/YourStep'
+import { stepMessage } from '../../../shared/step'
+import { cn } from '../ui/cn'
+import { offerShot, setFocus as focusEntity, useCardRecord, type OpenView } from '../components/record/store'
+import { useCardReading } from '../components/record/reading'
+import { FullRetest, useRetest } from '../components/record/Retest'
+import { lastStep } from '../../../shared/retest'
+import { proveError } from '../../../shared/record'
+import { goToNextUnread, useReadRounds } from '../components/record/ReadMark'
+
+// The pull request itself first, always: on a PR review it is always there and always the first thing
+// (2026-12-14); then the one Chat, as on a change; Behaviour (design.md
+// section 17); Findings (section 32), what Flow and you found, each your comment or dropped; Evidence; How it's built;
+// then the review's own tabs, and Activity last.
+const TABS: { id: ReviewTab; label: string }[] = [
+  { id: 'pr', label: 'Pull request' },
+  { id: 'conversation', label: 'Chat' },
+  { id: 'read', label: 'Behaviour' },
+  { id: 'decisions', label: 'Findings' },
+  { id: 'evidence', label: 'Evidence' },
+  { id: 'built', label: 'How it’s built' },
+  { id: 'comments', label: 'Comments' },
+  { id: 'followup', label: 'Follow-up' },
+  { id: 'activity', label: 'Activity' }
+]
+
+/** What the Findings rows show, so it is not listed again with the decided ones (Decisions' hideCurrent): a finding's
+ * own decision, and the answer to a walkthrough risk or point worth raising (shared/findings.ts). */
+const onFindings = (d: RecDecision) => d.source === 'triage' || /^(Risk|Raise): /.test(d.title)
+
+/** `triage` is the Findings tab now. */
+const tabOf = (t: ReviewTab): ReviewTab => (t === 'triage' ? 'decisions' : t)
+
+/** The tab a review was last on, per card: the Pull request the first time (2026-12-14). */
+const tabKey = (name: string) => `flow.reviewTab.${name}`
+function storedTab(name: string): ReviewTab | null {
+  try {
+    return (localStorage.getItem(tabKey(name)) as ReviewTab | null) || null
+  } catch {
+    return null
+  }
+}
+function storeTab(name: string, t: ReviewTab) {
+  try {
+    localStorage.setItem(tabKey(name), t)
+  } catch {
+    // Not kept: the card opens on the Pull request next time.
+  }
+}
+
+/** The tabs with something in them; Follow-up only once comments are up. The pull request always. */
+function visibleTabs(v: ReviewView, record: { decisions: number; evidence: number; built: boolean; findings: number; notRun?: boolean }): Set<ReviewTab> {
+  const tabs = new Set<ReviewTab>(['pr', 'read', 'activity', 'conversation'])
+  if (triageCounts(v).total || v.stage === 'triage' || record.decisions || record.findings || ['ready_to_read', 'comments'].includes(v.stage)) tabs.add('decisions')
+  // Evidence holds Run their code while Flow has not run the PR's code.
+  if (record.evidence || record.notRun) tabs.add('evidence')
+  if (record.built) tabs.add('built')
+  // Comments holds what is still to post. Once it is up, it is on GitHub, and Follow-up has each thread and where it
+  // stands: the posted ones are not listed again here (2026-12-15).
+  if (v.drafts.some((d) => !d.posted) || v.toDraft.length || v.stage === 'comments') tabs.add('comments')
+  if (v.posted.length || v.drafts.some((d) => d.posted) || v.followup.points.length || v.followup.findings?.length || v.stage === 'round') tabs.add('followup')
+  return tabs
+}
+
+export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () => void; toast: Toast }) {
+  const [live, refresh, error] = usePoll(() => flow().task(name), 1500, [name])
+  // Flow unreachable: the card as it last was, its actions waiting.
+  const s = useLastKnown(`task:${name}`, live)
+  const stale = Boolean(error) && Boolean(s)
+  const [tab, pickTab] = useState<ReviewTab | undefined>(() => storedTab(name) ?? undefined)
+  const setTab = (t: ReviewTab) => (pickTab(tabOf(t)), storeTab(name, tabOf(t)))
+  // Holding a draft back needs flow to post only some drafts; the service cannot yet (fixtures can).
+  const [canHold, setCanHold] = useState(false)
+  const [postAsked, setPostAsked] = useState(0)
+  // Post your replies, from the Next panel: the Follow-up tab holds that question (design.md section 31).
+  const [repliesAsked, setRepliesAsked] = useState(0)
+  // Drafts held back from posting: kept here so the top bar's count leaves them out.
+  const [held, setHeld] = useState<number[]>([])
+  const [confirmStop, setConfirmStop] = useState(false)
+  // View changes; `since`: opened on what changed since your last review.
+  const [changes, setChanges] = useState<false | 'all' | 'since'>(false)
+  const [relating, setRelating] = useState(false)
+  const v = s ? reviewView(s) : null
+  const markDone = useMarkDone(s, refresh, toast)
+  // Merge, or Mark done on a PR merged on GitHub: the confirm the Next panel's button opens.
+  const [ending, setEnding] = useState<'merge' | 'done' | null>(null)
+  const summary = useMemo(() => (s ? summarize(s) : null), [s])
+  const offer = summary ? endOffer(summary) : ({ kind: 'none' } as const)
+  const readiness = useReadiness(name, offer.kind === 'open')
+  const { act: run, busy: acting, starting } = useAction(name, s, v ? [v.stage, v.drafts.length, v.drafts.filter((d) => d.posted).length, v.posted.length].join('|') : '', refresh, toast)
+
+  useEffect(() => {
+    flow().machine().then((m) => setCanHold(m.source === 'fixtures'), () => {})
+  }, [name])
+  usePrRefresh(name, true, v?.stage)
+  // A later round: a read row that changed, changed in the author's new commits (design.md section 31).
+  useReadRounds(name, Boolean(v?.followup.rounds.length))
+  // Every finding decided: Flow drafts the comments by itself, and later only the drafts a changed decision touched. Once
+  // per set of drafts due, so one that fails waits for Draft again instead of starting over and over.
+  const drafts = v && (v.stage === 'comments' || (v.stage === 'round' && !v.followup.author_pushed))
+  const due = s && v && drafts && !v.running && !cardEnded(s) ? draftsDueKey(v) : ''
+  const drafted = useRef(new Set<string>())
+  useEffect(() => {
+    if (!due || drafted.current.has(due)) return
+    drafted.current.add(due)
+    void run('draft', () => flow().action(name, 'draft'))
+  }, [due, name, run])
+  // The browser pane (Try it, ⌘T): this PR's app, beside the review.
+  const pane = usePaneLayout(name)
+  const app = useAppState(name)
+  // Do the step: the tests waiting on the person, at the top of Evidence, as on a change (components/YourStep.tsx).
+  const step = useYourStep(name, s, pane)
+  // Test again (shared/retest.ts) in the PR's slot, as on a change: asked while the card is busy, it waits its turn.
+  const retest = useRetest(name, s, { enabled: Boolean(s && !cardEnded(s)), onError: (why) => toast(proveError(why)), onChange: refresh })
+  const [pending, setPending] = useState<Pending | null>(null)
+  // More than one chat (design.md section 37): Main is the review's own discussion; the others are side questions.
+  const chats = useCardChats(name, s, toast)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => void (pending && chats.pick(MAIN_CHAT)), [pending])
+  const [shot, setShot] = useState<{ file: File; path: string } | null>(null)
+  const details = toPrDetails(s?.pr)
+  // The record (design.md section 19): published for the chips and Ask about this; its views open from them.
+  const openRef = useRef<OpenView>(() => {})
+  const openView = useCallback<OpenView>((v, id) => openRef.current(v, id), [])
+  const record = useCardRecord(name, s, openView)
+  // How it's built (the choices made while building, the system diagrams): a tab once there are any.
+  const howBuilt = useHowBuilt(name, 'review', s, record).has
+  // What is left to read (design.md section 28): once Flow has read the PR, until the review ends.
+  const reading = useCardReading(name, 'review', s, record, Boolean(s && v && !cardEnded(s) && v.stage !== 'reviewing'), onFindings)
+  // Findings, one row per problem (shared/findings.ts): the tab, its count and the Next panel's tally.
+  const findings = useFindings(name, s, v, record)
+
+  useEffect(() => {
+    if (v && !tab) setTab('pr')
+  }, [v, tab])
+
+  // When the review moves on by itself (every finding decided, the comments drafted), follow it to the next useful tab.
+  // Flow's reviews finishing leaves the page where it is: the Next panel's Go through findings is the way on.
+  const stage = v?.stage
+  const [seenStage, setSeenStage] = useState(stage)
+  useEffect(() => {
+    if (!v || stage === seenStage) return
+    if (seenStage && stage !== 'ready_to_read') setTab(defaultReviewTab(v))
+    setSeenStage(stage)
+  }, [stage, seenStage, v])
+
+  openRef.current = (view, id) => (focusEntity(name, id), setTab(view))
+  // No way to run the app is not a question for every review (a library, a PR read for its code): Not needed sets the
+  // stop aside in the engine's state.json. An engine older than that route: this app keeps it.
+  const [notNeeded, setNotNeeded] = useNotNeeded(name)
+
+  if (!s || !v)
+    return (
+      <Page narrow>
+        <PageHeader title="" back={{ label: 'Review', onClick: onBack }} />
+        <CardSkeleton error={error} />
+      </Page>
+    )
+
+  const act = (action: ActionName, opts?: ActionOptions) => run(action, () => flow().action(name, action, opts))
+
+  const go = (p: ReviewPrimary) => {
+    if (p.kind === 'tab') setTab(p.tab)
+    else if (p.kind === 'action' && p.action === 'post') {
+      // Post asks first, listing what goes up; the Comments tab holds that question.
+      setTab('comments')
+      setPostAsked((n) => n + 1)
+    } else if (p.kind === 'action' && p.action === 'replies') {
+      setTab('followup')
+      setRepliesAsked((n) => n + 1)
+    } else if (p.kind === 'action') {
+      const action = p.action as Exclude<typeof p.action, 'replies'>
+      void act(action).then(() => action === 'draft' && v.stage === 'comments' && setTab('comments'))
+    } else if (p.kind === 'link') void flow().openGithub(p.url)
+  }
+
+  const secondary = reviewSecondary(s, v)
+  const running = runs(s).length > 0
+  // The PR's title in full, without the backticks GitHub draws as code: the heading wraps, and the
+  // top bar cuts it only when it runs out of room. It is GitHub's title, so it is not renamed here.
+  const title = noTicks(s.pr?.title || s.task?.title || name)
+  // A done review (design.md section 23) offers no more stage work; its strip offers Reopen where allowed.
+  const ended = cardEnded(s)
+  const noStack = !ended && (s.needs_you ?? []).find((x) => x.code === 'no_stack' && !notNeeded)
+  const runTests = async (ids: string[] | null) => void (await retest?.start(ids))
+  // Someone else's PR Flow has not run (lib/flowtrust.py): nothing of it runs until Run their code.
+  const notRun = ended ? null : codeNotRun(s)
+  const pr = prRef(v.pr)
+  const repos = toCardRepos(s.repos)
+  const multi = spansRepos(repos)
+  const visible = visibleTabs(v, { decisions: record?.decisions.length ?? 0, evidence: (record?.evidence.length ?? 0) + (record?.behaviours.length ?? 0), built: howBuilt, findings: findings?.tally.total ?? 0, notRun: Boolean(notRun) })
+  const current = tab && visible.has(tab) ? tab : 'read'
+  // The chat takes the window below the tabs, its box pinned to the bottom, as a change's does.
+  const chat = current === 'conversation'
+  // An open decision answered on the Findings tab that is not a finding's: recorded as chosen.
+  const choose = async (d: RecDecision, option: string) => {
+    const req = decisionRequest({ task: name, question: d.title, chosen: option, why: '', options: d.options, settles: d.question, about: d.about, conversation: d.from?.conversation ?? 'discuss', quote: d.from?.quote })
+    if ('error' in req) return
+    const r = await flow().recordDecision(req)
+    if (!r.ok) toast(couldnt('record the decision', r.error))
+    refresh()
+  }
+  const author = details?.author ?? (v.pr?.author ? { login: v.pr.author, avatar: null, name: null } : null)
+
+  // Where the review is (the same steps as its board column), and the one thing to do next (design.md section 24).
+  const next = reviewNextView(s, v, {
+    held,
+    canStop: Boolean(secondary),
+    plainError: displayText,
+    merge: offer.kind === 'open' && readiness.ready ? { ready: readiness.ready.ready, canMerge: readiness.ready.canMerge } : null,
+    closed: offer.kind === 'closed' ? offer.state : null,
+    unread: reading?.unread,
+    read: reading ? { read: reading.behaviours.read + reading.decisions.read, total: reading.behaviours.total + reading.decisions.total } : null,
+    findings: findings?.tally ?? null
+  }, cardEndLine(s))
+  // Drafting shows where the drafts will appear, on the Comments tab: the panel says it, without a second bar.
+  const shown = next.working?.command === 'draft-comments' && current === 'comments' ? { ...next, working: null } : next
+  const needsYou = next.state === 'needs_you' || next.state === 'stopped'
+  // Go through findings: the Findings tab, at the first one not decided, opened.
+  const goFindings = () => (focusEntity(name, firstOpen(findings)), setTab('decisions'))
+  const onAct = (a: ReviewAct) => {
+    if (a.kind === 'tab' && a.tab === 'decisions') return goFindings()
+    if (a.kind === 'stop') return setConfirmStop(true)
+    if (a.kind === 'merge') return setEnding('merge')
+    if (a.kind === 'clean') return setEnding('done')
+    if (a.kind === 'action' && a.action === 'test') return void act('test')
+    if (a.kind === 'step') return (setTab('evidence'), step.show())
+    if (a.kind === 'read') return nextUnread()
+    go(a)
+  }
+  const onNote = (n: NextNote) => {
+    if (n.act?.kind === 'read') return nextUnread()
+    // A case you added that fails: the finding it shows, opened and marked; Evidence when no finding has it.
+    if (n.focus?.startsWith('scenario:')) {
+      const id = n.focus.slice('scenario:'.length)
+      const row = [...(findings?.rows ?? []), ...(findings?.tidy ?? [])].find((r) => r.scenarios.some((x) => x.id === id))
+      if (row) return (focusEntity(name, row.key), setTab('decisions'))
+      return setTab('evidence')
+    }
+    if (n.tab) setTab(n.tab as ReviewTab)
+  }
+  // The first thing not read yet, on its tab: Behaviour's, then Findings'.
+  const nextUnread = () => {
+    const first = reading?.first
+    if (!first) return
+    setTab(first.tab === 'behaviour' ? 'read' : first.tab)
+    goToNextUnread(name, first.tab)
+  }
+
+
+  // Raise a finding, from the pane: the screenshot and the page with what the person says.
+  const addScreenComment = async (text: string) => {
+    if (!shot) return false
+    const up = await flow().upload(name, { name: shot.file.name, type: shot.file.type, bytes: await shot.file.arrayBuffer() })
+    if (!up.ok || !up.value) {
+      toast(up.error ?? 'The screenshot was not saved.')
+      return false
+    }
+    // A finding of your own, with the screenshot: it joins Findings as Yours, and Flow drafts the comment.
+    const r = await flow().ownFinding(name, { text, screenshot: up.value.id, path: shot.path })
+    if (!r.ok) {
+      toast(couldnt('add the finding', r.error))
+      return false
+    }
+    refresh()
+    toast('Added to your findings, with the screenshot.', 'info')
+    return true
+  }
+
+  return (
+    <BrowserSplit layout={pane.layout} ratio={pane.ratio} onLayout={pane.set}
+      pane={<BrowserPane task={name} layout={pane.layout} onLayout={(l) => pane.set({ layout: l })} kind="review" status={s} app={app}
+        onCapture={(file, path) => {
+          // "Add what you saw" waiting for a screenshot takes it; otherwise it becomes a finding of your own.
+          if (!offerShot(name, file, path)) setShot({ file, path })
+        }}
+        overlay={shot && <ScreenNote key={shot.file.name + shot.path} shot={shot.file} path={shot.path} onSend={addScreenComment} onClose={() => setShot(null)} />} />}>
+    <Page narrow={!chat} className={cn('review-card', chat && 'flex h-full flex-col px-0 pb-0')}>
+      {/* The top bar: where the page is, then its tools. The title is the page's heading; here it only says where. */}
+      <PageHeader back={{ label: 'Review', onClick: onBack }} crumb onTitle={pane.covered ? pane.showCard : undefined} title={<span data-testid="crumb" title={title}>{title}</span>}>
+        <TryItButton task={name} app={app} status={s} pane={pane} offered={!ended && !notRun} />
+        <MoreMenu items={ended ? [] : [{ label: 'View changes', onSelect: () => setChanges('all'), testid: 'view-changes' },
+          { label: 'Add a related PR', onSelect: () => setRelating(true), testid: 'add-related-pr' },
+          ...(markDone.item ? [markDone.item] : [])]} />
+      </PageHeader>
+      {stale && <Banner className="mb-3" testid="card-offline">{offlineLine(error, 'review')}</Banner>}
+      {markDone.dialog}
+      <div className={chat ? 'mx-auto w-full max-w-[880px] shrink-0 px-6' : undefined}>
+      <header className="card-head mb-3 flex min-w-0 flex-col gap-2 pt-1">
+        <h1 className="m-0 text-[20px] leading-[1.3] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]" data-testid="change-title">{title}</h1>
+        <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1" data-testid="head-row">
+          {/* A review across repositories (design.md section 20) shows a chip per repository, each with its PR. */}
+          {multi ? <RepoChips repos={repos} onOpen={() => setTab('pr')} />
+            : <PrChip pr={pr} onOpen={() => setTab('pr')} />}
+          {details && <PrHeaderLine d={details} compact />}
+          {!multi && v.pr?.owner && v.pr.repo && <span className="flex-none text-[12px] text-muted">{v.pr.owner}/{v.pr.repo}</span>}
+          {author && (
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] text-muted" data-testid="author">
+              <Avatar src={author.avatar} name={author.name ?? author.login} size={16} />
+              <span className="truncate">{author.login}</span>
+            </span>
+          )}
+          <MachineLabel name={name} />
+          {/* ⌘K's Add a finding, from any tab: the Findings tab, the cursor in its box. */}
+          {!ended && (
+            <button type="button" className="sr-only" tabIndex={-1} data-palette="Add a finding" data-testid="palette-add-finding"
+              onClick={() => (setTab('decisions'), setTimeout(() => window.dispatchEvent(new Event('flow-add-finding')), 80))}>Add a finding</button>
+          )}
+        </div>
+        <Stepper steps={steps(REVIEW_STAGES, reviewStage(v.stage, running), !ended && needsYou, ended)} className="mt-1" />
+      </header>
+
+      {ended ? <CardEnd s={s} stale={stale} onChanged={refresh} toast={toast} /> : (
+        <NextPanel view={shown} onAct={onAct} onNote={onNote} disabled={stale || acting} compact={chat}
+          busy={starting === 'stop' ? 'stop' : starting && next.primary && actKey(next.primary) === starting ? starting : null}
+          onRetry={shown.working?.command === 'review' ? () => void act('review') : undefined}
+          extra={noStack ? (
+            <NoStackReview name={name} title={noStack.title}
+              onSetUp={() => {
+                openStackSetup(name)
+                if (pane.layout === 'closed') pane.cycle()
+              }}
+              onNotNeeded={() => void flow().dismissStop(name, 'no_stack').then((r) => {
+                if (!r.ok) toast(couldnt('set it aside', r.error))
+                else if (r.value === false) setNotNeeded(true)
+                else refresh()
+              })} />
+          // Before posting the review: a last Test everything again (shared/retest.ts).
+          ) : retest && lastStep(next.primary) && s.test?.scenarios.length ? <FullRetest retest={retest} place="next" /> : null} />
+      )}
+
+      {relating && (
+        <AddRelatedPr task={name} onCancel={() => setRelating(false)}
+          onAdded={() => {
+            setRelating(false)
+            refresh()
+            toast('Linked. The next review covers both PRs.', 'info')
+          }} />
+      )}
+
+      <TabRow
+        tabs={TABS.filter((t) => visible.has(t.id)).map((t) => ({
+          ...t,
+          testid: `tab-${t.id}`,
+          // Distinct problems still to decide; nothing once the review is posted.
+          count: t.id === 'decisions' && !ended && ['ready_to_read', 'triage', 'comments'].includes(v.stage) ? findings?.tally.left ?? 0 : 0,
+          // What is not read yet, quietly (design.md section 28); Evidence's is its own, not part of what stands before posting.
+          unread: t.id === 'read' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length : t.id === 'evidence' ? reading?.evidence.unread.length : 0
+        }))}
+        current={current}
+        onPick={setTab}
+        className={chat ? 'mb-0' : undefined}
+      />
+      {chat && <ChatStrip chats={chats} ended={ended} />}
+      </div>
+
+      {chat && chats.current !== MAIN_CHAT && (
+        <Chat key={chats.current} task={name} session={chatSession(chats.current)} bare autoFocus
+          closed={ended ? 'This review is finished.' : undefined}
+          aboveComposer={<RecordDecision task={name} session={chatSession(chats.current)} onRecorded={refresh} className="mb-2" />}
+          empty={cardChatEmpty('review', false)} />
+      )}
+
+      {/* The review's one chat (QA fresh P13), the change's own: its discussion, where what is worth raising is drafted
+          as a comment for the person to confirm. */}
+      {chat && chats.current === MAIN_CHAT && (
+        <Chat key="discuss" task={name} session="discuss" bare pending={pending}
+          closed={ended ? 'This review is finished.' : undefined}
+          aboveComposer={<RecordDecision task={name} session="discuss" onRecorded={refresh} className="mb-2" />}
+          empty="Ask about the pull request, or say what you would raise with its author." />
+      )}
+
+      {/* Highlight anything on these tabs and ask about it in line, or raise it as a finding (design.md section 19). */}
+      {!chat && (
+      <InlineAsk task={name} kind="review" session="discuss" place={TABS.find((t) => t.id === current)?.label ?? 'Review'} passages={s.passages} threads={s.threads}>
+      {/* What the review run is still writing waits for it (design.md "Progress, not machinery"): Do the step and the
+          chat stay outside. */}
+      {current === 'read' && (
+        <RunGate s={s} kind="review" tab="behaviour" below={<ReviewAuthorWords s={s} />}><OverviewPanel s={s} v={v} /></RunGate>
+      )}
+      {current === 'pr' && (details ? (multi ? <RepoPrStrip repos={repos} own={details} />
+        : <PrPanel d={details} onChanges={ended ? undefined : () => setChanges('all')} below={<RoundsLine v={v} onOpen={() => setTab('followup')} />} />)
+        : <p className="m-0 text-[13px] text-muted" data-testid="pr-loading">{v.pr?.url ? 'Getting the pull request from GitHub…' : 'No pull request yet.'}</p>)}
+      {current === 'decisions' && record && (
+        <RunGate s={s} kind="review" tab="decisions">
+        {/* One row per problem (design.md section 32): the findings' own decisions, and the walkthrough's risks and
+            points they restate, show there and nowhere else: decided items show once. */}
+        <Decisions task={name} record={record} threads={s.threads} onChoose={choose} hideOpen={onFindings} hideCurrent={onFindings} change={{ s, kind: 'review' }}
+          deciding={findings ? <Findings s={s} v={v} model={findings} record={record} toast={toast} onChanged={refresh} /> : undefined}
+          onBehaviour={(id) => openView('evidence', id)}
+          footer={<RecordDecision task={name} session="discuss" onRecorded={refresh} />}
+          session="discuss" onRecorded={refresh} />
+        </RunGate>
+      )}
+      {current === 'evidence' && notRun && (
+        <RunTheirCode why={notRun} busy={starting === 'run-code'} disabled={stale || acting || running} onRun={() => void act('run-code')} />
+      )}
+      {current === 'evidence' && !ended && (
+        <YourStepPanel task={name} steps={step.steps} at={step.at} onMarked={refresh} className="mb-4"
+          onWalk={(st) => (setTab('conversation'), setPending({ message: stepMessage(st), nonce: Date.now(), send: false }))}
+          onRerun={retest ? (id) => runTests([id]) : null} />
+      )}
+      {current === 'evidence' && record && (
+        <RunGate s={s} kind="review" tab="evidence">
+        <Evidence task={name} record={record} threads={s.threads} session="discuss" onRecorded={refresh} onProve={null} change={{ s, kind: 'review' }} retest={retest}
+          untested={untestedNoStack(s)}
+          // The PR's slot runs its tests the same way; nothing goes to GitHub.
+          tests={{ test: s.test, working: s.working, kind: 'review', onRun: retest && !notRun ? runTests : null, onRefresh: refresh }}
+          onPane={() => pane.layout === 'closed' && pane.cycle()} />
+        </RunGate>
+      )}
+      {current === 'built' && <RunGate s={s} kind="review" tab="built"><HowBuilt task={name} kind="review" s={s} session="discuss" record={record} /></RunGate>}
+      {current === 'comments' && (
+        <CommentsPanel s={s} v={v} toast={toast} onChanged={refresh} acting={acting} canHold={canHold} postAsked={postAsked} unread={reading?.unread ?? 0} held={held} onHeld={setHeld}
+          onPost={(hold) => act('post', { hold }).then(() => {})} />
+      )}
+      {current === 'followup' && (
+        <FollowupPanel s={s} v={v} toast={toast} onChanged={refresh} postAsked={repliesAsked} unread={reading?.unread ?? 0}
+          onPostComments={() => act('post').then(() => {})} onViewChanges={() => setChanges('since')} />
+      )}
+      {current === 'activity' && <Activity task={name} kind="review" />}
+      </InlineAsk>
+      )}
+    </Page>
+    {ending && summary && <FinishDialog t={summary} mode={ending} onClose={() => setEnding(null)} onFinished={refresh} toast={toast} />}
+    {confirmStop && secondary && (
+      <Confirm title="Stop the review?" action="Stop" testid="confirm-stop" onCancel={() => setConfirmStop(false)}
+        onConfirm={() => (setConfirmStop(false), void act('stop'))}>
+        What it found so far is kept.
+      </Confirm>
+    )}
+    {/* The diff takes Ask and Raise as finding on a highlight, as the tabs do. */}
+    {changes && (
+      <InlineAsk task={name} kind="review" session="discuss" place="View changes" passages={s.passages} threads={s.threads}>
+        <Changes task={name} own={repos.find((r) => r.primary)?.name} onClose={() => setChanges(false)} round={reviewSince(v)} startSince={changes === 'since'} />
+      </InlineAsk>
+    )}
+    </BrowserSplit>
+  )
+}
+
+/** Your review's threads so far, in a line under the description, to the Follow-up tab where the rounds are. */
+function RoundsLine({ v, onOpen }: { v: ReviewView; onOpen: () => void }) {
+  if (!v.followup.rounds.length && !v.posted.length) return null
+  const c = stateCounts(reviewConversations(v))
+  const parts = [c.fixed && `${c.fixed} fixed`, c.answered && `${c.answered} answered`, c.open && `${c.open} still open`, c.new && `${c.new} new`].filter(Boolean)
+  return (
+    <button type="button" onClick={onOpen} data-testid="pr-rounds"
+      className="mt-2 flex w-fit cursor-pointer items-center gap-1 rounded-sm text-left text-[12px] text-muted underline-offset-2 outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
+      Your review threads{v.followup.rounds.length ? ` after round ${v.followup.rounds.length}` : ''}{parts.length ? `: ${parts.join(', ')}` : ''}
+      <span aria-hidden className="text-faint">·</span>Follow-up<ChevronRight className="size-3" aria-hidden />
+    </button>
+  )
+}
+
+/** Whether Not needed was chosen for this review's no-stack stop, kept in this app per card: only for an engine older
+ * than POST .../stops/no_stack/dismiss, which keeps it in the card's state.json instead. */
+function useNotNeeded(name: string): [boolean, (v: boolean) => void] {
+  const key = `flow.noStackNotNeeded.${name}`
+  const [v, setV] = useState(() => {
+    try {
+      return localStorage.getItem(key) === '1'
+    } catch {
+      return false
+    }
+  })
+  return [v, (next: boolean) => {
+    setV(next)
+    try {
+      if (next) localStorage.setItem(key, '1')
+      else localStorage.removeItem(key)
+    } catch {
+      // Not kept: it holds for as long as the card is open.
+    }
+  }]
+}
+
+/** Flow has not run someone else's PR (lib/flowtrust.py): why, in one line, and the one button that allows it for
+ * this PR. After it, Flow tests the PR now and each of the author's later pushes by itself. */
+function RunTheirCode({ why, busy, disabled, onRun }: { why: string; busy: boolean; disabled: boolean; onRun: () => void }) {
+  return (
+    <div className="mb-4 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-surface-2 px-4 py-3" data-testid="run-code">
+      <span className="min-w-0 flex-1 basis-[260px] text-[13px]">
+        <span data-testid="run-code-why">{why}</span>{' '}
+        <span className="text-muted">Flow reviewed it from the code alone. Running their code starts their app and tests it, now and after each of their pushes.</span>
+      </span>
+      <Button variant="outline" size="sm" className="flex-none" loading={busy} disabled={disabled} onClick={onRun} data-testid="run-code-button">Run their code</Button>
+    </div>
+  )
+}
+
+/** No way to run the app, on a review: set it up in the pane, or say the review does without. A line
+ * in the Next panel: it does not hold the review. */
+function NoStackReview({ name, title, onSetUp, onNotNeeded }: { name: string; title: string; onSetUp: () => void; onNotNeeded: () => void }) {
+  if (useStackSetupUnderway(name))
+    return (
+      <button type="button" onClick={onSetUp} data-testid="setup-underway"
+        className="flex w-fit cursor-pointer items-center gap-1 rounded-sm text-left text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+        Setting up how it runs · in the pane <ChevronRight className="size-3.5" />
+      </button>
+    )
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border pt-2.5" data-testid="stop" data-code="no_stack">
+      <span className="min-w-0 flex-1 basis-[240px] text-[12px] text-muted">{displayTitle(title).replace(/\.?$/, '.')} A review of the code alone does without.</span>
+      <div className="flex flex-none items-center gap-2">
+        <Button variant="ghost" size="sm" onClick={onNotNeeded} data-testid="stop-not-needed">Not needed for this review</Button>
+        <Button variant="outline" size="sm" onClick={onSetUp} data-testid="stop-action">Set up how to run it</Button>
+      </div>
+    </div>
+  )
+}

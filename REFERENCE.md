@@ -1,0 +1,169 @@
+# flow's files and settings
+
+For people and agents changing a machine's flow setup. `flow doctor` checks everything here;
+`flow fix` repairs it with Claude. Stack profiles have their own page: [STACK.md](STACK.md).
+
+## Where things live
+
+| What | Where | Synced by `flow sync` |
+|---|---|---|
+| flow itself (CLI, skills, guard, browser container) | this checkout; `install.sh` links it | no; `flow update` |
+| Private folder (settings, per-repo settings, notes, stacks) | `~/.config/flow/` (`FLOW_CONFIG_DIR`) | yes |
+| Machine-only settings | `~/.config/flow/machine.json` | never |
+| Backups taken before `flow fix` / `flow stack init` | `~/.config/flow/.fix-backups/` | never |
+| Last-sync record per host | `~/.config/flow/.sync/` | never |
+| Tracker keys (`flow connections`) | `~/.config/flow/connections/` (mode 600) | never |
+| Task folders | `~/work/<branch>/` (`work_dir`) | no |
+| Stack state, update record | `~/.local/state/flow/` | no |
+| Caches (slot env and files, overlays, related-repo checkouts) | `~/.cache/flow/` | no |
+
+The private folder never belongs in a repository. Keep it `chmod 700`; `flow doctor` warns otherwise.
+
+```
+~/.config/flow/
+  config.json                 shared settings
+  machine.json                this machine only
+  repos/<name>/
+    repo.json                 settings for one repository
+    notes.md                  rules agents follow on top of the skills, for this repository
+    stack/                    its stack profile (STACK.md)
+```
+
+## How settings combine
+
+Each layer replaces the keys it sets: `config.defaults.json` (this checkout) → `config.json` →
+`machine.json` → the repository's `repo.json`. A `repo.json` applies to a repository when its `"remote"`
+(`owner/name`, any case) matches the repository's GitHub remote, or, without `"remote"`, when its folder name
+matches the repository's name. In a change that spans linked repositories, each repository's files use that
+repository's settings.
+
+## Settings
+
+Shared (`config.json`) or per repository (`repo.json`):
+
+| Key | Meaning |
+|---|---|
+| `base_branches` | Branches a change is compared against, first that exists wins. |
+| `exclude` | Local-only paths never reviewed or committed (a local patch to a config file). |
+| `groups`, `match_order` | How changed files are grouped and ordered for reviews and walkthroughs. |
+| `skim` | Generated files reviews only skim (lockfiles, snapshots). |
+| `ui_patterns` | Changed files that mean the change has UI, for `flow ui` and the test pass. |
+| `user_text_paths`, `user_text_lines` | Files and added lines with text users read, for the writing review. |
+| `integration_triggers`, `integration_doc_triggers` | Added lines that call outside systems, or docs that tell readers to run outside tools; the integration review gets them as a hint (it runs on every change). |
+| `doc_shell_fences`, `doc_command_skip` | Which docs code blocks are commands, and which commands are too common to check. |
+| `related_repos` | `[{"repo", "when", "paths", "local", "about"}]`: another repository reviews should read when changed paths match `when`. |
+| `codex_model`, `codex_effort` | The model and reasoning effort for Codex stages. |
+| `codex_fix_effort` | The reasoning effort for Codex reviews of fixes: a fixes check, and the reviews a review-fix round reruns on its fixes (default `high`; empty uses `codex_effort`). |
+| `claude_models` | `{"<stage label or prefix>": {"model", "effort"}}`: the Claude model and effort for a stage, by exact label or the longest prefix that matches. By default the walkthrough (`doc-`, `followup-`) runs on Sonnet at xhigh effort, `confirm-findings` and `merge-check` on Opus, `plan-review` on Fable, and the record's `check-decision` (the conflict check, and `check-decision-links`, which links a card's behaviours to earlier cards') on Sonnet at low effort, as does the Review inbox's `glance-pr` (what a waiting PR changes, from its diff), and the writing check's passes (`writing-`); other stages use your default Claude model. A stage's writer and its revisions must share one entry, since a revision continues the writer's cached session. |
+| `autopilot` | `true` (default): `flow approve` starts `flow run`, which runs to "ready to test" and stops only for what needs you, and a passing `flow finish` commits, pushes, and opens the PR. `false` stops after each command and leaves committing and `flow pr` to you. |
+| `run_doc` | `false` (default): `flow run` skips walkthrough.html on your own builds (`flow run --doc` or `flow doc` writes it). `true` writes it beside the test pass. |
+| `walkthrough_settle_minutes` | `30` (default): while the app is open, `flow home` writes a build or review card's out-of-date walkthrough again by itself (`flow doc`) once the card's code has been quiet this long and nothing else runs for it. On a review card whose PR's author pushed, it also runs `flow followup` (you posted comments) or `flow review` (you did not) once the push has been quiet this long; both only read GitHub. |
+| `plan_review` | `true` (default): Fable reviews each finished plan, and `flow approve` waits for its approval. `false` turns the step off. |
+| `writing_check` | `true` (default): flow checks what it writes for people (walkthrough parts, plans, findings, PR drafts) against `skills/writing-rules.md` with `lib/flowwriting.py`, and gives the writer one revision pass with what it flags. What is still flagged after that pass is a note in the card's `writing.json`; it never stops the work. `false` turns the check off. |
+| `merge_check_hook` | `true` (default): a build task installs `post-merge` and `post-commit` git hooks that run `flow merge-check` in the background after a merge from the base branch. `false` stops installing them (delete the hooks to remove them). |
+| `max_gate_retries`, `review_fix_rounds`, `delta_reviews`, `fix_check_review_passes` | How many times the gate and the review-fix loop run, and which reviews rerun on fixes (the gate always does). |
+| `rework_alarm_rounds` | After how many rounds running of findings in code the last fix round wrote the loop stops patching and asks you whether to rethink (default 2; 0 turns it off). |
+| `walk_lookahead`, `address_batch_size`, `address_lint_every` | Pacing of the interactive sessions. |
+| `formatters` | `[{"dir", "package", "files", "args"}]`: an npm formatter flow runs on changed files under `dir` (matching `files`) after implementing and after each fix round, at the version in that folder's `package-lock.json`. |
+| `doc_verify`, `test_interactive` | Whether the walkthrough is checked by Codex, and whether the test pass runs as an interactive session in the terminal (default `false`: it runs unattended and notifies you of steps only you can do). |
+| `stack` | In `repo.json` only: `{"use": "<other repo>"}` borrows another repository's stack. |
+
+Machine-only (`machine.json`):
+
+| Key | Meaning |
+|---|---|
+| `work_dir` | Where task folders go. |
+| `clones_dir` | Where the desktop app's New card clones a GitHub repository that is not on this machine yet (`~/src`). |
+| `worktree_roots` | Globs of worktree folders, for finding linked worktrees and related repositories. |
+| `browser` | `chrome-extension` (Claude in Chrome on a Mac you sit at), `cdp-container` (`flow browser`, Linux), `cdp-local` (a Chrome you started with a debugging port). |
+| `browser_ports` | `{"cdp", "novnc", "vnc"}` for the browser container (9222, 6080, 5900). |
+| `browser_no_sandbox` | Run the container's Chrome without its sandbox, only when the host blocks it. |
+| `cdp_endpoint`, `playwright_mcp` | The debugging endpoint, and the pinned Playwright MCP package that the test pass and the cdp modes use (keep `PLAYWRIGHT_MCP` in `scripts/setup-machine.sh` in step). |
+| `home_port` | The loopback port `flow home` serves the page `flow connect` opens on (8090). |
+| `flow_origin` | The repository `flow machine add` clones flow from when this copy does not say: a checkout with no origin remote, or a Flow app copy packaged without one. |
+| `ntfy_url` | An ntfy topic URL for notifications when no desktop is there to show them. |
+| `stack_state_dir`, `stack_cache_dir`, `cache_dir` | Override the state and cache folders. |
+| `stack_port_offset` | Added to every stack's `web_port_base` and `db_port_base` on this machine (for example 100: slot 1 serves on 8301 instead of 8201). Use it when another machine runs the same stacks and an editor forwards that machine's slot ports to this one, which would otherwise take the same local ports. |
+| `tunnel_host_name` | The host name `flow doctor --tunnel` uses in the SSH config it prints. |
+
+## Notes
+
+`repos/<name>/notes.md` holds rules for that repository that its own instruction files (AGENTS.md and the like)
+do not cover. Every agent prompt points at it, and editing it reruns the reviews it affects, as editing a skill
+does.
+
+## Commands that keep a machine healthy
+
+- `flow doctor`: tools and sign-ins, the install, the private folder, stack profiles, the browser, ports
+  reachable from other machines, the firewall, updates. `--json` for tools, `--tunnel` for the SSH config.
+- `flow update`: pulls this checkout, relinks skills, checks the result. `--rollback`, `--to <commit>`.
+- `flow autoupdate on|off|status`: a timer (systemd on Linux, launchd on a Mac) that runs `flow update --auto` every
+  few minutes (`--every`).
+- `flow machine add <host>`: sets up another machine over SSH (tools, sign-ins, clone, autoupdate, private folder).
+  `flow machine setup` installs the tools here (`scripts/setup-machine.sh`).
+- `flow sync push|pull <host>`: copies the private folder between machines; `--data`, `--code`. With no host, `push`
+  goes to every host synced before (`.sync/hosts.json`); flow notes when one is behind. `--keep-theirs` (with
+  `--yes`) keeps files changed there and sends the rest; `--stack NAME` limits `--data` to that stack.
+- `flow machine prepare <host> [--data NAME,...]`: what a card placed on another machine takes from here, sent before
+  the card is made there (the app's New change, the queue and Start review do it): the private folder, keeping
+  files changed there, then the named stacks' data. Only to hosts flow syncs with.
+- `flow capacity [--json]`: how much room this machine has for more work: CPUs and load, free memory and disk,
+  the container runtime, slots in use per stack, the stages running now, the repositories and their stack data,
+  the required doctor items that fail, and a `headroom` score with the reason (formula in `lib/flowcapacity.py`).
+- `flow home start|url|stop`: this machine's home page and the desktop app's API, on 127.0.0.1 only. Every request
+  must name 127.0.0.1 or localhost as its Host. The API takes the token in `~/.local/state/flow/home-token`; the
+  pages take a link with a key (`?k=`, good for an hour, then a 12-hour cookie), which `start` and `url` print and
+  `GET /api/page-key` gives the app.
+- `flow fix ["what is wrong"]`: a Claude session that repairs the private folder; `--undo` restores the backup
+  (`--if-latest <backup>`: only when that backup is the newest). The app's Repair with Claude holds the same session
+  a turn at a time: `flow fix --turn --message-file F [--new]` (the first turn backs the folder up) and `flow fix
+  --done` (runs `flow doctor` again); its conversation lives in the work folder's `.repair/`.
+- `flow stack init`: a Claude session that writes a repository's stack profile.
+- `flow connections [--json]`: the trackers flow reads tickets from (Linear today), each connected or not.
+  `connect <source>` reads a key from standard input (or asks), checks it with the tracker and keeps it in
+  `connections/<source>.json` (mode 600); `disconnect <source>` removes it. `flow ticket <key or URL> [--json]`
+  prints a ticket as `{source, id, key, title, body, url, branch, state, team, assignee, labels}`. `flow tickets
+  [--json]` lists the open tickets assigned to you in every connected tracker, most recently updated first.
+- `flow repos [<search>] [--json] [--refresh]`: the repositories a new card can start in: the checkouts flow knows
+  here (earlier cards', the private folder's, the clones folder's) and what `gh` can see on GitHub (cached five
+  minutes). `flow repos branches <repo>` lists a repository's branches, the default first; `flow repos clone
+  <owner/name or URL>` clones one, blobless, into `clones_dir` (machine.json, default `~/src`), or fetches the clone
+  already there.
+
+## Commands for scripts and the desktop app
+
+- `flow merge [task] [--method squash|merge|rebase] [--check] [--yes] [--json] [--no-done]`: merges the card's
+  open PRs with your own gh. The card's other repositories go first, then its own. Each PR is pinned to the head
+  that was checked, never `--admin` or `--auto`, and the first failure stops it. `--check` only says whether they
+  can merge now and why not. It writes to GitHub, so it asks first, or takes `--yes`. Then it runs `flow done`
+  unless `--no-done` is given.
+- `flow done [task] [--force] [--json]`: cleans up after a finished card. It keeps the record, tears the app's
+  stack down (`flow stack teardown`), removes test files, then removes each worktree Flow made and its branch.
+  Uncommitted or unpushed work keeps its worktree unless `--force` is given. It is safe to run again, and it
+  carries on after a crash. Flow runs it by itself once every PR of the card is merged or closed.
+- `flow reopen [task] [--later] [--json]`: takes a card that isn't merged out of Done and remakes its worktrees.
+  With `--later`, they are remade when work starts on it.
+- `flow decide <key> <decision>`: records a decision on one finding without a session. On your own change
+  `fix`, `drop`, `note`, or `defer` (a point in `discuss-notes.md`; a `fix` stays pending until `flow discuss`
+  makes it); on a review `comment`, `drop`, or `ask` (a decision in `triage-notes.md`). `--reason` / `--note`,
+  `--batch FILE|-` (a JSON list of `{key, decision, note}`), `--json`.
+- `flow chat`: more chats on a card beside its main one, each with its own history (app/docs/design.md section
+  37). `--list [--json]`, `--new [--title T] [--json]`, `<id> --turn --message TEXT` (or `--message-file`,
+  `--attach FILE`), `<id> --rename T`, `--close`, `--reopen`, and `<id> --done`, which checks a chat's edits as Done
+  discussing does. While the card plans a chat edits nothing; once its plan is approved one may edit the branch, one
+  editing turn at a time per card, checked with the discussion's edits; on a review it is read-only.
+- `flow repo-chat`: chats about one to three repositories before there is a card, kept in the work folder's
+  `.chats/`. `--list`, `--new --repo PATH | --github OWNER/NAME` (repeatable), `<id> --turn --message TEXT`,
+  `<id> --brief` (what to build, drafted from the chat), `--dismiss`, `--build [--title T] [--notes TEXT]` (a build
+  card made as New change makes one, through this machine's flow home), `--rename`, `--close`, `--reopen`,
+  `--delete`. A turn reads the code and runs read-only commands; it edits nothing.
+- `flow comments --draft-only`: writes the review comment drafts and stops. `--yes` posts every draft without
+  asking. `--set N --body-file FILE` replaces draft N's text.
+- `flow version` (or `flow --version`): the commit this flow runs, with `--json` as `{commit, bundled,
+  app_version}`. A copy the Flow app carries has a `.bundled` file and no `.git`; it updates with the app, so
+  `flow update` and `flow autoupdate on` only say so there, and it never writes into its own folder.
+- Attachments on a conversation turn (`flow plan --turn`, `flow discuss --turn`, `flow thread <key> --turn`,
+  `flow chat <id> --turn`): `--attach FILE`, repeatable. The file is kept in the task's `attachments/` folder.
+  Images (png, jpeg, gif, webp, up to 5 MB) reach Claude as image blocks; text, code, data and PDF files (up to 10 MB) are named by their path.
+  Anything else is refused with the reason. Ctrl+C during a turn (or Stop in the app) stops Claude and keeps the
+  session, so the next turn resumes it.

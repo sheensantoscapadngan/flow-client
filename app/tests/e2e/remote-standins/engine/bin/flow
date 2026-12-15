@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Flow as setting up another machine sees it. On This Mac (the app's engine): `machine update <host> --json` sends
+this copy to the machine's ~/flow over ssh, `sync push <host>` sends a private folder, and `machines remember` is
+answered (the list is the demo's). On the machine:
+`version --json`, and `doctor --json --offline` in S1's shape as on Linux, read from its stand-in state."""
+import io, json, os, shutil, subprocess, sys, tarfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+HOME = os.path.expanduser("~")
+a = sys.argv[1:]
+
+
+def ssh():
+    """ssh as the engine's ssh_shared calls it: with Flow's key once there is one."""
+    key = os.path.join(HOME, ".ssh", "flow_ed25519")
+    return ["ssh"] + (["-i", key] if os.path.isfile(key) else [])
+
+
+def emit(event, **f):
+    print(json.dumps(dict({"type": "flow", "event": event}, **f)), flush=True)
+
+
+if a[:2] == ["version", "--json"]:
+    print(json.dumps(dict(json.load(open(os.path.join(ROOT, ".bundled"))), bundled=True)))
+    sys.exit(0)
+if a[:2] == ["machine", "update"]:
+    host = a[2]
+    emit("machine_step", step=1, of=1, id="update", title="Updating flow on %s" % host)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        tar.add(ROOT, arcname=".")
+    r = subprocess.run(ssh() + [host, "sh -c 'rm -rf ~/flow && mkdir -p ~/flow && tar -xf - -C ~/flow && sh ~/flow/install.sh'"],
+                       input=buf.getvalue(), capture_output=True)
+    emit("output", step=1, text=(r.stdout + r.stderr).decode().strip() or "sent")
+    emit("machine_updated", ok=r.returncode == 0, error=None if r.returncode == 0 else "could not send flow")
+    sys.exit(r.returncode)
+if a[:2] == ["sync", "push"]:
+    r = subprocess.run(ssh() + [a[2], "sh -c 'mkdir -p ~/.config/flow && echo {} > ~/.config/flow/config.json'"])
+    print("sent your private folder to %s" % a[2])
+    sys.exit(r.returncode)
+if a[:2] == ["machines", "remember"]:
+    print(json.dumps({"remembered": a[2]}))
+    sys.exit(0)
+if a[:1] != ["doctor"]:
+    print("stand-in flow: only doctor, version, machine update, machines remember and sync push", file=sys.stderr)
+    sys.exit(2)
+
+STATE = os.environ["FLOW_SETUP_STATE"]
+items = []
+
+
+def add(level, area, message, fix=None, id=None, required=False, action=None):
+    items.append({"level": level, "area": area, "message": message, "fix": fix, "id": id or area + ".other",
+                  "required": required, "action": action if level != "ok" else None})
+
+
+def install(*steps):
+    argv = [os.path.join(ROOT, "scripts", "setup-machine.sh")]
+    for s in steps:
+        argv += ["--only", s]
+    return {"kind": "install", "step": steps[0], "argv": argv + ["--json"]}
+
+
+on = lambda name: os.path.exists(os.path.join(STATE, name))
+for name, step in (("git", "packages"), ("claude", "claude"), ("codex", "codex"), ("gh", "gh"), ("python3", "packages")):
+    meta = {"id": "tool." + name, "required": True, "action": install(step)}
+    add("ok" if shutil.which(name) else "fail", "tools", name + (" found" if shutil.which(name) else " is not installed"), **meta)
+for name, step in (("docker", "docker"), ("npx", "node")):
+    if not shutil.which(name):
+        add("warn", "tools", "%s is not installed" % name, id="tool." + name, required=True, action=install(step))
+r = subprocess.run(["git", "config", "--global", "user.email"], capture_output=True, text=True)
+if r.stdout.strip():
+    add("ok", "tools", "git commits as %s" % r.stdout.strip(), id="git.identity", required=True)
+else:
+    add("fail", "tools", "git has no user.name or user.email, so commits on this machine fail", id="git.identity", required=True,
+        action={"kind": "form", "step": "git-identity", "fields": ["user.name", "user.email"]})
+argv = {"gh": ["gh", "auth", "login", "--web", "-h", "github.com", "-p", "https"], "claude": ["claude", "auth", "login"], "codex": ["codex", "login"]}
+for name in ("gh", "claude", "codex"):
+    if shutil.which(name):
+        meta = {"id": "signin." + name, "required": True, "action": {"kind": "signin", "step": name, "argv": argv[name]}}
+        add("ok" if on("signin." + name) else "fail", "tools", name + (" is signed in" if on("signin." + name) else " is not signed in"), **meta)
+if shutil.which("docker"):
+    if on("docker.running"):
+        add("ok", "docker", "Docker Engine, 15.6 GB memory", id="docker.running", required=True)
+        items[-1]["runtime"] = "Docker Engine"
+    else:
+        add("warn", "docker", "Docker is installed but not answering", id="docker.running", required=True,
+            action=install("docker-start", "docker-group"))
+link = {"id": "install.link", "required": True, "action": {"kind": "command", "argv": [os.path.join(ROOT, "install.sh")]}}
+found = shutil.which("flow")
+add("ok" if found and os.path.realpath(found) == os.path.realpath(__file__) else "warn", "install", "`flow` on PATH", **link)
+add("ok", "update", "behind origin", id="update.behind")
+cfg = os.path.join(HOME, ".config", "flow", "config.json")
+add("ok" if os.path.exists(cfg) else "warn", "settings", "private folder", id="settings.folder",
+    action={"kind": "form", "step": "settings-folder"})
+print(json.dumps(items, indent=1))
+sys.exit(1 if any(i["level"] == "fail" for i in items) else 0)

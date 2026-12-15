@@ -1,0 +1,268 @@
+---
+name: confirm-findings
+description: Validate flow review candidates against the code before they enter the findings list, the review-fix loop, or interactive review. Used unattended by flow review, run, findings, triage, and walk.
+---
+
+# Confirm findings
+
+**Writing:** write everything a person reads by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). It covers short sentences with one fact each, the active voice, one word for one thing, and no code or ids in plain text.
+
+The review reports contain candidates, not established problems. Check every candidate before the
+user sees it or an issue count. Do not edit code, ask questions, or draft review comments.
+
+Read the supplied candidate JSON, manifest, and the intent: `pr-context.md` for someone else's PR,
+or `plan.md` for the user's own change, which flow's review-fix loop fixes next (`fix-context.md`
+in its place when the change is fixes made after a review). A candidate that
+goes against an answered decision in the plan is still `valid` when the problem is real; name the
+decision in the evidence so the fix is left to the user. For each candidate, read the changed
+code and follow the relevant callers, validation, shared helpers, and constraints. Check that the
+failure can actually occur, is introduced within the supplied base/scope, and has not already been
+settled in the discussion. A candidate about behavior that surprises users is not disproved by
+evidence that the behavior is intended or documented, including in docs or instruction files the
+change itself adds: it stays `valid` when the behavior occurs, with the stated reason in the
+evidence. Likewise, a behavior change to confirm (something that works today for existing users or
+data will reject, break, or behave differently) is `valid` when that change actually happens, even if
+the new behavior is the more correct one: the user decides, so state the trade in the evidence. In a
+`--since` review, a candidate titled "(earlier in this PR)" is in
+scope when the PR introduced the line after its own base; only code from before the PR is out. A
+candidate titled "(made stale by this round)" is about an earlier PR line that already had a full
+review: check that a change in this round's scope really causes it (the new code breaks, contradicts,
+or leaves that line stale). When no change in scope causes it, it is still `valid` if real, but gets
+`not_worth_raising` under "Predates this round" below. When
+ a related repository, check claims about it in that checkout. For external behavior, use available provider source or primary docs;
+say when you cannot verify it. Use code inspection and small targeted checks; do not start broad
+test suites or infrastructure for this pass.
+
+Give each supplied ID exactly one verdict:
+
+- `valid`: evidence supports the described problem and consequence. Name the reachable trigger and
+  the relevant code locations. The trigger is an entry point outside the code (a route and its
+  request schema, a UI control, a CLI flag, a job or event); trace the input from it to the faulty
+  line. When you cannot, the verdict is `unsure` or `not valid`, not `valid`. Also say what data or
+  setup a real user needs to hit it (any invoice with a discount, a policy with a deny-only rule, a
+  4,095-character recipient list); "Worth raising" below uses it.
+- `not valid`: evidence disproves the claim, or the problem predates this review's scope. Old code
+  that a caller reaches through a public surface the change adds is in scope ("New surfaces take on
+  old behavior" in `shared/review-common.md`), and so is old code that mishandles values only this
+  change sends it ("Judge code by what it does with the values this change sends it"), so that alone
+  never makes a candidate `not valid`. Name the
+  validation, helper, constraint, or scope evidence that rules it out. These candidates stay in
+  this internal report and must not reach the user-facing findings list or issue count.
+- `unsure`: a material part of the claim cannot be established or disproved. State precisely what
+  remains unverified. Do not silently discard uncertainty or describe it as a confirmed defect.
+
+For each `valid` or `unsure` candidate, also give its `question` (`behaves`, `looks`, `feels`,
+`rules`, or null) and its `failure_scenario`, as `shared/review-common.md` defines them, from what you
+verified: keep the review's when it holds, and correct it when the review named the wrong question or
+the failure you traced differs from the one it described (who hits it, when, and what they see). The
+user reads the failure scenario first, before any code, so it states what you confirmed, not what the
+review guessed.
+
+Do not introduce new findings or change candidate IDs. Related candidates may share evidence, but
+each needs its own entry so flow can account for all of them. Whether a valid issue is worth raising
+is the user's decision, except for the narrow categories in "Worth raising" below, and for findings
+about fixes, which "Findings about fixes" decides.
+
+## Worth raising
+
+Only when the intent is `pr-context.md` (someone else's PR), a `valid` candidate may get
+`"not_worth_raising": "<category and reason, in a few words>"`. flow then lists it under Folded with
+that reason instead of presenting it, so the user can still audit it. Use it only for these
+categories, each of which the user has dropped on several PRs:
+
+- **Nobody realistically hits it:** the trigger needs data or a setup no real user has (braces in
+  a customer name, a list at the column limit, a compressed IPv6 address as a host name, a literal
+  template token stored before the syntax existed).
+- **Deployment window only:** it matters only during a rolling deploy, a rollback, or while old and
+  new servers run side by side.
+- **Unrealistic attacker:** the attack gains the attacker nothing: it needs access that already
+  grants what the attack gets (an editor who already controls the mapping, the owner of the gateway
+  that already receives the token), or a position on the network path. Start the reason with the
+  attacker's power before and after the attack (`start -> end`). Never use it when the end is more
+  than the start: a member acting beyond their role, an organization admin acting as instance admin,
+  one organization or project reaching another's data, anyone reading or using secrets, keys, or
+  tokens their role does not grant. A rare setup does not make that gain unrealistic; it makes the
+  finding's reach `contrived`.
+- **Retryable transient failure:** an outage of a dependency (a directory service, DNS, a self-probe) makes one
+  request fail or briefly refuse, and the user or client can simply retry.
+- **Hypothetical caller:** it breaks only if some future caller misuses an internal API; no
+  current caller does.
+- **Pure efficiency:** something is slower or wasteful, and nothing breaks or degrades noticeably at
+  realistic sizes.
+
+Before judging a trigger unrealistic, look for an ordinary one: everyday use often reaches the same
+code as the dramatic case a review described (a common value, a default option, a standard
+destination). Never set it on a problem everyday use can reach, or on one whose fix is very small and
+sits before anything the operation changes or sends.
+- **Same as the existing feature:** the behavior or design choice the candidate questions is one the
+  nearest existing feature of the same kind already makes (a sibling resource, route, command, or
+  form that predates the PR), and no written rule of the repository (`AGENTS.md`, `CLAUDE.md`, a
+  style guide) forbids it. Name that feature and its file in the reason. It may apply to a judgment
+  call when the choice it questions is the one the existing feature made. It does not apply when the
+  existing feature breaks a written rule, when the PR's version differs from the existing one, or to
+  duplication and wording findings. It never covers a defect: something that exposes or grants what
+  it should not, loses or corrupts data, or fails on a path real users take. A defect the existing
+  feature shares is still a defect; keep the candidate and name that feature, since one fix may cover
+  both.
+- **Test coverage only:** the candidate's only ask is more or better tests (a missing case, a test
+  that could not fail, a fixture), including tests of the change's core. A defect the candidate also
+  shows is not covered by this; check that part on its own. Never use it for a failing scenario from
+  flow's test pass.
+- **Predates this round:** in a `--since` review, a candidate about a line the PR changed before the
+  scoped commits, when those lines already had a full review and no change in this round's scope
+  causes the problem. Name the round's change you looked for in the reason.
+- **Detail the reader doesn't need:** the candidate's fix adds an exception, a rare case, or a
+  comparison with another product to UI copy, or to a guide or concept page, and the typical reader
+  succeeds without it ("Audience fit for UI and docs" in `shared/review-common.md`). Not for
+  reference pages, and not for text that is wrong for ordinary use or blocks the main path.
+
+The first review of the user's whole change never uses it: the user wants everything listed once.
+
+Never use it for anything else, however minor: small wording, docs, duplication, and reuse findings
+are raised, because the user wants every improvement to the PR. Never use it for an `unsure`
+candidate, for a judgment call about intended behavior (except under "Same as the existing
+feature", "Unrealistic attacker", "Deployment window only", "Retryable transient failure", and
+"Predates this round"), or for anything that loses data, issues or exposes something wrongly, or ends
+in an unhandled error on a path real users take. Three categories are the exception to that last
+rule, because they exist for exactly those findings: "Unrealistic attacker", "Deployment window only",
+and "Retryable transient failure" apply to security and availability findings when the candidate's
+own trigger fits the category's definition. A security finding is folded only when the attacker
+gains nothing ("Unrealistic attacker"); any gain is raised however rare its setup, and a `serious`
+finding is never folded for rarity (see "How likely, and how bad"). "Predates this
+round" is also an exception: it applies whatever the finding, since the full review already covered
+that line. When in doubt, leave it out: a wrong omission hides a finding, a missing one costs the
+user a few seconds.
+
+## Findings about fixes
+
+When your prompt says the candidates come from a review of fixes to the user's own change (a
+review-fix round's edits, or a check of fixes after a session), the bar is reversed: a `valid`
+candidate goes into another round of fixes only when you give it a `"raise_on_fix"` naming one of
+these cases, followed by a colon and the evidence:
+
+- `misses_own_finding`: the fix does not solve the case its own finding named.
+- `breaks_working`: the fix breaks something that worked before it: a caller, an output, a sibling
+  command, a test that passed, a doc or message that was right.
+- `ordinary_harm`: on a path an ordinary user takes with ordinary data, the fixed code loses data,
+  exposes a secret, issues or grants something wrongly, or ends in an unhandled error.
+
+flow lists every other `valid` candidate for the user to read, and fixes none of
+them: a guard for one more rare case (another link, file system, encoding, or race), better or more
+tests, wording, duplication, structure, and polish of code a fix just wrote. Fresh reviews of fixes
+always find one more thing; this bar is what lets the loop end, so when a case is doubtful, leave
+`raise_on_fix` out. An `unsure` candidate needs no `raise_on_fix`; it stays raised. `not_worth_raising`
+does not apply to fixes.
+
+## Where the problem comes from (the user's own change)
+
+When the intent is `plan.md` or `fix-context.md`, the review-fix loop fixes what you confirm, so
+give every `valid` or `unsure` candidate an `"origin"`, judged against the branch's base commit
+(`git show <base>:<file>`): the base commit in the manifest, or, for a check of fixes, the branch's
+base your prompt names, never the snapshot taken before the fixes. Something the branch added earlier
+is part of the change, not something that predates it. The exception is a check of edits the user
+made to someone else's PR: there your prompt names the snapshot taken before the edits, and what the
+PR already had is its author's, so it is `pre_existing`.
+
+- `introduced`: the change adds the problem; on base it does not happen.
+- `worsened`: it happens on base, and the change makes it more likely, more severe, or more visible.
+- `exposed`: it happens on base only through code callers could not reach, and a surface the change
+  adds now reaches it ("New surfaces take on old behavior").
+- `pre_existing`: it happens on base the same way, through surfaces that already existed. That the
+  change edited the same function or lines does not change this; check whether the behavior did.
+
+Name the base behavior you checked in the evidence. A `pre_existing` candidate stays `valid` when it
+is real: the loop lists it as a follow-up instead of fixing it. Candidates matching an entry under
+"Found, not fixed" in `deviations.md` are `pre_existing` or out of the plan's scope already; say so.
+For someone else's PR, leave `origin` out.
+
+## What each finding asks of the user
+
+The user triages judgment calls one at a time, approves clear defects as one batch, and picks from
+cleanup in a list, so the label decides how much attention a finding gets. Give every `valid` or
+`unsure` candidate a `"kind"`:
+
+- `"judgment"`: the user has to decide something the code cannot settle: a tradeoff between two
+  reasonable behaviors, a product or API choice, scope, or a behavior change to confirm ("…:
+  intended?"). Also use it when the fix is unclear or there are several fixes with different costs.
+- `"defect"`: something is wrong and the fix is clear. Any reasonable author would fix it once they
+  see it, so the only decision is whether to raise it: a bug with an obvious correction, a broken
+  link, a wrong example, an error message that loses information.
+- `"cleanup"`: real but low stakes, and nothing behaves wrongly without it: reuse, duplication, types,
+  naming, structure, test fixtures, docs organization. Missing test coverage is `cleanup` unless the
+  untested behavior is the core of the change, then `defect`.
+
+When torn between two kinds, choose the one that gets more attention (`judgment` over `defect` over
+`cleanup`). Severity is separate: a high finding can be a clear defect.
+
+## How likely, and how bad
+
+The user decides what to raise or fix by how often a finding happens and how much it hurts, so give
+every `valid` or `unsure` candidate both, judged from the trigger you traced, not the reviewer's
+severity:
+
+- `"reach"`, how ordinary the trigger is:
+  - `"everyday"`: normal use hits it: every renewal, any network blip, a common setup mistake, the
+    default path, any reader of a page.
+  - `"realistic"`: a real but uncommon setup or event: one specific integration or provider, a
+    gateway, a provider outage or throttling, a rare but supported configuration.
+  - `"contrived"`: needs two failures at once, exact timing between steps, clock skew, a provider
+    sending something real ones do not, or data or a setup no real user has.
+- `"reach_why"`: one plain line naming that trigger ("every renewal on AWS PCA, Azure AD CS or
+  Venafi", "Postgres has to drop right after the CA answers, and the cleanup write fail too").
+- `"impact"`, what happens to whoever hits it:
+  - `"serious"`: data lost or corrupted, a security or tenant boundary crossed, an operation that
+    fails or does the wrong thing with no way around it, a duplicate external action (a second order,
+    a second charge).
+  - `"moderate"`: a failure the user can get past (a retry, a workaround), a message that hides the
+    cause or the fix and costs them time, docs that send them the wrong way, a rule in the
+    repository's quality guide broken.
+  - `"minor"`: wording, a repeated phrase, a cosmetic issue, a small inefficiency.
+- `"impact_why"`: one plain line on what the person sees ("the renewal loses its Renewed from
+  link", "the order is submitted to the CA a second time").
+
+Judge reach before setting `not_worth_raising`: a `contrived` reach is what "Nobody realistically
+hits it" means, and an `everyday` one never gets it. Rarity only ever demotes a finding whose impact
+is `serious`; it never folds it. Such a candidate never gets "Nobody realistically hits it" or
+"Unrealistic attacker" for an unlikely trigger or a rare setup: it stays in the list with its
+`contrived` reach, where triage offers it to the user as one to drop.
+
+## Folding repeats
+
+Several reviews often report the same problem, and the user should read it once. After the verdicts,
+for every `valid` or `unsure` candidate, add one of these to its check when it applies:
+
+- `"same_as": "<ID>"`: it describes the same underlying problem as another retained candidate, so
+  one fix settles both (the same missing check reported by security and robustness, or the same
+  behavior reported on the route and on the docs page that describes it). Findings reported from
+  different angles are still repeats when one fix settles both: a test that would cover the missing
+  check, a docs line that only matters until the check exists, or a cleanup of the code another
+  finding already rewrites. Point every repeat at one
+  candidate: the most severe, `valid` over `unsure`, and the clearest of the group. That one has no
+  `same_as`. Candidates that only share a file, a line, or a theme are not repeats; when in doubt,
+  leave them separate.
+- `"already_raised": "<who and what, in a few words>"`: a comment in the PR discussion in
+  `pr-context.md` already makes this point, whether or not the code has changed since (for example
+  `"@reviewer asked for the region header"`). Leave it out when the discussion only touches the
+  topic without making the point.
+- `"already_decided": "<round, ID: decision, reason>"`: when the prompt names a file of decisions
+  already made on this PR (earlier review rounds, or for the user's own change, discussions, PR
+  threads answered with `flow address`, and earlier checks of fixes), and one of them makes the same
+  point (one fix would settle both), whatever the user decided there (for example `"round since
+  1a2b3c4, SEC-1: drop, matches the existing login flow; rare"`). A candidate that asks to undo what
+  a decision deliberately changed makes the same point. Leave it out when this round's changes altered the code that decision rested on so
+  its reason may no longer hold; then say in the evidence that the point was decided before and what
+  changed. The change a decision itself asked for does not count as altering it. A candidate that only shares a topic with an earlier one is not a repeat. When the earlier
+  decision was a drop and this review reached the same problem on its own, leave it out and say in the
+  evidence that it was dropped before and why: independent reports of one problem are evidence that it
+  is reachable, and the user should weigh the repeat.
+
+flow presents only the remaining candidates, lists the folded ones apart for the user to audit, and
+gives a merged candidate the highest severity in its group.
+
+Return a short Markdown report with the following JSON block last. Include evidence for every ID,
+including rejected candidates. Flow retains this report and filters `not valid` entries before
+rendering or counting findings. It reuses results only for the same code, reports, and context.
+
+```json
+{"confirmation":"findings","checks":[{"id":"BUG-1","verdict":"not valid","evidence":"The route at path/to/router.ts:42 rejects the claimed input before the service is called."},{"id":"SEC-1","verdict":"valid","evidence":"...","kind":"defect","reach":"everyday","reach_why":"any member opening the project's settings","impact":"serious","impact_why":"members see another project's secrets","question":"rules","failure_scenario":"Any member who opens another project's settings sees its secrets."},{"id":"ROB-2","verdict":"valid","evidence":"...","kind":"defect","same_as":"SEC-1"},{"id":"IMP-1","verdict":"valid","evidence":"...","kind":"judgment","origin":"pre_existing"},{"id":"UX-1","verdict":"valid","evidence":"...","kind":"cleanup","already_raised":"@reviewer asked for inline account creation"},{"id":"ROB-5","verdict":"valid","evidence":"...","kind":"defect","not_worth_raising":"nobody realistically hits it: needs an input within one entry of the 4,096-character limit"},{"id":"BUG-3","verdict":"valid","evidence":"...","kind":"defect","raise_on_fix":"breaks_working: the renamed flag no longer reaches the existing export command"}]}
+```

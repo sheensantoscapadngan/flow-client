@@ -1,0 +1,319 @@
+// Your step (design.md section 19): a test Flow couldn't finish by itself, at the top of Evidence. See what it needs
+// (the Next panel, a row's "Needs you") opens it there, scrolled to and marked, and the browser pane beside the card
+// when the step is done in the app. Users shouldn't have to do anything, so each step leads with why Flow couldn't, in
+// one plain line, and the one thing that lets Flow take over (Let Flow do it, Give Flow a test inbox, Give Flow a
+// login): Flow then runs the test again by itself. Doing it by hand (It worked / It didn't, `flow test --mark`) is the
+// last resort, behind "Or check it yourself" when there is a way to unblock Flow; Walk me through it opens the card's
+// chat with the step. What Flow did is one line, its detail behind Details. A step Flow does by itself is never here
+// (shared/step.ts). A test Flow ran and couldn't (`untestable`) is a step too, never a dead end: why in one plain
+// line, what the test does and where it starts, It worked / It didn't, and Try again for Flow to have another go; its
+// full note behind Details. The box never names the AI underneath: Flow is the one doing it.
+import { ArrowUpRight, Check, ChevronRight, CircleDashed, CircleX, Hand, MessageSquare, Play } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { autoProveOf } from '../../../shared/autoprove'
+import { couldnt } from '../../../shared/errors'
+import { yourSteps, type Unblock, type YourStep } from '../../../shared/step'
+import type { TaskStatus } from '../../../shared/types'
+import { fileUrl, flow } from '../api'
+import { Button } from '../ui/button'
+import { cn } from '../ui/cn'
+import { RowText } from '../ui/row-text'
+import { Shot } from '../ui/shot'
+import { openInPane } from './BrowserPane'
+import { MediaViewer, VideoTile, type Media, type Zoomed } from './Media'
+
+interface Pane {
+  layout: string
+  covered: boolean
+  cycle: () => void
+  showCard: () => void
+}
+
+/** The card's waiting steps (its test_needs_you stop, and the tests Flow couldn't run that are the person's to try,
+ * which an older engine's stop leaves out), and See what it needs: Evidence, scrolled to them, the pane beside. A step
+ * a test run is on now (Flow took it over) waits for that run. */
+export function useYourStep(task: string, s: TaskStatus | null | undefined, pane: Pane) {
+  const [at, setAt] = useState(0)
+  const stop = s?.needs_you?.find((n) => n.code === 'test_needs_you')
+  const run = s?.test?.running ?? null
+  const steps = useMemo(() => {
+    if (!s) return []
+    const listed = stop ? yourSteps(s.test, stop.scenarios, autoProveOf(s)) : []
+    const tried = yourSteps(s.test, null, autoProveOf(s)).filter((x) => x.tried && !listed.some((l) => l.id === x.id))
+    return [...listed, ...tried].filter((x) => !run || (run.only !== null && !run.only.includes(x.id)))
+  }, [s, stop, run])
+  const show = () => {
+    setAt((n) => n + 1)
+    // The card in sight first: the pane alone (or its sheet) would hide the step.
+    if (pane.covered) return pane.showCard()
+    if (pane.layout !== 'closed' || !steps.some((x) => x.inApp)) return
+    const start = steps.find((x) => x.start)?.start
+    if (start) openInPane(task, start)
+    else pane.cycle()
+  }
+  return { steps, at, show }
+}
+
+// The See what it needs each card has handled: a tab opened again later does not scroll and mark it again.
+const handled = new Map<string, number>()
+
+export function YourStepPanel({ task, steps, at, onWalk, onRerun, onMarked, className }: {
+  task: string
+  steps: YourStep[]
+  /** Bumped by See what it needs: the panel scrolls into view and shows marked. */
+  at: number
+  /** Walk me through it: the step, in the chat's composer. */
+  onWalk: (step: YourStep) => void
+  /** Let Flow do it: just that scenario again (test --only); null while the card cannot test now. */
+  onRerun: ((id: string) => Promise<void>) | null
+  onMarked: () => void
+  className?: string
+}) {
+  const ref = useRef<HTMLElement>(null)
+  const [zoom, setZoom] = useState<Zoomed | null>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || !at || handled.get(task) === at) return
+    handled.set(task, at)
+    el.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    el.focus({ preventScroll: true })
+    el.dataset.focused = 'true'
+    const t = setTimeout(() => delete el.dataset.focused, 1600)
+    return () => clearTimeout(t)
+  }, [at, task])
+  if (!steps.length) return null
+  return (
+    <section ref={ref} tabIndex={-1} aria-label="Your step" data-testid="your-step" data-entity="your-step"
+      className={cn('scroll-mt-4 rounded-[10px] border border-needs/50 bg-surface outline-none transition-shadow duration-300 data-[focused=true]:ring-4 data-[focused=true]:ring-needs/25', className)}>
+      <header className="flex items-center gap-2 px-4 pt-3 pb-1">
+        <Hand className="size-3.5 flex-none text-needs" aria-hidden />
+        <h3 className="m-0 text-[13px] font-semibold">Your step</h3>
+        <span className="text-[12px] text-muted" data-testid="your-step-lead">
+          {steps.every((x) => x.tried)
+            ? steps.length === 1 ? 'A test Flow couldn’t run, for you to try.' : `${steps.length} tests Flow couldn’t run, for you to try.`
+            : steps.length === 1 ? 'Flow couldn’t finish a test by itself.' : `Flow couldn’t finish ${steps.length} tests by itself.`}
+        </span>
+      </header>
+      <div className="divide-y divide-border/70">
+        {steps.map((st) => <Step key={st.id} task={task} st={st} onZoom={setZoom} onWalk={() => onWalk(st)} onRerun={onRerun} onMarked={onMarked} />)}
+      </div>
+      {zoom && <MediaViewer zoom={zoom} onClose={() => setZoom(null)} />}
+    </section>
+  )
+}
+
+function Part({ title, children, testid }: { title: string; children: ReactNode; testid?: string }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1" data-testid={testid}>
+      <h4 className="m-0 text-[11px] font-medium tracking-wide text-faint uppercase">{title}</h4>
+      {children}
+    </div>
+  )
+}
+
+/** A quiet disclosure: Details, Or check it yourself. */
+function Disclose({ open, onToggle, children, testid }: { open: boolean; onToggle: () => void; children: ReactNode; testid: string }) {
+  return (
+    <button type="button" onClick={onToggle} aria-expanded={open} data-testid={testid}
+      className="inline-flex w-fit flex-none cursor-pointer items-center gap-1 rounded-sm text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+      <ChevronRight className={cn('size-3 transition-transform duration-150', open && 'rotate-90')} aria-hidden />
+      {children}
+    </button>
+  )
+}
+
+type Busy = 'pass' | 'fail' | 'skip' | 'unblock' | null
+
+function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
+  task: string
+  st: YourStep
+  onZoom: (z: Zoomed) => void
+  onWalk: () => void
+  onRerun: ((id: string) => Promise<void>) | null
+  onMarked: () => void
+}) {
+  const [saw, setSaw] = useState('')
+  const [busy, setBusy] = useState<Busy>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [details, setDetails] = useState(false)
+  // A way to unblock Flow puts checking it by hand behind a quiet link; with none, it is the way.
+  const unblock = st.unblock?.kind === 'flow' && !onRerun ? null : st.unblock
+  const [manual, setManual] = useState(!unblock)
+  const media: Media[] = [...(st.video ? [{ src: fileUrl(task, st.video), video: true, caption: st.name }] : []), ...st.shots.map((p) => ({ src: fileUrl(task, p), caption: st.name }))]
+  const mark = async (result: 'pass' | 'fail' | 'skip') => {
+    setBusy(result)
+    setError(null)
+    const r = await flow().markStep(task, st.id, { result, ...(saw.trim() ? { saw: saw.trim() } : {}) })
+    setBusy(null)
+    if (!r.ok) return setError(couldnt('record how it went', r.error))
+    if (r.value === false) return setError('This Flow can’t record that yet. Update it on the machine that runs this change.')
+    onMarked()
+  }
+  const doUnblock = async (value?: string) => {
+    if (!unblock) return
+    setBusy('unblock')
+    setError(null)
+    try {
+      if (unblock.kind === 'flow') return await onRerun?.(st.id)
+      const r = await flow().unblockStep(task, st.id, { kind: unblock.kind, ...(value ? { value } : {}) })
+      if (!r.ok) return setError(couldnt('hand it to Flow', r.error))
+      if (r.value === false) return setError('This Flow can’t take that over yet. Update it on the machine that runs this change.')
+      onMarked()
+    } finally {
+      setBusy(null)
+    }
+  }
+  return (
+    <div className="flex flex-col gap-3 px-4 py-3 text-[13px]" data-testid="your-step-item" data-id={st.id} data-blocker={st.blocker.kind}>
+      {/* In plain parts (2026-12-15: the box read as the test's log): what Flow wants to know, why it couldn't check
+          it, then how to check it and what you should see. */}
+      <div className="font-medium" data-testid="your-step-name"><RowText text={st.name} /></div>
+      {st.want && (
+        <Part title="What Flow wants to know" testid="your-step-want">
+          <p className="m-0 leading-5"><RowText text={st.want} /></p>
+        </Part>
+      )}
+      <Part title="Why Flow couldn’t check it" testid="your-step-blocker">
+        <p className="m-0 leading-5" data-testid="your-step-why">{st.blocker.why}</p>
+      </Part>
+
+      {unblock && <UnblockRow u={unblock} busy={busy} onGo={(v) => void doUnblock(v)} onWalk={onWalk} />}
+
+      <div className="flex flex-col gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 text-[12px] text-muted" data-testid="your-step-summary">{st.summary}</span>
+          {(st.did || st.saw || st.done.length > 0 || media.length > 0 || (st.tried && st.note)) && (
+            <Disclose open={details} onToggle={() => setDetails((d) => !d)} testid="your-step-details-toggle">Details</Disclose>
+          )}
+        </div>
+        {details && (
+          <div className="flex flex-col gap-1 rounded-md bg-surface-2 px-2.5 py-2 text-[12px]" data-testid="your-step-did">
+            {/* Why Flow couldn't run it, as Flow wrote it: the line above says it plainly. */}
+            {st.tried && st.note && <p className="m-0" data-testid="your-step-note">Why it couldn’t run: <RowText text={st.note} /></p>}
+            {st.did && <p className="m-0"><RowText text={st.did} /></p>}
+            {st.saw && <p className="m-0 text-muted">It saw: <RowText text={st.saw} /></p>}
+            {st.done.length > 0 && (
+              <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+                {st.done.map((c, i) => (
+                  <li key={i} className="flex min-w-0 items-start gap-2" data-testid="your-step-done" data-result={c.result}>
+                    {c.result === 'pass' ? <Check className="mt-[3px] size-3 flex-none text-ready" aria-label="Passed" /> : <CircleX className="mt-[3px] size-3 flex-none text-failed" aria-label="Failed" />}
+                    <span className="min-w-0"><RowText text={c.what} /></span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {media.length > 0 && (
+              <div className="mt-1 flex flex-wrap gap-2">
+                {media.map((m) => (m.video
+                  ? <VideoTile key={m.src} src={m.src} label={st.name} onOpen={() => onZoom({ ...m, items: media })} />
+                  : <Shot key={m.src} src={m.src} onOpen={() => onZoom({ ...m, items: media })} />))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {unblock && <Disclose open={manual} onToggle={() => setManual((m) => !m)} testid="your-step-manual-toggle">Or check it yourself</Disclose>}
+      {manual && (
+        <div className={cn('flex flex-col gap-3', unblock && 'border-l-2 border-border pl-3')} data-testid="your-step-manual">
+          <Part title="How to check it" testid="your-step-todo">
+            {st.todo && <p className="m-0 leading-5" data-testid="your-step-text"><RowText text={st.todo} /></p>}
+            {st.start && (
+              <button type="button" onClick={() => openInPane(task, st.start!)} data-testid="your-step-start"
+                className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-sm text-[13px] text-text underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
+                Start at <code className="rounded bg-surface-2 px-1 py-px font-mono text-[0.92em]">{st.start}</code> in the browser<ArrowUpRight className="size-3.5 text-muted" aria-hidden />
+              </button>
+            )}
+            {!st.todo && !st.start && <p className="m-0 leading-5 text-muted" data-testid="your-step-text">Walk through it with Flow to see what to do.</p>}
+          </Part>
+          {st.open.length > 0 && (
+            <Part title="What you should see" testid="your-step-checks">
+              <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+                {st.open.map((what, i) => (
+                  <li key={i} className="flex min-w-0 items-start gap-2" data-testid="your-step-check">
+                    <CircleDashed className="mt-[3px] size-3 flex-none text-faint" aria-hidden />
+                    <span className="min-w-0"><RowText text={what} /></span>
+                  </li>
+                ))}
+              </ul>
+            </Part>
+          )}
+          <div className="flex flex-col gap-2">
+            <input value={saw} onChange={(e) => setSaw(e.target.value)} disabled={Boolean(busy)} aria-label="What you saw" data-testid="your-step-saw"
+              onKeyDown={(e) => e.key === 'Enter' && !busy && e.currentTarget.value.trim() && void mark('pass')}
+              placeholder="What you saw, or why it can’t be proven, in a line (optional)"
+              className="h-8 w-full min-w-0 rounded-md border border-border bg-bg px-2.5 text-[13px] outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60" />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button variant={unblock ? 'outline' : 'default'} size="sm" loading={busy === 'pass'} disabled={Boolean(busy)} onClick={() => void mark('pass')} data-testid="your-step-worked">
+                <Check />It worked
+              </Button>
+              <Button variant="outline" size="sm" loading={busy === 'fail'} disabled={Boolean(busy)} onClick={() => void mark('fail')} data-testid="your-step-failed">
+                <CircleX />It didn’t
+              </Button>
+              {/* Flow tried every way round and the person can't either (a page not reachable until a launch): left
+                  untested as their choice, with the line above as why, and not asked again (`flow test --mark ID skip`). */}
+              <Button variant="ghost" size="sm" loading={busy === 'skip'} disabled={Boolean(busy)} onClick={() => void mark('skip')} data-testid="your-step-skip"
+                title="Leave it untested for now. Flow won’t ask again; the line above, if any, says why.">
+                Can’t prove this now
+              </Button>
+              <span className="flex-1" />
+              {/* Flow's other go at a test it couldn't run: just that test again (test --only). */}
+              {st.tried && onRerun && (
+                <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => void onRerun(st.id)} data-testid="your-step-retry" title="Flow runs this test again">
+                  <Play />Try again
+                </Button>
+              )}
+              {!unblock && <WalkButton onWalk={onWalk} disabled={Boolean(busy)} />}
+            </div>
+          </div>
+        </div>
+      )}
+      {error && <p className="m-0 text-[12px] text-failed" role="alert" data-testid="your-step-error">{error}</p>}
+    </div>
+  )
+}
+
+function WalkButton({ onWalk, disabled }: { onWalk: () => void; disabled: boolean }) {
+  return (
+    <Button variant="ghost" size="sm" disabled={disabled} onClick={onWalk} data-testid="your-step-walk" title="Go through it in this change’s chat">
+      <MessageSquare />Walk me through it
+    </Button>
+  )
+}
+
+/** The one thing that lets Flow take over, and Walk me through it. A login opens a field to paste it in first. */
+function UnblockRow({ u, busy, onGo, onWalk }: { u: Unblock; busy: Busy; onGo: (value?: string) => void; onWalk: () => void }) {
+  const [asking, setAsking] = useState(false)
+  const [value, setValue] = useState('')
+  const field = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (asking) field.current?.focus()
+  }, [asking])
+  const give = () => value.trim() && onGo(value.trim())
+  return (
+    <div className="flex flex-col gap-2" data-testid="your-step-unblock-row">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {!(u.kind === 'login' && asking) && (
+          <Button variant="default" size="sm" loading={busy === 'unblock'} disabled={Boolean(busy)} data-testid="your-step-unblock" data-kind={u.kind}
+            onClick={() => (u.kind === 'login' ? setAsking(true) : onGo())}
+            title={u.kind === 'login' ? 'Kept privately for this change; Flow then runs the test again' : 'Flow runs this test again by itself'}>
+            <Play />{u.label}
+          </Button>
+        )}
+        {u.kind === 'login' && asking && (
+          <>
+            <input ref={field} type="password" value={value} onChange={(e) => setValue(e.target.value)} disabled={Boolean(busy)} aria-label={u.placeholder}
+              onKeyDown={(e) => (e.key === 'Enter' ? give() : e.key === 'Escape' && setAsking(false))} placeholder={u.placeholder} data-testid="your-step-login"
+              autoComplete="off" spellCheck={false}
+              className="h-7 max-w-[280px] min-w-[160px] flex-1 rounded-md border border-border bg-bg px-2.5 text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60" />
+            <Button variant="default" size="sm" loading={busy === 'unblock'} disabled={Boolean(busy) || !value.trim()} onClick={give} data-testid="your-step-login-give">
+              Give it to Flow
+            </Button>
+          </>
+        )}
+        <WalkButton onWalk={onWalk} disabled={Boolean(busy)} />
+      </div>
+      {u.kind === 'login' && asking && <p className="m-0 text-[12px] text-muted">Kept privately for this change. Flow uses it to run the test again, and never shows it.</p>}
+    </div>
+  )
+}

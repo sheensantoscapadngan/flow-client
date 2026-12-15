@@ -1,0 +1,1283 @@
+{
+ "title": "flow-proof-org-name-required",
+ "subtitle": "Branch flow-proof-org-name-required",
+ "url": null,
+ "generated": "2026-12-12 14:15",
+ "story": "On a fresh instance, the admin sign-up's \"Create your organization\" step used to answer an empty name with \"Name must be at least 1 character\", which reads like a length rule. Each admin sign-up page (v1 and v2) now checks first that the trimmed name is not empty, says \"Organization name is required\" if it is, and otherwise hands the name to the unchanged shared name rules. One chapter covers both pages, because the change is the same two-line schema in each.",
+ "overview": "### At a glance\n\n**Stakes:** Low. A client-side message change on one setup step, easy to revert and touching no stored data.\n\n**Client surface:** 1 changed message, on 2 screens (the organization step of the admin sign-up, current and v2); no endpoint or field.\n\n**Platform risk:** None. The shared name rules and every other form that uses them are untouched.\n\n**Database:** None.\n\n### What this change does\n\n- **Problem:** on a fresh instance, leaving the organization name empty on the admin sign-up's \"Create your organization\" step says \"Name must be at least 1 character\". That reads like a length rule, not a missing field, and the account step already says \"First name is required\" and \"Email is required\".\n- **Fix:** both admin sign-up pages (the current one and the v2 rebuild) now check first that the name is not empty, say \"Organization name is required\" if it is, and otherwise hand the name to the unchanged shared name rules.\n- **Blank names:** a name of only spaces counts as empty, as on the account step.\n- **Unchanged:** length and allowed-character messages, the server, and other forms that use the shared rules (Add Organization still says \"Name must be at least 1 character\").\n- **Caveat:** the v2 page cannot be reached live yet, because signed-out v2 routes send everyone to the current page until v2 launches. The v2 side was checked in the dev preview only, so a real v2 submission was not exercised.\n\n### What each input gets\n\n| Organization name entered | Before | Now |\n|---|---|---|\n| Empty | Name must be at least 1 character | Organization name is required |\n| Only spaces | Name must be at least 1 character | Organization name is required |\n| 65 characters | Name must be 64 or fewer characters | unchanged |\n| `Acme!` | Name can only contain alphanumeric characters, dashes, underscores, and spaces | unchanged |\n| `  Acme ` | accepted, sent as `Acme` | unchanged |\n\n<details>\n<summary>Where this is in the code</summary>\n\n- The organization-name check in the current admin sign-up page: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:38`\n- The same check in the v2 admin sign-up page: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:56`\n- The shared name rules, unchanged: `web/src/lib/schemas/index.ts:5`\n- Signed-out v2 routes stay on the current pages: `web/src/routes/legacy.ts:61`\n\n</details>\n",
+ "overviewCheck": {
+  "claims": 22,
+  "flagged": 0,
+  "unconfirmed": 0,
+  "disputed": 0
+ },
+ "testing": "1. **Empty and blank name on v1 (the main path).** Slot 1 is already initialized, so `http://slot1.localhost:8301/admin/signup` redirects to `/login` there. Use a fresh, uninitialized instance. Open `/admin/signup`, fill the account step with valid values, select **Continue**, and leave **Organization name** empty. Select **Create organization**. You should see \"Organization name is required\" under the field, which has a red outline. The browser's Network tab should show no `POST /api/v1/admin/signup`. Type three spaces and submit again. You should see the same message.\n\n2. **Empty and blank name on v2.** Open `http://slot1.localhost:8301/v2/admin/signup?preview=organization`. The live v2 route always redirects to v1, so the dev preview is the only way to see this page. It opens on the **Create your organization** step and works on an initialized instance. Select **Create organization** with the field empty, then with three spaces. Both should show \"Organization name is required\" under **Organization name**. The old \"Name must be at least 1 character\" must not appear.\n\n3. **Other name rules are unchanged, on both pages.** On the organization step of v1 (fresh instance) and of the v2 preview, submit each of these:\n   - 65 letters should show \"Name must be 64 or fewer characters\".\n   - `Acme!` should show \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\".\n\n4. **Other forms keep the shared message.** Sign in as the instance admin and open the Admin console. Go to **Organizations** and select **Add Organization**. Submit with the name empty. You should still see \"Name must be at least 1 character\", because the shared name schema is unchanged. Also run `git diff main -- web/src/lib/schemas`, which should print nothing.\n\n5. **A valid padded name still creates the instance (do this last).** It uses the one-time sign-up. On the fresh instance at `/admin/signup`, complete the account step. On the organization step type `  Acme ` with a leading and a trailing space, then select **Create organization**. In the Network tab, the `POST /api/v1/admin/signup` request body should have `organizationName` set to `Acme`, and the 200 response should have `organization.name` set to `Acme`. You should land signed in on `/admin/setup`. The v2 page can't submit for real, so this only checks v1.\n",
+ "sections": [
+  {
+   "id": "surface",
+   "title": "Contract: what users and clients touch",
+   "md": "No endpoint, request or field changes. One validation message changes on the admin sign-up's \"Create your organization\" step, in v1 and v2.\n\n### Inventory\n\n| Surface | Change | Why | Who's affected |\n|---|---|---|---|\n| \"Create your organization\" step, v1 (`/admin/signup`) | Changed text: an empty or blank name shows \"Organization name is required\" (was \"Name must be at least 1 character\") | The old text read like a length rule; the account step already says \"First name is required\" | Operators setting up a fresh instance |\n| \"Create your organization\" step, v2 (`/v2/admin/signup`) | Same change as v1 | v2 runs side by side with v1 and has the same step | Nobody in production yet: signed-out v2 routes redirect to v1 (see Screens) |\n\nNo API, CLI, Terraform or webhook contract is touched.\n\n### Screens\n\n**An operator sets up a fresh instance, v1 (`/admin/signup`).** After the account step, \"Create your organization\" shows one Organization name field.\n- Default: empty field, no message until **Create organization** is selected.\n- Error, empty or only spaces: \"Organization name is required\" under the field, and no request is sent. This is the changed state.\n- Error, over 64 characters or a disallowed character: the shared messages, unchanged.\n- After, valid name: the admin and organization are created and the admin lands on setup, as before.\n\n![v1, empty name: \"Organization name is required\" now sits under the red-outlined field, where the shared rule's \"Name must be at least 1 character\" used to show.](test-shots/T2-1-empty-error.png)\n\n**The same journey, v2 (`/v2/admin/signup`).** Same field and error states, with the message in the design system's field error slot.\n\n![v2 (dev preview), empty name: the same \"Organization name is required\" message appears under the labelled field with a warning icon, matching v1's wording.](test-shots/T3-1-v2-empty-error.png)\n\nSigned-out v2 routes redirect to v1, so the v2 screen shows only through its preview (`?preview=organization`), available locally and on PR preview deployments. The preview never submits, so the v2 \"after\" state was not seen; its submit code is unchanged.\n\n### What changes for existing users\n\n| Situation | Before | After |\n|---|---|---|\n| Empty name submitted on the organization step | \"Name must be at least 1 character\" | \"Organization name is required\" |\n| Name of only spaces | \"Name must be at least 1 character\" | \"Organization name is required\" |\n| Name over 64 characters, or with a character such as `!` | The shared messages | Same messages |\n| A valid name | Sent to the server trimmed | Sent trimmed, as before |\n| Other forms using the shared name rules | Their current messages | Unchanged: the Admin console Add Organization dialog still says \"Name must be at least 1 character\" for an empty name |\n| Scripts calling `POST /api/v1/admin/signup` | Server checks the name with the shared rules | Unchanged, the server is not edited |\n\nSelf-hosted operators see new wording only. No upgrade step is needed.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- v1 organization schema, required check piped into the shared rules: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:38`\n- v1 field error shown under the input: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:172`\n- v2 organization schema, same pipe: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:56`\n- v2 field error shown under the input: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:273`\n- v2 preview never submits: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:205`\n- Preview states allowed in dev and on PR preview deployments: `web/src/routes/newAppFlag.ts:9`\n- Auth layout accepts the preview parameter when previews are allowed: `web/src/pages/v2/auth/route.tsx:25`\n- Signed-out v2 routes stay on v1: `web/src/routes/legacy.ts:62`\n- Shared name schema, unchanged: `web/src/lib/schemas/index.ts:5`\n- Server still validates the name with the shared schema: `api/src/routes/v1/admin.ts:891`\n- Wording precedent on the account step: `web/src/pages/admin/SignUpPage/adminSignUpSchema.ts:12`\n\n</details>\n",
+   "check": {
+    "claims": 32,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "data": {
+    "part": "surface",
+    "summary": "One validation message changes on 2 sign-up screens",
+    "inventory": [
+     {
+      "id": "I1",
+      "surface": "\"Create your organization\" step, v1 (/admin/signup)",
+      "kind": "screen",
+      "change": "changed",
+      "what": "An empty or blank organization name shows \"Organization name is required\" (was \"Name must be at least 1 character\")",
+      "why": "the old text read like a length rule; the account step already says \"First name is required\"",
+      "who": "operators setting up a fresh instance",
+      "public": false
+     },
+     {
+      "id": "I2",
+      "surface": "\"Create your organization\" step, v2 (/v2/admin/signup)",
+      "kind": "screen",
+      "change": "changed",
+      "what": "Same change as v1",
+      "why": "v2 runs side by side with v1 and has the same step",
+      "who": "nobody in production yet: signed-out v2 routes redirect to v1",
+      "public": false
+     }
+    ],
+    "screens": [
+     {
+      "id": "S1",
+      "journey": "An operator sets up a fresh instance (v1)",
+      "screen": "Create your organization, /admin/signup",
+      "change": "changed",
+      "what": "An empty or blank organization name shows \"Organization name is required\" under the field and sends no request; the 64-character and allowed-character messages are unchanged",
+      "states": [
+       "default",
+       "error",
+       "after"
+      ],
+      "criteria": [
+       "A1",
+       "A2",
+       "A3",
+       "A4",
+       "A5"
+      ],
+      "shots": [
+       {
+        "shot": "test-shots/T2-1-empty-error.png",
+        "caption": "v1, empty name: \"Organization name is required\" now sits under the red-outlined field, where the shared rule's \"Name must be at least 1 character\" used to show.",
+        "state": "error"
+       }
+      ]
+     },
+     {
+      "id": "S2",
+      "journey": "An operator sets up a fresh instance (v2)",
+      "screen": "Create your organization, /v2/admin/signup",
+      "change": "changed",
+      "what": "Same error states as v1, with the message in the v2 field error slot; seen only through the preview (?preview=organization), which never submits, so the account-created state was not seen and its submit code is unchanged",
+      "states": [
+       "default",
+       "error"
+      ],
+      "criteria": [
+       "A2",
+       "A3",
+       "A4",
+       "A5"
+      ],
+      "shots": [
+       {
+        "shot": "test-shots/T3-1-v2-empty-error.png",
+        "caption": "v2 (dev preview), empty name: the same \"Organization name is required\" message appears under the labelled field with a warning icon, matching v1's wording.",
+        "state": "error"
+       }
+      ]
+     }
+    ],
+    "contracts": [],
+    "existing_users": [
+     {
+      "id": "U1",
+      "situation": "Empty name submitted on the organization step",
+      "before": "\"Name must be at least 1 character\"",
+      "after": "\"Organization name is required\""
+     },
+     {
+      "id": "U2",
+      "situation": "Name of only spaces",
+      "before": "\"Name must be at least 1 character\"",
+      "after": "\"Organization name is required\""
+     },
+     {
+      "id": "U3",
+      "situation": "Name over 64 characters, or with a character such as !",
+      "before": "The shared messages",
+      "after": "Same messages"
+     },
+     {
+      "id": "U4",
+      "situation": "A valid name",
+      "before": "Sent to the server trimmed",
+      "after": "Sent trimmed, as before"
+     },
+     {
+      "id": "U5",
+      "situation": "Other forms using the shared name rules",
+      "before": "Their current messages",
+      "after": "Unchanged: the Admin console Add Organization dialog still says \"Name must be at least 1 character\" for an empty name"
+     },
+     {
+      "id": "U6",
+      "situation": "Scripts calling POST /api/v1/admin/signup",
+      "before": "Server checks the name with the shared rules",
+      "after": "Unchanged, the server is not edited"
+     }
+    ],
+    "outputs": []
+   }
+  },
+  {
+   "id": "flows",
+   "title": "Under the hood",
+   "md": "### 1. Submitting the organization step: before and after\n\n**Before:**\n\n```mermaid\nflowchart TD\n  A[\"Admin selects Create organization\"] -->|1. checks the name against the shared name rules| B[\"Shared rules: 1 to 64 characters, allowed characters only\"]\n  B -->|2a. a rule fails| C[\"Shows the first failing message under the field, sends nothing\"]\n  B -->|2b. all pass| D[\"Sends the admin sign-up request\"]\n```\n\n**Now:**\n\n```mermaid\nflowchart TD\n  A[\"Admin selects Create organization\"] -->|1. trims the name| B[\"Required check: name is not empty\"]:::new\n  B -->|2a. empty| C[\"Shows Organization name is required, sends nothing\"]:::new\n  B -->|2b. has text| D[\"Shared name rules, unchanged\"]\n  D -->|3a. a rule fails| E[\"Shows that rule's message, sends nothing\"]\n  D -->|3b. all pass| F[\"Sends the admin sign-up request\"]\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n- The required check stops the chain: an empty name never reaches the shared rules, so no second message competes with it.\n- Both pages check in the browser before any request, and the field shows one message.\n- Both pages already showed the field's error text, so no markup changes.\n\n### 2. Which message each name gets\n\n| Name entered | Decided by | Message before | Message now |\n|---|---|---|---|\n| Empty, or only spaces | New required check | Name must be at least 1 character | **Organization name is required** |\n| 65 or more characters | Shared rules | Name must be 64 or fewer characters | unchanged |\n| A disallowed character, such as `Acme!` | Shared rules | Name can only contain alphanumeric characters, dashes, underscores, and spaces | unchanged |\n| A valid name | Shared rules | Creates the admin and organization | unchanged |\n\nThe test pass saw the first three rows on v1 in the app and on v2 through the dev preview, which never submits (T2 to T6). Only v1 created the admin and organization from a valid name (T1). On v2 that name passed validation and went no further.\n\n<details>\n<summary>Details: what the check does with other inputs</summary>\n\n- Leading and trailing spaces are removed before the check, so the name sent to the server is the trimmed one, as before.\n- An empty name used to fail two shared rules (length and allowed characters). The form shows only the first issue per field, so users saw the length one.\n- A name that is both too long and has a disallowed character still shows the length message first, as before.\n\n</details>\n\n### Data\n\nNo database changes. Nothing is stored or sent differently: only the message shown in the browser changes.\n\n### Decisions\n\n| Choice | Instead of | Why | Precedent |\n|---|---|---|---|\n| Pipe the required check into the shared name rules | Chaining a not-empty check onto the shared rules | The shared rules report their own length message first and the form shows the first issue, so a chained message never shows (Add Organization still says \"Name must be at least 1 character\", T7) | Audit Log hook names and key rotation key names use the same trim, required, pipe shape. **New for organization names** |\n| Define the schema inline in each page | A new shared organization-name schema | It is two lines, and a shared export invites other forms to adopt it, which is out of scope | The account step also defines its own required messages |\n| Trim before the required check | Leaving blanks to the shared rules | Without it, three spaces would pass the required check and then get the old length message | First name and email on the account step |\n| Reuse the shared rules for the rest | Copying the 64-character and character rules into each page | Those rules and messages stay in one place, and other forms are untouched | The shared name rules every organization-name form uses |\n| Change v1 and v2 together | v1 only | The v2 sign-up route is fully ported and both apps run side by side | Repo rule for frontend changes |\n\n<details>\n<summary>Details: sibling forms left alone</summary>\n\n- Create Organization and both Add Organization dialogs chain their own not-empty message onto the shared rules. It never shows, so an empty name still gets the length message there (T7). This change leaves them.\n- Their wording differs from the new message (\"Name is required\", \"Organization name required\"). Fixing them is a separate change.\n\n</details>\n\n### What it commits us to\n\n- The same two-line check lives in two pages, so a wording change touches both until v1 is removed.\n- The page owns the required message, and the shared rules own every other organization-name message.\n- The v2 copy is not reachable by normal navigation: `/v2/admin/signup` redirects to v1 until v2 launches. In dev builds and preview deployments, `?preview=organization` opens the organization step directly, and preview mode never sends the sign-up request.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- v1 organization schema with the required check: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:38`\n- v1 form uses the schema through the resolver: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:74`\n- v1 field shows the error message: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:172`\n- v2 organization schema with the required check: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:56`\n- v2 form uses the schema through the resolver: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:196`\n- v2 preview returns before sending: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:205`\n- v2 field shows the error message: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:273`\n- Any `preview` value turns preview mode on in eligible builds: `web/src/pages/v2/auth/route.tsx:25`\n- Both pages send the admin sign-up request: `web/src/hooks/api/admin/mutation.ts:40`\n- Shared name rules, unchanged: `web/src/lib/schemas/index.ts:5`\n- Account step's required messages: `web/src/pages/admin/SignUpPage/adminSignUpSchema.ts:12`\n- Same trim, required, pipe shape for Audit Log hook names: `web/src/components/audit-log/hooks/hookSchema.ts:198`\n- Same shape for key rotation key names: `web/src/pages/v2/projects/settings/key-rotation/schemas.ts:322`\n- Chained not-empty check in Add Organization (v1): `web/src/pages/admin/OrganizationsPage/components/AddOrganizationModal.tsx:53`\n- Chained not-empty check in Add Organization (v2): `web/src/pages/v2/admin/OrganizationsPage/AddOrganizationDialog.tsx:33`\n- Chained not-empty check in Create Organization: `web/src/components/organization/NewOrgDialog/NewOrgDialog.tsx:25`\n- v2 sign-up route is fully ported: `web/src/pages/v2/auth/AdminSignUpPage/route.tsx:10`\n- Signed-out v2 routes stay on v1: `web/src/routes/legacy.ts:62`\n\n</details>\n",
+   "check": {
+    "claims": 42,
+    "flagged": 2,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "data": {
+    "part": "flows",
+    "journeys": [
+     {
+      "id": "J1",
+      "title": "Submitting the organization step: before and after",
+      "statement": "An empty organization name is stopped by a required check before the shared name rules run, and nothing is sent.",
+      "before": "The shared name rules ran first and an empty name showed their length message, Name must be at least 1 character.",
+      "after": "A required check runs first and shows Organization name is required, and any name with text goes to the unchanged shared rules.",
+      "criteria": [
+       "A1",
+       "A2",
+       "A6"
+      ]
+     },
+     {
+      "id": "J2",
+      "title": "Which message each name gets",
+      "statement": "Empty and blank names get the new required message, and every other name gets the same message or result as before.",
+      "before": "Empty and blank names showed Name must be at least 1 character.",
+      "after": "Empty and blank names show Organization name is required, and the length, character and valid-name outcomes are unchanged.",
+      "criteria": [
+       "A3",
+       "A4",
+       "A5"
+      ]
+     }
+    ],
+    "decisions": [
+     {
+      "id": "DC1",
+      "choice": "Pipe the required check into the shared name rules",
+      "instead_of": "Chaining a not-empty check onto the shared rules",
+      "why": "The shared rules report their own length message first and the form shows the first issue, so a chained message never shows (Add Organization still says Name must be at least 1 character, T7)",
+      "precedent": "Audit Log hook names and key rotation key names use the same trim, required, pipe shape. New for organization names",
+      "about": [
+       "J1",
+       "J2"
+      ]
+     },
+     {
+      "id": "DC2",
+      "choice": "Define the schema inline in each page",
+      "instead_of": "A new shared organization-name schema",
+      "why": "It is two lines, and a shared export invites other forms to adopt it, which is out of scope",
+      "precedent": "The account step also defines its own required messages",
+      "about": [
+       "J1"
+      ],
+      "code": [
+       "web/src/pages/admin/SignUpPage/SignUpPage.tsx:37-45",
+       "web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:55-63"
+      ],
+      "precedent_code": [
+       "web/src/pages/admin/SignUpPage/adminSignUpSchema.ts:6-15"
+      ]
+     },
+     {
+      "id": "DC3",
+      "choice": "Trim before the required check",
+      "instead_of": "Leaving blanks to the shared rules",
+      "why": "Without it, three spaces would pass the required check and then get the old length message",
+      "precedent": "First name and email on the account step",
+      "about": [
+       "J2"
+      ],
+      "code": [
+       "web/src/pages/admin/SignUpPage/SignUpPage.tsx:40",
+       "web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:58"
+      ],
+      "precedent_code": [
+       "web/src/pages/admin/SignUpPage/adminSignUpSchema.ts:7-12"
+      ]
+     },
+     {
+      "id": "DC4",
+      "choice": "Reuse the shared rules for the rest",
+      "instead_of": "Copying the 64-character and character rules into each page",
+      "why": "Those rules and messages stay in one place, and other forms are untouched",
+      "precedent": "The shared name rules every organization-name form uses",
+      "about": [
+       "J1",
+       "J2"
+      ],
+      "code": [
+       "web/src/pages/admin/SignUpPage/SignUpPage.tsx:44",
+       "web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:62"
+      ],
+      "precedent_code": [
+       "web/src/lib/schemas/index.ts:5-13"
+      ]
+     },
+     {
+      "id": "DC5",
+      "choice": "Change v1 and v2 together",
+      "instead_of": "v1 only",
+      "why": "The v2 sign-up route is fully ported and both apps run side by side",
+      "precedent": "Repo rule for frontend changes",
+      "about": [
+       "J1"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "rules",
+   "title": "Rules",
+   "md": "1 changed, 5 kept: an empty or blank organization name on the admin sign-up's organization step now says \"Organization name is required\". The other name rules, the roles and the API stay as they were.\n\n### Limits, validation and defaults\n\n| Rule | Before | After | Evidence |\n|---|---|---|---|\n| An empty or spaces-only organization name is refused on the organization step, in v1 and v2, and nothing is sent | \"Name must be at least 1 character\" | \"Organization name is required\" | v1: T2, T4. v2, dev preview only: T3, T4. `web/src/pages/admin/SignUpPage/SignUpPage.tsx:42`, `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:60` |\n| A name over 64 characters | \"Name must be 64 or fewer characters\" | Same | T5; `web/src/lib/schemas/index.ts:9` |\n| A character other than ASCII letters, digits, dashes, underscores or whitespace | \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\" | Same | T6; `web/src/lib/schemas/index.ts:11` |\n\nThe live `/v2/admin/signup` redirects to v1 and the v2 dev preview never submits, so the v2 scenarios show the message but cannot show that a request is held back, and no v2 sign-up was completed (X1). On v2, the check runs before the submit handler does (`web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:204`).\n\n### Invariants\n\n- **The shared name rules are untouched.** Each page trims, checks for empty, then passes the name into the shared rules, so Create Organization and every other form keep their messages (nothing under `web/src/lib/schemas` is edited, T7).\n- **v1 and v2 say the same thing.** Both pages carry the same check and message, because the two apps run side by side until v1 is removed. v2 was exercised in the dev preview only.\n\n### Contracts\n\n**POST /api/v1/admin/signup** is unchanged. The server still treats `organizationName` as optional, so a request that leaves it out is accepted. A request that sends an empty string gets the server's own \"Name must be at least 1 character\", not the page's new wording. The new message exists only in the two sign-up pages.\n\n<details>\n<summary>Where this is in the code</summary>\n\n- v1 required check ahead of the shared rules: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:38`\n- v2 required check ahead of the shared rules: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:56`\n- Shared name rules, unchanged: `web/src/lib/schemas/index.ts:5`\n- Allowed-character pattern in the shared rules: `web/src/lib/schemas/index.ts:11`\n- v1 shows the field's error message: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:173`\n- v2 shows the field's error message: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:273`\n- v2 submit handler runs only after the check passes, and returns early in preview: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:204`\n- The server accepts an omitted name and checks one that is sent: `api/src/routes/v1/admin.ts:891`\n- The server's \"at least 1 character\" message: `api/src/lib/schemas.ts:33`\n\n</details>\n",
+   "check": {
+    "claims": 24,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "data": {
+    "part": "rules",
+    "summary": "1 changed, 5 kept: an empty or blank organization name on the admin sign-up now says \"Organization name is required\"",
+    "rules": [
+     {
+      "id": "R1",
+      "kind": "validation",
+      "change": "changed",
+      "statement": "An empty or spaces-only organization name on the admin sign-up's organization step is refused with \"Organization name is required\", in v1 and v2, and nothing is sent. The v2 scenarios ran in the dev preview only, which never submits.",
+      "before": "Refused with \"Name must be at least 1 character\".",
+      "after": "Refused with \"Organization name is required\".",
+      "evidence": {
+       "scenarios": [
+        "T2",
+        "T3",
+        "T4"
+       ],
+       "refs": [
+        "web/src/pages/admin/SignUpPage/SignUpPage.tsx:42",
+        "web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:60",
+        "web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:204"
+       ]
+      },
+      "criteria": [
+       "A2",
+       "A3"
+      ]
+     },
+     {
+      "id": "R2",
+      "kind": "validation",
+      "change": "kept",
+      "statement": "A name over 64 characters is refused with \"Name must be 64 or fewer characters\".",
+      "before": "Refused with \"Name must be 64 or fewer characters\".",
+      "after": "Refused with \"Name must be 64 or fewer characters\".",
+      "evidence": {
+       "scenarios": [
+        "T5"
+       ],
+       "refs": [
+        "web/src/lib/schemas/index.ts:9"
+       ]
+      },
+      "criteria": [
+       "A4"
+      ]
+     },
+     {
+      "id": "R3",
+      "kind": "validation",
+      "change": "kept",
+      "statement": "A name with a character other than ASCII letters, digits, dashes, underscores or whitespace is refused with \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\".",
+      "before": "Refused with the same message.",
+      "after": "Refused with the same message.",
+      "evidence": {
+       "scenarios": [
+        "T6"
+       ],
+       "refs": [
+        "web/src/lib/schemas/index.ts:11"
+       ]
+      },
+      "criteria": [
+       "A5"
+      ]
+     },
+     {
+      "id": "R4",
+      "kind": "invariant",
+      "change": "kept",
+      "statement": "The shared name rules are untouched, so every other form that uses them keeps its messages.",
+      "before": "Shared rules used directly by the pages.",
+      "after": "Shared rules used as the second stage of each page's check, unchanged.",
+      "evidence": {
+       "scenarios": [
+        "T7"
+       ],
+       "refs": [
+        "web/src/lib/schemas/index.ts:5"
+       ]
+      },
+      "criteria": [
+       "A6"
+      ]
+     },
+     {
+      "id": "R5",
+      "kind": "invariant",
+      "change": "kept",
+      "statement": "The v1 and v2 admin sign-up pages carry the same check and the same message.",
+      "before": "Both pages used the shared rules directly.",
+      "after": "Both pages carry the same required check ahead of the shared rules. v1 was exercised live, v2 in the dev preview only.",
+      "evidence": {
+       "scenarios": [
+        "T2",
+        "T3"
+       ],
+       "refs": [
+        "web/src/pages/admin/SignUpPage/SignUpPage.tsx:38",
+        "web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:56"
+       ]
+      },
+      "criteria": [
+       "A2"
+      ]
+     },
+     {
+      "id": "R6",
+      "kind": "contract",
+      "change": "kept",
+      "statement": "POST /api/v1/admin/signup still treats organizationName as optional, so a request that leaves it out is accepted, and a request that sends an empty string gets the server's own \"Name must be at least 1 character\".",
+      "before": "The server accepts an omitted organizationName and answers an empty one with \"Name must be at least 1 character\".",
+      "after": "Unchanged; the new wording exists only in the two sign-up pages.",
+      "evidence": {
+       "scenarios": [],
+       "refs": [
+        "api/src/routes/v1/admin.ts:891",
+        "api/src/lib/schemas.ts:33"
+       ]
+      },
+      "criteria": []
+     }
+    ],
+    "permissions": null,
+    "states": []
+   }
+  },
+  {
+   "id": "underneath",
+   "title": "What changed underneath",
+   "md": "Nothing underneath changes: no database, API route, config, job or dependency change. The change is two frontend pages.\n\n### Database\n\nNo database change\n\n### API routes\n\nNo API route changed\n\n### Also underneath\n\nNo config, permission, job, outside service or dependency change\n",
+   "check": null,
+   "data": {
+    "part": "underneath",
+    "summary": "Nothing underneath changes: the change is two frontend pages",
+    "schema": [],
+    "migrations": [],
+    "backfills": [],
+    "json_keys": [],
+    "routes": [],
+    "also": []
+   }
+  },
+  {
+   "id": "feel",
+   "title": "Feel",
+   "md": "Instant where this change acts: an empty or blank name says \"Organization name is required\" on submit, with no request. The one wait is the unchanged create step, about 3.6 s.\n\n### How long things take\n\n| Step | Took | What the user sees meanwhile | Scenario |\n|---|---|---|---|\n| Submit an empty name (v1) | instant (0 ms) | The error under the field | T2 |\n| Create the organization (v1) | 3.6 s | A spinner on Create organization for about the first second, then the plain button until setup loads | T1 |\n\nMeasured on a local slot. Validation ran on v1 and in v2's dev preview, because v2's live route redirects to v1 and the preview never submits. The real create ran on v1 only. A hosted instance adds network time.\n\n<details>\n<summary>Details: the other steps</summary>\n\n| Step | Took | What the user sees meanwhile | Scenario |\n|---|---|---|---|\n| Submit an empty name (v2) | instant (0 ms) | The error under the field | T3 |\n| Submit a spaces-only name (v1 and v2) | instant (0 ms) | The error under the field | T4 |\n| Submit a 65-character name (v1 and v2) | instant (0 ms) | \"Name must be 64 or fewer characters\" under the field | T5 |\n| Submit \"Acme!\" (v1 and v2) | instant (0 ms) | The allowed-characters message under the field | T6 |\n\n- The spinner follows only the create request. Selecting the organization and loading the setup screen run after it, so the button looks idle again before the screen changes. Existing behavior, seen on v1 in T1.\n\n</details>\n\n### When it waits, fails, is empty, or is not allowed\n\n| State | Where | What the user sees | Seen in |\n|---|---|---|---|\n| error | Empty name, v1 | \"Organization name is required\" under a red-outlined field | T2 |\n| error | Empty name, v2 | The same message, with a warning icon | T3 |\n| error | Spaces-only name, v1 and v2 | The same message | T4 |\n| loading | Create organization, v1 | A spinner in place of the label | T1 |\n\nNot met in the test pass: the v2 pending button, the server-error alert and the already-set-up redirect.\n\n<details>\n<summary>Details: the other states, unchanged by this change</summary>\n\n| State | Where | What the user sees | Seen in |\n|---|---|---|---|\n| success | After Create organization, v1 | Signed in on the setup screen, \"Control who can join\" | T1 |\n| empty | v1, before submit | Focused empty field, \"Organization name\" as placeholder, no label | T2 |\n| empty | v2, before submit | Focused empty field, \"Organization name\" as a label above | T3 |\n| error | 65-character name, v1 and v2 | \"Name must be 64 or fewer characters\" | T5 |\n| error | \"Acme!\", v1 and v2 | \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\" | T6 |\n| error | Admin console Add Organization dialog, empty name | \"Name must be at least 1 character\" | T7 |\n| loading | Create organization, v2 | A pending state while the request runs | not met in the test pass |\n| error | Alert above the field | The server's message, or \"Unable to create the instance. Please try again.\" | not met in the test pass |\n| no permission | `/admin/signup` and `/v2/admin/signup` on a set-up instance | A signed-out visitor is redirected to the login page, and a signed-in one to organization selection or their organization | not met in the test pass |\n\nThe report also lists a loading state for T3 without naming the indicator or timing it. The preview sends no request, so it is not the button's pending state.\n\n</details>\n\n<details>\n<summary>Details: re-checking after a failed submit</summary>\n\n- Neither organization form sets a validation mode, so after a failed submit the message re-checks on each keystroke and changes or clears as the user types. This is the form library's default. On v2 (preview, T3) the error cleared as the name became valid, while the field still had focus. Not separately confirmed on v1.\n\n</details>\n\n### Words as shown\n\n| Where | Text |\n|---|---|\n| Organization name, empty or spaces only (v1 and v2) | Organization name is required |\n\nIt replaces \"Name must be at least 1 character\" on this step only, and matches the account step's \"First name is required\" and \"Email is required\".\n\n<details>\n<summary>Where this is in the code</summary>\n\n- The required check ahead of the shared name rules, v1: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:38`\n- The required check ahead of the shared name rules, v2: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:56`\n- The v1 field: placeholder and autofocus: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:167`\n- The v2 field: label and autofocus: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:273`\n- Where the v1 field shows its error: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:172`\n- The pending state comes from the create request alone, v1: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:67`\n- The spinner on the v1 button: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:185`\n- Selecting the organization and navigating run after the request, v1: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:107`\n- Server failure message fallback, v1: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:128`\n- Redirect to login once the instance is set up, v1: `web/src/pages/admin/SignUpPage/route.tsx:8`\n- Signed-in visitors are sent to organization selection or their organization, on both routes: `web/src/routes/authGuards.ts:86`\n- The v2 route is v1-only for signed-out flows: `web/src/routes/legacy.ts:62`\n- The v2 preview returns before submitting: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:205`\n- The shared messages the second stage still produces: `web/src/lib/schemas/index.ts:8`\n- The account step's \"is required\" wording, v1: `web/src/pages/admin/SignUpPage/adminSignUpSchema.ts:12`\n\n</details>\n",
+   "check": {
+    "claims": 39,
+    "flagged": 1,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "data": {
+    "part": "feel",
+    "summary": "Instant where the change acts: an empty name says \"Organization name is required\" at once, and the only wait is the unchanged create step, about 3.6 s",
+    "waits": [
+     {
+      "id": "FW1",
+      "step": "Submit an empty name (v1)",
+      "ms": 0,
+      "shows": "The error under the field",
+      "scenario": "T2",
+      "slow": false,
+      "criteria": [
+       "A2"
+      ]
+     },
+     {
+      "id": "FW2",
+      "step": "Create the organization (v1)",
+      "ms": 3570,
+      "shows": "A spinner on Create organization for about the first second, then the plain button until setup loads",
+      "scenario": "T1",
+      "slow": true,
+      "criteria": [
+       "A1"
+      ]
+     },
+     {
+      "id": "FW3",
+      "step": "Submit an empty name (v2)",
+      "ms": 0,
+      "shows": "The error under the field",
+      "scenario": "T3",
+      "slow": false,
+      "criteria": [
+       "A2"
+      ]
+     },
+     {
+      "id": "FW4",
+      "step": "Submit a spaces-only name (v1 and v2)",
+      "ms": 0,
+      "shows": "The error under the field",
+      "scenario": "T4",
+      "slow": false,
+      "criteria": [
+       "A3"
+      ]
+     },
+     {
+      "id": "FW5",
+      "step": "Submit a 65-character name (v1 and v2)",
+      "ms": 0,
+      "shows": "\"Name must be 64 or fewer characters\" under the field",
+      "scenario": "T5",
+      "slow": false,
+      "criteria": [
+       "A4"
+      ]
+     },
+     {
+      "id": "FW6",
+      "step": "Submit \"Acme!\" (v1 and v2)",
+      "ms": 0,
+      "shows": "The allowed-characters message under the field",
+      "scenario": "T6",
+      "slow": false,
+      "criteria": [
+       "A5"
+      ]
+     }
+    ],
+    "states": [
+     {
+      "id": "FS1",
+      "state": "error",
+      "where": "Empty name, v1",
+      "shows": "\"Organization name is required\" under a red-outlined field",
+      "scenario": "T2",
+      "criteria": [
+       "A2"
+      ]
+     },
+     {
+      "id": "FS10",
+      "state": "error",
+      "where": "Empty name, v2",
+      "shows": "The same message, with a warning icon",
+      "scenario": "T3",
+      "criteria": [
+       "A2"
+      ]
+     },
+     {
+      "id": "FS2",
+      "state": "error",
+      "where": "Spaces-only name, v1 and v2",
+      "shows": "The same message",
+      "scenario": "T4",
+      "criteria": [
+       "A3"
+      ]
+     },
+     {
+      "id": "FS5",
+      "state": "loading",
+      "where": "Create organization, v1",
+      "shows": "A spinner in place of the label",
+      "scenario": "T1",
+      "criteria": []
+     },
+     {
+      "id": "FS13",
+      "state": "success",
+      "where": "After Create organization, v1",
+      "shows": "Signed in on the setup screen, \"Control who can join\"",
+      "scenario": "T1",
+      "criteria": [
+       "A1"
+      ]
+     },
+     {
+      "id": "FS8",
+      "state": "empty",
+      "where": "v1, before submit",
+      "shows": "Focused empty field, \"Organization name\" as placeholder, no label",
+      "scenario": "T2",
+      "criteria": []
+     },
+     {
+      "id": "FS9",
+      "state": "empty",
+      "where": "v2, before submit",
+      "shows": "Focused empty field, \"Organization name\" as a label above",
+      "scenario": "T3",
+      "criteria": []
+     },
+     {
+      "id": "FS3",
+      "state": "error",
+      "where": "65-character name, v1 and v2",
+      "shows": "\"Name must be 64 or fewer characters\"",
+      "scenario": "T5",
+      "criteria": [
+       "A4"
+      ]
+     },
+     {
+      "id": "FS4",
+      "state": "error",
+      "where": "\"Acme!\", v1 and v2",
+      "shows": "\"Name can only contain alphanumeric characters, dashes, underscores, and spaces\"",
+      "scenario": "T6",
+      "criteria": [
+       "A5"
+      ]
+     },
+     {
+      "id": "FS11",
+      "state": "error",
+      "where": "Admin console Add Organization dialog, empty name",
+      "shows": "\"Name must be at least 1 character\"",
+      "scenario": "T7",
+      "criteria": [
+       "A6"
+      ]
+     },
+     {
+      "id": "FS12",
+      "state": "loading",
+      "where": "Create organization, v2",
+      "shows": "A pending state while the request runs",
+      "scenario": null,
+      "criteria": []
+     },
+     {
+      "id": "FS6",
+      "state": "error",
+      "where": "Alert above the field",
+      "shows": "The server's message, or \"Unable to create the instance. Please try again.\"",
+      "scenario": null,
+      "criteria": []
+     },
+     {
+      "id": "FS7",
+      "state": "no permission",
+      "where": "/admin/signup and /v2/admin/signup on a set-up instance",
+      "shows": "A signed-out visitor is redirected to the login page, and a signed-in one to organization selection or their organization",
+      "scenario": null,
+      "criteria": []
+     }
+    ],
+    "copy": [
+     {
+      "id": "FC1",
+      "where": "Organization name, empty or spaces only (v1 and v2)",
+      "text": "Organization name is required"
+     }
+    ]
+   }
+  },
+  {
+   "id": "risk",
+   "title": "Risks",
+   "md": "### Needs a decision\n\nOne risk to accept on purpose; nothing needs attention.\n\n| Risk | Level | What happens |\n|---|---|---|\n| The v2 page is only checked in the dev preview | Low | The ordinary v2 sign-up URL redirects to v1 for everyone until v2 launches. The tested preview validates but never submits. A real v2 submission was not run, though development and PR preview builds can reach it with `?demo=true`. Real users first meet the v2 message at launch. |\n\nNo migration, job, queue or outside call is involved, so there is no migration row to sign off.\n\n<details>\n<summary>Details: everything else checked</summary>\n\n### Breaking other parts\n\n| Risk | Answer | Evidence | If it goes wrong |\n|---|---|---|---|\n| Other forms that use the shared name rules (Create Organization, settings, sub-organizations, onboarding, the setup page) | None: the shared schema is only piped into, never edited, so their messages stay as they were | `web/src/lib/schemas/index.ts:5` is not in the diff; T7 | Revert the two pages. Nothing else moved. |\n| The name sent when the admin is created | None: the shared schema already trimmed, so the string sent is the same as before | `web/src/pages/admin/SignUpPage/SignUpPage.tsx:102`; T1 sent `\"Acme\"` for `\"  Acme \"` | Nothing to recover. |\n| Other messages on this step (too long, disallowed character) | None: a non-empty name passes the required check unchanged and is judged by the shared schema as before | `web/src/lib/schemas/index.ts:9`; T5, T6 | Wording only. Revert. |\n| Form typing and the resolver | None: the parsed value is still a string, and the page already shows the field's error message | `web/src/pages/admin/SignUpPage/SignUpPage.tsx:74`; type check and lint passed (X2, X4) | Revert. |\n| The backend's own name check on sign-up | None: the API still validates the name with its own rules, so the client check is only the first gate. A script calling the API still gets the shared message for an empty name. | `api/src/routes/v1/admin.ts:891` | Nothing to recover. |\n| People who never use this feature | None: once the instance is initialized, both pages redirect to login. The v2 preview skips that check, but its submit does nothing. On development and PR preview builds, `?demo=true` also reaches the v2 page, and the backend refuses a sign-up once the instance is set up. | `web/src/pages/admin/SignUpPage/route.tsx:8`, `web/src/pages/v2/auth/AdminSignUpPage/route.tsx:7`, `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:205`, `api/src/routes/v1/admin.ts:907` | Nothing to recover. |\n| Rolling deploys and self-hosted upgrades | None: client-side only, same request, same API. A tab on the old bundle shows the old message until reload. No environment variable, config or upgrade-impact fragment applies. | Diff touches only the two page files | Nothing to recover. |\n| Tests or scripts that assert the old message | None: the old text appears only in the shared schemas, and not in `e2e/`, `tests/` or `docs/` | `web/src/lib/schemas/index.ts:8`, and a search of those folders | Update the assertion. |\n| The check is written twice, once per page | Decided: inline in each page, so other organization-name forms do not adopt it (plan Q2). The cost is that one page's wording can drift from the other. | Plan, open decision Q2 | Edit both pages together. |\n\n### Availability\n\n| Risk | Answer | Evidence | If it goes wrong |\n|---|---|---|---|\n| Migrations, jobs, queues, database connections, outside calls | None: none added or changed | Diff touches only two frontend page files | Nothing to recover. |\n| Hot paths | None: the schema runs in the browser on a one-time setup form and adds no work to any shared request path | `web/src/pages/admin/SignUpPage/SignUpPage.tsx:74` | Nothing to recover. |\n| Unbounded data | None: the 64-character limit still applies before the request is sent, and the backend limit is unchanged | `web/src/lib/schemas/index.ts:9` | Nothing to recover. |\n\n</details>\n\n### What nothing checks\n\n- No automated test covers the new message. Both schemas are unexported page constants, so reordering the chain or swapping in `.nonempty(...)` could bring the old text back with nothing failing.\n- A real v2 submission was never run. The ordinary route redirects to v1 and the tested preview returns before the API call. The `?demo=true` route on development and PR preview builds was not tried. The code after validation is unchanged (X1).\n\n<details>\n<summary>Where this is in the code</summary>\n\n- v1 schema with the required check piped into the shared rules: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:38`\n- v2 schema, same pipe: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:56`\n- Signed-out v2 routes forced to v1: `web/src/routes/legacy.ts:62`\n- v2 redirect to the classic page, except in preview: `web/src/routes/legacy.ts:117`\n- `?preview=` and `?demo=true` both count as a demo preview and skip that redirect on development and PR preview builds: `web/src/routes/legacy.ts:96`\n- With v2 on, the v2 auth layout lets admin sign-up through on an uninitialized instance, with no preview flag: `web/src/routes/authGuards.ts:70`\n- Preview is allowed only in development and on PR preview deployments: `web/src/routes/newAppFlag.ts:9`\n- v2 auth layout turns preview on: `web/src/pages/v2/auth/route.tsx:25`\n- v2 sign-up route skips the initialized check in preview: `web/src/pages/v2/auth/AdminSignUpPage/route.tsx:7`\n- v2 preview submit returns before the API call: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:205`\n- Shared name schema, unchanged: `web/src/lib/schemas/index.ts:5`\n- Backend sign-up name check, unchanged: `api/src/routes/v1/admin.ts:891`\n\n</details>\n",
+   "check": {
+    "claims": 29,
+    "flagged": 1,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "data": null
+  },
+  {
+   "id": "raise",
+   "title": "Worth raising",
+   "md": "**Reaches outside the feature: other places still say the old thing.** After sign-up the admin lands on `/admin/setup`, whose prefilled organization name can be cleared. Cleared, it still says \"Name must be at least 1 character\", in v1 and v2, as do user sign-up and onboarding. The sign-up API behind this step also still gives that message for an empty name, and accepts an omitted one. Ask: is the browser-only wording intended, or should the setup page, the other forms and the API follow in a follow-up?\n`web/src/pages/admin/SetupPage/SetupPage.tsx:63`, `api/src/routes/v1/admin.ts:891`\n\n**Two pasted copies, and the existing pattern does not work.** The same chain is written inline in v1 and v2. Create Organization and Add Organization already append `.nonempty(\"...\")` to the shared schema, but the shared \"at least 1 character\" issue is reported first, so their own messages never show (the test pass saw Add Organization still say it). Ask: export one shared required-name schema now, or fix the dead `.nonempty` calls separately, so the next form does not copy the wrong one?\n`web/src/components/organization/NewOrgDialog/NewOrgDialog.tsx:25`\n\n![Admin console Add Organization with an empty name still shows the shared \"Name must be at least 1 character\", so the new wording exists only on the sign-up step.](test-shots/T7-1-add-org-empty.png)\n\n**The v2 half was never run live.** Signed-out v2 pages stay v1-only for everyone until v2 launches, so `/v2/admin/signup` redirects to `/admin/signup`. The v2 message was seen only in the dev preview, which validates but never submits. Ask: is the preview pass plus identical schema text enough for v2, or should someone run a real v2 sign-up once it is reachable?\n`web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:56`\n\n**No automated test covers the new message.** Both schemas are unexported page constants and no test file touches either page, so reordering the chain or swapping in `.nonempty(...)` would bring the old message back with nothing failing. Ask: add a small schema test for empty, blank and 65-character names, or is the manual pass enough?\n`web/src/pages/admin/SignUpPage/SignUpPage.tsx:38`\n",
+   "check": {
+    "claims": 18,
+    "flagged": 1,
+    "unconfirmed": 0,
+    "disputed": 0
+   },
+   "data": null
+  }
+ ],
+ "reviews": {
+  "summary": "no findings",
+  "href": "findings.md"
+ },
+ "versions": null,
+ "followupPages": [],
+ "testingCheck": {
+  "claims": 24,
+  "flagged": 1,
+  "unconfirmed": 0,
+  "disputed": 0
+ },
+ "verify": true,
+ "chapters": [
+  {
+   "id": "G1",
+   "title": "The organization step says \"Organization name is required\"",
+   "files": [
+    "web/src/pages/admin/SignUpPage/SignUpPage.tsx",
+    "web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx"
+   ],
+   "md": "This area is the organization step of the first-run admin sign-up, in v1 and v2. Its name field used to answer an empty name with the shared rule's \"Name must be at least 1 character\", and now answers \"Organization name is required\".\n\n- Each page's schema now trims the name and refuses an empty result with the new message. Only a non-empty name goes on to the shared name rules.\n- Those shared rules (64 characters at most, letters, digits, dashes, underscores and spaces) and their messages are unchanged. The test pass saw both still show on v1 and v2 (T5, T6).\n- Both pages already print the field's first error, so no markup or styling changed.\n- The shared name schema is untouched. The Add Organization dialog still shows \"Name must be at least 1 character\" (T7).\n- The submitted name is trimmed, as before (T1 sent `\"Acme\"` for `\"  Acme \"`).\n- Nothing is sent to the server until the name passes. No backend change and no new test file.\n\n<details>\n<summary>Details: why the shared schema is piped to rather than extended</summary>\n\n- Adding `.nonempty(\"Organization name is required\")` after the shared schema would not work. Its own \"at least 1 character\" check fails first, and the form shows only the first error per field.\n- When the required check fails, the pipe stops there, so the shared schema's \"at least 1 character\" message never appears.\n\n</details>\n\n<details>\n<summary>Details: what the test pass could not reach on v2</summary>\n\n- `/v2/admin/signup` redirects to the v1 page for everyone in this build, so the v2 page was only exercised through its dev preview.\n- In preview the v2 submit returns before calling the server, so a real v2 sign-up with a valid name was not run (X1). That code is unchanged, and the name it would send is the same trimmed value v1 sent in T1.\n\n</details>\n\n<details>\n<summary>Where this is in the code</summary>\n\n- v1 organization name schema with the required check: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:38`\n- v1 form uses the schema: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:74`\n- v1 shows the field's error message: `web/src/pages/admin/SignUpPage/SignUpPage.tsx:173`\n- v2 organization name schema with the required check: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:56`\n- v2 form uses the schema: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:196`\n- v2 preview returns before submitting: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:205`\n- v2 shows the field's error message: `web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx:273`\n- Shared name rules, unchanged: `web/src/lib/schemas/index.ts:5`\n\n</details>\n",
+   "check": {
+    "claims": 24,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   }
+  }
+ ],
+ "tests": [
+  {
+   "id": "T1",
+   "name": "Valid name creates the instance owner and organization.",
+   "via": "ui",
+   "did": "v1 /admin/signup: account step, Continue, org name \"  Acme \", Create organization; v2 preview: same name submitted",
+   "expected": "admin and Acme org created, admin signed in",
+   "actual": "v1: POST /api/v1/admin/signup 200 with organizationName \"Acme\", org Acme (acme-7f2k) created, admin user, landed on /admin/setup; v2 preview: name accepted, no error",
+   "result": "pass",
+   "note": "v2 can't submit live (route is v1-only for signed-out flows); see X1",
+   "screenshots": [
+    "test-shots/T1-1-v1-valid-name.png",
+    "test-shots/T1-2-v1-signed-in-setup.png"
+   ],
+   "steps": [
+    {
+     "name": "create the organization and land on setup",
+     "ms": 3570
+    }
+   ],
+   "states_seen": [
+    "loading",
+    "success"
+   ],
+   "question": "behaves",
+   "proves": [
+    "A1"
+   ]
+  },
+  {
+   "id": "T2",
+   "name": "Empty name, v1.",
+   "via": "ui",
+   "did": "v1 /admin/signup org step, empty name, Create organization",
+   "expected": "\"Organization name is required\" under the field, no request",
+   "actual": "\"Organization name is required\" under the red-outlined field; no request after the click",
+   "result": "pass",
+   "screenshots": [
+    "test-shots/T2-1-empty-error.png"
+   ],
+   "steps": [
+    {
+     "name": "submit the empty organization name",
+     "ms": 0
+    }
+   ],
+   "states_seen": [
+    "error"
+   ],
+   "question": "feels",
+   "proves": [
+    "A2"
+   ],
+   "note": "Before shot skipped: the flow guard blocked starting the base commit in slot 2. On base the message was \"Name must be at least 1 character\"."
+  },
+  {
+   "id": "T3",
+   "name": "Empty name, v2.",
+   "via": "ui",
+   "did": "/v2/admin/signup?preview=organization, empty name, Create organization",
+   "expected": "\"Organization name is required\" under the field, no request",
+   "actual": "\"Organization name is required\" under the field; no /api/ request; old wording absent",
+   "result": "pass",
+   "note": "v2 page only renders via dev preview; live /v2/admin/signup redirects to v1 (LEGACY_ONLY_ROUTES); Before shot skipped: the flow guard blocked starting the base commit in slot 2. On base the message was \"Name must be at least 1 character\".",
+   "screenshots": [
+    "test-shots/T3-1-v2-empty-error.png"
+   ],
+   "steps": [
+    {
+     "name": "submit the empty organization name",
+     "ms": 0
+    }
+   ],
+   "states_seen": [
+    "loading",
+    "error"
+   ],
+   "question": "feels",
+   "proves": [
+    "A2"
+   ]
+  },
+  {
+   "id": "T4",
+   "name": "Blank name.",
+   "via": "ui",
+   "did": "org step on v1 and v2 (preview), three spaces, submit",
+   "expected": "\"Organization name is required\"",
+   "actual": "both show \"Organization name is required\"; no request",
+   "result": "pass",
+   "screenshots": [
+    "test-shots/T4-1-v1-blank-error.png",
+    "test-shots/T4-2-v2-blank-error.png"
+   ],
+   "steps": [
+    {
+     "name": "submit a blank organization name",
+     "ms": 0
+    }
+   ],
+   "states_seen": [
+    "error"
+   ],
+   "question": "feels",
+   "proves": [
+    "A3"
+   ],
+   "note": "Before shot skipped: the flow guard blocked starting the base commit in slot 2. On base the message was \"Name must be at least 1 character\"."
+  },
+  {
+   "id": "T5",
+   "name": "Too-long name.",
+   "via": "ui",
+   "did": "org step on v1 and v2 (preview), 65 letters, submit",
+   "expected": "\"Name must be 64 or fewer characters\"",
+   "actual": "both show \"Name must be 64 or fewer characters\"; no request",
+   "result": "pass",
+   "screenshots": [
+    "test-shots/T5-1-v1-too-long.png",
+    "test-shots/T5-2-v2-too-long.png"
+   ],
+   "steps": [
+    {
+     "name": "submit a 65-character name",
+     "ms": 0
+    }
+   ],
+   "states_seen": [
+    "error"
+   ],
+   "question": "feels",
+   "proves": [
+    "A4"
+   ]
+  },
+  {
+   "id": "T6",
+   "name": "Disallowed character.",
+   "via": "ui",
+   "did": "org step on v1 and v2 (preview), \"Acme!\", submit",
+   "expected": "allowed-characters message",
+   "actual": "both show \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\"; no request",
+   "result": "pass",
+   "screenshots": [
+    "test-shots/T6-1-v1-bad-char.png",
+    "test-shots/T6-2-v2-bad-char.png"
+   ],
+   "steps": [
+    {
+     "name": "submit \"Acme!\"",
+     "ms": 0
+    }
+   ],
+   "states_seen": [
+    "error"
+   ],
+   "question": "feels",
+   "proves": [
+    "A5"
+   ]
+  },
+  {
+   "id": "T7",
+   "name": "Other forms keep the shared messages.",
+   "via": "ui",
+   "did": "git diff of web/src/lib/schemas vs base and main; Admin console > Organizations > Add Organization, empty name, submit",
+   "expected": "no diff; dialog message unchanged from main",
+   "actual": "no diff; dialog shows \"Name must be at least 1 character\" (shared schema message)",
+   "result": "pass",
+   "note": "Create Organization is no longer reachable from the org switcher (NewOrgDialog is mounted but never opened), so the Add Organization dialog stood in as the shared-schema sibling",
+   "screenshots": [
+    "test-shots/T7-1-add-org-empty.png"
+   ],
+   "steps": [
+    {
+     "name": "submit Add Organization with an empty name",
+     "ms": 0
+    }
+   ],
+   "states_seen": [
+    "error"
+   ],
+   "question": "rules",
+   "proves": [
+    "A6"
+   ]
+  },
+  {
+   "id": "X1",
+   "name": "v2 valid submission creates the instance",
+   "via": "ui",
+   "did": "tried /v2/admin/signup live (with v2-app=on) and in preview",
+   "expected": "v2 submit creates the admin and org",
+   "actual": "live route redirects to /admin/signup; preview submit returns before the API call",
+   "result": "untestable",
+   "note": "Signed-out v2 routes are v1-only for everyone (LEGACY_ONLY_ROUTES in web/src/routes/legacy.ts), and preview mode never submits. The submit code after validation is unchanged by this diff.",
+   "screenshots": [],
+   "steps": [],
+   "states_seen": [],
+   "question": "behaves",
+   "proves": [
+    "A1"
+   ]
+  },
+  {
+   "id": "X2",
+   "name": "oxlint on changed pages",
+   "via": "suite",
+   "did": "npx --no-install oxlint --type-aware ... on both changed files",
+   "expected": "exit 0",
+   "actual": "exit 0",
+   "result": "pass",
+   "screenshots": [],
+   "steps": [],
+   "states_seen": [],
+   "question": "rules",
+   "proves": []
+  },
+  {
+   "id": "X3",
+   "name": "oxfmt check on changed pages",
+   "via": "suite",
+   "did": "npx --no-install oxfmt --check on both changed files",
+   "expected": "exit 0",
+   "actual": "All matched files use the correct format",
+   "result": "pass",
+   "screenshots": [],
+   "steps": [],
+   "states_seen": [],
+   "question": "rules",
+   "proves": []
+  },
+  {
+   "id": "X4",
+   "name": "frontend type check",
+   "via": "suite",
+   "did": "cd web && npm run type:check",
+   "expected": "exit 0",
+   "actual": "exit 0 (119 s)",
+   "result": "pass",
+   "screenshots": [],
+   "steps": [],
+   "states_seen": [],
+   "question": "rules",
+   "proves": []
+  }
+ ],
+ "files": [
+  "web/src/pages/admin/SignUpPage/SignUpPage.tsx",
+  "web/src/pages/v2/auth/AdminSignUpPage/AdminSignUpPage.tsx"
+ ],
+ "linkBase": null,
+ "localBase": "file:///work/proof/",
+ "linkBases": {},
+ "diff": "895a7ec59120800a",
+ "kind": "build",
+ "items": [
+  {
+   "key": "surface:I1",
+   "kind": "item",
+   "part": "surface",
+   "id": "I1",
+   "title": "\"Create your organization\" step, v1 (/admin/signup)",
+   "quote": null
+  },
+  {
+   "key": "surface:I2",
+   "kind": "item",
+   "part": "surface",
+   "id": "I2",
+   "title": "\"Create your organization\" step, v2 (/v2/admin/signup)",
+   "quote": null
+  },
+  {
+   "key": "surface:S1",
+   "kind": "item",
+   "part": "surface",
+   "id": "S1",
+   "title": "Create your organization, /admin/signup",
+   "quote": null
+  },
+  {
+   "key": "surface:S2",
+   "kind": "item",
+   "part": "surface",
+   "id": "S2",
+   "title": "Create your organization, /v2/admin/signup",
+   "quote": null
+  },
+  {
+   "key": "surface:U1",
+   "kind": "item",
+   "part": "surface",
+   "id": "U1",
+   "title": "Empty name submitted on the organization step",
+   "quote": null
+  },
+  {
+   "key": "surface:U2",
+   "kind": "item",
+   "part": "surface",
+   "id": "U2",
+   "title": "Name of only spaces",
+   "quote": null
+  },
+  {
+   "key": "surface:U3",
+   "kind": "item",
+   "part": "surface",
+   "id": "U3",
+   "title": "Name over 64 characters, or with a character such as !",
+   "quote": null
+  },
+  {
+   "key": "surface:U4",
+   "kind": "item",
+   "part": "surface",
+   "id": "U4",
+   "title": "A valid name",
+   "quote": null
+  },
+  {
+   "key": "surface:U5",
+   "kind": "item",
+   "part": "surface",
+   "id": "U5",
+   "title": "Other forms using the shared name rules",
+   "quote": null
+  },
+  {
+   "key": "surface:U6",
+   "kind": "item",
+   "part": "surface",
+   "id": "U6",
+   "title": "Scripts calling POST /api/v1/admin/signup",
+   "quote": null
+  },
+  {
+   "key": "flows:J1",
+   "kind": "item",
+   "part": "flows",
+   "id": "J1",
+   "title": "An empty organization name is stopped by a required check before the shared name rules run, and nothing is sent.",
+   "quote": null
+  },
+  {
+   "key": "flows:J2",
+   "kind": "item",
+   "part": "flows",
+   "id": "J2",
+   "title": "Empty and blank names get the new required message, and every other name gets the same message or result as before.",
+   "quote": null
+  },
+  {
+   "key": "flows:DC1",
+   "kind": "item",
+   "part": "flows",
+   "id": "DC1",
+   "title": "Pipe the required check into the shared name rules",
+   "quote": null
+  },
+  {
+   "key": "flows:DC2",
+   "kind": "item",
+   "part": "flows",
+   "id": "DC2",
+   "title": "Define the schema inline in each page",
+   "quote": null
+  },
+  {
+   "key": "flows:DC3",
+   "kind": "item",
+   "part": "flows",
+   "id": "DC3",
+   "title": "Trim before the required check",
+   "quote": null
+  },
+  {
+   "key": "flows:DC4",
+   "kind": "item",
+   "part": "flows",
+   "id": "DC4",
+   "title": "Reuse the shared rules for the rest",
+   "quote": null
+  },
+  {
+   "key": "flows:DC5",
+   "kind": "item",
+   "part": "flows",
+   "id": "DC5",
+   "title": "Change v1 and v2 together",
+   "quote": null
+  },
+  {
+   "key": "rules:R1",
+   "kind": "item",
+   "part": "rules",
+   "id": "R1",
+   "title": "An empty or spaces-only organization name on the admin sign-up's organization step is refused with \"Organization name is required\", in v1 and v2, and nothing is sent. The v2 scenarios ran in the dev preview only, which never submits.",
+   "quote": null
+  },
+  {
+   "key": "rules:R2",
+   "kind": "item",
+   "part": "rules",
+   "id": "R2",
+   "title": "A name over 64 characters is refused with \"Name must be 64 or fewer characters\".",
+   "quote": null
+  },
+  {
+   "key": "rules:R3",
+   "kind": "item",
+   "part": "rules",
+   "id": "R3",
+   "title": "A name with a character other than ASCII letters, digits, dashes, underscores or whitespace is refused with \"Name can only contain alphanumeric characters, dashes, underscores, and spaces\".",
+   "quote": null
+  },
+  {
+   "key": "rules:R4",
+   "kind": "item",
+   "part": "rules",
+   "id": "R4",
+   "title": "The shared name rules are untouched, so every other form that uses them keeps its messages.",
+   "quote": null
+  },
+  {
+   "key": "rules:R5",
+   "kind": "item",
+   "part": "rules",
+   "id": "R5",
+   "title": "The v1 and v2 admin sign-up pages carry the same check and the same message.",
+   "quote": null
+  },
+  {
+   "key": "rules:R6",
+   "kind": "item",
+   "part": "rules",
+   "id": "R6",
+   "title": "POST /api/v1/admin/signup still treats organizationName as optional, so a request that leaves it out is accepted, and a request that sends an empty string gets the server's own \"Name must be at least 1 character\".",
+   "quote": null
+  },
+  {
+   "key": "feel:FW1",
+   "kind": "item",
+   "part": "feel",
+   "id": "FW1",
+   "title": "Submit an empty name (v1)",
+   "quote": null
+  },
+  {
+   "key": "feel:FW2",
+   "kind": "item",
+   "part": "feel",
+   "id": "FW2",
+   "title": "Create the organization (v1)",
+   "quote": null
+  },
+  {
+   "key": "feel:FW3",
+   "kind": "item",
+   "part": "feel",
+   "id": "FW3",
+   "title": "Submit an empty name (v2)",
+   "quote": null
+  },
+  {
+   "key": "feel:FW4",
+   "kind": "item",
+   "part": "feel",
+   "id": "FW4",
+   "title": "Submit a spaces-only name (v1 and v2)",
+   "quote": null
+  },
+  {
+   "key": "feel:FW5",
+   "kind": "item",
+   "part": "feel",
+   "id": "FW5",
+   "title": "Submit a 65-character name (v1 and v2)",
+   "quote": null
+  },
+  {
+   "key": "feel:FW6",
+   "kind": "item",
+   "part": "feel",
+   "id": "FW6",
+   "title": "Submit \"Acme!\" (v1 and v2)",
+   "quote": null
+  },
+  {
+   "key": "feel:FS1",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS1",
+   "title": "Empty name, v1",
+   "quote": null
+  },
+  {
+   "key": "feel:FS10",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS10",
+   "title": "Empty name, v2",
+   "quote": null
+  },
+  {
+   "key": "feel:FS2",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS2",
+   "title": "Spaces-only name, v1 and v2",
+   "quote": null
+  },
+  {
+   "key": "feel:FS5",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS5",
+   "title": "Create organization, v1",
+   "quote": null
+  },
+  {
+   "key": "feel:FS13",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS13",
+   "title": "After Create organization, v1",
+   "quote": null
+  },
+  {
+   "key": "feel:FS8",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS8",
+   "title": "v1, before submit",
+   "quote": null
+  },
+  {
+   "key": "feel:FS9",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS9",
+   "title": "v2, before submit",
+   "quote": null
+  },
+  {
+   "key": "feel:FS3",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS3",
+   "title": "65-character name, v1 and v2",
+   "quote": null
+  },
+  {
+   "key": "feel:FS4",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS4",
+   "title": "\"Acme!\", v1 and v2",
+   "quote": null
+  },
+  {
+   "key": "feel:FS11",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS11",
+   "title": "Admin console Add Organization dialog, empty name",
+   "quote": null
+  },
+  {
+   "key": "feel:FS12",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS12",
+   "title": "Create organization, v2",
+   "quote": null
+  },
+  {
+   "key": "feel:FS6",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS6",
+   "title": "Alert above the field",
+   "quote": null
+  },
+  {
+   "key": "feel:FS7",
+   "kind": "item",
+   "part": "feel",
+   "id": "FS7",
+   "title": "/admin/signup and /v2/admin/signup on a set-up instance",
+   "quote": null
+  },
+  {
+   "key": "feel:FC1",
+   "kind": "item",
+   "part": "feel",
+   "id": "FC1",
+   "title": "Organization name, empty or spaces only (v1 and v2)",
+   "quote": null
+  }
+ ],
+ "heads": {
+  "acme": "0000000000000000000000000000000000000000"
+ }
+}

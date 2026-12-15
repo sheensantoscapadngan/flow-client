@@ -1,0 +1,480 @@
+// Review cards on the captured stand-in review (design.md section 6) and the PR chip (section 7): the review board,
+// the Pull request tab a review opens on, Findings (design.md section 32: one row per problem, each your comment or
+// dropped at once, your own findings among them), reading, editing and posting the comments, the follow-up, a new
+// review from the waiting list, and PR links that open only on GitHub.
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { closeApp } from '../helpers/close-app.mts'
+
+const root = join(import.meta.dirname, '..', '..')
+const shots = process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots')
+let app: ElectronApplication
+let page: Page
+let userData: string
+
+/** What the main process asked the OS to open (shell.openExternal is replaced, so nothing really opens). */
+const opened = () => app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened)
+
+test.beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'flow-app-review-'))
+  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
+  app = await electron.launch({
+    args: [process.env.FLOW_APP_E2E_APP || root],
+    cwd: root,
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20' } as Record<string, string>
+  })
+  await app.evaluate(({ shell }) => {
+    const g = globalThis as unknown as { __opened: string[] }
+    g.__opened = []
+    shell.openExternal = async (url: string) => {
+      g.__opened.push(url)
+    }
+  })
+  page = await app.firstWindow()
+  await page.setViewportSize({ width: 1360, height: 880 })
+})
+
+test.afterAll(async () => {
+  await closeApp(app)
+  rmSync(userData, { recursive: true, force: true })
+})
+
+test('the review board has a column per phase and PR chips that open on GitHub', async () => {
+  await page.getByTestId('nav-review').click()
+  for (const [id, label, n] of [['reviewing', 'Reviewing', 1], ['your_turn', 'Your turn', 4], ['waiting_on_author', 'Waiting on author', 1]] as const) {
+    await expect(page.getByTestId(`column-${id}`).locator('.column-head')).toContainText(label)
+    await expect(page.getByTestId(`column-${id}`).getByTestId('tile')).toHaveCount(n)
+  }
+  // No Done column (design.md section 24): a finished review leaves the board for Done · N.
+  await expect(page.getByTestId('column-done')).toHaveCount(0)
+  const tile = page.getByTestId('tile').filter({ hasText: 'Fix average' })
+  const chip = tile.getByTestId('pr-chip')
+  await expect(chip).toHaveText('#7')
+  await expect(chip).toHaveClass(/open/)
+  await expect(chip).toHaveAttribute('title', /Fix average/)
+  await page.screenshot({ path: join(shots, 'r1-review-board.png') })
+
+  // In a tile the chip only shows: the tile opens the card.
+  await expect(chip).not.toHaveAttribute('role', 'link')
+
+  // The main process opens GitHub pages only.
+  for (const url of ['https://evil.example.com/acme/app/pull/7', 'http://github.com/acme/app/pull/7', 'file:///etc/hosts', 'https://github.com.evil.example/x'])
+    expect(await page.evaluate((u) => window.flow.openGithub(u), url)).toBe(false)
+  expect(await opened()).toHaveLength(0)
+})
+
+const theme = async (t: 'light' | 'dark') => {
+  await app.evaluate(({ nativeTheme }, x) => (nativeTheme.themeSource = x), t)
+  await page.emulateMedia({ colorScheme: t })
+  await page.waitForTimeout(250)
+}
+
+// A review opens on its pull request (2026-12-14): what it is first, permanent and first among the tabs.
+test('a review opens on its pull request, the first tab, which the PR chip also opens', async () => {
+  await page.getByText('Fix average').click()
+  await expect(page.getByTestId('stepper').locator('[data-step=your_turn]')).toHaveAttribute('data-status', 'needs')
+  const tabs = page.locator('[data-testid^="tab-"]')
+  await expect(tabs.first()).toHaveAttribute('data-testid', 'tab-pr')
+  await expect(tabs.first()).toHaveText(/^Pull request/)
+  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Pull request/)
+  const pr = page.getByTestId('pr-panel')
+  await expect(pr).toBeVisible()
+  await expect(pr.getByTestId('pr-author')).toBeVisible()
+  // The size line opens the diff.
+  await expect(pr.getByTestId('pr-size-line')).toContainText('View changes')
+  await pr.getByTestId('pr-size-line').click()
+  await expect(page.getByTestId('changes')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('changes')).toHaveCount(0)
+  await page.screenshot({ path: join(shots, 'r2-review-pr-tab.png') })
+  // Another tab is remembered; the chip comes back to the pull request.
+  await page.getByTestId('tab-read').click()
+  await page.locator('.card-head').getByTestId('pr-chip').click()
+  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Pull request/)
+})
+
+// Findings (design.md section 32): one row per problem, each your comment or dropped the moment you say so, with
+// what your review holds so far where you look. Nothing is decided by default; there is no Apply.
+test('Findings: Go through findings opens the first one; Comment on it and Drop it take effect at once, with Undo', async () => {
+  const says = page.getByTestId('next-says')
+  // One action, one path: the findings, with the reading as a quiet line that goes nowhere.
+  await expect(says).toHaveText(/^Your review so far: 1 comment · \d+ to go\.$/)
+  await expect(page.getByTestId('primary')).toHaveText('Go through findings')
+  await expect(page.getByTestId('next').getByRole('button', { name: /read/i })).toHaveCount(0)
+  for (const t of ['light', 'dark'] as const) {
+    await theme(t)
+    await page.screenshot({ path: join(shots, `r3-findings-before-${t}.png`) })
+  }
+  await theme('light')
+  await page.getByTestId('primary').click()
+  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Findings/)
+  const list = page.getByTestId('findings-list')
+  const rows = list.getByTestId('finding-row')
+  // The first one not decided is open; the one decided before shows your comment.
+  const first = rows.filter({ has: page.locator('[data-testid=finding-detail]') })
+  await expect(first).toHaveCount(1)
+  await expect(first).toHaveAttribute('data-state', 'open')
+  const bug = rows.filter({ hasText: 'average() returns NaN for an empty list' })
+  await expect(bug).toHaveAttribute('data-state', 'comment')
+  await expect(bug.getByTestId('finding-state')).toHaveText('Your comment')
+  await expect(bug.getByTestId('finding-your-comment')).toHaveText('Raise it: the dashboard is the first page new accounts see.')
+  // No sections by likelihood, no checkboxes: the likelihood is a small word on the row.
+  await expect(page.getByTestId('findings').locator('input[type=checkbox]')).toHaveCount(0)
+  await expect(rows.filter({ hasText: 'Rounding moved from half up to half even' }).getByTestId('finding-likely')).toHaveText('Likely')
+  // The failing test is in the finding it shows, in plain words; the raw lines are behind Details.
+  const sec = rows.filter({ hasText: 'Report title puts the user' })
+  await sec.getByTestId('finding-open').click()
+  // Each failing test is a card of its own: its name, then what it expected and what it got, under labels.
+  await expect(sec.getByTestId('finding-test').first()).toContainText('A name with markup shows as text in the report title')
+  await expect(sec.getByTestId('finding-test').first()).toContainText('Expected')
+  await expect(sec.getByTestId('finding-test-got').first()).toContainText('The title shows Ann')
+  await expect(sec.getByTestId('finding-raw')).toHaveCount(0)
+  await sec.getByTestId('finding-details').click()
+  await expect(sec.getByTestId('finding-raw')).toContainText('TEST-3: opened /report?name=')
+  await sec.getByTestId('finding-open').click()
+
+  // Comment on it: the row says so at once, with the comment and Edit and Undo; the tally moves where you look.
+  const cdx = rows.filter({ hasText: 'Rounding moved from half up to half even' })
+  await cdx.getByTestId('finding-comment').click()
+  await expect(cdx).toHaveAttribute('data-state', 'comment')
+  await expect(cdx.getByTestId('finding-state')).toHaveText('Your comment')
+  await expect(cdx.getByTestId('finding-your-comment')).not.toBeEmpty()
+  await expect(cdx.getByTestId('finding-edit')).toBeVisible()
+  await expect(page.getByTestId('findings-tally')).toHaveText(/^Your review so far: 2 comments · \d+ to go$/)
+  await expect(says).toHaveText(/^Your review so far: 2 comments · \d+ to go\.$/)
+  // Edit changes the words that go up.
+  await cdx.getByTestId('finding-edit').click()
+  await cdx.locator('textarea').fill('Is half even on purpose? Reports change by a cent.')
+  await cdx.getByTestId('finding-keep').click()
+  await expect(cdx.getByTestId('finding-your-comment')).toHaveText('Is half even on purpose? Reports change by a cent.')
+
+  // Drop it: Dropped, with Undo; Undo puts it back to decide.
+  const imp = rows.filter({ hasText: 'Two callers still pass the old precision argument' })
+  await imp.getByTestId('finding-drop').click()
+  await expect(imp).toHaveAttribute('data-state', 'drop')
+  await expect(imp.getByTestId('finding-state')).toHaveText('Dropped')
+  await expect(page.getByTestId('findings-tally')).toHaveText(/^Your review so far: 2 comments · 1 dropped · \d+ to go$/)
+  for (const t of ['light', 'dark'] as const) {
+    await theme(t)
+    await page.screenshot({ path: join(shots, `r3-findings-after-${t}.png`) })
+  }
+  await theme('light')
+  await imp.getByTestId('finding-undo').click()
+  await expect(imp).toHaveAttribute('data-state', 'open')
+  await expect(page.getByTestId('findings-tally')).toHaveText(/^Your review so far: 2 comments · \d+ to go$/)
+
+  // Comment on all the clear defects is one explicit click, with Undo.
+  const all = page.getByTestId('comment-all')
+  await expect(all).toHaveText(/^Comment on all \d+ clear defects$/)
+  const n = Number((await all.innerText()).match(/\d+/)![0])
+  await all.click()
+  await expect(page.getByTestId('comment-all-done')).toContainText(`Commented on ${n}`)
+  await expect(imp).toHaveAttribute('data-state', 'comment')
+  await page.getByTestId('comment-all-undo').click()
+  await expect(imp).toHaveAttribute('data-state', 'open')
+  await expect(page.getByTestId('comment-all')).toBeVisible()
+  // The tidy-ups are a quiet fold at the end.
+  await expect(page.getByTestId('tidy-toggle')).toContainText('Tidy-ups · 2')
+})
+
+// Ad hoc findings: raising one while going through the review is easy (2026-12-14).
+test('a finding of your own: from the box on Findings, from ⌘K, from a highlight', async () => {
+  const rows = page.getByTestId('findings-list').getByTestId('finding-row')
+  const box = page.getByTestId('add-finding-text')
+  await box.fill('The total has no currency in calc.js:30')
+  await box.press('Enter')
+  const mine = rows.filter({ hasText: 'The total has no currency' })
+  await expect(mine).toHaveAttribute('data-source', 'own')
+  await expect(mine.getByTestId('finding-yours')).toHaveText('Yours')
+  await expect(mine).toHaveAttribute('data-state', 'comment')
+  await expect(rows.first()).toHaveAttribute('data-source', 'own')
+  await expect(box).toHaveValue('')
+  await page.screenshot({ path: join(shots, 'r3b-findings-yours.png') })
+
+  // ⌘K from another tab: the Findings tab, the cursor in the box.
+  await page.getByTestId('tab-read').click()
+  await page.keyboard.press('Meta+k')
+  await page.getByTestId('palette-item').filter({ hasText: 'Add a finding' }).click()
+  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Findings/)
+  await expect(box).toBeFocused()
+
+  // A highlight on Behaviour: Raise as finding, beside Ask.
+  await page.getByTestId('tab-read').click()
+  const view = page.getByTestId('read').getByTestId('behaviour')
+  await view.getByTestId('behaviour-item').first().waitFor({ timeout: 15_000 })
+  await view.getByTestId('as-written-toggle').click()
+  const story = view.getByTestId('as-written').locator('.bmd p').first()
+  await story.selectText()
+  await story.dispatchEvent('mouseup')
+  await page.getByTestId('selection-ask').getByTestId('raise-finding').click()
+  const sheet = page.getByTestId('comment-sheet')
+  await expect(sheet).toContainText('Raise as finding')
+  await sheet.getByTestId('comment-text').fill('The empty case needs a dash, not 0.')
+  await sheet.getByTestId('comment-send').click()
+  await expect(sheet.getByTestId('comment-done')).toContainText(/Added to your findings as D\d+/)
+  await page.keyboard.press('Escape')
+  await page.getByTestId('tab-decisions').click()
+  await expect(rows.filter({ hasText: 'The empty case needs a dash, not 0.' })).toHaveAttribute('data-source', 'own')
+
+  // And on the diff: View changes takes a highlight the same way.
+  await page.getByTestId('pr-chip').first().click()
+  await page.getByTestId('pr-size-line').click()
+  const line = page.getByTestId('diff-body').first().locator('.whitespace-pre').nth(1)
+  await line.selectText()
+  await line.dispatchEvent('mouseup')
+  await page.getByTestId('selection-ask').getByTestId('raise-finding').click()
+  await expect(sheet).toBeVisible()
+  await sheet.getByTestId('comment-text').fill('This line rounds before it sums.')
+  await sheet.getByTestId('comment-send').click()
+  await expect(sheet.getByTestId('comment-done')).toContainText(/Added to your findings as D\d+/)
+  await page.screenshot({ path: join(shots, 'r3c-findings-from-diff.png') })
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('changes')).toHaveCount(0)
+  await page.getByTestId('tab-decisions').click()
+  await expect(rows.filter({ hasText: 'This line rounds before it sums.' })).toHaveAttribute('data-source', 'own')
+})
+
+test('every finding decided: Flow drafts the comments by itself, where they will appear', async () => {
+  await page.getByTestId('tab-decisions').click()
+  const rows = page.getByTestId('findings-list').getByTestId('finding-row')
+  // One click a row: after each, the next one not decided opens.
+  for (let i = 0; i < 20 && (await rows.filter({ has: page.locator('[data-testid=finding-act]') }).count()); i++) {
+    const open = rows.filter({ has: page.locator('[data-testid=finding-act]') }).first()
+    const title = await open.getByTestId('finding-title').innerText()
+    await open.getByTestId(/Long|Unlikely|Not confirmed/.test(await open.innerText()) ? 'finding-drop' : 'finding-comment').click()
+    await expect(rows.filter({ hasText: title }).first()).not.toHaveAttribute('data-state', 'open')
+  }
+  await page.getByTestId('tidy-toggle').click()
+  // The last one decided moves the review on (to the Comments tab), so each click waits for the one before.
+  const tidy = page.getByTestId('tidy').getByTestId('finding-row').filter({ has: page.locator('[data-testid=finding-act]') })
+  await expect(tidy).toHaveCount(2)
+  await tidy.first().getByTestId('finding-drop').click()
+  await expect(tidy).toHaveCount(1)
+  await tidy.first().getByTestId('finding-drop').click()
+
+  // Every finding decided: Claude drafts the comments by itself, where they will appear, with how long is left.
+  // Nothing is posted from here.
+  await expect(page.getByTestId('drafting-line')).toHaveText(/^Drafting \d+ comments…$/, { timeout: 5000 })
+  await expect(page.getByTestId('drafting-bar')).toHaveAttribute('role', 'progressbar')
+  await expect(page.getByTestId('drafting-left')).toHaveText(/left|longer than usual/)
+  await expect(page.getByTestId('comments')).toContainText('Nothing goes to GitHub until you post them.')
+  await expect(page.getByTestId('primary')).toHaveCount(0)
+  await expect(page.getByTestId('next-says')).toHaveText('Drafting your comments. Nothing needed from you.')
+  await expect(page.getByTestId('next').getByTestId('progress-line')).toHaveCount(0)
+  await page.screenshot({ path: join(shots, 'r4b-drafting.png') })
+  await page.getByTestId('tab-read').click()
+  // The Overview is the Behaviour view (design.md section 17): flow's walkthrough in the app's own type. Each
+  // behaviour opens to its own proof, the tests among it (QA 2026-12-13: no proof cluster of its own).
+  const overview = page.getByTestId('read').getByTestId('what-it-does')
+  await expect(overview.getByTestId('behaviour-item').first()).toBeVisible({ timeout: 15_000 })
+  const closed = overview.locator('[data-testid="behaviour-open"][aria-expanded="false"], [data-testid="show-more"]')
+  while (await closed.count()) await closed.first().click()
+  await expect(overview).toContainText('average')
+  await page.screenshot({ path: join(shots, 'r5-read-walkthrough.png') })
+  await page.getByTestId('read').locator('.scenario').first().scrollIntoViewIfNeeded()
+  await expect(page.getByTestId('read').locator('.scenario').first()).toBeVisible()
+  await page.screenshot({ path: join(shots, 'r6-read-test-report.png') })
+})
+
+test("a review's tabs are named as a change's, and it has the one Chat", async () => {
+  // Behaviour, not "Overview"; "Pull request", never "PR"; and a Chat, as a change has (QA fresh P13).
+  const labels = await page.locator('[data-testid^="tab-"]').allInnerTexts()
+  expect(labels.map((l) => l.replace(/\s*\d+$/, ''))).toContain('Behaviour')
+  expect(labels.join('|')).not.toMatch(/Overview|\bPR\b/)
+  await page.getByTestId('tab-conversation').click()
+  await expect(page.getByTestId('chat')).toBeVisible()
+  await expect(page.getByTestId('chat')).toContainText('Ask about the pull request, or say what you would raise with its author.')
+  await expect(page.getByTestId('composer-input')).toBeVisible()
+  await page.getByTestId('tab-read').click()
+})
+
+test('comments: edit a draft, hold one back, confirm, post', async () => {
+  await page.getByTestId('tab-comments').click()
+  // Nothing read yet: Read the rest is the next action, and Post review sits beside it (design.md section 32).
+  await expect(page.getByTestId('primary')).toHaveText('Read the rest', { timeout: 10_000 })
+  await expect(page.getByTestId('next-secondary')).toHaveText('Post review (3)')
+  await expect(page.getByTestId('drafting')).toHaveCount(0)
+  const drafts = page.getByTestId('comments').getByTestId('draft')
+  await expect(drafts).toHaveCount(3)
+  await expect(drafts.first().getByTestId('draft-where')).toHaveText('calc.js:2')
+  await expect(drafts.first()).toContainText('average() returns NaN for an empty list')
+  await expect(drafts.first()).not.toContainText('BUG-1')
+
+  // flow's status can lag a save by a few seconds (a slow `flow status` in flight, its cache): for 8 s after the save,
+  // the stand-in answers with the status from before it. The saved text stays on screen all the same, and the
+  // confirmation lists it.
+  await app.evaluate(() => {
+    type F = { task: (n: string) => Promise<unknown>; editDraft: (n: string, i: number, b: string) => Promise<unknown>; caughtUp?: () => void }
+    const f = (globalThis as unknown as { __flowFixtures: F }).__flowFixtures
+    const task = f.task.bind(f)
+    const edit = f.editDraft.bind(f)
+    let until = 0
+    let before: { name: string; status: unknown } | null = null
+    f.editDraft = async (name, n, body) => {
+      before = { name, status: structuredClone(await task(name)) }
+      until = Date.now() + 8000
+      return edit(name, n, body)
+    }
+    f.task = async (name) => (Date.now() < until && before?.name === name ? structuredClone(before.status) : task(name))
+    f.caughtUp = () => {
+      until = 0
+    }
+  })
+  await drafts.first().hover()
+  await drafts.first().getByTestId('draft-edit').click()
+  await drafts.first().getByTestId('draft-body').fill('An empty list makes `average` divide by zero. Could it return 0 when `xs` is empty?')
+  await drafts.first().getByTestId('draft-save').click()
+  // Read, not waited for: the old text must never come back, not even for a moment.
+  await expect(drafts.first().getByTestId('draft-body')).toHaveCount(0)
+  for (const wait of [0, 700, 1500]) {
+    await page.waitForTimeout(wait)
+    expect(await drafts.first().textContent()).toContain('Could it return 0 when')
+  }
+
+  // A decision changes after drafting (as `flow decide` does): only its draft is written again, by itself, and the
+  // edited one stays as the person left it. Posting waits for it.
+  type F = { caughtUp: () => void; changeDecision: (n: string, i: number) => Promise<void> }
+  await app.evaluate(async () => {
+    const f = (globalThis as unknown as { __flowFixtures: F }).__flowFixtures
+    f.caughtUp()
+    await f.changeDecision('review-fix-average', 2)
+  })
+  await expect(page.getByTestId('drafting-line')).toHaveText('Drafting 1 comment again…', { timeout: 5000 })
+  await expect(drafts.nth(1).getByTestId('draft-stale')).toHaveText('Drafting it again…')
+  await expect(drafts.nth(1).getByTestId('draft-edit')).toHaveCount(0)
+  await expect(page.getByTestId('primary')).toHaveCount(0)
+  await page.screenshot({ path: join(shots, 'r7a-redrafting.png') })
+  await expect(page.getByTestId('drafting')).toHaveCount(0, { timeout: 10_000 })
+  await expect(drafts.nth(1)).toHaveAttribute('data-stale', 'false')
+  expect(await drafts.first().textContent()).toContain('Could it return 0 when')
+  await expect(page.getByTestId('next-secondary')).toHaveText('Post review (3)')
+  // The count is said once, on Post review, until something is held back.
+  await expect(page.getByTestId('post-count')).toHaveCount(0)
+
+  await drafts.nth(2).hover()
+  await drafts.nth(2).getByTestId('hold').click()
+  await expect(drafts.nth(2)).toHaveAttribute('data-held', 'true')
+  // The panel counts only what goes up.
+  await expect(page.getByTestId('next-secondary')).toHaveText('Post review (2)')
+  await expect(page.getByTestId('comments')).toContainText('2 comments will go up, 1 held back')
+  await page.screenshot({ path: join(shots, 'r7-comments.png') })
+
+  await page.getByTestId('next-secondary').click()
+  const confirm = page.getByTestId('post-confirm')
+  await expect(confirm).toContainText('Post 2 comments to #7?')
+  await expect(confirm.getByTestId('confirm-item')).toHaveCount(2)
+  expect(await confirm.getByTestId('confirm-item').first().textContent()).toContain('Could it return 0 when')
+  await expect(confirm).toContainText('Held back, not posted: #3')
+  // Nothing on this review was marked read: the one question says so, and still posts (design.md section 28).
+  await expect(confirm.getByTestId('post-unread')).toContainText('not read yet')
+  await page.screenshot({ path: join(shots, 'r8-post-confirm.png') })
+  await app.evaluate(() => (globalThis as unknown as { __flowFixtures: { caughtUp: () => void } }).__flowFixtures.caughtUp())
+  await page.getByTestId('post-confirm-ok').click()
+  await expect(page.getByTestId('next-says')).toHaveText('Waiting on teammate. Flow says when they push or reply.', { timeout: 5000 })
+  await expect(page.getByTestId('stepper').locator('[data-step=waiting_on_author]')).toHaveAttribute('data-status', 'now')
+  await expect(page.getByTestId('primary')).toHaveText('Open the pull request')
+  // What is posted is on GitHub, and each thread is on Follow-up: Comments lists only what is left to post, here the
+  // one held back, and goes once nothing is.
+  await expect(page.getByTestId('tab-followup')).toBeVisible()
+  await page.getByTestId('tab-comments').click()
+  await expect(page.getByTestId('comments').getByTestId('draft')).toHaveCount(1)
+  await expect(page.getByTestId('comments').locator('[data-testid=draft][data-posted=true]')).toHaveCount(0)
+})
+
+test('follow-up: Review what changed once the author pushed; each comment says where it stands', async () => {
+  // The whole back-and-forth is rounds.spec.mts'; here, the card's one action and its threads.
+  await page.getByTestId('back').click()
+  await page.getByText('Dark mode for the dashboard').click()
+  await expect(page.getByTestId('primary')).toHaveText('Review what changed')
+  await expect(page.getByTestId('next-says')).toHaveText('priya pushed 2 new commits since your review: 1 of your 3 comments looks addressed.')
+  await page.getByTestId('primary').click()
+  const threads = page.getByTestId('thread')
+  await expect(threads).toHaveCount(4, { timeout: 5000 })
+  await expect(page.getByTestId('primary')).toHaveText('Post your replies')
+  await expect(threads.getByTestId('thread-state')).toHaveText(['Fixed', 'Answered', 'Still open', 'New in round 2'])
+  await expect(page.getByTestId('round-line')).toContainText('Round 2')
+  // The tab says what it is for at its top, and Post is there.
+  await expect(page.getByTestId('round-head')).toContainText('Reply to priya')
+  await expect(page.getByTestId('round-intro')).toContainText('Nothing goes to GitHub until you post.')
+  await expect(page.getByTestId('round-post-button')).toBeVisible()
+  await page.screenshot({ path: join(shots, 'r9-followup.png'), fullPage: true })
+  await threads.first().getByTestId('thread-where').click()
+  // A comment opens its thread on GitHub.
+  expect((await opened()).at(-1)).toBe('https://github.com/acme/app/pull/21#discussion_r100')
+})
+
+test('a new review from the waiting list starts and lands ready to read', async () => {
+  await page.getByTestId('back').click()
+  await page.getByTestId('new').click()
+  // One field: the PRs waiting on you, in a picker that also takes a pasted link.
+  await page.getByTestId('pr-button').click()
+  const waiting = page.locator('[data-testid=pr-list] [data-title="Requested from you"]').getByTestId('pr-option')
+  await expect(waiting).toHaveCount(2)
+  await expect(waiting.first()).toContainText('Cache the pricing table')
+  await expect(waiting.first()).toContainText('devon · acme/app')
+  await page.screenshot({ path: join(shots, 'r10-new-review.png') })
+  await waiting.first().click()
+  await expect(page.getByTestId('where')).toHaveText('Reviews in /fixture/repo')
+  // A pasted link picks the PR and its repository; one not on this Mac is cloned first.
+  await page.getByTestId('pr-button').click()
+  await page.getByTestId('pr-search').fill('https://github.com/acme/web/pull/5')
+  await page.locator('[data-testid=pr-list] [data-title="From the link"]').getByTestId('pr-option').click()
+  await expect(page.getByTestId('where')).toHaveText(/^Clones acme\/web first/)
+  await page.getByTestId('pr-button').click()
+  await page.getByTestId('pr-search').fill('pricing')
+  await page.getByTestId('pr-option').first().click()
+  await page.getByTestId('start-review').click()
+  await expect(page.getByTestId('change-title')).toHaveText('Cache the pricing table')
+  await expect(page.getByTestId('crumb')).toHaveText('Cache the pricing table')
+  await expect(page.getByTestId('primary')).toHaveText('Go through findings', { timeout: 5000 })
+  await expect(page.getByTestId('pr-panel').or(page.getByTestId('pr-loading'))).toBeVisible()
+  await expect(page.locator('.card-head').getByTestId('pr-chip')).toHaveText('#31')
+})
+
+test('build cards show their PR too', async () => {
+  await page.getByTestId('nav-build').click()
+  const chip = page.getByTestId('column-in_review').getByTestId('pr-chip')
+  await expect(chip).toHaveText('#42')
+  await page.getByTestId('column-in_review').getByTestId('tile').click()
+  // A click opens the PR tab; ⌘-click opens GitHub.
+  await page.locator('.card-head').getByTestId('pr-chip').click({ modifiers: ['Meta'] })
+  expect((await opened()).at(-1)).toBe('https://github.com/acme/app/pull/42')
+  await page.screenshot({ path: join(shots, 'r11-build-pr-chip.png') })
+})
+
+// A review card splits as a change's does (2026-12-14): Behaviour answers "what does it do for people?", one list
+// and nothing below it, the cases for existing users and the contracts folded into its rows; How it's built answers
+// "how does the code do it, and what does it touch?", starting with What it touches.
+test("a review's Behaviour is one list, and How it's built starts with What it touches", async () => {
+  await page.getByTestId('nav-review').click()
+  await page.getByTestId('tile').filter({ hasText: 'Rewrite the onboarding emails' }).click()
+  await page.getByTestId('tab-read').click()
+  const view = page.getByTestId('read').getByTestId('behaviour')
+  const list = view.getByTestId('what-it-does')
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible({ timeout: 15_000 })
+  for (const gone of ['reference', 'ref-works', 'rule-folds', 'underneath-fold', 'what-it-touches', 'contracts', 'existing'])
+    await expect(view.getByTestId(gone), gone).toHaveCount(0)
+  await expect(view.getByText(/^(How it works|The rules|What changes for existing users|What changed underneath)$/)).toHaveCount(0)
+  // Each row opens in place; who the change reaches is in the rows, not a table of its own.
+  const more = list.getByTestId('show-more')
+  if (await more.count()) await more.click()
+  const closed = list.locator('[data-testid="behaviour-open"][aria-expanded="false"]')
+  while (await closed.count()) await closed.first().click()
+  await expect(list.getByTestId('behaviour-detail').first()).toBeVisible()
+  const around = list.getByTestId('around-line')
+  if (await around.count()) await around.click()
+  await expect(list).toContainText('People mid-series when this ships')
+  await page.screenshot({ path: join(shots, 'r12-review-behaviour-split.png') })
+  // How it's built: what it touches first, the contracts there with their request and response.
+  await page.getByTestId('tab-built').click()
+  const built = page.getByTestId('how-built')
+  await expect(built.locator('section > h3').first()).toHaveText('What it touches')
+  const touches = built.getByTestId('what-it-touches')
+  const fold = touches.getByTestId('underneath-fold')
+  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('show-row').first().click()
+  await expect(touches).toContainText('POST /api/onboarding/preview')
+  await page.screenshot({ path: join(shots, 'r13-review-how-built.png') })
+})

@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""A stand-in for the system `ssh`, for the app's SSH tests: the "remote" machine is this one, so a command runs
+locally and a forward (-L, or -O forward on the shared connection) is a small TCP relay on this Mac. It never reads
+~/.ssh or a real host.
+
+What it understands, as OpenSSH does:
+  ssh -N [-L l:h:p]... -o ControlMaster=auto|yes -o ControlPath=P host   the shared connection (the master); when a
+                                                                         master already answers at P, a client that
+                                                                         waits for it to end
+  ssh -O check|exit|forward|cancel [-L l:h:p] -o ControlPath=P host     a control command to the master at P
+  ssh -o ControlMaster=no -o ControlPath=P host command...              runs `sh -c command` here, only while the
+                                                                         master at P answers
+  ssh host command...                                                    (no ControlPath) runs it here
+
+$FAKE_SSH_DIR (when set) holds:
+  down-<host>     the host is unreachable: connecting fails, and a running master drops (exit 255)
+  calls.log       one line per call (its argv)
+  master-<host>   the pid of the host's master while it runs
+  env-<host>      KEY=VALUE lines: the machine's own environment (its HOME, a PATH of stand-ins), which a command
+                  there runs in instead of this one's, from its HOME, as sshd would
+  password-<host> the machine takes this password, or a key (-i K) whose K.pub is in its HOME's
+                  .ssh/authorized_keys; with BatchMode=yes, or no SSH_ASKPASS, a password is never asked
+  keyonly-<host>  the machine takes only a key in its authorized_keys
+  A connection that rides on a master already up is not asked again, as with OpenSSH.
+$FAKE_SSH_PORTMAP ("8201=54321,9222=54400"): ports that exist only on the "machine"; a forward to 8201 reaches
+this Mac's 54321, while nothing here listens on 8201, so a page that loads proves it went through the forward.
+"""
+import hashlib
+import os
+import select
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+STATE = os.environ.get("FAKE_SSH_DIR") or ""
+
+
+def log(argv):
+    if STATE:
+        with open(os.path.join(STATE, "calls.log"), "a") as f:
+            f.write(" ".join(argv) + "\n")
+
+
+def down(host):
+    return bool(STATE) and os.path.exists(os.path.join(STATE, "down-" + host))
+
+
+def fail(message, code=255):
+    sys.stderr.write(message + "\n")
+    sys.exit(code)
+
+
+def parse(argv):
+    opts, forwards, ctl, flags, rest = {}, [], None, set(), []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if rest or not a.startswith("-"):
+            rest.append(a)
+        elif a == "-o":
+            k, _, v = argv[i + 1].partition("=")
+            opts[k.lower()] = v
+            i += 1
+        elif a == "-S":
+            opts["controlpath"] = argv[i + 1]
+            i += 1
+        elif a == "-O":
+            ctl = argv[i + 1]
+            i += 1
+        elif a == "-L":
+            forwards.append(argv[i + 1])
+            i += 1
+        elif a == "-i":
+            opts.setdefault("identities", []).append(argv[i + 1])
+            i += 1
+        elif a in ("-p", "-l", "-F", "-E", "-W"):
+            i += 1
+        else:
+            flags.update(a[1:])
+        i += 1
+    host = rest[0] if rest else None
+    return opts, forwards, ctl, flags, host, rest[1:]
+
+
+def machine_env(host):
+    """The machine's own environment (env-<host>), or None when it shares this one."""
+    own = os.path.join(STATE, "env-" + host) if STATE else ""
+    if not own or not os.path.exists(own):
+        return None
+    env = {"USER": os.environ.get("USER", "u"), "LANG": "C.UTF-8", "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
+    for line in open(own).read().splitlines():
+        k, _, v = line.partition("=")
+        if k.strip():
+            env[k.strip()] = v
+    return env
+
+
+def authenticate(host, opts):
+    """Signing in, for a machine that asks (password-<host>, keyonly-<host>): a key it knows, else the password."""
+    pw = os.path.join(STATE, "password-" + host) if STATE else ""
+    only = os.path.join(STATE, "keyonly-" + host) if STATE else ""
+    if not (pw and os.path.exists(pw)) and not (only and os.path.exists(only)):
+        return
+    home = (machine_env(host) or {}).get("HOME") or os.path.expanduser("~")
+    try:
+        known = open(os.path.join(home, ".ssh", "authorized_keys")).read().splitlines()
+    except OSError:
+        known = []
+    for key in opts.get("identities", []):
+        try:
+            if open(key + ".pub").read().strip() in known:
+                return
+        except OSError:
+            pass
+    user = host.split("@")[0] if "@" in host else os.environ.get("USER", "u")
+    if os.path.exists(only):
+        fail("%s@%s: Permission denied (publickey)." % (user, host))
+    if opts.get("batchmode", "no").lower() == "yes" or not os.environ.get("SSH_ASKPASS"):
+        fail("%s@%s: Permission denied (publickey,password)." % (user, host))
+    given = subprocess.run([os.environ["SSH_ASKPASS"], "%s@%s's password: " % (user, host)], capture_output=True,
+                           text=True).stdout.rstrip("\n")
+    if given != open(pw).read().strip():
+        fail("Permission denied, please try again.\n%s@%s: Permission denied (publickey,password)." % (user, host))
+
+
+def control_path(opts, host):
+    p = opts.get("controlpath")
+    if not p or p == "none":
+        return None
+    return p.replace("%C", hashlib.sha1(host.encode()).hexdigest()).replace("%h", host)
+
+
+def ask(path, line, timeout=3.0):
+    """One request to the master at `path`; None when nothing answers there."""
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        s.connect(path)
+        s.sendall((line + "\n").encode())
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        s.close()
+        return data.decode().strip()
+    except OSError:
+        return None
+
+
+# ---------------------------------------------------------------------------------------------- forwards
+
+def split_forward(spec):
+    parts = spec.split(":")
+    if len(parts) == 3:
+        return "127.0.0.1", int(parts[0]), parts[1], int(parts[2])
+    return parts[0], int(parts[1]), parts[2], int(parts[3])
+
+
+def relay(a, b):
+    try:
+        while True:
+            r, _, _ = select.select([a, b], [], [], 1.0)
+            for s in r:
+                data = s.recv(65536)
+                if not data:
+                    return
+                (b if s is a else a).sendall(data)
+    except OSError:
+        pass
+    finally:
+        for s in (a, b):
+            try:
+                s.close()
+            except OSError:
+                pass
+
+
+class Forward:
+    def __init__(self, spec):
+        bind, lport, rhost, rport = split_forward(spec)
+        # The "remote" side is this machine.
+        ports = dict(p.split("=") for p in os.environ.get("FAKE_SSH_PORTMAP", "").split(",") if "=" in p)
+        self.target = ("127.0.0.1" if rhost in ("localhost", "127.0.0.1") else rhost, int(ports.get(str(rport), rport)))
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", lport))  # raises when the port is taken, as ssh refuses the forward
+        self.sock.listen(64)
+        self.closed = False
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while not self.closed:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            try:
+                t = socket.create_connection(self.target, timeout=5)
+            except OSError:
+                c.close()
+                continue
+            threading.Thread(target=relay, args=(c, t), daemon=True).start()
+
+    def close(self):
+        self.closed = True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------------------------- the master
+
+def master(host, path, forwards):
+    if down(host):
+        fail("ssh: connect to host %s port 22: Connection refused" % host)
+    if os.path.exists(path):
+        if ask(path, "check") == "ok":
+            # ControlMaster=auto with a master already there: a client of it, until it ends.
+            while ask(path, "check") == "ok":
+                time.sleep(0.3)
+            fail("Shared connection to %s closed." % host)
+        os.unlink(path)
+    active = {}
+    try:
+        for spec in forwards:
+            active[spec] = Forward(spec)
+    except OSError as e:
+        fail("bind [127.0.0.1]: %s\nCould not request local forwarding." % e)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    srv.listen(16)
+    srv.settimeout(0.2)
+    pidfile = os.path.join(STATE, "master-" + host) if STATE else None
+    if pidfile:
+        with open(pidfile, "w") as f:
+            f.write(str(os.getpid()))
+    stop = {"now": False, "code": 0}
+
+    def end(*_):
+        stop["now"] = True
+    signal.signal(signal.SIGTERM, end)
+    signal.signal(signal.SIGINT, end)
+    try:
+        while not stop["now"]:
+            if down(host):
+                sys.stderr.write("Connection to %s closed by remote host.\n" % host)
+                stop.update(now=True, code=255)
+                break
+            try:
+                c, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            c.settimeout(2)
+            try:
+                line = c.recv(4096).decode().strip()
+            except OSError:
+                c.close()
+                continue
+            cmd, _, arg = line.partition(" ")
+            if cmd == "check":
+                answer = "ok"
+            elif cmd == "exit":
+                answer, stop["now"] = "ok", True
+            elif cmd == "forward":
+                try:
+                    if arg not in active:
+                        active[arg] = Forward(arg)
+                    answer = "ok"
+                except OSError as e:
+                    answer = "err bind: %s" % e
+            elif cmd == "cancel":
+                f = active.pop(arg, None)
+                if f:
+                    f.close()
+                answer = "ok" if f else "err no such forward"
+            else:
+                answer = "err unknown"
+            try:
+                c.sendall((answer + "\n").encode())
+            finally:
+                c.close()
+    finally:
+        for f in active.values():
+            f.close()
+        srv.close()
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        if pidfile:
+            try:
+                os.unlink(pidfile)
+            except OSError:
+                pass
+    sys.exit(stop["code"])
+
+
+def main():
+    argv = sys.argv[1:]
+    log(argv)
+    opts, forwards, ctl, flags, host, command = parse(argv)
+    if not host:
+        fail("usage: ssh [options] host [command]")
+    path = control_path(opts, host)
+    if ctl:
+        if not path:
+            fail("No ControlPath specified for \"-O\" command")
+        verb = {"check": "check", "exit": "exit", "forward": "forward", "cancel": "cancel"}.get(ctl)
+        if not verb:
+            fail("Invalid multiplex command.")
+        answer = ask(path, verb + (" " + forwards[0] if verb in ("forward", "cancel") and forwards else ""))
+        if answer is None:
+            fail("Control socket connect(%s): No such file or directory" % path)
+        if answer != "ok":
+            fail(answer[4:] if answer.startswith("err ") else answer)
+        if verb == "check":
+            sys.stderr.write("Master running (pid=%s)\r\n" % os.getpid())
+        return 0
+    riding = bool(path) and ask(path, "check") == "ok"
+    if not riding and not down(host):
+        authenticate(host, opts)
+    if "N" in flags:
+        if path and opts.get("controlmaster", "no") in ("yes", "auto", "autoask"):
+            master(host, path, forwards)
+        # A plain forward, no shared connection.
+        if down(host):
+            fail("ssh: connect to host %s port 22: Connection refused" % host)
+        active = [Forward(spec) for spec in forwards]
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        while not down(host):
+            time.sleep(0.2)
+        for f in active:
+            f.close()
+        fail("Connection to %s closed by remote host." % host)
+    if down(host):
+        fail("ssh: connect to host %s port 22: Connection refused" % host)
+    if path and opts.get("controlmaster", "no") == "no" and ask(path, "check") != "ok":
+        fail("Control socket connect(%s): No such file or directory" % path)
+    env = machine_env(host)
+    cwd = env.get("HOME") if env else None
+    return subprocess.call(["/bin/sh", "-c", " ".join(command)] if command else ["/bin/sh"], env=env, cwd=cwd)
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

@@ -1,0 +1,2916 @@
+# Milestone 1 design: the engine interface and the app
+
+How the app drives flow. `engine.md` describes what exists; this file describes what we add. Decisions here
+are also listed in `../PLAN.md`'s decisions table. Change this file when the design changes, so it stays
+true.
+
+## Principles
+
+- **flow stays the engine.** All prompts, stage logic, freshness and decisions stay in `bin/flow` and the
+  skills. The app never builds a prompt or decides what is stale; it asks flow.
+- **Data, not text.** Anything the app shows comes from JSON flow writes or returns, never from parsing
+  printed output. Where flow itself parses Markdown today, we move that data into the JSON blocks (keeping a
+  fallback for old task folders).
+- **The CLI does not change.** Every new behavior is behind a new flag, a new subcommand, or an
+  environment variable the app's service sets. Terminal behavior stays the default. No Node on the CLI
+  path; `install.sh` links the same things; app build output is gitignored so `flow update` still works.
+- **Any Mac.** No paths, ports or tools assumed from one machine. The app finds flow, reads its settings
+  through flow, and shows plainly what a machine is missing (from `flow doctor --json`).
+- **Local only for now.** The app talks to a service on 127.0.0.1 with a token. No SSH, no remote hosts in
+  milestone 1. (The token-on-loopback design happens to be what a later SSH forward would carry, but we
+  build nothing for it now.)
+- **Intuitive first.** Cards with one obvious next button, conversations where they are needed, decisions
+  as decisions with their options. Code behind a click.
+- **Behaviour, not diffs (section 17).** The user is a behaviour engineer. Agents do the line-by-line work,
+  both writing and reviewing. Every screen helps a person judge how the system behaves, how its parts touch,
+  and which decisions were made. File lists, line counts and diffs never lead; they sit behind "View changes".
+
+## 1. Structured state and events (engine)
+
+### events.jsonl
+
+Every task folder gets `events.jsonl`, append-only, one JSON object per line:
+
+```json
+{"seq": 12, "at": "2026-12-11T21:39:19", "type": "stage", "stage": "review-security", "status": "done", "was": "running"}
+{"seq": 13, "at": "...", "type": "needs_you", "code": "high_findings", "message": "...", "keys": ["BUG-1@a1b2c3"]}
+{"seq": 14, "at": "...", "type": "ready", "message": "..."}
+{"seq": 15, "at": "...", "type": "command", "command": "run", "status": "exit", "code": 0}
+```
+
+- `stage` events come from `Task.save()`: it diffs each stage's status against what this process last
+  loaded, so every stage change anywhere in flow is covered without touching each call site.
+- `needs_you`, `ready`, `done`, `notice` come from `notify()`, which takes the task, a kind and a
+  machine-readable `code` (plus data such as finding `keys`, `scenarios`, `url`), and from a few stops that
+  print without notifying. Codes as built (E1):
+  - `needs_you`: `open_decisions` (`decisions`), `plan_revise`, `implement_blocked`, `high_findings`
+    (`keys`; from the run's end and from `flow finish`/`flow pr` refusing), `rework_alarm`,
+    `fix_check_findings` (`count`), `verify_failed`, `test_needs_you` (`scenarios`), `merge_check` (`count`).
+  - `ready`: `plan_ready`, `ready_to_test`, `ready_to_commit` (autopilot off), `review_done`.
+  - `done`: `pr_opened` (`url`), `pr_pushed` (`url`).
+  - `notice`: `fix_check_clean`, `fix_check_findings`, `test_handoff`, `merge_check_clean`, `merge_check_failed`.
+- `command` start/exit events come from `main()` for commands that change something (`EVENT_COMMANDS`; not
+  `status`, `logs`, `findings`), with `code`, and `error` on a `FlowError` (code 1) or Ctrl+C (130).
+- Appends take their own lock (`.events.lock`); `seq` counts up from 1 per folder. A write that fails is
+  dropped and never fails the command.
+
+### flow status --json
+
+A read-only snapshot computed by flow (never starts an agent), one JSON object:
+
+- `task`: name, folder, kind, title, ticket/request, branch, worktree, created.
+- `stages`: ordered list `{name, label, status, fresh, info...}` where `status` already folds in stale.
+- `next`: `{action, why}` from `next_action()`, with `state` and `stopped` for the Next panel (section 24):
+  - `state`: `running` (Flow works; nothing needed), `needs_you`, `ready` (the next step is the person's to start), or
+    `stopped`.
+  - `stopped`: `{command, why, error, action}` when the last command stopped before it finished, else null. `why` is
+    `interrupted` (its process ended part-way) or `failed` (it ended on an error). `action` starts it again.
+- `phase`: the card's column, derived in flow: `planning | approved | building | needs_you |
+  ready_to_test | discussing | finishing | finished`.
+- `running`: lock holders (`{command, pid}`), so the app knows a run is live.
+- `needs_you`: the current stops as `{code, title, detail, action}` (action is what the app offers:
+  `answer_decisions`, `discuss`, `revise_plan`, `test_handoff`, ...).
+- `plan`: title, open decisions `{id, question, recommended, answer}`, scenarios, the plan review
+  `{verdict, round, findings[]}`, and responses `{id, outcome: changed|kept, text}`.
+- `run`: deviations, gate verdict and retries, the loop's history and ledger, rework alarm.
+- `findings`: `open_findings()` with key, severity, kind, likelihood, impact, title, problem, fix,
+  trigger, file, line, source review; plus `blocking` keys.
+- `test`: scenarios from `test-report.md` with `video` (via `scenario_video`) and screenshots, status,
+  skipped reason, slot URL.
+- `discuss`: points from `discuss-notes.md`.
+- `decisions`: the merged decision list (below).
+- `pr`: url, draft title.
+
+### Decisions as data
+
+`decisions` is built by flow from every source, each item:
+`{id, subject, source, question, answer, reason, at, ref: {file, anchor}, status: current|superseded}`.
+Sources for a build card: plan open decisions, plan review responses, review-fix ledger (deferred,
+rejected, out of scope), deviations, discuss points and thread decisions. `subject` is what a decision is
+about (a plan question id, a finding key, a scenario id), so a later decision on the same subject marks
+the earlier one superseded: newest wins.
+
+To make the sources dependable:
+- `plan-task` writes `recommended` for each open decision and a `plan_review_responses` list
+  (`{"id": "PLAN-1", "outcome": "changed", "text": "..."}`) in plan.md's JSON block. Old plans fall back to
+  parsing the Markdown lines.
+- Finding detail fields keep their Markdown scrape as fallback but reviews may put `problem`, `fix`,
+  `trigger` in the JSON (already allowed by the shape; `report_findings` prefers JSON when present).
+
+Conflict checking (an agent comparing each new decision with the others and the plan) is deferred past
+milestone 1; the data shape leaves room for `conflicts`.
+
+## 2. Sessions without a terminal (engine)
+
+Conversations run turn by turn through the claude CLI in print mode with stream-json, not a long-lived
+process and not the Agent SDK:
+
+```
+flow plan --turn [--message TEXT | --message-file F]     one turn; NDJSON on stdout
+flow plan --done                                         what exiting the session does today
+flow discuss --turn ... / flow discuss --done
+flow thread <finding key> --turn ...                     a conversation about one finding
+flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decision (discuss-notes.md)
+```
+
+- A turn runs `claude -p --session-id <id>` (first turn, with the same prompt `flow plan` builds today) or
+  `claude -p --resume <id> <message>`, with `--output-format stream-json --verbose
+  --include-partial-messages`, the guard settings, and the stage's model. The session id is the same one
+  `state.json` keeps, so a conversation started in the app can be resumed in the terminal and back.
+- flow wraps Claude's events: `{"type": "flow", "event": "turn_start" | "turn_end" | "plan_updated" |
+  "review_started" | "review_done" | ...}` around Claude's own `assistant`/`user`/`result`/`stream_event`
+  lines, and appends everything to `conversations/<kind>-<session>.jsonl` in the task folder, so the app
+  can show history after a restart.
+- **Why per-turn CLI calls:** survives app restarts with nothing to babysit, resumes exactly as the
+  terminal does, keeps the CLI path Python-only, and the conversation is the same Claude session either
+  way. Cost: a few seconds of startup per turn, hidden by streaming.
+- `--done` for plan runs today's after-session logic once: validate plan.md, then if no open decisions,
+  Fable's review; on `revise` it starts the next turn itself with the review prompt (what reopening the
+  session does in the terminal) and streams it. Returns the resulting `phase`.
+- `--done` for discuss runs the fixes check (unattended; progress as events).
+- Today's interactive path is refactored to share these helpers so behavior stays identical; the existing
+  tests cover it.
+- One turn at a time per conversation (a lock per session); a second request gets a clear "busy" error.
+
+### Finding threads
+
+- A thread is its own headless Claude session per finding (`threads/<key>.json` holds its session id and
+  status), started with the finding's claim, code location, likelihood and impact, confirmation evidence,
+  and the discuss-change skill's rules, asked for a short prepared take first. Suggested questions are
+  plain turns.
+- Decision buttons call `flow decide`: flow writes the point into `discuss-notes.md` (under the file lock,
+  keeping the agent-written format), which is what settles a finding everywhere in flow today. Own
+  branch: `fix` (recorded as `change`, status `pending`), `drop`, `note` (follow-up), `defer` (`note`).
+- Pending fixes are made by one discuss turn ("make the decided changes"), and `flow discuss --done` runs
+  the fixes check, the same path walk fixes take today. `flow finish` already refuses while a change is
+  pending.
+
+## 3. The service (engine, grows out of flow home)
+
+`flow home serve` keeps its HTML pages and adds a JSON API under `/api/`.
+
+- Binds 127.0.0.1 only (already). Every `/api/` request needs `Authorization: Bearer <token>`; the token
+  is random, kept in flow's state folder with mode 0600, created by `flow home start`, and printed by
+  `flow home start --json` (`{"port", "token", "version"}`). A custom header means browsers cannot call it
+  cross-site (no CORS preflight is answered), and the server also rejects a Host other than
+  127.0.0.1/localhost (DNS rebinding).
+- Commands run as subprocesses of the service with cwd = the task's worktree, so the service is a thin
+  layer over the CLI and never duplicates its logic.
+
+| Endpoint | Does |
+|---|---|
+| `GET /api/machine` | flow version, settings paths, work_dir, `flow doctor --json --offline` (cached) |
+| `GET /api/tasks` | every task with its `phase`, title, running, needs-you count (cached by state.json mtime) |
+| `GET /api/tasks/<t>` | `flow status --json` for that task |
+| `GET /api/tasks/<t>/events?after=N` | events after N; long-poll (or SSE) for live updates |
+| `POST /api/cards` | `{repo, description, branch?}`: create branch + worktree, start the plan conversation |
+| `POST /api/tasks/<t>/sessions/<plan\|discuss>/turn` | `{message}`; streams the turn's NDJSON |
+| `POST /api/tasks/<t>/sessions/<kind>/done` | runs `--done`, streams |
+| `GET /api/tasks/<t>/sessions/<kind>` | the transcript |
+| `POST /api/tasks/<t>/threads/<key>/turn`, `.../decide` | finding threads |
+| `POST /api/tasks/<t>/actions/<approve\|run\|test\|finish\|stop>` | starts the command detached (log to `logs/`), returns at once; progress arrives as events. `stop` sends SIGINT to the lock holder, which flow already handles |
+| `GET /api/tasks/<t>/files/<path>` | task files (pages, shots, videos, Markdown), as `/tasks/` serves today |
+| `GET /api/tasks/<t>/diff` | the code, only when asked ("code behind a click") |
+| `GET/POST /api/browser` | the agent browser for the live pane (below) |
+
+`home_version()` adds any new lib module to its hash, so `flow home start` replaces an old server after an
+update.
+
+## 4. Preview and the live browser
+
+- **Preview** is an Electron webview on the slot URL with a persistent partition per slot
+  (`persist:slot-<stack>-<n>`), so the user signs in once and stays signed in. `slotN.localhost` resolves to
+  loopback in Chromium; nothing to proxy on a local Mac.
+- **Live pane:** today the test pass on a Mac runs a headless, isolated Playwright browser nobody can
+  watch. When the app starts a test, the service launches an agent browser it owns (Google Chrome when
+  installed, else Playwright's Chromium) headless with a free `--remote-debugging-port` and its own profile
+  under flow's cache, and runs flow with `FLOW_BROWSER=cdp-local FLOW_CDP_ENDPOINT=<that endpoint>` (new
+  env overrides; unset, the CLI behaves as today). The test pass then works in its own tab there, video
+  included (the cdp path already records).
+- The app's main process connects to the same CDP endpoint, screencasts the active page
+  (`Page.startScreencast`) into the pane and, on **Take over**, forwards mouse and keyboard
+  (`Input.dispatch*`); **Hand back** stops forwarding. Same browser, same profile: still signed in.
+
+## 5. The app
+
+- `app/`: electron-vite, React, TypeScript, its own `package.json`; `node_modules/` and build output
+  gitignored. Main process: finds flow (the user's login shell PATH, since apps opened from Finder don't
+  inherit it; else asks for the flow checkout), starts the service with `flow home start --json`, keeps the
+  token, proxies API calls and streams over IPC (the renderer never sees the token), and runs the CDP
+  client for the live pane. Renderer: React, no Node access (context isolation).
+- Screens:
+  - **Machine** (first run and on demand): doctor items grouped, each failure with its fix. Status only.
+  - **Board:** changes in columns Planning, Building, Discussion, In review (section 24). "New change": pick a
+    repository (remembered), describe the change, optional branch name.
+  - **Card:** a stage strip and one primary button for the phase (Approve, Stop, Discuss, Finish, Open PR);
+    panels: Conversation, Plan, Decisions, Evidence (test report scenarios with videos and screenshots),
+    Findings (threads), Preview, Live browser, Activity (events as progress), Code (diff, behind a click).
+  - Needs-you stops render as a decision card with its options, linked to where it is answered.
+- New worktrees go in `<repo parent>/<repo name>-worktrees/<branch>` (visible, beside the repository, no
+  machine-specific root), on a new branch named from the description (editable). Recorded in PLAN.md.
+- App tests: vitest for pure logic (phase mapping, decision merging, event reduction) and a Playwright
+  `_electron` smoke test that drives the built app against the real service and flow with the stand-in
+  agents from `tests/fake_agent.py` and a throwaway HOME.
+- Packaging: electron-builder to an unsigned `.app` (`npm run package`); `npm run package:signed` signs it with the
+  keychain's Developer ID Application certificate under the hardened runtime (only V8's two entitlements), has Apple
+  notarize it with the person's own notary login, staples it and zips it per arch, so another Mac opens it like any
+  downloaded app (app/README.md).
+
+## 6. Review cards
+
+Added 2026-12-11. Same principles: flow computes, the app shows.
+
+### `flow status --json` for a review task
+
+The common part as for builds, plus:
+
+- `phase`: `reviewing | triage | ready_to_read | comments | waiting_on_author | round` (a new round is
+  waiting or running), or `needs_you` for a stop.
+- `pr`: `{url, number, title, author, owner, repo, base, head, state}` from `state.review.pr`.
+- `findings`: every current finding (confirmed or unsure) with key, id, review, severity, title, problem,
+  consequence, trigger, fix, file, line, `kind` (`judgment | defect | cleanup`), `unsure`, likelihood and
+  impact with reasons, also-found-by; plus `folded` (duplicates, already raised, not worth raising, with
+  reasons) and `stale`.
+- `triage`: `groups` in triage's order: `judgment` (one at a time), `defect` (checked list, grouped by
+  likelihood, serious first), `cleanup` and `unsure` (pick lists), each a list of finding keys; `decisions`
+  from triage-notes.md (`{id, key, decision: comment|drop|ask, note, reason, file, line}`); `complete`.
+- `comments`: drafts from review-comments.md (`{n, ids, file, line, body, posted}`), `posted` keys, whether
+  the PR moved past the triaged commit.
+- `followup`: rounds (`{n, at, commits, needs}`) and `points` from followup/ledger.json (`{id, body, file,
+  line, raised, status: open|addressed|partly|pushed-back|reopened, history}`), and whether the author pushed
+  since the last round.
+- `pages`: walkthrough.html, test-report.html, followup/round-N.html when present; `test` as for builds.
+- `decisions`: triage decisions, discuss points (comment/ask/change), follow-up verdicts, newest wins.
+
+### Actions and sessions
+
+| Action | Engine |
+|---|---|
+| Start a review | `POST /api/reviews {repo, pr}`: worktree for the PR's branch, then `flow review <pr> --yes` detached |
+| PRs waiting on you | `GET /api/reviews/waiting`: `gh pr list --search "review-requested:@me"` per repository the app knows |
+| The inbox | `GET /api/reviews/inbox[?fresh=1][&after=<seq>&wait=<s>]`, `GET …/inbox/<owner>/<name>/<n>` (preview), `POST …/<n>/hide`, `POST …/<n>/start {machine?}` (below) |
+| Triage decision | `flow decide <key> comment\|drop\|ask --note TEXT` on a review task writes triage-notes.md (under the lock) |
+| Batch decisions | `flow decide --batch` with a JSON list (clear defects list, pick lists) |
+| Finding thread | `flow thread <key> --turn` as for builds, with the triage-findings skill's rules |
+| Edit a draft | `PUT /api/tasks/<t>/comments/<n> {body}` rewrites that draft in review-comments.md |
+| Draft comments | `flow comments --draft-only` (new flag: drafts without the confirm-and-post prompt); the app starts it by itself (below) |
+| Post review | `flow comments --yes` (new flag: posts what is drafted, no prompt) |
+| Follow-up | `flow followup` detached; progress as events |
+
+`flow comments` and `flow triage` stay interactive in the terminal; the new flags only skip prompts.
+
+**Flow drafts, the person confirms.** Once triage is applied, the card starts drafting by itself:
+the Comments tab says "Drafting 3 comments… about 1 min left" over a progress bar (`working.command` is
+`draft-comments`), where the drafts then appear to read, edit, or hold back. Nothing is posted until Post review's one
+confirm, which lists exactly what goes to GitHub. When triage changes after drafting, status marks the drafts whose
+decision changed or went (`drafts[].stale`) and the card drafts again only those: the drafts file keeps what each
+decision said when its draft was written (`sources`), so the others stay as they are, with the person's edits, and a
+redrafted one keeps its place. The other reviewers' comments on the PR changing still redrafts all. The top bar's
+Draft again is for a draft that did not finish, and posting waits for it.
+
+**Whose code Flow runs: trusted authors only.** Flow runs a PR's code (the test pass, its app in a
+slot, Try it, setting up how it runs) only when GitHub lists the PR's author as the repository's owner, a member or a
+collaborator (`author_association`; every PR on a card across repositories counts). Anyone else's PR, or one whose
+author GitHub cannot say, is reviewed by reading the code: its test pass is skipped as `untrusted_author`, the Next
+panel says why in one line ("priya isn't a member of this repository, so Flow hasn't run their code"), and Evidence
+has the one button, Run their code (`flow review --run-code`, the `run-code` action). The person allows it once for
+that PR: the test pass runs then, and after each later push of the author's by itself. Until then its reviews only
+read (Claude under permission rules, Codex without the config.toml that would trust the PR's own); a trusted PR's keep
+every tool they use. `run_code` in the status says which (lib/flowtrust.py). Build cards are unchanged.
+
+### The inbox: every PR waiting on you
+
+Every PR assigned to the person shows up on the Review board by itself, so nobody adds them one by one. No worktree
+is made until the person starts work on one.
+
+- **What is in it.** Every open PR on GitHub (not only the repositories the app knows) where your review is asked,
+  directly or through a team, or that is assigned to you. Flow home reads it with one GraphQL query through `gh`
+  (`lib/flowinbox.py`); nothing is cloned, fetched or checked out, and nothing is written to GitHub. The answer is
+  kept and asked again every 3 minutes in the background. Shapes: `docs/shapes-review-inbox.md`.
+- **The board.** "Waiting for you" is the Review board's first column. A tile shows the repository and number, the
+  title, who opened it and why it is yours ("asked you", "asked Frontend", "assigned to you"), its size, its
+  checks, how long it has waited, and "Re-requested" when you reviewed it before the author's last push and were
+  asked again. The sidebar's Review count is the Your turn column plus these. A new PR shows without the board
+  polling GitHub: the app's request waits on flow home (`?after=<seq>&wait=50`), which answers when one arrives.
+- **The preview.** A tile opens a light preview in the card frame, read from GitHub only. Nothing is read with AI
+  until the person asks, so no tokens are spent on a PR they may not take on: the
+  preview opens on one quiet **Read what it changes** button. Clicked, it becomes **What it
+  changes**, marked "From the diff, before the review" so it is not taken for the walkthrough: two to four plain
+  sentences on what the PR changes in behaviour, then what it changes underneath (Database, API, Config and env,
+  Permissions, Dependencies), each one "None" when untouched. One read before shows at once. Then the description, the areas of code it touches
+  (files grouped two folders deep, most changed first) with the files behind "Files (n)", the checks, the reviewers
+  and how much has been said. One clear **Start review** (Enter starts it too) and **Not for me**.
+- **The glance** behind What it changes is a cheap, read-only Claude run (`skills/glance-pr`, `claude_models`
+  `glance-pr`: Sonnet at low effort) on the description and the diff, which flow reads through `gh api` (the diff
+  media type, 200 KB at most; never a clone). Flow finds the underneath areas itself from the paths and lines
+  (migrations, route definitions, environment variables, permission checks, dependency manifests) and the skill
+  corrects and words them. It is kept per head commit and made only when the person asks (`GET .../glance?start=1`;
+  without `start` the route gives one already made, or `none`). Nothing is glanced ahead in the background. A tile
+  whose PR was read shows **DB** or **API** when it changes the database or the API.
+- **Start review** makes the card as New review does (`start_review`), cloning the repository into the clones folder
+  first when it is not on this Mac, as New card does; with other machines it runs where placement picks (Runs on:
+  Auto). The tile says "Starting review" until the card exists, then the card takes its place and the PR leaves the
+  column.
+- **Not for me** hides the PR on this Mac only; it comes back when your review is asked again after that.
+- **Leaving.** A PR leaves when it is closed or merged, when you are no longer asked or assigned, or when its card
+  exists (on any machine).
+- **Signed out.** One quiet line in the column, "Sign in to GitHub to see the PRs waiting for you", with `gh auth
+  login` to copy. An organization whose single sign-on gh has not passed is named with a link to sign in there (no
+  command can do it); its PRs still show with their titles, marked "Needs single sign-on", and the rest shows as
+  usual. The column shows these lines even with no review cards yet. Flow never signs in for you.
+- **Several machines.** The inbox is per person, so the boards show this Mac's once however many machines they merge.
+- **PRs you reviewed before.** A PR you reviewed whose author has since pushed new commits stays in the inbox.
+  Once you submit a review GitHub drops your
+  review request, so `review-requested:@me` loses the PR. The query also searches `reviewed-by:@me -author:@me` (50
+  at most) and decides whose turn each PR is: **yours** when your review is asked, when it is assigned and you have
+  never reviewed it, or when the author pushed since your latest review (the commits after the one you reviewed, or,
+  after a force-push, those committed since you submitted); else **the author's**. Yours shows in Waiting for you with
+  "2 new commits since your review" and why ("you asked for changes", "you approved", "you commented", "you started a
+  review" for one never submitted), aged from the push; the author's shows in Waiting on author beside the review
+  cards there, and does not count in the sidebar. A push brings back a PR hidden with Not for me,
+  and moves `seq` as a new PR does. A review card already follows its own PR (`round`).
+- **An organization that hides its PRs (single sign-on).** When gh's token is not allowed into an organization that
+  uses SAML single sign-on, GitHub's search answers as usual (200, no `X-GitHub-SSO` header) and only leaves that
+  organization's private PRs out, so the board cannot tell they are missing. Flow asks each of your organizations
+  directly (`gh api -i orgs/<org>/repos`, whose 403 carries `X-GitHub-SSO: required; url=...`; open ones are asked
+  again after 30 minutes, closed ones at every refresh) and shows **one banner over the Review board**: "Acme
+  hides its pull requests from Flow until you allow it." with **Authorize**, GitHub's own page for this token, opened
+  in the browser. Coming back to Flow asks GitHub again. A PR search still lists keeps its tile note.
+
+### Engine work items
+
+| # | Item | Done when |
+|---|---|---|
+| R1 | review view in `flow status --json` (phase, pr, findings with kind/groups, triage, comments, followup, pages, decisions) | snapshot matches a stand-in review at each phase; tests |
+| R2 | `flow decide` for triage (single and batch), comment draft edits, `comments --draft-only` / `--yes`, review endpoints in the service | a review goes from triage to posted comments without a TTY; tests |
+| A6 | Review board and card: start from link or waiting list, triage groups, threads, ready to read, comments editor, Post review, follow-up statuses | on fixtures, then the real service |
+
+## 7. The PR, one click away
+
+Whenever a task has a GitHub PR (opened by `flow finish`/`flow pr`, by hand, or the PR under review), the
+app shows it and opens it on a click.
+
+- Engine: `flow status --json` and every `/api/tasks` summary carry `pr: {url, number, title, state:
+  open|draft|merged|closed, source: flow|github}`. For a build task without `stages.pr`, the service looks up
+  the branch's PR with `gh pr view <branch> --json url,number,title,state,isDraft` (per worktree, so the right
+  repository), caches it with a timestamp in the service's cache (not state.json), refreshes it every few
+  minutes and on demand, and treats "no PR" as a cached answer too. `flow status --json` itself stays
+  offline: it reports `stages.pr` and the cached lookup when one exists.
+- Review tasks: `pr` from `state.review.pr`; posted comments carry their GitHub URL (`html_url` from the
+  posted review, or the thread URL), follow-up points their thread URL, findings a link to the PR's code at
+  `file:line` (the same links the walkthrough builds).
+- App: a PR chip (`#123`, state color, external-link mark) on board tiles and in the card header; clicking
+  opens it in the default browser through the main process, which only opens `https://github.com/` URLs.
+  Posted comments, follow-up points and findings link out the same way.
+
+## 8. As built (bb0cc9f): where the engine differs from sections 1 to 7
+
+Read this before trusting the shapes above. The engine track's report, 2026-12-12.
+
+- **`pr`** is `{url, number, title, state, source, checked, head_sha}` in `flow status --json` and every
+  `/api/tasks` summary (summaries used to give a bare URL). Reviews add `author, owner, repo, base, head`.
+  The service's GitHub lookup is cached in `<task>/.pr.json` for 5 minutes (including "no PR");
+  `flow status --json` reads that cache and never goes online. `POST …/pr/refresh` forces it.
+- **`/api/tasks`** lists every task kind and adds `stages: [{name, status}]`, `progress: {done, total}`.
+- **Build status** adds `slot: {number, url, running}` (from `flow stack ls`, never starts a slot).
+- **Fix decisions are pending changes.** `flow decide <key> fix` keeps the finding open (finish still waits)
+  until a discussion turn makes it. New stop `fixes_pending` (action discuss); open findings add `thread`
+  and `pending_fix`; decisions can carry `pending: true`. App-run fix checks never open a terminal; leftovers
+  go to `state.fix_check_report` and the stream's `done` line. The app's end-session button says **Done**.
+- **Review status:** `triage.groups` is `[{name, keys}]` (judgment, defect, cleanup, unsure; defect adds
+  `by_likelihood`), plus `started`, `undecided`; triage decisions carry `key`, `verdict`. `comments` is
+  `{drafts: [{n, ids, file, line, body, posted, url, link}], posted: [...], posted_keys, to_draft, pr_moved}`.
+  `followup.rounds` is `[{n, at, from, to, needs}]`; points have `thread_url` (always null for now) and
+  `link`; followup has `author_pushed`. `pages` is `[{name, href}]`. `findings` is `{open, folded, stale,
+  error}`. Phase `ready_to_read` covers both "triage not started" and "nothing to post". Review stops:
+  `review_failed`, `test_needs_you`, `pr_moved`.
+- **Review decisions:** `flow decide <key> comment|drop|ask` writes `triage-notes.md` under the triage lock
+  and marks triage done when every finding is decided. `flow thread <key>` on a review offers Comment, Ask,
+  Drop and runs with editing tools disabled.
+- **API additions:** `POST /api/reviews {repo, pr}` → 202 with `worktree` (match the task by worktree in
+  `/api/tasks`; the name is known only after checkout); `GET /api/reviews/waiting`; `POST …/decisions`
+  (single or `{batch}`); `PUT …/comments/<n>`; actions `draft-comments`, `post-comments`, `followup`;
+  `GET/POST /api/browser`; `GET …/diff`. Streams end in `exit {code, error, log}`; `POST /api/cards` streams
+  `card_created` … `card_ready {task}`.
+- **CLI additions:** `flow decide` (visible); `flow plan|discuss --turn|--done`, `flow thread`,
+  `flow diff --json` (hidden); `flow comments --draft-only|--yes|--set N --body-file F`; env `FLOW_APP_TASK`,
+  `FLOW_BROWSER`, `FLOW_CDP_ENDPOINT`. Transcripts: `conversations/<kind>-<session>.jsonl`.
+- **Stand-in media:** the fake agent writes real PNG screenshots; `FAKE_REAL_MEDIA=1` adds a 2-second webm.
+- **Open:** follow-up points lack their GitHub thread link (the ledger must save the matched thread); PR
+  lookup refreshes only on request when the cache is stale (no timer); `flow home stop` leaves the agent
+  browser running; root `README.md`/`REFERENCE.md` don't yet mention `flow decide`, `--draft-only`, `--yes`.
+
+## 9. Setting up a Mac in the app
+
+Everything `setup-machine.sh`, `install.sh`, the sign-ins and `flow doctor` do happens in
+the app, easily and plainly. The app opens on a **Set up this Mac** screen whenever flow is missing or a required check is
+not green (never on demo data: demo data is a developer flag, `FLOW_APP_DEMO=1`, and the e2e tests), and returns to it from the Machine screen. Each step shows what it is, why flow needs it, and one
+button; output streams under a "Details" disclosure, never as the main view. The only prompts not drawn by
+the app are Apple's own (the Command Line Tools installer, the admin password dialog).
+
+Another machine sets itself up from the same definition, over SSH (section 13).
+
+### Order (each step can be skipped once green; the app re-runs doctor after each)
+
+| # | Step | How the app does it |
+|---|---|---|
+| 0 | Command Line Tools (git, python3; on a bare Mac `/usr/bin/python3` is only a stub) | `xcode-select -p`; if missing, `xcode-select --install` (Apple's dialog), poll until present. Runs in the app's main process: flow cannot run yet. |
+| 1 | Flow itself | **Bundled in the app.** Flow is never a separate download, and there is no setup step. Flow.app carries the engine (`bin/`, `lib/`, `skills/`, `scripts/`, `shared/`, `hooks/`, `browser/`, `install.sh`, `config.defaults.json`, `config.example.json`) in `Contents/Resources/flow`, at the commit the app was built from. On launch the app copies it to `~/Library/Application Support/Flow/engine/<commit>` when that copy is missing (the bundle is read-only and may move) and runs that copy. The engine there has a `.bundled` marker: `flow update`/autoupdate say "updated with the app", doctor's update checks pass. The terminal `flow` and skills: "Finish installing Flow" links them to that copy, unless `~/bin/flow` already links to a git checkout (a developer Mac), which it leaves alone and says so. |
+| 2 | Tools (Homebrew, Node, gh, ffmpeg, tmux, rsync, Codex CLI, Claude Code, Playwright ffmpeg) | `setup-machine.sh --only <step> --json` per missing item (S2). Homebrew needs an admin password: run with `NONINTERACTIVE=1` and `SUDO_ASKPASS` set to a helper the app ships that shows macOS's own password dialog (`osascript … with hidden answer`); the password never reaches the app's renderer or disk. |
+| 3 | Link flow | `install.sh` (same links as the CLI path; no change to what it links). |
+| 4 | Containers | If Docker Desktop or OrbStack is installed, start it (`open -a …`) and wait for `docker info`. If neither, offer OrbStack (flow's recommendation on a Mac) and install it. Never switch an existing runtime without asking. |
+| 5 | GitHub | `gh auth login --web -h github.com -p https`: parse the one-time code from its output, show it large with Copy, open github.com/login/device with `shell.openExternal`, wait for exit. |
+| 6 | Codex, Claude | `codex login` (browser hand-off, local callback). Claude Code: verify a non-interactive login exists (`claude auth login` or `claude setup-token`); if it needs a TTY, the app runs it in a pty and shows only the URL and code. To verify in A7. |
+| 7 | Git identity | A form (name, email), prefilled from `gh api user` once signed in; writes `git config --global`. |
+| 8 | Settings and the rest | Remaining doctor items with a machine fix get a button (S1); the rest show doctor's message and fix text. The private folder: "Start with defaults" (creates it from `config.example.json`) or "Copy from another machine" (later, needs remote hosts). |
+
+Done when `flow doctor --json` has no `fail` and no `warn` in the required areas (tools, install, docker,
+GitHub/Claude/Codex sign-ins); warnings elsewhere stay visible on the Machine screen but do not block.
+
+### Engine work
+
+- **S1 doctor items as data.** Each item gains a stable `id` (e.g. `tool.codex`, `signin.gh`, `git.identity`,
+  `docker.running`, `install.link`, `settings.folder`) and, where a machine fix exists, `action:
+  {kind: install|signin|command|form|open, step?, argv?}`. Text output unchanged. `flow doctor --json
+  --offline` stays fast (no fetch) for the app's re-checks. Add a `required` flag per item.
+- **S2 setup-machine.sh for a program to drive.** `--only <step>` (repeatable) and `--json` (one line per
+  step: `{step, state: ok|add|done|failed, message}`), `NONINTERACTIVE=1` respected for Homebrew, sudo via
+  `SUDO_ASKPASS` when set. Plain runs print exactly as today; `--dry-run` unchanged. Tests run it with
+  `--dry-run --json` and stand-in `brew`/`npm`.
+- Both keep the CLI path free of Node and keep `install.sh`'s links as they are.
+
+### App work
+
+- **A7 Set up this Mac.** The screen above, driven from the main process (no service needed: the service is
+  flow, which may not exist yet), with a `SetupRunner` that spawns steps, streams lines, and re-runs doctor.
+  Askpass helper bundled in the app's resources. Tests: unit tests with a fake doctor JSON per state, and an
+  e2e that walks the screen with stand-in commands on PATH (`xcode-select`, `brew`, `gh`, `codex`, `claude`,
+  `docker`) from a throwaway HOME. A real Mac is the final proof.
+
+## 10. Look and feel
+
+The app must feel smooth, deliberate and professional: polished and native-feeling, calm, dense and monochrome. Its
+design language is the common shadcn/Tailwind one.
+
+- **Stack:** Tailwind CSS v4 and shadcn-style components (Radix primitives, copied into `app/src/renderer`),
+  lucide icons, the Geist font bundled with the app (SIL OFL; no network fonts). One set of tokens in CSS
+  variables; every screen uses components, not one-off CSS.
+- **Tokens (dark):** background `#0a0a0a`, sidebar and cards `#171717`, muted `#262626`, text `#f0f0f0`,
+  muted text `#acacac`, borders white at 7% (`#ffffff12`), ring `#737373`, radius 10px.
+  **Light:** background `#fff`, text `#0a0a0a`, sidebar `#fafafa`, borders black at 8%. Follow the system
+  theme.
+- **Colour is for state only.** Primary buttons are monochrome (near-white on dark, near-black on light).
+  Colour appears only as small dots and badges: needs you (amber), running (blue), ready (green), failed (red).
+  No blue slabs, no coloured card borders, no dashed boxes.
+- **Density:** 13px body, 12px secondary, 11px labels; 15–16px page titles; 32px rows; 8/12/16 spacing.
+- **Window:** `titleBarStyle: hiddenInset`; traffic lights sit in the sidebar; a 40px draggable top bar holds
+  the page title and its actions. No native title strip.
+- **Sidebar:** icon + label rows (Build, Review), counts as small muted numbers, **This Mac** at the bottom
+  like a settings entry with a status dot when something needs doing. No separate setup page.
+- **This Mac is one page.** Before setup is done, its body *is* the setup checklist (steps inline, the current
+  one expanded); after, the same page shows the grouped checks, folded when fine. Header: one status line and
+  "Check again".
+- **Copy:** labels and placeholders say plainly what goes in the field ("Describe the
+  change", "Search repositories or paste a GitHub link"). No chatty or clever phrasing ("say it the way you would
+  to a colleague"), no jokes, no second-person coaching. A placeholder is a hint, never the only label. Everything
+  else Flow writes for people follows the same base, `skills/writing-rules.md` (2026-12-13): short sentences with one
+  fact each, the active voice, one word per thing from its glossary, and numbers and names as the screen shows them.
+- **Motion:** 120–160ms ease-out on hover, expand and panel changes; skeletons, not "Loading…" text; no layout
+  jumps when data arrives.
+- **No hover-only controls.** Every icon, row action, copy button and mark is always
+  visible. Until hover or focus it is quiet: muted text, or about 55% opacity. Hover and focus make it full
+  strength. Never hide a control with `opacity-0`, `invisible` or `hidden` until `:hover`: a person cannot find
+  what they cannot see, and the hidden control leaves a blank gap.
+- **Nothing persistent covers content (2026-12-13, after the dock chips once pinned at the page's foot hid what was
+  under them).** What stays on screen without being asked for sits beside the page, never over it:
+  the top bar, the sidebar, a pinned panel that moves the page over. An overlay the person opens on purpose (the
+  floating Ask panel, a slide-over sheet, the highlight's Ask pill, a menu) may sit over the page when one step
+  dismisses it: Esc, a click outside or its close button, with focus back where it was.
+- **Done means:** every screen checked in light and dark at 1100px and 1440px, keyboard focus visible, nothing
+  overflows, and the e2e visual checks pass.
+
+## 11. Start a card from a ticket: connections
+
+A common way to start work: paste a ticket, get a worktree and a planning session. The app does the
+same, and **not only for Linear**: another tracker may come later, and some teams use none. So tickets come from **connections**, Linear is the first one, and a card never needs one (a plain
+description stays a first-class way to start).
+
+What already works: `POST /api/cards` makes the branch and worktree (`<repo parent>/<repo>-worktrees/<branch>`).
+What doesn't: a pasted ticket becomes a slug branch (`eng-123`, `https-linear-app-...`), the card is titled
+with the raw ID, and the ticket text reaches Claude only if Claude happens to have that tracker's tools.
+
+- **L1 (engine): ticket sources behind one interface.** `lib/flowtickets.py` defines a source:
+  `name`, `matches(text)` (ID or URL patterns), `fetch(ref)` → a normalised ticket
+  `{source, id, key, title, body, url, branch, state, team, assignee, labels}`, `connected()`,
+  `connect(credentials)`. Sources register in one list; **Linear** is the first (`lib/flowtickets_linear.py`,
+  stdlib urllib, GraphQL). Credentials live in the private folder, one file per source
+  (`~/.config/flow/connections/<source>.json`, mode 600), never in the app, logs, URLs or argv.
+  CLI: `flow ticket <ref> [--json]` (any source), `flow connections [--json]` (each source: connected,
+  account). `flow plan <ref>` and the app's first turn resolve a ref through whichever source matches, write
+  `ticket.md` and put it in the planning prompt; no match, no connection or a failed fetch → exactly today's
+  behaviour. Doctor: one optional item per source, `connection.<source>`. Service: `GET /api/connections`,
+  `POST /api/connections/<source>` (connect: `{key}`), `DELETE` (disconnect),
+  `GET /api/tickets?ref=...`, and `POST /api/cards {repo, ticket}` (branch = the source's branch name, else
+  `<key lowercased>-<title slug>`; card title = ticket title; `ticket: {source, key, title, url, state}` in
+  status). Tests: a stand-in Linear server (`FLOW_LINEAR_API`) and a stand-in second source in the tests
+  only, to prove nothing is Linear-specific outside its module.
+- **Connecting: paste an API key.** Everything stays on the machine, so a pasted key is enough.
+  Connect opens a small field with a link to where the source's key lives; the service validates it (a
+  "who am I" call), stores it, and This Mac shows the connected account. No OAuth in milestone 1.
+- **A10 (app).** This Mac gets a **Connections** group listing every source the engine reports (Linear today),
+  each with Connect (paste a key) / Disconnect and the connected account. New card has one input: paste a ticket from any
+  connected source, or write a description; a recognised ticket shows its title, state and team and the branch
+  Flow will use. Cards show the ticket key as a chip opening the ticket (only that source's https host).
+  Nothing in the app names Linear outside the list the engine returns, apart from its icon.
+
+## 12. The chat
+
+Every conversation in the app (plan, discuss, finding threads, review triage threads) is one chat view, and
+it should feel like a polished native chat, not a log. Built from **AI Elements** (Vercel, Apache-2.0,
+shadcn/Tailwind components copied into `app/src/renderer`, restyled to section 10), with Flow's own adapter.
+Flow stays the owner of sessions; the chat only draws them and sends turns. Agent-agnostic by design (one
+normalised message model), so a Codex thread can use it later; no Codex chat in milestone 1.
+
+### Engine (E8)
+
+- **Attachments.** `POST /api/tasks/<t>/attachments` (raw bytes, `X-Filename`) stores the file under
+  `<task>/attachments/<time>-<name>` and returns `{id, name, kind: image|file, size}`. Turn bodies
+  (`…/sessions/<kind>/turn`, `…/threads/<key>/turn`) take `attachments: [id]`; CLI `--attach FILE`
+  (repeatable). Images (png, jpeg, gif, webp, ≤ 5 MB) go to Claude as **image content blocks** in a
+  stream-json user message (`--input-format stream-json`), so Claude sees them directly; other files are
+  named by path in the text. The transcript records each message's attachments so the app can show them
+  again. Refuse oversized or unknown files with a clear reason.
+- **Stop.** `POST …/sessions/<kind>/stop` (and threads) interrupts the running turn; the stream ends with
+  `exit {code, stopped: true}`; the session survives and the next turn resumes it. The guard and locks are
+  released cleanly.
+- **Full events.** The turn stream passes through text deltas, thinking, every `tool_use` with its name and
+  input, every `tool_result` (ok/error), and the result's duration and usage, unchanged, so the app can fold
+  and describe tool work.
+
+### App (A11)
+
+- **Composer:** grows with its text; Enter sends, Shift+Enter is a new line; paste or drag images and files
+  (thumbnails/chips with remove; images downscaled in the app to ≤ 1568 px long edge before upload); messages
+  sent while Claude works are **queued** (shown as pending chips, sent in order when the turn ends, each
+  removable); **Stop** while a turn runs (Esc too); disabled states that explain themselves in one line.
+- **Transcript:** markdown with highlighted code; each turn's tool work folds into one row ("Worked for 12s ·
+  read 4 files, ran 2 commands, edited 1 file") that opens to the calls, with edits as small diffs; thinking
+  folded; a live status line while working ("Reading calc.js…"); copy on each message; time on hover; your
+  attachments shown as thumbnails that open full size. Smart scroll: follows the stream unless you scrolled
+  up, then a "Jump to latest" pill; a new turn always brings it to the latest. No layout jumps; streaming stays
+  smooth on long transcripts.
+- **A failed turn** says "Claude couldn't answer.", with **Try again** on the latest one (it sends the same message
+  again) and **Details**, never the exit code and the log's path. Details says why in plain words ("Claude stopped
+  before it finished.") and opens the turn's log, with Copy: read from the card's machine through
+  `GET /api/tasks/<t>/files/logs/<name>.log` (the app's route only; the public page still serves no logs). Where the
+  log cannot be read there (a repair's), it says where the log is. Once a later turn has answered, the failure is no
+  longer shown.
+- **Flow touches:** "Plan updated" chip opening the plan; finding keys, decision IDs and scenario IDs in the
+  text become links to their panels; the end-session action is **Done**.
+- **One component** for plan, discuss, finding threads and review threads.
+- **Tests:** adapter unit tests over recorded stream-json (text, thinking, tool use and results, errors,
+  stop); e2e: paste an image → chip → sent → thumbnail in the transcript and the engine received an image
+  block (stand-in agent records it); queue two messages during a turn; Stop mid-turn then continue.
+
+## 13. Other machines, and Flow choosing where work runs (after milestone 1)
+
+Other SSH machines belong in the app, and ideally **Flow decides where each card runs** from load and
+capacity, rather than the person picking a host every time.
+
+**What exists.** `flow machine add <host>` sets a machine up over SSH (tools, sign-ins, flow, autoupdate, the
+private folder and stack data via `flow sync`). Each machine runs flow on its own: a task's worktree, slot
+containers, browser and agent sessions live on the machine where it started. `flow home` is the per-machine
+service; its API is already host-agnostic (token, events with an `after` cursor).
+
+**Placement, not migration.** A card is placed once, when it starts (or when a review starts); it stays on that
+machine, because its worktree, containers, database baseline and Claude sessions live there. Moving a running
+card is out of scope. Claude and Codex run in the cloud, so "load" on a machine means what flow runs locally:
+slot containers (3–5 GB each for a full app), test passes with a browser and video, builds and test suites.
+
+**How the app sees machines.** This Mac's app keeps one SSH connection per machine (multiplexed, as flow's
+`ssh_shared` does), forwards that machine's `flow home` to a local port, reads its token over SSH, and merges
+all machines into one Build board and one Review board; each card shows a small machine label. Preview and the
+live pane go through the same forwards. A laptop that sleeps loses nothing: runs keep going on the machine,
+and the app catches up from `events.jsonl` with its cursor. Machines are added in the app (what
+`flow machine add` does), and listed on a **Machines** page grown from This Mac.
+
+**Choosing a machine ("Auto", the default).**
+- Each machine reports `flow capacity --json`: slots in use and total per repo, free memory, load average,
+  running heavy stages, disk free, doctor status, whether the repo and its stack data are there and fresh.
+- The app (or this Mac's flow, which sees every machine) scores the eligible machines: reachable, doctor
+  green; then most headroom (free memory after the slot's need, fewest running heavy stages), preferring a
+  machine with a warm baseline for that repo, and costing a little (`FOLLOW_COST`) when the repo or its stack
+  data has to follow it there. Ties go to the fastest.
+- **This Mac last.** A laptop cannot run everything. This Mac is where the person
+  works, so it costs `THIS_MAC_COST` (20 of 100 headroom): another machine with about as much room gets the work,
+  and This Mac takes it only with clearly more room, or when it is the only machine.
+- **Quiet.** Another machine should not feel like another computer. Nobody is asked where a change
+  runs. New change, New review and an inbox PR's Start review show only a muted line, "Runs on inference-2",
+  and nothing while Flow is looking; it opens a small menu (Auto, then each machine with "Has room", "No room
+  now" or why not, in plain words) for the person who wants another. New review then starts through the inbox's
+  start route (`POST /api/reviews/inbox/<owner>/<name>/<n>/start {machine, related}`), so its PR is cloned
+  wherever it runs, and it waits on `GET …/start` until it is handed over, showing any error in the dialog. With
+  no other machine it runs here as before. A change's head and
+  its board tile name the machine as a small chip once there is another machine (see "Machines: what runs where").
+- If nothing has room, the change waits in a "Queued" state and starts when a slot frees up, instead of
+  overloading a machine.
+
+**Repos, settings and stack data follow the change.** A machine is never ruled out for lacking a repository or
+a stack's data. Placement says what would follow (`follow: {clone, data}` on each machine), and before the change
+(or a queued one, or an inbox review) is made there, the service runs `flow machine prepare <host> [--data ...]`:
+the private folder goes with `flow sync push --yes --keep-theirs` (a file changed there since the last sync is
+kept), then the data of each stack that is missing there. The machine's own service clones a repository it has
+no checkout of as it makes the change. Only hosts flow syncs with get anything (the app's Set up always syncs;
+`flow machine add --no-sync` opts out). Nothing in it stops the change, and nobody is asked to do it: New
+change's progress line says "Copying your settings" or "Copying acme's data" while it runs, then the clone's
+percent, from the `following` and `clone` lines.
+
+**Trust.**
+- A machine's host key is trusted the first time Flow connects (`StrictHostKeyChecking=accept-new`) and checked
+  every time after; Forget also forgets its host key, so a machine added again under that name is trusted afresh.
+- The `cdp-container` browser (the Linux default) assumes a single-user server: its VNC has no password and its
+  debugging port is on loopback, so anyone else logged in to that machine could drive it.
+
+**Engine work (later):** `flow capacity --json`; a machine registry (from `flow sync` hosts) with
+reachability; the API reached over a forward; `flow machine add` as an API action with streamed progress.
+**App work (later):** SSH connection manager, merged boards with machine labels, placement on New card,
+Machines page, queued state.
+
+### Every machine sets itself up as This Mac does
+
+Connect any machine and it just works: other servers are an extension of the person's own Mac.
+
+**One setup, any machine.** Add a machine and each machine row's **Set up** open the same checklist as section 9's,
+from the same definition (`setupState` in `shared/setup.ts`), with the same Set up, Try again and Details. Its
+commands run there over SSH (`src/main/setup-remote.ts`, a `SetupRunner` whose `exec` goes over the shared
+connection). On a new machine it is part of Add; on a linked one it checks again and opens at what is left, so it
+installs only what is missing. The steps there: the **system packages** (git, Python, curl from the distro; on a
+remote Mac, the Command Line Tools from Software Update, with nobody at its screen), **Flow** (this app's own
+version, sent by `flow machine update`, with This Mac's settings when the machine has none), Developer tools,
+Containers (Docker Engine, then the service started and the docker group joined), GitHub, Codex, Claude, Git
+identity (This Mac's, for that machine's commits). Flow's own update checks are not shown there: its version is
+the Flow step's to keep.
+
+**No SSH by hand.** Add asks only for an address. A new host key is taken the first time it is seen
+(`StrictHostKeyChecking=accept-new`), and never when it changed. A machine that doesn't know this Mac asks for its
+password once: Flow signs in with it (a throwaway askpass, never a command line) and adds its own key,
+`~/.ssh/flow_ed25519`, to the machine's `authorized_keys`; every ssh call after that, the app's and the engine's
+(`identity_options`), offers the person's own keys and then Flow's, so nothing asks again. When that password is
+also the one sudo takes there, the steps that install as root don't ask. A machine that takes only keys shows
+Flow's public key with Copy, to add where it was made. A machine already running Flow joins the list when Add
+reaches it (`flow machines remember`); Forget also removes its host key, so a machine rebuilt under the same name
+can be added again.
+
+**Root.** Installs that need root ask for the password once per setup, unless the user is root or sudo needs no
+password. It goes to sudo on ssh's stdin and through a throwaway `SUDO_ASKPASS` there; it is never stored or
+logged, and is forgotten when the dialog closes.
+
+**Sign-ins there, from the app.** GitHub's device code, Codex's device sign-in (`codex login --device-auth`) and
+Claude's page-and-paste show in the step with Copy and the time left; the device page opens on This Mac. The person
+signs in; Flow never signs in for anyone. Connections' "Not signed in on mini" has **Sign in**, which opens that
+machine's Set up at that sign-in; a tool missing there has **Set up**. On This Mac, an account setup doesn't need
+that is signed out gets **Sign in** on its row (QA L10).
+
+**Plain words.** Why a machine can't be reached is one sentence ("Can't reach build-box. Is it on and on this
+network?"); what ssh said is under Details. Nothing on the Machines page or in Set up asks the person to run a
+command, and Repair points at the app's Sign in and Set up instead of a terminal.
+
+**Systems.** `setup-machine.sh` sets up macOS, Debian and Ubuntu (apt), and Fedora, RHEL (and Rocky, AlmaLinux,
+CentOS Stream) and Amazon Linux 2023 (dnf; Docker from Docker's repository, or Amazon Linux's own docker with the
+compose plugin), on x86_64 and arm64. Anything else stops at once with one line naming what is supported.
+
+Demo data never connects; the e2e tests reach stand-in machines through a stand-in ssh
+(`tests/helpers/fake-remote.mts`, `tests/e2e/remote-standins`). Shots: `docs/ux/machines-add-*.png`,
+`machines-setup-*.png`.
+
+### Machines: what runs where
+
+Once there are several machines, the person can see which machine runs each build and review, from Build, from
+Review and from the list of machines, and so understand the load.
+
+**Machines, always.** The sidebar's last row is **Machines** (a server icon), never "This Mac"; ⌘, and ⌘K go there.
+"This Mac" stays the name of the local machine wherever a machine is named. Beside the row, a small dot and count
+say how many machines need a look: one not set up, one that can't be reached, or one with something to fix (red when
+any has something to fix). This Mac's optional checks never count: "worth a look" stays on its page.
+
+**The list.** The Machines page is one list, This Mac first, then every linked machine. A row is the machine's name
+(laptop icon for This Mac, server for the others), its status in a word or two (Ready, Needs setup, Not reachable,
+N to fix, N worth a look), its one thing to do when it has one (Set up, or Repair), then what it runs now,
+"Building: Rate limit the login endpoint · Reviewing: PR #12", each card a link that opens it (a few of each, then
+"and N more"), and its load: "2 of 6 app copies running · 1 working now · 36 GB free". The load is only what the
+engine reports (the stack slots in use of the total, free memory, "Busy" when the load average reaches the
+processors) and how many of its cards are working now; nothing is estimated. Add a machine is in the page header,
+Check again in its ⋯. With no other machine, one plain line under the list: "Only this Mac so far. Add a machine to
+run changes on your servers too." The Connections group (each sign-in on every machine) ends the page once there are
+others. The logic is `shared/fleet.ts` (unit-tested in `tests/unit/fleet.test.ts`).
+
+**A machine's page.** A row opens the machine's own page, with Machines as its way back. This Mac's is its checks
+(or, until it is set up, the setup checklist, "Set up this Mac", where the app opens on a Mac that isn't), then
+"Running here", the engine line last. Another machine's has Set up or Repair in its header, and Check
+again, Set up again and Forget in ⋯; a status panel with why it can't be reached (Details for what ssh said), what is
+wrong there, an older Flow with Update; then "Running here", each card with its stage and a mark when it is working.
+
+**On the boards.** Each tile carries a small chip with the machine it runs on (the same icon and name as on
+Machines), "This Mac" included, so a glance says where every card is working (2026-12-15: it used to show only once
+there was another machine, and a board with only this Mac said nowhere). Once there is another machine, the board
+header has a machine filter ("All machines", then This Mac and each machine with how many of the board's cards run
+there). The choice is kept per board while the app runs; cards waiting for room show only under All machines. A PR
+waiting for you is not a card yet and runs nowhere: no chip. A card's head shows the same chip, and a click on it
+opens that machine's page. Docker stopped still shows its banner over the boards (`onlyStopped`).
+
+Demo: `FLOW_APP_DEMO_MACHINES=1` puts the demo's "Rate limit the login endpoint" and PR #12's review on inference-2.
+Shots: `docs/ux/machines-page-*.png`, `machines-detail-*.png`, `machines-detail-away-*.png`, `machines-this-mac-*.png`,
+`machines-board*.png`.
+
+### A machine's page
+
+The page uses consistent capitalisation and never looks empty.
+
+This Mac and every other machine get the same page (components/MachinePage.tsx), each from its own data:
+- **Head.** The machine's icon and name as the page's heading (the top bar is only the breadcrumb), its status beside
+  the name ("Ready", "Ready · 1 to look at", "3 to fix before Flow can work here", "Not reachable"), and what it is
+  under it, only from what the engine already reports: its own name when the page says "This Mac", cores, memory, and
+  on This Mac the Flow the app runs ("tess-mbp · 16 cores · 64 GB memory · Flow 0.4.2").
+- **Checks.** One status vocabulary (shared/health.ts), the same on every row: a mark (a check when fine, an amber dot
+  to look at, a red dot to fix) and a short sentence-case phrase ("Fine", "Ends Dec 17", "Not running", "Signed out",
+  "1 to look at", "2 to fix · 1 to look at"). Healthy rows never count their checks. Each check that needs the person
+  is a row of its own, to fix first, with the one thing that fixes it (Sign in again, Fix, Update). Everything else
+  is one quiet line, "Everything else is fine · Developer tools, Flow, …", that opens to every area (the ones with
+  something to look at first), and each area to its checks; Accounts holds the connections. An optional tool that
+  isn't installed asks nothing and is said only in its area. Another machine reports only its failing required checks
+  and its ending sign-ins, so those become the same rows in This Mac's words (`remoteChecks`), and the line can't open.
+- **Running here.** What runs there, each opening its card, with how busy it is on the section's right ("1 of 3 app
+  copies running · 9.0 GB free"), or "Nothing running here right now."
+- **Top bar.** The one thing to do for the whole machine (Repair, Set up), and Check again in ⋯ on every
+  machine's page, so nothing is cut at the window's edge. The Machines list says This Mac's status the same way ("1 to
+  look at").
+
+Demo: `FLOW_APP_DEMO_DOCTOR=fine|look|ending` gives This Mac a set-up doctor (all fine, Docker short of memory,
+Claude's sign-in ending in two days); `1` is the failing one Repair uses. Shots: `docs/ux/machine-page-*.png`.
+
+### Sign-ins that end
+
+Flow notices gracefully when a Claude or Codex sign-in is about to end, or has ended.
+
+Claude Code's sign-ins end on a fixed date that renewing does not move, and it warned only in a run's raw output.
+Now the engine knows, per machine (`lib/flowsignin.py`): `claude auth status`'s `loginExpiresAt`, Claude's own
+warning line in any agent's log ("this sign-in ends between A and B"), and a run that ended on either CLI's own
+words for a sign-in that no longer works (Claude's "Login expired · Please run /login", Codex's "Your access token
+could not be refreshed ..."; only the end of what the agent printed, only on a non-zero exit). What runs said is kept
+in `signins.json` in flow's state folder, with the sign-in it was about (Claude's end date, Codex's credentials
+file's time; the file is never read), so a new sign-in clears it, as does a later run that finishes fine. Doctor puts
+it on `signin.claude` / `signin.codex` as `signin: {state: ends_soon|expired, from, ends}`: ending soon stays ok,
+ended fails. `flow capacity`'s doctor summary carries it as `signins`, so every machine's shows in the list.
+
+- **One banner over the boards** (not per card) while any machine's sign-in ends within three days or has ended:
+  "Claude's sign-in on This Mac ends by Dec 17." with **Sign in again**, which is setup's own sign-in in place (on
+  another machine it opens Machines, where that machine's row signs in there). Asked again on each board visit and
+  every five minutes. A sign-in that ended does not send the app back to "Set up this Mac".
+- **This Mac's account rows** say "Signed in. Ends by Dec 17." (amber, with Sign in again) or "Sign-in expired.";
+  Claude's adds, quietly, that `claude setup-token` lasts longer on a machine that runs on its own. Connections says
+  "Signed in on mini, ends by Dec 17" or "Sign-in expired on mini".
+- **A card whose run was refused** stops as its own kind (`next.stopped.why: "signin_expired"`, with `tool`), not a
+  generic failure: "Claude's sign-in expired. Sign in again, then Flow carries on." **Sign in again** starts the
+  sign-in under the panel and, once it is done, runs the stopped step again; **Carry on** does that alone (signed in
+  elsewhere). The stop ends when the command starts again. The terminal says the same and the exit event carries
+  `signin_expired`. Not yet: a review card's own commands and the chat turns are not caught this way (the banner
+  still shows the sign-in).
+
+Shots: `test-results/shots/signins/`.
+
+## 14. New card, integrated
+
+New card is a small form of real pickers, not a text box and a folder dialog. Every field fills itself
+where it can; the person mostly picks.
+
+1. **Repository**: a searchable picker, not a folder dialog. Sections: *Recent* (repos used for cards),
+   *On this Mac* (checkouts flow knows: configured repos, earlier cards' repos, clones it made), *Your GitHub
+   repositories* (what `gh` can see: your repos and your organisations', most recently pushed first). Typing
+   filters; pasting any GitHub URL or `owner/name` works for a public repo too. Each row says where it is:
+   "On this Mac · ~/src/acme" or "Not on this Mac yet · Flow clones it to ~/src/acme". Cloning
+   happens when the card starts (blobless, with progress in the card), into the clones folder
+   (`clones_dir`, default `~/src`, changeable on This Mac).
+2. **Base branch**: defaults to the repository's default branch; a searchable list of its remote branches.
+3. **Ticket** (optional): one field with your open tickets from connected trackers listed under it
+   ("Assigned to you", most recently updated first), plus paste a key or link. A chosen ticket shows as a
+   compact card: key, title, state, assignee, the first lines of its description, a link out. When no
+   tracker is connected, the field says so and offers **Connect Linear** right there (paste a key inline),
+   instead of sending the user to This Mac.
+4. **Notes**: what you want, in your words, required only when there is no ticket; it is the chat composer
+   (paste screenshots and files), and becomes the first planning message.
+5. **Summary line** above Start, always visible: "Creates branch `eng-123-fix-login` from `main` in
+   ~/src/acme-worktrees/eng-123-fix-login". The branch name is editable by clicking it. ⌘Enter starts.
+
+### Engine
+
+- `lib/flowrepos.py`: `known()` (local checkouts with their GitHub `owner/name`), `remote(query)` (via `gh`:
+  `user/repos?affiliation=owner,collaborator,organization_member&sort=pushed`, paged, cached ~5 min;
+  repositories an SSO-protected organisation hides are reported as `sso_required` with that organisation's
+  name, not silently missing), `resolve(text)` (URL or `owner/name` → `{owner, name, url, default_branch,
+  local}`), `branches(repo)` (remote heads via `gh api` or `git ls-remote`, default first), `clone(repo)`
+  (blobless into `clones_dir`, streamed progress, idempotent).
+- Ticket sources gain `mine(limit)` (open tickets assigned to the viewer, newest first); Linear implements it.
+- Service: `GET /api/repos?q=`, `GET /api/repos/branches?repo=`, `POST /api/repos/clone` (stream),
+  `GET /api/tickets/mine`, and `POST /api/cards` takes `{repo | github, base?, branch?, ticket?, notes?,
+  attachments?}`; it clones first when the repository is not on this Mac.
+
+### App (A12)
+
+The dialog above, built from the same components as the chat (command-menu style pickers, the chat
+composer for notes). Remember the last repository and base. Tests: stand-in `gh` with repos, branches, an
+SSO-hidden organisation; a public URL; clone progress; ticket picked from the list; inline connect.
+
+## 15. Integrated everywhere: GitHub and trackers
+
+It should feel complete and integrated: fetch the descriptions, and show the GitHub PR status for reviews and for
+the person's own work, and the same for Linear. The app shows the real state of the PR and the
+ticket wherever a card appears, without the user opening GitHub or Linear to find out.
+
+**The PR, on every card that has one (build and review):**
+- Tile: number, state (draft / open / merged / closed), CI as one dot (passing / failing / running), review
+  decision (approved / changes requested / waiting), and a conflict mark when it cannot merge.
+- Card header: the same, plus reviewers with their state and avatars; each part links to the right GitHub
+  page (checks, conversation). (Line and file counts: PR tab only, see section 17.)
+- A **PR tab** on the card: the description rendered as Markdown, labels, the checks list (name, state,
+  duration, link to its log), and the latest review comments by others.
+- Review cards: the PR's title, author with avatar, description, labels, size and checks are the card's
+  overview before Flow's own review has even finished.
+- Refreshes: on open, every minute while visible, and on the card's own events (push, finish); cached as
+  today (`.pr.json`).
+
+**The ticket, on every card that has one:**
+- Tile: key chip with the tracker's state colour; card header: key, title, state, assignee avatar,
+  priority, labels.
+- A **Ticket** section in the card's overview with the description rendered and a link out.
+- Linear's own GitHub integration links the PR to the ticket by itself, because the branch is Linear's
+  branch name (section 11). Writing back to the tracker (moving the ticket, commenting) is not done in
+  milestone 1: it is outward-facing, so it would be an explicit setting later.
+
+**Engine (G1, repos track):** `lib/flowgithub.py`: `pr_details(repo, number|branch)` via `gh pr view --json`
+(number, title, url, state, isDraft, body, author{login, avatarUrl}, labels, additions, deletions,
+changedFiles, mergeable, mergeStateStatus, reviewDecision, latestReviews, statusCheckRollup, headRefOid,
+comments count), normalised to `{…, checks: {state, total, passing, failing, running, items}, reviews:
+[{login, avatar, state}]}`; SSO-protected repositories report `sso_required`. Tickets: `fetch()` returns
+assignee avatar, priority, labels and the full description. The main engine track then puts the details
+into status (`pr` grows these fields, `ticket` grows its own) and the PR lookup cache.
+
+**App (A13):** the tile, header, PR tab and Ticket section above, sharing one `PrStatus` and one
+`TicketCard` component; avatars cached; every link goes through the GitHub/tracker allow-list.
+
+## 16. The app, inside the app
+
+Testing happens within the app itself: no Chrome, ports handled under the hood, and it just works, locally or over
+SSH.
+
+Sections 4 and 8 built the pieces: Preview (a webview with a persistent partition per slot) and the live pane
+(the agent browser over CDP, with Take over / Hand back). This section makes them one browser, present on every
+build and review card, so the user never opens Chrome to try a change.
+
+**One pane, two drivers.**
+- A card's header opens and closes the pane with **Try it** (⌘T, ⌘B), named in words, not an icon alone; a quiet
+  **Browser** toggle stands in only where there is nothing to try (section 26). It opens a resizable split beside the
+  conversation and closes it; the pane's own button fills the window. The app remembers this per
+  card, except the pane alone: a card left that way opens with the pane beside it, so the card itself always shows.
+  While the pane covers the card, the card's title in the top bar brings it back.
+- The pane's toolbar has **Fill the window** / **Back beside the card** in sight, and no Mocks:
+  what the app's own stand-ins catch is a page like any other. Developer tools open in their own 960 by 640 window
+  over Flow, a child window, so macOS never makes it a full-screen space.
+- A Mac whose container app is installed but stopped is set up: the boards show, with "Docker Desktop isn't running"
+  and Start; setup is asked again on each visit to a board and every 8 s while something is missing.
+- A page whose server is not answering yet (a 502, 503 or 504 on the page or on its own requests, as when a test pass
+  has just restarted the app) gets a quiet line over it: "The app is restarting for Claude's tests" or "The app isn't
+  answering yet", and "This page reloads once it answers". The app asks again every 2 seconds and reloads the page
+  when it answers (at most 3 reloads in 5 minutes; after 3 minutes it says it still isn't answering, with the log).
+- While Claude tests or reproduces something, the pane shows the agent browser live, labelled "Claude is using
+  the app", with **Take over**. Otherwise the user drives it in their own signed-in webview.
+- It's one pane with one address bar. The user never picks between "Preview" and "live".
+
+**No ports, no hostnames.**
+- The address bar shows the path only, for example `/settings/members`, plus back, forward and reload. An
+  overflow menu holds Copy link, Open in browser and Developer tools, and nothing else.
+- The engine owns ports. The app only ever gets a URL from status, and the main process resolves it, so
+  the renderer never builds a URL.
+- Links that open a new window open as a new tab in the pane. Sign-in redirects to outside domains stay in
+  the pane. `mailto:`, `tel:` and `sms:` go to the system; any other scheme (`file:`, `smb:`, an app's own) goes nowhere.
+- One persistent session per repo and slot, so the user signs in once.
+
+**Starts on demand.** States on the pane, each in plain words:
+- **Not running:** one button, "Start app". The pane shows the steps as they stream: building, restoring data,
+  starting, waiting for the app.
+- **Running.**
+- **Failed:** a one-line reason, then Retry and Show log.
+- **No setup:** the repo has no stack profile, so the pane offers "Set up how this repo runs". This opens the
+  stack-init conversation in the app, a chat with the agent, and ends with the app running in the pane.
+- **All slots in use:** the pane says "All 3 slots are in use", lists the cards holding them, and gives a Stop
+  button on each.
+
+The app starts with Start app or with a test pass, never just by opening a card. It keeps running until the
+card finishes or the user stops it.
+
+**Build cards.** The pane is available as soon as the worktree has code.
+- If the stack reloads code on its own, changes show up after each agent edit. If not, the pane shows a quiet
+  "Code changed · Restart" after a run of edits.
+- **Screenshot to chat** (named for what it does; it was "Comment on this screen") captures the visible page and
+  attaches it to the composer, says so in the pane, and puts the cursor in the box, which asks what is wrong with it.
+
+**Review cards.**
+- Starting a review offers "Run this PR": a slot on the PR's head. After that the reviewer clicks through the
+  change.
+- **Screenshot to a comment** attaches the screenshot to a review comment draft.
+
+**Test logins.** The credentials Flow used under the hood can be copied from this view. Build and review cards alike.
+- When the card's test-report.md carries `logins` or `values` in its JSON block, the toolbar has a **Test logins**
+  button (KeyRound; "Test values" when there are only values; the icon alone, still named, below 520 px). With
+  none, there is no button: no empty state in the toolbar. It is there whatever the app's state, so the person can
+  have the account before starting it.
+- It opens a panel under the button: one plain line ("What Flow's tests signed in with. Throwaway accounts on this
+  change's own app."), then each login (where, role, user, password masked as eight dots with Show the password,
+  and where it came from: "Made by the test “<name>”", or "Comes with the app's seed data" for `seeded`), then the
+  other values (label, value, its note and the tests it was used in). User, password and each value have their own
+  copy button, which turns to a check for 1.5 s; copying a masked password copies the real one. Esc or a click
+  elsewhere closes it, Esc putting focus back on the button.
+- Read in the renderer from the task's test-report.md (the flow-file route) and again whenever a test pass ends or
+  reruns a scenario; parsed by shared/test-logins.ts, which drops rows of the wrong shape, lists the same account
+  once and cuts at 40. Contract: `logins: [{where, user, password, role?, made_by, note?}]`,
+  `values: [{label, value, used_in?, note?}]`, both optional. Shots: docs/ux/test-logins-*.png.
+
+**Other machines (section 13), designed now and built with machines.**
+- The main process resolves a card's URL through its machine's SSH connection. It forwards the slot's web and
+  API ports to local ephemeral ports. Hostnames, cookies and the agent's view stay identical, and the user never
+  sees a port.
+- As built (81efe95): a PAC script cannot route `localhost` or `*.localhost`, because Chromium always sends
+  loopback direct. Instead, each remote card's own session has a fixed proxy rule with `<-loopback>`, pointing at
+  a small proxy in the main process (one per machine). In that session every loopback host means the machine,
+  and its port is forwarded on first use. Other hosts go out direct. The proxy also tunnels CONNECT and
+  websockets. It requires a per-run credential that the card's session supplies, so no other local process can
+  use it.
+- The agent browser's CDP endpoint goes through the same forward.
+- So the preview resolver is a main-process module with a `local` implementation now, and an `ssh` one later.
+
+**Engine work (B-series).**
+- `lib/flowpreview.py` holds the slot actions for a task: start, stop and restart, with NDJSON progress. It also
+  holds the slot state:
+  `slot: {state: none|no_setup|starting|running|failed|stopped|busy, url, api, error, log, holders?}`.
+  Review tasks get a slot on the PR head.
+- Routes: POST `/api/tasks/<id>/app {action}` streaming NDJSON, the state in `/api/tasks`, and an event
+  whenever the state changes.
+
+**App work.**
+- The browser pane: one component, both drivers, path-only address bar, tabs, the states above, and Comment on
+  this screen.
+- The preview resolver (local now).
+- The ⌘B split on cards.
+
+## 17. Behaviour first
+
+Flow is primarily about the person becoming a behaviour engineer.
+
+The main purpose of Flow, both for building and for reviews, is to abstract away line-by-line diffs. The engineer
+thinks about how the system behaves and how its parts touch each other. The agents underneath do the
+line-by-line writing and review. The UI is for validating behaviour and seeing the decisions. This
+section overrides anything in sections 5 to 16 that leads with code or with GitHub's
+view of the change.
+
+**What a card leads with (build and review alike):** a **Behaviour** view, the card's first content once
+there is any. It is rendered natively in the app's own theme, from the walkthrough data flow already writes
+(`DocBuilder`: story, overview, sections surface/flows/risk/raise, tests). It no longer sits in an iframe with
+its own theme. Top to bottom:
+1. **What changes**: the story and overview. Who is affected, what they can do now, and before → after.
+2. **What users and clients touch** (`surface`): screens as screenshots, and contracts beside their nearest
+   sibling.
+3. **How the parts touch** (`flows`): the system diagrams per journey (Mermaid, rendered in the app's theme), with
+   the decisions taken and their alternatives.
+4. **Proof**: the test scenarios as behaviours ("an admin invites a member, who signs in"), each with its
+   video and screenshots. Each scenario says what it proves, never which file it tests.
+5. **Risks** and **Worth raising**: each risk answered with its evidence. Raising a point opens its
+   conversation.
+
+Since QA 2026-12-13 these parts are split by job across the tabs ("One job per tab" below): Behaviour keeps 1–3
+and each behaviour's own proof, Evidence takes the proof across the change, and Decisions takes the risks to decide
+and the points worth raising.
+- The code chapters (`chapters`, grouped by journey with files) are reference material. They sit folded at the
+  end of How it's built as "Details by area" (behaviour/DetailsByArea.tsx; a link to a chapter opens it there), and
+  only there do file names appear.
+- The diff is "View changes" in the `⋯` menu, and nowhere else.
+
+**Build cards.**
+- Before the build: Behaviour shows the plan's intended behaviours (acceptance criteria and test scenarios)
+  plus the decisions.
+- After the build: it shows the walkthrough, and the plan's criteria are ticked off by the proof.
+- The app's service always asks for the walkthrough on app-started runs (`flow run --doc`). The CLI default
+  `run_doc: false` is unchanged.
+
+**Review cards.**
+- Overview *is* Behaviour. The PR's GitHub state (state, CI, review decision, conflicts, reviewers) is a
+  compact strip in the header.
+- The PR's description sits in the PR tab, with labels, checks and comments.
+- Until Flow's reading is ready, Behaviour shows the PR description, labelled as the author's words, with
+  "Flow is reading the change" and its progress.
+
+**Findings and triage.** Each finding leads with its behavioural consequence: what goes wrong, for whom, and when
+(`failure_scenario`). `file:line` and the code excerpt sit behind "Show code".
+
+**Decisions** stay first-class: in Behaviour beside the flow they shape, and in the plan. A decision states
+options and consequences, never implementation detail.
+
+**Numbers that measure code** (`+additions −deletions`, files changed) are left off tiles and the card header.
+At most they appear as one quiet line in the PR tab.
+
+**The walkthrough is the centrepiece.** A person should be able to reason about a change because of the way the
+app presents the PR. Flow review's walkthrough holds most of the detail
+Flow has. It must feel native and better than the HTML page. The app is never a thinner copy of it.
+
+Everything the page does today carries over:
+- section navigation with counts;
+- what a follow-up round changed, on the rows themselves: there is no version switcher and no "vN". The list is
+  always the latest, and a row a round changed says "Changed since your last round" with what changed (its words,
+  its proof, and the rules and contracts folded under it: "Now: …", "No longer: …"), to mark read again
+  (section 28). The rounds themselves are on Follow-up (2026-12-15);
+- "The page against the code": Claude wrote each part and Codex checked it. Show claims checked,
+  corrected, disputed and not confirmed, plus the inline "(not confirmed in the code)" marks. These tell
+  the reader what to take on trust.
+- the Proof table (scenario, done, observed) with videos and screenshots;
+- Details blocks;
+- Mermaid, lazily rendered inside folds;
+- highlighted code blocks;
+- `</>` references to code;
+- "Test it yourself".
+
+**Contract gets the most prominence.** The UI and the API contracts are what users and clients touch, and
+the hardest things to change once shipped. "What users and clients touch" renders each subsection as a real
+component, not as Markdown tables:
+- **Inventory:** a scannable table of surface, change, why and who's affected. Public contracts go first, and
+  new, changed and removed each get their own badge.
+- **Screens:** by journey, with large screenshots and states (default, empty, error, no permission, after).
+  Changed screens show before and after side by side. "Open in the app" opens that screen in the card's browser
+  pane (section 16), on the running slot.
+- **API and other contracts:** each one is a contract card. It shows method and path, request, response, errors
+  with status codes, who can call it, and which role sees which field. Beside it sits the nearest existing
+  sibling, with the differences highlighted. A changed contract shows before and after as a contract diff.
+  That is behaviour, so it is allowed here.
+- **What changes for existing users:** situation, before, after.
+- **Outputs:** emails, notifications, audit events and webhook payloads, as they will appear.
+
+**Reasoning with it, not just reading it.**
+- Any paragraph, diagram, contract or screen can be selected and asked about ("Ask about this"). This opens a
+  conversation with that part quoted.
+- On a review card it can instead become a review comment draft, anchored to the right file and line. Flow
+  does the mapping, so the user doesn't.
+- `</>` references open the code in a slide-over at that spot, inside the app. A secondary action there opens
+  GitHub.
+- Worth raising and each disputed claim also open their own conversation.
+- What the user decides there lands in the decisions view.
+
+**A diagram up close.** A person can scroll through a diagram, zoom in, and ask about a specific part of it.
+- A click on any diagram, or its quiet Expand in the bottom right corner, opens it full size over the card, titled
+  with its kind and the part of the page it is in ("Sequence diagram · An export, from the click to the file"). It
+  covers the page only (the card's column, when the browser pane is open beside it), never the top bar: where the
+  page is, Try it and the minimized questions stay in reach and work while it is open.
+- It opens fitted. A pinch, or ⌘/ctrl with the wheel, zooms at the pointer; − and + (the buttons or the keys) zoom
+  about the middle; Fit (or 0) fits the whole diagram again. A drag, scrolling, or the arrow keys move it. Esc closes
+  it; while it is open, nothing else on the card takes the keys.
+- The part under the pointer lights up in the accent: a message (its arrow and its words), a participant (its boxes
+  and its life line), a note, a loop or alt block, a box, a group, or an arrow (its line, made wide to point at, and
+  its label). A line at the bottom says what a click asks about.
+- A click asks about exactly that part, as if its words were highlighted on the page and Ask pressed (InlineAsk's
+  `askAbout`): the panel opens beside the part, over the view, with the part quoted and a line over the quote naming
+  the diagram ("From the sequence diagram in “An export, from the click to the file”"). A message is quoted with
+  who sends it to whom ("Members page → Acme API: asks for a members export"); an arrow with the boxes at its two ends.
+  The thread is the one the same highlight would open (the behaviour row's, when the diagram is in one). Esc
+  minimizes the question first, then closes the view. Where the page has no panel of its own, the view closes for
+  the page's Ask slide-over.
+- On a review, a click on a part shows the same bar a highlight shows, at the part: Ask, and Raise as finding (the
+  line at the bottom says "Click to ask about or raise …"). Ask goes on as above; Raise as finding opens the sheet a
+  highlighted passage's Raise as finding opens, the part quoted and the diagram named, over the view, which stays
+  open. Esc, a click on the empty drawing, or moving or zooming it puts the bar away; `a` asks. On a build card the
+  highlight's bar has only Ask, so a click asks straight away.
+- **Raise as finding** says what it is under its title: something you want the author to change, which joins your
+  findings and which Flow drafts as a PR comment; nothing goes up until you post your review. A row whose words the
+  walkthrough page never wrote (the record's own, a test) is raised as a finding of your own with the row quoted,
+  never refused with "the quote is not on the walkthrough page" (2026-12-15).
+- Code: `shared/diagram.ts` (zoom, fit, which part is under the pointer, where the bar at a part goes),
+  `behaviour/DiagramView.tsx`, InlineAsk's `AskToolbar` (the bar, shared with a highlight) and `raise`;
+  tests/unit/diagram.test.ts, tests/e2e/diagram.spec.mts, docs/ux/diagram-*.png.
+
+**Engine (D1).**
+- DocBuilder also writes its `data` as `walkthrough.json` beside `walkthrough.html`.
+- `/api/tasks/<id>` exposes it, with its freshness against the current code.
+- The service passes `--doc` to `flow run`.
+- Plan JSON's acceptance criteria and test scenarios are exposed for the "before the build" view; they
+  already exist in the plan.
+
+**App (A14).**
+- A `Behaviour` view: Markdown plus Mermaid in the app theme, and illustrations and videos from the task folder.
+- It replaces the walkthrough iframe and becomes the first tab: build cards get Behaviour, Chat, Plan,
+  Evidence, PR, Activity; review cards get Overview=Behaviour, Triage, Comments, Follow-up, Activity.
+- Findings lead with consequence.
+- The ± numbers come off the tiles and header.
+
+## 18. The four questions
+
+Code matters less than it used to; what the change does matters more.
+
+Every change is judged on four questions. They organise the plan and the review, from the first plan to the last
+follow-up; in the Behaviour view they are tags on each behaviour, not its sections (see "The Behaviour view, in
+three layers" below):
+
+1. **How does the system behave?** Journeys, how the parts hand work to each other, and the proof. From the
+   walkthrough: story, overview, `flows`, the test scenarios.
+2. **How does it look?** Screens by journey in every state, before and after side by side, and outputs:
+   emails, notifications, payloads. From `surface`'s Screens and Outputs.
+3. **How does it feel?** The journeys as videos. How long things take (observed durations from the test
+   pass). What the user sees while waiting, when it fails, when it's empty, and when they lack permission.
+   Copy and error messages, as shown. This is new: the test pass records per-step timings and the states it
+   met, and the walkthrough gathers them.
+4. **What are the rules?** What the system enforces, stated plainly with before → after:
+   - who can do what (roles and permissions);
+   - limits, validation and defaults;
+   - the states a thing moves through (a state diagram);
+   - invariants ("a member always belongs to exactly one org");
+   - the contracts integrators build on (API, CLI, Terraform, webhooks, with their sibling comparison).
+   Each rule carries its evidence: a test scenario, or the Codex check against the code.
+   This is new as its own part. Today the rules are scattered across `surface`, `flows` and `risk`.
+
+**Where each question lives.**
+- **Behaviour view:** organised by behaviour, in three layers (below). How a behaviour looks, feels and its
+  rules are the tags its facets sit under when it is opened.
+- **Plan:** plan-task states the intended answer to each question. The acceptance criteria and test
+  scenarios are grouped under them, so the before-build view has the same shape as the after-build view, and
+  the proof ticks the criteria off.
+- **Review findings:** each finding names the question it threatens (behaves, looks, feels, rules) and its
+  consequence. Triage groups them that way.
+- **Decisions:** each decision names the question it settles.
+
+**Engine (D2, behaviour track).**
+- walkthrough-doc gains a **Rules** part (`rules`, with a word budget and a Codex check like the others) and
+  a **Feel** part (`feel`, built from the test pass's timings and states).
+- `surface` and `rules` also emit a structured JSON block, so the app renders contract cards, the inventory
+  and rules without parsing Markdown. The Markdown stays for the HTML page.
+- The implement-plan test mode records step timings and the states it met in test-report.md's JSON.
+- plan-task groups acceptance criteria by question.
+- The review skills tag findings with their question.
+- shared/walkthrough.html renders the new parts too, so the CLI page improves as well.
+- Old task folders still read.
+
+**App (A14 continued).** Add the Rules part (rule cards, a state diagram, a permission table) and the Feel part
+(videos with step timings, a strip of states met). Plan and triage group by question.
+
+### The Behaviour view, in layers
+
+The first version was too much at once. The four headed parts read as about four screens with everything open, with the same fact said about six times.
+The view now answers "What is this change?" first and keeps everything else one or two clicks away. Build and
+review cards read the same way.
+
+### One job per tab
+
+Whatever needs deciding belongs in Decisions (2026-12-13).
+
+- **Behaviour** says what the change does, and asks the person for nothing: what it is, the behaviours (each
+  opening to its own proof), and how it works across the change. No approve strip, no Needs you, no proof by kind,
+  no points to raise. Where things stand and what to do next is the header's Next panel.
+- **Decisions** holds everything that needs a choice, open first, decided below: the comments on the person's own
+  pull request (Reviewers said, section 21), open questions, conflicts with other cards (**Settle it** › **Accept
+  the change**), then the walkthrough's risks to decide and points worth raising, each worded as the choice
+  (behaviour/ToDecide.tsx, `changeChoices` in shared/behaviour.ts):
+  - a risk: "Accept this risk?" with **Fix it first** / **Accept it** (**Raise it** / **Accept it** on a review);
+  - a point: "Raise this?" with **Raise it** / **Drop it**; on a review "Comment on this?" with **Comment on it** /
+    **Drop it**.
+
+  Either answer records the decision (question `Risk: …` or `Raise: …`): the choice then says what was recorded, and
+  on the next visit it is with the decided ones. The first answer also opens its conversation, the discussion on a
+  build or the drafted comment on a review. Nothing goes to GitHub from here. Every choice also has **Ask about
+  this**, in view, which opens a thread with Flow about it in line under the choice, before or after choosing; the decided rows' Ask is in view too, not only on hover. The
+  risks with nothing to decide are one quiet line, "Risks checked", with the list a click away.
+- **Evidence** answers one question: is each behaviour proven, and how? There are no separate "across the change"
+  and "about the whole change" groups. By behaviour is **one list**: first the code checks in one
+  line, "Code checks · lint, format and type check, all passed" (a failure in plain words, opened at first), which opens
+  to each check with what it printed and Ask; then one card per behaviour, read like a Behaviour row (Mark read, the
+  tab's progress and Next unread, section 28); then, only when there is any, proof tied to no behaviour under a quiet
+  "Not tied to one behaviour" divider. The code checks are the test rows no behaviour claims that the pass ran as the
+  repository's own checks (`via: suite` or `command`) and CI's checks (shared/evidence.ts); they show nowhere else. At
+  the end, one fold, closed: **Everything the tests captured** (behaviour/Captured.tsx), with a small switch, Screens ·
+  Videos · Timings · States · Words (and Sent, what it sends), only the kinds with something in them, each counted.
+  Details by area is How it's built's. Each behaviour's own share of the captures also opens from its row. Review cards
+  show the same Evidence.
+
+No count is said twice: no summary line on Decisions or Evidence (the group headings count), a decided decision's
+quote shows only when it adds to the answer (`quoteAdds`), and a proof row shows one result. The words are the
+things themselves, never the four questions as labels: a facet is tagged Changes, Screens, What it sends, Waits,
+States, Journeys, Wording, Still holds, What clients call or What it touches, and a case for existing users is under
+Affects.
+
+**Layer 1: the first screen.** At 1440 × 900 it needs no scrolling (an e2e check on the proof card and
+members-csv).
+1. **What it is.** One headline sentence and one line of scope. They come from the overview's `### In one line`
+   (`**Headline:**`, `**Scope:**`). An older walkthrough falls back to its "Fix:" and "Unchanged:" bullets, then
+   to the story's "what happens now" sentence. Try it is the top bar's alone, on every tab: the tab has no
+   second one (QA fresh P1).
+2. **What it does.** One line per behaviour the one count counts: the plan's criteria, then the record's other
+   standalone behaviours. Each line has one status chip ("Proven", "Not proven", "Out of date", "Fails"), never
+   "Proven · test, code check", and no "Seen in N screens…" line. A line wraps to two lines before it is cut, and
+   shows in full when open; beside it, the chips go under the words when the view is narrow. A row that isn't
+   proven says why (`why_not`) in one muted line. Past seven rows, the first six show, then "+N more". The
+   things around the change are one quiet line at the end ("+ 5 things around it, unchanged"), which opens them in
+   place: the record's `context` rows, a rule the change keeps and a case for existing users that stays the same
+   when either stands alone (record.ts `isAround`, lib/flowrecord.py marks them `context` too), and what the
+   walkthrough keeps that the record does not hold.
+3. **Nothing below it.** Behaviour answers "what does it do for people?". No How it works: the
+   walkthrough's rules, contracts, cases for existing users, state diagrams and who-can-do-what are folded into the
+   rows they belong to, and what the code touches is How it's built's. The change in the walkthrough's own words
+   (its story, overview and "What each input gets") is behind one quiet "As written" under the scope. A decision that conflicts with another card's shows on its row's signpost ("A decision conflicts"),
+   which opens Decisions at it.
+
+**Layer 2: a behaviour opened in place.** It is an accordion, and several rows can be open. An opened row shows
+everything about that behaviour, so the same fact is never said in a row, a rule card and an existing-users table:
+- **Before / Now**: its own, else the one rule it changes (that rule then not said again under it);
+- its screenshots (thumbnails of its screens, else its scenarios' shots and recording; with none, the first two
+  requests its first API or command-line test made, with their responses), and its state diagram and who-can-do-what
+  table when those are folded into it;
+- **Affects**: its cases for existing users (who, then what they got before and get now; just who when that is the
+  row's own now), and who calls its contracts;
+- **What proves it**: its scenarios (its rules' own among them), its code checks and other evidence, each with its
+  one result, and the code that enforces its rules;
+- the journeys and what it sends that name it;
+- its other facets under small tags that name the thing (Changes, Screens, Waits, States, Wording, Still holds,
+  What clients call, What it touches); a contract it changes names itself with "Request and response", which opens
+  How it's built at it;
+- the evidence chips behind its `why_not`.
+
+**Which row an entry belongs to** (shared/fold.ts `foldIntoRows`, tests/unit/fold.test.ts) comes from the links the
+walkthrough and the record already hold, in this order: the row is the entry (a rule standing alone); the record
+files it as a facet (`shows`, `facets`); the record files it around the change; the walkthrough's own `criteria` on
+it (a criterion, or a rule naming its rows); a row that goes by its id (`refs`); for a contract, the rows of the API
+route that shows its request and response. Only an entry nothing links (an older walkthrough without ids) is matched
+by its words, and only to one row it clearly restates (three in five of its words, rare among the rows, no close
+second). What belongs to no row is a row of its own when it changes something people or clients see (marked
+`data-from="walkthrough"`, not in the record's count), and one of the things around the change when it keeps
+something as it was. An API or database change an outside client would notice is in both places: a Behaviour row
+saying what the client sees, and What it touches on How it's built with the technical detail.
+
+**Read marks see what is folded in.** A row's read hash includes its facets and the walkthrough's share of it, each
+by its stable id and what it says, sorted (readmarks.ts, fold.ts `foldPrint`). A review round that rewrites the
+walkthrough reopens only the rows whose folded content changed, not those it reorders; a row with nothing folded in
+hashes as before.
+
+Every piece can be asked about. Every screenshot and recording, here and on Evidence, opens in one shared viewer
+(components/Media.tsx): inline a recording is a poster with a play mark and no native controls; one click opens it
+large and plays it; ←/→ move through that item's media; Esc or a click outside closes it.
+
+**A test with no screen still shows its proof.** A scenario run through an API or a command line records what Flow
+sent and what came back (`exchanges`: `{kind: http|cli, request, response, status?}`, up to four, each part cut to a
+few kilobytes, credentials hidden by the engine, lib/flowscenarios.py `exchanges`). Wherever a UI test shows its
+screenshots (its Evidence row, its test row under What proves it, and a behaviour's media when none of its tests has
+screenshots) it shows them as cards like a contract's (components/Exchange.tsx): the method and path, or the command,
+on the head with the status or exit code, then the request beside its response, stacked when narrow, the code
+scrolling inside its box. Evidence and a behaviour show the first two and "Show N more"; the test row shows all.
+Tests: `app/tests/unit/exchanges.test.ts`, `app/tests/e2e/record.spec.mts` (screenshots
+`docs/ux/record-exchanges-*.png`, `docs/ux/behaviour-exchanges-*.png`).
+
+**No facet is only in Evidence.** A rule standing alone is a row of What it does, its cases for existing users under
+its Affects. A row finds its facets by its own id only, so a flow named in a criterion's refs never lists that
+criterion's facets. An e2e check walks every facet in the proof card's and members-csv's records. Each one is on
+the page within two clicks: "+N more", then its behaviour.
+
+**On a done card** (Done.tsx `cardEnded`), the worktree and the stack are gone, and nothing waits on anyone. So the
+view offers nothing that needs them: no Try it, no Open in the app, no Update or Write them now, no Run or add a
+case, and no choice on Decisions. Everything it did stays readable and askable (done.spec).
+
+**The walkthrough keeps itself up to date,** so nobody clicks Update again and again. Once a build card's walkthrough is out of date, `flow home` writes it again by itself (`flow doc`) after
+the code has been quiet for 30 minutes (`walkthrough_settle_minutes`; FLOW_DOC_SETTLE_SECONDS for tests). Quiet
+means no code-changing stage or test pass has finished, no commit was made, and no file in the card's worktrees was
+edited. It waits while anything else runs for the card, a chat turn included, and never runs in Planning or on a
+merged or done card. It runs one card at a time per machine. A try that leaves it stale is shown once and is not
+repeated until something new lands (lib/flowautodoc.py, Api.doc_later, `walkthrough.auto` in the card's status,
+tests/autodoc_test.py). A stale walkthrough is not a banner (section 30): a quiet mark on the headline's line,
+"Updating soon" while Flow waits to write it again, "Out of date" when its own try did not finish, with when it was
+written ("Written before the latest test pass (2h ago).") in its tooltip and **Update now** a quiet icon button beside
+it. While it is written, the mark is a muted "Updating…" with a spinner (StaleMark.tsx, shared/autodoc.ts
+`staleMark`). A review card's walkthrough is kept up the same way (after a test pass, say), with the same marks;
+"May be out of date" is left for a card Flow keeps no automatic update on (a done card, an older engine). While the
+walkthrough is being written and nothing else runs, the Next panel shows the person's own next
+step with no note. It shows "Writing the walkthrough. Nothing needed from you." only when there is nothing else to do
+(autodoc.spec; the demo's FLOW_APP_DEMO_STALE).
+
+**A review keeps up with its PR by itself.** The person opens Flow and gets to work straight away, without
+triggering jobs by hand. When the author of a PR you are
+reviewing pushes, `flow home` checks the new commits by itself once the push has been quiet for the same settle
+window: `flow followup` when you already posted comments on the PR (each is checked against the new commits), else
+`flow review` (a fresh review of the new code), and `flow review` too after a force-push past what you went through.
+When the author last pushed is the newest new commit's date (the PR lookup reads the commits once the head moved),
+never later than when Flow first saw the new head, so a push made overnight is reviewed as soon as Flow opens. It only
+reads GitHub: nothing is posted, commented, approved or pushed. It waits while anything runs for the card, a chat turn
+included, never runs on a card that has ended (done, merged or closed) or on a review pinned to an earlier commit, and
+runs one card at a time per machine, once per push: a try that leaves the push unread is not repeated until the author
+pushes again. The walkthrough's own update waits for it, as the review or round rewrites it (lib/flowautoreview.py,
+Api.review_later, `followup.auto` in the status, tests/autoreview_test.py). On the page, the round is then not the
+person's step: the Next panel says what the author pushed with no amber and no word of what Flow will do, and
+**Review what changed** stays as a quiet second button to do it now (shared/review.ts `autoReviewSoon`). While it
+runs, the panel says "Checking the new commits." or "Reviewing." as for any run. PRs in the inbox you have not started
+a review on are not cards, so nothing runs for them.
+
+**Flow proves behaviours by itself.** The person is not asked to test what Flow can test. After the same settle window, a built build card whose behaviours are not proven,
+out of date, or never tested gets one test pass started by `flow home`: `flow test --only` their scenarios, or a plain
+pass when one has no scenario yet (the pass adds one). It needs a way to run tests (a stack or the project's suites),
+waits while anything runs for the card, and never runs in Planning, with the plan open to change, or on a merged or
+done card. Quiet here means the code only (no test pass or walkthrough time). One try per change: a try is kept with
+the change it was for, and what its own pass leaves in the worktree belongs to it, so nothing loops. A scenario that
+ran on this code and could not be tested, or waits on the person, is not retried by itself. Tests go first: the
+walkthrough waits for Flow's own pass, and does not wait another window after it (lib/flowautoprove.py,
+Api.prove_later, `test.auto` in the status, tests/autoprove_test.py). Rows only found in the code are then shown
+working by Flow the same way (section 19, "Flow shows it by itself").
+
+On Evidence, a row no longer asks for a click. Where Flow will test it, the row offers nothing and its state chip is
+quiet (no amber), with "Flow tests it by itself." in the chip's tooltip alone; it never says when. Where Flow could
+not, the row says what the person can do, never a dead end: a test Flow ran and couldn't (`untestable`) reads "Needs you
+to try it: <why, in one plain line>" with a quiet **Try again** beside it for Flow's other go, and a step only the
+person can do reads "Needs you: <why Flow couldn't>"; either line opens Your step, and the state chip says **Needs you**.
+**Try again** shows only where
+Flow already tried; **Prove it** stays as a button only where Flow does not prove the card by itself (a review card,
+an older engine). A click spins on that row alone. Other rows the same test proves say "Also rechecked by this run"
+quietly. A run nobody clicked a row for (a whole pass, Flow's own) is one line at the top of the list: "Testing all
+behaviours again (3 of 7 done)." or "Flow is testing 6 behaviours that aren't proven yet (1 of 6 done)." (the bug
+was every row sharing "Empty name, v1" spinning; the engine had only rerun the clicked behaviour's scenarios). The
+Next panel offers no Prove it then. While Flow tests, it says "Flow is testing 6 behaviours that aren't proven yet.
+Nothing needed from you."; before that it has no note at all. The row says "Testing…" and a behaviour's chip says
+"Testing" during Flow's run
+(shared/autoprove.ts, autoprove.spec; the demo's FLOW_APP_DEMO_STALE_TESTS and FLOW_APP_DEMO_AUTOPROVE).
+
+**One copy of each fact.** The overview's "What each input gets" is the one before/after table, under "As written".
+An older walkthrough that also wrote it in its system diagrams loses that second table and keeps its words. walkthrough-doc
+writes each fact once: the overview gives the headline and scope, the behaviours carry the specifics, and the
+before/after table lives in the overview only.
+
+**Ask** works on every row (Askable) and on any highlight, through the card's Ask overlay (InlineAsk).
+
+## 19. Behaviours, decisions, evidence: the living record
+
+This is Flow's top priority. Decisions and evidence are the most important entities: behaviours and decisions are a
+living record of how people think about the system. Code is what agents
+produce. These three entities are what people produce, and Flow keeps them. This section governs every
+screen. Where it conflicts with an earlier section, it wins.
+
+**The three entities, linked by stable ids.**
+- **Behaviour**: something the system does, looks like, feels like, or enforces (section 18's four
+  questions). Sources:
+  - the plan's acceptance criteria and test scenarios (intended);
+  - the walkthrough's flows, screens, feel and rules (built);
+  - review findings (threatened).
+  - Shape: `{id, question: behaves|looks|feels|rules, statement, before?, after?, status:
+    intended|built|proven|threatened|dropped, decisions: [ids], evidence: [ids]}`.
+- **Decision**: a choice between options that shapes behaviour.
+  - Shape: `{id, question, options, chosen, why, who: user|reviewer|claude-recommended, at, from: {conversation,
+    turn, quote}, about: [behaviour ids], supersedes?, superseded_by?, conflicts: [ids]}`.
+  - Sources are design.md "Decisions as data": plan decisions and review responses, triage, discuss,
+    threads, deviations, fix ledger. To those, add the `about` link and the quoted reasoning from the
+    conversation it came from.
+- **Evidence**: why anyone should believe a behaviour holds. Kinds:
+  - a test scenario, with its video, screenshots, steps and timings, or, run through an API or a command line, what
+    Flow sent and what came back (`exchanges`);
+  - the Codex check of a walkthrough claim;
+  - a contract compared with its sibling;
+  - a person's own observation ("I tried it in the browser pane", with a screenshot);
+  - a CI check.
+  - Shape: `{id, kind, proves: [behaviour ids], result: holds|fails|unsure, observed, media, at,
+    fresh: bool}`. It is stale once the code changed after it was taken, and stale evidence says so.
+
+**A living record, not a log.**
+- **Per card: how the thinking moved.**
+  - The Decisions view shows current decisions first, each with its why quoted from the conversation and a
+    link back to that turn.
+  - Superseded decisions fold under the one that replaced them ("was X, changed because Y").
+  - Open decisions sit on top with their options and Flow's recommendation.
+- **Conflicts are flagged automatically.** This is no longer deferred. Each new decision is checked against
+  the card's current decisions, the plan, and the repo's record. It runs as a cheap agent pass with a
+  structured verdict. A conflict is a needs-you item: "Conflicts with 'invites never expire' (decided
+  3 Dec, card 'Org invites')".
+- **Per repo: the Record.** A top-level page beside Build and Review.
+  - It searches every behaviour, decision and piece of evidence across all cards in a repo, finished ones
+    included. Questions like "why do invites expire after 7 days?" land on the decision, its why, its card,
+    its PR and its evidence.
+  - When a card finishes, Flow writes its record (behaviours, decisions, evidence references and
+    thumbnails, the PR and merge commit) to a durable per-repo store in flow's private folder, so the
+    record outlives the task folder.
+  - This is the seed of what the platform, later, will hold for a team.
+- **Every conversation can end in a decision, and Flow writes it.** Recording a decision, a finding or evidence
+  happens in the conversation, and Flow infers most of it. Nobody fills in a form to keep the record.
+  - **After a turn.** A moment after each turn in Ask about this, discuss, triage or a thread, a cheap
+    read-only pass (skills/draft-record) reads the conversation and proposes what the person settled. A quiet
+    suggestion shows under the conversation: "Record this decision? *Links expire after 7 days*, because
+    downloads are shared outside the org", with "You said “…”" below it, and **Record** and **Not now**.
+    Record records it in one click, through the conflict check as ever. Not now hides it until a newer turn.
+    A turn that settles nothing (a question, an aside) shows nothing.
+  - **Record a decision** drafts at once and shows the proposal. When nothing was settled it asks for one
+    line: "Say what was decided, in your own words", and drafts from that. No empty fields.
+  - **A one-line change.** Under each proposal, a line to change it in your own words ("make it 30 days",
+    "this is about the share link, not downloads"). Flow drafts it again, quoting the change.
+  - **Edit fields** is folded under the proposal for the rare manual fix, filled from it.
+  - **Rules the pass keeps.** What was chosen is the person's own words, quoted; it never invents a decision
+    or reasons nobody gave. It does not propose a decision already recorded. When the person changes their
+    mind, it proposes "Record this instead?", replacing the earlier decision.
+  - **Findings** on review cards are proposed the same way ("Raise this on the PR?"); confirming one asks the
+    review's conversation to raise it.
+  - **Evidence.** Add as evidence, on what a mock received or on a screenshot, works out which behaviour it
+    shows and whether it holds: "Shows that *a download link stops working after 24 hours* holds". One click
+    confirms. Edit opens the fields.
+  - An engine older than API level 2 has no draft route; the app falls back to the fields.
+
+**How it shows in the app.**
+- **Card header:** "5 decisions · 1 open · 9 of 10 behaviours proven". Each part opens its view.
+- **Behaviour view (sections 17 and 18):** every behaviour and rule row carries its evidence chip: ✓ proven
+  (video, Codex, you), stale, or not yet proven. An unproven behaviour is visibly unproven. A row carries no
+  decision chip: decisions, open or conflicting ones too, live on Decisions, which the Next panel and the tab's
+  count lead to (QA fresh P4).
+- **Tabs, overriding earlier sections:**
+  - Build cards: **Activity, Chat, Behaviour, Decisions, Evidence**, How it's built, Pull request. The tab a card
+    opens on by default is the first in the row (a card once opened on Activity while Activity was last). A build card opens on Activity
+    while Flow works on it and whenever nothing waits on the person, so Activity leads; a stop opens Decisions or
+    Behaviour, planning and talking it over the chat, a built change Behaviour, as the Next panel says. A tab the
+    person picks holds while the card stays where it is (no memory across visits: each opens as above). Each card kind sets its own order (`TabRow` takes the list as given); a review card's is its own.
+    **Activity's times** say exactly when each action happened: every
+    row ends in a clock time in the person's locale and zone, "7:42 AM" today and "Dec 13, 7:42 AM" another day (the
+    year too in another year; shared/when.ts), in one right-aligned column as wide as the widest time so the rows
+    line up; a step's length sits before it, quieter ("took 10 min"). A stage's heading says when it began, "Discussion
+    · Dec 13, 6:10 PM", with the whole date and how long ago in its tooltip.
+  - Over the chat the Next panel is compact (no notes; the tabs carry the counts), so the chat keeps the room. The plan
+    document stays one click away ("Read the plan" in `⋯`). Its content already lives in Behaviour (intended) and Decisions (open).
+  - Review cards: **Chat**, then **Behaviour, Decisions** (triage is deciding on findings, so it lives here, alongside discuss
+    decisions), **Evidence**, Comments, Follow-up, Pull request, and Activity; the one Chat is the review's
+    discussion. A tab that means the same thing has the same name on both (QA fresh P13). How many judgment calls are
+    left is the Next panel's to say; Apply's bar says only what Apply does.
+- **Evidence view:** one list by behaviour, the code checks its first line. It shows what proves each one, how fresh
+  it is, and the gaps ("Not proven: invite expiry email"), each with "Prove it" to run that scenario. Then the one fold
+  of everything the tests captured (section 18, "One job per tab").
+- **No Record page** (section 24): `flow record` searches across changes in a terminal.
+
+**Ask about anything, in one step, over the page.** Asking takes one step: anything on the page, or a highlight of
+it, can be talked about right there. The conversation opens over the page rather than pushing it down, and can be
+minimised and opened again.
+- **One step.** Every decision and evidence row (in Decisions and Evidence) shows **Ask** on
+  hover and focus; `a` on the row in focus does the same, and ⌘K offers "Ask about this" for it. `j` and `k` move
+  between rows. Highlight any text on any tab of a card (Behaviour, Decisions, Evidence, Activity, the PR) and an
+  **Ask** pill appears (and **Comment** on a review); `a` with a highlight does the same.
+- **A floating panel; nothing on the page moves.** The thread opens in a raised panel (about 450 px wide) anchored
+  to its source: beside a passage when the card has room to its right, else below the row or highlight, above it when
+  there is more room there, always on screen. It grows with the conversation up to 60% of the window; the thread is
+  its one scroll area, opening on the newest message. It is never so short that its box is cut (at least 300 px):
+  when neither side of its source has that room, it sits over the source on the side with more room.
+  The quote sits compact on top; the suggested questions, the box and the end slot are inside. The source stays
+  marked while it is open (the highlight, or the row). The box takes the cursor, with questions that suit it (a
+  decision: "Why this over the alternatives?", "What would change if we chose differently?", "Where does the code do
+  this?"; evidence: "What exactly does this show?", "What doesn't it cover?", "Is it still current?").
+- **Minimize and reopen.** Esc or **–** minimizes it to the top bar: a button with how many threads are minimized,
+  a dot when Claude answered in one, and the list of them under it. The chip, the row's "n replies", or ⌘. (the last one minimized)
+  reopens it at its source, brought into view; focus goes back to the row on minimize. **×** takes it off the dock;
+  the thread is kept. One panel is open at a time: opening another minimizes the first.
+- **Pinned, or a sheet.** The pin keeps the panel on the card's right edge, full height, its box at the foot, and
+  the page moves over to make room, so the panel never covers what it is about. A card narrower than 860 px has no
+  pin (there is no room for both); one narrower than 760 px gets a bottom sheet instead, which minimizes the same way.
+- **Its own thread, kept.** A decision or piece of evidence has one thread under its record uid (`<task>/<id>`); a
+  finding, its finding thread; a behaviour row, one for the row; any other passage, its own, `ask:<hash>` of where
+  it is and its words, whose first message quotes it. The thread is the card's agent with the card in view (flow's
+  thread turns, `flow thread <key> --turn`): before the build it reads the plan, after it the discussion; on a
+  review it posts nothing to GitHub. Coming back, a row says "2 replies", and a passage with replies shows a small
+  marker in the margin beside it; either reopens the thread with what was said (status `threads` and `passages`).
+- **Findings, faster.** Opening a finding puts the cursor in its thread's box, `a` on its row opens it, and a finding
+  whose thread has replies opens by itself.
+- The thread ends in the conversation's end slot, where the record's proposal ("Record this decision?") sits.
+- Kind icons say what evidence is and never look like an action: a flask for a test, not a play triangle.
+
+**Is this decision followed right now?** It is the natural question to ask of a decision. The answer comes from
+evidence, not from code, which is hard to judge from a behaviour point of view.
+- **From what was seen running.** Each decision lists what you'd see if it's followed (`expect`: "A name of only
+  spaces says ‘Organization name is required’"), each with the evidence that shows it. Only a test, what you saw or
+  CI counts as seen. A code check or a contract read the code, so it never makes a decision followed: a decision
+  only they support reads **Not seen yet**, with a quiet "Only checked in the code".
+- **One chip per decision row**, beside the answer, in the same language as a behaviour's proven or not:
+  **Followed**, **Not followed**, **Out of date** (the code changed after it was seen), **Not seen yet**. Under the
+  decision's own why, a muted line says why it stands so, then **What you'd see**: a line per expectation with its
+  own status and the evidence beside it, a test's screenshot or video one click from full size, else a chip that
+  opens it in Evidence (CI at its page).
+- **Show it**, on a decision not seen yet or out of date, reruns the tests its evidence came from (Prove it's path,
+  `test --only`); a decision no test shows yet gets a test pass, which adds one. Seen again on this code, it reads
+  Followed.
+- **Counts.** The Decisions view opens on "5 decisions · 3 followed · 1 out of date · 1 not seen yet". A count not
+  followed is amber, there and in the card header, and jumps to the first one.
+- **Not followed is a Needs-you item**: the decision, what you'd see, what the test saw instead, the test that saw it
+  with its result and screenshot, then **Fix the code** (Fix it's path, told what to make true), **Change the
+  decision** (Record a decision, replacing this one) and **Ask** (its thread, over the page).
+- **No status** for a decision about the work rather than the product (`kind: process`, under **About the work**,
+  folded), or for one nothing you could see would show (on the **How it's built** tab). Raise this? and Accept this
+  risk? record their answer as `kind: process`; older ones are known by their "Raise:"/"Risk:" title and two answers
+  (`is_change_choice`). Decided, a raised point shows as the point alone, its answer "Raise it" under it.
+- **A decision shows only its own reason.** A walkthrough choice folds into the plan question it restates only when
+  each is the other's clear best match; when two choices match a question about equally well, neither folds, so the
+  question never shows the other choice's reason (2026-12-14: "only spaces" showed the pipe choice's why).
+- **Feedback on Flow is not a decision.** A remark in a card's chat about Flow itself (its diff view, the
+  walkthrough) gets a plain reply; discuss-change records no point for it, and draft-record proposes nothing.
+  discuss-change records a point only after the person agrees to it.
+- A quote shows only its own answer when one message answered several of the plan's questions ("Q1: … Q2: …").
+
+**Tests you can see, add to and run.** On build and review cards alike, the person sees every test scenario, adds
+cases or checks in plain words, runs end-to-end tests, and sees each outcome.
+- **By test**, a switch in Evidence beside By behaviour; no new tab. Each scenario is one line: its plain name,
+  Passed / Failed / Couldn't be tested and why, when it ran, and a thumbnail. Opening it shows its steps as short
+  lines with their timings, its checks each with its own result (and what was seen instead), its video and
+  screenshots, the requests it made to the slot's mocks, and the behaviours and decisions it proves, with Ask, Run
+  this, and Remove for a case you added. `openView('evidence', 'tests' | 'test:T3')` opens it from elsewhere.
+- **Add a case in words.** A box at the top: "Describe a case to try, e.g. 'a name with an emoji should be
+  accepted'". Claude drafts it (skills/draft-scenario: steps, checks, the behaviour it is about) and the person runs
+  it in one click or corrects it in a line ("use the API, not the page"). **Add a check** on any scenario does the
+  same for one check. Kept cases are on the card (`scenarios.added.json`, ids H1, H2…; checks T2+1), marked
+  "Added by you", rerun with every later pass, and count as evidence. A kept case that fails is a Needs-you item
+  that doesn't hold the card: **Fix it** on a build card, **Raise it** as a finding on a review card.
+- **Test again on one test, Test everything again** (below, "Test again, whenever you like") use `flow test --only`
+  and `flow test --again`. While a pass runs each row says Running until
+  its line in the progress file gives its result, and the summary counts "Testing… 3 of 8 done"; the live browser
+  pane works as before. A review card runs them against the PR's slot; nothing goes to GitHub. With no stack the
+  view says so plainly and offers to set it up; a library suite turns each added case into a small test in the
+  suite copy.
+- **Activity** says what each pass ran, "Tested 8 cases: 7 passed, 1 couldn't be tested" ("Tested 1 case again: 1
+  failed" for a rerun), and opens the list. Engine: `flow test --add "words" [--check-of T2] [--correct H1]`,
+  `--keep`, `--remove`; `POST /api/tasks/<id>/scenarios/draft`, `…/<id>/keep|remove` (API level 6); status
+  `test.scenarios[]` carries steps, checks, mocks, proves, decisions, `added_by` and `ran_at`, with `test.added` and
+  `test.running` (shapes in app/src/shared/tests.ts). Views: docs/ux/tests-*.png.
+- **Your step.** Do the step always shows something. A test the pass could not finish
+  without the person (`needs-you`, the `test_needs_you` stop) is a panel at the top of Evidence
+  (components/YourStep.tsx, shared/step.ts): per scenario, what Flow did and saw (with its screenshots), what is left
+  for you (the pass's `note`), **Start at /path in the browser** (the scenario's `start`; else the page its words send
+  you to, "sign up at /admin/signup", "open", "go to", "start at", "visit"; never one named only as where something
+  ended, "landed on /admin/setup"; opens in the pane), and the checks still open. **Do the step** (Next panel, act `step`, on a change and a
+  review) opens Evidence, scrolls the panel into view and marks it, and opens the pane at the step's page when the pane
+  is closed; with the pane already open it still visibly lands on the step. Ways to finish, one click each: **It
+  worked** / **It didn't** with an optional line of what you saw (`flow test --mark ID pass|fail [--saw TEXT]`,
+  `POST /api/tasks/<id>/scenarios/<id>/mark`, API level 9: the scenario's result becomes yours, its open checks too,
+  the report keeps the step, and the stop clears); **Do it with Claude** puts the step in the chat's composer; **Let
+  Flow do it** (only when the step is something Flow can do with its own stack, such as a slot reset an older pass
+  asked for) reruns that scenario. The test skill now uses `needs-you` only for what a person must do, and the test
+  pass may reset its own slot (`flow stack reset`; the guard allows it under `FLOW_TEST_PASS`). Demo:
+  `FLOW_APP_DEMO_STEP`. Views: docs/ux/your-step-*.png.
+- **If Flow can do the step, it does; manual is the last resort.** A step Flow can do itself is never left waiting
+  for a click, and no button names the AI tool behind it. The pass refused to reset its
+  own slot because its prompt said "Never run `flow stack reset`" while the skill and guard allowed it: the test pass's
+  prompt now tells it to reset its own slot when a scenario needs a fresh one (bin/flow `slot_lines(may_reset)`; verify
+  and other agents keep the ban). A step left `needs-you` that Flow can do itself (lib/flowscenarios.py `self_doable`:
+  a slot reset, seeding data, a throwaway account, and nothing only a person can) is Flow's: auto-prove reruns that
+  scenario by itself, once per code change (`.prove-auto.json` `selfdo`; no second settle wait when the code was
+  already tried), its prompt says to do the step this time (`waiting_step_lines`), `test.auto.doing` names it, and the
+  stop and the box leave it out (lib/flowautoprove.py `without_doing`), so the row says "Testing" and then its result.
+  Every other step is `{blocker, unblock, manual}` (shared/step.ts): **why** in one plain line ("Flow can't reach a real
+  inbox to read the email.", "This needs a code from your phone.", "Flow has no login for staging.", "Flow tried this
+  step itself and couldn't finish it."); the **unblock** that hands it back to Flow, primary: **Let Flow do it**
+  (reruns), **Give Flow a test inbox** (a stand-in: the rerun uses the stack's mock), **Give Flow a <service> login**
+  (pasted once into a password field, kept owner-only in the card's `given/<id>`; the agent never sees it, a prompt or
+  report never holds it, and `flow stack env set <NAME> --given <id>` puts it in the slot's environment, hidden; `flow
+  pr` refuses to push a change that carries it, and Done removes it) via
+  `POST /api/tasks/<id>/scenarios/<id>/unblock {kind, value?}` (API level 10), which runs `flow test --only <id>` told
+  what the person did; then **Walk me through it** (the card's chat with the step); and checking it by hand (what to do,
+  Start at, Then check, It worked / It didn't) behind a quiet **Or check it yourself**, shown open only when nothing can
+  unblock Flow (a phone code, a security key, a judgement). What Flow did is one line ("Flow checked … ; it couldn't
+  finish the rest."), its detail behind **Details**. The person's words never carry the machinery (slot, passes, Flow's
+  commands, intercepted requests, overridden flags, scenario ids: `plainTodo`), and the box never names the AI; the
+  skill now writes `note` that way. The Next panel says "Flow needs you to finish a test." with **See what it needs**;
+  a row says "Needs you: <why>". Views: docs/ux/your-step-{open,by-hand,review}-*.png.
+- **A blocked test is never a dead end.** Flow works around the block, or hands the scenario to the person to test
+  (2026-12-14, after a sign-up scenario was marked untestable because a hard-coded route list redirected signed-out
+  pages and the preview stopped before submitting). The test skill's test mode now works through a blocked scenario
+  before anything else: a mock, the slot's settings, or lifting a gate in the app itself without editing the code (a
+  feature flag, launch switch, allow or deny route list, preview mode: in the running page through the browser, where
+  a dev server lets it import the module and change the value for that page load; the app's own flag, settings or
+  admin API; seeded data; another entry point to the same code; the API the screen calls), and says in the note what
+  it lifted and what that leaves unexercised. Still blocked, it is **Your step** (`needs-you`, with where to go, what
+  to do and what to check), even when what blocks it is the app itself. `untestable` is only for a scenario the person
+  said to skip (`"by": "you"`). An older report's `untestable` scenario that proves a behaviour and that the person did
+  not skip is their step too (bin/flow `your_step`): it is in the `test_needs_you` stop's `scenarios`, status marks it
+  `your_step: true`, `flow test --mark` and `POST …/scenarios/<id>/mark` take it, and `flow test` in a terminal walks
+  the person through it. Its result stays `untestable` in the report until it is marked.
+- **Your step reads in plain parts, and can be left unproven** (2026-12-15, after a step asked the person to
+  reach a page nobody could reach before launch). Under the test's name: **What Flow wants to know** (the scenario's
+  `expected`), **Why Flow couldn't check it** (the one plain line), then **How to check it** and **What you should
+  see**. Beside It worked and It didn't, **Can't prove this now** (`flow test --mark ID skip`, the mark route's
+  `skip`): it stays untested as the person's choice, with the line they typed as why, and is not asked again. The
+  test pass first tries every way round (including any a review or the walkthrough found) and never hands over a
+  step the same block stops the person from doing (skills/implement-plan).
+- **A test Flow couldn't run is your step, never a dead end** (2026-12-14, after a row read "Not proven · Flow
+  couldn't test this" with only the technical reason under it). A scenario Flow ran and couldn't (`untestable`) that shows a behaviour is in Your step like a `needs-you`
+  one (`yourSteps`, `triedForYou` in shared/step.ts), unless the person chose to leave it untested (`by: "you"`), it ran
+  on older code, or Flow is about to test that behaviour again by itself. The engine lists it in the `test_needs_you`
+  stop and `flow test --mark` takes it; an older engine's stop leaves it out, and the app still shows it. Its why is one
+  plain line: what only the person has (an inbox, a login, a phone code), else the note's first plain sentence with
+  its code, file paths, asides and dev-server talk taken out (`plainReason` in shared/display.ts), else "Flow had no
+  way to run it here."; the note itself, whole, is behind **Details** (and in By test's detail). What to do is what the
+  test does (its steps, else what it did), Start at its page, Then check its open checks, **It worked** / **It
+  didn't** with what you saw, and **Try again** (just that test, Flow's other go). When what stopped it was an inbox or a
+  login, it has the same Give Flow a … button as any step (the engine's unblock takes it too). The Evidence row reads "Needs you to try it: <why>", By test "Needs you to try it: <why>"
+  instead of "Couldn't be tested", the Next panel "Flow needs you to try a test yourself." when the stop lists only such
+  tests, and otherwise a short note "1 behaviour needs you to try it" that opens Evidence at that row. Demo:
+  `FLOW_APP_DEMO_TRIED` (":older" leaves it out of the stop). Views: docs/ux/tried-step-{note,row,step}-*.png
+  (tried-step.spec.mts).
+- **Every piece of proof shows somewhere.** Proof of a facet only (what you saw of a route, a check of a rule
+  underneath) shows By behaviour under the behaviour the facet belongs to, named by the facet, or in a group of its own
+  when no behaviour counts it (`facetEvidence` in shared/record.ts).
+
+**How it's built, its own tab.** Behaviour's "How it's built · 5 choices" fold was unclear there. Implementation
+details are a section of their own, after Evidence, so Behaviour stays light.
+- Tabs: Chat, Behaviour, Decisions, Evidence, **How it's built**, (Pull request,) Activity, on build and review
+  cards, shown only when it has something in it (What it touches counts, even its one "nothing changes" line). It
+  opens with one line: "How the code does it: what it touches underneath, the choices made while building and why, and
+  how the parts fit together. What people see is on Behaviour."
+- **What it touches** comes first (How it's built answers "how does the code do it, and what does it touch?"): one
+  line answering it, usually "Nothing underneath changes: …", opening to each area said explicitly
+  (Database, API routes each opening to its request and response, Also underneath: config, permissions, jobs,
+  outside services, dependencies), then the contracts no route shows, where the repositories meet, and everything
+  people and clients touch (the inventory). It starts open when something changes, or when a Behaviour row's
+  "Request and response" opened the tab at a contract.
+- It holds what is implementation, each thing once: what it touches, the choices made while building, and the
+  walkthrough's system diagrams ("How the parts fit together": How the parts touch and each journey's diagram).
+  Behaviour keeps what people see: what it does, with the rules, limits, messages, states and cases for existing users
+  folded into its rows. Decisions no longer lists the decisions about code: one line says how many there are and links to the
+  tab (a "not followed" one opens there, at it). The plan's build decisions are no longer folded under the intended
+  behaviour.
+- The list is `buildChoices` (shared/built.ts): the walkthrough's choices (D2 `flows.decisions`) and the record's
+  decisions about code (`isBuild`, or nothing you could see shows it), matched by id (`walkthrough:DC2`, or a plan
+  decision that folded it in, which then takes the walkthrough's words). A walkthrough choice the record holds as a
+  decision about behaviour stays on Decisions only.
+- Each choice says what each part is: the choice in bold; "Rather than …" for what was weighed and not taken (its
+  first letter lowercased unless a name); "Why: …"; and a chip naming the existing code it copies, "Same as: …",
+  "Follows: <repo rule>", "New: nothing in the code does this yet", or "Unlike existing code: …" (amber for the last
+  two). Its status (Followed, Not seen yet) where the record has one, what was seen instead when not followed, and Ask.
+- Each choice can be seen in the code (2026-12-15). "In the code" holds a chip per place the choice is in the change
+  (`SignUpPage.tsx:37-45`), and the existing code it copies sits as chips beside the "Same as" chip. A chip opens
+  the side code sheet, the same one a `</>` reference opens. A file in the change opens on its diff, with the choice's
+  lines marked and in view. Any other file (the precedent, usually) opens whole at the branch's head, marked
+  "Unchanged on this branch". The refs are the walkthrough's `code` and `precedent_code` per choice (`path:line` or
+  `path:start-end`; skills/walkthrough-doc). A walkthrough written before them points at the backticked
+  `path:line` its precedent names, if any. They resolve with `repoRef` (shared/behaviour.ts): a file of the change as
+  `codeRef` finds it, else a path with a folder in it, as written. A ref that names no file shows as written, not as
+  a chip, and a choice the record alone holds has none.
+  Views: docs/ux/record-proof-how-built-*.png (`-code-` the change's lines, `-precedent-` the code it copies).
+
+### Show it working, and how each behaviour is known
+
+The person can always ask for evidence that a behaviour works.
+
+- **One honest chip per Evidence row** (shared/showit.ts `proofKind`):
+  - "Shown working": a fresh passing test with a video or screenshots, or an observation.
+  - "Tested": a test that passed, with nothing captured.
+  - "Found in the code" (muted, never "Proven"): only read in the code. It used to say "Checked in the code" and
+    nothing else, a claim the person could not see (2026-12-15); the row now shows the code that says it (below).
+  - "Out of date", "Fails" and "Not proven" keep their meaning.
+- **Show it working.** On a review, every row not shown working has a quiet "Show it working" link. On a build card,
+  only rows checked in the code have it.
+  - Clicking it runs `flow test --show <ids>`. The engine reuses the behaviour's own in-app test, or drafts one
+    through draft-scenario, keeps it as H<n>, and runs only that on the card's stack with video.
+  - Only that row says "Testing…". When Flow can't do it, the row says why in one line, with the fix (no app to run
+    → set it up). Whether the app can run is the status's `slot` (`slot_view`), on a review's status as on a build's:
+    a review's status left it out, so every review read as having no app and hid Show it working, the button for
+    seeing videos of it.
+- **Never refused while something runs.** Nothing blocks the person completely. Show it working on
+  another row, or Gather evidence, while the card is held (another row's run, Prove it, a chat turn) waits its turn.
+  - The row says "Up next"; the top line says "2 behaviours waiting to be shown". Flow's home service keeps them in the
+    card's `show-queue.json` (flowapi `show`), and the first status after the card is free starts everything waiting
+    as one `flow test --show` run (`show_next`), before anything Flow would start by itself. Stop clears the queue too.
+  - A test run is not the review again: on a review whose reviews are in, a `test` run leaves its phase where it was
+    (engine `review_phase`, app `stageOf`). It used to put the strip back on "Reviewing", and the page followed that
+    stage to the Behaviour tab, so clicking Show it working moved the person away from the row.
+- **A row found in the code shows that code, never a bare claim** (2026-12-15, after "Search button: Search" and
+  "Browser tab, results page: Search · Notes" each showed only "Checked in the code"). Under the row, on Evidence and
+  in the Behaviour tab's "What proves it" (components/record/CodeProof.tsx, shared/codeproof.ts):
+  - **The line that says it.** A snippet of the change, the line and one line either side, with the row's words
+    marked and "Said in the code at templates/notes/index.html:6" above it. The words are the copy row's `after`, else
+    what follows the row's colon, and any quoted text; a value's place (`{term}`, `{{ x }}`, `%s`) splits them into
+    parts, and an entity or escape in the code (`&middot;`, `&quot;`) reads as what it shows. Of the lines that say
+    them, an added line wins, then one where the words are the whole string or element text, so "Search" finds the
+    button, not the placeholder "Search your notes". A row with no words of its own (a rule) uses its walkthrough
+    reference instead (the record's `code`, from the walkthrough's `ref`: "In the code at app/db.py:14"), from the
+    diff or, when the change leaves that file alone, the file at the branch's head.
+  - **A click opens it** in the side code sheet at that line, the line marked, as any `</>` reference does.
+  - **The screen it is on.** When a fresh test already took a screenshot of the row's screen (the record's `screen`,
+    matched by screen id; a passing test first), that screenshot shows above the snippet: "The screen it is on, from
+    the test ‘search for "list"’".
+  - Only when neither exists, one line: "Flow checked this against the code. No single line shows it; seeing it work
+    in the app does."
+  - Engine: flowrecord gives each behaviour `code` (up to five `path:line` refs from the walkthrough's `ref`/`refs`)
+    and `screen` (a screen row's own id, else the item's `on`); walkthrough-doc now writes `ref` and `on` on copy rows.
+  - Views: docs/ux/evidence-code-row-*.png (the words marked), docs/ux/evidence-code-screen-*.png (with the screen's
+    screenshot).
+- **Flow shows it by itself** (lib/flowautoshow.py, Api.show_later). On a build card that is built, or a review whose
+  code Flow may run (`run_code`, `may_run_code`), with a stack slot, every row found only in the code (no fresh test
+  or observation holds it) is shown working without a click: one `flow test --show` run over all of them, once per
+  code change. It follows auto-prove's rules: the same settle window, held while anything runs for the card, while
+  the person's own Show it working or Test again waits in the queue, and while Flow's own test pass or new-commits
+  check is due; one of Flow's own test runs per machine at a time (`_prove_pid`); and a try is kept with the change it
+  was for (`.show-auto.json`), so nothing loops. Status says `test.auto_show {state, behaviours}` (waiting, held,
+  capturing, tried). A card with no stack skips it; its rows still show their code and any screenshot.
+  - **Batched by screen.** `show_scenarios` drafts one test per screen (the record's `screen`): "Show in the running
+    app, on one screen (…), that each of these holds, with a screenshot of that screen: (1) …; (2) …", proving every
+    row on it. A row with no screen gets a test of its own.
+  - **On the page.** While it is due or running, each row it takes says "Flow is capturing this" with a spinner, in
+    place of Show it working, and one line above the list counts them off: "Flow is capturing 9 behaviours in the
+    app…", then "… in the app (3 of 9 done)". No Gather evidence button meanwhile. Once it ends, each row shows its screenshot and recording
+    as any row shown working; rows on the same screen name that test under "Also shown by".
+  - Demo: `FLOW_APP_DEMO_AUTOSHOW=1` with `FLOW_APP_DEMO_SEARCH=1` (main/fixtures-showit.ts). Views:
+    docs/ux/evidence-capturing-*.png, docs/ux/evidence-auto-captured-*.png (evidence-autoshow.spec.mts).
+- **Gather evidence for N behaviours.** One quiet button above the list, for when Flow does not capture by itself
+  (no slot yet, a review whose code it may not run, or what is left after its try). It runs one pass over every row
+  found in the code (and, on a review, not proven), with one line: "Writing a test for each of N behaviours…", then
+  "Showing 4 of 12…". Other rows say "In this run".
+- **The project's own checks** is the first line: only lint, formatting, types, the build, CI and the project's own
+  test suite ("The project's own checks · tests, lint and types all pass").
+  - The engine marks these `project_check` (flowrecord `PROJECT_CHECK`); the app falls back to the same words.
+  - An end-to-end scenario is never only inside that line.
+- **Every scenario sits on its behaviour.** A scenario the test pass ran without naming one is linked at the source
+  (`scenario_behaviour`): its name and expectation have to match exactly one behaviour on two or more rare words.
+  - So the sandbox review's failing heading test makes its behaviour "Fails".
+  - A scenario that fits none goes under a quiet "Also tested".
+  - What a test saw shows in plain words (its checks: "Didn't hold: … Held: …"). Raw URLs, markup and codes go
+    behind Details.
+- Views: docs/ux/show-it-{evidence,testing,queued,gather}-*.png (the demo review "Search your notes",
+  FLOW_APP_DEMO_SEARCH=1), docs/ux/evidence-code-{row,screen}-*.png, docs/ux/evidence-{capturing,auto-captured}-*.png.
+
+### Also shown by, and a failing test in plain words
+
+Proof shared between rows must not jump the reader around or lose their read marks, and a failing test must not read
+as cryptic.
+
+- **No jumping.** Proof shows in full once, under the first behaviour it proves. Every other row it proves names it on
+  one line, "Also shown by: Empty name, v1 · Empty name, v2 · Disallowed character". Each name opens that proof right
+  there (the same item: what it did, what it saw, its video and screenshots) and closes again. Nothing scrolls, and no
+  read mark changes, so reading it never means unmarking the row it lives in (shared/proofrow.ts `alsoShownBy`).
+- **Less said twice.** Evidence rows no longer say "Where it shows: 2 screens · 1 state · …": it read the same on every
+  row, and Behaviour owns where a behaviour shows. "Checked against the code" shows only where it is the only proof
+  and the chip doesn't already say it, or where the check found it fails (shared/showit.ts `saysCodeCheck`).
+- **A failing test leads with three plain lines**: Expected, What happened, and Why when it is known. Below them,
+  "This is finding: Search skips the first ten matches" when a finding sits in the code the test points at (the same
+  file, within a few lines); it opens Decisions at that finding. Status codes, function names and markup go behind
+  Details (`failWords`).
+  - The words come from the test pass, once per test: the report's `seen` and `why` (skills/implement-plan), carried
+    by the record as `saw_plain` and `why`.
+  - Without them, the test's own expected outcome and checks are used, when they read as words.
+- **A state is named by where it is and what it shows.** "Results page: Heading, search box, empty list, Back link",
+  never "Results page: the empty state" or "the other state" (record.ts `behaviourTitle`, on Behaviour too).
+- Views: docs/ux/evidence-also-shown-by-*.png, docs/ux/evidence-failed-row-*.png.
+
+### A screen's words, states and waits are parts of its row (2026-12-15)
+
+On a review the walkthrough lists each screen's words ("Search button: Search"), its loading, empty and error states
+and how long each step takes, and none of them shows a criterion (a review has none). Each stood alone as a behaviour,
+so Evidence listed dozens of cards that held nothing but "Also shown by" and Mark read (49 rows on the sandbox's
+"Search your notes"; 20 now).
+
+- **One that names its screen is part of that screen's row** (record.ts `foldOntoScreens`: a words, state or wait row
+  with a `screen` that is a screen row of the record, not already a facet of a criterion, not around the change). It
+  is that screen's facet, so it is not counted on its own, on Behaviour or Evidence, and Behaviour lists it inside the
+  screen's row under its tag, as a build card's facets are. One with no screen stays a row of its own.
+- **On Evidence it is a line inside the screen's card**, under "Words on this screen", "Loading, empty and error states"
+  or "How long it takes" (shared/evidence.ts `screenParts`): words by where they are and the words themselves
+  (Search button “Search”), its own state chip, and what goes on with it (Testing…, Flow is capturing this). A click
+  opens it in place to everything a row has: its proof, the code that says it, Show it working, Test again. Opened at it
+  from anywhere, it opens.
+- **Nothing failing hides.** A part's proof counts with its screen's (record.ts `proofFor`): one word that fails fails
+  the screen, in the count, the chips and the Next panel, and its own line says Fails.
+- **Read with its screen.** A part has no Mark read; the screen's mark covers its proof's results (on Evidence and on
+  Behaviour), so a part whose result changes makes the screen's row "Changed since …" with the line that says which.
+- The engine is unchanged: it still names each part by its own id (Show it working, the auto-capture of rows only found
+  in the code), and the app reads it into the screen's row.
+
+### Test again, whenever you like
+
+A test that failed once may be flaky, and code that changed since the last pass may have broken something. The person
+reruns any test whenever they like, on the code as it is, and is never told to wait.
+
+- **Test again** sits on every Evidence row that has tests behind it, on each test under it, and on each test in By
+  test. It is a button where the row fails and a quiet link elsewhere. It reruns just that item's tests
+  (`flow test --only`). The row says "Testing it again…", and its test says "Testing again…". The row updates by
+  itself when the result lands.
+- **Test everything again** sits in the Evidence header, in By behaviour and in By test alike. The Next panel offers it
+  too, in one quiet row, before the last step: opening the pull request, merging, or posting a review. It reruns every
+  test, the cases the person added too, afresh: `flow test --again` never resumes a pass stopped partway and never
+  keeps a result from older code. While it runs, the list's one line says so, and each row and the By test summary
+  update as results come in.
+- **The code changed since the last full test**: a quiet line under the header and in the Next panel, shown only when
+  it did. A pass of every test records the diff it ran on (status `test.full {at, fresh}`). Older engines fall back on
+  the pass being out of date (shared/retest.ts `fullLine`).
+- **Never refused.** Asked while something else runs on the card, a Test again waits its turn and its row says
+  "Up next" with Cancel. Test everything again says "Testing everything again once what is running ends." with
+  Cancel. It starts by itself once the card is free.
+  - Asking twice adds nothing.
+  - A test the run going on already covers is not queued again.
+  - Test everything again replaces the single tests waiting, and a single test asked behind it adds nothing.
+  - Stop clears the queue.
+- **Engine**: `POST /api/tasks/<id>/retest {scenarios?}` answers `{started}`, `{queued}` or `{running}` (the run going
+  on already covers it), and `POST …/retest/cancel {scenarios?}` takes an ask back (API level 11). The queue is the
+  card's `show-queue.json`, shared with Show it working (`{show, retest, all}`). `status()` starts the next item once
+  the lock is free (lib/flowapi.py `queue_next`): every test first, else what waits as one `flow test --only` run,
+  with Show it working's behaviours (`--show X --only Y`). Status carries `test.retest_queue {all, scenarios}`.
+- **Whose code runs.** A review card runs someone else's pull request. One hook decides whether Flow may run a card's
+  code when asked: `may_run_code` in lib/flowapi.py (a 403 otherwise) and `mayRunCode` in shared/retest.ts. A rule
+  such as "trusted authors only, else Run their code" belongs there. Until it exists, every card may.
+- Review cards have the same buttons, run against the PR's slot.
+- Demo: `FLOW_APP_DEMO_RETEST=<card>` makes one test fail and the last full test old (main/fixtures-retest.ts).
+- Views: docs/ux/retest-next-*.png, docs/ux/retest-failed-*.png, docs/ux/retest-retesting-*.png,
+  docs/ux/retest-queued-*.png, docs/ux/retest-running-*.png.
+
+**Engine (record track).**
+- `lib/flowrecord.py`: build the three entities with links from the existing sources. Use the ids D2 already
+  writes: plan criteria, walkthrough rules, test scenarios, findings by question.
+- Add `about`, `from`, `proves` and `fresh`.
+- The conflict check as an agent pass with a stand-in in tests.
+- The per-repo store and the finish hook.
+- `flow record [--repo] [--json] [query]`.
+- API: the entities in `/api/tasks/<id>`, `GET /api/record?repo=&q=`, `POST /api/decisions` (record a
+  decision from any conversation, with its quote).
+- The draft pass: `POST /api/tasks/<id>/record/draft` and `flow record --draft` (shapes-record.md).
+
+**App (record app track).** The chips in Behaviour, the Decisions and Evidence tabs, and the suggestions that close
+conversations.
+
+## 20. Several repositories, and stacks that set themselves up
+
+Some work spans two or three repositories at a time (Acme's core and its CLI), perhaps two projects running at
+once. And Flow has to be able to set up, by itself, exactly what a project needs. That means not only Postgres: anything that needs a stand-in gets a mock, Kubernetes included,
+because it all runs in Docker anyway.
+
+**Several repositories in one card.** The engine already supports this through linked worktrees (`flow link`),
+the cross-repo review, and comments going to each repository's PR. The app makes it first-class:
+- **New card:** "Repositories" holds one or more entries.
+  - "Add another repository" uses the same picker as section 14.
+  - Each repository has its own base branch, and they all share the card's branch name and ticket.
+  - Flow creates one worktree per repository and links them.
+  - The summary line names every worktree.
+- **Card:** the header shows a chip per repository, and each repository has its own PR strip.
+  - Behaviour, Decisions and Evidence span every repository. The walkthrough already does, and the
+    cross-repo review checks where they meet.
+  - The record is written to each repository's Record.
+- **Review cards** can cover a PR in each repository: "Add a related PR".
+- **Tiles** show the repositories as small chips.
+- **Running it, as a stack group.**
+  - Every repository with a stack gets a slot.
+  - A repository without its own app (a CLI) runs against a sibling's slot, as `slot_worktree` does today.
+    Its environment points at that slot's URLs, declared in the profile, e.g. `uses: {repo: "acme",
+    env: {ACME_API_URL: "{api}"}}`.
+  - Two apps both start and are wired to each other the same way.
+  - The browser pane (section 16) gets a tab per app.
+  - Milestone 2 places all of a card's repositories on one machine.
+
+**Stacks without limits.**
+- **Data adapters.** Postgres stays the default, and existing profiles read unchanged. The profile's
+  `data:` lists stores, each with an adapter that implements snapshot, restore, reset, seed and keep:
+  `postgres`, `mysql`, `mongo`, `redis`, and `volume` (a tar of a Docker volume, for anything else).
+- **Mocks.** `mocks:` in the profile holds compose services that stand in for what the app depends on but
+  cannot run locally:
+  - Kubernetes: kind or k3d in Docker, with a kubeconfig handed to the app; the k3s mock runs privileged (k3s
+    needs it), so a stack with it has root-equivalent access to that machine's Docker;
+  - AWS: LocalStack;
+  - other clouds' emulators;
+  - an OIDC or SAML provider;
+  - email: Mailpit;
+  - webhooks and third-party HTTP APIs: a small generated mock server, built from the provider's OpenAPI
+    or docs.
+  Mocks live in flow's private folder, never in the repository. Each one can expose what it received
+  (emails, calls), so the test pass captures it as evidence. An email sent through Mailpit becomes a
+  screenshot under Looks › Outputs.
+- **Sets itself up.** stack-init becomes autonomous first:
+  - It reads the repositories and works out services, data stores and external dependencies.
+  - It writes the profile, data adapters and mocks.
+  - It starts a throwaway slot and fixes the profile until health checks pass.
+  - It asks the user only what only they know: where secrets and env files live, and where baseline data
+    comes from, with "start empty" offered.
+  - For several repositories, it sets up the group and the wiring between them.
+  - In the app, "Set up how this repo runs" (sections 16 and 17) shows plain progress steps. The chat opens
+    only when it needs the user.
+- **The repository's own dev services come first** (Acme already runs MailHog in its dev setup, so a second mail
+  catcher from Flow would be redundant). stack-init runs what the repository's dev setup already runs (its compose files,
+  devcontainer, Tiltfile, Makefile, README), with the same image and settings. A mail catcher, LocalStack or fake
+  identity provider from there becomes an own-service mock, with `from` naming its file and service. A Flow
+  recipe only fills a gap. An own service with `inspect: {"mail": "mailhog" | "mailpit"}` lists each email
+  it caught and links its inbox, as Mailpit does. The app titles any mock with an inbox **Email** and counts emails.
+  Acme's profile now runs its `smtp-server` MailHog instead of Mailpit.
+- **The test pass may add a mock.** When a scenario needs a dependency the stack lacks, the test agent
+  proposes a mock rather than skipping the scenario. Flow adds it to the profile and records it as a
+  decision ("Added a Kubernetes mock (k3d) to test the operator's sync").
+
+**Engine.**
+- Stack track: data adapters and `mocks` in `lib/flowstack.py` and STACK.md, backward compatible; stack-init
+  goes autonomous-first, with mock recipes; the test pass's add-a-mock; `tests/stack_test.py` extended
+  with fake docker.
+- Multi-repo track: POST /api/cards accepts `repos: [{repo|github, base?}]` and links worktrees; stack groups
+  with `uses` wiring; slot state per repository; review cards with related PRs.
+
+**App.** Multi-repo track: New card's Repositories list, per-repository chips and PR strips, tiles,
+related PRs on reviews, and browser-pane tabs per app.
+
+## 21. Reviewers said: answering review comments on your own PR
+
+It has to be very intuitive.
+
+The app's version of `flow address`, `flow replies` and the address-comments skill. Flow drafts, and you confirm.
+Nothing goes to GitHub until you click Post and confirm.
+
+**It shows up by itself.** The Review inbox's query also reads your own open PRs (`mine` in
+docs/shapes-review-inbox.md). There is no polling per card. When reviewers leave comments, the card's Build tile gets
+**Reviewers said 3** and moves to the top of its column with the cards that need you, and the sidebar's Build count
+includes it. Changes requested with no open thread shows **Changes requested**. A thread you skip stops counting
+there until the reviewer writes in it again.
+
+**One thread at a time.** Each comment needs a choice, so they are first on the card's Decisions tab, as "Comments
+on your pull request" (QA 2026-12-13; the `toDecide` slot, `components/address/ReviewersSaid.tsx`). It appears on a
+card with no walkthrough too. A line says who commented and that Claude has a proposal for each, or that Claude is
+still reading them, and the threads follow, one at a time, the first taking the keys:
+- the reviewer's words, unchanged, and "and 1 more saying the same" when other threads ask the same thing (the
+  brief's `same_as`; those threads are decided together);
+- **About:** what the thread is about, as a behaviour; **Show the code** opens the diff hunks and Claude's reading;
+- Claude's proposal: **Fix it:** what will be different, with **Reply once it's fixed:**; or **Reply:**; or **Skip
+  it:** with why.
+Each of these moves on: **Accept** (↵), **Adjust** (e: say in a line what to change, and Claude writes the proposal
+again), **Skip** (s), and **Ask** (a: the card's floating Ask, thread `pr:<thread id>`, with the comment quoted).
+
+**Fixes, then posting.** After five decisions, and after the last one, the batch shows what you decided.
+- **Make the fix / Make the n fixes** sends every accepted fix together to the card's discussion. The discussion
+  makes them and checks its own edits (`/fix` with `no_next`: no run after, so nothing is committed or pushed by
+  itself), with the progress line every long command has (`/fix` streams `progress` lines, command `fix`). Then the
+  batch shows **What changed**, as behaviours rather than a diff.
+- **Post n replies and push** is disabled until those fixes are made and checked, and a line says why ("Make the fix
+  first: its reply describes it", "Waiting for the 2 fixes to finish"). A reply that describes a fix only goes out
+  with that fix in what is pushed.
+- The confirm sheet shows each reply exactly as it will be posted, under the comment it answers, and the files that
+  will be committed and pushed. Push uses your own git identity, only to the PR's own branch, never with force. If
+  your git identity or gh sign-in is missing, the sheet says so with the command to run (`git config --global
+  user.name "Your Name"`, `gh auth login`) and can't post. Flow never sets an identity or signs in for you. Cancel
+  sends nothing.
+- Replies never @-mention anyone, unless you typed the mention in an adjustment.
+- After posting, the row reads **Answered 3 · Waiting on the reviewer**, and the inbox refreshes, so the tile's chip
+  goes.
+
+**Engine.** `GET /api/tasks/<id>/address` (`flow address --threads --json`, and `--prepare` in the background for
+proposals not written yet); `POST .../address/threads/<key>` `{action, reply, note, applied}`; `POST
+.../address/threads/<key>/redraft` `{hint}`; `POST .../address/post` `{replies: [{key, text}], push}`, the only GitHub
+write. It posts only the drafts as saved, only for threads still waiting, and only when no fix is unsettled.
+API_LEVEL 5.
+
+Demo data: `FLOW_APP_DEMO_REVIEWERS=1` (four threads on "Show reports in the viewer's timezone"), `=signed-out` (the
+same, with gh signed out). Tests: `tests/run.py` address_app_test, `tests/inbox_test.py`,
+`app/tests/unit/address.test.ts`, `app/tests/e2e/reviewers.spec.mts`. Shots: `docs/ux/reviewers-*-{light,dark}.png`.
+
+**Your own review, where only you can push (2026-12-14).** GitHub lets nobody request a review from themselves, so on
+a one-person repository (a sandbox, a personal project) the only review comments are the author's own. There, and
+only there, a thread the author started and nobody answered waits on them like a reviewer's; their reply answers it.
+"Only you can push" is GitHub's collaborator list having one name (lib/flowgithub.py `only_you`, kept 10 minutes,
+asked only when such a thread exists; no on any error). On any other repository a thread the author starts stays a
+note for the reviewers. Both `flow address` (pending_threads) and the inbox's `mine` count (`yours`) use the rule
+(`waits_on_author`); comments.md tells Claude the comment is the author's own review. Tests: `tests/run.py`
+address_own_review_test, `tests/inbox_test.py` unit_test, `tests/github_test.py` own_pr_test.
+
+## 22. What the terminal does, the app does too (2026-12-13)
+
+**Check the merge (`flow merge-check`).** The git hook runs it after a merge from the base branch; the app also
+runs it when you ask.
+- A build card whose branch has merges from the base that no check has seen gets a stop, `merges_unchecked`:
+  "The merge from the base branch is not checked" (or "N merges..."), with "The last merge check stopped before it
+  finished." in front when the last one failed. Its button is **Check the merge**. It does not hold the card:
+  Finish and the PR check merges anyway. The stop is hidden while the card runs or a merge check runs, and once
+  the PR is open.
+- `merge-check` is an API action (`POST /api/tasks/<id>/actions/merge-check`). It takes `args: ["--again"]` and
+  `merge: <sha>`, which must be 7 to 40 hex characters or the call answers 400; `--force` and `--from-hook` are
+  dropped. It waits on the run lock and on the merge check's own lock (409). Stop asks "Stop the merge check?";
+  Check the merge runs it again.
+- What it finds joins the card's findings with `merge:` keys and review `review-merge@<sha>`. In the Decisions tab
+  each one says **Merge check** where it came from, and takes Fix it, Drop, Note and Later like any other finding.
+- **⌘K offers what the page offers.** Under "On this page", the palette lists the enabled buttons on the page that
+  are marked for it (`data-palette`): Check the merge, and each Repair. Choosing one clicks it.
+  **Keyboard shortcuts** (or typing "keys") lists every key the app takes: ⌘K, ⌘N, ⌘1 and ⌘2, ⌘, ⌘↵, ⌘T, and on a
+  card `a`, `j`/`k`, Esc and ⌘.
+
+**Repair (`flow fix`, the flow-repair skill).** This Mac's checks and each machine row whose checks
+fail get **Repair**.
+- It opens a conversation in the Ask overlay (InlineAsk, with a `conversation` of its own rather than a thread),
+  titled "Repair This Mac with Claude" (or the machine's name). It quotes what fails and starts at once with "Fix
+  what the checks found.": the click is the request.
+- The engine side is `flow fix --turn` / `--done` behind `/api/machine/repair` (`GET`; `POST` `/turn`, `/stop`,
+  `/done`, `/undo`, `/attachments`). Its state lives in `<work_dir>/.repair`, not a card. The first turn reads
+  `flow doctor`, backs up the private folder (`.fix-backups/<stamp>-fix`), and runs the flow-repair skill on what
+  doctor found and what you said. Later turns resume the same session. A turn after Done is a new repair, with a
+  new backup.
+- **Undo** runs `flow fix --undo --if-latest <this repair's backup>`. It refuses when a newer backup exists, so
+  it never puts back an older folder. It works once, and the conversation says "Your settings are back as they
+  were before this repair."
+- **Done**, or closing the panel, runs doctor again ("Checked again: 1 still to fix."), and the page checks the
+  machine again.
+- **Local only, never signs in.** It changes only that machine's private folder, on that machine's own Flow
+  through its home API. No `flow sync push`, and no other machine's folder. Where a fix needs a sign-in, Claude
+  names the command for you to run there (`codex login --device-auth`) and waits. The guard hook blocks
+  `login`, `logout`, `setup-token`, `add-authtoken` and the like for every agent session, so it can't run one.
+- Other machines answer the repair routes only once their Flow has this change. An older Flow answers 404, which
+  the panel shows as an error.
+
+Demo data: `FLOW_APP_DEMO_MERGE=<card>`, `FLOW_APP_DEMO_DOCTOR=1` (This Mac fails),
+`FLOW_APP_DEMO_MACHINES=1` (mini fails). Tests: `tests/run.py` merge_check_test, `tests/repair_test.py`, guard_test
+in `tests/unit_test.py`, `app/tests/e2e/parity.spec.mts`. Shots: `docs/ux/parity-*-{light,dark}.png`.
+
+## 23. A card's end: Done means merged
+
+**Done is merged, or marked done.** A change is done when every PR it has is merged or closed on GitHub, whoever
+did it, or when the person marks it done. Flow notices merged and closed PRs when it refreshes them. Since
+section 24 there is no Done column: a done change leaves the board, and the board's quiet **Done · N** lists it.
+
+**Merge, from the card.** The card asks GitHub (`GET /api/tasks/<id>/merge`, lib/flowmerge.py) whether the person
+can merge every open PR of the card now. A strip under the header shows only when there is something to do there
+(since section 24, Merge and Mark done are the Next panel's buttons on changes and reviews alike, and the strip
+stays for a card that has ended):
+- **Merge** shows only when every PR is approved, its checks pass, it has no conflicts, it is not a draft, and
+  nothing a branch rule waits for is left (`mergeStateStatus` CLEAN or HAS_HOOKS). The person must also be able to
+  write to the repository. Merging as an admin doesn't count, because that bypasses the branch rules.
+  The strip then says "Approved, checks pass, no conflicts." Merge is its one filled button; Mark done sits beside it
+  as an outline button, because it leaves the PR open.
+- Otherwise there is no strip. The card's own work (its review, its stage) leads, and nothing above it nags. Why it
+  can't merge yet is said in Mark done's confirm, in one line: "It is waiting for an approval", "Its checks are
+  failing", "It has conflicts with main", "It is behind main; update its branch first", "A branch rule still blocks
+  it", "You can't merge in acme/app". On a card across repositories, the line names the PR ("acme/cli#4: its checks
+  are still running"). The strip and the stage line read the same state: a PR whose line says approved is the one
+  the strip offers to merge.
+- On a review card, Merge shows only when the person can merge. Otherwise the card goes to Done once the PR is
+  merged or closed, and says nothing about it until then.
+- The confirm names the PRs in the order they merge: the card's other repositories first, then its own. It offers
+  the methods every repository allows, starting with the repository's default (`viewerDefaultMergeMethod`).
+- Confirming runs `flow merge <task> --yes` with the person's own gh. Each PR is checked again just before it
+  merges and is merged at that head (`--match-head-commit`), never with `--admin` or `--auto`. The first failure
+  stops it and says which PRs merged.
+- Then the cleanup runs, in the same stream.
+
+**Mark done.** Next to Merge, alone, or in ⋯:
+- On a PR merged or closed on GitHub, it is the strip's filled button, offered right away.
+- On an open PR that can't merge yet, it is in the card's ⋯ ("Mark done…"). The confirm says once that the PR is
+  still open and why it can't merge, and that it stays open on GitHub.
+- Nothing on the boards is draggable (there is no Done column to drag to, section 24).
+
+**The cleanup (`flow done [--force]`, lib/flowdone.py).** One command, behind `POST /api/tasks/<id>/done`. The same
+command runs by itself, detached, when the service sees every PR merged or closed. Its four steps are kept in the
+task folder's `done.json` as each one finishes, so it is idempotent and picks up after a crash. A lock lets only
+one run at a time.
+1. **Keeping the record.** `flow record --save`, and the status as it is now (`status-final.json`). The card shows
+   that status once its worktree is gone.
+2. **Removing the stack.** `flow stack teardown --holder <worktree>`, per repository. It removes the slot's
+   containers, networks, named volumes and images by exact name, never by prune or filters. It also removes seeded
+   data, mocks' state, router entries, the https domain and the holder line, and what it removes is counted inside
+   this step ("3 of 5 containers").
+   The browser pane's profile for that slot (`persist:slot-<stack>-<slot>`) is cleared by the app, which then
+   tells the engine (`POST …/done/browser`).
+3. **Removing test files.** The task folder's logs, browser output, test results, traces and temp files go. A raw
+   video goes only once it has a still beside it.
+4. **Removing the worktree.** `git worktree remove` and `git branch -D`, in each repository. This happens only for
+   a worktree Flow made (under `<repository>-worktrees/`), never with `git worktree prune`. Uncommitted work, or
+   commits not on the remote, keep the worktree, and the card says why: "Kept the worktree: 2 commits not
+   pushed". **Delete anyway** (`--force`, behind a second confirm) removes it. The rest of the cleanup runs either
+   way.
+
+The card's record stays: behaviours, decisions, findings, the walkthrough, the chat, and the evidence with its
+screenshots. While the cleanup runs, the confirm and the tile show its step ("Removing the stack… 2 of 4"). Then
+the card shows one quiet line, "Removed the worktree, its branch and the app's stack and data · 1.2 GB freed",
+and the tile shows "Worktree removed".
+
+**A done card says it is done.** Its badge says Done, every stage dot is complete, and the stage line says how it
+ended: "Done · Merged 2h ago", "Done · Closed 3d ago" or "Done · Marked done" (the time is when the cleanup
+finished, which runs once GitHub says merged). The cleanup's progress line shows under it only while it runs. A done
+card counts as needing no one, on the board and in the sidebar. Its header asks for nothing either: the record line
+counts no open decisions, conflicts or decisions not followed, and the Decisions tab shows no count. What was open
+when it ended is still in Decisions to read. On the board its tile says "Merged 2h ago · worktree removed", or why a
+worktree stays.
+
+**A done card offers no more stage work.** Its header has no primary button, its stops are gone, and neither ⋯
+nor ⌘K offers anything that needs its worktree (View changes, Add a related PR, Check the merge). The strip
+under the header is where its end shows, with Reopen where that is allowed.
+
+**Reopen** (`flow reopen --later`, `POST …/reopen`) takes a card out of Done before a merge. A merged card's
+follow-up is a new card. The worktree comes back only when work starts on the card: the first POST that does work
+remakes it on its branch at the commit it was at, fetched from the remote when needed. A card reopened while its
+PR is closed isn't cleaned up again by itself until that PR's state changes.
+
+Demo data: `FLOW_APP_DEMO_DONE='{"<card>": "ready|waiting|cannot|merged|unpushed|done"}'`. Tests:
+`tests/done_test.py`, `app/tests/unit/done.test.ts`, `app/tests/e2e/done.spec.mts`. Shots:
+`docs/ux/done-*-{light,dark}.png`.
+
+## 24. Where it is, and what to do next
+
+Every change and every review says, at the top of its page, where it is and what the person should do next. The
+header is four things and nothing else: the full name, the repository and branch, the labelled stages, and the
+Next panel. There is no count line and no "Can I approve it" (the tabs say the detail, section 18).
+
+**One stage mapping** (shared/stages.ts) puts a board tile in the column named like its page's step:
+- **Build:** Planning · Building · Discussion · In review. Phase `planning` is Planning and `finished` (a PR open) is
+  In review whatever else is true. Otherwise the engine's `next.action` decides: `plan`/`approve` Planning,
+  `run`/`needs-you` Building, `finish`/`discuss`/`pr` Discussion, `done` In review; with no next step, the phase
+  (`approved`/`building` Building, `ready_to_test`/`discussing`/`finishing` Discussion). A change whose final
+  checks passed with no PR open (Flow didn't open it by itself) is in Discussion, with **Open the pull request**,
+  which runs `flow pr --yes`.
+- **Review:** Reviewing · Your turn · Waiting on author. A new round while Flow reads it is Reviewing. The Review
+  board puts the PRs waiting for the person first, as "Waiting for you".
+
+A tile says **Needs you** whenever its page does: a stop that holds it, or what its record waits on (open decisions,
+decisions that conflict with earlier ones or are not followed: the engine's `record_needs` on GET /api/tasks), and on
+the Review board every tile in Your turn. Not while Flow is running something on it (QA fresh P3).
+
+**The stepper** names every step at all times: done ones ticked, the current one highlighted, amber when it needs
+the person. A done change has every step ticked.
+
+**The Next panel** is the first thing on the page, in one of four states the engine sets (`next.state` in
+`flow status --json`, section 1); an older engine's status gets the same rules in the app:
+- **running:** what Flow is doing, "Nothing needed from you.", how far along it is, and **Stop** (the only Stop on
+  the page).
+- **needs you:** the stop in one sentence and the button that settles it (Approve plan, Decide, Answer, See what
+  failed, Make the fixes…). A plan waiting for approval offers **Read the plan** beside **Approve plan** (⌘↵).
+  **See the conflict** opens Decisions at the conflicting decision. A decision the built change doesn't follow
+  says which, with what a test saw instead, and **Fix the code** (Fix it's path, told what to make true) or
+  **Change the decision** (Record a decision, open on that row to replace it).
+- **ready:** what comes next and its button: **Open the pull request** once built and tested (with **Prove it**
+  when a behaviour isn't proven); **Merge** when GitHub says the person can, else why the PR waits and a link to
+  it; **Clean up** once the PR was merged or closed elsewhere. A behaviour not proven is one short note, never the
+  tests' names or Flow's reasons (those are the row's): "1 behaviour needs you to try it" (a test Flow couldn't run,
+  Your step), opening Evidence at that row, unless the step stop already says it; "1 behaviour isn't proven yet" where
+  Flow is not testing it by itself.
+- **stopped:** a command that ended before finishing (`next.stopped`: `interrupted` when its process is gone,
+  `failed` when final checks ended on an error) says what stopped and why, with **Try again** and, when it failed,
+  **Ask Claude**. Final checks that found problems are a needs-you stop instead, with **See what failed**. Never
+  Finish and Try again together.
+
+Under the sentence the panel names only what needs the person or would surprise them, each opening where it is
+settled, with the cursor on that row: a behaviour not proven (and why), decisions not followed, open questions,
+conflicts, comments to address on the PR, a change to the database or the API, a stop that doesn't hold the change
+(a case the person added that fails, with Fix it; Check the merge, which ⌘K offers too). Routine counts are not news
+and are never listed. An error in a sentence is its first line only; the rest is a click away in the chat.
+
+**The heading** is the full name, wrapping onto more lines, never cut, and the page's only heading: the top bar's
+breadcrumb says where the page is, using the free width, and is not a second h1. Renaming is visible: a pencil
+beside the heading, and ⋯ › **Rename**, the menu's first item.
+
+**A review page** reads the same way: the pull request's title as the heading (GitHub's title, so no Rename), a head
+row with the PR, the repository, the author and where it runs, its own three steps, and the Next panel. It says what
+Flow is doing (Reviewing, Drafting your comments, Checking the new commits, with Stop), or the one thing to do on the
+pull request: **Start triage** once Flow's review is ready, "1 finding left to decide" with **Decide** (the one count
+of what is left: the judgment calls; the lists settle with Apply's defaults, so once only they are left it says
+"Nothing left to decide" with **Review and apply**), "3 comments drafted" with **Post review (3)** and **Read them**,
+**Check new commits** when the author pushed, and "Waiting on <author>" with **Open the pull request**, or **Merge**
+when GitHub says the person can. A stop that holds the review is its sentence (a review that didn't finish, the PR
+moving past what was triaged); one that doesn't is a note. No way to run the app is a line inside the panel with
+**Set up how to run it** and **Not needed for this review**. A review merged or closed on GitHub ticks every step and
+offers Mark done under them, as a change does.
+
+**A change being made** reads the same before it exists: its name as the heading, where it runs, the stages at
+Planning, and the Next panel saying what is happening (the clone with its bar, waiting for room with **Back to
+Build**, or why it wasn't made), until Claude's first turn opens the change itself.
+
+**Tabs** are Chat, Behaviour, Decisions, Evidence and Activity (PR when it has one; section 19 has the order); on a review, Overview, Decisions,
+Evidence, then Comments while something is still to post (what is posted is on GitHub, and its threads are on
+Follow-up), Follow-up and PR once they have something, and Activity. A tab carries a count only when
+something there needs the person.
+
+**Boards.** No Done column on either board. A quiet **Done · N** in the board's header opens a plain list of what
+is finished; each row opens its kept record read-only. Merging from a change's page goes back to the board with a
+toast, "Merged and cleaned up · Open the pull request". A tile names what needs the person in its own words: a
+build with unresolved comments on its PR says "3 comments to address"; a PR behind single sign-on says
+"<Org> requires single sign-on before Flow can read this pull request. · Sign in to <Org>".
+
+**Words.** "New change" (the button, ⌘N, the dialog), and on pages "change" on Build and "pull request" on
+Review. "Not proven", never "Not yet proven". "Flow recommends" wherever a recommendation shows.
+
+There is no Record page: each change keeps its record (Decisions and Evidence, and Earlier on a new change), and
+`flow record` in a terminal searches across them.
+
+Tests: `tests/run.py` (status_json_test, review_status_test, autopilot_test manual-pr),
+`app/tests/unit/stages.test.ts`, `app/tests/e2e/next.spec.mts`.
+
+## 25. One chat, and changing the plan
+
+A change has **one chat**. There is no Planning | Discussion switch. Its empty state says what it is for: "Ask
+about the change, or say how you want it built." Each message goes to the plan's conversation while the plan is
+open (not approved yet, or reopened), and to the discussion once it is approved (shared/logic.ts `chatSession`).
+Both conversations show as one, in the order things were said (shared/timeline.ts). A quiet divider marks where
+the plan was approved, "Plan approved · 18h ago", and where it was reopened, "Changing the plan · just now".
+
+**Changing the plan stays a separate, deliberate step.** A message never changes an approved plan by itself: the
+plan's conversation refuses it (`flow plan` says to reopen first).
+- **Claude proposes it.** When a message in the discussion would change what the plan says, the draft pass proposes
+  "This changes the plan: <what> · **Reopen the plan** / **Just discuss**" (draft-record kind `plan_change`).
+- **The person can ask for it.** **Change the plan** sits beside the chat's box, and ⌘K offers it from any tab. It
+  steps aside while Claude's proposal shows, so changing the plan is never offered twice at once (QA fresh P9).
+- **Reopening** (`flow plan --reopen`, the API action `reopen-plan`) keeps the approved plan and opens it to change
+  (`status.replan.open`, and `changed` once plan.md differs from it). Nothing built is touched: the code, the test
+  report, the evidence and every build stage stay as they were (tests/replan_test.py checks it). Building, testing,
+  discussing and finishing refuse while it is open.
+- **It reads as an adjustment, not starting over;** the stepper once went back to its first step. The stepper
+  keeps what was done ticked, quieter, with a "Changing" pill on Planning; a tick's tooltip says Flow redoes only the
+  parts the change touches (shared/replan.ts `changingSteps`). The board still files the card under Planning.
+- **A banner stands in for the Next panel**, on every tab: "You're changing the plan", then what to do now ("Say what
+  should be different. Flow keeps what's built and redoes only the parts your change touches."; Claude's questions;
+  the plan review's changes; "The new plan is ready"), with **Cancel** and **Done changing**, and Read the plan once
+  there is a new plan (components/Replan.tsx, shared/replan.ts `changingView`). Done changing waits until plan.md has
+  changed and has no open questions. The old build's stops (a test step, a finding) are set aside until the change
+  ends: they may not hold for the new plan. A stopped Done changing is a line in the banner, which keeps its buttons.
+- **Claude speaks first.** Change the plan sends "I want to change the plan." for the person (as Repair and the stack
+  setup start), and the replan prompt has Claude answer from plan.md alone, in two or three lines, then ask "What
+  should change?". The box says "What should change in the plan?", and up to three places to start (agreed fixes not
+  made yet, then open findings) sit over it as chips that put their words in the box.
+- **It ends** with **Done changing** (`flow approve`: the plan review as usual, then the run rebuilds only what
+  changed), or **Cancel** (`flow plan --keep`, the old plan back as it was). Approving a changed plan keeps the
+  record: behaviours whose criteria changed, and the evidence and decisions about them, are marked out of date
+  (lib/flowreplan.py), never dropped.
+- **The buttons Claude names are real.** A conversation's first turn names the app's own button for ending it
+  (bin/flow `app_session_line`): Send plan for review (or Approve plan) for the plan, Done discussing for the
+  discussion, Done for a repair, none for the stack setup; the replan prompt names Done changing and Cancel. Done
+  discussing now also shows while a stop waits (it was hidden then, so "click Done" pointed at nothing).
+
+**Nothing goes on the pull request by itself.** When a turn holds something worth putting on the PR, Claude drafts
+it: "Add this to the pull request? · As a comment / In the description", with the text editable, and **Add** / **Not
+now** (draft-record kind `pull_request`). Added notes wait on the change (`flow pr --add`, `status.pr_additions`).
+"1 note for the pull request" beside the box lists them, each with Remove. They reach GitHub only through the
+existing step that opens the PR or pushes to it: description lines join the description, comments are posted once.
+A draft never carries an @mention the person didn't type.
+
+**Proposals wait until they are answered.** Every proposal the draft pass makes in a conversation (record a
+decision, add to the PR, this changes the plan) is kept with the conversation (`record-checks/pending-<session>.json`)
+until the person accepts or dismisses it. Leaving the change, or restarting the app, shows it again.
+
+**A failed reply** is the shared row in components/Chat.tsx: "Claude couldn't answer.", with **Try again** and
+**Details**.
+
+Tests: `tests/replan_test.py`, `tests/draft_test.py` (kinds, PR additions, kept proposals),
+`app/tests/unit/chat-session.test.ts`, `app/tests/unit/timeline.test.ts`, `app/tests/unit/replan.test.ts`,
+`app/tests/e2e/chat-plan.spec.mts`, `app/tests/e2e/replan.spec.mts`.
+
+## 26. Try it
+
+**Try it** is one labelled button in the header, with ⌘T, and it is in ⌘K. A change offers it once there is something
+to try: from Discussion until it is merged, In review too, since its stack stays until the change is done; never while
+it is planned or built (QA fresh P2). A review offers it until it is done. There is no second Try it on a tab. Beside the label it says the state in a word: Running,
+Starting (with how far along), Not set up, Didn't start. It opens what fits the software, which the stack profile
+says (`kind` in stack.json, STACK.md; stack-init sets it; a profile without one is `web`):
+- **web:** the browser pane, as before.
+- **cli:** a terminal in the change's worktree. It suggests commands from the profile's `try_commands` and the
+  commands the plan's test scenarios name. ↑/↓ go through what was run, and **Stop** ends a long command. Each
+  command runs on its own through the person's login shell (`POST /api/tasks/<id>/try`), with the running app's
+  address in `$FLOW_URL`. There is no PTY and no input, so it works the same on another machine and a program that
+  asks for input gets none (the pane says so).
+- **service / agent:** its run log, followed live (`flow stack logs --follow`), with **Send it something**: the same
+  one-command runner, for a `curl $FLOW_URL/...` or the program's own client.
+- **job:** its output, and what it made in the mock cluster (the mocks' report).
+
+**One button for the pane.** A separate Browser button did the same thing and was redundant. Try it
+is also the pane's toggle; there is no Browser button beside it. Closed, it starts the software when it should and
+opens the pane; open, it looks pressed and closes it (⌘K names it "Close the browser", "Close the terminal" …). ⌘T
+does what it does, and so does ⌘B, which used to open and close the Browser; ⌘B no longer goes through the layouts.
+What the Browser's dot said is in Try it's state word, with the dot beside it: green Running, pulsing Starting or
+Claude is testing (Claude's browser is in the pane), red Didn't start. Filling the window is the pane's own button
+("Fill the window" / "Back beside the page"), or Esc to come back. Where there is nothing to try (a change being
+planned or built, a finished one) the top bar has a quiet **Browser** toggle only while the pane still has a use:
+Claude's browser is testing in it, or something on the card opened it (Do the step, Open in the app, a pane left open),
+so it can be closed again (`paneControl` in shared/tryit.ts). Otherwise there is no pane button at all.
+
+The software is any software, not "the app": the copy says "it", "this change", "how it runs".
+
+**On another machine it is the same.** A change placed elsewhere (section 13) has the same button and panes: its
+commands, Stop and the run log go to that machine's Flow through the app's forward of its flow home (they are per-card
+calls, like every other), the browser pane and the mocks through the card's proxy (section 16). The `started` line's
+folder and address there are never shown; if the machine can't be reached, the pane says so in the Machines page's
+plain words, with what ssh said kept out of the main text.
+
+Tests: `tests/stack_test.py` and `tests/preview_test.py` (kind, try route, log), `app/tests/unit/tryit.test.ts`,
+`app/tests/e2e/tryit.spec.mts`, and `app/tests/e2e/remote-tryit.spec.mts` (a CLI and a service on a stand-in machine,
+through the stand-in ssh's forward).
+
+### The test pass's logins and values
+
+To try a change end to end, the person needs every account and value the test pass used. The pass writes them
+beside `scenarios` in test-report.md's JSON block; the app's panel reads that block directly. Both keys are
+optional, and absent means none:
+- `logins`: `[{"where", "user", "password", "role"?, "made_by", "note"?}]`. `where` is the sign-in page in plain
+  words and its URL. `made_by` is the scenario that created the account, or `seeded` for one the repository seeds.
+- `values`: `[{"label", "value", "used_in"?, "note"?}]`, such as an organization name or an invite code.
+
+Only throwaway accounts: the implement-plan skill has the pass choose each password at creation and write it down,
+in the progress file as it goes and in the report, and never record the user's login file or a real service's key.
+A profile's `accounts` (STACK.md; stack-init fills it from the repository's seeds, fixtures or README) are the
+seeded ones; the test prompt names the profile when it has them. The engine drops a malformed entry instead of
+failing the pass (`validate_test_report` rewrites the block without it). A rerun of some scenarios
+(`merge_test_report`) keeps the earlier entries and replaces one with the same `user` and `where`, or the same
+`label`. raise-pr leaves both out of the PR. Tests: `tests/unit_test.py` (`test_extras_test`) and
+`tests/scenarios_test.py` (a rerun's merge).
+
+## 27. The changes, file by file
+
+View changes (the card's `⋯` menu, build and review cards alike) used to print `git diff` line by line. It is now an
+explorer in the manner of GitHub's Files changed, over the card's body as before (Esc closes it):
+
+- **The summary** in the top bar: "10 files changed" (and "in 3 repositories" for a card across several), then the
+  lines added and removed, green and red.
+- **The files**, on the left, as a tree: folders first, by name; a folder that holds only one folder is one row
+  (`docs/auth`); each file has an icon for added, changed, moved or deleted (colour for state only) and its own
+  counts. Folders close and open. "Find a file" narrows the tree and the diffs to the paths with every word typed; Esc
+  in the box clears it before Esc closes the view. A card across repositories groups the tree by repository, the
+  card's own first, each with its counts.
+- **The diffs**, on the right, every file stacked in the tree's order, each under a header that stays at the top
+  while its diff is in view (fold chevron, status icon, the repository for a linked one, the path with its folders
+  muted, `old → new` for a move, the counts). Each line has its old and new number; added and removed lines use
+  `diff-add`/`diff-del`; hunk headers are muted, with the function git names after them. A long line scrolls that
+  file sideways, never the page. Lines are coloured by language with the chat's Shiki (each side of a file highlighted
+  as one text, so a comment over several lines reads right), up to 3,000 lines a file.
+- Clicking a file brings its diff to the top (and opens it if folded); scrolling the diffs marks the file at the top
+  in the list. J and K move to the next and previous file anywhere in the view; ↑ and ↓ do in the list and the find
+  box. Nothing is kept beyond the open view. The view lies over the sidebar, which drags the window, and Electron keeps
+  that drag region under anything drawn on top: a real click on a file there moved the window instead. Every dialog, menu and listbox is
+  `-webkit-app-region: no-drag` (styles.css), so clicks reach them; Playwright's clicks never go through the drag
+  region, so changes.spec checks the style instead.
+- What has no lines says why, in a line: a binary file, a file whose permissions only changed, a move with nothing
+  inside changed, an empty new file, a generated file flow leaves out, the rest of a patch too long to show. A file
+  of more than 1,000 changed lines starts folded with "A large change: N lines." and Show diff. A missing newline at a
+  file's end is said under its last line.
+
+`app/src/shared/diff.ts` reads the patches (git's unified diff: several files, renames with or without edits, copies,
+binary files, mode changes, quoted paths and paths with spaces, `\ No newline at end of file`, a patch cut short) and
+builds the tree; `components/Changes.tsx` only draws. `flow().diff` now hands on `flow diff --json`'s files as they
+are (`PatchEntry[]`), so a linked repository's files keep their repository, and the Behaviour view's code sheet finds
+a file by repository and path. The engine's `flow diff --json` now has a linked repository's patches (from its own
+worktree, with its own paths) and pairs a rename's two paths, so a moved file is one file, not an added one; the
+manifest notes a rename's old path as `from`.
+
+Tests: `app/tests/unit/diff.test.ts`, `app/tests/e2e/changes.spec.mts` (screenshots `docs/ux/changes-*.png`), and
+`tests/multi_test.py` (a linked repository's rename and new file in `flow diff --json`).
+
+## 28. Read marks: going through a change piece by piece
+
+A "done reading" mark, like marking files as viewed on GitHub, keeps a large change manageable. Before raising the PR (or, on a review, before posting it), the person goes
+through every behaviour and every decision, confirms it, and marks it read.
+
+**On each row.** Every behaviour row (Behaviour, What it does), every row of Evidence's list (each behaviour, and the
+code checks' line) and every decided decision (Decisions, in all three groups) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
+line, dimmed, its status chip and mark still in view; a click opens it again (still read), and closing it folds it
+back. Opened at from anywhere else (a chip on Behaviour, a link to a piece of proof inside it), a folded read row
+opens too, still read (`useReadRow`'s `inside`). Evidence never asks for a row to be unmarked to see proof it holds:
+"Also shown by" opens that proof in place (section 19). Open decisions are not read but answered, so they have none: the tab's amber count stays theirs.
+
+**On each tab.** Beside the heading: "4 of 9 read", Next unread (also `n` anywhere on the tab but a text field), which
+opens what +N more or a folded group hides, and Show unread only. The tab itself carries a quiet grey count of what is
+not read yet, only where no amber count is already there (what needs a decision wins). Counts show once there is
+something built to read (Discussion and In review on a change; on a review once Flow has read the PR), never on a done
+card.
+
+**The mark belongs to what was read.** Each mark keeps a short hash of the item (shared/readmarks.ts): a behaviour's
+words, status, before and after, scenarios and each piece of proof with its result and freshness; a decision's
+question, answer, why and whether it is followed. When any of that changes, the item is unread again, as GitHub clears
+Viewed when a file changes: its checkbox says **Mark read again** (the control always says what a click does), and
+under the row, in amber, "Changed since you read it:" leads what changed, since "changed" alone does not say what: "Proven then, fails now", "“Search by title” passed then, failed now", "New proof: ...", "Reworded. It
+said ...", "The answer was ...". For that, each mark also keeps what the person saw on the item in words (`seen`:
+`ReadSeen` in shared/readmarks.ts; `whatChanged` compares). A row is "changed" only where there is something to say
+(`readState` with the marks' words): one whose words and results read the same stays read, and one marked before Flow
+kept the words is simply unread again, with no line about it. An Evidence row (`e:<behaviour id>`)
+keeps only its words and each piece of proof's result, never when it ran or what it printed: on a review's next round
+(the author pushes, the tests run again) only the rows whose results changed are unread again. The code checks' line
+(`e:checks`) keeps which checks ran and each one's result, so when one changes it says which: "Changed since your last round:
+type check now fails (it passed then)" (on a change, "Changed since you read it"; when the checks themselves changed, it
+says that). Evidence counts toward the gate too.
+
+**Kept with the card.** The engine keeps the marks in the task folder's `marks/read.json` (GET and POST
+`/api/tasks/<task>/read`, `{key, hash, seen?}`, a null hash to unmark; lib/flowapi.py), and what was seen with
+each in `marks/seen.json` beside it, so `read.json` stays key to hash. A folder of its own: the status stamp
+reads only the task folder's own files, so a mark never rebuilds the status, and Done keeps it. Marks are the person's
+own: on a review card, the reviewer's machine holds them. An engine older than the route keeps none, and the app then
+shows no marks, counts or gate. The demo keeps them in the user data folder (main/fixtures-read.ts).
+
+**A soft gate.** While anything is unread, the Next panel says "Read through 5 more before opening the pull request"
+(on a review, "before posting your review") with Go to the next unread, which opens the tab at the first one. Open the
+pull request still works, but asks once first: "5 items not read yet", Cancel or Open it anyway. On a review, Post
+review already asks before anything goes up; that question says it too ("5 items not read yet. You can post now, ...").
+
+Code: `shared/readmarks.ts` (items, hashes, progress, the words), `components/record/ReadMark.tsx` (the store, the row
+hook, the checkbox, the tab's bar), `components/record/reading.ts` (the card's counts), wired into
+`behaviour/Layers.tsx`, `record/Decisions.tsx`, `record/Evidence.tsx` (with `shared/evidence.ts`), `views/Card.tsx` and
+`views/ReviewCard.tsx`. Tests:
+`tests/run.py read_marks_test`, `app/tests/unit/readmarks.test.ts`, `app/tests/e2e/read-marks.spec.mts`
+(docs/ux/read-marks-*.png).
+
+## 29. Load and polling (2026-12-14 incident: load average 360, "Can't reach Flow")
+
+The window asks for things on timers, and each ask can start processes (`flow doctor` starts `claude auth status`,
+`codex login status`, the keychain and docker). Under load each ask got slower than its timer, so asks piled up:
+53 doctor runs at once, 32 `flow home start`, and four extra `flow home serve` on other ports. The rules now:
+
+- **One service per machine.** `flow home serve` holds a lock (`~/.local/state/flow/home.lock`, with its pid, port
+  and version) for as long as it runs; a second serve exits at once naming the pid. `flow home start` runs one at a
+  time (`home-start.lock`), so starts at the same time find the one the first started. A service that holds the lock
+  but does not answer /health in time is taken as running and busy (`"busy": true` in `--json`), never replaced by
+  one on another port; only a port that no flow home holds moves the service to a free one.
+- **Asking twice costs once.** The service builds each cached answer once for everyone who asks at the same time
+  (`flowapi.Api.single_flight`: doctor, a card's status, its PR and ticket lookups, the machines), and keeps doctor a
+  minute. In the app, This Mac's page and setup's checklist share one doctor run kept half a minute
+  (`main/doctor.ts`); Check again, a setup step and a repair ending run it fresh.
+- **No overlapping polls.** Every poll in the window goes through `shared/poll.ts` (`usePoll`, `useRepeat`): the next
+  run starts only after the last one ended, waits longer after a slow or failed run (doubling, up to a minute or so),
+  and skips its turn while the window is hidden.
+- **One reconnect at a time.** Requests that fail together share one `flow home start`; after it fails the next try
+  waits 2 s, doubling to 30 s (another machine's service goes through its SSH connection, which keeps its own
+  backoff). A card whose service is busy says "Flow is busy — reconnecting…" rather than "Can't
+  reach Flow".
+
+Tests: `tests/run.py home_one_service_test` (parallel starts, a second serve, a stopped service, doctor single
+flight), `home_port_test` (a non-flow listener still moves the port), `app/tests/unit/poll.test.ts`.
+
+## 30. Progress, not machinery
+
+Showing the prompts behind background work feels unfinished, and so does showing a review's results before it has
+finished processing. Show progress instead.
+
+**Background work shows steps, not a conversation.** Setting up how a repository runs (the browser pane) shows its
+title, the plain steps with a spinner or a check, and Stop. Nothing of the conversation behind it: no "What Claude did",
+no prompt bubble. When Claude needs the person, the box shows only Claude's question with the answer box. A failure
+says why in one line (how the turn ended, or Claude's own first words on the failed step) with Try again, and only
+then a small Details folds open the last turn's log: the commands it ran and what they said, never the request that
+started it nor its own progress reports (`setupLog`, `setupFailed` in shared/stacksetup.ts). A Stop is the person's
+own, so it has no Details. Conversations the person chose (Chat, Repair, the plan) are not this.
+
+**What the person is told.** If the person doesn't need to see it, they don't (2026-12-14, after an amber banner
+said "Written before the latest test pass (2h ago). Flow updates it by itself once the code has been quiet for 30
+minutes (in 2 min). Update now"). When Flow handles something by itself, the
+page does not say how or when.
+- Never on a page: settle windows, timers or countdowns ("quiet for 30 minutes", "in 12 min"), what Flow will do
+  later by itself, internal step or stage ids, skill, engine, agent or model names, file names and paths, prompts,
+  session ids, cache ages, raw command lines.
+- Flow is the actor, never the model under it: "Ask Flow", "Flow drafted your replies", "Repair", "Message Flow".
+  Claude and Codex are named only where the person deals with them directly: signing in to those accounts, and the
+  tools This Mac installs.
+- Amber (needs) is only for what the person must act on. Something Flow will see to is a quiet mark at most: a muted
+  word or two beside the title it is about ("Updating soon", "May be out of date"), the detail in its tooltip, and
+  any shortcut (Update now) a quiet icon button beside it. A behaviour Flow will test has its state chip muted, with
+  "Flow tests it by itself." in the tooltip.
+- Progress of work the person is waiting on stays, muted: "Updating…" or "Testing…" with a spinner, "Flow is testing
+  6 behaviours that aren't proven yet.", "Checking each of your comments against what changed…".
+- Kept as they are: actionable lines ("Needs you to try it: <why>", "Needs you: <step>"), real choices, and
+  what the person asked for.
+
+**A tab waits for the run still writing it.** `shared/rungate.ts` (`runGate`) says, per tab, whether it shows what it
+holds; `components/RunGate.tsx` wraps each tab's content and nothing inside it changes.
+- A review (`flow review` holding the card): Behaviour, Evidence and How it's built wait for the whole run (its
+  walkthrough and test pass are kept at its end); Decisions waits while the reviews write and while any finding is
+  still `unconfirmed`. Raw candidates are what made "Judgment calls 1 of 36": a dozen reviews name the same few
+  problems, and only confirm-findings folds the repeats (`same_as`, bin/flow fold_findings); until then
+  cached_findings lists every candidate as a judgment call.
+- Waiting is one calm block: "Flow is reviewing the change", the Next panel's step and time left ("3 of 3: write the
+  walkthrough (4 of 12 parts) · about 3 min left", its bar staying the panel's alone), and "This fills in when the
+  review is done. Nothing needed from you." Behaviour adds the PR in its author's words below. Chat, Activity, the
+  PR, Comments and Do the step (above Evidence, it needs the person) never wait.
+- A later round (a follow-up round, or reviewing again after comments went up) keeps the last round's content with
+  one slim line above it: "Reviewing the new commits. This updates when it's done."
+- A build: its approved plan, behaviours and live test pass show as they come; only the findings inside Decisions
+  wait while `flow run` has not checked them, and the tab's count leaves them out meanwhile.
+
+Code: `shared/rungate.ts`, `components/RunGate.tsx`, `components/StackSetup.tsx`; the demo's
+`FLOW_APP_DEMO_PROGRESS=review` holds the reviewing card at the walkthrough step. Tests: `app/tests/unit/rungate.test.ts`,
+`app/tests/unit/stacksetup.test.ts`, `app/tests/e2e/rungate.spec.mts`, `app/tests/e2e/stacksetup.spec.mts`
+(test-results/shots/run-gate, stack-setup).
+
+## 31. Review rounds: the back-and-forth
+
+A review has a lot of back and forth: the reviewer sends a review, the author fixes or replies, and the reviewer
+answers in turn. A review is rounds, not one pass. Your first review is round 1; each time you read
+what the author did, the next round starts.
+
+**One conversation per comment.** On the review card's Follow-up tab, each comment you posted is one thread across
+rounds: what you said, what the author said back, "priya changed the code" with the commits that touched it, and what
+you replied, each turn marked with its round. Turns from earlier rounds fold behind "N more from earlier rounds". A plain state sits on
+each thread: Fixed, Answered (the author gave a reason), Still open, or New since your last round (the author wrote, or
+the code under it moved, and no round has read it yet). A line above says where things stand: "Round 2 · you: 3
+comments · priya: 1 fixed, 1 answered, 1 open" (shared/rounds.ts).
+
+**Since your last round.** Once the author pushes, the Next panel says what GitHub already knows: "priya pushed 2 new
+commits since your review: 1 of your 3 comments looks addressed", with one action, Review what changed (`flow
+followup`). It reads only what changed since the commit you last reviewed, judges each comment, drafts your reply on
+each (`reply` in the assessment, walkthrough-doc skill) and runs its own review of the new code; what that finds joins
+the list as "New in round 2". The commits and replies come from the PR cache (`.pr.json` `rounds`,
+lib/flowgithub.py `review_rounds`, read only), so the card says this before anything runs.
+
+**Flow drafts, you choose, then post.** After the round, the tab says what it is for before anything else: "Reply to
+priya's changes", then "Flow drafted your replies. Choose the ones to post, edit any, then post them together. Nothing
+goes to GitHub until you post." Under that, a bar that stays at the top while you scroll the threads: what is chosen so
+far ("1 reply and 1 new comment to post · 1 without a reply · 2 still to look at") and Post ("Post 1 reply and 1
+comment"; "Post your replies", greyed, until something is chosen). It is the one Post on the tab, and the Next panel's
+Post your replies opens the same question. Each thread carries Flow's "Draft reply": Post this reply, Edit, or Don't
+reply (nothing posted, the thread counts as handled). Choosing only marks it ("Will be posted", or "No reply, nothing
+posted", each with Undo); the label turns to "Your reply". A new finding has Raise it (`flow followup --raise`, which
+records it as a comment point for `flow comments` to draft) or Let it go. Post shows every reply and new comment once,
+then sends the replies (`flow followup --post-replies`, a reply per thread and Resolve where the comment is fixed) and
+the new comments through the review's own Post. Nothing goes up without that confirm. The threads keep their order
+(fixed, answered, open, new): a thread does not jump away from the button just pressed.
+
+**View changes since.** View changes has "All changes · Since your last review (2 commits)" once there is a round;
+What changed on the round line opens it there. `flow diff --json --since <sha>` lists only the PR's own commits after
+that commit (the base's merges left out), with the uncommitted files. On your own PR it is "Since sam's review", from
+the commit their latest review was on.
+
+**Read marks across rounds.** A mark stays as long as what was read is the same. A row the new round changed is unread
+again and, on a review past its first round, its lines of what changed are led by "Changed since your last round:";
+the checkbox says Mark read again (2026-12-15: the notice on the checkbox itself hid that it was the way to mark it).
+
+**Your own PR.** On a build card's Reviewers said, a thread that went back and forth shows the same turns (the reviewer,
+you, the reviewer again), numbered by the reviewer's rounds, with "Round 2 · new since your reply" when they came back.
+
+Code: `shared/rounds.ts` (conversations, states, the lines, the replies to post), `components/Conversation.tsx`,
+`components/review.tsx` FollowupPanel, `components/Changes.tsx`, `address/ReviewersSaid.tsx`; engine `bin/flow`
+(`followup` history `replies`/`commits`/`reply`, `--post-replies`, `--raise`, `status` `followup.since`/`findings`,
+`diff --since`), lib/flowgithub.py, lib/flowapi.py (`/followup/replies`, `/followup/raise`, `diff?since=`). Demo:
+`main/fixtures-rounds.ts`, FLOW_APP_DEMO_REVIEWERS=rounds. Tests: `tests/run.py doc_test` (rounds),
+`tests/github_test.py`, `app/tests/unit/rounds.test.ts`, `app/tests/e2e/rounds.spec.mts` (docs/ux/rounds-*.png).
+
+## 32. Findings: what goes into your review
+
+On a review, "decisions" was the wrong word for what becomes the PR's review comments. On a review card the tab
+is **Findings**: each one becomes your comment on the PR or is dropped. A build card keeps Decisions. "Triage" is gone
+from everything the person reads (Go through findings, All findings decided, decided); ids, testids and engine
+commands keep their names.
+
+**One issue, one row.** A confirmed finding, the reviews that found it too, the failing test scenarios that show it,
+and the walkthrough's risk or point worth raising that restates it are one row. The engine does the first two: after
+`fold_findings`, `attach_scenarios` (bin/flow) puts each failing TEST-N under the finding whose confirmation names that
+scenario (preferring one at the same line), else the only finding at its file and line; the root takes the worse
+severity and carries `scenarios` (name, what it did, expected, got). The app matches the walkthrough's choices
+(shared/findings.ts `matchChoice`: the code a point names, within three lines, else enough shared words that no other
+finding shares as well); a choice about none stands as its own row. Rows are ordered by severity, then likelihood (a
+small word on the row: Likely, Uncommon, Unlikely), then impact; tidy-ups are a quiet fold at the end. Opened, a row
+says what goes wrong, then its parts under labels in a column of their own beside them, so each label stands
+clear of its text: Who it hits; Failing tests, each a small card with
+its name and what it Expected and Got, two lines each until More; Why (Flow's reading, three lines until More); The
+fix, its code as code. The file:line, the raw scenario lines and the confirmation are behind Details.
+
+**The banner's notes go somewhere.** "A case you added fails" opens the finding that test shows, scrolled to and
+marked; Evidence when no finding has it. What the running app doesn't do of what the change sets out to do is a note
+("2 things the change sets out to do don't hold in the running app", to Behaviour), never the banner's sentence: the
+decisions' own wording ("… is not followed; …") never shows there. Clicking into it always
+does something.
+
+**One way to act, at once.** Comment on it and Drop it take effect the moment they are clicked: the row says "Your
+comment" with the words that go up (Flow's suggested comment, from the finding and the walkthrough's point), Edit and
+Undo, or "Dropped" with Undo (`flow decide <key> undecided`, `TRIAGE_UNDO`). Nothing is decided by default, and there
+is no Apply. "Comment on all N clear defects" is one explicit click, then "Commented on N · Undo". The tally is where
+the person looks, at the top of the tab and in the Next panel: "Your review so far: 3 comments · 2 dropped · 6 to go".
+A row of the walkthrough's own, or yours, is kept as decided (the Comments tab holds a draft back).
+
+**Next panel: one action, one path.** "6 findings to go through" with Go through findings, which opens the tab at the
+first one not decided (Start triage only ever switched tabs; the one-at-a-time judgment mode it led to is gone, as the
+rows are gone through in place, the next one opening after each). How far the reading is stays a quiet line ("12 of 30
+read") that goes nowhere. Once every finding is decided, Read the rest is the next action; once drafted, "3 comments
+drafted. Read the rest before you post: 4 left." with Post review beside it, whose question still says what is unread.
+The read gate on a review counts Behaviour's rows and the Findings tab's decided rows; Evidence's rows are left out (a
+behaviour's proof is read in its row, and a failed test is a finding), which takes the real review's 67 down to what is
+worth reading. Evidence keeps its own marks and count on its tab, so a row whose result changed in a later round
+still says so.
+
+**Findings of your own.** "Make it super easy to raise ad hoc findings." Add a finding sits at the top of the tab: a
+line, with a file:line if you know it; ⌘K has it on any tab. Selecting text on Behaviour, How it's built, Evidence or
+the diff offers Raise as finding beside Ask; the browser pane's Raise a finding takes a screenshot and the page's path;
+a finding the chat settles is offered as "Add this to your findings?". Each joins the list as Yours, already your
+comment (POST …/comment-drafts `{own: true, text, file?, line?, screenshot?, path?}`, `own_item`, a discussion point
+with source `own`); Flow drafts its comment with the others, it posts with the review and shows in rounds as your
+comment. It counts as decided, never as left to go.
+
+**The pull request first.** The Pull request tab is permanent and first, and a review opens on it the first time (later
+visits remember the last tab; Flow's reviews finishing leaves the page where it is): the description, the author, a
+size line that opens View changes, and a line to the Follow-up tab once there are rounds. The #7 chip selects it;
+GitHub is "On GitHub".
+
+Code: `shared/findings.ts`, `components/record/Findings.tsx`, `views/ReviewCard.tsx`, `shared/stages.ts`
+(`reviewStageView`), `components/PrDetails.tsx`; engine `bin/flow` (`attach_scenarios`, `review_findings`, `own_item`,
+`TRIAGE_UNDO`), lib/flowapi.py. Tests: `tests/unit_test.py` (attach_scenarios), `tests/run.py screen_comment_test`
+and `review_actions_test`, `app/tests/unit/findings.test.ts`, `app/tests/e2e/review.spec.mts` and `browser.spec.mts`
+(r3-findings-before/after-*.png).
+
+## 33. Models per role: which AI runs what
+
+People use Claude, Codex or Gemini, each with their own models, and want to say which runs what. Five roles, one
+table (`lib/flowrunners.py` ROLES) that both the engine and the app read:
+
+| Role | Covers (label prefixes; the longest prefix wins) | Recommended (Use recommended) |
+|---|---|---|
+| Default | chat, and anything not listed | the primary tool, its own default model |
+| Building | plan, implement, autofix, test, finish (planning *is* building) | Claude `claude-opus-5-5`, high |
+| Plan review | plan-review | Claude `claude-fable-5-2` |
+| Code review | gate, review-*, confirm-findings, merge-check, doc-check, triage-brief | a second tool (not the one Building uses); Claude `claude-opus-5-5` |
+| Write-ups | doc-*, followup-*, writing-*, comment-drafts/revise, check-decision-draft/scenario | Claude `claude-sonnet-5-5` |
+
+Only those four Claude ids are written down anywhere; every other model is the CLI's own default unless the person
+types one. The PR draft is written inside Building's final check (`finish`), so it is Building's, not Write-ups'.
+
+**Settings** (each machine's `machine.json`; the app's Settings page keeps every linked machine on This Mac's, section 34):
+
+```json
+{
+  "agent_tools": ["claude", "codex"],
+  "agents": {
+    "default": {"runner": "claude", "model": "claude-opus-5-5", "effort": "high"},
+    "build": {"runner": "codex"},
+    "plan_review": {"runner": "claude", "model": "claude-fable-5-2"},
+    "code_review": {"runner": "gemini", "model": "gemini-2.5-pro"},
+    "writeups": {"runner": "claude", "model": "claude-sonnet-5-5"},
+    "stages": {"review-writing": {"runner": "claude"}}
+  },
+  "gemini_model": "optional default for Gemini"
+}
+```
+
+**Unset is today's behaviour exactly.** A step's tool is, first that wins: an `agents.stages` prefix; its role; for a
+second-opinion step (the Codex reviews, the gate, the walkthrough's checks) with its role unset, the second tool (Codex,
+else Gemini, else Claude, among `agent_tools`); `agents.default`; the primary tool (Claude, else Codex, else Gemini).
+What a setting leaves out comes from the settings Flow had before roles (`claude_models`, `codex_model`,
+`codex_effort`, `codex_fix_effort`, `gemini_model`). The tools chosen give the roles their defaults with nothing
+else set: only Codex runs everything on Codex; Claude and Codex is Flow's usual mix; Claude alone runs every review on
+Claude. `flow models [--json]` and `flow models set '{"roles": {...}, "tools": [...]}'` read and change it; the app
+uses GET/POST `/api/machine/models` (400 for an unknown role, an effort the tool doesn't take, or no tools).
+
+**Runners.** Each tool is an adapter (`lib/flowrunners.py` Runner: Claude, Codex, Gemini) that builds the command for
+one run, turns its output into Claude-shaped events (what the app and the terminal already read), names the session
+it started, says when the provider refused, and declares what it can do (CAPS: resume, fork, stream, guard, sandbox,
+browser, chrome, images, terminal, web, read_only). To add one: subclass Runner (the module docstring lists the
+fields and methods), add it to RUNNERS and TOOLS, its sign-in patterns to `lib/flowsignin.py`, a stand-in in
+`tests/fake_agent.py`, and make it pass `tests/runners_test.py` RunnerContract (a NextRunner skeleton is there).
+Claude's commands are byte-for-byte what they were; the Codex review command too.
+
+**Capability fallback, never a refusal.** A step that needs what the chosen tool can't do runs on the primary tool if
+it can, else Claude, and says so once per step: in the terminal, and in Activity as a `notice` (`code:
+runner_fallback`) whose row is provider-neutral ("One step ran on another of your tools"); the tools are named only
+under the row's Details. Today that is the interactive planning and test sessions in Terminal (only Claude holds one
+Flow can return to). A conversation stays on the tool it started on (`agent-sessions.json` in the task folder), so
+moving Building to another tool never breaks a resume.
+
+**Setup asks first.** On every machine, This Mac and any linked server alike, the checklist's first step after the
+system's own is *AI tools: Which AI tools do you use?* (Claude Code, Codex, Gemini CLI), pre-checked with the ones
+installed and signed in there (none: Claude Code and Codex). Doctor's `agents.chosen` item carries the tools' state
+and the answer (`used`); it is answered once `agent_tools` is set, and a machine that already has Claude Code and Codex
+counts as answered, so nobody already set up is sent back. Developer tools and the sign-ins wait for the answer; only
+the chosen tools' installs and sign-ins are required, the other tools' steps are not listed, and doctor never fails
+for a tool not in use (installed but unused shows as fine; its sign-in, at most a warning). Gemini signs in inside its
+own session, so its step says how (run `gemini` in Terminal, Sign in with Google) and Check again; the app runs no
+sign-in command for it. Its sign-in is read from `~/.gemini` (or GEMINI_API_KEY) and from what its runs print; the
+boards' sign-in banner and a card's stop cover all three tools.
+
+**Models in Settings** (moved from each machine's page, since the models in use are the same on every machine). Settings has the Models section: the AI tools on This Mac (set up, not signed in, not installed; used or not), then one row per role with what runs now, a tool picker
+(Same as default, then each tool; a tool not set up on that machine can't be chosen), a free-text model with the
+tool's known ids as suggestions (the app's own list, as its menus are: the browser's datalist drew them bold), the tool's efforts, the recommendation with its reason and Use recommended (shown
+only when it differs), what the chosen tool can't do for those steps, and "Codex · Not set up on mini · Set up" when
+a role names a tool that isn't. Set up adds the tool to the ones used and opens that machine's setup. Each change
+saves at once, on This Mac, and goes to every other machine (section 34). A machine's own page keeps an *AI tools*
+section: its tools' state, a line per role whose tool isn't set up there ("Write-ups uses Codex, which isn't set up on
+mini · Set up") and Choose models in Settings. Provider and model names appear on these sections only; everywhere else
+stays provider-neutral.
+
+**What the other tools can't do yet.** Codex: no Flow guard hook (its workspace sandbox keeps writes to the change's
+folders, the task folder and the repository's git folder; network on), no Terminal session Flow can come back to, no
+Claude in Chrome; its `exec --json` events were checked against a stand-in that speaks the documented format, not a
+live run. Gemini: no guard and no sandbox (edits run with `--approval-mode yolo`), no fork (a fork continues the session itself), no
+effort setting, no Terminal session; `--resume`, the MCP settings file (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`) and its
+stream-json events were checked only against the stand-in.
+
+Code: `lib/flowrunners.py` (roles, resolution, adapters, the Models view), `bin/flow` (`start_agent`, `choose_runner`,
+`note_fallback`, `flow models`), `lib/flowops.py` (`check_agents_chosen`, tools in use), `lib/flowsignin.py` (Gemini),
+`lib/flowinbox.py` (the glance), `lib/flowapi.py`; app `shared/models.ts`, `components/Models.tsx`, `shared/setup.ts`
+(`agents`, `gemini` steps), `views/Setup.tsx` (AgentsStep), `main/setup.ts`/`setup-remote.ts` (`flow models set`),
+`shared/signins.ts`, `shared/logic.ts` (Activity `detail`). Demo: `main/fixtures-models.ts` from `fixtures/models.json`
+(the engine's own answer). Tests: `tests/runners_test.py`, `tests/run.py agents_test`, `app/tests/unit/models.test.ts`,
+`setup.test.ts`, `app/tests/e2e/settings.spec.mts` (docs/ux/models-*.png), `setup.spec.mts` (the AI tools step).
+
+## 34. Settings, and review lanes
+
+Not every team weighs every review lane the same: a hackathon project may not care about maintainability. So the
+review is tunable, and since it is the same configuration everywhere, it lives in Settings.
+
+**Settings** is a page of its own at the foot of the sidebar, under Machines (⌘, opens it, as in any Mac app; ⌘K
+lists it). It holds what is the same on every machine: Models (section 33) and Review lanes. Its line says so: "The
+same on every machine. Changes save at once and apply to This Mac and mini." Each change saves on This Mac and then
+goes to each other linked machine that answers (Models as the whole setting, `wholeModels`; lanes as `{"replace":
+stored}`); a machine that didn't take it is one line with Try again. A machine that answers for the first time in a
+session (newly linked, or back from sleep) gets This Mac's setting without anyone opening Settings
+(`useSettingsEverywhere`). Machine pages keep only what is about the machine: its checks, its AI tools, what runs there.
+
+**Review lanes** are Flow's review stages: Bugs, Bugs (second look), Simplicity, Security, Impact, Robustness,
+Conventions, Maintainability, Usability, Integrations, Writing, Across repositories (`lib/flowlanes.py` BUILTIN, each
+with a line saying what it looks at). Three presets: *Thorough* (all of them, and what nothing set means: today's
+review exactly), *Standard* (bugs both ways, simplicity, security, impact, robustness, across repositories) and
+*Quick* (the bug review alone). The section: For [Every repository | each repository from the cards, by owner/name or
+folder name], the preset as a segmented control with its line, then every lane with a checkbox (the last one on can't
+be turned off), then Add a lane. A repository follows every repository's choice until something is changed for it;
+Follow every repository's puts it back. **A lane of one's own** is a name and what to look for, in plain words (at
+most 12; 40 and 1000 characters); it runs as a review stage `review-lane-<id>` with the bug review's prompt plus what
+to look for, its findings' IDs `LNA`, `LNB`… (hidden like every engine ID), and shows as "Rate limits review" in a
+card's steps. It is turned on where it was added; Edit keeps its stage; Remove takes it out of every choice and off the
+page, but it is kept out of sight (`removed`) so the reviews that ran it still know it, and its stage and prefix are
+never given to another (adding it again makes a new one).
+
+**When it applies.** From the next review on, and never to one already done: a review card keeps the lanes it ran
+(`selected`), a build the ones its first review ran (`lanes`; one reviewed before lanes existed ran every built-in
+lane), so changing Settings never reopens a finished card. Editing what a lane looks for doesn't make a review that ran
+it stale either. Turning the simplicity gate off skips it on builds too. A repository's choice applies by owner/name,
+or by name where one side is known only by its folder, never to another owner's repository of the same name. Machines
+answering for the first time get only what This Mac has set, so a Mac with nothing chosen never wipes a server's.
+`flow review --light` stays as it was. Kept in `machine.json` `review_lanes` = `{default, repos, custom}`; `flow lanes
+[--json] [--repo R]` and `flow lanes set '{...}'` read and change it; the app uses GET/POST `/api/machine/lanes`.
+
+Code: `lib/flowlanes.py`, `bin/flow` (`configured_lanes`, `CUSTOM_LANES`, `cmd_lanes`), `lib/flowapi.py`; app
+`shared/lanes.ts`, `views/Settings.tsx`, `views/settings-open.ts`, `components/Models.tsx` (toolsOnly), demo
+`main/fixtures-lanes.ts` from `fixtures/lanes.json`. Tests: `tests/lanes_test.py`, `tests/run.py lanes_run_test`,
+`app/tests/e2e/settings.spec.mts` (docs/ux/lanes-*.png).
+
+## 35. Updates
+
+**An update never makes work stale.** People update Flow often, so nothing Flow produced is tied to the version of Flow that produced it: a review, its findings, their confirmations, the decisions on them and the proposals for reviewers' comments are kept per the code, the plan and the repository's own notes, never per Flow's skills or rules (bin/flow `notes_hash`, `same_inputs`, `confirmation_cache`, `kept_version`). Work an earlier Flow recorded under its skill-keyed names is still found. The next review, after the code changes, simply uses the newer skills.
+
+Flow updates itself from the public repository's GitHub Releases (`sheensantoscapadngan/flow-client`), quietly.
+
+- **Who checks.** Only a packaged Flow signed with a Developer ID: Squirrel.Mac installs an update only when it is
+  signed by the same team. Development builds, unsigned `npm run package` builds and test runs never check; Settings
+  says "This copy of Flow doesn't update itself."
+- **When.** Ten seconds after launch, then every four hours, and on Check now. A newer version downloads in the
+  background with no prompt. When it is ready, the bar under the top bar says "A new version of Flow is ready." with
+  Restart, in the same style as "Flow was updated" (an app replaced on disk). Restart installs it and opens the new
+  version. Quitting normally installs it on the way out (`autoInstallOnAppQuit`); Squirrel.Mac stages the download a
+  few seconds after it finishes, so a quit in those seconds leaves the install to the next quit.
+- **Never by itself.** Nothing restarts Flow without the person, so an update never cuts a running card short. Cards
+  run in Flow's service, not in the app, and keep running through a restart.
+- **Failures stay quiet.** A failed check is a line in `main.log` and another try at the next check; Settings says
+  "Couldn't check. Flow tries again later." No dialog. A version that is ready stays ready through later checks.
+- **Nothing else goes out.** No telemetry: the updater asks only GitHub for the latest release's `latest-mac.yml`
+  and downloads the zip for this Mac's architecture.
+- **Settings, About Flow.** One row at the foot of Settings: "Flow 0.1.0", then "Up to date", "Checking…",
+  "Downloading version 0.1.1…" or "Version 0.1.1 is ready" with Restart, and Check now.
+- **The engine follows.** A new version carries its engine at its own commit, which the app copies to
+  `engine/<commit>` on its first launch (section 9, step 1); `flow home` restarts on the new code because its version
+  differs. Linked machines then run another commit than This Mac, so their rows offer Update as before (section 13),
+  and `flow machine update` clones that commit from the public repository, which the release records as the engine's
+  origin.
+
+**Publishing** is the owner's step: bump `version` in `app/package.json`, commit, push to `flow-client`, then
+`npm run release` (README). It refuses a dirty tree, a version whose tag or release exists, and a commit that is not
+on GitHub yet; builds both arches signed, notarized and stapled; and uploads the zips, their blockmaps,
+`latest-mac.yml` and a disk image per arch through `gh` as a draft, published once every file is there.
+`--dry-run` builds and prints what it would publish.
+
+Code: `main/autoupdate.ts` (schedule, electron-updater, the tests' stand-in), `shared/update.ts` (the state and its
+words), `components/Update.tsx` (the About Flow row; the bar is in `App.tsx`), `scripts/release.mjs`,
+`electron-builder.yml` (`zip` target, `publish`). Tests: `tests/unit/autoupdate.test.ts`,
+`tests/e2e/autoupdate.spec.mts` (with `FLOW_APP_UPDATE_FAKE`), and the local update test in the README.
+
+## 36. Up to date with main
+
+A change's branch falls behind its base while it is built and reviewed. Bringing main in is Flow's step, not the
+person's: they never run git, and they never see a conflict marker.
+
+**The line.** A quiet line in the change's head row, by the PR, says where the branch stands against its base:
+"Up to date with main", "3 commits behind main · Update", or "Conflicts with main · Resolve". A change across
+repositories names the ones behind ("2 commits behind main in sdk"). It is hidden while the plan is written and once
+the change has ended. The line reads what was last fetched: the service fetches each repository's base in the
+background on the PR lookup's quiet cadence (every five minutes, once per repository however many cards share it), and
+`flow status --json` never goes online. Whether merging would conflict comes from `git merge-tree --write-tree`
+against the work as it is, uncommitted work included, so the worktree and its index are never touched. GitHub's own
+word (a PR that is behind, or dirty) counts too, until the next fetch. While the PR conflicts with main, the Next panel
+in review offers Resolve the conflicts before Open the pull request.
+
+**Update or Resolve** runs `flow update-base` like any other run: the line says "Bringing in main…", the Next panel
+shows its steps (bring in the base branch, resolve the conflicts, check the merge), and Stop puts the branch back. It
+merges by default, so the PR's history and its review threads stay as they are; a repository whose settings say
+`"update_base": "rebase"` is rebased instead. A clean merge is checked for what it broke (section 22's merge check) and
+pushed to the PR by itself; the line then says "Up to date with main". Without a PR, nothing goes anywhere.
+
+**Conflicts** are resolved by Flow, told what the change is for (the plan, its behaviours and its
+decisions) and what main did to each file, with the rule to keep both sides: never drop main's change silently, and
+never delete the person's work. Flow refuses a resolution that leaves conflict markers or deletes a file of the change,
+and puts the branch back as it was; the line then says once, under it, why the last update stopped. A resolution Flow
+accepts is committed and checked, then waits: "Flow resolved 2 conflicts with main · Review", and the same as a note
+in the Next panel that does not hold the card.
+
+**Review** opens a sheet with each file it resolved, in three short lines: what the change did, what main did, what was
+kept. The code is behind Details. **Push** sends it to the pull request (Keep it, with no PR yet); **Undo** asks once,
+then resets the branch to where it was before the update. A branch that moved on since (a commit, a push from
+elsewhere) offers neither. What the merge check found is in Decisions, as for any merge.
+
+**From the chat.** "Update this against main", "fix the conflicts with main" or "rebase on main" is the person asking
+for Flow's step: the chat offers "Bring this change up to date with main?" with Update and Not now (draft kind
+`update_base`, quoting their words), and Update runs the same command. The wording is the intent; Flow still merges
+unless the repository's settings say rebase.
+
+Code: `lib/flowupdate.py` (fetch, compare, merge or rebase, push, undo, the status's `base`), `bin/flow`
+(`cmd_update_base`, `update_one`, `resolve_conflicts`, `base_update_stop`), `lib/flowapi.py` (actions `update-base`,
+`update-base-push`, `update-base-undo`; `base_fetch_later`), `skills/implement-plan` (mode resolve-conflicts),
+`skills/draft-record` (`update_base`); app `shared/base.ts`, `components/BaseUpdate.tsx`, `components/ChatPlan.tsx`
+(UpdateBaseCard), demo `main/fixtures-base.ts` (`FLOW_APP_DEMO_BASE`). Tests: `tests/run.py update_base_test` and
+`update_base_multi_test`, `tests/draft_test.py`, `app/tests/unit/base.test.ts`, `app/tests/e2e/update-base.spec.mts`. Shots, light and dark:
+`docs/ux/update-base-behind-*.png` and `update-base-conflicts-*.png` (the line), `update-base-resolved-*.png` (the
+sheet, Details open), `update-base-chat-*.png` (the chat's offer).
+
+## 37. Chats: more than one, and before there is a card
+
+A conversation is a chat, and there can be many. The engine's side (sessions, titles, locks, the brief) is section 38;
+this section is the app's.
+
+**More than one chat on a card.** A card's Chat tab keeps its main chat exactly as section 25 has it (the plan's
+conversation, then the discussion, with Change the plan and Done discussing). Over it sits a quiet row: **Main**, each
+open extra chat by its title, and **New chat**. An extra chat is its own session `chat:<id>`
+(`/api/tasks/<t>/chats/<id>`), drawn by the same `Chat` component: the same box, attachments, queue, streaming and Stop,
+and the same proposals after a turn (draft-record with `session: "chat:<id>"`; the change's own proposals, a plan
+change or a line for the PR, stay Main's). Its empty state says what it may do where the card is: while the plan is
+open it answers questions and leaves the plan to Main; after approval on a build card it can change the code, and
+Done discussing in Main reviews its edits with the rest; on a review it reads and answers and changes nothing. A
+second editing turn on the same card is refused by the engine ("another chat on this change is working") and shows as
+the turn's failure. The title comes from the first message (status `chats`), and can be changed in place:
+double-click the chip, or ⋯ › Rename. × closes a chat; closed ones wait under **Closed (n)**, and a click there
+reopens it. The chat you were on is remembered per card (`flow.chat.<card>` in localStorage, read and written inside
+try/catch); something sent to the change's chat from elsewhere (Walk me through it, a step) goes to Main. An engine
+without chats gives the status no `chats`, and the row is not shown.
+
+**Chat, beside Build and Review.** The sidebar reads Build, Review, Chat: the boards keep ⌘1 and ⌘2 as they always
+had, and ⌘3 opens Chat, so the shortcuts read top to bottom. The page lists the chats on the left (title,
+repositories, when it was last said, and "Building: …" once it made a card; closed ones fold under Closed) and the open
+chat on the right, with its repositories and the changes it started in its header. **New chat** (⌘N on this page, and
+⌘K) asks for one to three repositories with New change's picker, the one used last already chosen, and opens the chat
+with the cursor in the box. Its empty state says what it is for: "Talk through an idea, ask how something works, or
+explore before you build. When you know what to build, Flow turns this into a change."
+
+**From chat to change.** After a turn whose stream carries a `proposal` line, or whenever the chat keeps one, the box
+has "Ready to build: <title>" with **Build this** and **Not yet** (POST …/proposal/dismiss). **Build this** is also in
+the chat's header at any time; with nothing proposed it asks for the brief now (POST …/brief). Either opens a small
+sheet with the title and notes, editable, and the base branch (the default first). **Start building** (POST …/build)
+shows New change's own progress page (the clone, the branch, the first planning turn) and opens the card in Build on
+its chat. Back in Chat, the chat says "Building: <title>", which opens the card; it stays open for more talk and can
+start more than one card. A proposal already in the transcript when the chat opens is the chat's to say (answered
+since, or built), so a built idea is not offered again.
+
+**Close and delete.** ⋯ › Close puts a chat under Closed, where it reads as it was with **Reopen** in its header.
+⋯ › Delete asks first in the app's own dialog and removes it for good; the cards it started stay in Build. ⌘K lists
+New chat and every open chat by its title or repositories.
+
+**Older engines.** Every chat route that answers 404 "no such endpoint" gives the app null: no Chat in the sidebar or
+⌘K, no row on a card. Nothing errors.
+
+Code: `shared/chats.ts` (reading the engine's chats, the row's order, the empty states, the latest proposal),
+`components/CardChats.tsx` (the row and its hook), `views/Chats.tsx` (the page), `components/NewChat.tsx` (New chat
+and Build this), `components/Chat.tsx` (a repository chat's files are its own: session `repo`),
+`components/NewCard.tsx` (NewCardProgress `run`), main `service.ts` (the routes; `chat:<id>` and `repo` in
+`sessionPath`), `homes.ts` (a card's chats go to the card's machine; a repository chat is this Mac's), `index.ts` and
+the preload (`chats`, `repoChats`), demo `main/fixtures-chats.ts`. Tests: `app/tests/unit/chats.test.ts`,
+`chats-service.test.ts`, `app/tests/e2e/chats.spec.mts`. Shots, light and dark: `docs/ux/chats-page-*.png` (the page),
+`chats-new-*.png` (New chat), `chats-ready-*.png` (the proposal), `chats-build-*.png` (Build this),
+`chats-building-*.png` (the chat after), `chats-delete-*.png`, `chats-card-*.png` (a card's second chat while
+planning) and `chats-card-after-approval-*.png`.
+
+## 38. Chats: more than one on a card, and about repositories before a card (engine)
+
+A conversation is a **chat**, and there can be many. This section is the engine's side: where chats are kept, what
+each may do, and the routes. The contract the app is built against is the same.
+
+**More chats on a card.** The plan's conversation, then the discussion's, stays the card's **main chat** (section 25).
+A person can open more on the same card, each its own agent session with its own history, for a separate problem.
+They are kept in the task folder's `chats.json` (ids `c1`, `c2`, ... per card, with title, created, updated, turns,
+closed and the session), their transcripts in `conversations/chat-<session>.jsonl` beside the main chat's. A chat's
+title is its first message's first line, cut to about 60 characters, until it is renamed. Closed chats stay listed
+and can be reopened. On Done, the cleanup's scratch step removes `chats.json` and the status it keeps lists none; the
+transcripts stay, like the main chat's.
+
+What one may do follows where the card is, worked out on each turn (`chat_powers`):
+- **Planning** (the plan not approved, or reopened to change): it answers questions about the plan and the code and
+  edits nothing; its agent runs without the editing tools, as a finding thread does. Changing the plan is the main
+  chat's: asked to, it says so and names Change the plan.
+- **After approval, on a build card**: a discussion of its own. Its first turn is the discussion's opening (the
+  discuss-change skill, the findings, the same `discuss-notes.md`), and it may edit the branch. Each such turn takes
+  the discussion's lock as well as its own, so only one turn that can edit runs on a card: a second gets 409
+  "another chat on this change is working; try again when it finishes". Before it runs, the check of the fixes
+  begins (or carries on), so **Done discussing** checks its edits with the discussion's. Done discussing works when
+  only a chat edited (no main discussion yet), and a chat can run the same check itself (`POST .../chats/<id>/done`).
+- **A review**: read-only, and it records nothing by itself.
+A chat that moved from one to another between turns is told so on its next turn, with what it now needs. Each first
+turn says what the chat may and may not do, and that there can be several chats on the change.
+
+**Chats about repositories.** The Chat place: one repository, or up to three, before there is a card. Each lives in
+the work folder, `.chats/<rc-id>/` (chat.json, conversations, logs, attachments, drafts), never in the private folder.
+A turn runs in the first repository's checkout, read-only: no editing tools, and the guard's writable folder is the
+chat's own. A GitHub repository with no checkout here is named at once and cloned into the clones folder on the first
+turn, as New change does (its progress as `clone` lines). The chat runs on the model chosen for planning (role
+Building; its step is `plan-chat`). After each turn a cheap read-only pass (skills/draft-build, on the write-ups
+model) reads the newest turns and, when the conversation has settled something to build, proposes `{title, notes}`:
+the stream has a `proposal` line before its `result`, and the chat keeps it until Build this or Not yet. Not yet keeps
+what was set aside, so the pass proposes it again only when the talk has moved on. **Build this** (any time: the brief
+is drafted on demand) makes the card exactly as New change does (`create_card`, the chat's repositories, the notes,
+and the title), and the card's first planning turn is told the chat's transcript: the card keeps a copy,
+`from-chat.md`, and planning starts from it. The chat then lists the card, and can start more over time.
+
+**API.** Card chats, under `/api/tasks/<task>`: `GET /chats` (oldest first), `POST /chats {title?}` (201),
+`GET /chats/<id>` ({chat, lines}), `POST /chats/<id>/turn {message, attachments?}` (a stream like the discussion's,
+409 while the chat or, for one that may edit, another editing turn runs), `/stop`, `/rename {title}`, `/close`,
+`/reopen`, and `/done` (the check of the edits). `POST /record/draft` takes `"session": "chat:<id>"`, and `flow status
+--json` carries `chats`. Repository chats: `GET /api/chats` (most recently active first), `POST /api/chats {repos:
+[{repo}|{github}], title?}` (1 to 3, 201), `GET /api/chats/<id>`, `POST /api/chats/<id>/turn`, `/stop`,
+`/attachments`, `/brief`, `/proposal/dismiss`, `/build {title, notes, base?}` (the stream of POST /api/cards; at
+card_ready the chat lists the card and its proposal clears), `/rename`, `/close`, `/reopen`, and `DELETE
+/api/chats/<id>` (409 while a turn runs). `POST /api/cards` takes `title` and `from_chat` (a repository chat's id)
+too. Lists read the files and never start an agent; everything that changes a chat runs `flow chat` or `flow
+repo-chat`, so another machine's service answers the same. The routes' level is 12 (flowops.API_LEVEL).
+
+**From a terminal.** `flow chat` in the card's worktree: `--list`, `--new [--title]`, `<id> --turn --message ...`,
+`--rename`, `--close`, `--reopen`, `--done`. `flow repo-chat`: `--list`, `--new --repo PATH | --github OWNER/NAME`,
+`<id> --turn --message ...`, `--brief`, `--dismiss`, `--build` (through this machine's flow home), `--rename`,
+`--close`, `--reopen`, `--delete`.
+
+Code: `lib/flowchats.py` (the files), `bin/flow` (`cmd_chat`, `chat_powers`, `chat_turn`, `chat_done`, `RepoChat`,
+`cmd_repo_chat`, `repo_chat_draft`, `plan_started_from`), `lib/flowapi.py` (`card_chats_route`, `repo_chats_route`,
+`repo_chat_build`, `create_card`'s `title` and `from_chat`), `lib/flowdraft.py` (`chat:<id>`), `lib/flowdone.py`
+(the scratch step), `skills/draft-build`. Tests: `tests/chats_test.py`.

@@ -1,0 +1,242 @@
+import { describe, expect, it } from 'vitest'
+import {
+  addError, addProgress, capacityLine, checkWords, machineAction, machineName, machineState, placementRepos, plainWhyNot,
+  names, olderFlow, problems, repairMachine, repairStage, repairTask, signIn, signInLines, reachProblem, roomDetails, runsOnLabel, placeLine, followingLine, toMachines, toPlacement, toQueue, waiting, waitsFor, type MachineEntry,
+  type Placement
+} from '../../src/shared/machines'
+
+const GB = 2 ** 30
+const m = (over: Partial<MachineEntry> = {}): MachineEntry => ({
+  id: 'inference-2', host: 'inference-2', name: 'inference-2', this: false, source: 'added', reachable: true, latency_ms: 30,
+  error: null, doctor: { ok: true, failing: [] },
+  capacity: { slots: [{ repo: 'app', in_use: 2, total: 6 }], memory: { total: 64 * GB, available: 36 * GB }, load: [1.04, 1, 1], headroom: 40 },
+  ...over
+})
+
+describe('Repair with Claude', () => {
+  it('is named as a card would be, so it reaches the machine\'s own Flow', () => {
+    expect(repairTask(null)).toBe('@repair')
+    expect(repairTask('mini')).toBe('mini:@repair')
+    expect(repairMachine('@repair')).toBeNull()
+    expect(repairMachine('mini:@repair')).toBe('mini')
+    expect(repairMachine('fix-login')).toBeUndefined()
+  })
+  it('reads where the repair stands from its conversation', () => {
+    expect(repairStage([])).toEqual({ started: false, backup: null, undone: false, ended: false })
+    const started = [{ type: 'user_message' }, { type: 'flow', event: 'backup', backup: 'b1' }, { type: 'flow', event: 'turn_start' }]
+    expect(repairStage(started)).toEqual({ started: true, backup: 'b1', undone: false, ended: false })
+    expect(repairStage([...started, { type: 'flow', event: 'undone', backup: 'b1' }]).undone).toBe(true)
+    const ended = [...started, { type: 'flow', event: 'done', outcome: 'problems' }]
+    expect(repairStage(ended)).toMatchObject({ ended: true, backup: 'b1' })
+    // A turn after Done is a new repair: its own backup, under way again.
+    expect(repairStage([...ended, { type: 'flow', event: 'backup', backup: 'b2' }, { type: 'flow', event: 'turn_start' }]))
+      .toEqual({ started: true, backup: 'b2', undone: false, ended: false })
+  })
+})
+
+describe("a machine row's one button (QA fresh P11)", () => {
+  it('offers Set up while something is missing, Repair for the rest, and nothing once it is ready', () => {
+    expect(machineAction(m())).toBeNull()
+    expect(machineAction({ ...m(), reachable: false })).toBe('setup')
+    expect(machineAction({ ...m(), capacity: null })).toBe('setup')
+    expect(machineAction({ ...m(), doctor: { ok: false, failing: ['signin.codex'] } })).toBe('setup')
+    expect(machineAction({ ...m(), doctor: { ok: false, failing: ['settings.ports'] } })).toBe('repair')
+    // Docker not running is Claude's to repair, even with a sign-in missing too: one button.
+    expect(machineAction({ ...m(), doctor: { ok: false, failing: ['docker.running', 'signin.codex'] } })).toBe('repair')
+    expect(machineAction({ ...m(), this: true, reachable: false })).toBeNull()
+  })
+})
+
+describe('the registry', () => {
+  it('reads the machines and drops what is not one', () => {
+    expect(toMachines({ machines: [m(), null, { name: 'x' }] }).map((x) => x.id)).toEqual(['inference-2'])
+    expect(toMachines(null)).toEqual([])
+  })
+
+  it('says how busy a machine is in one line', () => {
+    // Never "load 1.0": "Busy" once every processor is in use (QA fresh P11).
+    expect(capacityLine(m().capacity)).toBe('2 running · room for 4 more · 36 GB free')
+    expect(capacityLine({ ...m().capacity, cpus: 8, load: [8.4, 6, 5] })).toBe('2 running · room for 4 more · 36 GB free · Busy')
+    expect(capacityLine({ ...m().capacity, cpus: 8, load: [2.1, 2, 2] })).toBe('2 running · room for 4 more · 36 GB free')
+    expect(capacityLine({ slots: [{ repo: 'a', in_use: 1, total: 3 }, { repo: 'b', in_use: 0, total: 2 }], memory: { total: 8 * GB, available: 3.5 * GB } }))
+      .toBe('1 running · room for 4 more · 3.5 GB free')
+    // Never the engine's word for it.
+    expect(capacityLine({ slots: [{ repo: 'a', in_use: 3, total: 3 }] })).toBe('Full · 3 running')
+    expect(capacityLine({ slots: [{ repo: 'a', in_use: null, total: 3 }] })).toBe('')
+    expect(capacityLine(null)).toBe('')
+  })
+
+  it('names this Mac as This Mac and the others as they name themselves', () => {
+    expect(machineName(m({ this: true, name: 'tess-mbp' }))).toBe('This Mac')
+    expect(machineName(m({ name: '', host: 'box' }))).toBe('box')
+  })
+
+  it('gives each machine a state and its problems in plain words', () => {
+    expect(machineState(m())).toBe('ready')
+    expect(problems(m())).toEqual([])
+    const sick = m({ doctor: { ok: false, failing: ['docker.running', 'signin.codex', 'odd.check'] } })
+    expect(machineState(sick)).toBe('problem')
+    expect(problems(sick)).toEqual(['Docker isn’t running', 'Codex isn’t signed in', 'Odd check'])
+    const away = m({ reachable: false, capacity: null, error: 'ssh: connect to host box port 22: Operation timed out' })
+    expect(machineState(away)).toBe('away')
+    expect(problems(away)).toEqual(["Can't reach inference-2. Is it on and on this network?"])
+    expect(checkWords('git.identity')).toBe('Git has no name and email')
+  })
+
+  it("says when a machine runs another Flow than this app's", () => {
+    const here = m({ id: 'local', this: true, flow: { commit: 'a'.repeat(40) } })
+    const same = m({ flow: { commit: 'a'.repeat(40) } })
+    const older = m({ id: 'box', flow: { commit: 'b'.repeat(40) } })
+    const list = [here, same, older]
+    expect([here, same, older].map((x) => olderFlow(x, list))).toEqual([false, false, true])
+    expect(olderFlow(m({ flow: null }), list)).toBe(false)
+    expect(olderFlow({ ...older, reachable: false }, list)).toBe(false)
+    expect(olderFlow(older, [{ ...here, flow: null }, older])).toBe(false)
+    expect(plainWhyNot('flow on box is too old for this app; run `flow machine update box`')).toBe('Its Flow is too old for this app: update it')
+  })
+
+  it("says why a machine can't be reached in a sentence with no SSH words, and keeps what ssh said for Details", () => {
+    const away = (error: string | null) => reachProblem(m({ id: 'box', host: 'box', name: 'box', reachable: false, capacity: null, error }))
+    expect(away('ssh: connect to host box port 22: Operation timed out')).toEqual({
+      line: "Can't reach box. Is it on and on this network?", details: 'connect to host box port 22: Operation timed out' })
+    expect(away('ssh: Could not resolve hostname box: nodename nor servname provided, or not known').line).toBe("Can't find box. Check its name or address.")
+    expect(away('ssh: connect to host box port 22: Connection refused').line).toBe("box is on but isn't letting Flow in. Check that remote login is turned on there.")
+    expect(away('t@box: Permission denied (publickey).').line).toBe("box doesn't know this Mac yet. Set up signs in to it once.")
+    expect(away('Host key verification failed.').line).toBe("box isn't the machine Flow connected to before. If it was rebuilt, forget it and add it again.")
+    expect(away('ssh: connect to host box port 22: No route to host').line).toBe("Can't reach box from this network. Check you're on the right network or VPN.")
+    expect(away('Connection to box closed by remote host.').line).toBe('box dropped the connection. Try again in a moment.')
+    expect(away('kex_exchange_identification: something odd')).toEqual({ line: "Can't reach box. Is it on and on this network?", details: 'kex_exchange_identification: something odd' })
+    expect(away(null)).toEqual({ line: "Can't reach box. Is it on and on this network?", details: null })
+    const lines = [away('Operation timed out'), away('Permission denied'), away('Host key verification failed'), away('Connection refused')].map((x) => x.line)
+    expect(lines.join(' ')).not.toMatch(/\bSSH\b|\bssh\b|Terminal|port \d/)
+  })
+})
+
+describe('placement', () => {
+  const p: Placement = {
+    repos: ['app'], choice: 'inference-2', queued: false, reason: 'inference-2, 2 of 6 slots in use',
+    machines: [
+      { id: 'inference-2', name: 'inference-2', this: false, eligible: true, room: true, reason: '2 of 6 slots in use', why_not: null },
+      { id: 'local', name: 'tess-mbp', this: true, eligible: true, room: true, reason: '1 of 3 slots in use', why_not: null }
+    ]
+  }
+
+  it('says quietly where it will run, picked by Flow or by the person, and nothing while looking', () => {
+    expect(runsOnLabel(p, 'auto')).toBe('Runs on inference-2')
+    expect(runsOnLabel({ ...p, choice: 'local' }, 'auto')).toBe('Runs on This Mac')
+    expect(runsOnLabel(p, 'local')).toBe('Runs on This Mac')
+    expect(runsOnLabel(p, 'inference-2')).toBe('Runs on inference-2')
+    expect(runsOnLabel({ ...p, choice: null, queued: true }, 'auto')).toBe('Waits for room on your machines')
+    expect(runsOnLabel({ ...p, choice: null, queued: false }, 'auto')).toBe('No machine can run it now')
+    expect(runsOnLabel(null, 'auto')).toBeNull()
+    expect(toPlacement({ nope: 1 })).toBeNull()
+  })
+
+  it("says why a machine can't run it without the engine's commands, ids or words", () => {
+    expect(plainWhyNot('flow doctor fails on mini: docker.running, signin.codex')).toBe('Needs fixing: Docker isn’t running, Codex isn’t signed in')
+    expect(plainWhyNot('not reachable: ssh: Could not resolve hostname x')).toBe("Can't reach it")
+    expect(plainWhyNot("the card's attachments are on this Mac")).toBe('Its files are on this Mac')
+    expect(plainWhyNot('/Users/t/src/lone is a checkout with no GitHub origin, so only this Mac has it')).toBe('Only this Mac has lone')
+  })
+
+  it('says what follows a change to a machine, and its progress while it does', () => {
+    const m = p.machines[0]
+    expect(placeLine(m)).toBe('Has room')
+    expect(placeLine({ ...m, follow: { clone: ['app'], data: ['app', 'web'] } })).toBe('Has room · gets app and web first')
+    expect(placeLine({ ...m, room: false })).toBe('No room now')
+    expect(placeLine({ ...m, eligible: false, why_not: 'not reachable: timed out' })).toBe("Can't reach it")
+    const f = (step: string, repo?: string) => ({ type: 'flow', event: 'following', machine: 'gpu-1', step, repo })
+    expect(followingLine([])).toBeNull()
+    expect(followingLine([f('settings')])).toBe('Copying your settings')
+    expect(followingLine([f('settings'), f('data', 'acme')])).toBe("Copying acme's data")
+    expect(followingLine([f('settings'), f('done')])).toBeNull()
+  })
+
+  it('asks about owner/name where known, else the checkout', () => {
+    expect(placementRepos({ repo: '/Users/t/src/app' })).toEqual(['/Users/t/src/app'])
+    expect(placementRepos({ repos: [{ repo: '/x/app', github: 'acme/app' }, { github: 'acme/web' }] })).toEqual(['acme/app', 'acme/web'])
+  })
+})
+
+describe('the queue', () => {
+  it('says what a queued card waits for, and the full reason without machine talk', () => {
+    const one = 'No machine has room: inference-2 (all 6 app slots in use)'
+    const two = 'No machine has room: inference-2 (all 6 app slots in use); this Mac (all 3 app slots in use)'
+    expect(waitsFor(one)).toBe('a change on inference-2 finishes')
+    expect(waitsFor(two)).toBe('a change on inference-2 or this Mac finishes')
+    expect(waitsFor(`${two}; mini (all 2 app slots in use)`)).toBe('a machine has room')
+    expect(waitsFor(null)).toBe('a machine has room')
+    expect(roomDetails(two)).toBe('inference-2: all 6 app slots in use; this Mac: all 3 app slots in use')
+    expect(roomDetails('Something else')).toBe('Something else')
+  })
+
+  it('numbers the waiting cards and keeps the ones starting or failed', () => {
+    const q = toQueue({ cards: [
+      { id: 'Q1', state: 'started', notes: '' }, { id: 'Q2', state: 'queued', notes: '' }, { id: 'Q3', state: 'starting', notes: '' },
+      { id: 'Q4', state: 'queued', notes: '' }, { id: 'Q5', state: 'failed', notes: '' }
+    ] })
+    expect(waiting(q).map((c) => [c.id, c.position])).toEqual([['Q2', 1], ['Q3', undefined], ['Q4', 2], ['Q5', undefined]])
+  })
+})
+
+describe('adding a machine', () => {
+  it('follows the steps, the sign-ins left, and the end', () => {
+    const lines = [
+      { event: 'machine_step', id: 'install' }, { event: 'output', text: 'Installed' }, { event: 'machine_step_end', id: 'install', ok: true },
+      { event: 'machine_step', id: 'sign-ins' }, { event: 'sign_in_needed', tool: 'claude', command: 'claude auth login' },
+      { event: 'machine_step_end', id: 'sign-ins', ok: true }, { event: 'machine_step', id: 'clone' }
+    ]
+    const p = addProgress(lines)
+    expect(p.steps.map((s) => s.state)).toEqual(['done', 'done', 'running', 'pending', 'pending', 'pending'])
+    expect(p.signIns).toEqual([{ tool: 'claude', command: 'claude auth login' }])
+    expect(p.output).toEqual(['Installed'])
+    expect(p.done).toBe(false)
+    const end = addProgress([...lines, { event: 'machine_step_end', id: 'clone', ok: true },
+      { event: 'machine_step', id: 'doctor' }, { event: 'machine_step_end', id: 'doctor', ok: false },
+      { event: 'machine_added', ok: true, doctor: { ok: false, failing: ['signin.claude', 'docker.running'] } }])
+    expect(end.done && end.ok).toBe(true)
+    expect(end.steps.find((s) => s.id === 'doctor')!.state).toBe('done')
+    expect(end.failing).toEqual(['docker.running'])
+  })
+
+  it("says a failure as one plain sentence", () => {
+    expect(addError('could not reach x over SSH: ssh: Could not resolve hostname x: nodename nor servname provided, or not known'))
+      .toEqual({ line: "Can't find x. Check its name or address.", details: 'Could not resolve hostname x: nodename nor servname provided, or not known' })
+    expect(addError("Couldn't reach nowhere over SSH: connect to host nowhere port 22: Operation timed out"))
+      .toEqual({ line: "Can't reach nowhere. Is it on and on this network?", details: 'connect to host nowhere port 22: Operation timed out' })
+    expect(addError('could not put flow there')).toEqual({ line: "Couldn't put flow there.", details: null })
+  })
+
+  it('marks the step that failed with the reason', () => {
+    const p = addProgress([{ event: 'machine_step', id: 'install' },
+      { event: 'machine_step_end', id: 'install', ok: false, error: 'could not reach x over SSH' },
+      { event: 'machine_added', ok: false, error: 'could not reach x over SSH' }, { event: 'exit', code: 1 }])
+    expect(p.steps[0]).toMatchObject({ state: 'failed', error: 'could not reach x over SSH' })
+    expect(p.done && !p.ok && p.error).toBe('could not reach x over SSH')
+  })
+})
+
+describe('connections on every machine', () => {
+  it('reads a sign-in from the doctor\'s failing checks, and says when it can\'t tell', () => {
+    expect(signIn(m(), 'gh')).toEqual({ state: 'in' })
+    expect(signIn(m({ doctor: { ok: false, failing: ['signin.gh'] } }), 'gh')).toEqual({ state: 'out' })
+    expect(signIn(m({ doctor: { ok: false, failing: ['tool.gh'] } }), 'gh')).toEqual({ state: 'missing' })
+    expect(signIn(m({ doctor: { ok: false, failing: ['signin.gh'] } }), 'claude')).toEqual({ state: 'in' })
+    expect(signIn(m({ reachable: false }), 'gh')).toEqual({ state: 'unknown', why: 'not reachable' })
+    expect(signIn(m({ capacity: null }), 'gh')).toEqual({ state: 'unknown', why: 'Flow isn’t answering there' })
+    expect(signIn(m({ doctor: null }), 'gh')).toEqual({ state: 'unknown', why: 'Flow hasn’t checked it' })
+    expect(signIn(m({ doctor: { ok: false, failing: ['doctor'] } }), 'gh')).toEqual({ state: 'unknown', why: 'Flow’s check didn’t finish' })
+  })
+
+  it('groups the machines by state, signed in first', () => {
+    const list = [m({ id: 'local', this: true, doctor: { ok: false, failing: ['signin.codex'] } }), m(),
+      m({ id: 'mini', name: 'mini', doctor: { ok: false, failing: ['signin.codex'] } }), m({ id: 'box', name: 'box', reachable: false, doctor: null })]
+    expect(signInLines(list, 'codex')).toEqual([
+      { state: 'in', why: null, machines: ['inference-2'], thisMac: false, hosts: ['inference-2'] },
+      { state: 'out', why: null, machines: ['This Mac', 'mini'], thisMac: true, hosts: ['mini'] },
+      { state: 'unknown', why: 'not reachable', machines: ['box'], thisMac: false, hosts: ['box'] }
+    ])
+    expect(names(['This Mac'])).toBe('This Mac')
+    expect(names(['This Mac', 'mini', 'box'])).toBe('This Mac, mini and box')
+  })
+})

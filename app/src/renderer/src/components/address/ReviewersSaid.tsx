@@ -1,0 +1,430 @@
+// Comments on your pull request (design.md section 21): the review comments on the person's own PR, at the top of the
+// card's Decisions tab, since each needs a choice (QA 2026-12-13). It shows itself when the inbox says reviewers left comments (no polling per card), then goes through
+// them one at a time: the reviewer's words, what it is about as a behaviour (the code behind a click), and Claude's
+// proposal ready to accept. Accept (↵), Adjust in a line (e), Skip (s) and Ask (a) each move on. Threads asking the
+// same thing are one. Every fifth, and at the end: make the accepted fixes together, then "Post n replies and push",
+// which shows exactly what goes to GitHub and is the only step that sends anything.
+import { ChevronRight, ExternalLink } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import {
+  decided, decisionsFor, fixCount, fixesToMake, fixMessage, groupsOf, postHeld, postList, reviewersLine, threadsOf, whereOf,
+  type AddressAction, type AddressView, type ReviewThread, type ThreadGroup
+} from '../../../../shared/address'
+import { couldnt } from '../../../../shared/errors'
+import { toWorking, type Working } from '../../../../shared/progress'
+import type { TaskStatus } from '../../../../shared/types'
+import { flow, useRepeat } from '../../api'
+import { Button } from '../../ui/button'
+import { cn } from '../../ui/cn'
+import { useEscape } from '../../ui/escape'
+import { Skeleton } from '../../ui/feedback'
+import { registerBehaviourSlots } from '../behaviour/slots'
+import { CopyCommand } from '../Inbox'
+import { useInlineAsk } from '../InlineAsk'
+import { openGithub } from '../PrChip'
+import { ProgressLine } from '../Progress'
+import { refreshInbox, useMinePr } from './mine'
+import { addressConversation, reviewerRound } from '../../../../shared/rounds'
+import { toPrDetails } from '../../../../shared/github'
+import { ThreadStateBadge, Turns } from '../Conversation'
+
+/** Threads decided in a row before the batch's summary: make its fixes, post its replies. */
+const BATCH = 5
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+const said = (t: ReviewThread) => t.comments.at(-1)?.body.trim() ?? ''
+const who = (t: ReviewThread) => t.comments.at(-1)?.author ?? 'someone'
+
+/** The card's address view, read when the inbox says its PR has threads waiting (and again as that number moves),
+ * every few seconds while Claude is still reading them. */
+function useAddress(task: string, waiting: number) {
+  const [view, setView] = useState<AddressView | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const read = useCallback(async () => {
+    const r = await flow().address(task).catch((e) => ({ ok: false, error: String(e), value: undefined }))
+    if (r.ok) (setView(r.value ?? null), setError(null))
+    else setError(couldnt('read the review comments', r.error))
+  }, [task])
+  useEffect(() => {
+    if (waiting > 0) void read()
+  }, [waiting, read])
+  const preparing = view?.preparing ?? false
+  useRepeat(read, 4000, [read], { on: preparing, immediate: false })
+  return { view, setView, error, setError, read }
+}
+
+export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
+  const mine = useMinePr(s.pr?.url)
+  const { view, setView, error, setError, read } = useAddress(task, mine?.waiting ?? 0)
+  const [streak, setStreak] = useState(0)
+  const [fixing, setFixing] = useState<{ n: number; w: Working | null } | null>(null)
+  const [answered, setAnswered] = useState<{ key: string; url: string | null; text: string; who: string }[] | null>(null)
+  const inline = useInlineAsk()
+
+  if (answered?.length)
+    return (
+      <Section line={`Answered ${answered.length} · Waiting on the reviewer`}>
+        <div className="flex flex-col gap-2" data-testid="reviewers-answered">
+          {answered.map((a) => (
+            <div key={a.key} className="flex items-start gap-2 text-[13px]" data-testid="answered">
+              <span className="mt-0.5 flex-none text-[11px] font-medium text-ready">Answered</span>
+              <span className="min-w-0 flex-1 text-muted">To {a.who}: {a.text}</span>
+              {a.url && <Button size="sm" variant="ghost" onClick={() => openGithub(a.url!)}>On GitHub</Button>}
+            </div>
+          ))}
+        </div>
+      </Section>
+    )
+  if (!view?.threads.length) return null
+
+  const groups = groupsOf(view)
+  const pending = groups.filter((g) => !decided(g))
+  const current = streak < BATCH ? pending[0] : undefined
+  const toMake = fixesToMake(view)
+  const posts = postList(view)
+
+  const decide = async (g: ThreadGroup, act: AddressAction, reply?: string) => {
+    let last: AddressView | null = null
+    for (const d of decisionsFor(g, act, reply)) {
+      const r = await flow().addressDecide(task, d.key, { action: d.action, reply: d.reply, note: 'decided in the app' })
+      if (!r.ok) return setError(couldnt('save that', r.error))
+      last = r.value ?? last
+    }
+    if (last) setView(last)
+    setError(null)
+    setStreak((n) => n + 1)
+    // A skipped thread stops counting on the board's badge (until the reviewer writes again there).
+    if (act === 'skip') refreshInbox()
+  }
+
+  const makeFixes = async () => {
+    const threads = fixesToMake(view)
+    if (!threads.length || fixing) return
+    const n = fixCount(threads)
+    setFixing({ n, w: null })
+    let failed: string | null = null
+    const r = await flow().fix(task, null, (l) => {
+      if (l.type === 'flow' && l.event === 'progress') setFixing({ n, w: toWorking(l) })
+      if (l.type === 'flow' && l.event === 'exit' && Number(l.code ?? 0)) failed = String(l.error ?? 'The fixes stopped.')
+    }, { message: fixMessage(threads), noNext: true })
+    if (!r.ok || failed) {
+      setFixing(null)
+      return setError(couldnt('make the fixes', r.error ?? failed))
+    }
+    // Made and checked: their replies can go out with them.
+    for (const t of threads) {
+      const d = await flow().addressDecide(task, t.key, { action: 'fix', reply: t.reply ?? '', note: 'decided in the app', applied: true })
+      if (!d.ok) setError(couldnt('save that the fix is made', d.error))
+      else if (d.value) setView(d.value)
+    }
+    setFixing(null)
+  }
+
+  return (
+    <Section line={`${reviewersLine(view)}${view.preparing ? ' · Flow is reading them' : ' · Flow has a proposal for each'}`}>
+      <div className="flex flex-col gap-3" data-testid="reviewers-said">
+        {error && <div className="text-[12px] text-failed" data-testid="reviewers-error">{error}</div>}
+        {current ? (
+          <Thread key={current.lead.key} g={current} at={groups.indexOf(current) + 1} of={groups.length} task={task} me={toPrDetails(s.pr)?.author?.login ?? null}
+            onDecide={decide} onView={setView} onError={setError}
+            onAsk={(el) => inline?.open(el, {
+              key: `pr:${current.lead.id}`, task, suggestions: ['Is the reviewer right?', 'What would the fix change?', 'Say the reply differently'],
+              quote: { text: `${who(current.lead)} on ${whereOf(current.lead)}: “${said(current.lead)}”`, where: 'Reviewers said', about: null, item: null }
+            })} />
+        ) : (
+          <Summary view={view} groups={groups} more={pending.length} fixing={fixing} toMake={fixCount(toMake)} posts={posts.length}
+            onMore={() => setStreak(0)} onFix={() => void makeFixes()} task={task}
+            onPosted={(done) => {
+              const byKey = new Map(view.threads.map((t) => [t.key, t]))
+              setAnswered(done.map((p) => ({ ...p, who: who(byKey.get(p.key)!) })))
+              refreshInbox()
+              void read()
+            }} onError={setError} />
+        )}
+      </div>
+    </Section>
+  )
+}
+
+/** Where the comments sit on the Decisions tab: a heading, what they are in a line, then the threads. */
+function Section({ line, children }: { line: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-2" data-testid="reviewers-section">
+      <h3 className="m-0 text-[12px] font-medium text-muted">Comments on your pull request</h3>
+      <div className="flex flex-col gap-3 rounded-[10px] border border-border bg-surface p-4" data-testid="needs-item" data-needs="reviewers">
+        <div className="text-[13px] text-muted" data-testid="reviewers-line">{line}</div>
+        {children}
+      </div>
+    </section>
+  )
+}
+
+/** One thing to decide: the reviewer's words, what it is about, the code behind a click, Claude's proposal. */
+function Thread({ g, at, of, task, me, onDecide, onView, onError, onAsk }: {
+  g: ThreadGroup
+  at: number
+  of: number
+  task: string
+  /** Your login, to tell your replies from the reviewer's in a thread that went back and forth. */
+  me: string | null
+  onDecide: (g: ThreadGroup, act: AddressAction, reply?: string) => Promise<void>
+  onView: (v: AddressView) => void
+  onError: (e: string | null) => void
+  onAsk: (el: Element) => void
+}) {
+  const t = g.lead
+  const p = t.proposal
+  // A thread that went back and forth reads as one conversation across the reviewer's rounds (design.md section 29).
+  const conv = t.comments.length > 1 ? addressConversation(t, me) : null
+  const [code, setCode] = useState(false)
+  const [adjusting, setAdjusting] = useState(false)
+  const [hint, setHint] = useState('')
+  const [busy, setBusy] = useState<'accept' | 'skip' | 'adjust' | null>(null)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => box.current?.focus({ preventScroll: true }), [])
+
+  const act = async (kind: 'accept' | 'skip') => {
+    if (busy || !p) return
+    setBusy(kind)
+    await onDecide(g, kind === 'skip' ? 'skip' : p.action ?? 'reply', kind === 'skip' ? undefined : p.reply)
+    setBusy(null)
+  }
+  const redraft = async () => {
+    if (!hint.trim() || busy) return
+    setBusy('adjust')
+    const r = await flow().addressRedraft(task, t.key, hint.trim())
+    setBusy(null)
+    if (!r.ok) return onError(couldnt('write it again', r.error))
+    onError(null)
+    if (r.value) onView(r.value)
+    setAdjusting(false)
+    setHint('')
+    box.current?.focus({ preventScroll: true })
+  }
+  const keys = (e: ReactKeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest('input, textarea, button')) return
+    const k = e.key.toLowerCase()
+    if (k === 'enter') (e.preventDefault(), void act('accept'))
+    else if (k === 'e' && p) (e.preventDefault(), setAdjusting(true))
+    else if (k === 's' && p) (e.preventDefault(), void act('skip'))
+    else if (k === 'a') (e.preventDefault(), e.stopPropagation(), onAsk(box.current!))
+  }
+
+  return (
+    <div ref={box} tabIndex={0} onKeyDown={keys} className="flex flex-col gap-2.5 rounded-lg border border-border bg-surface p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+      data-testid="reviewer-thread" data-key={t.key} data-ask-block>
+      <div className="flex items-center gap-2 text-[12px] text-muted">
+        <span className="tabular-nums" data-testid="thread-at">{at} of {of}</span>
+        {conv?.state === 'new' && <ThreadStateBadge state="new" label={`${reviewerRound(conv) ?? 'Round 2'} · new since your reply`} />}
+        <span className="flex-1" />
+        <button type="button" onClick={() => openGithub(t.url)} className="inline-flex cursor-pointer items-center gap-1 rounded hover:text-text">
+          On GitHub <ExternalLink className="size-3" aria-hidden />
+        </button>
+      </div>
+
+      <div>
+        {conv ? <Turns c={conv} /> : <>
+          <div className="mb-1 text-[12px] font-medium">{who(t)} said</div>
+          <blockquote className="m-0 border-l-2 border-border-strong pl-3 text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="thread-said">{said(t)}</blockquote>
+        </>}
+        {g.also.length > 0 && (
+          <div className="mt-1.5 flex flex-col gap-0.5 text-[12px] text-muted" data-testid="thread-also">
+            <span>and {plural(g.also.length, 'more saying the same', 'more saying the same')}:</span>
+            {g.also.map((a) => <span key={a.key} className="pl-3">{who(a)}: “{said(a)}”</span>)}
+          </div>
+        )}
+      </div>
+
+      {p?.about && <div className="text-[13px]" data-testid="thread-about"><span className="text-muted">About: </span>{p.about}</div>}
+
+      <div>
+        <button type="button" aria-expanded={code} onClick={() => setCode((v) => !v)} data-testid="thread-code"
+          className="inline-flex cursor-pointer items-center gap-1 rounded text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+          <ChevronRight className={cn('size-3 transition-transform duration-150', code && 'rotate-90')} aria-hidden />
+          {code ? 'Hide the code' : 'Show the code'}
+        </button>
+        {code && (
+          <div className="mt-1.5 flex flex-col gap-2" data-testid="thread-hunks">
+            {threadsOf(g).map((x) => (
+              <div key={x.key}>
+                <div className="mb-0.5 font-mono text-[11px] text-muted">{x.path}{x.line ? `:${x.line}` : ''}{x.outdated ? ' (outdated)' : ''}</div>
+                {x.diffHunk && <pre className="m-0 max-h-48 overflow-auto rounded-md bg-surface-2 p-2 font-mono text-[11px] leading-snug">{x.diffHunk}</pre>}
+              </div>
+            ))}
+            {p?.brief && <div className="text-[12px] text-muted">{p.brief}</div>}
+          </div>
+        )}
+      </div>
+
+      {!p ? (
+        <div className="flex flex-col gap-1.5" data-testid="thread-reading">
+          <div className="text-[12px] text-muted">Flow is reading this one</div>
+          <Skeleton className="h-10" />
+        </div>
+      ) : (
+        <div className={cn('rounded-md border border-border bg-surface-2 px-3 py-2 text-[13px]', busy === 'adjust' && 'opacity-60')} data-testid="proposal" data-action={p.action ?? ''}>
+          {p.action === 'fix' && (
+            <>
+              <div><span className="font-medium">Fix it: </span>{p.change}</div>
+              <div className="mt-1 text-muted"><span className="font-medium text-text">Reply once it's fixed: </span><span data-testid="proposal-reply">{p.reply}</span></div>
+            </>
+          )}
+          {p.action === 'reply' && <div><span className="font-medium">Reply: </span><span data-testid="proposal-reply">{p.reply}</span></div>}
+          {p.action === 'skip' && <div><span className="font-medium">Skip it: </span><span className="text-muted">{p.brief || 'Nothing to change or say.'}</span></div>}
+        </div>
+      )}
+
+      {adjusting && (
+        <form className="flex gap-2" onSubmit={(e) => (e.preventDefault(), void redraft())}>
+          <input autoFocus value={hint} onChange={(e) => setHint(e.target.value)} data-testid="adjust-input"
+            onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), setAdjusting(false), box.current?.focus())}
+            placeholder="What to change, in a line" aria-label="What to change, in a line"
+            className="h-8 min-w-0 flex-1 rounded-md border border-border bg-surface px-2.5 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60" />
+          <Button size="sm" type="submit" loading={busy === 'adjust'} disabled={!hint.trim()} data-testid="adjust-send">Write it again</Button>
+        </form>
+      )}
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button size="sm" variant="default" kbd="↵" disabled={!p || Boolean(busy)} loading={busy === 'accept'} onClick={() => void act('accept')} data-testid="thread-accept">
+          {p?.action === 'skip' ? 'Skip it' : 'Accept'}
+        </Button>
+        <Button size="sm" variant="outline" kbd="E" disabled={!p || Boolean(busy)} onClick={() => setAdjusting(true)} data-testid="thread-adjust">Adjust</Button>
+        {p?.action !== 'skip' && <Button size="sm" variant="ghost" kbd="S" disabled={!p || Boolean(busy)} loading={busy === 'skip'} onClick={() => void act('skip')} data-testid="thread-skip">Skip</Button>}
+        <Button size="sm" variant="ghost" kbd="A" onClick={(e) => onAsk(e.currentTarget)} data-testid="thread-ask">Ask</Button>
+      </div>
+    </div>
+  )
+}
+
+const DECISION_WORD: Record<AddressAction, string> = { fix: 'Fix', reply: 'Reply', skip: 'Skip' }
+
+/** The batch so far: what was decided, the fixes to make (with their progress), then what changed and Post. */
+function Summary({ view, groups, more, fixing, toMake, posts, task, onMore, onFix, onPosted, onError }: {
+  view: AddressView
+  groups: ThreadGroup[]
+  more: number
+  fixing: { n: number; w: Working | null } | null
+  toMake: number
+  posts: number
+  task: string
+  onMore: () => void
+  onFix: () => void
+  onPosted: (done: { key: string; url: string | null; text: string }[]) => void
+  onError: (e: string | null) => void
+}) {
+  const [confirm, setConfirm] = useState(false)
+  const held = postHeld(view, fixing?.n ?? 0)
+  const done = groups.filter(decided)
+  const changed = done.filter((g) => g.lead.decision?.decision === 'fix' && g.lead.decision.status === 'applied' && g.lead.proposal?.change)
+  return (
+    <div className="flex flex-col gap-3" data-testid="reviewers-summary">
+      <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-surface">
+        {done.map((g) => {
+          const d = g.lead.decision!
+          return (
+            <div key={g.lead.key} className="flex items-start gap-2 px-3 py-2 text-[13px]" data-testid="decided" data-action={d.decision}>
+              <span className="w-10 flex-none text-[12px] font-medium text-muted">{DECISION_WORD[d.decision]}</span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate">{g.lead.proposal?.about || said(g.lead)}</div>
+                {g.lead.reply && <div className="mt-0.5 text-[12px] text-muted">“{g.lead.reply}”</div>}
+              </div>
+              {d.decision === 'fix' && <span className="flex-none text-[11px] text-muted">{d.status === 'applied' ? 'Made' : 'To make'}</span>}
+            </div>
+          )
+        })}
+      </div>
+
+      {changed.length > 0 && (
+        <div data-testid="what-changed">
+          <div className="mb-1 text-[12px] font-medium text-muted">What changed</div>
+          <ul className="m-0 flex list-disc flex-col gap-0.5 pl-5 text-[13px]">
+            {changed.map((g) => <li key={g.lead.key}>{g.lead.proposal!.change}</li>)}
+          </ul>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        {more > 0 && <Button size="sm" variant="outline" onClick={onMore} data-testid="reviewers-more">Go on with the next {plural(more, 'thread')}</Button>}
+        {(toMake > 0 || fixing) && (
+          <Button size="sm" variant="outline" loading={Boolean(fixing)} onClick={onFix} data-testid="make-fixes">
+            {fixing ? `Making the ${fixing.n === 1 ? 'fix' : `${fixing.n} fixes`}…` : `Make the ${toMake === 1 ? 'fix' : `${toMake} fixes`}`}
+          </Button>
+        )}
+        {posts > 0 && (
+          <Button size="sm" variant="default" disabled={Boolean(held)} onClick={() => setConfirm(true)} data-testid="post-replies">
+            Post {plural(posts, 'reply', 'replies')} and push
+          </Button>
+        )}
+      </div>
+      {fixing?.w && <ProgressLine w={fixing.w} className="max-w-[420px]" />}
+      {posts > 0 && held && <div className="text-[12px] text-muted" data-testid="post-held">{held}.</div>}
+      {posts === 0 && !more && !toMake && <div className="text-[12px] text-muted">Nothing to post: every thread is skipped.</div>}
+      {confirm && <PostSheet view={view} task={task} onCancel={() => setConfirm(false)} onError={onError}
+        onPosted={(d) => (setConfirm(false), onPosted(d))} />}
+    </div>
+  )
+}
+
+/** Exactly what goes to GitHub: each reply under its thread, the changes pushed to the PR's branch, and what only the
+ * person can set up first. Cancel sends nothing. */
+function PostSheet({ view, task, onCancel, onPosted, onError }: {
+  view: AddressView
+  task: string
+  onCancel: () => void
+  onPosted: (done: { key: string; url: string | null; text: string }[]) => void
+  onError: (e: string | null) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
+  useEscape(() => !busy && onCancel())
+  const list = postList(view)
+  const push = view.push
+  const needs = push?.needs ?? []
+  const pushes = (push?.files.length ?? 0) > 0 || (push?.commits ?? 0) > 0
+  const post = async () => {
+    setBusy(true)
+    const r = await flow().addressPost(task, list.map(({ key, text }) => ({ key, text })), true)
+    setBusy(false)
+    if (!r.ok) return setFailed(couldnt('post the replies', r.error))
+    const v = r.value
+    const done = (v?.posted ?? []).map((p) => ({ key: p.key, url: p.url, text: list.find((x) => x.key === p.key)?.text ?? '' }))
+    if (v?.failed) onError(couldnt(`post the reply on ${whereOf(list.find((x) => x.key === v.failed!.key)?.thread ?? list[0].thread)}`, v.failed.error))
+    else if (v?.stale.length) onError(`${plural(v.stale.length, 'thread')} moved on while you read: read ${v.stale.length === 1 ? 'it' : 'them'} again.`)
+    onPosted(done)
+  }
+  const title = `Post ${plural(list.length, 'reply', 'replies')} and push`
+  return (
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onCancel()}>
+      <div role="alertdialog" aria-modal="true" aria-label={title} className="dialog w-[560px] max-w-[calc(100vw-32px)]" data-testid="post-sheet">
+        <h2 className="m-0 text-[15px] font-semibold">{title}</h2>
+        <div className="flex max-h-[50vh] flex-col gap-2 overflow-auto text-[13px]">
+          <div className="text-muted">These go to GitHub as you see them, each under its comment:</div>
+          {list.map((r) => (
+            <div key={r.key} data-testid="post-item" data-key={r.key}>
+              <div className="mb-0.5 text-[12px] text-muted">To {who(r.thread)} on {whereOf(r.thread)}</div>
+              <div className="rounded-md border border-border bg-surface-2 px-3 py-2 whitespace-pre-wrap" data-testid="post-text">{r.text}</div>
+            </div>
+          ))}
+          {pushes && (
+            <div className="text-muted" data-testid="post-push">
+              First, the fixes are committed as you and pushed to the PR's own branch{push!.files.length ? `: ${push!.files.map((f) => f.split('/').at(-1)).join(', ')}` : ''}.
+            </div>
+          )}
+          {needs.map((n) => (
+            <div key={n.problem} className="flex flex-col items-start gap-1.5" data-testid="post-needs">
+              <span className="text-text">{n.problem} Run this in Terminal, then try again:</span>
+              <CopyCommand command={n.fix} />
+            </div>
+          ))}
+          {failed && <div className="text-failed" data-testid="post-failed">{failed}</div>}
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onCancel} disabled={busy} data-testid="post-cancel">Cancel</Button>
+          <Button variant="default" autoFocus loading={busy} disabled={needs.length > 0} onClick={() => void post()} data-testid="post-ok">{title}</Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// The card's Decisions tab shows it first; importing this module registers it.
+registerBehaviourSlots({ toDecide: (p) => (p.kind === 'build' ? <ReviewersSaid task={p.task} s={p.s} /> : null) })

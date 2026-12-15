@@ -1,0 +1,150 @@
+// Up to date with main (design.md section 36): the quiet line by the PR, "3 commits behind main · Update" or
+// "Conflicts with main · Resolve", and the sheet that shows what Flow did when it brought main in: each file it
+// resolved, in a sentence each, its code behind Details, then Push (or Keep it, with no PR yet) and Undo.
+import { ChevronRight } from 'lucide-react'
+import { useState } from 'react'
+import { baseName, resolvedCount, waitingWords, type BaseConflict, type BaseLine, type BaseView } from '../../../shared/base'
+import { Dot, type Tone } from '../ui/badge'
+import { Button } from '../ui/button'
+import { cn } from '../ui/cn'
+import { Confirm } from '../ui/confirm'
+import { Sheet } from './behaviour/Side'
+
+const TONE: Record<BaseLine['state'], Tone> = { current: 'ready', behind: 'neutral', conflicts: 'failed', running: 'running', waiting: 'needs' }
+
+/** The line in the card's head row: what it says, then its one action as a quiet link. */
+export function BaseLineView({ line, onAct, busy, disabled }: { line: BaseLine; onAct: () => void; busy?: boolean; disabled?: boolean }) {
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5 px-1 text-[12px] text-muted" data-testid="base-line" data-state={line.state} title={line.note ?? undefined}>
+      <Dot tone={TONE[line.state]} pulse={line.state === 'running'} />
+      <span className="truncate" data-testid="base-line-text">{line.text}</span>
+      {line.action && (
+        <>
+          <span aria-hidden>·</span>
+          <button type="button" onClick={onAct} disabled={disabled || busy} data-testid="base-line-act"
+            className="cursor-pointer rounded px-0.5 font-medium text-text outline-none underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-default disabled:opacity-50 disabled:no-underline">
+            {busy ? 'Starting…' : line.action.label}
+          </button>
+        </>
+      )}
+    </span>
+  )
+}
+
+/** The last update's stop, under the head row: why it ended, once, until the next try. */
+export function BaseNote({ line }: { line: BaseLine }) {
+  if (!line.note) return null
+  return <p className="m-0 px-1 text-[12px] text-muted" data-testid="base-note">{line.note}</p>
+}
+
+/**
+ * What Flow did bringing the base in, waiting for the person: the files it resolved, each in plain words (what the
+ * change did, what the base did, what Flow kept) with the code behind Details, and what the merge check raised. Push
+ * sends it to the pull request (Keep it, with none open); Undo puts the branch back where it was.
+ */
+export function UpdateSheet({ view, sub, onClose, onPush, onUndo, onFindings, busy }: {
+  view: BaseView
+  sub?: string
+  onClose: () => void
+  onPush: () => void
+  onUndo: () => void
+  /** Opens Decisions, where the merge check's findings are. */
+  onFindings: () => void
+  busy: 'push' | 'undo' | null
+}) {
+  const [undoing, setUndoing] = useState(false)
+  const u = view.update
+  if (!u) return null
+  const base = baseName(view)
+  const waiting = u.state === 'waiting' || u.state === 'push_failed'
+  const multi = u.repos.length > 1
+  const resolved = resolvedCount(u)
+  const pushError = u.repos.find((r) => r.pushError)?.pushError
+  const push = u.hasPr ? (u.state === 'push_failed' ? 'Push again' : 'Push') : 'Keep it'
+  return (
+    <Sheet title={waiting ? waitingWords(u, base) : `The update from ${base}`} sub={sub} onClose={onClose} testid="base-sheet">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        <p className="m-0 mb-3 text-[13px] leading-5 text-text" data-testid="base-sheet-lead">
+          {u.method === 'rebase' ? `Flow replayed the change on the latest ${base}` : `Flow merged the latest ${base} into the change`}
+          {resolved ? ` and resolved where both changed the same lines, keeping both sides.` : '.'}
+          {' '}{waiting ? (u.hasPr ? 'Nothing is pushed until you say so.' : 'Nothing changes on GitHub.') : ''}
+        </p>
+        {pushError && <p className="m-0 mb-3 text-[12px] text-failed" role="alert" data-testid="base-push-error">The push failed: {pushError}</p>}
+        {u.repos.map((r) => (
+          <section key={r.name} className="mb-4" data-testid="base-repo" data-repo={r.name}>
+            {multi && <h3 className="m-0 mb-1.5 text-[12px] font-medium text-muted">{r.name}</h3>}
+            {r.conflicts.length ? (
+              <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                {r.conflicts.map((c) => <ConflictRow key={c.file} c={c} base={r.base ?? base} />)}
+              </ul>
+            ) : (
+              <p className="m-0 text-[13px] text-muted" data-testid="base-repo-clean">
+                {r.commits === 1 ? '1 commit' : `${r.commits} commits`} from {r.base ?? base}, with nothing to resolve.
+              </p>
+            )}
+          </section>
+        ))}
+        {u.findings > 0 && (
+          <p className="m-0 mb-3 text-[13px] text-text" data-testid="base-findings">
+            The merge check found {u.findings === 1 ? 'one thing' : `${u.findings} things`} to look at.{' '}
+            <button type="button" className="cursor-pointer font-medium underline-offset-4 hover:underline" onClick={onFindings}>See {u.findings === 1 ? 'it' : 'them'} in Decisions</button>
+          </p>
+        )}
+      </div>
+      {waiting && (
+        <div className="flex flex-none items-center gap-2 border-t border-border px-4 py-3">
+          <Button variant="default" loading={busy === 'push'} disabled={Boolean(busy)} onClick={onPush} data-testid="base-push">{push}</Button>
+          <Button variant="ghost" disabled={Boolean(busy)} onClick={() => setUndoing(true)} data-testid="base-undo">Undo</Button>
+          <span className="min-w-0 flex-1 truncate text-right text-[12px] text-muted">
+            {u.hasPr ? `Push sends it to the pull request${multi ? 's' : ''}.` : 'It stays on the branch for when the PR opens.'}
+          </span>
+        </div>
+      )}
+      {undoing && (
+        <Confirm title="Undo the update?" action="Undo" testid="confirm-base-undo" busy={busy === 'undo'}
+          onCancel={() => setUndoing(false)} onConfirm={() => (setUndoing(false), onUndo())}>
+          The branch goes back to where it was before Flow brought in {base}. Your own work stays as it is.
+        </Confirm>
+      )}
+    </Sheet>
+  )
+}
+
+function ConflictRow({ c, base }: { c: BaseConflict; base: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <li className="rounded-lg border border-border bg-surface px-3 py-2.5" data-testid="base-file" data-file={c.file}>
+      <div className="truncate font-mono text-[12px] text-text">{c.file}</div>
+      <dl className="m-0 mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px] leading-5">
+        {c.branch && <><dt className="text-muted">The change</dt><dd className="m-0 text-text">{c.branch}</dd></>}
+        {c.base && <><dt className="text-muted">{base}</dt><dd className="m-0 text-text">{c.base}</dd></>}
+        {c.kept && <><dt className="text-muted">Kept</dt><dd className="m-0 text-text" data-testid="base-file-kept">{c.kept}</dd></>}
+      </dl>
+      {c.diff && (
+        <>
+          <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="base-file-details"
+            className="mt-1.5 inline-flex cursor-pointer items-center gap-1 rounded text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+            <ChevronRight className={cn('size-3 transition-transform duration-150', open && 'rotate-90')} />Details
+          </button>
+          {open && <DiffText text={c.diff} />}
+        </>
+      )}
+    </li>
+  )
+}
+
+/** The resolved file's diff as git gives it (a merge's combined diff included), each line toned by its sign. */
+function DiffText({ text }: { text: string }) {
+  // A merge's combined diff has a sign column per parent; any other diff has one.
+  const cols = /^diff --cc /m.test(text) ? 2 : 1
+  return (
+    <pre className="m-0 mt-1.5 max-h-[320px] overflow-auto rounded-md border border-border bg-bg py-1.5 font-mono text-[11px] leading-[1.6]" data-testid="base-file-diff">
+      {text.split('\n').map((l, i) => {
+        const head = /^(diff |index |--- |\+\+\+ |@@|new file|deleted file|similarity|rename )/.test(l)
+        const marks = head ? '' : l.slice(0, cols)
+        const tone = head ? 'text-muted' : marks.includes('+') ? 'bg-ready/10 text-text' : marks.includes('-') ? 'bg-failed/10 text-text' : 'text-text'
+        return <div key={i} className={cn('px-2.5 whitespace-pre', tone)}>{l || ' '}</div>
+      })}
+    </pre>
+  )
+}

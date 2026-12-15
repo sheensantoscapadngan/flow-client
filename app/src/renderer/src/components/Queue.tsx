@@ -1,0 +1,56 @@
+// Cards waiting for room (design.md section 13): on the Build board's first column, each with why it waits and its
+// place in line, and Cancel. Flow starts one by itself when a slot frees up; it then shows as a card like any other.
+import { useState } from 'react'
+import { roomDetails, waiting, waitsFor, type QueuedCard } from '../../../shared/machines'
+import { flow, usePoll } from '../api'
+import { Badge } from '../ui/badge'
+import { Button } from '../ui/button'
+
+const place = (n: number) => (n === 1 ? 'Next in line' : `${n}${n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'} in line`)
+
+/** The cards waiting (and starting, or failed to start), asked every 3 s; nothing on the Review board. */
+export function useQueue(on: boolean): [QueuedCard[], () => void] {
+  const [queue, refresh] = usePoll(async () => {
+    if (!on) return []
+    const r = await flow().machines.queue()
+    return r.ok ? r.value ?? [] : []
+  }, 3000, [on])
+  return [waiting(queue ?? []), refresh]
+}
+
+export function QueuedTile({ c, onChange }: { c: QueuedCard; onChange: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const title = c.notes.split('\n')[0] || c.ticket || 'New change'
+  const cancel = async () => {
+    setBusy(true)
+    const r = await flow().machines.cancel(c.id)
+    setBusy(false)
+    if (!r.ok) setError(`Couldn't cancel: ${r.error}`)
+    onChange()
+  }
+  return (
+    <div className="tile flex w-full min-w-0 flex-col gap-2 overflow-hidden rounded-[10px] border border-dashed border-border-strong bg-surface p-3"
+      data-testid="queued-tile" data-state={c.state} data-id={c.id}>
+      <div className="line-clamp-2 text-[13px] font-medium leading-snug [overflow-wrap:anywhere]" title={title}>{title}</div>
+      {c.state === 'queued' && (
+        <div className="line-clamp-2 text-[11px] text-muted" title={roomDetails(c.reason)} data-testid="queued-reason">
+          {place(c.position ?? 1)} · starts when {waitsFor(c.reason)}
+        </div>
+      )}
+      {c.state === 'failed' && <div className="line-clamp-2 text-[11px] text-muted" title={c.error ?? undefined}>{c.error}</div>}
+      {error && <div className="text-[11px] text-failed">{error}</div>}
+      <div className="flex items-center gap-1.5">
+        {c.state === 'queued' && <Badge tone="neutral">Queued</Badge>}
+        {c.state === 'starting' && <Badge tone="running" pulse>Starting{c.machine ? ` on ${c.machine}` : ''}</Badge>}
+        {c.state === 'failed' && <Badge tone="failed">Couldn't start</Badge>}
+        <span className="flex-1" />
+        {c.state !== 'starting' && (
+          <Button variant="ghost" size="sm" loading={busy} onClick={() => void cancel()} data-testid="queued-cancel">
+            {c.state === 'failed' ? 'Dismiss' : 'Cancel'}
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,391 @@
+{
+ "test": {
+  "status": "done",
+  "skipped": null,
+  "failed": [
+   "T1",
+   "T4"
+  ],
+  "report": null,
+  "suite_only": true,
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "search for \"list\"",
+    "via": "ui",
+    "did": "Signed in with 3 notes containing \"list\", searched for list",
+    "expected": "searching \"list\" shows your 3 matching notes",
+    "actual": "200 with no results and no navigation; db.searchNotes at offset 0 returns the 3 notes",
+    "seen": "The page showed no results and no Older or Newer links",
+    "why": "Page 1 skips the first ten matches, so a search with 3 matches shows nothing",
+    "result": "fail",
+    "note": "searchNotes is called with offset page * 10, so page 1 starts at the 11th match",
+    "file": "src/routes/notes.js",
+    "line": 41,
+    "screenshots": [],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [
+     "empty"
+    ],
+    "checks": [
+     {
+      "what": "the 3 matching notes show",
+      "result": "fail",
+      "actual": "none show"
+     }
+    ],
+    "ran_at": "2026-12-14T06:59:00",
+    "fresh": true
+   },
+   {
+    "id": "T4",
+    "name": "the search term is escaped in the heading",
+    "via": "suite",
+    "did": "flow-search.e2e.js T4: GET /notes/search?q=<img src=x onerror=alert(1)>",
+    "expected": "the term is shown as text",
+    "actual": "<h1>Results for \"<img src=x onerror=alert(1)>\"</h1> is sent raw",
+    "result": "fail",
+    "note": "q is put in the heading without esc(); a crafted link runs script for a signed-in user",
+    "file": "src/views.js",
+    "line": 89,
+    "screenshots": [],
+    "video": null,
+    "question": "rules",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "checks": [
+     {
+      "what": "the heading escapes the term",
+      "result": "fail"
+     },
+     {
+      "what": "the search box escapes the term",
+      "result": "pass"
+     }
+    ],
+    "ran_at": "2026-12-14T06:59:00",
+    "fresh": true
+   },
+   {
+    "id": "X6",
+    "name": "search sees only your own notes",
+    "via": "suite",
+    "did": "db.searchNotes at offset 0 for two accounts sharing the term zebracorn (A's only in a body) and list",
+    "expected": "each account sees only its own notes, body and case-insensitive matches included",
+    "actual": "A: A06 shared (match in the body only, uppercase query); B: B secret list",
+    "result": "pass",
+    "note": "Checked at the data layer because the T1 bug empties every results page over HTTP",
+    "screenshots": [],
+    "video": null,
+    "question": "rules",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-14T06:59:00",
+    "fresh": true
+   },
+   {
+    "id": "X8",
+    "name": "navigation links keep & and +",
+    "via": "suite",
+    "did": "flow-search.e2e.js X8: 12 notes matching \"a+b & c\", pages 1 and 2",
+    "expected": "every Newer and Older link carries q=a%2Bb%20%26%20c",
+    "actual": "/notes/search?q=a%2Bb%20%26%20c&page=1 (Newer on page 2)",
+    "result": "pass",
+    "note": "Older could not be seen, because the offset bug means page 1 never offers it here",
+    "screenshots": [],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-14T06:59:00",
+    "fresh": true
+   },
+   {
+    "id": "X9",
+    "name": "the project's tests",
+    "via": "suite",
+    "did": "npm ci && npm test",
+    "expected": "all pass",
+    "actual": "4 passed, 0 failed, 0 skipped",
+    "result": "pass",
+    "note": "These tests cover the paging helpers and esc only, not the search route",
+    "screenshots": [],
+    "video": null,
+    "question": "behaves",
+    "proves": [],
+    "steps": [],
+    "states_seen": [],
+    "ran_at": "2026-12-14T06:59:00",
+    "fresh": true
+   }
+  ],
+  "added": {
+   "scenarios": [],
+   "checks": []
+  },
+  "running": null
+ },
+ "findings": {
+  "open": [
+   {
+    "key": "BUG-2@5e1a0b",
+    "id": "BUG-2",
+    "review": "review-bugs",
+    "severity": "high",
+    "title": "Search skips the first ten matches",
+    "failure_scenario": "Someone searches for a word in 3 of their notes: page 1 asks for matches from the 11th on, so the results page is empty.",
+    "problem": "notes.js passes page * 10 as the offset, so page 1 starts at offset 10.",
+    "file": "src/routes/notes.js",
+    "line": 44,
+    "confirmation_verdict": "valid",
+    "confirmation_kind": "defect",
+    "confirmation_reach": "everyday",
+    "confirmation_impact": "serious",
+    "kind": "defect",
+    "question": "behaves",
+    "unsure": false
+   },
+   {
+    "id": "BUG-1",
+    "review": "review-bugs",
+    "severity": "high",
+    "title": "average() returns NaN for an empty list",
+    "problem": "average divides the sum by xs.length, which is 0 for an empty list, so the dashboard shows NaN.",
+    "fix": "Return 0 (or null, and show a dash) before dividing when the list is empty.",
+    "file": "calc.js",
+    "line": 2,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "confirmation_reach": "everyday",
+    "confirmation_reach_why": "any account without orders opens the dashboard",
+    "confirmation_impact": "moderate",
+    "confirmation_impact_why": "a NaN on the main dashboard, no data lost",
+    "kind": "judgment",
+    "key": "BUG-1@69097f",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L2",
+    "question": "behaves"
+   },
+   {
+    "id": "CDX-1",
+    "review": "review-bugs-codex",
+    "severity": "medium",
+    "title": "Rounding moved from half up to half even",
+    "problem": "The new toFixed path rounds 2.5 to 2; reports that customers reconcile against used to show 3.",
+    "fix": "Keep Math.round for display, or confirm with finance that half even is intended.",
+    "file": "calc.js",
+    "line": 2,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "confirmation_reach": "everyday",
+    "confirmation_reach_why": "every report with a .5 average",
+    "confirmation_impact": "moderate",
+    "confirmation_impact_why": "numbers change by a cent; finance may notice",
+    "kind": "judgment",
+    "key": "CDX-1@c16a1c",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L2",
+    "question": "behaves"
+   },
+   {
+    "id": "SEC-1",
+    "review": "review-security",
+    "severity": "low",
+    "title": "Report title puts the user's name into HTML unescaped",
+    "problem": "A name like <img onerror=...> runs script on the shared report page.",
+    "fix": "Escape the name with the existing escapeHtml helper.",
+    "file": "calc.js",
+    "line": 25,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "confirmation_reach": "realistic",
+    "confirmation_reach_why": "names are user-editable and reports are shared",
+    "confirmation_impact": "serious",
+    "confirmation_impact_why": "script runs for everyone who opens the report",
+    "kind": "defect",
+    "key": "SEC-1@cd3500",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L25",
+    "question": "rules"
+   },
+   {
+    "id": "CON-1",
+    "review": "review-conventions",
+    "severity": "low",
+    "title": "New helper is snake_case in a camelCase file",
+    "problem": "sum_values breaks the file's naming; the linter's rule is off for this folder, so nothing flags it.",
+    "fix": "Rename to sumValues.",
+    "file": "calc.js",
+    "line": 25,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "kind": "cleanup",
+    "key": "CON-1@87c03d",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L25"
+   },
+   {
+    "id": "IMP-1",
+    "review": "review-impact",
+    "severity": "low",
+    "title": "Two callers still pass the old precision argument",
+    "problem": "reports/monthly.js and export.js call average(xs, 2); the argument is now ignored, so they get 4 decimals.",
+    "fix": "Update both callers or keep accepting the argument.",
+    "file": "calc.js",
+    "line": 2,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "confirmation_reach": "everyday",
+    "confirmation_reach_why": "the monthly export runs nightly",
+    "confirmation_impact": "moderate",
+    "confirmation_impact_why": "exports gain two extra decimals",
+    "kind": "defect",
+    "key": "IMP-1@95965f",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L2",
+    "question": "behaves"
+   },
+   {
+    "id": "UX-1",
+    "review": "review-usability",
+    "severity": "low",
+    "title": "The empty-state text may not be translated",
+    "problem": "\"No data yet\" is a literal; other strings on this page go through t(), but this page might be English-only.",
+    "fix": "Wrap it in t() if the page is translated.",
+    "file": "calc.js",
+    "line": 25,
+    "confirmation_verdict": "unsure",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "kind": "judgment",
+    "key": "UX-1@4d4dac",
+    "unsure": true,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L25",
+    "question": "looks"
+   },
+   {
+    "id": "ROB-1",
+    "review": "review-robustness",
+    "severity": "low",
+    "title": "A very long list can lose precision in the running sum",
+    "problem": "Summing millions of large floats accumulates rounding error; reports are capped at 10,000 rows today.",
+    "fix": "Use a compensated sum if the cap is ever lifted.",
+    "file": "calc.js",
+    "line": 2,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "confirmation_reach": "contrived",
+    "confirmation_reach_why": "needs millions of rows; reports cap at 10,000",
+    "confirmation_impact": "minor",
+    "confirmation_impact_why": "a rounding difference in the last digit",
+    "kind": "defect",
+    "key": "ROB-1@e7ee3f",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L2",
+    "question": "behaves"
+   },
+   {
+    "id": "QUA-1",
+    "review": "review-maintainability",
+    "severity": "low",
+    "title": "Rounding logic is now duplicated in two functions",
+    "problem": "average and median each format with toFixed(2) the same way.",
+    "fix": "Move the formatting into one helper.",
+    "file": "calc.js",
+    "line": 25,
+    "confirmation_verdict": "valid",
+    "confirmation_evidence": "checked caller validation at calc.js:2",
+    "kind": "cleanup",
+    "key": "QUA-1@e53d2b",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L25"
+   }
+  ],
+  "folded": [],
+  "stale": [],
+  "error": null
+ },
+ "triage": {
+  "groups": [
+   {
+    "name": "judgment",
+    "keys": [
+     "BUG-1@69097f",
+     "CDX-1@c16a1c"
+    ]
+   },
+   {
+    "name": "defect",
+    "keys": [
+     "BUG-2@5e1a0b",
+     "IMP-1@95965f",
+     "SEC-1@cd3500",
+     "ROB-1@e7ee3f"
+    ],
+    "by_likelihood": [
+     {
+      "likelihood": "everyday",
+      "keys": [
+       "BUG-2@5e1a0b",
+       "IMP-1@95965f"
+      ]
+     },
+     {
+      "likelihood": "realistic",
+      "keys": [
+       "SEC-1@cd3500"
+      ]
+     },
+     {
+      "likelihood": "contrived",
+      "keys": [
+       "ROB-1@e7ee3f"
+      ]
+     }
+    ]
+   },
+   {
+    "name": "cleanup",
+    "keys": [
+     "CON-1@87c03d",
+     "QUA-1@e53d2b"
+    ]
+   },
+   {
+    "name": "unsure",
+    "keys": [
+     "UX-1@4d4dac"
+    ]
+   }
+  ],
+  "decisions": [
+   {
+    "id": "BUG-1",
+    "decision": "comment",
+    "note": "Raise it: the dashboard is the first page new accounts see.",
+    "reason": "Every new account hits it.",
+    "file": "calc.js",
+    "line": 2,
+    "verdict": "valid",
+    "key": "BUG-1@69097f"
+   }
+  ],
+  "started": true,
+  "complete": false,
+  "undecided": [
+   "BUG-2@5e1a0b",
+   "CDX-1@c16a1c",
+   "SEC-1@cd3500",
+   "CON-1@87c03d",
+   "IMP-1@95965f",
+   "UX-1@4d4dac",
+   "ROB-1@e7ee3f",
+   "QUA-1@e53d2b"
+  ]
+ }
+}

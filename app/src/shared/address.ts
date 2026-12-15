@@ -1,0 +1,228 @@
+// Reviewers said (design.md section 21): the review comments on the person's own PR, as flow home lists them (GET
+// /api/tasks/<task>/address, `flow address` underneath), each with Claude's proposal ready to accept: fix it, reply,
+// or skip. Claude drafts; the person confirms. Fixes are made by the card's discussion, which checks its own edits;
+// replies go to GitHub only from "Post n replies and push". No Node, no DOM: unit-tested.
+
+export type AddressAction = 'fix' | 'reply' | 'skip'
+
+export interface ThreadComment {
+  author: string
+  body: string
+  url: string | null
+  created: string | null
+}
+
+export interface ThreadProposal {
+  action: AddressAction | null
+  /** What the thread is about, as a behaviour, in a plain line. */
+  about: string
+  /** For a fix: what will be different afterwards. */
+  change: string
+  /** The reply as the person would post it (never @-mentioning anyone). */
+  reply: string
+  /** Claude's read of the thread, with the code it is about. */
+  brief: string
+  /** An earlier thread asking the same thing: the two are handled as one. */
+  sameAs: string | null
+}
+
+export interface ReviewThread {
+  key: string
+  id: string
+  url: string
+  path: string
+  line: number | null
+  outdated: boolean
+  diffHunk: string
+  comments: ThreadComment[]
+  proposal: ThreadProposal | null
+  decision: { decision: AddressAction; note: string | null; status: 'decided' | 'applied' | null } | null
+  reply: string | null
+  posted: boolean
+}
+
+export interface PushView {
+  /** Changed files not committed yet, and commits not pushed (null: the branch has no upstream). */
+  files: string[]
+  commits: number | null
+  /** What only the person can set up before a push: their git identity, gh signed in; each with its command. */
+  needs: { problem: string; fix: string }[]
+}
+
+export interface AddressView {
+  pr: { number: number; url: string } | null
+  threads: ReviewThread[]
+  answered: { key: string; url: string | null; text: string }[]
+  /** Threads whose reply is drafted and not posted. */
+  waiting: string[]
+  /** Why those replies cannot be seen to match GitHub yet (not committed, not pushed). */
+  problems: string[]
+  /** What holds the replies back: a fix not made yet, or fixes still being checked. */
+  held: string | null
+  push: PushView | null
+  /** Claude is still reading threads that have no proposal yet. */
+  preparing: boolean
+}
+
+type Raw = Record<string, unknown>
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+const list = (v: unknown): Raw[] => (Array.isArray(v) ? v.filter((x): x is Raw => Boolean(x) && typeof x === 'object') : [])
+const ACTIONS: AddressAction[] = ['fix', 'reply', 'skip']
+const action = (v: unknown): AddressAction | null => (ACTIONS.includes(v as AddressAction) ? (v as AddressAction) : null)
+
+function toThread(r: Raw): ReviewThread | null {
+  const key = str(r.key)
+  if (!key) return null
+  const p = r.proposal && typeof r.proposal === 'object' ? (r.proposal as Raw) : null
+  const d = r.decision && typeof r.decision === 'object' ? (r.decision as Raw) : null
+  return {
+    key, id: str(r.id) || key.replace(/-\d+$/, ''), url: str(r.url), path: str(r.path),
+    line: typeof r.line === 'number' ? r.line : null, outdated: r.outdated === true, diffHunk: str(r.diff_hunk),
+    comments: list(r.comments).map((c) => ({ author: str(c.author) || 'someone', body: str(c.body), url: str(c.url) || null, created: str(c.created) || null })),
+    proposal: p ? { action: action(p.action), about: str(p.about), change: str(p.change), reply: str(p.reply), brief: str(p.brief), sameAs: str(p.same_as) || null } : null,
+    decision: d && action(d.decision) ? { decision: action(d.decision)!, note: str(d.note) || null, status: d.status === 'applied' ? 'applied' : d.status === 'decided' ? 'decided' : null } : null,
+    reply: str(r.reply) || null, posted: r.posted === true
+  }
+}
+
+/** GET /api/tasks/<task>/address as the app shows it. */
+export function toAddress(raw: unknown): AddressView {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Raw
+  const pr = r.pr && typeof r.pr === 'object' ? (r.pr as Raw) : null
+  const push = r.push && typeof r.push === 'object' ? (r.push as Raw) : null
+  return {
+    pr: pr && typeof pr.number === 'number' ? { number: pr.number, url: str(pr.url) } : null,
+    threads: list(r.threads).map(toThread).filter((t): t is ReviewThread => t !== null),
+    answered: list(r.answered).map((a) => ({ key: str(a.key), url: str(a.url) || null, text: str(a.text) })).filter((a) => a.key),
+    waiting: Array.isArray(r.waiting) ? r.waiting.filter((k): k is string => typeof k === 'string') : [],
+    problems: Array.isArray(r.problems) ? r.problems.filter((k): k is string => typeof k === 'string') : [],
+    held: str(r.held) || null,
+    push: push ? {
+      files: Array.isArray(push.files) ? push.files.filter((f): f is string => typeof f === 'string') : [],
+      commits: typeof push.commits === 'number' ? push.commits : null,
+      needs: list(push.needs).map((n) => ({ problem: str(n.problem), fix: str(n.fix) })).filter((n) => n.problem)
+    } : null,
+    preparing: r.preparing === true
+  }
+}
+
+/** One thing to decide: a thread, with the later threads that ask the same thing (`same_as`). */
+export interface ThreadGroup {
+  lead: ReviewThread
+  also: ReviewThread[]
+}
+
+export function groupsOf(v: AddressView): ThreadGroup[] {
+  const out: ThreadGroup[] = []
+  const byLead = new Map<string, ThreadGroup>()
+  for (const t of v.threads) {
+    const lead = t.proposal?.sameAs ? byLead.get(t.proposal.sameAs) : undefined
+    if (lead) lead.also.push(t)
+    else {
+      const g = { lead: t, also: [] }
+      out.push(g)
+      byLead.set(t.key, g)
+    }
+  }
+  return out
+}
+
+export const threadsOf = (g: ThreadGroup) => [g.lead, ...g.also]
+export const decided = (g: ThreadGroup) => threadsOf(g).every((t) => t.decision)
+
+/**
+ * "3 comments from lead and sam", or "4 comments in 3 threads from lead, sam and lint-bot" once Claude finds comments
+ * asking the same thing. Comments are what the board's tile counts (GitHub's, before anything is grouped); threads are
+ * what the person goes through ("1 of 3"), so this line, which sits between the two, says both only when they differ.
+ */
+export function reviewersLine(v: AddressView): string {
+  const who = [...new Set(v.threads.map((t) => t.comments.at(-1)?.author).filter((a): a is string => Boolean(a)))]
+  const names = who.length <= 2 ? who.join(' and ') : `${who.slice(0, -1).join(', ')} and ${who.at(-1)}`
+  const n = v.threads.length
+  const groups = groupsOf(v).length
+  return `${n} comment${n === 1 ? '' : 's'}${groups < n ? ` in ${groups} thread${groups === 1 ? '' : 's'}` : ''}${names ? ` from ${names}` : ''}`
+}
+
+/** Where a thread is, as a person reads it: `format.ts:42`. */
+export const whereOf = (t: ReviewThread) => `${t.path.split('/').at(-1) ?? t.path}${t.line ? `:${t.line}` : ''}`
+
+/** What a decision on a group sends for each of its threads: the reply is each thread's own draft, else the lead's. */
+export function decisionsFor(g: ThreadGroup, act: AddressAction, reply?: string): { key: string; action: AddressAction; reply: string }[] {
+  return threadsOf(g).map((t) => ({
+    key: t.key, action: act,
+    reply: act === 'skip' ? '' : (t === g.lead ? reply : null) ?? (t.proposal?.reply || g.lead.proposal?.reply || '')
+  }))
+}
+
+/** The threads decided as fixes whose fix is not made yet: what "Make the fixes" makes. */
+export const fixesToMake = (v: AddressView) => v.threads.filter((t) => t.decision?.decision === 'fix' && t.decision.status !== 'applied')
+
+/** How many fixes those are as the person decided them: threads asking the same thing are one fix. */
+export function fixCount(threads: ReviewThread[]): number {
+  const keys = new Set(threads.map((t) => t.key))
+  return threads.filter((t) => !t.proposal?.sameAs || !keys.has(t.proposal.sameAs)).length
+}
+
+/**
+ * What "Make the fixes" says to the card's discussion: each reviewer's words and the agreed change, so the
+ * discussion makes them together (and checks its own edits, as every fix on the card is checked).
+ */
+export function fixMessage(threads: ReviewThread[]): string {
+  const lines = threads.map((t, i) => {
+    const said = (t.comments.at(-1)?.body ?? '').replace(/\s+/g, ' ').trim()
+    return `${i + 1}. ${t.path}${t.line ? `:${t.line}` : ''} (${t.url}). The reviewer said: "${said.slice(0, 600)}". The change: ${t.proposal?.change || t.reply || 'as the reviewer asks'}`
+  })
+  return `Make these fixes for the review comments on my PR, together, then tell me in a few lines what you changed:\n\n${lines.join('\n')}\n\nChange only what these need; do not commit, push or post anything.`
+}
+
+/** The replies "Post n replies and push" sends: exactly the drafts shown, each under its thread. */
+export function postList(v: AddressView): { key: string; text: string; thread: ReviewThread }[] {
+  return v.waiting.map((k) => v.threads.find((t) => t.key === k)).filter((t): t is ReviewThread => Boolean(t?.reply))
+    .map((t) => ({ key: t.key, text: t.reply!, thread: t }))
+}
+
+/** Why "Post n replies and push" waits, in a line; null when it can go. */
+export function postHeld(v: AddressView, fixing: number): string | null {
+  if (fixing) return `Waiting for the ${fixing === 1 ? 'fix' : `${fixing} fixes`} to finish`
+  const unmade = fixCount(fixesToMake(v))
+  if (unmade) return `Make the ${unmade === 1 ? 'fix' : `${unmade} fixes`} first: ${unmade === 1 ? 'its reply describes it' : 'their replies describe them'}`
+  return v.held
+}
+
+/** The Build board's word for a card whose PR has reviewers waiting on its author. */
+export function reviewersChip(waiting: number, changesRequested: boolean): string | null {
+  if (waiting > 0) return `${waiting} comment${waiting === 1 ? '' : 's'} to address`
+  return changesRequested ? 'Changes requested' : null
+}
+
+/** What the person decided on one thread (POST /api/tasks/<task>/address/threads/<key>). */
+export interface AddressDecision {
+  action: AddressAction
+  reply?: string
+  note?: string
+  /** A fix is made and checked. */
+  applied?: boolean
+}
+
+/** POST /api/tasks/<task>/address/post: what was posted, where it stopped, and drafts whose thread moved on. */
+export interface AddressPosted {
+  posted: { key: string; url: string | null }[]
+  failed: { key: string; error: string } | null
+  stale: string[]
+}
+
+export function toPosted(raw: unknown): AddressPosted {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Raw
+  const f = r.failed && typeof r.failed === 'object' ? (r.failed as Raw) : null
+  return {
+    posted: list(r.posted).map((p) => ({ key: str(p.key), url: str(p.url) || null })).filter((p) => p.key),
+    failed: f ? { key: str(f.key), error: str(f.error) || 'GitHub did not take it.' } : null,
+    stale: Array.isArray(r.stale) ? r.stale.filter((k): k is string => typeof k === 'string') : []
+  }
+}
+
+/** "Fix it" for Reviewers said: what the discussion is told, and no run resumed after (the person pushes with Post). */
+export interface FixOptions {
+  message?: string
+  noNext?: boolean
+}

@@ -1,0 +1,251 @@
+// The change's one chat (design.md section 25): no Planning | Discussion switch. Messages go to the plan's conversation
+// while the plan is open and to the discussion once it is approved (shared/logic.ts chatSession), and both show as one
+// (shared/timeline.ts). Changing an approved plan stays possible and distinct: Claude proposes it ("This changes the
+// plan: … · Reopen the plan / Just discuss"), and Change the plan is in the chat's tools and in ⌘K. While the plan is
+// open the banner "You're changing the plan" stands in for the Next panel on every tab, with Done changing and Cancel
+// (components/Replan.tsx, shared/replan.ts). Nothing goes on the pull request by itself: Claude proposes "Add this to the pull request?",
+// drafted and editable, and what the person adds waits for Flow to open the PR or push to it.
+import { ChevronRight, GitPullRequest, Sparkles, X } from 'lucide-react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { ChatProposal, PlanChangeProposal, PullRequestProposal, UpdateBaseProposal } from '../../../shared/draft'
+import { REPLAN_OPENING } from '../../../shared/replan'
+import { couldnt } from '../../../shared/errors'
+import type { PrAddition, TaskStatus } from '../../../shared/types'
+import { flow } from '../api'
+import { Button } from '../ui/button'
+import { cn } from '../ui/cn'
+import { ChatDone, sendTurn } from './Chat'
+
+const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms))
+
+/**
+ * Opens the approved plan to change it (`flow plan --reopen`), waits until the card says so, then sends the plan's
+ * conversation the person's words, or, from Change the plan, that they want to change it: Claude speaks first, with
+ * what the plan does now and what should change (lib/flowreplan.py). Answers an error in plain words, or null.
+ */
+export async function reopenPlan(task: string, message?: string | null): Promise<string | null> {
+  const r = await flow().action(task, 'reopen-plan')
+  if (!r.ok) return couldnt('reopen the plan', r.error)
+  // The action runs on its own; the plan's conversation takes turns once the card says the plan is open.
+  for (let waited = 0; waited < 20_000; waited += 300) {
+    const s = await flow().task(task).catch(() => null)
+    if (s?.replan?.open) {
+      void sendTurn(task, 'plan', message?.trim() || REPLAN_OPENING)
+      return null
+    }
+    await sleep(300)
+  }
+  return "Flow didn't open the plan. Try again in a moment."
+}
+
+/** Whether Change the plan is offered: an approved plan, not open already, on a change that is not finished. */
+export function canChangePlan(s: TaskStatus): boolean {
+  return Boolean(s.plan?.exists) && !s.replan?.open && s.phase !== 'planning' && s.phase !== 'finished' && s.plan?.approved !== false
+}
+
+// Claude's "This changes the plan" showing, per change: the tools' Change the plan steps aside while it does, so the
+// chat never offers changing the plan twice at once (QA fresh P9).
+const proposing = new Map<string, number>()
+const proposingWatchers = new Set<() => void>()
+function setProposing(task: string, by: 1 | -1) {
+  proposing.set(task, Math.max(0, (proposing.get(task) ?? 0) + by))
+  for (const w of proposingWatchers) w()
+}
+function useProposing(task: string): boolean {
+  return useSyncExternalStore((cb) => (proposingWatchers.add(cb), () => proposingWatchers.delete(cb)), () => (proposing.get(task) ?? 0) > 0)
+}
+
+/**
+ * The chat's tools, a quiet row over the box: what waits for the pull request, Change the plan, and Done discussing
+ * while the change is tested. Change the plan is also ⌘K's (Palette.tsx takes `data-palette` buttons).
+ */
+export function ChatTools({ task, s, session, onChanged }: { task: string; s: TaskStatus; session: 'plan' | 'discuss'; onChanged: () => void }) {
+  const [error, setError] = useState<string | null>(null)
+  const [opening, setOpening] = useState(false)
+  const waiting = s.pr_additions ?? []
+  const proposal = useProposing(task)
+  const change = canChangePlan(s) && !proposal
+  // Done discussing stays while a stop waits too: Claude names it whenever the discussion is done (bin/flow
+  // app_session_line), so it is never missing when the chat says to click it.
+  const done = session === 'discuss' && ['ready_to_test', 'discussing', 'needs_you'].includes(s.phase ?? '')
+  if (!waiting.length && !change && !done && !error) return null
+  const reopen = async () => {
+    setOpening(true)
+    setError(null)
+    const e = await reopenPlan(task)
+    setOpening(false)
+    setError(e)
+    onChanged()
+  }
+  return (
+    <div className="mb-2 flex min-w-0 flex-col gap-1.5" data-testid="chat-tools">
+      <div className="flex min-w-0 items-center gap-1">
+        {waiting.length > 0 && <Waiting task={task} items={waiting} onChanged={onChanged} />}
+        <span className="flex-1" />
+        {change && (
+          <Button variant="ghost" size="sm" className="text-muted" loading={opening} onClick={() => void reopen()}
+            data-testid="change-plan" data-palette="Change the plan">Change the plan</Button>
+        )}
+        {done && <ChatDone task={task} session="discuss" onDone={onChanged} />}
+      </div>
+      {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
+    </div>
+  )
+}
+
+/** "2 notes for the pull request": opens to each, with Remove. They go on when Flow opens the PR or pushes to it. */
+function Waiting({ task, items, onChanged }: { task: string; items: PrAddition[]; onChanged: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const remove = async (id: string) => {
+    const r = await flow().prDrop(task, id)
+    setError(r.ok ? null : couldnt('remove it', r.error))
+    onChanged()
+  }
+  return (
+    <div className="relative min-w-0">
+      <Button variant="ghost" size="sm" className="text-muted" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="pr-waiting">
+        <GitPullRequest />{items.length === 1 ? '1 note for the pull request' : `${items.length} notes for the pull request`}
+        <ChevronRight className={cn('transition-transform duration-150', open && 'rotate-90')} />
+      </Button>
+      {open && (
+        <div className="absolute bottom-full left-0 z-20 mb-1 flex w-[min(520px,80vw)] flex-col rounded-lg border border-border bg-surface p-1 shadow-lg" data-testid="pr-waiting-list">
+          <p className="m-0 px-2 pt-1 pb-1.5 text-[12px] text-muted">These go on the pull request when Flow opens it or pushes to it.</p>
+          {items.map((a) => (
+            <div key={a.id} className="flex min-w-0 items-start gap-2 rounded-md px-2 py-1.5 hover:bg-hover" data-testid="pr-waiting-item">
+              <span className="mt-px flex-none text-[12px] text-muted">{a.where === 'description' ? 'Description' : 'Comment'}</span>
+              <span className="min-w-0 flex-1 text-[13px] break-words whitespace-pre-wrap text-text">{a.body}</span>
+              <button type="button" aria-label="Remove" title="Remove" onClick={() => void remove(a.id)} data-testid="pr-waiting-remove"
+                className="inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded text-muted hover:bg-hover hover:text-text [&_svg]:size-3">
+                <X />
+              </button>
+            </div>
+          ))}
+          {error && <p className="m-0 px-2 py-1 text-[12px] text-failed" role="alert">{error}</p>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** One of the chat's own proposals, drawn above the box by RecordDecision's `chatProposal`. */
+export function ChatProposalCard({ task, p, done, onChanged, base }: { task: string; p: ChatProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void
+  /** The change's base branch as people name it (main), for "Bring this change up to date with main?". */
+  base?: string }) {
+  if (p.kind === 'update_base') return <UpdateBaseCard task={task} p={p} done={done} onChanged={onChanged} base={base ?? 'its base branch'} />
+  return p.kind === 'plan_change'
+    ? <PlanChangeCard task={task} p={p} done={done} onChanged={onChanged} />
+    : <PullRequestCard task={task} p={p} done={done} onChanged={onChanged} />
+}
+
+/** "Bring this change up to date with main? · Update / Not now": Flow's own step, from the person's own words
+ * (design.md section 36). Update starts it as the card's Update does; the card's line shows it running. */
+function UpdateBaseCard({ task, p, done, onChanged, base }: { task: string; p: UpdateBaseProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void; base: string }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const update = async () => {
+    setBusy(true)
+    setError(null)
+    const r = await flow().action(task, 'update-base')
+    setBusy(false)
+    if (!r.ok) return setError(couldnt('bring in the base branch', r.error))
+    done('accepted')
+    onChanged()
+  }
+  return (
+    <Card kind="update_base">
+      <span className="font-medium text-text" data-testid="chat-proposal-main">Bring this change up to date with {base}?</span>
+      <p className="m-0 mt-0.5 text-[12px] text-muted">Flow brings in the latest {base} and resolves any conflicts. If it had to resolve any, nothing is pushed until you’ve read what it kept.</p>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <Button variant="default" size="sm" loading={busy} onClick={() => void update()} data-testid="update-base">Update</Button>
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => done('dismissed')} data-testid="update-base-not-now">Not now</Button>
+      </div>
+      {error && <p className="m-0 mt-1 text-[12px] text-failed" role="alert">{error}</p>}
+    </Card>
+  )
+}
+
+function Card({ kind, children }: { kind: string; children: React.ReactNode }) {
+  return (
+    <div className="rounded-[10px] border border-border bg-surface px-3 py-2.5" data-testid="chat-proposal" data-kind={kind}>
+      <div className="flex min-w-0 items-start gap-2.5">
+        <Sparkles className="mt-[3px] size-3.5 flex-none text-muted" aria-hidden />
+        <div className="min-w-0 flex-1 text-[13px] leading-5">{children}</div>
+      </div>
+    </div>
+  )
+}
+
+/** "This changes the plan: … · Reopen the plan / Just discuss". Reopen sends the person's words to the plan. */
+function PlanChangeCard({ task, p, done, onChanged }: { task: string; p: PlanChangeProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => (setProposing(task, 1), () => setProposing(task, -1)), [task])
+  const reopen = async () => {
+    setBusy(true)
+    setError(null)
+    const e = await reopenPlan(task, p.quote ?? p.summary)
+    setBusy(false)
+    if (e) return setError(e)
+    done('accepted')
+    onChanged()
+  }
+  return (
+    <Card kind="plan_change">
+      <span className="text-muted">This changes the plan: </span>
+      <em className="font-medium text-text not-italic" data-testid="chat-proposal-main">{p.summary}</em>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <Button variant="default" size="sm" loading={busy} onClick={() => void reopen()} data-testid="reopen-plan">Reopen the plan</Button>
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => done('dismissed')} data-testid="just-discuss">Just discuss</Button>
+      </div>
+      {error && <p className="m-0 mt-1 text-[12px] text-failed" role="alert">{error}</p>}
+    </Card>
+  )
+}
+
+/** "Add this to the pull request? · as a comment / in the description · Add / Not now": Claude's draft, editable. */
+function PullRequestCard({ task, p, done, onChanged }: { task: string; p: PullRequestProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void }) {
+  const [where, setWhere] = useState(p.where)
+  const [body, setBody] = useState(p.body)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const box = useRef<HTMLTextAreaElement>(null)
+  // The box grows with the text, up to a few lines; it is the draft itself, edited in place.
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`
+  }, [body])
+  const add = async () => {
+    if (!body.trim()) return
+    setBusy(true)
+    setError(null)
+    const r = await flow().prAdd(task, where, body.trim())
+    setBusy(false)
+    if (!r.ok) return setError(couldnt('keep it for the pull request', r.error))
+    done('accepted')
+    onChanged()
+  }
+  return (
+    <Card kind="pull_request">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="text-muted">Add this to the pull request?</span>
+        <div className="segmented small" role="radiogroup" aria-label="Where it goes" data-testid="pr-where">
+          <button type="button" role="radio" aria-checked={where === 'comment'} className={where === 'comment' ? 'on' : ''} onClick={() => setWhere('comment')}>As a comment</button>
+          <button type="button" role="radio" aria-checked={where === 'description'} className={where === 'description' ? 'on' : ''} onClick={() => setWhere('description')}>In the description</button>
+        </div>
+      </div>
+      <textarea ref={box} value={body} onChange={(e) => setBody(e.target.value)} rows={2} aria-label="What goes on the pull request"
+        className="mt-1.5 block w-full resize-none rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+        data-testid="pr-body" />
+      {p.why && <p className="m-0 mt-1 text-[12px] text-muted">{p.why}</p>}
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <Button variant="default" size="sm" loading={busy} disabled={!body.trim()} onClick={() => void add()} data-testid="pr-add">Add</Button>
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => done('dismissed')} data-testid="pr-not-now">Not now</Button>
+        <span className="text-[12px] text-muted">Nothing is posted until Flow opens the pull request or pushes to it.</span>
+      </div>
+      {error && <p className="m-0 mt-1 text-[12px] text-failed" role="alert">{error}</p>}
+    </Card>
+  )
+}

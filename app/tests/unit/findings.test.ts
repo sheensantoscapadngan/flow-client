@@ -1,0 +1,111 @@
+// A review card's Findings (design.md section 32, shared/findings.ts): one row per problem, in the order they are read,
+// each your comment or dropped, nothing by default; the person's own findings among them; the tally the page says.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import type { ChangeChoice } from '../../src/shared/behaviour'
+import { clearDefects, findingsModel, likelihoodWord, matchChoice, ownFindingOf, rowOrder, scenarioParts, suggestComment, tallyLine } from '../../src/shared/findings'
+import { reviewView } from '../../src/shared/review'
+import type { DiscussPoint, Finding, TaskStatus } from '../../src/shared/types'
+
+const snap = (n: string): TaskStatus =>
+  JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'review', 'status', `${n}.json`), 'utf8'))
+
+const choice = (id: string, title: string, more: Partial<ChangeChoice> = {}): ChangeChoice => ({
+  id, kind: id.startsWith('raise') ? 'raise' : 'risk', ask: '', question: '', title, detail: null, options: ['Comment on it', 'Drop it'], md: title, stake: false, ...more
+})
+
+describe('the Findings list', () => {
+  const v = reviewView(snap('3-triage'))
+  const ids = (rows: { key: string }[]) => rows.map((r) => r.key.split('@')[0])
+
+  it('has one row per finding, by severity then likelihood, with the tidy-ups folded at the end', () => {
+    const m = findingsModel({ v })
+    expect(ids(m.rows)).toEqual(['BUG-1', 'CDX-1', 'IMP-1', 'SEC-1', 'ROB-1', 'UX-1'])
+    expect(ids(m.tidy)).toEqual(['CON-1', 'QUA-1'])
+    expect(m.rows.map((r) => likelihoodWord(r.likelihood))).toEqual(['Likely', 'Likely', 'Likely', 'Uncommon', 'Unlikely', null])
+  })
+
+  it('decides nothing by default: only what the person decided shows as decided', () => {
+    const m = findingsModel({ v })
+    const bug = m.rows.find((r) => r.key.startsWith('BUG-1'))!
+    expect(bug).toMatchObject({ state: 'comment', comment: { text: 'Raise it: the dashboard is the first page new accounts see.', drafted: false, posted: false } })
+    expect(m.rows.filter((r) => r.state === 'open')).toHaveLength(5)
+    expect(m.tally).toEqual({ comments: 1, dropped: 0, left: 7, total: 8 })
+  })
+
+  it('puts the failing test under the finding it shows, in plain words', () => {
+    const sec = findingsModel({ v }).rows.find((r) => r.key.startsWith('SEC-1'))!
+    expect(sec.scenarios).toHaveLength(1)
+    expect(scenarioParts(sec.scenarios[0])).toEqual({ name: 'A name with markup shows as text in the report title',
+      expected: 'The title reads <b>Ann</b>\'s report.', got: 'The title shows Ann\'s report in bold.' })
+    expect(scenarioParts({ id: 'T4', key: 'k', name: '', did: '', expected: '', actual: '', note: 'Timed out.' })).toEqual({ name: 'Test T4', expected: '', got: 'Timed out.' })
+  })
+
+  it('the walkthrough\'s risks and points go under the finding they restate, else stand as rows of their own', () => {
+    const m = findingsModel({ v, choices: [
+      choice('raise:1', 'An empty list shows NaN', { ref: 'calc.js:3', detail: 'Ask for a guard before dividing.' }),
+      choice('risk:1', 'Rounding changed from half up to half even for averages on reports'),
+      choice('raise:2', 'The changelog does not mention it')
+    ] })
+    expect([...m.folded]).toEqual(['raise:1', 'risk:1'])
+    expect(m.rows.find((r) => r.key.startsWith('BUG-1'))!.points.map((p) => p.id)).toEqual(['raise:1'])
+    expect(m.rows.find((r) => r.key.startsWith('CDX-1'))!.points.map((p) => p.id)).toEqual(['risk:1'])
+    const alone = m.rows.find((r) => r.key === 'raise:2')!
+    expect(alone).toMatchObject({ source: 'point', state: 'open', severity: null })
+    expect(m.tally.total).toBe(9)
+  })
+
+  it('matches a point by the code it names, else only by enough words that no other finding shares as well', () => {
+    const f = (id: string, title: string, file: string | null = null, line: number | null = null) => ({ id, key: `${id}@x`, title, file, line }) as Finding
+    const found = [f('A', 'Session token is logged on sign in', 'auth/session.ts', 40), f('B', 'Export drops rows with a null owner', 'export.ts', 12)]
+    expect(matchChoice({ title: 'x', detail: null, ref: 'src/auth/session.ts:42' }, [{ ...found[0], file: 'src/auth/session.ts' }, found[1]])?.id).toBe('A')
+    expect(matchChoice({ title: 'x', detail: null, ref: 'export.ts:30' }, found)).toBeNull()
+    expect(matchChoice({ title: 'Rows with a null owner are dropped from the export', detail: null }, found)?.id).toBe('B')
+    expect(matchChoice({ title: 'The export is slow', detail: null }, found)).toBeNull()
+  })
+
+  it('a finding of your own joins the list as Yours, newest first, already your comment', () => {
+    const own = (id: string, note: string): DiscussPoint => ({ id, decision: 'comment', status: 'recorded', note, summary: note.split('. ')[0], source: 'own' } as DiscussPoint)
+    const m = findingsModel({ v, points: [own('D1', 'The page title is cut off. It ends in an ellipsis.'), own('D2', 'The total has no currency')] })
+    expect(m.rows.slice(0, 2).map((r) => [r.key, r.source, r.state, r.title])).toEqual([
+      ['own:D2', 'own', 'comment', 'The total has no currency'],
+      ['own:D1', 'own', 'comment', 'The page title is cut off']
+    ])
+    expect(m.rows[1].comment?.text).toBe('The page title is cut off. It ends in an ellipsis.')
+    // Counted as decided, never as left to go.
+    expect(m.tally).toEqual({ comments: 3, dropped: 0, left: 7, total: 10 })
+  })
+
+  it('suggests a comment in the reviewer\'s voice: what goes wrong, then what to ask', () => {
+    const bug = v.findings.get(v.groups.judgment[0])!
+    expect(suggestComment(bug)).toBe('average divides the sum by xs.length, which is 0 for an empty list, so the dashboard shows NaN. Suggested fix: return 0 (or null, and show a dash) before dividing when the list is empty.')
+    expect(suggestComment(bug, [{ kind: 'raise', detail: 'could it show a dash instead?' }])).toMatch(/NaN\. Could it show a dash instead\?$/)
+  })
+
+  it('offers the clear defects not decided yet for Comment on all', () => {
+    expect(ids(clearDefects(findingsModel({ v })))).toEqual(['IMP-1', 'SEC-1', 'ROB-1'])
+  })
+
+  it('orders by severity, then likelihood, then impact', () => {
+    const r = (severity: string | null, likelihood: string | null, impact?: string) => ({ severity, likelihood, finding: impact ? { impact } as Finding : null })
+    const rows = [r('low', 'everyday'), r('high', 'contrived'), r('high', 'everyday', 'minor'), r('high', 'everyday', 'serious'), r(null, null)]
+    expect(rows.sort(rowOrder)).toEqual([r('high', 'everyday', 'serious'), r('high', 'everyday', 'minor'), r('high', 'contrived'), r('low', 'everyday'), r(null, null)])
+  })
+})
+
+describe('the tally', () => {
+  it('says what your review holds so far, and nothing before anything is decided', () => {
+    expect(tallyLine({ comments: 3, dropped: 2, left: 6, total: 11 })).toBe('Your review so far: 3 comments · 2 dropped · 6 to go')
+    expect(tallyLine({ comments: 1, dropped: 0, left: 0, total: 1 })).toBe('Your review so far: 1 comment · all decided')
+    expect(tallyLine({ comments: 0, dropped: 0, left: 6, total: 6 })).toBeNull()
+  })
+})
+
+describe('Add a finding', () => {
+  it('keeps the words, and takes the file and line when they are in it', () => {
+    expect(ownFindingOf('  The total has no currency ')).toEqual({ text: 'The total has no currency' })
+    expect(ownFindingOf('Off by one in src/calc.js:14 on the last page')).toEqual({ text: 'Off by one in src/calc.js:14 on the last page', file: 'src/calc.js', line: 14 })
+    expect(ownFindingOf('Ratio 3:2 looks wrong')).toEqual({ text: 'Ratio 3:2 looks wrong' })
+  })
+})

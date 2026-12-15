@@ -1,0 +1,189 @@
+{
+ "title": "Rewrite the onboarding emails",
+ "subtitle": "PR #18 by teammate",
+ "url": "https://github.com/acme/app/pull/18",
+ "generated": "2026-12-12 09:30",
+ "story": "New sign-ups were getting two long emails that asked for everything at once. This PR replaces them with three short emails, each asking for one thing, that stop once the person has done it.",
+ "overview": "### At a glance\n\n**Stakes:** low, email copy and timing that are easy to change later.\n\n**Client surface:** 1 screen, 3 emails, 1 changed endpoint.\n\n**Platform risk:** none, the emails use the existing scheduler.\n\n**Database:** no schema change; one new key in each organisation's settings.\n\n### What this change does\n\n- **New people get a shorter, clearer series:** three emails over three days, each asking for one thing, instead of two long ones.\n- **Emails stop once the job is done:** someone who already invited their team does not get \"Invite your team\".\n- **The author's description leaves out** that the old Day 2 email is no longer sent to people who signed up before the change.\n",
+ "overviewRaw": "### At a glance\n\n**Stakes:** low, email copy and timing that are easy to change later.\n\n**Client surface:** 1 screen, 3 emails, 1 changed endpoint.\n\n**Platform risk:** none, the emails use the existing scheduler.\n\n**Database:** no schema change; one new key in each organisation's settings.\n\n### What this change does\n\n- **New people get a shorter, clearer series:** three emails over three days, each asking for one thing, instead of two long ones.\n- **Emails stop once the job is done:** someone who already invited their team does not get \"Invite your team\".\n- **The author's description leaves out** that the old Day 2 email is no longer sent to people who signed up before the change.\n",
+ "overviewCheck": {
+  "claims": 6,
+  "flagged": 0,
+  "unconfirmed": 0,
+  "disputed": 0
+ },
+ "testing": "1. Sign up a new person and check the Day 0 email.\n",
+ "sections": [
+  {
+   "id": "surface",
+   "title": "Contract: what users and clients touch",
+   "md": "The emails' copy and timing change, and the settings endpoint gains one field; nothing is removed from the API.\n\n### Inventory\n\n| Surface | Change | Why | Who's affected |\n|---|---|---|---|\n| `GET /api/settings/notifications` | Changed values: new `onboarding_series` field | the settings page reads the series from here | API clients that read settings |\n| `POST /api/onboarding/preview` | New: renders one email for a test send | Send me a test needs a rendered email | the settings page |\n| Settings, Onboarding emails | Changed: three emails, and a note that they stop early | the new series | owners |\n| Onboarding emails | Changed: new copy and timing | shorter, one ask each | everyone who signs up |\n\n### Screens\n\n**An owner checks the onboarding emails**\n\nOn /settings/emails, the list now shows three emails, each with the day it goes out.\n\n![Before: two long emails on day 0 and day 2](test-shots/T1-1-before.png)\n\n![After: three short emails, and the note that they stop early](test-shots/T1-2-after.png)\n\n### API and other contracts\n\n**New: `POST /api/onboarding/preview`**\n\n```http\nPOST /api/onboarding/preview\n{ \"email\": \"day_1\", \"to\": \"me\" }\n\n# Response 200\n{ \"subject\": \"Set up your first project\", \"html\": \"<p>Projects keep your work…</p>\" }\n\n# Errors\n404 {\"error\": \"unknown_email\"}\n```\n\nWho can call it: owners only.\n\n| | New: onboarding preview | Sibling: invoice email preview |\n|---|---|---|\n| Route | `POST /api/onboarding/preview` | `POST /api/invoices/{id}/preview` |\n| Sends an email | no, renders only | yes, to the caller |\n| Who | owners | owners and admins |\n\n**Changed: `GET /api/settings/notifications`**\n\n**Before:**\n\n```json\n{\n  \"digest\": \"weekly\",\n  \"product_updates\": true\n}\n```\n\n**After:**\n\n```json\n{\n  \"digest\": \"weekly\",\n  \"product_updates\": true,\n  \"onboarding_series\": \"v2\"\n}\n```\n\n### What changes for existing users\n\n| Situation | Before | After |\n|---|---|---|\n| People mid-series when this ships | get the old Day 2 email | get nothing more (not confirmed in the code) |\n| Scripts reading notification settings | two fields | a third field, `onboarding_series` |\n\n### Outputs\n\nThe Day 1 email, as sent:\n\n```text\nSubject: Set up your first project\n\nHi {first_name},\n\nProjects keep your work in one place. It takes two minutes:\nCreate a project → https://app.acme.dev/projects/new\n```\n",
+   "raw": "The emails' copy and timing change, and the settings endpoint gains one field; nothing is removed from the API.\n\n### Inventory\n\n| Surface | Change | Why | Who's affected |\n|---|---|---|---|\n| `GET /api/settings/notifications` | Changed values: new `onboarding_series` field | the settings page reads the series from here | API clients that read settings |\n| `POST /api/onboarding/preview` | New: renders one email for a test send | Send me a test needs a rendered email | the settings page |\n| Settings, Onboarding emails | Changed: three emails, and a note that they stop early | the new series | owners |\n| Onboarding emails | Changed: new copy and timing | shorter, one ask each | everyone who signs up |\n\n### Screens\n\n**An owner checks the onboarding emails**\n\nOn /settings/emails, the list now shows three emails, each with the day it goes out.\n\n![Before: two long emails on day 0 and day 2](test-shots/T1-1-before.png)\n\n![After: three short emails, and the note that they stop early](test-shots/T1-2-after.png)\n\n### API and other contracts\n\n**New: `POST /api/onboarding/preview`**\n\n```http\nPOST /api/onboarding/preview\n{ \"email\": \"day_1\", \"to\": \"me\" }\n\n# Response 200\n{ \"subject\": \"Set up your first project\", \"html\": \"<p>Projects keep your work…</p>\" }\n\n# Errors\n404 {\"error\": \"unknown_email\"}\n```\n\nWho can call it: owners only.\n\n| | New: onboarding preview | Sibling: invoice email preview |\n|---|---|---|\n| Route | `POST /api/onboarding/preview` | `POST /api/invoices/{id}/preview` |\n| Sends an email | no, renders only | yes, to the caller |\n| Who | owners | owners and admins |\n\n**Changed: `GET /api/settings/notifications`**\n\n**Before:**\n\n```json\n{\n  \"digest\": \"weekly\",\n  \"product_updates\": true\n}\n```\n\n**After:**\n\n```json\n{\n  \"digest\": \"weekly\",\n  \"product_updates\": true,\n  \"onboarding_series\": \"v2\"\n}\n```\n\n### What changes for existing users\n\n| Situation | Before | After |\n|---|---|---|\n| People mid-series when this ships | get the old Day 2 email | get nothing more (not confirmed in the code) |\n| Scripts reading notification settings | two fields | a third field, `onboarding_series` |\n\n### Outputs\n\nThe Day 1 email, as sent:\n\n```text\nSubject: Set up your first project\n\nHi {first_name},\n\nProjects keep your work in one place. It takes two minutes:\nCreate a project → https://app.acme.dev/projects/new\n```\n",
+   "check": {
+    "claims": 10,
+    "flagged": 0,
+    "unconfirmed": 1,
+    "disputed": 0
+   }
+  },
+  {
+   "id": "flows",
+   "title": "Under the hood",
+   "md": "### 1. Which email goes out, and when\n\n```mermaid\nflowchart TD\n  S[Someone signs up] -->|1. day 0| W[Welcome]\n  W -->|2. day 1, unless they made a project| P[Set up your first project]:::new\n  P -->|3. day 3, unless they invited someone| I[Invite your team]:::new\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n- Each email checks, when it is due, whether the person already did what it asks.\n\n### Decisions\n\n| Choice | Instead of | Why | Precedent |\n|---|---|---|---|\n| Check the condition when the email is due | cancel the email when the action happens | one place to look, and no event wiring | the trial reminders |\n| Store the series version in settings | a feature flag | owners can see which series they are on | **new pattern** |\n\n### Guarantees\n\n**Nobody gets the same onboarding email twice.** Each send is recorded before it goes out.\n",
+   "raw": "### 1. Which email goes out, and when\n\n```mermaid\nflowchart TD\n  S[Someone signs up] -->|1. day 0| W[Welcome]\n  W -->|2. day 1, unless they made a project| P[Set up your first project]:::new\n  P -->|3. day 3, unless they invited someone| I[Invite your team]:::new\n  classDef new stroke-width:3px,stroke-dasharray:5 3\n```\n\n- Each email checks, when it is due, whether the person already did what it asks.\n\n### Decisions\n\n| Choice | Instead of | Why | Precedent |\n|---|---|---|---|\n| Check the condition when the email is due | cancel the email when the action happens | one place to look, and no event wiring | the trial reminders |\n| Store the series version in settings | a feature flag | owners can see which series they are on | **new pattern** |\n\n### Guarantees\n\n**Nobody gets the same onboarding email twice.** Each send is recorded before it goes out.\n",
+   "check": {
+    "claims": 5,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   }
+  },
+  {
+   "id": "risk",
+   "title": "Risks",
+   "md": "### Needs a decision\n\n| Risk | Level | What happens |\n|---|---|---|\n| People mid-series lose an email | Needs attention | Anyone who signed up in the last two days never gets the old Day 2 email. |\n\n<details>\n<summary>Details: everything else checked</summary>\n\n### Availability\n\n| Risk | Answer | Evidence | If it goes wrong |\n|---|---|---|---|\n| The scheduler | None: same job, one extra check | `jobs/onboarding.ts:40` | roll back |\n\n</details>\n",
+   "raw": "### Needs a decision\n\n| Risk | Level | What happens |\n|---|---|---|\n| People mid-series lose an email | Needs attention | Anyone who signed up in the last two days never gets the old Day 2 email. |\n\n<details>\n<summary>Details: everything else checked</summary>\n\n### Availability\n\n| Risk | Answer | Evidence | If it goes wrong |\n|---|---|---|---|\n| The scheduler | None: same job, one extra check | `jobs/onboarding.ts:40` | roll back |\n\n</details>\n",
+   "check": {
+    "claims": 3,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   }
+  },
+  {
+   "id": "raise",
+   "title": "Worth raising",
+   "md": "- **Changes what people rely on:** people who signed up in the two days before this ships stop getting emails mid-series. Ask: should they finish the old series instead? `jobs/onboarding.ts:22`\n- **The preview endpoint renders for owners only, but the invoice preview allows admins.** Admins who manage emails will be refused. Ask: should admins preview too? `api/onboarding/preview.ts:9`\n",
+   "raw": "- **Changes what people rely on:** people who signed up in the two days before this ships stop getting emails mid-series. Ask: should they finish the old series instead? `jobs/onboarding.ts:22`\n- **The preview endpoint renders for owners only, but the invoice preview allows admins.** Admins who manage emails will be refused. Ask: should admins preview too? `api/onboarding/preview.ts:9`\n",
+   "check": null
+  }
+ ],
+ "reviews": {
+  "summary": "9 reviews; 4 findings to triage",
+  "href": "findings.md"
+ },
+ "versions": null,
+ "followupPages": [],
+ "testingCheck": {
+  "claims": 1,
+  "flagged": 0,
+  "unconfirmed": 0,
+  "disputed": 0
+ },
+ "verify": true,
+ "chapters": [
+  {
+   "id": "G1",
+   "title": "The new series and when each email goes",
+   "files": [
+    "jobs/onboarding.ts",
+    "emails/onboarding/day-1.mjml",
+    "emails/onboarding/day-3.mjml"
+   ],
+   "md": "The job checks each email's condition when it is due (`jobs/onboarding.ts:40`).\n",
+   "raw": "The job checks each email's condition when it is due (`jobs/onboarding.ts:40`).\n",
+   "check": {
+    "claims": 3,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   }
+  },
+  {
+   "id": "G2",
+   "title": "The settings page and the preview",
+   "files": [
+    "api/onboarding/preview.ts",
+    "web/settings/Emails.tsx"
+   ],
+   "md": "Send me a test renders through the new preview endpoint (`api/onboarding/preview.ts:9`).\n",
+   "raw": "Send me a test renders through the new preview endpoint (`api/onboarding/preview.ts:9`).\n",
+   "check": {
+    "claims": 3,
+    "flagged": 0,
+    "unconfirmed": 0,
+    "disputed": 0
+   }
+  }
+ ],
+ "tests": [
+  {
+   "id": "T1",
+   "name": "An owner sees the new series in settings",
+   "via": "ui",
+   "result": "pass",
+   "did": "Opened Settings, Onboarding emails.",
+   "expected": "Three emails with their days, and the note.",
+   "actual": "As expected.",
+   "screenshots": [
+    "test-shots/T1-2-after.png"
+   ],
+   "video": "test-videos/T1.webm"
+  },
+  {
+   "id": "T2",
+   "name": "Someone who already invited their team is not sent \"Invite your team\"",
+   "via": "api",
+   "result": "pass",
+   "did": "Signed up, invited a teammate, then ran the Day 1 job.",
+   "expected": "No \"Invite your team\" email.",
+   "actual": "As expected.",
+   "screenshots": [],
+   "video": null,
+   "exchanges": [
+    {
+     "kind": "http",
+     "request": "POST /api/invites\nCookie: <hidden>\nContent-Type: application/json\n\n{ \"email\": \"flow-test-teammate@example.com\" }",
+     "status": 201,
+     "response": "HTTP/1.1 201 Created\nContent-Type: application/json\n\n{\n  \"id\": \"inv_41c\",\n  \"email\": \"flow-test-teammate@example.com\",\n  \"status\": \"pending\"\n}"
+    },
+    {
+     "kind": "cli",
+     "request": "npm run jobs:run -- onboarding-day-1 --user flow-test-owner@example.com",
+     "status": 0,
+     "response": "onboarding-day-1: 1 user due\n  flow-test-owner@example.com: skipped \"Invite your team\" (already invited 1)\n  flow-test-owner@example.com: sent \"Set up your first project\"\ndone in 0.4s"
+    },
+    {
+     "kind": "http",
+     "request": "GET /test/outbox?to=flow-test-owner@example.com",
+     "status": 500,
+     "response": "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\n\n{ \"error\": \"outbox_unavailable\" }"
+    },
+    {
+     "kind": "http",
+     "request": "GET /test/outbox?to=flow-test-owner@example.com",
+     "status": 200,
+     "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n[\n  { \"subject\": \"Welcome to Acme\", \"sent_at\": \"2026-12-12T09:40:02Z\" },\n  { \"subject\": \"Set up your first project\", \"sent_at\": \"2026-12-12T09:40:05Z\" }\n]"
+    }
+   ]
+  }
+ ],
+ "files": [
+  "api/onboarding/preview.ts",
+  "emails/onboarding/day-1.mjml",
+  "emails/onboarding/day-3.mjml",
+  "jobs/onboarding.ts",
+  "web/settings/Emails.tsx"
+ ],
+ "linkBase": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/",
+ "localBase": null,
+ "linkBases": {},
+ "items": [
+  {
+   "key": "raise:1",
+   "kind": "raise",
+   "part": "raise",
+   "id": "1",
+   "title": "Changes what people rely on:",
+   "quote": "- **Changes what people rely on:** people who signed up in the two days before this ships stop getting emails mid-series. Ask: should they finish the old series instead? `jobs/onboarding.ts:22`"
+  },
+  {
+   "key": "raise:2",
+   "kind": "raise",
+   "part": "raise",
+   "id": "2",
+   "title": "The preview endpoint renders for owners only, but the invoice preview allows admins.",
+   "quote": "- **The preview endpoint renders for owners only, but the invoice preview allows admins.** Admins who manage emails will be refused. Ask: should admins preview too? `api/onboarding/preview.ts:9`"
+  }
+ ]
+}

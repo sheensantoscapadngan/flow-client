@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Flow's app icon: an F whose arms are a stream, on the macOS icon grid (an 824 square with 100 margins).
+       Black and white like the app, the lower arm in its "running" blue. Rendered by scripts/make-icon.mjs. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2a2a"/>
+      <stop offset="1" stop-color="#0a0a0a"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2563eb"/>
+      <stop offset="1" stop-color="#60a5fa"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)" filter="url(#shadow)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#fff" stroke-opacity="0.09" stroke-width="3"/>
+  <g transform="translate(-12 24)" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="76">
+    <path d="M330 330 C 410 270 490 270 560 330 S 690 390 730 320" stroke="#f5f5f5"/>
+    <path d="M330 330 L 330 712" stroke="#f5f5f5"/>
+    <path d="M330 520 C 390 470 450 470 505 520 S 600 570 640 510" stroke="url(#blue)"/>
+  </g>
+</svg>

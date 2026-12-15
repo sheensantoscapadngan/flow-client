@@ -1,0 +1,181 @@
+// The demo's stand-in for a test pass that left steps it couldn't finish (result `needs-you`, the card's
+// test_needs_you stop), for Flow doing the ones it can by itself (lib/flowautoprove.py `doing`), for what the person
+// does to unblock the others (POST /api/tasks/<id>/scenarios/<id>/unblock) and for settling one by hand (`flow test
+// --mark`). FLOW_APP_DEMO_STEP names the cards (comma-separated). On "Export members as CSV", T1 waits on a real inbox
+// (Give Flow a test inbox lets Flow run it again with a stand-in), and T2 on a slot reset, which Flow does by itself
+// as soon as the card is seen: it is never asked of the person. On the "Fix average" review, T1 waits on a staging
+// login only the person has (Give Flow a staging login). It worked or It didn't settles one; a rerun settles it too.
+// FLOW_APP_DEMO_TRIED names cards where a test Flow ran and couldn't (`untestable`) shows a behaviour: on "Export members
+// as CSV", T2 (A2, a failed export tells the admin), with the kind of note a real pass writes - code, file paths and the
+// dev server in it. As the engine lists it, it is in the card's test_needs_you stop; a card named with ":older" (e.g.
+// "members-csv:older") leaves it out, as an older engine does, so the Next panel's note says it instead.
+import { flowCanDo, type StepMark, type StepUnblock } from '../shared/step'
+import type { NeedsYou, Scenario, TaskStatus } from '../shared/types'
+
+const STEPS: Record<string, Record<string, Partial<Scenario>>> = {
+  'members-csv': {
+    T1: {
+      result: 'needs-you',
+      actual: 'Queued in 0.3 s, and the page said the email was on its way.',
+      note: 'The export email goes to Ada’s own inbox, which Flow can’t open. Export from /members as Ada, open the email “Your members export is ready”, and download the file from its link.',
+      start: '/members',
+      checks: [
+        { what: 'The export is queued at once', result: 'pass' },
+        { what: 'The email arrives with a link', result: 'needs-you' },
+        { what: 'The link downloads members.csv with every member', result: 'untestable', actual: 'not reached' }
+      ]
+    },
+    T2: {
+      result: 'needs-you',
+      actual: 'The export started; storage was still answering, so it did not fail.',
+      note: 'The slot still had the first test’s export running, so the failure could not be forced. To rerun it for real, reset the slot (flow stack reset), make file storage refuse the write, and export from /members.',
+      checks: [
+        { what: 'The page says the export failed', result: 'untestable' },
+        { what: 'Try again starts a new export', result: 'untestable' }
+      ]
+    }
+  },
+  'review-fix-average': {
+    T1: {
+      result: 'needs-you',
+      actual: 'The page showed 41.7 for the stand-in data.',
+      note: 'Only the staging account has March’s real numbers, and Flow can’t sign in to it. Sign in to staging, open /reports/average?month=2026-03, and compare the average with the finance spreadsheet.',
+      checks: [
+        { what: 'The page shows an average, not NaN', result: 'pass' },
+        { what: 'The average matches the spreadsheet', result: 'needs-you' }
+      ]
+    }
+  }
+}
+
+// A test Flow ran and couldn't run (FLOW_APP_DEMO_TRIED): the person's to try, or Flow's to try again.
+const TRIED: Record<string, Record<string, Partial<Scenario>>> = {
+  'members-csv': {
+    T2: {
+      result: 'untestable',
+      expected: 'When file storage refuses the export, the page says it failed and nobody gets an email.',
+      actual: 'The export started; storage was still answering, so it did not fail.',
+      note: 'Storage failures only reach the page on the v2 export path (EXPORT_V2_ENABLED in src/exports/flags.ts), and this stack runs v1… the slot\'s Vite dev server was also cold-compiling the members page (nginx 504s), so a forced failure never got through.',
+      start: '/members',
+      steps: [{ name: 'Open /members as Ada', ms: null }, { name: 'Make file storage refuse the write', ms: null }, { name: 'Export the members as CSV', ms: null }],
+      checks: [
+        { what: 'The page says the export failed', result: 'untestable' },
+        { what: 'No email is sent', result: 'untestable' }
+      ]
+    }
+  }
+}
+
+type Rec = { behaviours?: { id: string; evidence?: string[] }[]; evidence?: Record<string, unknown>[]; summary?: unknown }
+
+export class DemoSteps {
+  private cards = new Set((process.env.FLOW_APP_DEMO_STEP ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+  /** FLOW_APP_DEMO_TRIED's cards, each with whether its stop leaves the test out (an older engine). */
+  private tried = new Map((process.env.FLOW_APP_DEMO_TRIED ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+    .map((s) => [s.replace(/:older$/, ''), s.endsWith(':older')] as const))
+  private marks = new Map<string, StepMark>()
+  /** The steps Flow did by itself (once each, as flow home tries once per change), and the run doing them. */
+  private selfDone = new Set<string>()
+  private doing = new Map<string, string[]>()
+  private unblocked = new Map<string, StepUnblock>()
+
+  /**
+   * The card's status with its waiting steps laid over, and the stop they make; `ran` says a rerun settled one (or
+   * runs it now). On a build card, a step Flow can do itself is started at once (`start`, a test --only run; false
+   * when the card is busy), shown as Flow testing it, and never asked of the person.
+   */
+  over(name: string, s: TaskStatus, ran: (id: string) => boolean, start?: (only: string[]) => boolean, running?: () => boolean): TaskStatus {
+    const steps = { ...(this.cards.has(name) ? STEPS[name] : {}), ...(this.tried.has(name) ? TRIED[name] : {}) }
+    if (!Object.keys(steps).length || !s.test?.scenarios?.length) return s
+    const older = this.tried.get(name) === true
+    const build = s.task?.kind !== 'review'
+    const own = Object.keys(steps).filter((id) => build && flowCanDo(steps[id].note) && !ran(id) && !this.marks.has(`${name}/${id}`) && !this.selfDone.has(`${name}/${id}`))
+    if (own.length && start) {
+      // Marked first: the run's own status read comes back here.
+      for (const id of own) this.selfDone.add(`${name}/${id}`)
+      if (start(own)) this.doing.set(name, own)
+      else for (const id of own) this.selfDone.delete(`${name}/${id}`)
+    }
+    const doing = running?.() ? this.doing.get(name) ?? [] : []
+    if (!doing.length) this.doing.delete(name)
+    const waiting: Scenario[] = []
+    const scenarios = s.test.scenarios.map((sc) => {
+      const step = steps[sc.id]
+      if (!step || ran(sc.id)) return sc
+      const mark = this.marks.get(`${name}/${sc.id}`)
+      if (!mark) {
+        const out = { ...sc, ...step } as Scenario
+        if (!doing.includes(sc.id) && !(older && out.result === 'untestable')) waiting.push(out)
+        return out
+      }
+      const saw = mark.saw?.trim()
+      // As the engine's --mark skip: left untested as the person's choice, with their reason, and not asked again.
+      if (mark.result === 'skip') return {
+        ...sc, ...step, result: 'untestable', by: 'you', note: `You said this can't be proven right now${saw ? `: ${saw}` : '.'}`,
+        checks: (step.checks ?? []).map((c) => (c.result === 'pass' || c.result === 'fail' ? c : { what: c.what, result: 'untestable' })),
+        ran_at: new Date().toISOString(), fresh: true
+      } as Scenario
+      return {
+        ...sc, ...step, result: mark.result, by: 'you', ...(saw ? { actual: saw } : {}),
+        note: `You did the step and it ${mark.result === 'pass' ? 'worked' : "didn't work"}${saw ? `: ${saw}` : '.'}`,
+        checks: (step.checks ?? []).map((c) => (c.result === 'pass' || c.result === 'fail' ? c : { what: c.what, result: mark.result, ...(saw ? { actual: saw } : {}) })),
+        ran_at: new Date().toISOString(), fresh: true
+      } as Scenario
+    })
+    const stop: NeedsYou | null = waiting.length ? {
+      code: 'test_needs_you', title: 'Test scenarios need a step only you can do', action: 'test',
+      detail: waiting.map((x) => x.id).join(', '), scenarios: waiting.map((x) => x.id),
+      items: waiting.map((x) => ({ key: x.id, label: x.name ?? x.id }))
+    } : null
+    // While Flow does its own steps: Flow's own test, of the behaviours they show (lib/flowapi.py test.auto).
+    const rec0 = (s as { record?: Rec }).record
+    // The record's evidence from a test Flow couldn't run is not proof, until the person says how it went.
+    const tried = Object.keys(steps).filter((id) => steps[id].result === 'untestable' && !ran(id))
+    const rec = rec0?.evidence && tried.length ? (() => {
+      const { summary: _summary, ...base } = rec0
+      return { ...base, evidence: rec0.evidence!.map((e) => {
+        const id = String(e.scenario ?? '')
+        if (!tried.includes(id)) return e
+        const mark = this.marks.get(`${name}/${id}`)
+        return mark ? { ...e, fresh: true, result: mark.result === 'pass' ? 'holds' : 'fails', observed: mark.saw?.trim() || e.observed }
+          : { ...e, fresh: true, result: 'unsure', raw_result: 'untestable', observed: steps[id].actual ?? '' }
+      }) }
+    })() : rec0
+    const shows = (ids: string[]) => (rec?.behaviours ?? []).filter((b) => (b.evidence ?? []).some((e) => ids.some((id) => e === `test:${id}`))).map((b) => b.id)
+    const auto = doing.length
+      ? { ...(s.test.auto ?? { settle: 1800, changed: null, due: null }), state: 'testing', behaviours: shows(doing), scenarios: doing, doing }
+      : s.test.auto
+    return {
+      ...s,
+      ...(rec !== rec0 ? { record: rec } : {}),
+      ...(stop ? { phase: 'needs_you' as TaskStatus['phase'] } : {}),
+      needs_you: [...(s.needs_you ?? []), ...(stop ? [stop] : [])],
+      test: { ...s.test, scenarios, ...(auto ? { auto } : {}) } as TaskStatus['test']
+    }
+  }
+
+  /** As `flow test --mark ID pass|fail --saw TEXT`: only a scenario waiting on the person. */
+  mark(name: string, s: TaskStatus, id: string, mark: StepMark) {
+    this.waiting(s, id)
+    if (!['pass', 'fail', 'skip'].includes(mark.result)) throw new Error("result is pass (it worked), fail (it didn't) or skip (it can't be proven right now)")
+    this.marks.set(`${name}/${id}`, mark)
+  }
+
+  /** As POST .../scenarios/<id>/unblock: a stand-in allowed or a key given, then Flow runs that test again (`start`). */
+  unblock(name: string, s: TaskStatus, id: string, u: StepUnblock, start: (only: string[]) => boolean) {
+    this.waiting(s, id)
+    if (u.kind !== 'stand-in' && u.kind !== 'login') throw new Error('kind is one of stand-in, login')
+    if (u.kind === 'login' && !u.value?.trim()) throw new Error('give the key or login Flow should use')
+    if (!start([id])) throw new Error('flow test is already running for this card.')
+    this.unblocked.set(`${name}/${id}`, u)
+  }
+
+  private waiting(s: TaskStatus, id: string): Scenario {
+    const sc = s.test?.scenarios?.find((x) => x.id === id)
+    if (!sc) throw new Error(`the last test pass has no scenario ${id}`)
+    // As the engine: a test Flow couldn't run is the person's too, unless they left it untested.
+    if (sc.result !== 'needs-you' && !(sc.result === 'untestable' && sc.by !== 'you'))
+      throw new Error(`${id} is not waiting on a step from you (its result is ${sc.result})`)
+    return sc
+  }
+}

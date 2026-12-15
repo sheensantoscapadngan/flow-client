@@ -1,0 +1,283 @@
+// Chats (design.md section 37) on the demo data's stand-in engine (src/main/fixtures-chats.ts): Chat beside Build and
+// Review, where a new chat about a repository talks an idea through, proposes what to build, and Build this makes the
+// card and opens it, the chat then saying what it is building; closing, reopening and deleting a chat; and more than
+// one chat on a card, kept across a reload, and closed again. Views go to docs/ux/chats-*.png in light and dark.
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { closeApp } from '../helpers/close-app.mts'
+
+const root = join(import.meta.dirname, '..', '..')
+const shots = join(root, 'docs', 'ux')
+let app: ElectronApplication
+let page: Page
+let userData: string
+
+test.beforeAll(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'flow-app-chats-'))
+  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
+  app = await electron.launch({
+    args: [process.env.FLOW_APP_E2E_APP || root],
+    cwd: root,
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '4' } as Record<string, string>
+  })
+  await app.evaluate(({ shell }) => {
+    shell.openExternal = async () => {}
+  })
+  page = await app.firstWindow()
+  page.on('pageerror', (e) => console.log('pageerror:', (e.stack ?? e.message).slice(0, 1500)))
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 820))
+  await page.setViewportSize({ width: 1280, height: 820 })
+})
+
+test.afterAll(async () => {
+  await closeApp(app)
+  rmSync(userData, { recursive: true, force: true })
+})
+
+async function shot(name: string) {
+  for (const theme of ['light', 'dark'] as const) {
+    await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
+    await page.emulateMedia({ colorScheme: theme })
+    await page.waitForTimeout(250)
+    const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].capturePage()).toPNG().toString('base64'))
+    writeFileSync(join(shots, `chats-${name}-${theme}.png`), Buffer.from(png, 'base64'))
+  }
+  await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
+  await page.emulateMedia({ colorScheme: 'light' })
+}
+
+/** Nothing on the page scrolls sideways. */
+async function noSideways() {
+  const wide = await page.evaluate(() => {
+    const c = document.querySelector('.content')!
+    return c.scrollWidth - c.clientWidth
+  })
+  expect(wide).toBeLessThanOrEqual(1)
+}
+
+const box = () => page.getByTestId('composer-input')
+const rows = () => page.getByTestId('repo-chat-row')
+
+test('Chat sits beside Build and Review, and ⌘3 opens it with the chats there', async () => {
+  const nav = page.locator('nav').getByRole('button')
+  await expect(page.getByTestId('nav-chat')).toBeVisible()
+  await expect(nav.nth(0)).toHaveAttribute('data-testid', 'nav-build')
+  await expect(nav.nth(1)).toHaveAttribute('data-testid', 'nav-review')
+  await expect(nav.nth(2)).toHaveAttribute('data-testid', 'nav-chat')
+  await page.keyboard.press('Meta+3')
+  await expect(page.getByTestId('chats-page')).toBeVisible()
+  await expect(page.getByTestId('nav-chat')).toHaveAttribute('aria-current', 'page')
+  // The newest open chat is open: its repositories, the change it is building, and what it proposes.
+  await expect(rows()).toHaveCount(2)
+  await expect(page.getByTestId('repo-chat-closed')).toHaveText('Closed (1)')
+  await expect(page.getByTestId('repo-chat-heading')).toHaveText('Could people download their invoices as PDFs?')
+  await expect(page.getByTestId('chat-ready-title')).toHaveText('Download invoices as PDF')
+  await expect(page.getByTestId('turn')).toHaveCount(2)
+  await noSideways()
+  await shot('page')
+  await rows().filter({ hasText: 'Empty states across the billing pages' }).click()
+  await expect(page.getByTestId('chat-building')).toHaveText('Building: Show an empty state on the invoices page')
+  await expect(page.getByTestId('repo-chat-repo')).toHaveText(['acme/app', 'acme/api'])
+  // At the window's narrowest, the list and the chat still fit side by side.
+  await narrow(async () => {
+    await noSideways()
+    await expect(page.getByTestId('repo-chat-list')).toBeVisible()
+    await expect(box()).toBeVisible()
+  })
+})
+
+/** The window at its narrowest (main/index.ts minWidth), then back. */
+async function narrow(check: () => Promise<void>) {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(980, 820))
+  await page.setViewportSize({ width: 980, height: 820 })
+  try {
+    await check()
+  } finally {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 820))
+    await page.setViewportSize({ width: 1280, height: 820 })
+  }
+}
+
+test('a new chat: pick the repository, talk, Build this, and the card opens in Build', async () => {
+  await page.getByTestId('repo-chat-new').click()
+  const dialog = page.getByTestId('new-chat')
+  await expect(dialog).toBeVisible()
+  // The repository used last is already picked.
+  await expect(page.getByTestId('chat-repo-value')).toHaveText('acme/app')
+  await shot('new')
+  await page.getByTestId('chat-start').click()
+  await expect(dialog).toHaveCount(0)
+  // The chat opens with the box ready to type in, and says what it is for.
+  await expect(page.getByTestId('repo-chat-heading')).toHaveText('New chat')
+  await expect(box()).toBeFocused()
+  await expect(page.getByTestId('chat')).toContainText('Talk through an idea, ask how something works, or explore before you build.')
+  await page.keyboard.type('Could we let people archive old projects from the sidebar?')
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'done', { timeout: 20_000 })
+  // Titled by its first message; nothing to build yet.
+  await expect(page.getByTestId('repo-chat-heading')).toHaveText('Could we let people archive old projects from the sidebar?')
+  await expect(page.getByTestId('chat-ready')).toHaveCount(0)
+  await box().fill("Let's build it: an Archive action in each project's menu.")
+  await box().press('Enter')
+  await expect(page.getByTestId('chat-ready')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByTestId('chat-ready-title')).toHaveText('Let people archive old projects from the sidebar')
+  await noSideways()
+  await shot('ready')
+
+  // Build this: the brief, editable, and the base branch; Start building makes the card and opens it.
+  await page.getByTestId('chat-ready-build').click()
+  await expect(page.getByTestId('build-sheet')).toBeVisible()
+  await expect(page.getByTestId('build-title')).toHaveValue('Let people archive old projects from the sidebar')
+  await expect(page.getByTestId('build-notes')).toHaveValue(/Archive action/)
+  await expect(page.getByTestId('build-base-value')).toHaveText('main')
+  await page.getByTestId('build-title').fill('Archive old projects from the sidebar')
+  await shot('build')
+  await page.getByTestId('build-start').click()
+  // New change's own progress, then the card in Build, its chat open.
+  await expect(page.getByTestId('crumb')).toHaveText('Archive old projects from the sidebar', { timeout: 20_000 })
+  await expect(page.getByTestId('nav-build')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('tab-conversation')).toHaveAttribute('aria-current', 'page')
+
+  // Back in Chat, it says what it is building, and that opens the card.
+  await page.getByTestId('nav-chat').click()
+  const row = rows().filter({ hasText: 'Could we let people archive old projects' })
+  await row.click()
+  await expect(row.getByTestId('repo-chat-row-building')).toHaveText('Building: Archive old projects from the sidebar')
+  await expect(page.getByTestId('chat-building')).toHaveText('Building: Archive old projects from the sidebar')
+  await expect(page.getByTestId('chat-ready')).toHaveCount(0)
+  await shot('building')
+  await page.getByTestId('chat-building').click()
+  await expect(page.getByTestId('crumb')).toHaveText('Archive old projects from the sidebar')
+})
+
+test('Build this with nothing proposed drafts the brief from the chat; Not yet sets a proposal aside', async () => {
+  await page.getByTestId('nav-chat').click()
+  await rows().filter({ hasText: 'Could people download their invoices' }).click()
+  await page.getByTestId('chat-not-yet').click()
+  await expect(page.getByTestId('chat-ready')).toHaveCount(0)
+  // The header's Build this asks for the brief now.
+  await page.getByTestId('chat-build').click()
+  await expect(page.getByTestId('build-title')).toHaveValue('Download their invoices as PDFs', { timeout: 10_000 })
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('build-sheet')).toHaveCount(0)
+})
+
+test('close, reopen and delete a chat', async () => {
+  await rows().filter({ hasText: 'Could people download their invoices' }).click()
+  await page.getByTestId('more').click()
+  await page.getByTestId('repo-chat-close').click()
+  await expect(page.getByTestId('repo-chat-closed')).toHaveText('Closed (2)')
+  // A closed chat reads as it was, its box gone, with Reopen.
+  await expect(page.getByTestId('chat-closed')).toHaveText('This chat is closed. Reopen it to keep talking.')
+  await page.getByTestId('repo-chat-reopen').click()
+  await expect(page.getByTestId('repo-chat-closed')).toHaveText('Closed (1)')
+  await expect(box()).toBeVisible()
+
+  // Delete asks first, in the app's own dialog; Cancel keeps it.
+  await page.getByTestId('repo-chat-closed').click()
+  await rows().filter({ hasText: 'A weekly digest email?' }).click()
+  await page.getByTestId('more').click()
+  await page.getByTestId('repo-chat-delete').click()
+  await expect(page.getByTestId('repo-chat-delete-confirm')).toBeVisible()
+  await shot('delete')
+  await page.getByTestId('repo-chat-delete-confirm-ok').click()
+  await expect(page.getByTestId('repo-chat-closed')).toHaveCount(0)
+  await expect(rows().filter({ hasText: 'A weekly digest email?' })).toHaveCount(0)
+})
+
+test('⌘K offers New chat and each open chat', async () => {
+  await page.getByTestId('nav-build').click()
+  await page.keyboard.press('Meta+k')
+  await page.getByTestId('palette-input').fill('billing')
+  await expect(page.getByTestId('palette-item').filter({ hasText: 'Empty states across the billing pages' })).toBeVisible()
+  await page.getByTestId('palette-input').fill('new chat')
+  await page.getByTestId('palette-item').filter({ hasText: 'New chat' }).first().click()
+  await expect(page.getByTestId('new-chat')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('new-chat')).toHaveCount(0)
+})
+
+// ------------------------------------------------------------------------------------------------ on a card
+
+async function openCard(title: string) {
+  await page.getByTestId('nav-build').click()
+  await page.getByTestId('tile').filter({ hasText: title }).locator('.tile-title').click()
+  await expect(page.getByTestId('head-row')).toBeVisible()
+  await page.getByTestId('tab-conversation').click()
+  await expect(page.getByTestId('chat-strip')).toBeVisible()
+}
+
+const chips = () => page.getByTestId('chat-chip')
+
+test("a card's chats: + New chat, a turn in it, back to Main, and a reload keeps them", async () => {
+  await openCard('Add retries to webhook delivery')
+  await expect(page.getByTestId('chat-chip-main')).toHaveAttribute('data-active', 'true')
+  await expect(chips()).toHaveCount(0)
+  await page.getByTestId('chat-new').click()
+  await expect(chips()).toHaveCount(1)
+  await expect(chips().first()).toHaveAttribute('data-active', 'true')
+  // While the plan is open, an extra chat answers questions and leaves the plan to Main; there is no Done here.
+  await expect(page.getByTestId('chat')).toContainText('changing the plan happens in Main')
+  await expect(page.getByTestId('chat-done')).toHaveCount(0)
+  await expect(box()).toBeFocused()
+  await page.keyboard.type('How are failed deliveries logged today?')
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'done', { timeout: 20_000 })
+  await expect(page.getByTestId('answer').last()).toContainText('Change the plan')
+  await expect(chips().first().getByTestId('chat-chip-title')).toHaveText('How are failed deliveries logged today?', { timeout: 5_000 })
+  await noSideways()
+  await shot('card')
+  await narrow(noSideways)
+
+  // Main is the plan's conversation as it was.
+  await page.getByTestId('chat-chip-main').click()
+  await expect(page.getByTestId('chat')).not.toContainText('How are failed deliveries logged today?')
+
+  // Renamed in place: a double-click on its chip.
+  await chips().first().getByRole('button').first().dblclick()
+  await page.getByTestId('chat-title-input').fill('Failed deliveries')
+  await page.getByTestId('chat-title-input').press('Enter')
+  await expect(chips().first().getByTestId('chat-chip-title')).toHaveText('Failed deliveries')
+  await chips().first().getByRole('button').first().click()
+
+  // A reload keeps the chats and the one that was open.
+  await page.reload()
+  await page.getByTestId('tile').filter({ hasText: 'Add retries to webhook delivery' }).locator('.tile-title').click()
+  await page.getByTestId('tab-conversation').click()
+  await expect(chips().first().getByTestId('chat-chip-title')).toHaveText('Failed deliveries')
+  await expect(chips().first()).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('user-message')).toContainText('How are failed deliveries logged today?')
+})
+
+test("closing a card's chat puts it under Closed, and it can be reopened", async () => {
+  await openCard('Export members as CSV')
+  // Its own chats: one open, one closed.
+  await expect(chips()).toHaveCount(1)
+  await expect(page.getByTestId('chat-closed')).toHaveText('Closed (1)')
+  await chips().first().getByRole('button').first().click()
+  await expect(page.getByTestId('chat')).toContainText('streams rows as it reads them')
+  await shot('card-after-approval')
+  await chips().first().getByTestId('chat-close').click()
+  await expect(chips()).toHaveCount(0)
+  await expect(page.getByTestId('chat-chip-main')).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('chat-closed')).toHaveText('Closed (2)')
+  await page.getByTestId('chat-closed').click()
+  await page.getByTestId('chat-closed-item').filter({ hasText: 'Column order in the file' }).click()
+  await expect(chips()).toHaveCount(1)
+  await expect(chips().first()).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('chat')).toContainText('Name, email, then joined')
+})
+
+test('a review card has its chats too', async () => {
+  await page.getByTestId('nav-review').click()
+  await page.getByTestId('tile').filter({ hasText: 'Fix average' }).locator('.tile-title').click()
+  await page.getByTestId('tab-conversation').click()
+  await expect(chips()).toHaveCount(1)
+  await chips().first().getByRole('button').first().click()
+  await expect(page.getByTestId('chat')).toContainText('It answers 0')
+  await page.getByTestId('chat-new').click()
+  await expect(page.getByTestId('chat')).toContainText('it changes nothing')
+  await expect(chips()).toHaveCount(2)
+})

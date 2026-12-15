@@ -1,0 +1,24 @@
+# `flow browser up` runs this. Host networking (Linux) lets the browser open the slots' localhost URLs; every
+# listener in entrypoint.sh binds to 127.0.0.1, so nothing is reachable from outside the machine.
+name: flow-browser
+services:
+  browser:
+    build: .
+    image: flow-browser:local
+    network_mode: host
+    shm_size: "1gb"
+    # Docker's default seccomp profile plus clone/unshare, so Chrome's sandbox can create its namespaces
+    # without --no-sandbox, seccomp=unconfined or CAP_SYS_ADMIN. See README.md.
+    security_opt:
+      - seccomp=./seccomp.json
+    restart: unless-stopped
+    environment:
+      CDP_PORT: ${FLOW_CDP_PORT:-9222}
+      NOVNC_PORT: ${FLOW_NOVNC_PORT:-6080}
+      VNC_PORT: ${FLOW_VNC_PORT:-5900}
+      SCREEN_GEOMETRY: ${FLOW_SCREEN_GEOMETRY:-1600x1000x24}
+      CHROME_NO_SANDBOX: ${FLOW_CHROME_NO_SANDBOX:-0}
+    volumes:
+      - profile:/profile
+volumes:
+  profile:

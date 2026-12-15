@@ -1,0 +1,119 @@
+// Where a change or a review is, and what to do next (design.md section 24): the labelled stepper, then the Next
+// panel, the first thing on the page. The panel is one sentence, what else needs the person (each opening where it is
+// settled), and at most two buttons; while Flow works it shows how far along it is. shared/stages.ts decides all of it.
+import { Check, ChevronRight } from 'lucide-react'
+import type { NextAct, NextNote, NextView, ReviewAct, StepView } from '../../../shared/stages'
+import { Button } from '../ui/button'
+import { cn } from '../ui/cn'
+import { ProgressLine } from './Progress'
+
+/** Every step named at all times: done ones ticked, the current one highlighted, amber when it needs the person. */
+export function Stepper({ steps, className }: { steps: StepView[]; className?: string }) {
+  return (
+    <ol className={cn('m-0 flex min-w-0 list-none flex-wrap items-center gap-x-1.5 gap-y-1 p-0', className)} data-testid="stepper" aria-label="Stages">
+      {steps.map((x, i) => (
+        <li key={x.id} className={cn('flex min-w-0 items-center gap-1.5', x.kept && 'opacity-60')} data-testid="step" data-step={x.id} data-status={x.status}
+          data-kept={x.kept ? '' : undefined} title={x.kept ? 'Kept while you change the plan. Flow redoes only the parts your change touches.' : undefined}
+          aria-current={x.status === 'now' || x.status === 'needs' ? 'step' : undefined}>
+          {i > 0 && <span aria-hidden className={cn('h-px w-5 flex-none', x.status === 'later' ? 'bg-border-strong' : 'bg-text/30')} />}
+          <span aria-hidden className={cn('flex size-4 flex-none items-center justify-center rounded-full [&_svg]:size-2.5',
+            x.status === 'done' && 'bg-text/80 text-bg',
+            x.status === 'now' && 'bg-running ring-[3px] ring-running/20',
+            x.status === 'needs' && 'bg-needs ring-[3px] ring-needs/20',
+            x.status === 'later' && 'border border-border-strong')}>
+            {x.status === 'done' && <Check strokeWidth={3} />}
+          </span>
+          <span className={cn('text-[12px] whitespace-nowrap', x.status === 'later' ? 'text-muted' : 'text-text', (x.status === 'now' || x.status === 'needs') && 'font-medium')}>
+            {x.label}
+            {x.status === 'needs' && <span className="sr-only">, needs you</span>}
+            {x.kept && <span className="sr-only">, kept</span>}
+          </span>
+          {x.note && <span className="rounded-full bg-needs-soft px-1.5 text-[11px] leading-4 font-medium whitespace-nowrap text-needs" data-testid="step-note">{x.note}</span>}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+const TONE: Record<NextView['state'], string> = {
+  running: 'border-border',
+  ready: 'border-border',
+  needs_you: 'border-needs/50',
+  stopped: 'border-failed/50'
+}
+
+/** A button on a change's panel or a review's. */
+type Act = NextAct | ReviewAct
+
+/**
+ * The Next panel, a change's or a review's. `onAct` does what a button says; `busy` names the action starting (its button shows it); `disabled`
+ * holds every button (Flow unreachable, or Claude still answering in the chat).
+ */
+export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, extra, onStop, onRetry, compact }: {
+  view: Omit<NextView, 'primary' | 'secondary'> & { primary: A | null; secondary: A | null }
+  onAct: (a: A) => void
+  onNote: (n: NextNote) => void
+  busy?: string | null
+  disabled?: boolean
+  /** Anything the page adds under the sentence (the plan review's line, what setup left). */
+  extra?: React.ReactNode
+  /** While it runs and seems stuck, the line's own Stop: the panel's Stop, never a second one. */
+  onStop?: () => void
+  onRetry?: () => void
+  /** Over the chat: no notes and less padding, so the chat keeps the room (2026-12-14). The notes' counts are
+   * on the tabs. */
+  compact?: boolean
+}) {
+  const button = (a: A | null, primary: boolean) =>
+    a && (
+      <Button key={a.label} variant={primary ? 'default' : 'outline'} size="sm" loading={busy === actKey(a)} disabled={disabled}
+        onClick={() => onAct(a)} data-testid={primary ? 'primary' : a.kind === 'stop' ? 'stop-run' : 'next-secondary'}
+        // ⌘K offers what the page offers (design.md section 22): Check the merge, from wherever it shows.
+        data-palette={actKey(a) === 'merge-check' ? a.label : undefined}
+        kbd={primary && actKey(a) === 'approve' ? '⌘↵' : undefined}>
+        {a.label}
+      </Button>
+    )
+  return (
+    <section className={cn('next flex min-w-0 flex-col gap-2.5 rounded-[10px] border bg-surface px-4', compact ? 'mb-2 py-2' : 'mb-4 py-3', TONE[view.state])}
+      data-testid="next" data-state={view.state} data-compact={compact ? '' : undefined} aria-label="What happens next">
+      <div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2.5">
+        <div className="flex min-w-0 flex-1 basis-[280px] items-start gap-2.5">
+          <span aria-hidden className={cn('mt-[7px] size-2 flex-none rounded-full',
+            view.state === 'running' ? 'animate-pulse bg-running' : view.state === 'needs_you' ? 'bg-needs' : view.state === 'stopped' ? 'bg-failed' : 'bg-ready')} />
+          <div className="min-w-0 flex-1">
+            <p className="m-0 text-[14px] leading-snug text-text" data-testid="next-says">{view.says}</p>
+            {!compact && view.notes.length > 0 && (
+              <ul className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0" data-testid="next-notes">
+                {view.notes.map((n, i) => (
+                  <li key={i} className="flex min-w-0 items-center gap-1.5 text-[12px]">
+                    {n.needs && <span aria-hidden className="size-1.5 flex-none rounded-full bg-needs" />}
+                    {n.tab || n.act ? (
+                      <button type="button" onClick={() => onNote(n)} data-testid="next-note" data-palette={n.act?.label}
+                        className={cn('inline-flex min-w-0 cursor-pointer items-center gap-0.5 rounded-sm text-left outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2',
+                          n.needs ? 'text-text' : 'text-muted')}>
+                        <span className="min-w-0">{n.text}</span>
+                        {n.act ? <span className="ml-1 flex-none text-muted"> · {n.act.label}</span> : <ChevronRight className="size-3 flex-none text-faint" aria-hidden />}
+                      </button>
+                    ) : <span className="text-muted" data-testid="next-note">{n.text}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+        {(view.primary || view.secondary) && (
+          <div className="flex flex-none items-center gap-2">
+            {button(view.secondary, false)}
+            {button(view.primary, true)}
+          </div>
+        )}
+      </div>
+      {view.working && <ProgressLine w={view.working} onStop={onStop} onRetry={onRetry} named={false} />}
+      {extra}
+    </section>
+  )
+}
+
+/** The name an act starts under (useAction's `starting`), to show its button busy. */
+export const actKey = (a: Act): string => (a.kind === 'action' ? a.action : a.kind === 'keep' ? 'keep-plan' : a.kind)

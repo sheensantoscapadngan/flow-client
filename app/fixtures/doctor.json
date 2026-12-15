@@ -1,0 +1,134 @@
+[
+  {
+    "level": "ok",
+    "area": "tools",
+    "message": "git found",
+    "fix": null
+  },
+  {
+    "level": "ok",
+    "area": "tools",
+    "message": "claude found",
+    "fix": null
+  },
+  {
+    "level": "ok",
+    "area": "tools",
+    "message": "codex found",
+    "fix": null
+  },
+  {
+    "level": "ok",
+    "area": "tools",
+    "message": "gh found",
+    "fix": null
+  },
+  {
+    "level": "ok",
+    "area": "tools",
+    "message": "python3 found",
+    "fix": null
+  },
+  {
+    "level": "warn",
+    "area": "tools",
+    "message": "ngrok is not installed; needed for `flow stack up --https`",
+    "fix": null
+  },
+  {
+    "level": "warn",
+    "area": "tools",
+    "message": "ffmpeg is not installed; needed for cutting the pauses out of `flow test` videos",
+    "fix": null
+  },
+  {
+    "level": "ok",
+    "area": "tools",
+    "message": "git commits as t <t@t>",
+    "fix": null
+  },
+  {
+    "level": "fail",
+    "area": "tools",
+    "message": "gh is not signed in",
+    "fix": "gh auth login"
+  },
+  {
+    "level": "fail",
+    "area": "tools",
+    "message": "claude is not signed in",
+    "fix": "claude auth login"
+  },
+  {
+    "level": "fail",
+    "area": "tools",
+    "message": "codex is not signed in",
+    "fix": "codex login --device-auth"
+  },
+  {
+    "level": "warn",
+    "area": "docker",
+    "message": "Docker is installed but not answering",
+    "fix": "start Docker, or check your user is in the docker group"
+  },
+  {
+    "level": "warn",
+    "area": "install",
+    "message": "`flow` is not on PATH",
+    "fix": "run /flow/install.sh and add ~/bin to PATH"
+  },
+  {
+    "level": "warn",
+    "area": "install",
+    "message": "24 skills not linked into /fixture/home/.claude/skills (plan-task, review-writing, review-robustness, review-plan)",
+    "fix": "run /flow/install.sh"
+  },
+  {
+    "level": "warn",
+    "area": "install",
+    "message": "24 skills not linked into /fixture/home/.codex/skills (plan-task, review-writing, review-robustness, review-plan)",
+    "fix": "run /flow/install.sh"
+  },
+  {
+    "level": "warn",
+    "area": "settings",
+    "message": "/fixture/home/.config/flow is readable by other users of this machine",
+    "fix": "chmod -R go-rwx /fixture/home/.config/flow"
+  },
+  {
+    "level": "ok",
+    "area": "settings",
+    "message": "config.json is valid",
+    "fix": null
+  },
+  {
+    "level": "ok",
+    "area": "settings",
+    "message": "machine.json is valid",
+    "fix": null
+  },
+  {
+    "level": "fail",
+    "area": "stacks",
+    "message": "repo: its compose file compose.yml does not exist",
+    "fix": "run `flow fix`"
+  },
+  {
+    "level": "ok",
+    "area": "browser",
+    "message": "Claude in Chrome (chrome-extension)",
+    "fix": null
+  },
+  {
+    "level": "warn",
+    "area": "test video",
+    "message": "the Playwright MCP has no ffmpeg, so `flow test` records no video",
+    "fix": "npx -y @playwright/mcp@0.0.86 install-browser ffmpeg"
+  },
+  {
+    "level": "ok",
+    "area": "security",
+    "message": "no flow port listens beyond this machine",
+    "fix": null
+  }
+]

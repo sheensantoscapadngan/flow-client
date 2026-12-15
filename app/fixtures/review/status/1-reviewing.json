@@ -1,0 +1,303 @@
+{
+ "task": {
+  "name": "review-feature",
+  "folder": "/fixture/work/review-feature",
+  "kind": "review",
+  "title": "PR #7",
+  "ticket": "PR #7",
+  "request": null,
+  "branch": "feature",
+  "worktree": "/fixture/repo",
+  "created": "2026-12-12T00:27:26"
+ },
+ "stages": [
+  {
+   "name": "gate",
+   "status": "done",
+   "findings": 0,
+   "verdict": "pass",
+   "started": "2026-12-12T00:27:27",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-bugs",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:27:27",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-bugs-codex",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:27:27",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-security",
+   "status": "running",
+   "started": "2026-12-12T00:27:27"
+  },
+  {
+   "name": "review-conventions",
+   "status": "done",
+   "findings": 1,
+   "started": "2026-12-12T00:27:27",
+   "finished": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-impact",
+   "status": "running",
+   "started": "2026-12-12T00:27:27"
+  },
+  {
+   "name": "review-usability",
+   "status": "running",
+   "started": "2026-12-12T00:27:27"
+  },
+  {
+   "name": "review-robustness",
+   "status": "running",
+   "started": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-maintainability",
+   "status": "running",
+   "started": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-integration",
+   "status": "running",
+   "started": "2026-12-12T00:27:28"
+  },
+  {
+   "name": "review-writing",
+   "status": "done",
+   "skipped": "the change adds no text users read",
+   "findings": 0,
+   "finished": "2026-12-12T00:27:27"
+  },
+  {
+   "name": "review-cross-repo",
+   "status": "done",
+   "skipped": "the change is in one repository",
+   "findings": 0,
+   "finished": "2026-12-12T00:27:27"
+  },
+  {
+   "name": "test",
+   "status": "pending"
+  },
+  {
+   "name": "triage",
+   "status": "pending"
+  },
+  {
+   "name": "walk",
+   "status": "pending"
+  }
+ ],
+ "next": {
+  "action": "review",
+  "why": "reviews to run: review-security, review-impact, review-usability, review-robustness, review-maintainability, review-integration"
+ },
+ "running": [
+  {
+   "lock": "run",
+   "command": "review",
+   "pid": 54129
+  },
+  {
+   "lock": "doc",
+   "command": "review",
+   "pid": 54129
+  }
+ ],
+ "events": 19,
+ "phase": "reviewing",
+ "needs_you": [],
+ "pr": {
+  "url": "https://github.com/acme/app/pull/7",
+  "number": 7,
+  "title": "Fix average",
+  "state": "open",
+  "source": "github",
+  "author": "teammate",
+  "owner": "acme",
+  "repo": "app",
+  "base": "main",
+  "head": "feature",
+  "checked": 1797006448.181803,
+  "head_sha": "5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2"
+ },
+ "findings": {
+  "open": [
+   {
+    "id": "BUG-1",
+    "review": "review-bugs",
+    "severity": "high",
+    "title": "average() returns NaN for an empty list",
+    "problem": "average divides the sum by xs.length, which is 0 for an empty list, so the dashboard shows NaN.",
+    "fix": "Return 0 (or null, and show a dash) before dividing when the list is empty.",
+    "file": "calc.js",
+    "line": 2,
+    "confirmation_verdict": "unconfirmed",
+    "confirmation_evidence": "Not checked against the code yet.",
+    "kind": "judgment",
+    "key": "BUG-1@69097f",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L2",
+    "question": "behaves"
+   },
+   {
+    "id": "CDX-1",
+    "review": "review-bugs-codex",
+    "severity": "medium",
+    "title": "Rounding moved from half up to half even",
+    "problem": "The new toFixed path rounds 2.5 to 2; reports that customers reconcile against used to show 3.",
+    "fix": "Keep Math.round for display, or confirm with finance that half even is intended.",
+    "file": "calc.js",
+    "line": 2,
+    "confirmation_verdict": "unconfirmed",
+    "confirmation_evidence": "Not checked against the code yet.",
+    "kind": "judgment",
+    "key": "CDX-1@c16a1c",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L2",
+    "question": "behaves"
+   },
+   {
+    "id": "CON-1",
+    "review": "review-conventions",
+    "severity": "low",
+    "title": "New helper is snake_case in a camelCase file",
+    "problem": "sum_values breaks the file's naming; the linter's rule is off for this folder, so nothing flags it.",
+    "fix": "Rename to sumValues.",
+    "file": "calc.js",
+    "line": 25,
+    "confirmation_verdict": "unconfirmed",
+    "confirmation_evidence": "Not checked against the code yet.",
+    "kind": "judgment",
+    "key": "CON-1@87c03d",
+    "unsure": false,
+    "link": "https://github.com/acme/app/blob/5b3eb8c5cfdbcd7837317e004f7e34bea123cdc2/calc.js#L25"
+   }
+  ],
+  "folded": [],
+  "stale": [
+   {
+    "id": "IMP-1",
+    "review": "review-impact",
+    "severity": "low",
+    "title": "Two callers still pass the old precision argument",
+    "problem": "reports/monthly.js and export.js call average(xs, 2); the argument is now ignored, so they get 4 decimals.",
+    "fix": "Update both callers or keep accepting the argument.",
+    "file": "calc.js",
+    "line": 2,
+    "stale": true,
+    "kind": "judgment",
+    "key": "IMP-1@95965f",
+    "question": "behaves"
+   },
+   {
+    "id": "UX-1",
+    "review": "review-usability",
+    "severity": "low",
+    "title": "The empty-state text may not be translated",
+    "problem": "\"No data yet\" is a literal; other strings on this page go through t(), but this page might be English-only.",
+    "fix": "Wrap it in t() if the page is translated.",
+    "file": "calc.js",
+    "line": 25,
+    "stale": true,
+    "kind": "judgment",
+    "key": "UX-1@4d4dac",
+    "question": "looks"
+   },
+   {
+    "id": "ROB-1",
+    "review": "review-robustness",
+    "severity": "low",
+    "title": "A very long list can lose precision in the running sum",
+    "problem": "Summing millions of large floats accumulates rounding error; reports are capped at 10,000 rows today.",
+    "fix": "Use a compensated sum if the cap is ever lifted.",
+    "file": "calc.js",
+    "line": 2,
+    "stale": true,
+    "kind": "judgment",
+    "key": "ROB-1@e7ee3f",
+    "question": "behaves"
+   },
+   {
+    "id": "QUA-1",
+    "review": "review-maintainability",
+    "severity": "low",
+    "title": "Rounding logic is now duplicated in two functions",
+    "problem": "average and median each format with toFixed(2) the same way.",
+    "fix": "Move the formatting into one helper.",
+    "file": "calc.js",
+    "line": 25,
+    "stale": true,
+    "kind": "judgment",
+    "key": "QUA-1@e53d2b"
+   }
+  ],
+  "error": null
+ },
+ "triage": {
+  "groups": [
+   {
+    "name": "judgment",
+    "keys": [
+     "BUG-1@69097f",
+     "CDX-1@c16a1c",
+     "CON-1@87c03d"
+    ]
+   },
+   {
+    "name": "defect",
+    "keys": [],
+    "by_likelihood": []
+   },
+   {
+    "name": "cleanup",
+    "keys": []
+   },
+   {
+    "name": "unsure",
+    "keys": []
+   }
+  ],
+  "decisions": [],
+  "started": false,
+  "complete": false,
+  "undecided": [
+   "BUG-1@69097f",
+   "CDX-1@c16a1c",
+   "CON-1@87c03d"
+  ]
+ },
+ "comments": {
+  "drafts": [],
+  "posted": [],
+  "posted_keys": [],
+  "to_draft": [],
+  "pr_moved": false
+ },
+ "followup": {
+  "rounds": [],
+  "points": [],
+  "author_pushed": false
+ },
+ "pages": [],
+ "test": {
+  "status": "pending",
+  "skipped": null,
+  "failed": [],
+  "report": null,
+  "scenarios": []
+ },
+ "discuss": {
+  "points": []
+ },
+ "decisions": []
+}

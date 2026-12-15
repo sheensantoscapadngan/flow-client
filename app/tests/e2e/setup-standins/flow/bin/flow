@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""A flow checkout as setup sees it: `flow doctor --json --offline` in S1's shape (id, required, action), read from
+the stand-in Mac's state. Every other command says it is a stand-in."""
+import json, os, shutil, subprocess, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+STATE = os.environ["FLOW_SETUP_STATE"]
+HOME = os.path.expanduser("~")
+items = []
+
+
+def add(level, area, message, fix=None, id=None, required=False, action=None):
+    items.append({"level": level, "area": area, "message": message, "fix": fix, "id": id or area + ".other",
+                  "required": required, "action": action if level != "ok" else None})
+
+
+def install(step):
+    return {"kind": "install", "step": step, "argv": [os.path.join(ROOT, "scripts", "setup-machine.sh"), "--only", step, "--json"]}
+
+
+def on(name):
+    return os.path.exists(os.path.join(STATE, name))
+
+
+if sys.argv[1:3] == ["version", "--json"]:
+    with open(os.path.join(ROOT, ".bundled")) as f:
+        b = json.load(f)
+    print(json.dumps({"commit": b["commit"], "bundled": True, "app_version": b.get("app_version")}))
+    sys.exit(0)
+AI = ("claude", "codex", "gemini")
+CHOSEN = os.path.join(STATE, "agent-tools")
+if sys.argv[1:3] == ["models", "set"]:
+    # Setup's first question answered: the AI tools this person uses (machine.json's agent_tools in the engine).
+    tools = json.loads(sys.argv[3]).get("tools")
+    if not tools or any(t not in AI for t in tools):
+        print("stand-in flow: tools must be some of %s" % ", ".join(AI), file=sys.stderr)
+        sys.exit(2)
+    with open(CHOSEN, "w") as f:
+        json.dump(tools, f)
+    print(json.dumps({"used": tools}))
+    sys.exit(0)
+if sys.argv[1:2] != ["doctor"]:
+    print("stand-in flow: only doctor and models set", file=sys.stderr)
+    sys.exit(2)
+used = json.load(open(CHOSEN)) if on("agent-tools") else ["claude", "codex"]
+for name, step in (("git", "git"), ("claude", "claude"), ("codex", "codex"), ("gemini", "gemini"), ("gh", "gh"), ("python3", "python")):
+    meta = {"id": "tool." + name, "required": name not in AI or name in used, "action": install(step)}
+    if shutil.which(name):
+        add("ok", "tools", name + " found", **meta)
+    elif meta["required"]:
+        add("fail", "tools", "%s is not installed" % name, **meta)
+for name, step, why in (("docker", "orbstack", "`flow stack` and the browser container"), ("npx", "node", "the Playwright MCP")):
+    if not shutil.which(name):
+        add("warn", "tools", "%s is not installed; needed for %s" % (name, why), id="tool." + name, required=True, action=install(step))
+r = subprocess.run(["git", "config", "--global", "user.name"], capture_output=True, text=True)
+e = subprocess.run(["git", "config", "--global", "user.email"], capture_output=True, text=True)
+form = {"kind": "form", "step": "git-identity", "fields": ["user.name", "user.email"]}
+if r.stdout.strip() and e.stdout.strip():
+    add("ok", "tools", "git commits as %s <%s>" % (r.stdout.strip(), e.stdout.strip()), id="git.identity", required=True)
+else:
+    add("fail", "tools", "git has no user.name or user.email, so commits on this machine fail", 'git config --global user.name "Your Name"',
+        id="git.identity", required=True, action=form)
+argv = {"gh": ["gh", "auth", "login", "--web", "-h", "github.com", "-p", "https"], "claude": ["claude", "auth", "login"], "codex": ["codex", "login"],
+        "gemini": ["gemini"]}
+for name in ("gh", "claude", "codex", "gemini"):
+    if shutil.which(name):
+        # $FLOW_SETUP_STATE/optional-<name>: a sign-in setup does not need (This Mac's checks offer it on its row); an
+        # AI tool this person doesn't use is never needed.
+        needed = not on("optional-" + name) and (name not in AI or name in used)
+        meta = {"id": "signin." + name, "required": needed, "action": {"kind": "signin", "step": name, "argv": argv[name]}}
+        # $FLOW_SETUP_STATE/signin-ended.<name>: a sign-in that worked and has since ended; signin-ends.<name> holds the
+        # last day one still holds (lib/flowsignin.py's `signin` on the item, as the engine gives it).
+        ends = open(os.path.join(STATE, "signin-ends." + name)).read().strip() if on("signin-ends." + name) else None
+        if on("signin-ended." + name):
+            add("fail", "tools", name + "'s sign-in has ended", "%s login" % name, **meta)
+            items[-1]["signin"] = {"state": "expired", "from": None, "ends": None, "source": "run"}
+        elif on("signin." + name):
+            add("ok", "tools", name + " is signed in", **meta)
+            if ends:
+                import datetime
+                start = (datetime.date.fromisoformat(ends) - datetime.timedelta(days=3)).isoformat()
+                items[-1]["signin"] = {"state": "ends_soon", "from": start, "ends": ends, "source": "status"}
+        else:
+            add("fail" if needed or name == "gh" else "warn", "tools", name + " is not signed in", "%s login" % name, **meta)
+# Setup's first question (lib/flowops.py check_agents_chosen): answered once chosen, or where Flow's usual pair is.
+level = {i["id"]: i["level"] for i in items}
+tools = {n: {"installed": bool(shutil.which(n)), "signed_in": level.get("signin." + n) == "ok"} for n in AI}
+answered = on("agent-tools") or (tools["claude"]["installed"] and tools["codex"]["installed"])
+add("ok" if answered else "fail", "tools", "you use " + ", ".join(used) if answered else "choose the AI tools you use",
+    id="agents.chosen", required=True, action={"kind": "form", "step": "agent-tools"})
+items[-1].update(tools=tools, used=used)
+if shutil.which("docker"):
+    if on("docker.running"):
+        add("ok", "docker", "OrbStack, 8.0 GB memory", id="docker.running", required=True)
+        items[-1]["runtime"] = "OrbStack"  # as doctor names it
+    else:
+        add("warn", "docker", "Docker is installed but not answering", "start Docker", id="docker.running", required=True,
+            action={"kind": "open", "argv": ["open", "-a", "OrbStack"]})
+link = {"id": "install.link", "required": True, "action": {"kind": "command", "argv": [os.path.join(ROOT, "install.sh")]}}
+# As the engine does: `flow` on the user's PATH (FLOW_USER_PATH, which the app sets with ~/bin first) is this checkout.
+found = shutil.which("flow", path=os.environ.get("FLOW_USER_PATH"))
+if found and os.path.realpath(found) == os.path.realpath(__file__):
+    add("ok", "install", "`flow` on PATH is this checkout (%s)" % ROOT, **link)
+else:
+    add("warn", "install", "`flow` is not on PATH", "run %s/install.sh and add ~/bin to PATH" % ROOT, **link)
+for agent in ("claude", "codex"):
+    meta = dict(link, id="install.skills." + agent)
+    dest = os.path.join(HOME, "." + agent, "skills")
+    if os.path.isdir(dest):
+        add("ok", "install", "skills linked into %s" % dest, **meta)
+    else:
+        add("warn", "install", "3 skills not linked into %s (flow, ship, review)" % dest, "run %s/install.sh" % ROOT, **meta)
+cfg = os.path.join(HOME, ".config", "flow")
+if not os.path.isdir(cfg):
+    add("warn", "settings", "no private folder at %s; flow runs on its defaults" % cfg, "create it (see config.example.json)",
+        id="settings.folder", action={"kind": "form", "step": "settings-folder"})
+else:
+    add("ok", "settings", "private folder at %s" % cfg, id="settings.folder")
+# Checks setup does not need: one the app words itself, one only doctor can word, and one the app has never heard of.
+add("ok", "update", "up to date", id="update.behind")
+add("warn", "security", "the macOS firewall is off (System Settings > Network > Firewall)", id="security.firewall")
+add("ok", "gizmo", "the gizmo check passed", id="gizmo.check")
+# An app whose setup left the person something to do (the profile's left_for_you).
+add("ok", "stacks", "shop: stack profile valid", id="stacks.shop")
+items[-1]["notes"] = ["Sign-in with Google needs real keys in the env file"]
+print(json.dumps(items, indent=2))
+sys.exit(1 if any(i["level"] == "fail" for i in items) else 0)

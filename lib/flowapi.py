@@ -1,0 +1,4105 @@
+"""The JSON API `flow home` serves under /api/ for the desktop app.
+
+It is a thin layer over the flow CLI: reads come from `flow status --json` and the task folder's files, and every
+action runs a flow command in the task's worktree, so no workflow logic lives here. Every request needs the bearer
+token `flow home start --json` prints, and a Host of 127.0.0.1 or localhost: other pages open in a browser on this
+machine can neither read the token nor reach the API through a rebound domain name. The pages flow home serves
+outside /api/ need the same Host and a page key in their path (see page_key).
+"""
+import hashlib
+import hmac
+import json
+import os
+import queue
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from urllib.parse import unquote
+
+import flowattach
+import flowprogress
+
+# Commands the app starts with a button. Each runs detached in the task's worktree and reports through the task's
+# events.jsonl; its output goes to logs/app-<command>-<time>.log.
+ACTIONS = {"approve": ["approve"], "run": ["run"], "test": ["test"], "finish": ["finish"], "next": ["next"],
+           # Open the pull request once final checks passed, where Flow does not open it by itself (autopilot off). The
+           # click in the app is the confirmation the terminal asks for.
+           "pr": ["pr", "--yes"],
+           # Reviews of someone else's PR.
+           "review": ["review", "--yes", "--no-triage"], "draft-comments": ["comments", "--draft-only"],
+           "post-comments": ["comments", "--yes"], "followup": ["followup"],
+           # Run their code: the person allows Flow to run a PR whose author it does not trust (lib/flowtrust.py),
+           # then the review goes on with the test pass; later pushes are tested by themselves.
+           "run-code": ["review", "--run-code", "--yes", "--no-triage"],
+           # The walkthrough, written again for the code as it is now (the Behaviour view's Update).
+           "doc": ["doc"],
+           # Merges from the base branch, checked for what they broke or left stale (Check the merge; the git hook
+           # runs it by itself after a merge). It holds a lock of its own, `merge-check`.
+           "merge-check": ["merge-check"],
+           # The change's branch brought up to date with its base branch (design.md section 36): Update or Resolve,
+           # then the person's Push or Undo of an update that waits for them. The click is the confirmation.
+           "update-base": ["update-base"], "update-base-push": ["update-base", "--push"],
+           "update-base-undo": ["update-base", "--undo"],
+           # Changing an approved plan (design.md section 25): open it to change, or keep the one approved before.
+           "reopen-plan": ["plan", "--reopen", "--open-only"], "keep-plan": ["plan", "--keep"]}
+ACTION_ARGS = ("--skip-plan-review", "--again", "--accept-findings", "--no-run", "--light", "--no-test", "--force",
+               "--redraft", "--on-triaged-commit")
+# The flags an action takes when it takes fewer than ACTION_ARGS: the rest are dropped, as unknown ones are.
+ACTION_ONLY_ARGS = {"merge-check": ("--again",), "reopen-plan": (), "keep-plan": (), "update-base": (),
+                    "update-base-push": (), "update-base-undo": (), "run-code": ()}
+# One merge to check (`merge` in the body of merge-check): a commit by its hash, never a ref or an option.
+MERGE_SHA = re.compile(r"^[0-9a-f]{7,40}$")
+# A test scenario by its id: the plan's T3, a pass's X1, a case the person added H1.
+SCENARIO_ID = re.compile(r"^[A-Z]{1,3}\d{1,4}$")
+TASK_NAME = re.compile(r"^[A-Za-z0-9._@-]+$")
+EVENT_WAIT_MAX = 30
+PR_CACHE = ".pr.json"
+TICKET_CACHE = ".ticket.json"
+PR_MAX_AGE = 300
+# How long a card's status is trusted while nothing it is built from changed (Api.stamp): what the stamp cannot see,
+# such as a slot stopped outside the service, shows within this long.
+STATUS_TRUST = 30
+# Why the service last stopped a card's app for the card's sake, and the main checkout of each worktree it saw run.
+APP_DONE = ".app-done.json"
+# The conversations the app holds turn by turn, and the lock each one's turns take.
+SESSIONS = {"plan": ".lock", "discuss": ".lock-discuss", "stack-init": ".lock-stack-init"}
+DECISIONS = ("fix", "drop", "note", "defer", "comment", "ask", "undecided")
+# What "Fix it" says to the discussion; the discussion's prompt already lists the fixes decided and not made.
+FIX_MESSAGE = "Make the fixes I decided now, then tell me in a few lines what you changed."
+WAITING_MAX_AGE = 120
+# How long when a card's code last changed is kept, beside its stages (Api.doc_later).
+DOC_LAST_MAX_AGE = 15
+BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)[A-Za-z0-9._/-]{1,100}(?<![./])$")
+
+
+def pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except (ValueError, ProcessLookupError):
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def tree_stamp(worktree):
+    """A worktree as its status sees it, cheaply: HEAD and each changed or untracked file with its mtime and size
+    (`git status --porcelain=v2 --branch -z`), so an edit to an already changed file counts too."""
+    try:
+        r = subprocess.run(["git", "status", "--porcelain=v2", "--branch", "-z"], cwd=str(worktree),
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return (str(worktree), None)
+    if r.returncode:
+        return (str(worktree), None)
+    out = [str(worktree)]
+    rename = False
+    for entry in r.stdout.split("\0"):
+        if rename:  # the old path of a rename
+            rename = False
+            continue
+        if entry.startswith("# branch.oid"):
+            out.append(entry)
+            continue
+        fields = {"1": 9, "2": 10, "u": 11, "?": 2}.get(entry[:1])
+        if not fields:
+            continue
+        path = entry[2:] if entry[:1] == "?" else entry.split(" ", fields - 1)[-1]
+        rename = entry[:1] == "2"
+        try:
+            st = os.stat(os.path.join(str(worktree), path))
+            out.append((path, st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append((path, None))
+    return tuple(out)
+
+
+def load_token(path):
+    """The API token, created (mode 0600) the first time. Two processes creating it at once agree on one: the token
+    is written to a file of its own (O_EXCL, 0600) and linked into place, which fails when another got there first,
+    and then that one's token is read."""
+    path = Path(path)
+    try:
+        token = path.read_text().strip()
+        if token:
+            return token
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_urlsafe(32)
+    tmp = path.with_name("%s.%d.%s" % (path.name, os.getpid(), secrets.token_hex(4)))
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(token + "\n")
+        try:
+            os.link(str(tmp), str(path))
+            return token
+        except FileExistsError:
+            winner = path.read_text().strip()
+            if winner:
+                return winner
+            # An empty token file (left by a crash): ours replaces it.
+            os.replace(str(tmp), str(path))
+            return token
+    finally:
+        try:
+            os.unlink(str(tmp))
+        except OSError:
+            pass
+
+
+# Pages (the home page, task pages, attachments) open in a browser or the app's webviews, which cannot send the
+# bearer token. They take a page key instead: `<expiry>.<HMAC of the token>`, given once as ?k= (from
+# GET /api/page-key, or the link `flow home url` prints), which flow home swaps for a key at the start of the path
+# (/k/<key>/...) that the page's relative links carry, good for PAGE_SESSION_TTL. No cookie: a browser would send it
+# to every server on localhost, whatever its port.
+PAGE_KEY_TTL = 3600
+PAGE_SESSION_TTL = 12 * 3600
+LOOPBACK = ("127.0.0.1", "localhost")
+
+
+def page_key(token, ttl=PAGE_KEY_TTL, now=None):
+    expires = int((now or time.time()) + ttl)
+    sig = hmac.new(token.encode(), b"flow-home-page|%d" % expires, hashlib.sha256).hexdigest()
+    return "%d.%s" % (expires, sig)
+
+
+def page_key_ok(token, key, now=None):
+    try:
+        expires, sig = str(key).split(".", 1)
+        expires = int(expires)
+    except ValueError:
+        return False
+    if not token or expires < (now or time.time()):
+        return False
+    want = hmac.new(token.encode(), b"flow-home-page|%d" % expires, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig.encode(), want.encode())
+
+
+def loopback_host(headers):
+    """Whether the request names this machine (127.0.0.1 or localhost): a rebound domain name never does."""
+    host = (headers.get("Host") or "").strip().lower()
+    name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
+    return name in LOOPBACK
+
+
+def bearer_ok(headers, token):
+    auth = headers.get("Authorization") or ""
+    given = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
+    return bool(given and token) and hmac.compare_digest(given.encode(), token.encode())
+
+
+def gone_within(holders, wait):
+    """The holders whose process is still there after up to `wait` seconds."""
+    deadline = time.time() + wait
+    while True:
+        left = []
+        for h in holders:
+            try:
+                os.kill(h["pid"], 0)
+                left.append(h)
+            except PermissionError:
+                left.append(h)
+            except OSError:
+                pass
+        if not left or time.time() >= deadline:
+            return left
+        time.sleep(0.1)
+
+
+class ApiError(Exception):
+    def __init__(self, code, message, reason=None, source=None):
+        Exception.__init__(self, message)
+        self.code = code
+        self.reason = reason
+        self.source = source
+
+
+# A ticket problem as an HTTP answer; `reason` says which, since a 401 here is the tracker's, not the app's token.
+TICKET_STATUS = {"no_source": 400, "not_connected": 409, "rejected": 401, "not_found": 404, "unreachable": 502}
+TICKET_MAX_AGE = 300
+MINE_MAX_AGE = 60
+PR_DETAILS_MAX_AGE = 60
+# A repository problem (lib/flowrepos.py RepoError) as an HTTP answer.
+REPO_STATUS = {"bad_repo": 400, "not_found": 404, "gh_missing": 409, "gh_failed": 502, "clone_failed": 502}
+# Files the app uploads for a card that does not exist yet (New card's notes), until the card's first turn takes them.
+UPLOADS = ".app-uploads"
+CAPACITY_MAX_AGE = 10
+# The machines' registry probes each one over SSH; the board and New card read it often.
+MACHINES_MAX_AGE = 30
+# How long GET /api/machine keeps `flow doctor`'s answer (its sign-in checks run claude, codex and the keychain).
+DOCTOR_MAX_AGE = 60
+# How often the service looks for room for a queued card, besides when a card's app stops.
+QUEUE_CHECK = 60
+UPLOAD_MAX = flowattach.UPLOAD_MAX  # the largest attachment, checked before the service reads the body
+
+
+def ticket_error(e, source=None):
+    return ApiError(TICKET_STATUS.get(e.reason, 502), str(e), e.reason, e.source or source)
+
+
+def repo_error(e):
+    return ApiError(REPO_STATUS.get(e.reason, 502), str(e), e.reason)
+
+
+def record_needs(record):
+    """What in a card's record waits on the person, as its Next panel says it: open decisions, decisions that conflict
+    with earlier ones, and decisions what was built does not follow. The board's tile says Needs you for these too."""
+    summary = (record or {}).get("summary") or {}
+    followed = summary.get("decisions_followed") or {}
+    return int(summary.get("open") or 0) + int(summary.get("conflicts") or 0) + int(followed.get("not_followed") or 0)
+
+
+def board_pr(pr):
+    """A card's PR as the board's tile needs it: the details without the description, the comments' text and each
+    check, which the card itself shows."""
+    if not isinstance(pr, dict) or not isinstance(pr.get("details"), dict):
+        return pr
+    d = pr["details"]
+    return dict(pr, details=dict({k: v for k, v in d.items() if k not in ("body", "comments", "checks")},
+                                 checks={k: v for k, v in (d.get("checks") or {}).items() if k != "items"},
+                                 comments={"count": (d.get("comments") or {}).get("count")}))
+
+
+def board_ticket(ticket):
+    """A card's ticket as the board's tile needs it: the details without the description."""
+    if not isinstance(ticket, dict) or not isinstance(ticket.get("details"), dict):
+        return ticket
+    return dict(ticket, details={k: v for k, v in ticket["details"].items() if k != "body"})
+
+
+def cloned(progress, event):
+    """A clone's progress line ({phase, percent, message}) as the start's: its percent, and its words."""
+    if event.get("message"):
+        progress.output(tail=[str(event["message"])[:300]])
+    if isinstance(event.get("percent"), (int, float)):
+        progress.count(int(event["percent"]), 100, "percent")
+
+
+class Api:
+    def __init__(self, flow_cmd, work_dir, token, version, port=None, env=None, browser_dir=None, settings=None,
+                 config_dir=None):
+        """`flow_cmd` is the argv that runs this flow ([python, bin/flow]); `env` adds variables to every command;
+        `browser_dir` holds the agent browser's profile and state; `settings()` gives flow's settings as they are now
+        (clones_dir, cache_dir...) and `config_dir` is the private folder, for New card's repository picker."""
+        self.flow_cmd = list(flow_cmd)
+        self.work = Path(work_dir).resolve() if Path(work_dir).exists() else Path(work_dir)
+        self.token = token
+        self.version = version
+        self.port = port
+        self.env = dict(env or {})
+        self._cache = {}
+        self._flights = {}
+        # The base fetches in flight, by card, and when each repository's base was last fetched (base_fetch_later).
+        self._fetching = set()
+        self._fetched = {}
+        self._retiring = set()
+        self._lock = threading.Lock()
+        self.browser_dir = Path(browser_dir) if browser_dir else None
+        self._browser_lock = threading.Lock()
+        self._stopping = set()
+        self.settings = settings or dict
+        self.config_dir = Path(config_dir) if config_dir else None
+        self._clones = {}
+        self._apps = None
+        self._queue_lock = threading.Lock()
+        self._queue_watch = None
+        # Try it's terminal: the command running for each card (try_run), so Stop can end it.
+        self._tries = {}
+        # The walkthrough written again by itself (doc_later): one card at a time on this machine.
+        self._doc_lock = threading.Lock()
+        self._doc_pid = None
+        # The behaviours proven by Flow itself (prove_later): one card's test pass at a time on this machine.
+        self._prove_pid = None
+        # A PR under review checked again by Flow itself after its author pushed (review_later): one card at a time.
+        self._review_pid = None
+        # Show it working asked while the card was busy (show_queue.json): kept per card, started once it is free.
+        self._show_lock = threading.Lock()
+        # The run each card's Show it working started, which holds the card from the start (its lock comes a moment
+        # later, once the command is up).
+        self._show_pids = {}
+        # What each such run reruns (test_covers): a set of scenario ids, or "all".
+        self._test_runs = {}
+
+    # ---------------------------------------------------------------------------------------- checks
+
+    def allowed(self, headers):
+        """Whether a request carries the token and a loopback Host."""
+        return loopback_host(headers) and bearer_ok(headers, self.token)
+
+    def page_key(self):
+        """A key that opens the pages for PAGE_KEY_TTL seconds: add ?k=<key> to a page's URL."""
+        key = page_key(self.token)
+        return {"key": key, "param": "k", "expires": int(key.split(".")[0])}
+
+    # ---------------------------------------------------------------------------------------- helpers
+
+    def task_dir(self, name):
+        if not TASK_NAME.match(name or ""):
+            raise ApiError(404, "no such task")
+        d = (self.work / name)
+        if d.resolve().parent != self.work.resolve() or not (d / "state.json").is_file():
+            raise ApiError(404, "no such task")
+        return d
+
+    def task_state(self, d):
+        try:
+            return json.loads((d / "state.json").read_text())
+        except (OSError, ValueError):
+            raise ApiError(500, "state.json of %s cannot be read" % d.name)
+
+    def worktree(self, d):
+        wt = self.task_state(d).get("worktree") or ""
+        if not wt or not Path(wt).is_dir():
+            raise ApiError(409, "the task's worktree %s no longer exists" % (wt or "(none)"))
+        return wt
+
+    def command_env(self, task=None):
+        env = dict(os.environ, **self.env)
+        env["FLOW_SETUP"] = "0"
+        # The app's Behaviour view is the walkthrough, so the runs it starts write one (`run_doc`, off in a terminal).
+        env.setdefault("FLOW_RUN_DOC", "1")
+        # Their output goes to `.app-logs` files, which stay empty until exit when Python buffers it.
+        env.setdefault("PYTHONUNBUFFERED", "1")
+        live = self.browser_status()
+        if live["running"]:
+            env.update({"FLOW_BROWSER": "cdp-local", "FLOW_CDP_ENDPOINT": live["endpoint"]})
+        if task:
+            env["FLOW_APP_TASK"] = task
+        return env
+
+    def flow(self, args, cwd, task=None, timeout=120):
+        r = subprocess.run(self.flow_cmd + list(args), cwd=str(cwd), env=self.command_env(task), capture_output=True,
+                           text=True, timeout=timeout)
+        return r
+
+    def flow_json(self, args, cwd, task=None, timeout=120):
+        r = self.flow(args, cwd, task, timeout)
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise ApiError(500, "flow %s failed: %s" % (" ".join(args), (r.stderr or r.stdout).strip()[-500:]))
+
+    def single_flight(self, key, compute):
+        """compute() once for every caller asking for `key` at the same time: one that arrives while it runs waits and
+        gets the same value (or the same error). The app's polls ask for the same card, PR and machine many times at
+        once, and each answer can take seconds under load; without this every one of them ran its own `flow doctor`,
+        `flow status` or `gh pr view`, which made the load worse."""
+        with self._lock:
+            flight = self._flights.get(key)
+            leader = flight is None
+            if leader:
+                flight = self._flights[key] = {"done": threading.Event()}
+        if not leader:
+            flight["done"].wait()
+            if "error" in flight:
+                raise flight["error"]
+            return flight["value"]
+        try:
+            flight["value"] = compute()
+        except BaseException as e:
+            flight["error"] = e
+            raise
+        finally:
+            with self._lock:
+                self._flights.pop(key, None)
+            flight["done"].set()
+        return flight["value"]
+
+    def cached(self, key, stamp, compute, max_age):
+        """compute()'s value for `key`, kept `max_age` seconds while `stamp` stays the same, and built once for
+        callers that ask at the same time (single_flight)."""
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit and hit[0] == stamp and time.time() - hit[1] < max_age:
+                return hit[2]
+
+        def build():
+            value = compute()
+            with self._lock:
+                self._cache[key] = (stamp, time.time(), value)
+            return value
+        return self.single_flight(("cached", key, repr(stamp)), build)
+
+    def stamp(self, d):
+        """What a task's status is built from, as it is now: every file in the task folder (its mtime and size), each
+        lock with whether its holder still runs, and each of the card's worktrees (tree_stamp). Reading it takes
+        milliseconds; `flow status` takes a second or more."""
+        parts = []
+        try:
+            entries = sorted(os.scandir(str(d)), key=lambda e: e.name)
+        except OSError:
+            entries = []
+        for e in entries:
+            try:
+                # progress.json changes every few seconds while a command runs; status() reads it fresh instead.
+                if e.is_file() and e.name != "progress.json":
+                    st = e.stat()
+                    parts.append((e.name, st.st_mtime_ns, st.st_size))
+            except OSError:
+                pass
+        for lock in sorted(d.glob(".lock*")):
+            try:
+                text = lock.read_text()
+            except OSError:
+                continue
+            parts.append((lock.name, text, pid_alive(text.split()[0] if text.split() else "")))
+        state = self.task_state(d)
+        trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or [] if isinstance(l, dict)]
+        return tuple(parts) + tuple(tree_stamp(wt) for wt in trees if wt)
+
+    # ---------------------------------------------------------------------------------------- reads
+
+    def machine(self):
+        def doctor():
+            r = subprocess.run(self.flow_cmd + ["doctor", "--json", "--offline"], env=self.command_env(),
+                               capture_output=True, text=True, timeout=120)
+            try:
+                return json.loads(r.stdout)
+            except ValueError:
+                return [{"level": "fail", "area": "flow", "message": "flow doctor failed: %s"
+                         % (r.stderr or r.stdout).strip()[-300:]}]
+        items = self.cached("doctor", None, doctor, DOCTOR_MAX_AGE)
+        return {"version": self.version, "work_dir": str(self.work), "flow": self.flow_cmd[-1],
+                "doctor": items, "ready": not any(i.get("level") == "fail" for i in items)}
+
+    def lanes(self, patch=None, repos=()):
+        """GET /api/machine/lanes?repo=owner/name...: the Review lanes page (`flow lanes --json`, lib/flowlanes.py);
+        POST with one change ({"preset"|"on"|"inherit"|"add"|"edit"|"remove", "scope"}) makes it first (`flow lanes
+        set`). A refusal is a 400 with what is wrong."""
+        if patch is not None and not isinstance(patch, dict):
+            raise ApiError(400, "send one change, such as {\"preset\": \"quick\", \"scope\": \"default\"}")
+        argv = ["lanes"] + (["set", json.dumps(patch)] if patch is not None else []) + ["--json"]
+        for r in repos:
+            if isinstance(r, str) and re.match(r"^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$", r):
+                argv += ["--repo", r]
+        r = subprocess.run(self.flow_cmd + argv, env=self.command_env(), capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise ApiError(400 if r.returncode == 2 else 500,
+                           (r.stderr or r.stdout).strip().replace("flow lanes set: ", "")[-300:] or "flow lanes failed")
+        try:
+            view = json.loads(r.stdout)
+        except ValueError:
+            raise ApiError(500, "flow lanes answered in an unexpected form")
+        if not isinstance(view, dict) or "lanes" not in view:
+            raise ApiError(500, "flow lanes answered in an unexpected form")
+        return view
+
+    def models(self, patch=None):
+        """GET /api/machine/models: the Models page (`flow models --json`, lib/flowrunners.py view); POST with
+        {"roles": {...}, "tools": [...]} changes this machine's choice first (`flow models set`)."""
+        if patch is not None and not isinstance(patch, dict):
+            raise ApiError(400, "send {\"roles\": {...}, \"tools\": [...]}")
+        argv = ["models"] + (["set", json.dumps(patch)] if patch is not None else []) + ["--json"]
+        r = subprocess.run(self.flow_cmd + argv, env=self.command_env(), capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            raise ApiError(400 if r.returncode == 2 else 500,
+                           (r.stderr or r.stdout).strip().replace("flow models set: ", "")[-300:] or "flow models failed")
+        if patch is not None:
+            # The checks follow the tools the person uses: doctor's next answer is asked again.
+            with self._lock:
+                self._cache.pop("doctor", None)
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise ApiError(500, "flow models answered in an unexpected form")
+
+    # ---------------------------------------------------------------------------------------- repair with Claude
+
+    def repair_dir(self):
+        """Where `flow fix --turn` keeps the app's repair conversation (bin/flow REPAIR_FOLDER)."""
+        return self.work / ".repair"
+
+    def repair(self):
+        """GET /api/machine/repair: Repair with Claude so far: its session, every line of its transcript, the backup
+        its first turn made of the private folder, and whether Undo put it back."""
+        d = self.repair_dir()
+        try:
+            state = json.loads((d / "repair.json").read_text())
+        except (OSError, ValueError):
+            state = {}
+        sid = state.get("session_id")
+        return {"kind": "repair", "session": sid, "status": state.get("status"), "backup": state.get("backup"),
+                "undone": state.get("undone"), "lines": self.transcript(d, "repair", sid) if sid else []}
+
+    def repair_route(self, method, rest, body):
+        """/api/machine/repair[/turn|/stop|/done|/undo|/attachments]: `flow fix` as a conversation (Repair with Claude
+        on This Mac or another machine's page). Its turns stream as a card's do; done runs `flow doctor` again; undo
+        is `flow fix --undo`, only for the backup this repair made. Nothing here signs in or reaches another machine."""
+        d = self.repair_dir()
+        cwd = self.work if self.work.is_dir() else Path.home()
+        busy = [h for h in self.lock_holders(d) if h["lock"] == ".lock-repair"] if d.is_dir() else []
+        if method == "GET" and not rest:
+            return 200, self.repair()
+        if method == "POST" and rest == ["stop"]:
+            return 200, self.stop_turn(d, ".lock-repair", "fix")
+        if method == "POST" and rest == ["attachments"]:
+            d.mkdir(parents=True, exist_ok=True)
+            return 200, self.attach_to(d, body)
+        if method != "POST" or rest not in (["turn"], ["done"], ["undo"]):
+            raise ApiError(404, "no such route")
+        if busy:
+            raise ApiError(409, "a turn of the repair is already running (pid %d)" % busy[0]["pid"])
+        with self._lock:
+            self._cache.pop("doctor", None)
+        if rest == ["turn"]:
+            attached = self.turn_attachments(d, body) if d.is_dir() else []
+            msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
+            args = ["fix", "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached
+            return 200, self.stream(args, cwd, None, self.app_log(d, "repair-turn"), [msg])
+        if rest == ["done"]:
+            return 200, self.stream(["fix", "--done"], cwd, None, self.app_log(d, "repair-done"))
+        backup = self.repair().get("backup")
+        if not backup:
+            raise ApiError(409, "this repair has not changed anything to undo")
+        r = self.flow(["fix", "--undo", "--json", "--if-latest", backup], cwd)
+        if r.returncode != 0:
+            why = (r.stderr or r.stdout).strip().splitlines()
+            raise ApiError(409, (why[-1] if why else "flow fix --undo failed").replace("flow fix: ", "", 1)[-500:])
+        try:
+            return 200, json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow fix --undo printed no JSON: %s" % r.stdout[-300:])
+
+    # ---------------------------------------------------------------------------------------- chats
+    # More chats on a card beside its main one, and chats about repositories before there is a card (lib/flowchats.py,
+    # design.md section 37). Lists and transcripts are read from the files; everything that changes a chat runs `flow
+    # chat` or `flow repo-chat`, as the other conversations do.
+
+    def flow_out(self, args, cwd, task=None, timeout=120, code=400):
+        """The JSON object the last line of `flow ARGS` printed; its error as an ApiError (`code`) when it failed."""
+        r = self.flow(args, cwd, task, timeout)
+        if r.returncode != 0:
+            why = (r.stderr or r.stdout).strip().splitlines()
+            raise ApiError(404 if why and "no chat" in why[-1] else code,
+                           (why[-1] if why else "flow %s failed" % args[0]).replace("flow: ", "", 1)[-500:])
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow %s printed no JSON: %s" % (args[0], r.stdout[-300:]))
+
+    def card_chat(self, d, cid):
+        import flowchats
+        try:
+            return flowchats.card_get(d, cid)
+        except flowchats.ChatError as e:
+            raise ApiError(e.code, str(e), e.reason)
+
+    def card_chats_route(self, method, name, rest, body):
+        """/api/tasks/<task>/chats[/<id>[/turn|/stop|/done|/rename|/close|/reopen]]: the card's other chats."""
+        import flowchats
+        d = self.task_dir(name)
+        if not rest and method == "GET":
+            return 200, {"chats": flowchats.card_list(d)}
+        if not rest and method == "POST":
+            title = (body or {}).get("title")
+            if title is not None and (not isinstance(title, str) or not title.strip()):
+                raise ApiError(400, "title is text")
+            return 201, self.flow_out(["chat", "--new", "--json"] + (["--title=" + title] if title else []),
+                                      self.worktree(d), name)
+        cid = rest[0]
+        chat = self.card_chat(d, cid)
+        if len(rest) == 1 and method == "GET":
+            return 200, {"chat": flowchats.card_public(d, chat), "lines": flowchats.lines(d, chat.get("session_id"))}
+        if len(rest) != 2 or method != "POST":
+            raise ApiError(404, "no such endpoint")
+        what = rest[1]
+        lock = flowchats.CARD_TURN_LOCK % cid
+        if what == "stop":
+            return 200, self.stop_turn(d, lock, "chat")
+        if what in ("rename", "close", "reopen"):
+            title = (body or {}).get("title")
+            if what == "rename" and (not isinstance(title, str) or not title.strip()):
+                raise ApiError(400, "rename takes {title}")
+            return 200, self.flow_out(["chat", cid, "--json"] + (["--rename=" + title] if what == "rename"
+                                                                 else ["--" + what]), self.worktree(d), name)
+        if what not in ("turn", "done"):
+            raise ApiError(404, "no such endpoint")
+        wt = self.worktree(d)
+        if [h for h in self.lock_holders(d) if h["lock"] == lock]:
+            raise ApiError(409, "this chat is already working; wait for it, or stop it", "busy")
+        if what == "turn" and chat.get("closed"):
+            raise ApiError(409, "this chat is closed; reopen it to carry on", "closed")
+        # A turn that may edit takes the discussion's lock: one at a time on a card, whichever chat it is.
+        if what == "done" or self.chat_can_edit(name):
+            busy = [h for h in self.lock_holders(d) if h["lock"] == SESSIONS["discuss"]]
+            if busy:
+                raise ApiError(409, "another chat on this change is working; try again when it finishes", "busy")
+        if what == "done":
+            return 200, self.stream(["chat", cid, "--done"], wt, name, self.app_log(d, "chat-done"))
+        attached = self.turn_attachments(d, body)
+        msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
+        args = ["chat", cid, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) \
+            + attached
+        return 200, self.stream(args, wt, name, self.app_log(d, "chat-turn"), [msg])
+
+    def chat_can_edit(self, name):
+        """Whether a chat on the card may edit now: the person's own change with its plan approved and not open to
+        change (bin/flow chat_powers), from the card's status as the app last saw it."""
+        try:
+            s = self.status(name)
+        except ApiError:
+            return False
+        return ((s.get("task") or {}).get("kind") or "build") == "build" \
+            and bool((s.get("plan") or {}).get("approved")) and not (s.get("replan") or {}).get("open")
+
+    def repo_chat_dir(self, cid):
+        import flowchats
+        try:
+            d = flowchats.repo_folder(self.work, cid)
+            flowchats.repo_load(self.work, cid)
+        except flowchats.ChatError as e:
+            raise ApiError(e.code, str(e), e.reason)
+        return d
+
+    def repo_chat_cwd(self):
+        return self.work if self.work.is_dir() else Path.home()
+
+    def repo_chats_route(self, method, rest, body):
+        """/api/chats[/<id>[/turn|/stop|/attachments|/brief|/proposal/dismiss|/build|/rename|/close|/reopen]]: chats
+        about one to three repositories before there is a card."""
+        import flowchats
+        cwd = self.repo_chat_cwd()
+        if not rest and method == "GET":
+            return 200, {"chats": flowchats.repo_list(self.work)}
+        if not rest and method == "POST":
+            repos = (body or {}).get("repos")
+            if not isinstance(repos, list) or not 1 <= len(repos) <= flowchats.REPO_MAX:
+                raise ApiError(400, "repos lists 1 to %d repositories, each {repo} or {github}" % flowchats.REPO_MAX,
+                               "bad_repo")
+            args = ["repo-chat", "--new", "--json"]
+            for item in repos:
+                if isinstance(item, dict) and isinstance(item.get("repo"), str) and os.path.isabs(item["repo"]) \
+                        and item.get("github") is None:
+                    args.append("--repo=" + item["repo"])
+                elif isinstance(item, dict) and isinstance(item.get("github"), str) and item["github"].strip() \
+                        and item.get("repo") is None:
+                    args.append("--github=" + item["github"].strip())
+                else:
+                    raise ApiError(400, "each repository is {repo} (a checkout's absolute path) or {github} "
+                                        "(owner/name or its URL)", "bad_repo")
+            title = (body or {}).get("title")
+            if isinstance(title, str) and title.strip():
+                args += ["--title=" + title]
+            return 201, self.flow_out(args, cwd)
+        cid = rest[0]
+        d = self.repo_chat_dir(cid)
+        running = [h for h in self.lock_holders(d) if h["lock"] == flowchats.REPO_TURN_LOCK]
+        if len(rest) == 1 and method == "GET":
+            chat = flowchats.repo_load(self.work, cid)
+            return 200, {"chat": flowchats.repo_public(self.work, chat),
+                         "lines": flowchats.lines(d, chat.get("session_id"))}
+        if len(rest) == 1 and method == "DELETE":
+            if running:
+                raise ApiError(409, "this chat is working; stop it first, then delete it", "busy")
+            return 200, self.flow_out(["repo-chat", cid, "--delete", "--json"], cwd)
+        what = "/".join(rest[1:])
+        if method != "POST":
+            raise ApiError(404, "no such endpoint")
+        if what == "stop":
+            return 200, self.stop_turn(d, flowchats.REPO_TURN_LOCK, "repo-chat")
+        if what == "attachments":
+            return 201, self.attach_to(d, body)
+        if what == "brief":
+            return 200, self.flow_out(["repo-chat", cid, "--brief", "--json"], cwd, timeout=300, code=409)
+        if what in ("proposal/dismiss", "close", "reopen", "rename"):
+            title = (body or {}).get("title")
+            if what == "rename" and (not isinstance(title, str) or not title.strip()):
+                raise ApiError(400, "rename takes {title}")
+            flag = {"proposal/dismiss": ["--dismiss"], "close": ["--close"], "reopen": ["--reopen"],
+                    "rename": ["--rename=%s" % title]}[what]
+            return 200, self.flow_out(["repo-chat", cid, "--json"] + flag, cwd)
+        if what == "build":
+            return 200, self.repo_chat_build(cid, d, body)
+        if what != "turn":
+            raise ApiError(404, "no such endpoint")
+        if running:
+            raise ApiError(409, "this chat is already working; wait for it, or stop it", "busy")
+        if flowchats.repo_load(self.work, cid).get("closed"):
+            raise ApiError(409, "this chat is closed; reopen it to carry on", "closed")
+        attached = self.turn_attachments(d, body)
+        msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
+        args = ["repo-chat", cid, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) \
+            + attached
+        return 200, self.stream(args, cwd, None, self.app_log(d, "chat-turn"), [msg])
+
+    def repo_chat_build(self, cid, d, body):
+        """POST /api/chats/<id>/build {title, notes, base?}: the chat becomes a build card exactly as New change makes
+        one (create_card, with the chat's repositories and the notes), its first planning turn told to start from the
+        chat's transcript. The same stream as POST /api/cards; at card_ready the chat lists the card and its proposal
+        clears."""
+        import flowchats
+        import flowtickets
+        body = body or {}
+        title, notes, base = body.get("title"), body.get("notes"), body.get("base")
+        if not isinstance(title, str) or not 0 < len(" ".join(title.split())) <= flowtickets.CARD_TITLE_MAX:
+            raise ApiError(400, "title is text of 1 to %d characters" % flowtickets.CARD_TITLE_MAX)
+        if not isinstance(notes, str) or not notes.strip():
+            raise ApiError(400, "notes say what to build")
+        chat = flowchats.repo_load(self.work, cid)
+        repos = [{"repo": x["repo"]} if x.get("repo") and os.path.isdir(x["repo"]) else {"github": x.get("github")}
+                 for x in chat.get("repos") or []]
+        if not repos or any(r.get("github") is None and "repo" not in r for r in repos):
+            raise ApiError(409, "a repository of this chat is no longer on this machine", "bad_repo")
+        cwd = self.repo_chat_cwd()
+        card = dict({"repos": repos, "notes": notes, "title": title, "from_chat": cid},
+                    **({"base": base} if base is not None else {}))
+        lines = self.create_card(card)
+
+        def work(put):
+            for line in lines:
+                if line.get("type") == "flow" and line.get("event") == "card_ready" and line.get("task"):
+                    r = self.flow(["repo-chat", cid, "--built", line["task"], "--title=" + title, "--json"], cwd)
+                    if r.returncode != 0:
+                        put({"type": "flow", "event": "warning",
+                             "message": "the card was made, but the chat could not list it: %s"
+                                        % (r.stderr or r.stdout).strip()[-300:]})
+                put(line)
+        return self.background(work)
+
+
+    def capacity(self):
+        """`flow capacity --json`, kept CAPACITY_MAX_AGE seconds so a board polling several machines stays cheap."""
+        return self.cached("capacity", None, lambda: self.flow_json(["capacity", "--json"], self.work if self.work.is_dir()
+                                                                    else Path.home(), timeout=120), CAPACITY_MAX_AGE)
+
+    def pr_lookup(self, name, force=False):
+        """The task's PR as GitHub has it now (lib/flowgithub.py pr_details in its worktree), cached in the task folder's
+        .pr.json for PR_MAX_AGE seconds, "no PR" and a failed lookup included: {at, target, pr (gh's url, number,
+        title, state, isDraft, headRefOid), details (normalised), error ({reason, message}) or null}. A failed lookup
+        keeps the PR last seen. The cache is looked up again sooner when `flow pr` opens or pushes to the PR (the
+        target or the pr stage's time changes). `flow status --json` reads the cache and stays offline. Callers that
+        ask at the same time share one lookup (single_flight): every poll of the card reads its status."""
+        return self.single_flight(("pr-lookup", name, bool(force)), lambda: self.pr_lookup_now(name, force))
+
+    def pr_lookup_now(self, name, force):
+        import flowgithub
+        d = self.task_dir(name)
+        path = d / PR_CACHE
+        try:
+            cached = json.loads(path.read_text())
+        except (OSError, ValueError):
+            cached = None
+        state = self.task_state(d)
+        flow_pr = (state.get("stages") or {}).get("pr") or {}
+        target = (flow_pr.get("url") if flow_pr.get("status") == "done" else None) or \
+            ((state.get("review") or {}).get("pr") or {}).get("url") or state.get("branch")
+        if cached and not force and time.time() - cached.get("at", 0) < PR_MAX_AGE \
+                and cached.get("target") == target and cached.get("pr_at") == flow_pr.get("at"):
+            return cached
+        wt = state.get("worktree") or ""
+        if not Path(wt).is_dir():
+            # A card whose worktree its cleanup removed: its PR is still looked up by URL until the card is done.
+            import flowdone
+            done = flowdone.load(d) or {}
+            if not (target or "").startswith("https://github.com/") or (done.get("finished") and not force):
+                return cached
+            wt = None
+        value = {"at": time.time(), "target": target, "pr_at": flow_pr.get("at"), "pr": None, "details": None,
+                 "error": None}
+        try:
+            found = flowgithub.pr_details(wt, target)
+        except flowgithub.GitHubError as e:
+            value["error"] = e.describe()
+            if e.reason != "no_pr" and cached and cached.get("target") == target:
+                value.update(pr=cached.get("pr"), details=cached.get("details"))
+        except (OSError, ValueError) as e:
+            value["error"] = {"reason": "gh_failed", "message": str(e)}
+        else:
+            value.update(details=found, pr={"url": found["url"], "number": found["number"], "title": found["title"],
+                                            "state": (found["state"] or "").upper().replace("DRAFT", "OPEN"),
+                                            "isDraft": found["draft"], "headRefOid": found["head_sha"]})
+        # A review whose comments are up: the commits since and the author's replies, for the reviewer's next round
+        # (`flow status --json` followup.since). Kept from the last lookup when GitHub cannot tell now.
+        review = state.get("review") or {}
+        rp = review.get("pr") or {}
+        # Also once the PR's head moved past the code last gone through: the new commits' dates say when the author
+        # last pushed (lib/flowautoreview.py pushed_at).
+        done = (review.get("followup") or {}).get("rounds") or []
+        seen = (done[-1].get("to") if isinstance(done[-1], dict) else None) if done else review.get("head")
+        head = (value.get("pr") or {}).get("headRefOid")
+        moved = bool(seen and head and head != seen)
+        if (review.get("posted_comments") or moved) and rp.get("owner") and rp.get("number"):
+            rounds = flowgithub.review_rounds(rp["owner"], rp["repo"], rp["number"])
+            value["rounds"] = rounds if rounds is not None else (cached or {}).get("rounds")
+        tmp = path.with_name(PR_CACHE + ".tmp")
+        tmp.write_text(json.dumps(value) + "\n")
+        os.replace(str(tmp), str(path))
+        merge = (value.get("details") or {}).get("merge_commit")
+        # Merged or closed on GitHub, by anyone: the card is done, and flow cleans up after it (which keeps its record).
+        due = self.done_later(name)
+        if merge and merge != ((cached or {}).get("details") or {}).get("merge_commit") and not due:
+            # The PR merged since the last lookup: the card's record is kept again, now with its merge commit.
+            self.keep_record_later(name, wt)
+        return value
+
+    def base_fetch_later(self, name, d, s):
+        """Fetches the base branch of each of a build card's repositories in the background, on the PR lookup's quiet
+        cadence (lib/flowupdate.py FETCH_MAX_AGE), and once per repository however many cards share it. The card's
+        status then says how far behind its base it is and whether merging it would conflict, from what was fetched.
+        Never for a card that is planning, done, or merged or closed."""
+        import flowrepos
+        import flowupdate
+        try:
+            if ((s.get("task") or {}).get("kind") or "build") != "build" or s.get("phase") == "planning" \
+                    or s.get("done") or s.get("worktree_gone") \
+                    or str((s.get("pr") or {}).get("state") or "").upper() in ("MERGED", "CLOSED"):
+                return
+            repos = [r for r in (s.get("base") or {}).get("repos") or []
+                     if r.get("name") and r.get("base_ref") and r.get("worktree") and Path(r["worktree"]).is_dir()]
+            if not repos or not flowupdate.fetch_due(d, [r["name"] for r in repos]):
+                return
+            with self._lock:
+                if name in self._fetching:
+                    return
+                self._fetching.add(name)
+        except (OSError, ValueError, TypeError):
+            return
+
+        def run():
+            try:
+                for r in repos:
+                    key = (flowrepos.main_checkout(r["worktree"]) or r["worktree"], r["base_ref"])
+                    with self._lock:
+                        last = self._fetched.get(key)
+                        shared = last is not None and time.time() - last[0] < flowupdate.FETCH_MAX_AGE
+                        if not shared:
+                            self._fetched[key] = (time.time(), None)
+                    err = last[1] if shared else flowupdate.fetch(r["worktree"], r["base_ref"])
+                    if not shared:
+                        with self._lock:
+                            self._fetched[key] = (time.time(), err)
+                    flowupdate.fetched(d, r["name"], err)
+            except Exception as e:  # a fetch that fails is said on the card next time; it never stops the service
+                print("flow home: the base of %s was not fetched: %s" % (name, e), file=sys.stderr, flush=True)
+            finally:
+                with self._lock:
+                    self._fetching.discard(name)
+                self.forget_status(name)
+        threading.Thread(target=run, daemon=True).start()
+
+    def done_later(self, name):
+        """Starts `flow done` detached for a card whose PRs are all merged or closed (lib/flowdone.py auto_due), once:
+        not while a flow command runs for it, nor again after it was reopened for the same state. True when it
+        started."""
+        import flowdone
+        d = self.task_dir(name)
+        try:
+            if not flowdone.auto_due(d, self.task_state(d)) or self.lock_holders(d):
+                return False
+        except (OSError, ValueError):
+            return False
+        logs = self.work / ".app-logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        with open(str(logs / ("done-%s-%s.log" % (name, time.strftime("%Y%m%d-%H%M%S")))), "w") as out:
+            proc = subprocess.Popen(self.flow_cmd + ["done", name, "--json"], cwd=str(self.work),
+                                    env=self.command_env(name), stdin=subprocess.DEVNULL, stdout=out,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        threading.Thread(target=proc.wait, daemon=True).start()
+        print("flow home: %s is merged or closed on GitHub; cleaning up after it (pid %d)" % (name, proc.pid),
+              file=sys.stderr, flush=True)
+        return True
+
+    def done_status(self, d):
+        """The status of a card whose cleanup removed its worktree: the one kept when it was cleaned up
+        (lib/flowdone.py SNAPSHOT), with its cleanup and its PR's state as they are now. None for any other card."""
+        import flowdone
+        wt = self.task_state(d).get("worktree") or ""
+        if wt and Path(wt).is_dir():
+            return None
+        snap = flowdone.read_json(d / flowdone.SNAPSHOT)
+        if not isinstance(snap, dict) or not snap.get("task"):
+            return None
+        out = dict(snap, done=flowdone.view(d), running=[], working=None, worktree_gone=True)
+        cached = flowdone.read_json(d / PR_CACHE, {}) or {}
+        details = cached.get("details") if isinstance(cached.get("details"), dict) else {}
+        if isinstance(out.get("pr"), dict) and details.get("url") and details.get("url") == out["pr"].get("url"):
+            out["pr"] = dict(out["pr"], state=details.get("state") or out["pr"].get("state"))
+        return out
+
+    def restore_if_reopened(self, name):
+        """A reopened card's worktrees come back when work starts on it (lib/flowdone.py restore)."""
+        import flowdone
+        d = self.task_dir(name)
+        if not flowdone.needs_restore(d):
+            return
+        try:
+            flowdone.restore(d)
+        except flowdone.DoneError as e:
+            raise ApiError(409, "could not bring the worktree back: %s" % e, e.reason or "restore_failed")
+        self.forget_status(name)
+
+    def busy_for_done(self, d):
+        busy = self.lock_holders(d)
+        if busy:
+            raise ApiError(409, "flow %s (pid %d) is running for this card; stop it first" % (
+                busy[0]["command"], busy[0]["pid"]), "busy")
+
+    def merge_check(self, name, fresh=False):
+        """GET /api/tasks/<t>/merge[?fresh=1]: whether the card's PRs can be merged now, by the person, as GitHub has
+        them (lib/flowmerge.py readiness): {ready, why, can_merge, method, methods, prs}, kept 20 seconds."""
+        import flowdone
+        import flowmerge
+        d = self.task_dir(name)
+        prs = flowdone.card_prs(d, self.task_state(d))
+        return self.cached(("merge", name), None, lambda: flowmerge.readiness(prs), 0 if fresh else 20)
+
+    def merge(self, name, body):
+        """POST /api/tasks/<t>/merge {method?}: the person confirmed; `flow merge --yes` merges the card's PRs with
+        their gh and then cleans up after the card (`flow done`), as one stream: `merging`/`merged` per PR, the
+        cleanup's `progress` lines, `done`, then `exit`."""
+        method = (body or {}).get("method")
+        if method is not None and method not in ("squash", "merge", "rebase"):
+            raise ApiError(400, "method is squash, merge or rebase")
+        d = self.task_dir(name)
+        self.busy_for_done(d)
+        with self._lock:
+            self._cache.pop(("merge", name), None)
+        args = ["merge", name, "--yes", "--json"] + (["--method", method] if method else [])
+        return self.stream(args, self.work, name, self.work / ".app-logs" / ("merge-%s-%s.log" % (
+            name, time.strftime("%Y%m%d-%H%M%S"))))
+
+    def done(self, name, body):
+        """POST /api/tasks/<t>/done {force?}: the person marks the card done (or deletes a kept worktree anyway):
+        `flow done` as a stream of `progress` lines, then `done` and `exit`."""
+        d = self.task_dir(name)
+        self.busy_for_done(d)
+        args = ["done", name, "--json"] + (["--force"] if (body or {}).get("force") else [])
+        return self.stream(args, self.work, name, self.work / ".app-logs" / ("done-%s-%s.log" % (
+            name, time.strftime("%Y%m%d-%H%M%S"))))
+
+    def reopen(self, name):
+        """POST /api/tasks/<t>/reopen: out of Done; its worktrees come back when work starts on it."""
+        d = self.task_dir(name)
+        r = self.flow(["reopen", name, "--later", "--json"], self.work, name)
+        if r.returncode != 0:
+            why = (r.stderr or r.stdout).strip().splitlines()
+            raise ApiError(409, (why[-1] if why else "flow reopen failed").replace("flow: ", "", 1)[-500:], "reopen")
+        self.forget_status(name)
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow reopen printed no JSON: %s" % r.stdout[-300:])
+
+    def done_browser(self, name, body):
+        """POST /api/tasks/<t>/done/browser {stack, slot}: the app cleared the browser pane's profile for a slot
+        this card gave back."""
+        import flowdone
+        body = body or {}
+        if not isinstance(body.get("stack"), str) or body.get("slot") is None:
+            raise ApiError(400, "name the slot's stack and number")
+        return flowdone.browser_cleared(self.task_dir(name), body["stack"], body["slot"])
+
+    def keep_record_later(self, name, wt):
+        """Starts `flow record --save` detached in the task's worktree, which keeps the card's record in the store."""
+        logs = self.task_dir(name) / "logs"
+        logs.mkdir(exist_ok=True)
+        with open(str(logs / ("app-record-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "w") as out:
+            proc = subprocess.Popen(self.flow_cmd + ["record", "--save"], cwd=wt, env=self.command_env(name),
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        threading.Thread(target=proc.wait, daemon=True).start()
+
+    def ticket_lookup(self, name, force=False):
+        """The task's ticket as its tracker has it now (the source's details()), cached in the task folder's
+        .ticket.json for TICKET_MAX_AGE seconds, a failed reading included: {at, key, ticket, error}. A failed
+        reading keeps the ticket last read. None for a task without a ticket from a source. Callers that ask at the
+        same time share one reading."""
+        return self.single_flight(("ticket-lookup", name, bool(force)), lambda: self.ticket_lookup_now(name, force))
+
+    def ticket_lookup_now(self, name, force):
+        import flowtickets
+        d = self.task_dir(name)
+        info = self.task_state(d).get("ticket_info") or {}
+        if not info.get("key") or not info.get("source"):
+            return None
+        path = d / TICKET_CACHE
+        try:
+            cached = json.loads(path.read_text())
+        except (OSError, ValueError):
+            cached = None
+        if cached and cached.get("key") == info["key"] and not force \
+                and time.time() - cached.get("at", 0) < TICKET_MAX_AGE:
+            return cached
+        value = {"at": time.time(), "key": info["key"], "ticket": None, "error": None}
+        try:
+            source = flowtickets.source(info["source"])
+            value["ticket"] = source.details(info["key"])
+        except flowtickets.TicketError as e:
+            value["error"] = {"reason": e.reason, "message": str(e)}
+            if cached and cached.get("key") == info["key"]:
+                value["ticket"] = cached.get("ticket")
+        tmp = path.with_name(TICKET_CACHE + ".tmp")
+        tmp.write_text(json.dumps(value) + "\n")
+        os.replace(str(tmp), str(path))
+        with self._lock:
+            if value["ticket"]:
+                self._cache[("ticket", info["source"], info["key"])] = (time.time(), value["ticket"])
+        return value
+
+    def pr(self, repo, pr):
+        """GET /api/pr?repo=&pr=: a PR as GitHub has it now, for a review card before its task exists: {pr: the
+        normalised PR (lib/flowgithub.py pr_details) or null, error: {reason, message...} or null}, kept a minute.
+        `repo` is a checkout's path or owner/name (or nothing when `pr` is a PR URL)."""
+        import flowgithub
+        if not pr and not repo:
+            raise ApiError(400, "give the PR as ?pr=<number, URL or branch>, with ?repo= unless it is a URL", "bad_repo")
+
+        def look():
+            try:
+                return {"pr": flowgithub.pr_details(repo or None, pr or None), "error": None}
+            except flowgithub.GitHubError as e:
+                if e.reason == "bad_repo":
+                    raise ApiError(400, str(e), e.reason)
+                return {"pr": None, "error": e.describe()}
+        return self.cached(("pr", repo, pr), None, look, PR_DETAILS_MAX_AGE)
+
+    def walkthrough(self, name):
+        """GET /api/tasks/<t>/walkthrough: {walkthrough: status's {json, html, generated, diff, fresh, code_fresh,
+        commits_since, repos_commits_since}, data: the walkthrough's data (story, overview, sections, chapters, tests,
+        items...)}; 404 before one is written. A walkthrough written before `items` gets them here."""
+        import flowitems
+        d = self.task_dir(name)
+        try:
+            data = json.loads((d / "walkthrough.json").read_text())
+        except (OSError, ValueError):
+            raise ApiError(404, "this task has no walkthrough yet", "no_walkthrough")
+        if isinstance(data, dict) and "items" not in data:
+            data["items"] = flowitems.listing(data)
+        return {"walkthrough": self.status(name).get("walkthrough"), "data": data}
+
+    def refresh_ticket(self, name):
+        self.ticket_lookup(name, force=True)
+        return self.status(name, max_age=0).get("ticket")
+
+    def refresh_pr(self, name):
+        self.pr_lookup(name, force=True)
+        return self.status(name, max_age=0).get("pr")
+
+    def status(self, name, max_age=2):
+        d = self.task_dir(name)
+        for lookup in (self.pr_lookup, self.ticket_lookup):
+            try:
+                lookup(name)
+            except (OSError, ApiError):
+                pass
+        # A card its cleanup took the worktree from shows the status it had then (lib/flowdone.py).
+        gone = self.done_status(d)
+        if gone is not None:
+            return gone
+        wt = self.worktree(d)
+        # Built again only when something it is built from changed (stamp), or after STATUS_TRUST for what the stamp
+        # cannot see; max_age=0 always builds it.
+        s = self.cached(("status", name), self.stamp(d), lambda: self.status_now(d, wt, name),
+                        max(max_age, STATUS_TRUST) if max_age else 0)
+        if isinstance(s, dict) and "task" in s:
+            self.base_fetch_later(name, d, s)
+        if isinstance(s, dict) and "task" in s:
+            # How far along a running command is, read now: it moves between cached builds.
+            s = dict(s, working=flowprogress.read(d))
+            # Show it working and Test again clicked while something held the card: started here once nothing does,
+            # before anything Flow would start by itself.
+            waiting, started = self.queue_next(name, d)
+            if waiting["show"] or waiting["retest"] or waiting["all"] or started:
+                s = dict(s, test=dict(s.get("test") or {}, show_queue=waiting["show"],
+                                      **({"retest_queue": self.queue_view(waiting)}
+                                         if waiting["retest"] or waiting["all"] else {})))
+            if started:
+                return s
+            # What is not proven yet, tested by Flow itself once the code has settled (lib/flowautoprove.py); the
+            # walkthrough, which reads the tests, waits for it.
+            prove = self.prove_later(name, d, s)
+            if prove:
+                s = dict(s, test=dict(s.get("test") or {}, auto=prove))
+                # A step left for the person that Flow does itself is not asked of them (the card, the board).
+                if prove.get("doing"):
+                    import flowautoprove
+                    s = dict(s, needs_you=flowautoprove.without_doing(s.get("needs_you"), prove["doing"]))
+            # A review card's PR its author pushed to, checked again by Flow itself once it has been quiet
+            # (lib/flowautoreview.py); the walkthrough waits for it too, as the review or follow-up rewrites it.
+            again = self.review_later(name, d, s)
+            if again:
+                s = dict(s, followup=dict(s.get("followup") or {}, auto=again))
+            import flowautoreview
+            # The rows only read in the code, shown working in the app by Flow itself (lib/flowautoshow.py), after
+            # Flow's own test pass and a check of the author's new commits.
+            ahead = bool(prove and prove["state"] in ("due", "testing", "held")) or \
+                bool(again and again["state"] in flowautoreview.PENDING)
+            show = self.show_later(name, d, s, ahead)
+            if show:
+                s = dict(s, test=dict(s.get("test") or {}, auto_show=show))
+            hold = bool(prove and prove["state"] in ("due", "testing")) or \
+                bool(again and again["state"] in flowautoreview.PENDING) or \
+                bool(show and show["state"] in ("due", "capturing"))
+            # The walkthrough written again by itself once the code has settled (lib/flowautodoc.py).
+            auto = self.doc_later(name, d, s, hold=hold)
+            if auto:
+                s = dict(s, walkthrough=dict(s["walkthrough"], auto=auto))
+        return s
+
+    def doc_later(self, name, d, s, hold=False):
+        """Starts `flow doc` for a card whose walkthrough is stale once its code has been quiet for the settle window
+        and nothing else runs for it (lib/flowautodoc.py decide), one card at a time on this machine and once per
+        change. Returns what the card shows of it (decide's view), or None when Flow does not keep it up by itself.
+        `hold`: Flow's own test pass starts or runs now (prove_later), and the walkthrough comes after it. A test pass
+        Flow started by itself is not a change the walkthrough waits another window for."""
+        import flowautodoc
+        import flowautoprove
+        try:
+            if not flowautodoc.eligible(s):
+                return None
+            state = self.task_state(d)
+            trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or []
+                                               if isinstance(l, dict)]
+            import flowautoshow
+            skip = ("test",) if flowautoprove.was_auto(s, flowautoprove.load_tried(d)) or \
+                flowautoprove.was_auto(s, flowautoshow.load_tried(d)) else ()
+            # Reading the worktrees takes a few git calls: kept a little while, as the board asks every few seconds.
+            last = self.cached(("doc-last", name), json.dumps([s.get("stages") or [], skip], sort_keys=True),
+                               lambda: flowautodoc.last_change(s, trees, skip=skip), DOC_LAST_MAX_AGE)
+            settle = flowautodoc.settle_seconds(self.settings())
+            with self._doc_lock:
+                view = flowautodoc.decide(s, self.lock_holders(d), last, settle, time.time(),
+                                          flowautodoc.load_tried(d))
+                if view and view["state"] == "due" and hold:
+                    return dict(view, state="held")
+                if not view or view["state"] != "due":
+                    return view
+                if self._doc_pid and pid_alive(self._doc_pid):
+                    return dict(view, state="held")
+                started = self.start(name, "doc")
+                self._doc_pid = started["pid"]
+                flowautodoc.save_tried(d, last, started["pid"])
+            self.forget_status(name)
+            print("flow home: %s's walkthrough is out of date and its code has been quiet for %d s; writing it again "
+                  "(pid %d)" % (name, settle, started["pid"]), file=sys.stderr, flush=True)
+            return dict(view, state="writing")
+        except (ApiError, OSError, ValueError, subprocess.SubprocessError) as e:
+            print("flow home: the walkthrough of %s was not updated by itself: %s" % (name, e), file=sys.stderr,
+                  flush=True)
+            return None
+
+    def prove_later(self, name, d, s):
+        """Starts `flow test` for a card whose behaviours are not proven on the code as it is, once its code has been
+        quiet for the settle window and nothing else runs for it (lib/flowautoprove.py decide): --only their scenarios,
+        or a plain pass when one has no scenario yet. One card at a time on this machine, once per change. Returns what
+        the card shows of it (decide's view), or None when Flow does not prove this card by itself."""
+        import flowautodoc
+        import flowautoprove
+        try:
+            if not flowautoprove.eligible(s):
+                return None
+            state = self.task_state(d)
+            trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or []
+                                               if isinstance(l, dict)]
+            last = self.cached(("prove-last", name), json.dumps(s.get("stages") or [], sort_keys=True),
+                               lambda: flowautoprove.last_change(s, trees), DOC_LAST_MAX_AGE)
+            settle = flowautodoc.settle_seconds(self.settings())
+            with self._doc_lock:
+                tried = flowautoprove.load_tried(d)
+                view = flowautoprove.decide(s, self.lock_holders(d), last, settle, time.time(), tried, alive=pid_alive)
+                if not view or view["state"] != "due":
+                    return view
+                if self._prove_pid and pid_alive(self._prove_pid):
+                    return dict(view, state="held")
+                started = self.start(name, "test", flowautoprove.command_args(view))
+                self._prove_pid = started["pid"]
+                # A step Flow does itself on code it already tried is part of that try: the same change, and the
+                # steps it did before kept, so none is done twice.
+                same = tried if tried and last <= flowautoprove.tried_upto(s, tried) else None
+                flowautoprove.save_tried(d, max(last, same.get("change") or 0) if same else last, started["pid"],
+                                         view["behaviours"], doing=view.get("doing") or [], tried=same)
+            self.forget_status(name)
+            print("flow home: %s has %d behaviour%s not proven and its code has been quiet for %d s; testing %s (pid %d)"
+                  % (name, len(view["behaviours"]), "" if len(view["behaviours"]) == 1 else "s", settle,
+                     ", ".join(view["scenarios"]) if view["scenarios"] is not None else "with a full pass",
+                     started["pid"]), file=sys.stderr, flush=True)
+            return dict(view, state="testing")
+        except (ApiError, OSError, ValueError, subprocess.SubprocessError) as e:
+            print("flow home: %s's behaviours were not tested by themselves: %s" % (name, e), file=sys.stderr,
+                  flush=True)
+            return None
+
+    def show_later(self, name, d, s, ahead=False):
+        """Starts `flow test --show` for the rows of a card only read in the code, once its code has been quiet for the
+        settle window and nothing else runs or goes first for it (lib/flowautoshow.py decide; `ahead`: Flow's own test
+        pass or a check of the author's new commits is due or running). It shares Flow's own test pass's turn: one such
+        pass at a time on this machine, and what the person asked for (the card's queue) always first. Once per
+        change. Returns what the card shows of it (decide's view), or None when Flow does not do it on this card."""
+        import flowautodoc
+        import flowautoprove
+        import flowautoshow
+        try:
+            if not flowautoshow.eligible(s) or not self.may_run_code(name, d):
+                return None
+            state = self.task_state(d)
+            trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or []
+                                               if isinstance(l, dict)]
+            last = self.cached(("prove-last", name), json.dumps(s.get("stages") or [], sort_keys=True),
+                               lambda: flowautoprove.last_change(s, trees), DOC_LAST_MAX_AGE)
+            settle = flowautodoc.settle_seconds(self.settings())
+            with self._doc_lock:
+                waiting = self.queue_load(d)
+                ahead = ahead or bool(waiting["show"] or waiting["retest"] or waiting["all"])
+                view = flowautoshow.decide(s, self.lock_holders(d), last, settle, time.time(),
+                                           flowautoshow.load_tried(d), alive=pid_alive, ahead=ahead)
+                if not view or view["state"] != "due":
+                    return view
+                if (self._prove_pid and pid_alive(self._prove_pid)) or self.show_busy(name, d):
+                    return dict(view, state="held")
+                with self._show_lock:
+                    started = self.start(name, "test", flowautoshow.command_args(view))
+                    self.started_test(name, started, set())
+                self._prove_pid = started["pid"]
+                flowautoshow.save_tried(d, last, started["pid"], view["behaviours"])
+            self.forget_status(name)
+            print("flow home: %s has %d behaviour%s only read in the code and its code has been quiet for %d s; "
+                  "showing them in the app (pid %d)" % (name, len(view["behaviours"]),
+                                                        "" if len(view["behaviours"]) == 1 else "s", settle,
+                                                        started["pid"]), file=sys.stderr, flush=True)
+            return dict(view, state="capturing")
+        except (ApiError, OSError, ValueError, subprocess.SubprocessError) as e:
+            print("flow home: %s's rows read only in the code were not shown by themselves: %s" % (name, e),
+                  file=sys.stderr, flush=True)
+            return None
+
+    def review_later(self, name, d, s):
+        """Starts `flow followup` (your posted comments checked against the author's new commits) or `flow review` (a
+        fresh review of the new code) for a review card whose PR's author pushed, once the PR has been quiet for the
+        settle window and nothing else runs for the card (lib/flowautoreview.py decide). One card at a time on this
+        machine, once per head of the PR. Both only read GitHub. Returns what the card shows of it (decide's view), or
+        None when there is nothing for Flow to check by itself."""
+        import flowautodoc
+        import flowautoreview
+        try:
+            pinned = bool(((self.task_state(d).get("review") or {}).get("at")))
+            if not flowautoreview.eligible(s, pinned):
+                return None
+            try:
+                live = json.loads((d / PR_CACHE).read_text()).get("rounds")
+            except (OSError, ValueError, AttributeError):
+                live = None
+            settle = flowautodoc.settle_seconds(self.settings())
+            with self._doc_lock:
+                now = time.time()
+                record = flowautoreview.seen_at(d, flowautoreview.load(d), s["followup"]["head"], now)
+                last = flowautoreview.pushed_at(s, record["seen"]["at"])
+                view = flowautoreview.decide(s, self.lock_holders(d), last, settle, now, record.get("tried"),
+                                             alive=pid_alive, live=live if isinstance(live, dict) else None,
+                                             pinned=pinned)
+                if not view or view["state"] != "due":
+                    return view
+                if self._review_pid and pid_alive(self._review_pid):
+                    return dict(view, state="held")
+                started = self.start(name, view["command"])
+                self._review_pid = started["pid"]
+                flowautoreview.save_tried(d, record, view["head"], view["command"], started["pid"])
+            self.forget_status(name)
+            print("flow home: the author of %s's PR pushed and it has been quiet for %d s; running flow %s (pid %d)"
+                  % (name, settle, view["command"], started["pid"]), file=sys.stderr, flush=True)
+            return dict(view, state="reviewing")
+        except (ApiError, OSError, ValueError, subprocess.SubprocessError) as e:
+            print("flow home: %s's new commits were not checked by themselves: %s" % (name, e), file=sys.stderr,
+                  flush=True)
+            return None
+
+    def status_now(self, d, wt, name):
+        s = self.flow_json(["status", "--json"], wt, name)
+        import flowdone
+        s = dict(s, done=flowdone.view(d)) if isinstance(s, dict) else s
+        # The card's repositories, its own first, each with its PR (design.md section 20).
+        import flowmulti
+        try:
+            s = dict(s, repos=flowmulti.repos(d, self.task_state(d), pr=s.get("pr")))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return s
+        # Where the repositories meet, from the cross-repository review: the Behaviour view's cross-repo contracts.
+        found = flowmulti.seams(d) if len(s["repos"]) > 1 else []
+        return dict(s, seams=found) if found else s
+
+    # What waits for a busy card to be free: Show it working and Test again, in one file per card.
+    SHOW_QUEUE = "show-queue.json"
+    SHOW_QUEUE_MAX = 100
+
+    def queue_load(self, d):
+        """What waits for the card to be free (show-queue.json): `show`, the behaviours Show it working was asked for;
+        `retest`, the scenarios Test again was asked for; `all`, Test everything again, which takes in any `retest`.
+        Each list in the order asked."""
+        try:
+            raw = json.loads((d / self.SHOW_QUEUE).read_text())
+        except (OSError, ValueError):
+            raw = {}
+        raw = raw if isinstance(raw, dict) else {}
+
+        def ids(key):
+            v = raw.get(key)
+            return [i for i in v if isinstance(i, str)] if isinstance(v, list) else []
+        return {"show": ids("show"), "retest": ids("retest"), "all": raw.get("all") is True}
+
+    def queue_save(self, d, q):
+        path = d / self.SHOW_QUEUE
+        kept = {k: v for k, v in q.items() if k in ("show", "retest", "all") and v}
+        if not kept:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            return
+        fd, tmp = tempfile.mkstemp(prefix=".show-", suffix=".json", dir=str(d))
+        with os.fdopen(fd, "w") as f:
+            json.dump(kept, f)
+        os.replace(tmp, str(path))
+
+    @staticmethod
+    def queue_view(q):
+        """The card's waiting Test again, as its status says it (`test.retest_queue`): every scenario (`all`), or these
+        (`scenarios`)."""
+        return {"all": q["all"], "scenarios": [] if q["all"] else q["retest"]}
+
+    def show_queued(self, d):
+        """The behaviours Show it working was asked for while the card was busy, in the order asked."""
+        return self.queue_load(d)["show"]
+
+    def show_save(self, d, ids):
+        self.queue_save(d, dict(self.queue_load(d), show=ids))
+
+    def may_run_code(self, name, d):
+        """Whether Flow may run this card's code (its tests, its app) when the person asks: the one place that decides
+        it. A build card's code is the person's own. A review card's is someone else's pull request: a rule about whose
+        code runs without asking (its author trusted, or the person chose "Run their code" once) belongs here, and
+        every route that runs a card's code on the person's click (Test again, Show it working) asks this first. Until
+        such a rule exists, every card may."""
+        return True
+
+    def require_run_code(self, name, d):
+        if not self.may_run_code(name, d):
+            raise ApiError(403, "Flow runs this pull request's code only once you choose Run their code")
+
+    def test_covers(self, name, d):
+        """What the test run holding the card reruns: a set of scenario ids, "all" for a whole pass, or None when no
+        test run holds it (or what it runs is not known yet)."""
+        mine = self._test_runs.get(name)
+        if mine and pid_alive(mine[0]):
+            return mine[1]
+        self._test_runs.pop(name, None)
+        if not any(h["lock"] == ".lock" and h["command"] == "test" for h in self.lock_holders(d)):
+            return None
+        st = ((self.task_state(d).get("stages") or {}).get("test")) or {}
+        if st.get("status") != "running":
+            return None
+        return set(st["only"]) if st.get("only") else "all"
+
+    def started_test(self, name, started, covers):
+        """A test run this service started for the person: it holds the card from the start (its lock comes a moment
+        later), and what it reruns is known before the engine says so."""
+        self._show_pids[name] = started["pid"]
+        self._test_runs[name] = (started["pid"], covers)
+
+    def retest(self, name, body):
+        """POST /api/tasks/<task>/retest {scenarios?}: Test again. With `scenarios` (T3, H1) just those run again on the
+        code as it is (`flow test --only`); without, Test everything again: every scenario, the cases the person added
+        too, as a fresh pass (`flow test --again`). It starts now when nothing holds the card; otherwise it waits in the
+        card's queue, the one Show it working uses, and starts by itself once the card is free (queue_next). A retest
+        of what already runs or waits is not added again, and Test everything again takes in the single ones waiting.
+        Answers {started, pid, scenarios}, {queued: {all, scenarios}}, or {running: scenarios} when the run going on
+        already reruns them."""
+        d = self.task_dir(name)
+        body = body if isinstance(body, dict) else {}
+        ids = body.get("scenarios")
+        if ids is not None:
+            if not isinstance(ids, list) or not ids or len(ids) > self.SHOW_QUEUE_MAX or not all(
+                    isinstance(i, str) and SCENARIO_ID.match(i) for i in ids):
+                raise ApiError(400, "scenarios is a list of scenario ids, such as [\"T3\", \"H1\"]; leave it out to "
+                                    "test everything again")
+            ids = list(dict.fromkeys(ids))
+        self.require_run_code(name, d)
+        with self._show_lock:
+            q = self.queue_load(d)
+            covers = self.test_covers(name, d)
+            if covers == "all" or (ids and covers and set(ids) <= covers):
+                return {"running": ids}
+            if q["all"] or (ids and set(ids) <= set(q["retest"])):
+                return {"queued": self.queue_view(q)}
+            if not self.show_busy(name, d, (".lock",)):
+                started = self.start(name, "test", ["--only", ",".join(ids)] if ids else ["--again"])
+                self.started_test(name, started, set(ids) if ids else "all")
+                if not ids and q["retest"]:
+                    self.queue_save(d, dict(q, retest=[]))
+                self.forget_status(name)
+                return dict(started, scenarios=ids)
+            if ids:
+                retest = q["retest"] + [i for i in ids if i not in q["retest"]]
+                if len(retest) > self.SHOW_QUEUE_MAX:
+                    raise ApiError(409, "%d tests are already waiting to run again on this card" % len(q["retest"]))
+                q = dict(q, retest=retest)
+            else:
+                q = dict(q, all=True, retest=[])
+            self.queue_save(d, q)
+        self.forget_status(name)
+        return {"queued": self.queue_view(q)}
+
+    def retest_cancel(self, name, body):
+        """POST /api/tasks/<task>/retest/cancel {scenarios?}: takes a waiting Test again out of the card's queue: those
+        scenarios, or without them every one waiting, Test everything again too. A run already going on goes on (Stop
+        ends it); what waits to be shown working stays. Answers {queued: {all, scenarios}}."""
+        d = self.task_dir(name)
+        body = body if isinstance(body, dict) else {}
+        ids = body.get("scenarios")
+        if ids is not None and (not isinstance(ids, list) or not all(isinstance(i, str) for i in ids)):
+            raise ApiError(400, "scenarios is a list of scenario ids; leave it out to cancel every retest waiting")
+        with self._show_lock:
+            q = self.queue_load(d)
+            if ids is None:
+                q = dict(q, retest=[], all=False)
+            else:
+                q = dict(q, retest=[i for i in q["retest"] if i not in ids])
+            self.queue_save(d, q)
+        self.forget_status(name)
+        return {"queued": self.queue_view(q)}
+
+    def show(self, name, ids, extra):
+        """Show it working (`flow test --show`): started now when nothing holds the card; otherwise the behaviours wait
+        in the card's queue and start as one run once it is free (queue_next), so a second click is never refused."""
+        d = self.task_dir(name)
+        self.require_run_code(name, d)
+        with self._show_lock:
+            if not self.show_busy(name, d, (".lock",)):
+                started = self.start(name, "test", extra)
+                self.started_test(name, started, set())
+                return started
+            queued = self.show_queued(d)
+            queued += [i for i in ids if i not in queued]
+            if len(queued) > self.SHOW_QUEUE_MAX:
+                raise ApiError(409, "%d behaviours are already waiting to be shown on this card" % len(self.show_queued(d)))
+            self.show_save(d, queued)
+        self.forget_status(name)
+        return {"queued": queued}
+
+    def show_busy(self, name, d, locks=None):
+        """Whether something holds the card: a lock (any, or those in `locks`), or a run this service just started for
+        the person (Show it working, Test again) whose lock is not there yet."""
+        pid = self._show_pids.get(name)
+        if pid and pid_alive(pid):
+            return True
+        self._show_pids.pop(name, None)
+        return any(locks is None or h["lock"] in locks for h in self.lock_holders(d))
+
+    def queue_next(self, name, d):
+        """What waits for the card (queue_load), and whether a run of it started now. Once nothing holds the card, Test
+        everything again goes first, as one fresh pass (`flow test --again`); otherwise every behaviour waiting to be
+        shown working and every scenario waiting to be tested again go as one run (`flow test --show … --only …`).
+        What started leaves the queue; a start that fails keeps it waiting."""
+        with self._show_lock:
+            q = self.queue_load(d)
+            if not (q["show"] or q["retest"] or q["all"]) or self.show_busy(name, d):
+                return q, False
+            if q["all"]:
+                # Every scenario again; what waits to be shown working goes after it, as its own run.
+                args, covers, rest = ["--again"], "all", dict(q, all=False, retest=[])
+            else:
+                args = (["--show", ",".join(q["show"])] if q["show"] else []) + \
+                    (["--only", ",".join(q["retest"])] if q["retest"] else [])
+                covers, rest = set(q["retest"]), {"show": [], "retest": [], "all": False}
+            try:
+                started = self.start(name, "test", args)
+            except (ApiError, OSError, subprocess.SubprocessError) as e:
+                print("flow home: what waited on %s did not start (flow test %s): %s" % (name, " ".join(args), e),
+                      file=sys.stderr, flush=True)
+                return q, False
+            self.started_test(name, started, covers)
+            self.queue_save(d, rest)
+        self.forget_status(name)
+        print("flow home: %s is free; running flow test %s (pid %d)" % (name, " ".join(args), started["pid"]),
+              file=sys.stderr, flush=True)
+        return rest, True
+
+    def forget_status(self, name):
+        """A change the stamp cannot see (the card's app started or stopped): its next status is built again."""
+        with self._lock:
+            self._cache.pop(("status", name), None)
+
+    def tasks(self):
+        """Every task with what a board card needs, newest first."""
+        import flowmulti
+        import flowtickets
+        if self.card_queue().waiting():
+            self.watch_queue()
+        out = []
+        dirs = sorted(self.work.glob("*/state.json")) if self.work.is_dir() else []
+
+        def one(state_file):
+            d = state_file.parent
+            item = {"name": d.name, "modified": state_file.stat().st_mtime}
+            try:
+                state = self.task_state(d)
+                item.update({"kind": state.get("kind") or "build", "branch": state.get("branch"),
+                             "worktree": state.get("worktree"),
+                             "title": flowtickets.card_title(state, d) or state.get("ticket") or state.get("branch")
+                             or d.name,
+                             "ticket": state.get("ticket_info")})
+                if item["kind"] not in ("build", "review"):
+                    out.append(item)
+                    return item
+                s = self.status(d.name, max_age=30)
+                item.update({"phase": s.get("phase"), "running": s.get("running") or [],
+                             "needs_you": [x.get("code") for x in s.get("needs_you") or []],
+                             "next": s.get("next"), "pr": board_pr(s.get("pr")), "done": s.get("done"),
+                             "repos": flowmulti.board(s.get("repos"), board_pr),
+                             "ticket": board_ticket(s.get("ticket")),
+                             "title": (s.get("pr") or {}).get("title") if item["kind"] == "review"
+                             and (s.get("pr") or {}).get("title") else s["task"]["title"],
+                             "stages": [{"name": x["name"], "status": x["status"]} for x in s.get("stages") or []],
+                             "progress": {"done": sum(1 for x in s.get("stages") or [] if x["status"] == "done"),
+                                          "total": len(s.get("stages") or [])},
+                             "working": s.get("working"),
+                             "record_needs": record_needs(s.get("record"))})
+                try:
+                    # The card's app, as GET /api/tasks/<id>/app has it, for the board and the pane's toggle.
+                    item["slot"] = self.apps().state(d)
+                except Exception as e:  # a stack that cannot be read never hides the card
+                    item["slot"] = {"state": "none", "error": str(e)}
+            except ApiError as e:
+                item["error"] = str(e)
+            except (OSError, subprocess.SubprocessError) as e:
+                item["error"] = str(e)
+            except Exception as e:  # a card whose status cannot be read still shows, saying why; home.log has the rest
+                item["error"] = "its status could not be read (%s: %s)" % (type(e).__name__, e)
+                import traceback
+                print("flow home: the card %s could not be read:\n%s" % (d.name, traceback.format_exc()),
+                      file=sys.stderr, flush=True)
+            self.retire_app(d, item)
+            out.append(item)
+            return item
+
+        threads = [threading.Thread(target=one, args=(f,)) for f in dirs]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        return sorted(out, key=lambda x: -x["modified"])
+
+    def retire_app(self, d, item):
+        """Stops a card's app once the card is done with it (design.md section 16: it runs "until the card finishes
+        or the user stops it"): when a build card finishes (its PR is open), when a review is done (its comments are
+        posted), and when a worktree it ran from is removed. `item` is the card as /api/tasks has it (phase, slot).
+        A card is stopped once per reason, so an app the person starts again afterwards keeps running. While an app
+        runs, each worktree's main checkout is remembered, to reach its slot once the worktree is gone. The stop
+        runs on its own thread; nothing here ever hides the card."""
+        try:
+            done = d / APP_DONE
+            try:
+                rec = json.loads(done.read_text())
+            except (OSError, ValueError):
+                rec = {}
+            known, stopped = dict(rec.get("worktrees") or {}), list(rec.get("stopped") or [])
+            running = (item.get("slot") or {}).get("state") == "running"
+            if running:
+                state = self.task_state(d)
+                for wt in [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or []
+                                                     if isinstance(l, dict)]:
+                    if isinstance(wt, str) and wt and wt not in known and Path(wt).is_dir():
+                        known[wt] = str(self.main_checkout(wt))
+            why = {("build", "finished"): "finished", ("review", "waiting_on_author"): "review_done"}.get(
+                (item.get("kind"), item.get("phase")))
+            why = why if running and why not in stopped else None
+            gone = {wt: main for wt, main in known.items() if not Path(wt).is_dir()}
+            with self._lock:
+                go = bool(why or gone) and d.name not in self._retiring
+                if go:
+                    self._retiring.add(d.name)
+            if not go:
+                why, gone = None, {}
+            if why:
+                stopped.append(why)
+            for wt in gone:
+                known.pop(wt)
+            if known != (rec.get("worktrees") or {}) or stopped != (rec.get("stopped") or []):
+                try:
+                    done.write_text(json.dumps({"worktrees": known, "stopped": stopped}) + "\n")
+                except OSError:
+                    pass
+            if go:
+                threading.Thread(target=self.stop_retired, args=(d, why, gone), daemon=True).start()
+        except Exception as e:  # the board still shows the card; home.log says why its app was left running
+            print("flow home: could not check whether %s is done with its app: %s" % (d.name, e), file=sys.stderr,
+                  flush=True)
+
+    def stop_retired(self, d, why, gone):
+        """The stop itself: the card's group stop (every repository's slot) while its worktrees are there, and for a
+        worktree that is gone, its slot through the stack of the main checkout it came from. Then a queued card may
+        take the room (queue_check)."""
+        try:
+            if why:
+                for _ in self.apps().act(d, "stop", {}):
+                    pass
+                print("flow home: stopped the app of %s (%s)" % (d.name, "its PR is open" if why == "finished"
+                                                                  else "its review is done"), file=sys.stderr, flush=True)
+            preview = self.apps().preview
+            for wt, main in gone.items():
+                if not Path(main).is_dir():
+                    continue
+                code, out, _ = preview.run(["ls", "--json"], main)
+                slots = json.loads(out).get("slots") or [] if code == 0 else []
+                for s in slots:
+                    if s.get("worktree") == wt and s.get("running"):
+                        preview.run(["down", "--slot", str(s["number"])], main, timeout=300)
+                        print("flow home: stopped slot %s of %s (its worktree %s was removed)" % (
+                            s["number"], d.name, wt), file=sys.stderr, flush=True)
+            preview.forget()
+        except Exception as e:
+            print("flow home: could not stop the app of %s: %s" % (d.name, e), file=sys.stderr, flush=True)
+        finally:
+            self._retiring.discard(d.name)
+        # A freed slot is room for a queued card, as when the person stops an app.
+        try:
+            if self.card_queue().waiting():
+                self.queue_check()
+        except Exception as e:
+            print("flow home: the queue check after stopping %s failed: %s" % (d.name, e), file=sys.stderr, flush=True)
+
+    def events(self, name, after=0, wait=0):
+        """Events with a seq above `after`, waiting up to `wait` seconds for the first one."""
+        d = self.task_dir(name)
+        path = d / "events.jsonl"
+        deadline = time.time() + min(max(wait, 0), EVENT_WAIT_MAX)
+        while True:
+            found = []
+            if path.exists():
+                with open(str(path)) as f:
+                    for line in f:
+                        try:
+                            ev = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(ev, dict) and isinstance(ev.get("seq"), int) and ev["seq"] > after:
+                            found.append(ev)
+            if found or time.time() >= deadline:
+                return {"events": found, "last": found[-1]["seq"] if found else after}
+            time.sleep(0.3)
+
+    # ---------------------------------------------------------------------------------------- actions
+
+    def lock_holders(self, d):
+        holders = []
+        for lock in sorted(d.glob(".lock*")):
+            try:
+                parts = lock.read_text().split()
+                pid = int(parts[0])
+                os.kill(pid, 0)
+            except PermissionError:
+                pass
+            except (OSError, ValueError, IndexError):
+                continue
+            holders.append({"lock": lock.name, "pid": pid, "command": parts[1] if len(parts) > 1 else "flow"})
+        return holders
+
+    def start(self, name, action, extra=()):
+        """Starts `flow <action>` detached in the task's worktree; its progress arrives as events."""
+        if action not in ACTIONS:
+            raise ApiError(404, "unknown action %s" % action)
+        d = self.task_dir(name)
+        wt = self.worktree(d)
+        if action == "run-code" and (self.task_state(d).get("kind") or "build") != "review":
+            raise ApiError(400, "Run their code is for a review of someone else's PR")
+        # A merge check waits for the command holding the card, and runs one at a time. Bringing in the base branch
+        # waits for everything, a chat turn included: either could be changing the code it merges into.
+        locks = (".lock", ".lock-merge-check") if action == "merge-check" else (".lock",)
+        busy = [h for h in self.lock_holders(d) if h["lock"] in locks or action.startswith("update-base")]
+        if busy and action.startswith("update-base"):
+            raise ApiError(409, "Flow is busy with this change (flow %s). Update it once that is done."
+                           % busy[0]["command"], "busy")
+        if busy:
+            raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
+        logs = d / "logs"
+        logs.mkdir(exist_ok=True)
+        log = logs / ("app-%s-%s.log" % (action, time.strftime("%Y%m%d-%H%M%S")))
+        with open(str(log), "w") as out:
+            proc = subprocess.Popen(self.flow_cmd + ACTIONS[action] + list(extra), cwd=wt, env=self.command_env(name),
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        threading.Thread(target=proc.wait, daemon=True).start()
+        return {"started": action, "pid": proc.pid, "log": str(log)}
+
+    def action_args(self, action, body):
+        """What the app may add to `flow <action>`: the flags in `args` the action takes (any other is dropped), the
+        scenarios of a Prove it (`only`, for test), and the one merge to check (`merge`, for merge-check)."""
+        extra = [a for a in body.get("args") or [] if a in ACTION_ONLY_ARGS.get(action, ACTION_ARGS)]
+        only = body.get("only")
+        if action == "test" and only is not None:
+            # "Prove it": rerun just these scenarios (flow test --only).
+            if not isinstance(only, list) or not only or not all(isinstance(i, str) and SCENARIO_ID.match(i) for i in only):
+                raise ApiError(400, "only is a list of scenario ids, such as [\"T3\", \"X1\"]")
+            extra += ["--only", ",".join(only)]
+        show = body.get("show")
+        if action == "test" and show is not None:
+            # "Show it working": these behaviours in the running app, each with a test Flow writes when it has none.
+            if not isinstance(show, list) or not show or len(show) > 100 or not all(
+                    isinstance(i, str) and re.match(r"^[A-Za-z][A-Za-z0-9._:@-]{0,80}$", i) for i in show):
+                raise ApiError(400, "show is a list of behaviour ids, such as [\"R6\", \"J1\"]")
+            extra += ["--show", ",".join(show)]
+        merge = body.get("merge")
+        if action == "merge-check" and merge is not None:
+            if not isinstance(merge, str) or not MERGE_SHA.match(merge):
+                raise ApiError(400, "merge is the hash of one merge commit, 7 to 40 hex digits")
+            extra.append(merge)
+        return extra
+
+    def stop(self, name, wait=5.0):
+        """Interrupts the flow command holding the task, as Ctrl+C would: it stops its agents and can be resumed. It
+        answers once the command has gone, so `result` says what happened: "stopped", or "not running" when nothing
+        held the task. A command that ignores SIGINT (one started under nohup does) gets SIGTERM, to its process group
+        when it leads one; one that outlives both is an error, never "stopped"."""
+        d = self.task_dir(name)
+        # Stop is for everything Flow is doing on the card: what waits to be shown working or tested again does not
+        # start after it.
+        with self._show_lock:
+            self.queue_save(d, {})
+        holders = self.lock_holders(d)
+        if not holders:
+            return {"stopped": [], "result": "not running"}
+        for h in holders:
+            try:
+                os.kill(h["pid"], signal.SIGINT)
+            except OSError:
+                pass
+        left = gone_within(holders, wait)
+        for h in left:
+            try:
+                os.killpg(h["pid"], signal.SIGTERM)
+            except OSError:
+                try:
+                    os.kill(h["pid"], signal.SIGTERM)
+                except OSError:
+                    pass
+        left = gone_within(left, wait)
+        if left:
+            raise ApiError(500, "flow %s (pid %d) did not stop" % (left[0]["command"], left[0]["pid"]))
+        return {"stopped": [h["command"] for h in holders], "result": "stopped"}
+
+    # ---------------------------------------------------------------------------------------- conversations
+
+    def message_file(self, text, allow_empty=False):
+        """The user's message in a file, so no length or quoting limit applies to the command line. A turn that sends
+        attachments may leave the text empty."""
+        if allow_empty and text in (None, ""):
+            text = ""
+        elif not isinstance(text, str) or not text.strip():
+            raise ApiError(400, "the body needs a non-empty message")
+        fd, path = tempfile.mkstemp(prefix="flow-message-", suffix=".txt")
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        return path
+
+    def stream(self, args, cwd, task, log, cleanup=()):
+        """Runs a flow command and yields its NDJSON lines as they come, then an `exit` line. If the app goes away
+        mid-turn the command still finishes (its transcript keeps the conversation)."""
+        log.parent.mkdir(parents=True, exist_ok=True)
+        err = open(str(log), "w")
+        proc = subprocess.Popen(self.flow_cmd + list(args), cwd=str(cwd), env=self.command_env(task),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
+                                universal_newlines=True, start_new_session=True)
+
+        def finish():
+            for _ in iter(proc.stdout.readline, ""):
+                pass
+            proc.wait()
+            err.close()
+            for path in cleanup:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+        def lines():
+            done = False
+            try:
+                for raw in iter(proc.stdout.readline, ""):
+                    try:
+                        obj = json.loads(raw)
+                    except ValueError:
+                        if not raw.strip():
+                            continue
+                        obj = {"type": "flow", "event": "output", "text": raw.rstrip("\n")}
+                    yield obj
+                code = proc.wait()
+                err.flush()
+                tail = ""
+                if code:
+                    try:
+                        tail = "\n".join(l for l in log.read_text().splitlines() if l.strip())[-1500:]
+                    except OSError:
+                        pass
+                done = True
+                finish()
+                with self._lock:
+                    stopped = proc.pid in self._stopping
+                    self._stopping.discard(proc.pid)
+                yield {"type": "flow", "event": "exit", "code": code, "error": None if stopped else tail or None,
+                       "log": str(log), "stopped": stopped}
+            finally:
+                if not done:
+                    threading.Thread(target=finish, daemon=True).start()
+        return lines()
+
+    def session_turn(self, name, kind, body):
+        if kind not in SESSIONS:
+            raise ApiError(404, "no %s conversation" % kind)
+        d = self.task_dir(name)
+        wt = self.worktree(d)
+        busy = [h for h in self.lock_holders(d) if h["lock"] == SESSIONS[kind]]
+        if busy:
+            raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
+        attached = self.turn_attachments(d, body)
+        msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
+        args = [kind, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached
+        return self.stream(args, wt, name, self.app_log(d, "%s-turn" % kind), [msg])
+
+    def stop_turn(self, d, lock, command):
+        """Interrupts the turn holding `lock` (as Ctrl+C would): Claude stops, the session stays resumable, and the
+        turn's stream ends with exit {stopped: true}."""
+        holders = [h for h in self.lock_holders(d) if h["lock"] == lock and h["command"] == command]
+        for h in holders:
+            with self._lock:
+                self._stopping.add(h["pid"])
+            try:
+                os.kill(h["pid"], signal.SIGINT)
+            except OSError:
+                pass
+        return {"stopped": bool(holders)}
+
+    def session_stop(self, name, kind):
+        if kind not in SESSIONS:
+            raise ApiError(404, "no %s conversation" % kind)
+        return self.stop_turn(self.task_dir(name), SESSIONS[kind], kind)
+
+    def thread_stop(self, name, key):
+        d = self.task_dir(name)
+        return self.stop_turn(d, ".lock-thread-" + self.thread_path(d, key).stem, "thread")
+
+    def turn_attachments(self, d, body):
+        """--attach arguments for the attachment ids a turn's body names."""
+        import flowattach
+        ids = (body or {}).get("attachments") or []
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            raise ApiError(400, "attachments is a list of attachment ids")
+        args = []
+        for i in ids:
+            try:
+                args += ["--attach", flowattach.find(d, i)["path"]]
+            except flowattach.AttachError as e:
+                raise ApiError(404, str(e), e.reason)
+        return args
+
+    def attach(self, name, body):
+        """Keeps one uploaded file in the task's attachments folder: {id, name, kind, size}. Without a task (New card),
+        it waits in the service's uploads folder until POST /api/cards names it."""
+        return self.attach_to(self.task_dir(name) if name else self.work / UPLOADS, body)
+
+    def attach_to(self, d, body):
+        import flowattach
+        raw, filename = (body or {}).get("raw"), (body or {}).get("filename")
+        if not isinstance(raw, bytes) or not filename:
+            raise ApiError(400, "send the file's bytes as the body, with its name in X-Filename")
+        try:
+            return flowattach.public(flowattach.store(d, filename, raw))
+        except flowattach.AttachError as e:
+            raise ApiError(413 if e.reason == "too_large" else 415 if e.reason == "unknown_type" else 400, str(e),
+                           e.reason)
+
+    def fix(self, name, body):
+        """"Fix it" in one action, as the terminal does it in three: record a finding's fix (when the body names a
+        `key`), let the discussion make every fix decided, run the check of its edits (`discuss --done`), then resume
+        the run (`flow next`). One stream: each command's lines in turn, a `step` line as each starts, a `step_end`
+        line as each but the last ends well, and one `exit` line (with its `step`) when the last ends or one fails
+        or is stopped. The steps go on if the app goes away."""
+        body = body or {}
+        d = self.task_dir(name)
+        wt = self.worktree(d)
+        if self.task_state(d).get("kind", "build") != "build":
+            raise ApiError(400, "Fix it is for your own branch's task")
+        busy = [h for h in self.lock_holders(d) if h["lock"] in (".lock", SESSIONS["discuss"])]
+        if busy:
+            raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
+        message = body.get("message") or FIX_MESSAGE
+        if not isinstance(message, str):
+            raise ApiError(400, "message is text")
+        point = self.decide(name, {"key": body["key"], "decision": "fix", "note": body.get("note") or ""}) \
+            if body.get("key") else None
+        msg = self.message_file(message)
+        steps = [("discuss", ["discuss", "--turn", "--message-file", msg], [msg]),
+                 ("check", ["discuss", "--done"], []), ("next", ["next"], [])]
+        if body.get("no_next"):
+            # Reviewers said: the fixes are made and checked, and the person pushes them with their replies.
+            steps = steps[:2]
+
+        def work(put):
+            if point:
+                put({"type": "flow", "event": "decided", "point": point})
+            # The same progress as every long command (lib/flowprogress.py): lines in this stream, and the task's
+            # progress.json for the card. It covers making and checking the fixes; `flow next` keeps its own.
+            p = flowprogress.Progress("fix", flowprogress.STEPS["fix"], repo=self.task_state(d).get("repo"),
+                                      emit=lambda ev: put(dict(ev, type="flow", event="progress")),
+                                      path=d / flowprogress.FILE if flowprogress.free(d) else None)
+            said = []
+            for i, (step, args, cleanup) in enumerate(steps):
+                if step == "next":
+                    p.end("done")
+                else:
+                    p.step(i + 1)
+                put({"type": "flow", "event": "step", "step": step})
+                end = None
+                for line in self.stream(args, wt, name, self.app_log(d, "fix-%s" % step), cleanup):
+                    if line.get("type") == "flow" and line.get("event") == "exit":
+                        end = line
+                    else:
+                        said = (said + flowprogress.text_of(line))[-12:]
+                        p.output(tail=said)
+                        put(line)
+                end = dict(end or {"type": "flow", "event": "exit", "code": 1, "error": "no exit"}, step=step)
+                if end["code"] or end.get("stopped") or i == len(steps) - 1:
+                    p.end("stopped" if end.get("stopped") else "failed" if end["code"] else "done")
+                    put(end)
+                    return
+                put({"type": "flow", "event": "step_end", "step": step, "code": 0})
+
+        return self.background(work, [msg])
+
+    def background(self, work, cleanup=()):
+        """Runs work(put) in a thread and yields each line it puts, so the work goes on if the app goes away. An
+        exception ends the stream with an `exit` line the app can show; `cleanup` files are removed at the end."""
+        out = queue.Queue()
+
+        def run():
+            try:
+                work(out.put)
+            except Exception as e:
+                out.put({"type": "flow", "event": "exit", "code": 1, "error": "%s: %s" % (type(e).__name__, e),
+                         "stopped": False})
+            finally:
+                for path in cleanup:
+                    if os.path.exists(path):
+                        os.unlink(path)
+                out.put(None)
+
+        threading.Thread(target=run, daemon=True).start()
+
+        def lines():
+            while True:
+                item = out.get()
+                if item is None:
+                    return
+                yield item
+        return lines()
+
+    def session_done(self, name, kind):
+        if kind not in SESSIONS:
+            raise ApiError(404, "no %s conversation" % kind)
+        d = self.task_dir(name)
+        wt = self.worktree(d)
+        busy = [h for h in self.lock_holders(d) if h["lock"] in (SESSIONS[kind], ".lock")]
+        if busy:
+            raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
+        return self.stream([kind, "--done"], wt, name, self.app_log(d, "%s-done" % kind))
+
+    def app_log(self, d, what):
+        return d / "logs" / ("app-%s-%s.log" % (what, time.strftime("%Y%m%d-%H%M%S")))
+
+    def transcript(self, d, kind, session_id):
+        path = d / "conversations" / ("%s-%s.jsonl" % (kind, session_id))
+        lines = []
+        if path.exists():
+            with open(str(path)) as f:
+                for raw in f:
+                    try:
+                        lines.append(json.loads(raw))
+                    except ValueError:
+                        continue
+        return lines
+
+    def session(self, name, kind):
+        """A conversation so far: its session and every line kept in its transcript."""
+        if kind not in SESSIONS:
+            raise ApiError(404, "no %s conversation" % kind)
+        d = self.task_dir(name)
+        sid = ((self.task_state(d).get("stages") or {}).get(kind) or {}).get("session_id")
+        return {"kind": kind, "session": sid, "lines": self.transcript(d, kind, sid) if sid else []}
+
+    def thread_path(self, d, key):
+        return d / "threads" / ("%s.json" % re.sub(r"[^A-Za-z0-9._-]", "_", key))
+
+    def thread(self, name, key):
+        d = self.task_dir(name)
+        path = self.thread_path(d, key)
+        info = json.loads(path.read_text()) if path.exists() else None
+        return {"key": key, "thread": info,
+                "lines": self.transcript(d, "thread", info["session_id"]) if info and info.get("session_id") else []}
+
+    def thread_turn(self, name, key, body):
+        d = self.task_dir(name)
+        wt = self.worktree(d)
+        lock = ".lock-thread-" + self.thread_path(d, key).stem
+        if [h for h in self.lock_holders(d) if h["lock"] == lock]:
+            raise ApiError(409, "a turn of this thread is already running")
+        attached = self.turn_attachments(d, body)
+        msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
+        args = ["thread", key, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached
+        return self.stream(args, wt, name, self.app_log(d, "thread-turn"), [msg])
+
+    def add_to_pr(self, name, body):
+        """POST /api/tasks/<task>/pr-additions {where: comment|description, body}: keeps what the person added in the
+        chat for the pull request (`flow pr --add`). Nothing is posted: `flow pr` posts it when it opens the PR or
+        pushes to it. Answers the addition {id, where, body, at}."""
+        where, text = (body or {}).get("where"), (body or {}).get("body")
+        if where not in ("comment", "description") or not isinstance(text, str) or not text.strip():
+            raise ApiError(400, "an addition is {where: comment|description, body: text}")
+        d = self.task_dir(name)
+        fd, path = tempfile.mkstemp(prefix="pr-addition-", suffix=".md")
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        try:
+            r = self.flow(["pr", "--add-file", path, "--as", where, "--json"], self.worktree(d), name)
+        finally:
+            os.unlink(path)
+        if r.returncode != 0:
+            raise ApiError(409, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow pr --add failed")
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow pr --add printed no JSON: %s" % r.stdout[-300:])
+
+    def drop_pr_addition(self, name, item_id):
+        """DELETE /api/tasks/<task>/pr-additions/<id>: drops an addition still waiting (`flow pr --drop`)."""
+        if not re.match(r"^N\d{1,6}$", item_id or ""):
+            raise ApiError(404, "no such addition")
+        d = self.task_dir(name)
+        r = self.flow(["pr", "--drop", item_id], self.worktree(d), name)
+        if r.returncode != 0:
+            raise ApiError(409, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow pr --drop failed")
+        return {"dropped": item_id}
+
+    def rename(self, name, body):
+        """POST /api/tasks/<task>/title {title}: the card's display title, as `flow title` sets it. The branch and the
+        task's folder keep their names. Answers {task, title, was}."""
+        import flowtickets
+        d = self.task_dir(name)
+        title = (body or {}).get("title")
+        if not isinstance(title, str) or not 0 < len(" ".join(title.split())) <= flowtickets.CARD_TITLE_MAX:
+            raise ApiError(400, "title is text of 1 to %d characters" % flowtickets.CARD_TITLE_MAX)
+        r = self.flow(["title", "--json", "--", name, title], d, name)
+        if r.returncode != 0:
+            raise ApiError(409, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow title failed")
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow title printed no JSON: %s" % r.stdout[-300:])
+
+    def dismiss_stop(self, name, code):
+        """POST /api/tasks/<task>/stops/<code>/dismiss: set a stop aside on this card, as `flow dismiss` does. It leaves
+        needs_you and the card's status, and is kept in state.json. Only stops a person may set aside (no_stack);
+        any other code is a 400. Answers {task, code, dismissed}."""
+        d = self.task_dir(name)
+        r = self.flow(["dismiss", "--json", "--", name, code], d, name)
+        if r.returncode != 0:
+            msg = (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow dismiss failed"
+            if "not a stop you can set aside" in msg:
+                raise ApiError(400, msg, "not_dismissible")
+            raise ApiError(409, msg)
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow dismiss printed no JSON: %s" % r.stdout[-300:])
+
+    # The person's read marks on a card (the app's "Mark read", like GitHub's Viewed): item key to a short hash of what
+    # they read, so a mark stops holding once the item changes. Kept in a folder of the task's own, which the status
+    # stamp does not read (a mark never rebuilds the status) and Done keeps.
+    READ_MAX = 2000
+    READ_KEY = re.compile(r"^[bde]:[^\x00-\x1f]{1,300}$")
+    READ_HASH = re.compile(r"^[0-9a-f]{1,32}$")
+
+    # With each mark, what the person saw on the item in words (the app's ReadSeen), so a row that changed since can
+    # say what changed. Never read by the engine; kept apart, so read.json stays {key: hash}.
+    READ_SEEN_MAX = 8000
+
+    def read_marks_path(self, d):
+        return d / "marks" / "read.json"
+
+    def read_marks(self, name):
+        """GET /api/tasks/<task>/read: {marks: {key: hash}, seen: {key: what was seen}}; none yet is empty maps. A mark
+        made before its words were kept has none in `seen`."""
+        d = self.task_dir(name)
+        path = self.read_marks_path(d)
+        try:
+            marks = json.loads(path.read_text()).get("marks")
+        except (OSError, ValueError, AttributeError):
+            marks = None
+        marks = {k: v for k, v in marks.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(marks, dict) else {}
+        try:
+            seen = json.loads((path.parent / "seen.json").read_text())
+        except (OSError, ValueError):
+            seen = None
+        seen = {k: v for k, v in seen.items() if k in marks and isinstance(v, dict)} if isinstance(seen, dict) else {}
+        return {"marks": marks, "seen": seen}
+
+    def mark_read(self, name, body):
+        """POST /api/tasks/<task>/read {key, hash, seen?}: marks the item read as it is now, with what the person saw on
+        it in words (`seen`, an object of a few kilobytes at most); {key, hash: null} unmarks it. Answers every mark,
+        as GET does."""
+        key, digest, seen = (body or {}).get("key"), (body or {}).get("hash"), (body or {}).get("seen")
+        if not isinstance(key, str) or not self.READ_KEY.match(key):
+            raise ApiError(400, "a read mark is {key: b:<id>|d:<id>|e:<id>, hash}")
+        if digest is not None and (not isinstance(digest, str) or not self.READ_HASH.match(digest)):
+            raise ApiError(400, "a read mark's hash is up to 32 hex digits, or null to unmark")
+        if seen is not None and (not isinstance(seen, dict) or len(json.dumps(seen)) > self.READ_SEEN_MAX):
+            raise ApiError(400, "what a read mark saw is an object of %d bytes at most" % self.READ_SEEN_MAX)
+        d = self.task_dir(name)
+        path = self.read_marks_path(d)
+        with self._lock:
+            now = self.read_marks(name)
+            marks, kept = now["marks"], now["seen"]
+            marks.pop(key, None)
+            kept.pop(key, None)
+            if digest is not None:
+                marks[key] = digest
+                if seen:
+                    kept[key] = seen
+                # The oldest go first past the cap: a card never has that many items, so these are long gone ones.
+                for old in list(marks)[:max(0, len(marks) - self.READ_MAX)]:
+                    del marks[old]
+                    kept.pop(old, None)
+            path.parent.mkdir(exist_ok=True)
+            for target, data in ((path.parent / "seen.json", kept), (path, {"marks": marks})):
+                fd, tmp = tempfile.mkstemp(prefix=".read-", suffix=".json", dir=str(path.parent))
+                with os.fdopen(fd, "w") as f:
+                    json.dump(data, f)
+                os.replace(tmp, str(target))
+        return {"marks": marks, "seen": kept}
+
+    def decide(self, name, body):
+        d = self.task_dir(name)
+        wt = self.worktree(d)
+        body = body or {}
+        if isinstance(body.get("batch"), list):
+            items = body["batch"]
+            if not items or not all(isinstance(i, dict) and isinstance(i.get("key"), str) and i.get("decision") in
+                                    DECISIONS and isinstance(i.get("note", i.get("reason", "")) or "", str)
+                                    for i in items):
+                raise ApiError(400, "batch is a list of {key, decision, note}")
+            path = self.message_file(json.dumps([{"key": i["key"], "decision": i["decision"],
+                                                  "note": i.get("note") or i.get("reason") or ""} for i in items]))
+            args = ["decide", "--json", "--batch", path]
+        else:
+            key, decision = body.get("key"), body.get("decision")
+            reason = body.get("note") or body.get("reason") or ""
+            if not isinstance(key, str) or not key or decision not in DECISIONS or not isinstance(reason, str):
+                raise ApiError(400, "the body needs a finding key, a decision (%s) and an optional note"
+                               % ", ".join(DECISIONS))
+            args = ["decide", "--json", key, decision]
+            path = None
+            if reason.strip():
+                path = self.message_file(reason)
+                args += ["--reason-file", path]
+        try:
+            r = self.flow(args, wt, name)
+        finally:
+            if path:
+                os.unlink(path)
+        if r.returncode != 0:
+            raise ApiError(409, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow decide failed")
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow decide printed no JSON: %s" % r.stdout[-300:])
+
+    def comment_draft(self, name, body):
+        """POST /api/tasks/<id>/comment-drafts {about?, text?, screenshot?, path?}: a review comment draft on a
+        walkthrough item or passage, or on a screen of the PR's running app (the browser pane's "Comment on this
+        screen": `screenshot` is an attachment id from POST /api/tasks/<id>/attachments, `path` the page's path, and
+        `text` is then needed), anchored to the line of the PR's diff it is about (`flow comment-draft`). The draft
+        keeps the screenshot in review-comments.md. {own: true, text, file?, line?, screenshot?, path?}: a finding of
+        the reviewer's own, in their words; flow drafts its comment with the others."""
+        d = self.task_dir(name)
+        wt = self.worktree(d)
+        body = body or {}
+        screen = body.get("screenshot") is not None or body.get("path") is not None
+        own = body.get("own") is True
+        if own and not (isinstance(body.get("text"), str) and body["text"].strip()):
+            raise ApiError(400, "a finding of your own needs its text")
+        if own and (body.get("file") is not None and not isinstance(body["file"], str)
+                    or body.get("line") is not None and (not isinstance(body["line"], int) or body["line"] < 1)):
+            raise ApiError(400, "file is a path in the PR, and line a line number")
+        if (not body.get("about") and not screen and not own) or (body.get("text") is not None and not isinstance(body.get("text"), str)):
+            raise ApiError(400, "the body needs about (an item key such as raise:2 or rules:R1, {part, id}, or "
+                                "{quote, part?}) or a screen (screenshot, an attachment id, and path, the page's), "
+                                "and an optional text")
+        if body.get("screenshot") is not None and not isinstance(body["screenshot"], str):
+            raise ApiError(400, "screenshot is the id POST /api/tasks/<id>/attachments gave")
+        if body.get("path") is not None and not isinstance(body["path"], str):
+            raise ApiError(400, "path is the page's path, such as /settings/members")
+        if screen and not body.get("about") and not (body.get("text") or "").strip():
+            raise ApiError(400, "a comment on a screen of the app needs its text")
+        path = self.message_file(json.dumps({"about": None if own else body.get("about"), "text": body.get("text"),
+                                             "screenshot": body.get("screenshot"), "page": body.get("path"),
+                                             **({"own": True, "file": body.get("file"), "line": body.get("line")}
+                                                if own else {})}))
+        try:
+            r = self.flow(["comment-draft", "--json", "--about-file", path], wt, name, timeout=900)
+        finally:
+            os.unlink(path)
+        if r.returncode != 0:
+            message = (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow comment-draft failed"
+            code = 404 if "walkthrough" in message or "no point" in message or "no item" in message \
+                or "not on the walkthrough" in message or "no screenshot" in message else \
+                400 if "is not an image" in message or "page, when given" in message else 409
+            raise ApiError(code, message)
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow comment-draft printed no JSON: %s" % r.stdout[-300:])
+
+    def file_at(self, name, query):
+        """GET /api/tasks/<id>/file?repo=&path=&rev=: a file of the task's worktrees at a commit (default HEAD)."""
+        import flowitems
+        d = self.task_dir(name)
+        one = lambda k: (query.get(k) or [None])[0]
+        try:
+            return flowitems.file_at(d, one("path"), one("repo") or "", one("rev") or "HEAD")
+        except flowitems.ItemError as e:
+            raise ApiError(e.code, str(e))
+
+    def diff(self, name, path=None, since=None):
+        """GET /api/tasks/<id>/diff[?path=&since=]: the change file by file (`flow diff --json`); with `since`, only
+        what changed after that commit (the one a reviewer last reviewed)."""
+        d = self.task_dir(name)
+        wt = self.worktree(d)
+        if since is not None and not MERGE_SHA.match(since):
+            raise ApiError(400, "since is a commit's hash")
+        args = ["diff", "--json"] + (["--path", path] if path else []) + (["--since", since] if since else [])
+        r = self.flow(args, wt, name)
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            why = (r.stderr or r.stdout).strip().splitlines()
+            raise ApiError(400 if since else 500, (why[-1] if why else "flow diff failed").replace("flow: ", "", 1)[-500:])
+
+    # ---------------------------------------------------------------------------------------- review rounds
+
+    def followup_run(self, name, args, timeout=180):
+        """`flow followup ARGS --json` in a review card's worktree, as JSON; a refusal is a 400."""
+        d = self.task_dir(name)
+        if self.task_state(d).get("kind") != "review":
+            raise ApiError(400, "replies on your threads are for a review of someone else's PR")
+        r = self.flow(["followup"] + list(args) + ["--json"], self.worktree(d), name, timeout=timeout)
+        out = None
+        try:
+            out = json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            pass
+        if r.returncode != 0 and not (isinstance(out, dict) and out.get("failed")):
+            why = (r.stderr or r.stdout).strip().splitlines()
+            raise ApiError(400, (why[-1] if why else "flow followup failed").replace("flow: ", "", 1)[-500:])
+        if not isinstance(out, dict):
+            raise ApiError(500, "flow followup printed no JSON: %s" % r.stdout[-300:])
+        self.forget_status(name)
+        return out
+
+    def followup_replies(self, name, body):
+        """POST /api/tasks/<task>/followup/replies {replies: [{id, text, resolve}]}: posts the replies the person
+        confirmed on their own review threads, after a follow-up round, resolving the ones they marked done. Writes to
+        GitHub; the app calls it only from the person's click on Post. {posted: [{id, url, resolved}], failed}."""
+        replies = (body or {}).get("replies")
+        if not isinstance(replies, list) or not replies or not all(
+                isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("text", ""), str)
+                for r in replies):
+            raise ApiError(400, "replies is a list of {id, text, resolve}, as shown to the person")
+        path = self.message_file(json.dumps([{"id": r["id"], "text": r.get("text", ""), "resolve": bool(r.get("resolve"))}
+                                             for r in replies]))
+        try:
+            return self.followup_run(name, ["--post-replies", path], timeout=300)
+        finally:
+            os.unlink(path)
+
+    def followup_raise(self, name, body):
+        """POST /api/tasks/<task>/followup/raise {id}: keeps a new finding of the latest round as a comment to post."""
+        fid = (body or {}).get("id")
+        if not isinstance(fid, str) or not fid.strip() or fid.startswith("-"):
+            raise ApiError(400, "id is the finding's id")
+        return self.followup_run(name, ["--raise", fid.strip()])
+
+    # ---------------------------------------------------------------------------------------- reviews
+
+    def edit_comment(self, name, n, body):
+        d = self.task_dir(name)
+        wt = self.worktree(d)
+        text = (body or {}).get("body")
+        if not isinstance(text, str) or not text.strip():
+            raise ApiError(400, "the body needs the comment's new text")
+        path = self.message_file(text)
+        try:
+            r = self.flow(["comments", "--set", str(n), "--body-file", path], wt, name)
+        finally:
+            os.unlink(path)
+        if r.returncode != 0:
+            raise ApiError(409, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:])
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def known_repos(self, extra=()):
+        """The main checkouts of every task's repository, plus any the app names."""
+        repos = []
+        worktrees = []
+        for f in self.work.glob("*/state.json") if self.work.is_dir() else []:
+            try:
+                worktrees.append(json.loads(f.read_text()).get("worktree"))
+            except (OSError, ValueError):
+                continue
+        for path in list(extra) + worktrees:
+            if not path or not os.path.isdir(path):
+                continue
+            common = self.git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path).stdout.strip()
+            root = str(Path(common).parent) if common.endswith("/.git") else path
+            if root not in repos:
+                repos.append(root)
+        return repos
+
+    def waiting_reviews(self, extra=()):
+        """PRs that ask for your review, per repository the app knows (`gh pr list`), cached briefly."""
+        out = []
+        for repo in self.known_repos(extra):
+            def look(repo=repo):
+                r = subprocess.run(["gh", "pr", "list", "--search", "review-requested:@me", "--json",
+                                    "number,title,url,author,updatedAt,isDraft,headRefName"], cwd=repo,
+                                   capture_output=True, text=True, timeout=30,
+                                   env=dict(os.environ, GH_PROMPT_DISABLED="1"))
+                if r.returncode != 0:
+                    return {"repo": repo, "prs": [], "error": (r.stderr or r.stdout).strip()[-300:] or "gh failed"}
+                try:
+                    prs = json.loads(r.stdout or "[]")
+                except ValueError:
+                    prs = []
+                return {"repo": repo, "error": None, "prs": [
+                    {"number": p.get("number"), "title": p.get("title"), "url": p.get("url"),
+                     "author": (p.get("author") or {}).get("login"), "updated": p.get("updatedAt"),
+                     "draft": bool(p.get("isDraft")), "branch": p.get("headRefName")} for p in prs]}
+            out.append(self.cached(("waiting", repo), None, look, WAITING_MAX_AGE))
+        return {"repos": out}
+
+    # ---------------------------------------------------------------------------------------- the inbox
+
+    def inbox(self):
+        """The Review board's inbox (lib/flowinbox.py): every PR on GitHub waiting on you, read through gh."""
+        import flowinbox
+        with self._lock:
+            if getattr(self, "_inbox", None) is None:
+                self._glances = flowinbox.Glances(self.work / ".inbox" / "glances", self.config_dir)
+                self._inbox = flowinbox.Inbox(self.work / ".inbox.json", self.review_cards, glances=self._glances,
+                                              skipped=self.address_skipped, alone=self.only_you)
+                self._inbox_starts = {}
+            return self._inbox
+
+    @staticmethod
+    def only_you(repo):
+        """Whether owner/name is a repository only one person can push to (lib/flowgithub.py only_you), for the
+        inbox's count of the comments waiting on you on your own PRs."""
+        import flowgithub
+        owner, _, name = repo.partition("/")
+        return flowgithub.only_you(owner, name)
+
+    def address_skipped(self):
+        """The review threads on your own PRs you chose to skip in Reviewers said (or `flow address`), by key: each
+        address task's decisions (address-notes.md's JSON block). A reviewer's new comment makes a new key."""
+        out = set()
+        for f in self.work.glob("address-*/address-notes.md") if self.work.is_dir() else []:
+            try:
+                block = re.findall(r"```json\n(.*?)\n```", f.read_text(), re.S)
+                decisions = json.loads(block[-1]).get("decisions") if block else []
+            except (OSError, ValueError, AttributeError):
+                continue
+            out |= {d["key"] for d in decisions or [] if isinstance(d, dict) and d.get("decision") == "skip"
+                    and isinstance(d.get("key"), str)}
+        return out
+
+    def review_cards(self):
+        """{PR url (lowercased): task} for every review card, from the task folders' state (no status built)."""
+        out = {}
+        for f in self.work.glob("*/state.json") if self.work.is_dir() else []:
+            try:
+                state = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            url = ((state.get("review") or {}).get("pr") or {}).get("url") if state.get("kind") == "review" else None
+            if url:
+                out[url.lower()] = f.parent.name
+        return out
+
+    def inbox_get(self, query):
+        """GET /api/reviews/inbox[?fresh=1][&after=<seq>&wait=<seconds>] (flowinbox.Inbox.get), each PR being
+        started from here marked `starting` (or `start_error`) until its card exists."""
+        def one(name, default=None):
+            return (query.get(name) or [default])[0]
+        try:
+            after = int(one("after")) if one("after") not in (None, "") else None
+            wait = float(one("wait", 0) or 0)
+        except ValueError:
+            raise ApiError(400, "after is a number (the answer's seq) and wait is seconds")
+        answer = self.inbox().get(one("fresh", "0") in ("1", "true"), after, wait)
+        with self._lock:
+            starts = dict(self._inbox_starts)
+        for e in answer["prs"]:
+            s = starts.get(e["key"])
+            # Started: `flow review` names its PR in the card's state a few seconds later, so the PR stays starting
+            # until then (or a few minutes at most).
+            if s and not e["card"] and (s.get("running") or s.get("error") or time.time() - s.get("at", 0) < 180):
+                e.update(starting=not s.get("error"), start_error=s.get("error"),
+                         working=None if s.get("error") or not s.get("progress") else
+                         flowprogress.judge(s["progress"].event()))
+        return answer
+
+    def inbox_pr(self, parts):
+        """(owner, name, number) from /api/reviews/inbox/<owner>/<name>/<number>[/...]."""
+        import flowinbox
+        try:
+            return flowinbox.parse_key("%s/%s#%s" % tuple(parts[2:5]))
+        except flowinbox.InboxError as e:
+            raise ApiError(e.code, str(e), e.reason)
+
+    def inbox_preview(self, parts):
+        """GET /api/reviews/inbox/<owner>/<name>/<number>: the light preview (flowinbox.preview), with the review
+        card if one exists. Nothing is cloned or checked out."""
+        import flowinbox
+        owner, name, number = self.inbox_pr(parts)
+        try:
+            out = flowinbox.preview(owner, name, number)
+        except flowinbox.InboxError as e:
+            raise ApiError(e.code, str(e), e.reason)
+        out["card"] = self.review_cards().get((out.get("url") or "").lower())
+        return out
+
+    def inbox_glance(self, parts, query):
+        """GET /api/reviews/inbox/<owner>/<name>/<number>/glance[?head=<sha>][&start=1]: what the PR changes in
+        behaviour and underneath, from its description and diff (flowinbox.Glances): ready, running (ask again),
+        failed, or none. Only `start=1` (the person asking) reads it; nothing is read ahead. The diff is read through
+        gh; nothing is cloned."""
+        import flowinbox
+        owner, name, number = self.inbox_pr(parts)
+        self.inbox()
+        head = (query.get("head") or [None])[0]
+        if head is not None and not re.match(r"^[0-9a-f]{7,40}$", head):
+            raise ApiError(400, "head is a commit SHA")
+        try:
+            return self._glances.get("%s/%s#%d" % (owner, name, number), head,
+                                     start=(query.get("start") or [""])[0] == "1")
+        except flowinbox.InboxError as e:
+            raise ApiError(e.code, str(e), e.reason)
+
+    def inbox_hide(self, parts):
+        """POST /api/reviews/inbox/<owner>/<name>/<number>/hide: "Not for me", on this machine only."""
+        owner, name, number = self.inbox_pr(parts)
+        return self.inbox().hide("%s/%s#%d" % (owner, name, number))
+
+    def inbox_start(self, parts, body):
+        """POST /api/reviews/inbox/<owner>/<name>/<number>/start {machine?, related?}: the review card for a PR, from
+        the inbox or New review: the repository's checkout here (cloned first when there is none, as New card does),
+        then start_review. `machine` "auto" or a host runs it on another machine (its own start, over SSH, `related`
+        going with it); with no other machine it runs here. `related`: as for POST /api/reviews. Answers at once
+        (202); the PR is `starting` in the inbox until its card exists, or carries `start_error`."""
+        import flowmachines
+        import flowmulti
+        owner, name, number = self.inbox_pr(parts)
+        key = "%s/%s#%d" % (owner, name, number)
+        url = "https://github.com/%s/%s/pull/%d" % (owner, name, number)
+        card = self.review_cards().get(url.lower())
+        if card:
+            return 200, {"card": card, "key": key}
+        machine = (body or {}).get("machine") or flowmachines.LOCAL
+        if machine != flowmachines.LOCAL and not (machine == "auto" or flowmachines.valid_host(machine)):
+            raise ApiError(400, "machine is \"auto\", \"local\", or a machine's host")
+        related = (body or {}).get("related")
+        try:
+            flowmulti.review_related(related, {"%s/%s" % (owner, name)})
+        except flowmulti.MultiError as e:
+            raise ApiError(e.code, str(e), e.reason)
+        with self._lock:
+            if (self._inbox_starts.get(key) or {}).get("running"):
+                return 202, {"starting": key}
+            # How far along the start is (lib/flowprogress.py), for the tile and the button until the card exists.
+            progress = flowprogress.Progress("review-start", flowprogress.STEPS["review-start"])
+            self._inbox_starts[key] = {"running": True, "error": None, "progress": progress}
+        self.inbox()
+
+        def work():
+            try:
+                where = self.inbox_machine(machine, "%s/%s" % (owner, name))
+                if where == flowmachines.LOCAL:
+                    self.inbox_start_here(owner, name, url, progress, related)
+                else:
+                    for _ in self.follow_to(where, {"github": "%s/%s" % (owner, name)}):
+                        pass
+                    r = self.call_with_body(where, "/api/reviews/inbox/%s/%s/%d/start" % (owner, name, number),
+                                            {"related": related} if related else None)
+                    if r.returncode != 0:
+                        raise ApiError(502, "%s could not start it: %s" % (where, (r.stderr or r.stdout).strip()[-300:]))
+                progress.step(2)
+                done = {"running": False, "error": None, "machine": where, "at": time.time(), "progress": progress}
+            except Exception as e:  # noqa: BLE001 - shown on the PR's tile
+                progress.end("failed")
+                done = {"running": False, "error": str(e) or type(e).__name__, "at": time.time()}
+            with self._lock:
+                self._inbox_starts[key] = done
+        threading.Thread(target=work, daemon=True).start()
+        return 202, {"starting": key}
+
+    def inbox_start_state(self, parts):
+        """GET /api/reviews/inbox/<owner>/<name>/<number>/start: how a start from here is going, for a PR the inbox
+        may not list (New review's pasted link): {running, error, machine, card, working}. `machine` is where it was
+        placed once it is handed over; `card` the review card here once it exists."""
+        owner, name, number = self.inbox_pr(parts)
+        with self._lock:
+            s = dict(self._inbox_starts.get("%s/%s#%d" % (owner, name, number)) or {})
+        card = self.review_cards().get(("https://github.com/%s/%s/pull/%d" % (owner, name, number)).lower())
+        return {"running": bool(s.get("running")), "error": s.get("error"), "machine": s.get("machine"), "card": card,
+                "working": flowprogress.judge(s["progress"].event()) if s.get("running") and s.get("progress") else None}
+
+    def inbox_machine(self, machine, repo):
+        """Where an inbox PR's review runs: here when no other machine is known, else the one asked for, or the one
+        placement picks for "auto" (here when none has room)."""
+        import flowmachines
+        if machine == flowmachines.LOCAL:
+            return machine
+        machines = self.machines()["machines"]
+        if not any(not m.get("this") for m in machines):
+            return flowmachines.LOCAL
+        if machine != "auto":
+            if machine not in [m["id"] for m in machines]:
+                raise ApiError(404, "no machine %s" % machine)
+            return machine
+        placed = flowmachines.place(machines, [repo])
+        return placed["choice"] or flowmachines.LOCAL
+
+    def call_with_body(self, where, path, body):
+        """`flow machine call <where> POST <path>`, with `body` as its JSON when there is one."""
+        cwd = self.work if self.work.is_dir() else Path.home()
+        if body is None:
+            return self.flow(["machine", "call", where, "POST", path], cwd, timeout=120)
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump(body, f)
+            f.flush()
+            return self.flow(["machine", "call", where, "POST", path, "--body-file", f.name], cwd, timeout=120)
+
+    def inbox_start_here(self, owner, name, url, progress=None, related=None):
+        """The checkout of owner/name on this machine (cloned into the clones folder when there is none), then
+        start_review for the PR in it, with its `related` PRs."""
+        import flowrepos
+        local = flowrepos.local_path(owner, name, flowrepos.known(self.work, self.settings(), self.config_dir))
+        if not local:
+            try:
+                local = self.clone_into("%s/%s" % (owner, name), lambda e: progress and cloned(progress, e))
+            except flowrepos.RepoError as e:
+                raise ApiError(502, "could not clone %s/%s: %s" % (owner, name, e))
+        if progress:
+            progress.step(2)
+        return self.start_review({"repo": local, "pr": url, **({"related": related} if related else {})})
+
+    def start_review(self, body):
+        """A new review card: a worktree of `repo` for the PR, then `flow review <pr> --yes` in it, detached.
+        `related` (PR links or owner/name#number from other repositories, design.md section 20) are checked out
+        first, cloning a repository that is not here, and `flow review --with` links them before the first reading;
+        the answer then comes before the review starts, and the log has their progress."""
+        body = body or {}
+        repo, pr = body.get("repo"), str(body.get("pr") or "").strip()
+        if not isinstance(repo, str) or not os.path.isabs(repo) or not os.path.isdir(repo):
+            raise ApiError(400, "repo must be the absolute path of a git checkout on this machine")
+        m = re.match(r"^(?:https://github\.com/([^/]+)/([^/]+)/pull/)?#?(\d+)/?$", pr)
+        if not m:
+            raise ApiError(400, "pr must be a PR number or its GitHub URL")
+        number = m.group(3)
+        top = self.git(["rev-parse", "--show-toplevel"], repo)
+        if top.returncode != 0:
+            raise ApiError(400, "%s is not a git checkout" % repo)
+        if m.group(1):
+            wanted = "%s/%s" % (m.group(1), m.group(2))
+            have = self.github_repos(repo)
+            if have and wanted.lower() not in {h.lower() for h in have}:
+                raise ApiError(400, "that PR is in %s, and %s is a checkout of %s; pick that repository's checkout"
+                               % (wanted, repo, " and ".join(sorted(have))), "wrong_repo")
+        import flowmulti
+        try:
+            related = flowmulti.review_related(body.get("related"), self.github_repos(repo)
+                                               | ({"%s/%s" % (m.group(1), m.group(2))} if m.group(1) else set()))
+        except flowmulti.MultiError as e:
+            raise ApiError(e.code, str(e), e.reason)
+        common = self.git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo).stdout.strip()
+        main = Path(common).parent if common.endswith("/.git") else Path(top.stdout.strip())
+        target = main.parent / ("%s-worktrees" % main.name) / ("review-%s" % number)
+        if not target.exists():
+            r = self.git(["worktree", "add", "--quiet", "--detach", str(target), self.base_ref(main)], main)
+            if r.returncode != 0:
+                raise ApiError(500, "git worktree add failed: %s" % (r.stderr or r.stdout).strip()[-500:])
+        logs = self.work / ".app-logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        log = logs / ("review-%s-%s.log" % (number, time.strftime("%Y%m%d-%H%M%S")))
+        args = ["review", pr, "--yes", "--no-triage"] + [a for a in body.get("args") or []
+                                                         if a in ("--light", "--no-test", "--force")]
+
+        def launch(extra):
+            with open(str(log), "a") as out:
+                proc = subprocess.Popen(self.flow_cmd + args + extra, cwd=str(target), env=self.command_env(),
+                                        stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                        start_new_session=True)
+            threading.Thread(target=proc.wait, daemon=True).start()
+            return proc
+        if related:
+            def work():
+                paths = flowmulti.prepare_related(self, related, log)
+                launch([a for path in paths for a in ("--with", path)])
+            threading.Thread(target=work, daemon=True).start()
+            return {"started": "review", "pid": None, "log": str(log), "worktree": str(target),
+                    "related": ["%s/%s#%d" % r for r in related]}
+        proc = launch([])
+        return {"started": "review", "pid": proc.pid, "log": str(log), "worktree": str(target)}
+
+    # ---------------------------------------------------------------------------------------- new cards
+
+    def github_repos(self, repo):
+        """The GitHub owner/repo names the checkout's remotes point at (a fork's origin and its upstream both
+        count)."""
+        found = set()
+        for line in self.git(["remote", "-v"], repo).stdout.splitlines():
+            url = (line.split() + ["", ""])[1]
+            hit = re.match(r"^(?:https://|ssh://git@|git@)github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
+            if hit:
+                found.add("%s/%s" % hit.groups())
+        return found
+
+    def git(self, args, cwd, timeout=None):
+        try:
+            return subprocess.run(["git"] + list(args), cwd=str(cwd), capture_output=True, text=True,
+                                  env=dict(os.environ, GIT_TERMINAL_PROMPT="0"), timeout=timeout,
+                                  stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(args, 1, "", "git took longer than %d seconds" % timeout)
+
+    def base_ref(self, repo):
+        """What a new card branches from: the remote's default branch, else main or master, else HEAD."""
+        r = self.git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], repo)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+        for name in ("main", "master"):
+            if self.git(["rev-parse", "--verify", "--quiet", "refs/heads/%s" % name], repo).returncode == 0:
+                return name
+        return "HEAD"
+
+    # ---------------------------------------------------------------------------------------- repositories
+
+    def repos(self, query=None, extra=(), refresh=False):
+        """New card's repository picker (lib/flowrepos.py search()): {query, clones_dir, recent, local, remote,
+        sso_required, error, resolved, resolve_error}. `extra` are checkouts the app knows of that flow may not."""
+        import flowrepos
+        try:
+            found = flowrepos.search(query, self.work, self.settings(), self.config_dir, refresh=refresh)
+        except flowrepos.RepoError as e:
+            raise repo_error(e)
+        have = {e["path"] for e in found["local"]}
+        q = (query or "").strip().lower()
+        for path in extra:
+            main = flowrepos.main_checkout(path) if isinstance(path, str) and os.path.isabs(path) else None
+            if main and main not in have:
+                have.add(main)
+                entry = dict(flowrepos.describe(main), last_used=None, sources=["app"])
+                if not q or q in (entry["full_name"] or "").lower() or q in main.lower():
+                    found["local"].append(entry)
+        return found
+
+    def branches(self, repo, query=None):
+        """{repo, default_branch, branches: [{name, committed_at, default}], via} for owner/name, a GitHub URL or a
+        checkout's path."""
+        import flowrepos
+        if not isinstance(repo, str) or not repo.strip():
+            raise ApiError(400, "give the repository as ?repo=<owner/name, GitHub URL or checkout path>", "bad_repo")
+        try:
+            return flowrepos.branches(repo.strip(), query, work_dir=self.work, config=self.settings(),
+                                      config_dir=self.config_dir)
+        except flowrepos.RepoError as e:
+            raise repo_error(e)
+
+    def clone_lock(self, full_name):
+        with self._lock:
+            return self._clones.setdefault(full_name.lower(), threading.Lock())
+
+    def clone_into(self, full_name, put):
+        """Clones owner/name into the clones folder (one clone of a repository at a time; a second waits and reuses
+        it), putting a `clone` line per progress event. Returns the checkout's path; raises RepoError."""
+        import flowrepos
+        with self.clone_lock(full_name):
+            path = None
+            for event in flowrepos.clone(full_name, config=self.settings()):
+                put(dict(event, type="flow", event="clone", phase=event.get("phase")))
+                path = event.get("path") or path
+        return path
+
+    def clone(self, body):
+        """POST /api/repos/clone {repo}: a `clone` line per progress event ({phase, percent, message}), then
+        `exit {code, path, reused}`, or `exit {code: 1, error, reason}`. The clone goes on if the app goes away."""
+        import flowrepos
+        repo = (body or {}).get("repo")
+        found = flowrepos.parse(repo) if isinstance(repo, str) else None
+        if not found:
+            raise ApiError(400, "repo must be a GitHub owner/name or URL", "bad_repo")
+        full = "%s/%s" % found[:2]
+
+        def work(put):
+            events = []
+            try:
+                path = self.clone_into(full, lambda e: (events.append(e), put(e)))
+            except flowrepos.RepoError as e:
+                put({"type": "flow", "event": "exit", "code": 1, "error": str(e), "reason": e.reason})
+                return
+            put({"type": "flow", "event": "exit", "code": 0, "path": path,
+                 "reused": bool(events and events[-1].get("reused"))})
+        return self.background(work)
+
+    # ---------------------------------------------------------------------------------------- tickets
+
+    def connections(self):
+        import flowtickets
+        return {"connections": [s.describe() for s in flowtickets.sources()]}
+
+    def connect(self, name, body):
+        import flowtickets
+        try:
+            source = flowtickets.source(name)
+        except flowtickets.TicketError:
+            raise ApiError(404, "flow has no ticket source called %s" % name, "no_source")
+        key = (body or {}).get("key")
+        if not isinstance(key, str) or not key.strip():
+            raise ApiError(400, "connecting %s needs its key" % source.title)
+        try:
+            source.connect(key)
+        except flowtickets.TicketError as e:
+            raise ticket_error(e, source.name)
+        with self._lock:
+            self._cache = {k: v for k, v in self._cache.items() if k[0] not in ("ticket", "mine")}
+        return {"connection": source.describe()}
+
+    def disconnect(self, name):
+        import flowtickets
+        try:
+            source = flowtickets.source(name)
+        except flowtickets.TicketError:
+            raise ApiError(404, "flow has no ticket source called %s" % name, "no_source")
+        source.disconnect()
+        with self._lock:
+            self._cache = {k: v for k, v in self._cache.items() if k[:2] != ("ticket", source.name) and k[0] != "mine"}
+        return {"connection": source.describe()}
+
+    def ticket(self, ref):
+        """The ticket a ref names, from whichever connected source recognises it, kept a few minutes."""
+        import flowtickets
+        if not isinstance(ref, str) or not ref.strip():
+            raise ApiError(400, "give the ticket as ?ref=<key or URL>")
+        source, key = flowtickets.find(ref)
+        if not source:
+            raise ApiError(400, "%s is not a ticket any connected tracker recognises" % ref.strip(), "no_source")
+        with self._lock:
+            hit = self._cache.get(("ticket", source.name, key))
+        if hit and time.time() - hit[0] < TICKET_MAX_AGE:
+            return hit[1]
+        try:
+            found = source.details(key)
+        except flowtickets.TicketError as e:
+            raise ticket_error(e, source.name)
+        with self._lock:
+            self._cache[("ticket", source.name, key)] = (time.time(), found)
+        return found
+
+    def my_tickets(self, limit=None):
+        """{tickets, connected, errors}: the open tickets assigned to you in every connected tracker, newest first,
+        kept a minute."""
+        import flowtickets
+        try:
+            limit = max(1, min(int(limit or 50), 200))
+        except ValueError:
+            raise ApiError(400, "limit must be a number")
+        return self.cached(("mine", limit), None, lambda: flowtickets.mine(limit), MINE_MAX_AGE)
+
+    def ticket_view(self, ref, repo=None):
+        import flowtickets
+        found = self.ticket(ref)
+        branch = flowtickets.branch_name(found)
+        if repo:
+            main = self.main_checkout(repo)
+            branch = self.free_branch(main, branch)
+        return {"ticket": found, "branch": branch}
+
+    # ---------------------------------------------------------------------------------------- new cards
+
+    def main_checkout(self, repo):
+        if not isinstance(repo, str) or not os.path.isabs(repo) or not os.path.isdir(repo):
+            raise ApiError(400, "repo must be the absolute path of a git checkout on this machine")
+        top = self.git(["rev-parse", "--show-toplevel"], repo)
+        if top.returncode != 0:
+            raise ApiError(400, "%s is not a git checkout" % repo)
+        common = self.git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo).stdout.strip()
+        return Path(common).parent if common.endswith("/.git") else Path(top.stdout.strip())
+
+    def free_branch(self, main, name):
+        """`name`, or name-2, name-3... when a branch or worktree of that name exists."""
+        branch, n = name, 2
+        while (self.git(["rev-parse", "--verify", "--quiet", "refs/heads/%s" % branch], main).returncode == 0
+               or (main.parent / ("%s-worktrees" % main.name) / branch.replace("/", "-")).exists()):
+            branch, n = "%s-%d" % (name, n), n + 1
+        return branch
+
+    def card_base(self, main, base):
+        """The ref a card branches from: `base` (else the remote's default branch) as origin has it, fetched first
+        when the checkout has an origin; else the local branch. None when the checkout has no such branch."""
+        has_origin = self.git(["remote", "get-url", "origin"], main).returncode == 0
+        if not base:
+            ref = self.base_ref(main)
+            if has_origin and ref.startswith("origin/"):
+                self.git(["fetch", "--quiet", "origin", ref[len("origin/"):]], main, timeout=120)
+            return ref
+        if has_origin:
+            self.git(["fetch", "--quiet", "origin", base], main, timeout=120)
+            if self.git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/%s" % base], main).returncode == 0:
+                return "origin/%s" % base
+        if self.git(["rev-parse", "--verify", "--quiet", "refs/heads/%s^{commit}" % base], main).returncode == 0:
+            return base
+        return None
+
+    def card_target(self, main, branch, slug):
+        """(branch, worktree) for a new card in `main`: the branch asked for (refused when it exists), else a free
+        name from `slug`."""
+        if not branch:
+            branch = self.free_branch(main, slug)
+        elif self.git(["rev-parse", "--verify", "--quiet", "refs/heads/%s" % branch], main).returncode == 0:
+            raise ApiError(409, "branch %s already exists" % branch, "branch_exists")
+        target = main.parent / ("%s-worktrees" % main.name) / branch.replace("/", "-")
+        if target.exists():
+            raise ApiError(409, "%s already exists" % target, "worktree_exists")
+        return branch, target
+
+    def create_card(self, body):
+        """A new build card, as a stream: a branch and worktree, then the first planning turn.
+
+        Body: `repo` (a checkout's absolute path) or `github` (owner/name or a GitHub URL: its checkout here, else a
+        clone made first into the clones folder, with a `clone` line per progress event); `base` (default: the
+        repository's default branch, or the branch a /tree/<branch> URL names); `branch` (default: the ticket's
+        branch name, else one from the notes); `ticket` (a key or URL a connected tracker reads); `notes` (the user's
+        words, required without a ticket; `description` is the older name); `attachments` (ids from POST
+        /api/attachments). Lines: clone..., card_created, the turn's lines, card_ready {task}; a failure after the
+        stream starts ends it with exit {code: 1, error, reason}.
+
+        `repos` [{repo|github, base?}] in place of repo/github/base spans several repositories (design.md section
+        20): the first is the card's own; each other gets a worktree on the same branch, linked to the card as `flow
+        link` does, and card_created lists them all as `repos` [{name, repo, worktree, base, cloned, primary}].
+
+        `title` names the card (as `flow title` does; its branch is named after it), and `from_chat` is the id of the
+        repository chat it is built from (section 37): the card keeps the chat's transcript, and its first planning
+        turn is told to start from it."""
+        import flowchats
+        import flowmulti
+        import flowrepos
+        import flowtickets
+        body = body or {}
+        try:
+            repos = flowmulti.entries(body, BRANCH.match)
+        except flowmulti.MultiError as e:
+            raise ApiError(e.code, str(e), e.reason)
+        notes = body.get("notes") if body.get("notes") is not None else body.get("description")
+        branch, base, ticket_ref = body.get("branch"), repos[0]["base"], body.get("ticket")
+        if notes is not None and not isinstance(notes, str):
+            raise ApiError(400, "notes must be text")
+        notes = (notes or "").strip()
+        title = body.get("title")
+        if title is not None and (not isinstance(title, str)
+                                  or not 0 < len(" ".join(title.split())) <= flowtickets.CARD_TITLE_MAX):
+            raise ApiError(400, "title is text of 1 to %d characters" % flowtickets.CARD_TITLE_MAX)
+        chat_file = None
+        if body.get("from_chat") is not None:
+            # The chat's transcript as it is now, written out for the card to keep (`flow repo-chat --transcript`).
+            if not isinstance(body["from_chat"], str) or not flowchats.REPO_ID.match(body["from_chat"]):
+                raise ApiError(404, "no chat %s to build from" % body["from_chat"], "no_chat")
+            chat_file = Path(self.flow_out(["repo-chat", body["from_chat"], "--transcript", "--json"],
+                                           self.repo_chat_cwd())["path"])
+        for value, what in ((branch, "branch"), (base, "base")):
+            if value is not None and (not isinstance(value, str) or not BRANCH.match(value)):
+                raise ApiError(400, "%r is not a %s name flow accepts" % (value, what), "bad_branch")
+        own_github = None
+        if repos[0]["repo"] is not None:
+            main, clone, named_base = self.main_checkout(repos[0]["repo"]), None, None
+        else:
+            found = flowrepos.parse(repos[0]["github"]) if isinstance(repos[0]["github"], str) else None
+            if not found:
+                raise ApiError(400, "the card needs repo (a checkout's absolute path) or github (owner/name or its URL)",
+                               "bad_repo")
+            clone, named_base = "%s/%s" % found[:2], found[2]
+            own_github = clone
+            here = flowrepos.local_path(found[0], found[1], flowrepos.known(self.work, self.settings(), self.config_dir))
+            main = Path(here) if here else None
+            clone = None if main else clone
+        base = base or named_base
+        ticket, unconnected, ref = None, None, None
+        if ticket_ref is not None:
+            if not isinstance(ticket_ref, str) or not ticket_ref.strip():
+                raise ApiError(400, "ticket must be a ticket key or URL")
+            ref = ticket_ref.strip()
+            source, _ = flowtickets.find(ref)
+            if source and not source.connected():
+                unconnected = source.name
+            if source and source.connected():
+                try:
+                    ticket = self.ticket(ref)
+                    ref = ticket["key"]
+                except ApiError as e:
+                    if e.reason != "unreachable":  # a wrong ticket or key is worth stopping for; an outage is not
+                        raise
+        if not ref and not notes:
+            raise ApiError(400, "the card needs a ticket or notes on what to build")
+        slug = (flowtickets.branch_name(ticket) if ticket else
+                re.sub(r"[^a-z0-9]+", "-", (ref or title or notes).lower()).strip("-")[:40].rstrip("-") or "change")
+        try:
+            group = flowmulti.Card(self, repos[1:], own_github or (flowmulti.github_of(str(main)) if main else None))
+            branch = group.branch(main, branch, slug)
+        except flowmulti.MultiError as e:
+            raise ApiError(e.code, str(e), e.reason)
+        uploads = self.turn_attachments(self.work / UPLOADS, body)
+        target = None
+        if main:
+            branch, target = self.card_target(main, branch, slug)
+        msg = self.message_file(notes, allow_empty=bool(ref))
+        logs = self.work / ".app-logs"
+
+        def work(put):
+            here, where, name = main, target, branch
+            if clone:
+                try:
+                    here = Path(self.clone_into(clone, put))
+                except flowrepos.RepoError as e:
+                    put({"type": "flow", "event": "exit", "code": 1, "error": str(e), "reason": e.reason})
+                    return
+                try:
+                    name, where = self.card_target(here, branch, slug)
+                except ApiError as e:
+                    put({"type": "flow", "event": "exit", "code": 1, "error": str(e), "reason": e.reason})
+                    return
+            start = self.card_base(here, base)
+            if not start:
+                put({"type": "flow", "event": "exit", "code": 1, "reason": "no_base",
+                     "error": "%s has no branch %s" % (here, base)})
+                return
+            made = group.make(name, put) if group else []
+            if made is None:
+                return
+            r = self.git(["worktree", "add", "--quiet", "-b", name, str(where), start], here)
+            if r.returncode != 0:
+                group.undo(made)
+                put({"type": "flow", "event": "exit", "code": 1,
+                     "error": "git worktree add failed: %s" % (r.stderr or r.stdout).strip()[-500:]})
+                return
+            spans = flowmulti.Card.created(here, where, start, clone, made, own_github) if made else None
+            put(dict({"type": "flow", "event": "card_created", "repo": str(here), "branch": name, "base": start,
+                      "worktree": str(where), "cloned": bool(clone),
+                      "ticket": flowtickets.summary(ticket) if ticket else None, "not_connected": unconnected},
+                     **({"repos": spans} if spans else {})))
+            args = (["plan", "--turn", "--message-file", msg] + (["--ticket", ref] if ref else []) + uploads
+                    + flowmulti.Card.args(made) + (["--title=" + " ".join(title.split())] if title else [])
+                    + (["--from-chat", str(chat_file)] if chat_file else []))
+            for line in self.stream(args, where, None, logs / ("new-card-%s.log" % time.strftime("%Y%m%d-%H%M%S"))):
+                put(line)
+            task = self.task_for(where)
+            if spans and task:
+                flowmulti.Card.remember(self.work / task, spans)
+            put({"type": "flow", "event": "card_ready", "task": task})
+
+        # The card's first turn copies each uploaded file into the task; the uploads folder keeps none of them.
+        return self.background(work, [msg] + uploads[1::2])
+
+    def related_pr(self, name, body):
+        """POST /api/tasks/<id>/related {pr}: another repository's PR checked out and linked to a review card, as a
+        stream (lib/flowmulti.py related_pr)."""
+        import flowmulti
+        # The request's own mistakes answer at once, before the stream starts.
+        try:
+            flowmulti.related_check(self, name, body)
+        except flowmulti.MultiError as e:
+            raise ApiError(e.code, str(e), e.reason)
+        return self.background(lambda put: flowmulti.related_pr(self, name, body, put))
+
+    def app_route(self, method, rest, name, body):
+        """/api/tasks/<id>/app[/log]: the card's running app, one per repository with a stack (lib/flowmulti.py
+        Group over lib/flowpreview.py)."""
+        import flowpreview
+        try:
+            answer = self.apps().route(method, rest, self.task_dir(name), body)
+            if method == "POST":
+                self.forget_status(name)
+            if method == "POST" and (body or {}).get("action") == "stop" and self.card_queue().waiting():
+                threading.Thread(target=self.queue_check, daemon=True).start()
+            return answer
+        except flowpreview.PreviewError as e:
+            raise ApiError(e.code, str(e), getattr(e, "reason", None))
+
+    def try_run(self, name, body):
+        """POST /api/tasks/<task>/try {command}: one command in the change's worktree, as the person's login shell runs
+        it, for Try it's terminal (a CLI, or what a service or agent is sent). The running slot's URL is in FLOW_URL.
+        Output streams as it comes ({event: output, text}), then {event: exit, code}. One command at a time per card;
+        it reads no input (an interactive prompt sees end of input), and POST .../try/stop ends it. It never changes
+        the stack or the task. {log: true} instead follows the running slot's log (`flow stack logs --follow`), for a
+        service, an agent or a job: it runs beside a command, and POST .../try/stop {log: true} ends it."""
+        log = bool((body or {}).get("log"))
+        command = (body or {}).get("command")
+        if log:
+            command = "flow stack logs --follow"
+        elif not isinstance(command, str) or not command.strip() or "\n" in command.strip() or len(command) > 2000:
+            raise ApiError(400, "command is one line of text")
+        command = command.strip()
+        key = (name, "log" if log else "command")
+        d = self.task_dir(name)
+        wt = self.worktree(d)
+        env = self.command_env(name)
+        try:
+            state = self.apps().state(d, emit_changes=False)
+            url = next((a.get("url") for a in state.get("apps") or [] if a.get("state") == "running" and a.get("url")),
+                       None)
+        except Exception:  # the terminal works without a running app; FLOW_URL is then unset
+            url = None
+        if url:
+            env["FLOW_URL"] = url
+        with self._lock:
+            old = self._tries.get(key)
+            if old is not None and old.poll() is None:
+                raise ApiError(409, "the log is already followed here" if log else "a command is still running here; stop it first")
+            shell = os.environ.get("SHELL") or "/bin/sh"
+            # `flow stack` as flowpreview runs it (FLOW_STACK_BIN replaces it in tests).
+            stack = [env["FLOW_STACK_BIN"]] if env.get("FLOW_STACK_BIN") else self.flow_cmd + ["stack"]
+            argv = stack + ["logs", "--follow"] if log else [shell, "-lc", command]
+            proc = subprocess.Popen(argv, cwd=str(wt), env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+            self._tries[key] = proc
+
+        def lines():
+            yield {"type": "flow", "event": "started", "command": command, "cwd": str(wt), "url": url}
+            try:
+                for raw in iter(proc.stdout.readline, b""):
+                    yield {"type": "flow", "event": "output", "text": raw.decode("utf-8", "replace").rstrip("\n")}
+                code = proc.wait()
+            finally:
+                if proc.poll() is None:
+                    # The app went away mid-command: it is ended, not left running unseen.
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    except OSError:
+                        pass
+                    proc.wait()
+            with self._lock:
+                stopped = getattr(proc, "flow_stopped", False)
+                if self._tries.get(key) is proc:
+                    del self._tries[key]
+            yield {"type": "flow", "event": "exit", "code": code, "stopped": stopped}
+        return lines()
+
+    def try_stop(self, name, body=None):
+        """POST /api/tasks/<task>/try/stop [{log: true}]: ends the command Try it's terminal runs, or the log it
+        follows (its whole process group)."""
+        with self._lock:
+            proc = self._tries.get((name, "log" if (body or {}).get("log") else "command"))
+        if proc is None or proc.poll() is not None:
+            return {"result": "not running"}
+        proc.flow_stopped = True
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(proc.pid, sig)
+            except OSError:
+                break
+            try:
+                proc.wait(timeout=3)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        return {"result": "stopped"}
+
+    def app_mocks(self, name):
+        """GET /api/tasks/<id>/app/mocks: what the mocks of each repository's running slot received (`flow stack mocks
+        <slot> --json` in its worktree, lib/flowmocks.py), as {mocks: [{repo, slot, stack, name, recipe, url, running,
+        stands_for, received, count, inbox?, issuer?, ...}], errors: [{repo, error}]}."""
+        import flowpreview
+        group = self.apps()
+        state = group.state(self.task_dir(name), emit_changes=False)
+        found, errors = [], []
+        for a in state.get("apps") or []:
+            if a.get("state") != "running" or a.get("slot") is None or not a.get("worktree"):
+                continue
+            code, out, err = group.preview.run(["mocks", str(a["slot"]), "--json"], a["worktree"], timeout=60)
+            try:
+                data = json.loads(out.strip().splitlines()[-1]) if code == 0 else None
+            except (ValueError, IndexError):
+                data = None
+            if not isinstance(data, dict):
+                errors.append({"repo": a.get("repo"), "error": flowpreview.reason(err + out, code)})
+                continue
+            for m in data.get("mocks") or []:
+                if isinstance(m, dict):
+                    found.append(dict(m, repo=a.get("repo"), slot=data.get("slot", a["slot"]),
+                                      stack=data.get("stack")))
+        return {"mocks": found, "errors": errors}
+
+    def apps(self):
+        """The cards' running apps (one flowmulti.Group over flowpreview), made on first use."""
+        import flowmulti
+        import flowpreview
+        with self._lock:
+            if self._apps is None:
+                self._apps = flowmulti.Group(flowpreview.Preview(self.flow_cmd, self.work, env=self.command_env),
+                                             self.config_dir)
+        return self._apps
+
+    # ---------------------------------------------------------------------------------------- machines
+
+    def machines(self, fresh=False):
+        """GET /api/machines: `flow machines --json` (lib/flowmachines.py), kept MACHINES_MAX_AGE seconds."""
+        import flowmachines
+        if fresh:
+            with self._lock:
+                self._cache.pop("machines", None)
+        return self.cached("machines", None, lambda: self.flow_json(
+            ["machines", "--json"], self.work if self.work.is_dir() else Path.home(),
+            timeout=flowmachines.PROBE_TIMEOUT + flowmachines.REACH_TIMEOUT + 30), MACHINES_MAX_AGE)
+
+    def add_machine(self, body):
+        """POST /api/machines {host, with_ngrok?, sync?, data?}: `flow machine add <host> --json` as a stream."""
+        import flowmachines
+        body = body or {}
+        host = body.get("host")
+        if not flowmachines.valid_host(host):
+            raise ApiError(400, "the body needs host: a name ssh takes (as in ~/.ssh/config, or user@address)")
+        args = ["machine", "add", host, "--json"] + (["--with-ngrok"] if body.get("with_ngrok") else []) + \
+            (["--no-sync"] if body.get("sync") is False else []) + (["--no-data"] if body.get("data") is False else [])
+        lines = self.stream(args, self.work if self.work.is_dir() else Path.home(), None,
+                            self.work / ".app-logs" / ("machine-add-%s.log" % time.strftime("%Y%m%d-%H%M%S")))
+
+        def then():
+            for line in lines:
+                yield line
+            with self._lock:
+                self._cache.pop("machines", None)
+        return then()
+
+    def update_machine(self, host, body):
+        """POST /api/machines/<host>/update {force?}: `flow machine update <host> --json` as a stream; it ends with
+        machine_updated {ok, commit, error?, running?} (running: the cards that stopped it, without force)."""
+        import flowmachines
+        if host == flowmachines.LOCAL or not flowmachines.valid_host(host):
+            raise ApiError(400, "name another machine's host")
+        args = ["machine", "update", host, "--json"] + (["--force"] if (body or {}).get("force") else [])
+        lines = self.stream(args, self.work if self.work.is_dir() else Path.home(), None,
+                            self.work / ".app-logs" / ("machine-update-%s.log" % time.strftime("%Y%m%d-%H%M%S")))
+
+        def then():
+            for line in lines:
+                yield line
+            with self._lock:
+                self._cache.pop("machines", None)
+        return then()
+
+    def forget_machine(self, host):
+        """DELETE /api/machines/<host>: `flow machines forget <host> --json`."""
+        import flowmachines
+        if host == flowmachines.LOCAL or not flowmachines.valid_host(host):
+            raise ApiError(400, "name another machine's host")
+        r = self.flow(["machines", "forget", host, "--json"], self.work if self.work.is_dir() else Path.home(),
+                      timeout=30)
+        try:
+            out = json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, (r.stderr or r.stdout).strip()[-500:] or "flow machines forget failed")
+        if r.returncode != 0:
+            raise ApiError(out.get("code") or 409, out.get("error") or "flow machines forget failed")
+        with self._lock:
+            self._cache.pop("machines", None)
+        return out
+
+    def machine_home(self, host):
+        """POST /api/machines/<host>/home: `flow machine home <host> --json`, what the app forwards."""
+        import flowmachines
+        if host == flowmachines.LOCAL or not flowmachines.valid_host(host):
+            raise ApiError(400, "name another machine's host")
+        r = self.flow(["machine", "home", host, "--json"], self.work if self.work.is_dir() else Path.home(),
+                      timeout=120)
+        if r.returncode != 0:
+            raise ApiError(502, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:], "unreachable")
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def placement(self, query):
+        """GET /api/placement?repos=a,b[&fresh=1]: where a card with these repositories would run, and why."""
+        import flowmachines
+        repos = [r for v in query.get("repos") or [] for r in v.split(",") if r.strip()]
+        if not repos:
+            raise ApiError(400, "repos= names the card's repositories (owner/name, comma separated)")
+        return flowmachines.place(self.machines(query.get("fresh", ["0"])[0] in ("1", "true"))["machines"], repos)
+
+    def new_card(self, body):
+        """POST /api/cards: `machine` picks where the card runs: this machine when it is left out or "local", a
+        machine's host, or "auto", where flow chooses (lib/flowmachines.py place). A card placed elsewhere is made by
+        that machine's service, reached over SSH, and its lines stream back here. "auto" with no room anywhere
+        answers 202 {queued, placement}: the card starts when a slot frees up."""
+        import flowmachines
+        import flowmulti
+        body = dict(body or {})
+        machine = body.pop("machine", None)
+        if machine in (None, "", flowmachines.LOCAL):
+            return 200, self.create_card(body)
+        if not isinstance(machine, str) or not (machine == "auto" or flowmachines.valid_host(machine)):
+            raise ApiError(400, "machine is \"auto\", \"local\", or a machine's host")
+        placed = None
+        if machine == "auto":
+            try:
+                flowmulti.entries(body)
+            except flowmulti.MultiError as e:
+                raise ApiError(e.code, str(e), e.reason)
+            if not body.get("ticket") and not (body.get("notes") or body.get("description") or "").strip():
+                raise ApiError(400, "the card needs a ticket or notes on what to build")
+            repos, local_only, here = flowmachines.card_repos(body, flowmulti.github_of)
+            placed = flowmachines.place(self.machines()["machines"], repos, local_only, here)
+            if placed["choice"] is None:
+                if not placed["queued"]:
+                    raise ApiError(409, placed["reason"], "no_machine")
+                entry = self.card_queue().add(body, placed["repos"], placed["reason"])
+                self.watch_queue()
+                return 202, {"queued": dict(flowmachines.public(entry), position=entry["position"]),
+                             "placement": placed}
+            machine = placed["choice"]
+        elif machine not in [m["id"] for m in self.machines()["machines"]]:
+            raise ApiError(404, "no machine %s; add it first (POST /api/machines)" % machine)
+        first = {"type": "flow", "event": "placed", "machine": machine, "auto": placed is not None,
+                 "reason": placed["reason"] if placed else None}
+        lines = self.create_card(body) if machine == flowmachines.LOCAL else self.remote_card(machine, body)
+
+        def all_lines():
+            yield first
+            for line in lines:
+                yield line
+        return 200, all_lines()
+
+    def follow_to(self, host, body):
+        """What a card placed on `host` takes from here, sent first (`flow machine prepare`, design.md section 13): the
+        private folder, and the data of each of its stacks that placement says is missing there. Its `following`
+        lines are the card's progress; nothing in it stops the card (a stream that fails ends in a `done` line with
+        ok false)."""
+        import flowmachines
+        import flowmulti
+        repos, _, here = flowmachines.card_repos(body, flowmulti.github_of)
+        placed = flowmachines.place(self.machines()["machines"], repos, None, here)
+        there = next((m for m in placed["machines"] if m["id"] == host), None) or {}
+        data = (there.get("follow") or {}).get("data") or []
+        args = ["machine", "prepare", host, "--json"] + (["--data", ",".join(data)] if data else [])
+        for line in self.stream(args, self.work if self.work.is_dir() else Path.home(), None,
+                                self.work / ".app-logs" / ("prepare-%s.log" % time.strftime("%Y%m%d-%H%M%S"))):
+            if line.get("event") != "exit":
+                yield line
+            elif line.get("code"):
+                yield {"type": "flow", "event": "following", "machine": host, "step": "done", "ok": False,
+                       "notes": [(line.get("error") or "exit %s" % line.get("code"))[-300:]]}
+
+    def remote_card(self, host, body):
+        """A New card made by another machine's service (`flow machine call <host> POST /api/cards`), its lines
+        streamed back with `machine` on card_created and card_ready. What it takes from here is sent first
+        (follow_to); a repository that machine has no checkout of is cloned there as it makes the card."""
+        import flowmachines
+        import flowmulti
+        try:
+            there = flowmachines.for_remote(body, flowmulti.github_of)
+        except flowmachines.PlaceError as e:
+            raise ApiError(e.code, str(e), e.reason)
+        path = self.message_file(json.dumps(there))
+
+        def tagged():
+            for line in self.follow_to(host, body):
+                yield line
+            lines = self.stream(["machine", "call", host, "POST", "/api/cards", "--body-file", path],
+                                self.work if self.work.is_dir() else Path.home(), None,
+                                self.work / ".app-logs" / ("remote-card-%s.log" % time.strftime("%Y%m%d-%H%M%S")),
+                                cleanup=[path])
+            held = None
+            for line in lines:
+                if held is not None:
+                    yield held
+                if line.get("event") in ("card_created", "card_ready"):
+                    line = dict(line, machine=host)
+                held = line
+            # The last line is the ssh call's own end: a success says nothing the card's lines did not, a failure
+            # (ssh, or flow there) is kept with the machine named.
+            if held is not None and not (held.get("event") == "exit" and held.get("code") == 0):
+                yield dict(held, machine=host, reason=held.get("reason") or "remote") if held.get("event") == "exit" \
+                    else held
+        return tagged()
+
+    # ---------------------------------------------------------------------------------------- the queue
+
+    def card_queue(self):
+        import flowmachines
+        return flowmachines.Queue(self.work / ".card-queue.json")
+
+    def queue(self):
+        """GET /api/queue: the cards waiting for room, and the ones that left the queue (started, failed)."""
+        import flowmachines
+        cards = [c for c in self.card_queue().cards() if c.get("state") != "cancelled"][-50:]
+        return {"cards": [flowmachines.public(c) for c in cards]}
+
+    def queue_cancel(self, qid):
+        import flowmachines
+        try:
+            return flowmachines.public(self.card_queue().cancel(qid))
+        except flowmachines.PlaceError as e:
+            raise ApiError(e.code, str(e), e.reason)
+
+    def watch_queue(self):
+        """Looks for room every QUEUE_CHECK seconds while a card waits; a stopped app looks at once."""
+        with self._lock:
+            if self._queue_watch and self._queue_watch.is_alive():
+                return
+
+            def loop():
+                while self.card_queue().waiting():
+                    time.sleep(QUEUE_CHECK)
+                    try:
+                        self.queue_check()
+                    except Exception:
+                        pass
+            self._queue_watch = threading.Thread(target=loop, daemon=True)
+            self._queue_watch.start()
+
+    def queue_check(self):
+        """POST /api/queue/check: starts the oldest queued card that now has room somewhere, at most one per check
+        (a card takes no slot until its app starts, so each check places one). {started: [{id, machine}], waiting}."""
+        import flowmachines
+        import flowmulti
+        q = self.card_queue()
+        if not q.waiting() or not self._queue_lock.acquire(False):
+            return {"started": [], "waiting": len(q.waiting())}
+        started = []
+        try:
+            machines = self.machines(fresh=True)["machines"]
+            for entry in q.waiting():
+                repos, local_only, here = flowmachines.card_repos(entry["body"], flowmulti.github_of)
+                placed = flowmachines.place(machines, repos, local_only, here)
+                if placed["choice"] is None:
+                    q.update(entry["id"], reason=placed["reason"])
+                    continue
+                if not q.claim(entry["id"]):
+                    continue
+                q.update(entry["id"], machine=placed["choice"], reason=placed["reason"])
+                self.start_queued(entry, placed["choice"])
+                started.append({"id": entry["id"], "machine": placed["choice"]})
+                break
+        finally:
+            self._queue_lock.release()
+        return {"started": started, "waiting": len(q.waiting())}
+
+    def start_queued(self, entry, machine):
+        """Makes a queued card on the machine with room, following its lines in a thread: card_ready marks it
+        started with its task, a failure marks it failed."""
+        import flowmachines
+        q = self.card_queue()
+        try:
+            lines = self.create_card(entry["body"]) if machine == flowmachines.LOCAL else \
+                self.remote_card(machine, entry["body"])
+        except ApiError as e:
+            q.update(entry["id"], state="failed", error=str(e))
+            return
+
+        def follow():
+            task, error = None, None
+            log = self.work / ".app-logs" / ("queued-%s.log" % entry["id"])
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(str(log), "a") as out:
+                for line in lines:
+                    out.write(json.dumps(line) + "\n")
+                    if line.get("event") == "card_ready":
+                        task = line.get("task")
+                    elif line.get("event") == "exit" and line.get("code") and not task:
+                        error = line.get("error") or "exit %s" % line.get("code")
+            if task:
+                q.update(entry["id"], state="started", task=task)
+            else:
+                q.update(entry["id"], state="failed", error=(error or "the card was not made")[-500:])
+        threading.Thread(target=follow, daemon=True).start()
+
+    def task_for(self, worktree):
+        for state_file in sorted(self.work.glob("*/state.json")) if self.work.is_dir() else []:
+            try:
+                if json.loads(state_file.read_text()).get("worktree") == str(worktree):
+                    return state_file.parent.name
+            except (OSError, ValueError):
+                continue
+        return None
+
+    # ---------------------------------------------------------------------------------------- agent browser
+    # A headless Chrome the service owns, with its own profile and a debugging port. While it runs, every command
+    # the service starts uses it (FLOW_BROWSER=cdp-local), and the app shows its pages in the live pane through the
+    # same endpoint. Without it, commands use the browser machine.json names, as in a terminal.
+
+    def browser_executable(self):
+        override = os.environ.get("FLOW_AGENT_CHROME")
+        if override:
+            return override
+        home = os.path.expanduser("~")
+        for app in ("/Applications", os.path.join(home, "Applications")):
+            exe = os.path.join(app, "Google Chrome.app", "Contents", "MacOS", "Google Chrome")
+            if os.access(exe, os.X_OK):
+                return exe
+        found = []
+        for pattern in ("chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
+                        "chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+                        "chromium-*/chrome-linux*/chrome"):
+            found += [str(p) for p in Path(home, "Library", "Caches", "ms-playwright").glob(pattern)]
+            found += [str(p) for p in Path(home, ".cache", "ms-playwright").glob(pattern)]
+        found = [p for p in found if os.access(p, os.X_OK)]
+        return max(found, key=lambda p: int(re.search(r"chromium-(\d+)", p).group(1))) if found else None
+
+    def browser_state_file(self):
+        return self.browser_dir / "state.json" if self.browser_dir else None
+
+    def browser_answers(self, endpoint, timeout=1.0):
+        import urllib.request
+        try:
+            with urllib.request.urlopen(endpoint + "/json/version", timeout=timeout) as r:
+                return json.loads(r.read().decode() or "{}")
+        except (OSError, ValueError):
+            return None
+
+    def owns(self, pid, profile):
+        """Whether process `pid` is the agent browser this service started: its command line names our profile, so
+        a reused pid or a Chrome someone else started is never taken for it."""
+        try:
+            r = subprocess.run(["ps", "-p", str(int(pid)), "-o", "command="], capture_output=True, text=True, timeout=5)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+        return r.returncode == 0 and ("--user-data-dir=%s" % profile) in r.stdout
+
+    def browser_status(self):
+        path = self.browser_state_file()
+        if not path or not path.exists():
+            return {"running": False, "endpoint": None}
+        try:
+            state = json.loads(path.read_text())
+            os.kill(int(state["pid"]), 0)
+        except PermissionError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError):
+            return {"running": False, "endpoint": None}
+        if not self.owns(state["pid"], state.get("profile") or ""):
+            return {"running": False, "endpoint": None}
+        version = self.browser_answers(state["endpoint"])
+        if version is None:
+            return {"running": False, "endpoint": None}
+        return dict(state, running=True, browser=version.get("Browser"),
+                    websocket=version.get("webSocketDebuggerUrl"))
+
+    def browser_start(self):
+        if not self.browser_dir:
+            raise ApiError(501, "this service has no agent browser")
+        with self._browser_lock:
+            live = self.browser_status()
+            if live["running"]:
+                return live
+            exe = self.browser_executable()
+            if not exe:
+                raise ApiError(409, "no Chrome to run the agent browser: install Google Chrome, or run "
+                                    "`npx playwright install chromium`")
+            import socket
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            profile = self.browser_dir / "profile"
+            profile.mkdir(parents=True, exist_ok=True)
+            log = open(str(self.browser_dir / "browser.log"), "w")
+            proc = subprocess.Popen([exe, "--headless=new", "--remote-debugging-address=127.0.0.1",
+                                     "--remote-debugging-port=%d" % port, "--user-data-dir=%s" % profile,
+                                     "--no-first-run", "--no-default-browser-check", "--window-size=1280,800",
+                                     "about:blank"], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+            threading.Thread(target=proc.wait, daemon=True).start()
+            endpoint = "http://127.0.0.1:%d" % port
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    raise ApiError(500, "the agent browser exited at once (code %s); see %s"
+                                   % (proc.returncode, self.browser_dir / "browser.log"))
+                if self.browser_answers(endpoint, 0.5) is not None:
+                    break
+                time.sleep(0.2)
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
+                raise ApiError(500, "the agent browser did not open its debugging port")
+            self.browser_state_file().write_text(json.dumps({"pid": proc.pid, "port": port, "endpoint": endpoint,
+                                                             "executable": exe, "profile": str(profile),
+                                                             "started": time.time()}) + "\n")
+            return self.browser_status()
+
+    def browser_stop(self):
+        live = self.browser_status()
+        if live["running"]:
+            try:
+                os.killpg(int(live["pid"]), signal.SIGTERM)
+            except OSError:
+                try:
+                    os.kill(int(live["pid"]), signal.SIGTERM)
+                except OSError:
+                    pass
+        path = self.browser_state_file()
+        if path and path.exists():
+            path.unlink()
+        return {"running": False, "endpoint": None, "stopped": bool(live["running"])}
+
+    # ---------------------------------------------------------------------------------------- routing
+
+    # ---------------------------------------------------------------------------------------- the record
+
+    def record(self, repo=None, query=None):
+        """GET /api/record?repo=&q=: the living record across cards (design.md section 19): the store's cards
+        (finished ones included, kept in the private folder) and every card in progress, by its status. {query, repo,
+        cards: [{card, kind, title, repo, ticket, branch, pr, merge_commit, saved, live, summary}], hits: [{kind:
+        behaviour|decision|evidence, id, uid, card, title, repo, pr, merge_commit, score, at, entity; a behaviour's
+        also lineage and later: [{uid, relation, why, at}]}]}."""
+        import flowrecord
+        stores, live = self.record_sources(repo)
+        cards = {c["card"]: c for c in flowrecord.load_cards(stores)}
+        cards.update({c["card"]: c for c in live})
+        # Cards in progress first, then the store's, newest first.
+        found = sorted(cards.values(), key=lambda c: c.get("saved") or "", reverse=True)
+        found.sort(key=lambda c: not c.get("live"))
+        # A card across repositories names them all (design.md section 20).
+        return {"query": query or "", "repo": repo, "cards": [dict(flowrecord.card_summary(c), **(
+                    {"repos": c["repos"]} if c.get("repos") else {})) for c in found],
+                "hits": flowrecord.search(found, query or "")}
+
+    def record_sources(self, repo=None):
+        """The record stores of `repo` (every repository's without one) and its cards in progress, by their status,
+        each with what the store already keeps of it (merge commit, when it was saved)."""
+        import flowrecord
+        stores = flowrecord.repo_stores(self.config_dir, repo) if self.config_dir else []
+        dirs = sorted(self.work.glob("*/state.json")) if self.work.is_dir() else []
+        live = {}
+
+        def one(state_file):
+            name = state_file.parent.name
+            try:
+                s = self.status(name, max_age=30)
+            except (ApiError, OSError, ValueError, subprocess.SubprocessError):
+                return
+            rec = s.get("record") or {}
+            spans = [{"name": r.get("name"), "repo": r.get("repo")} for r in s.get("repos") or []] \
+                if len(s.get("repos") or []) > 1 else []
+            # A card across repositories is in each one's record (design.md section 20).
+            if rec.get("summary") and any(flowrecord.repo_matches(r, repo)
+                                          for r in [rec.get("repo")] + [x["repo"] for x in spans]):
+                live[name] = dict(flowrecord.live_card(name, s), **({"repos": spans} if spans else {}))
+        threads = [threading.Thread(target=one, args=(f,)) for f in dirs]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        out = []
+        for name, card in sorted(live.items()):
+            stored = next((c for c in (flowrecord.stored_card(s, name) for s in stores) if c), None) or {}
+            out.append(dict(card, **{k: stored.get(k) for k in ("merge_commit", "saved", "first_saved")}))
+        return stores, out
+
+    def record_recent(self, repo=None, since=None, limit=None):
+        """GET /api/record/recent?repo=&since=&limit=: what changed in the team's thinking, newest first, conflicts
+        first, across the store's cards and every card in progress (a card across repositories in each of them):
+        {repo, cards, items: [{kind: conflict|decision|change|stale, uid, card, at, question, entity, other?,
+        settles, stale_at?}], more} (lib/flowrecord.py recent)."""
+        import flowrecord
+        if since is not None and not re.fullmatch(r"\d{4}-\d{2}-\d{2}([T ][\d:.]+)?Z?", since):
+            raise ApiError(400, "since is a date or time, such as 2026-12-01 or 2026-12-01T09:00:00")
+        try:
+            limit = int(limit) if limit not in (None, "") else flowrecord.RECENT_LIMIT
+        except ValueError:
+            raise ApiError(400, "limit is a number")
+        if not 1 <= limit <= flowrecord.RECENT_MAX:
+            raise ApiError(400, "limit is between 1 and %d" % flowrecord.RECENT_MAX)
+        stores, live = self.record_sources(repo)
+        cards = {c["card"]: c for c in flowrecord.load_cards(stores)}
+        cards.update({c["card"]: c for c in live})
+        items, more = flowrecord.recent(list(cards.values()), flowrecord.load_index(stores, live), since, limit)
+        named = {i["card"] for i in items} | {(i.get("other") or {}).get("card") for i in items}
+        return {"repo": repo, "cards": [dict(flowrecord.card_summary(c), **({"repos": c["repos"]} if c.get("repos")
+                                                                            else {}))
+                                        for name, c in sorted(cards.items()) if name in named],
+                "items": items, "more": more}
+
+    def record_behaviour(self, repo, uid):
+        """GET /api/record/behaviour?repo=&uid=: a behaviour's history across cards, from the stores' index and the
+        cards in progress: {behaviour, timeline} (lib/flowrecord.py behaviour_history)."""
+        import flowrecord
+        if not isinstance(uid, str) or not re.fullmatch(r"[A-Za-z0-9._@-]+/[^/]+", uid):
+            raise ApiError(400, "uid is a behaviour's <card>/<id>")
+        stores, live = self.record_sources(repo)
+        found = flowrecord.behaviour_history(flowrecord.load_index(stores, live), uid)
+        if found is None:
+            raise ApiError(404, "no behaviour %s in the record" % uid)
+        return found
+
+    def record_media(self, repo, card, path):
+        """GET /api/record/media?repo=&card=&path=: the store's copy of a card's screenshot or video, by the
+        task-folder path its evidence names, so a finished card's media show after its task folder is gone. Only
+        files in the store's media folder; flow home serves the bytes."""
+        import flowrecord
+        return flowrecord.media_file(flowrecord.repo_stores(self.config_dir, repo) if self.config_dir else [],
+                                     card, path)
+
+    def record_add(self, body, flag):
+        """Runs `flow record --add-decision|--add-evidence` in the task's worktree and gives back what it recorded."""
+        body = body or {}
+        name = body.get("task")
+        if not isinstance(name, str) or not name:
+            raise ApiError(400, "the body names its task")
+        d = self.task_dir(name)
+        wt = self.worktree(d)
+        fields = {k: v for k, v in body.items() if k != "task"}
+        shot = fields.get("screenshot")
+        if shot is not None:
+            import flowattach
+            if not isinstance(shot, str) or os.path.isabs(shot) or ".." in shot.split("/"):
+                raise ApiError(400, "screenshot is an attachment id, or a path in the task folder")
+            if "/" not in shot:
+                try:
+                    fields["screenshot"] = flowattach.find(d, shot)["path"]
+                except flowattach.AttachError as e:
+                    raise ApiError(404, str(e), e.reason)
+        path = self.message_file(json.dumps(fields))
+        try:
+            return self.flow_record([flag, path], wt, name)
+        finally:
+            os.unlink(path)
+
+    def record_link(self, body):
+        """POST /api/record/link {task, again?}: keeps the card's record now and links its behaviours to the earlier
+        cards' (`flow record --link`): {saved, lineage: {behaviour id: [{uid, relation, why, at}]}}."""
+        body = body or {}
+        name = body.get("task")
+        if not isinstance(name, str) or not name:
+            raise ApiError(400, "the body names its task")
+        d = self.task_dir(name)
+        return self.flow_record(["--link"] + (["--again"] if body.get("again") else []), self.worktree(d), name)
+
+    def record_draft(self, name, body):
+        """POST /api/tasks/<task>/record/draft {session, hint?, proposal?, said?, item?}: what one of the card's
+        conversations settled, proposed for the record (`flow record --draft`, skills/draft-record): {proposals,
+        from_turn, conversation}. Each proposal is recorded through POST /api/decisions or /api/evidence."""
+        d = self.task_dir(name)
+        body = body or {}
+        if not isinstance(body.get("session"), str) or not body["session"]:
+            raise ApiError(400, "session names the conversation: plan, discuss, thread:<key> or chat:<id>")
+        path = self.message_file(json.dumps(body))
+        try:
+            r = self.flow(["record", "--draft", name, "--draft-body", path, "--json"], d, name, timeout=300)
+        finally:
+            os.unlink(path)
+        if r.returncode != 0:
+            raise ApiError(400, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow record failed")
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow record printed no JSON: %s" % r.stdout[-300:])
+
+    def scenario_cases(self, name, body=None, case=None, op=None):
+        """The cases a person adds to a card's tests (lib/flowscenarios.py), listed in status (test.added):
+        POST /api/tasks/<task>/scenarios/draft {words, check_of?, correct?} has Claude draft one (`flow test --add`,
+        skills/draft-scenario) and answers {draft}; POST .../scenarios/<id>/keep keeps it, so every later test pass
+        runs it ({kept}); POST .../scenarios/<id>/remove takes it off the card ({removed}). Running one is the test
+        action with `only`."""
+        d = self.task_dir(name)
+        if op:
+            if not re.match(r"^(H\d+|[THX]\d+\+\d+)$", case or ""):
+                raise ApiError(400, "%r is not a case a person added (H1, or T2+1 for a check)" % case)
+            args = ["test", "--%s" % op, case, "--json"]
+            path = None
+        else:
+            body = body if isinstance(body, dict) else {}
+            if not isinstance(body.get("words"), str) or not body["words"].strip():
+                raise ApiError(400, "say in a few words what to try")
+            path = self.message_file(json.dumps({k: body[k] for k in ("words", "check_of", "correct")
+                                                 if isinstance(body.get(k), str) and body[k].strip()}))
+            args = ["test", "--add-file", path, "--json"]
+        try:
+            # A draft is a cheap agent pass: seconds, at most a few minutes.
+            r = self.flow(args, self.worktree(d), name, timeout=300)
+        finally:
+            if path:
+                os.unlink(path)
+        if r.returncode != 0:
+            why = (r.stderr or r.stdout).strip().splitlines()
+            raise ApiError(400, (why[-1] if why else "flow test failed").replace("flow: ", "", 1)[-500:])
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow test printed no JSON: %s" % r.stdout[-300:])
+
+    def scenario_mark(self, name, case, body):
+        """POST /api/tasks/<task>/scenarios/<id>/mark {result: pass|fail|skip, saw?}: the person did the step a scenario
+        was waiting on (`needs-you`) and says how it went, or says it can't be proven right now (`flow test --mark`); answers {marked}, the scenario as
+        test-report.md now has it."""
+        d = self.task_dir(name)
+        body = body if isinstance(body, dict) else {}
+        if not re.match(r"^[A-Z]+\d+$", case or ""):
+            raise ApiError(400, "%r is not a scenario id" % case)
+        if body.get("result") not in ("pass", "fail", "skip"):
+            raise ApiError(400, "result is pass (it worked), fail (it didn't) or skip (it can't be proven right now)")
+        args = ["test", "--mark", case, body["result"], "--json"]
+        if isinstance(body.get("saw"), str) and body["saw"].strip():
+            args.append("--saw=" + body["saw"].strip())
+        r = self.flow(args, self.worktree(d), name, timeout=60)
+        if r.returncode != 0:
+            why = (r.stderr or r.stdout).strip().splitlines()
+            raise ApiError(400, (why[-1] if why else "flow test --mark failed").replace("flow: ", "", 1)[-500:])
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow test printed no JSON: %s" % r.stdout[-300:])
+
+    def scenario_unblock(self, name, case, body):
+        """POST /api/tasks/<task>/scenarios/<id>/unblock {kind: stand-in|login, value?}: the person removed what a
+        scenario waiting on them (flowscenarios.your_step: `needs-you`, or an older pass's `untestable`) was blocked on, so Flow can do the step itself: a stand-in allowed for
+        what it needed (an inbox, a third-party service), or a key or login given (`value`, kept owner-only in the
+        card's folder; the agent never sees it: `flow stack env set <NAME> --given <id>` puts it in the slot's
+        environment). Flow then reruns just that scenario (`flow test --only`), told
+        what the person did. Answers {unblocked, started}."""
+        import flowrecord
+        import flowscenarios
+        d = self.task_dir(name)
+        body = body if isinstance(body, dict) else {}
+        if not re.match(r"^[A-Z]+\d+$", case or ""):
+            raise ApiError(400, "%r is not a scenario id" % case)
+        sc = next((x for x in flowrecord.last_block(d / "test-report.md").get("scenarios") or []
+                   if isinstance(x, dict) and str(x.get("id")) == case), None)
+        if not flowscenarios.your_step(sc):
+            raise ApiError(400, "%s is not waiting on a step from you" % case)
+        busy = [h for h in self.lock_holders(d) if h["lock"] == ".lock"]
+        if busy:
+            raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
+        try:
+            entry = flowscenarios.unblock(d, case, body.get("kind"), body.get("value"))
+        except flowscenarios.ScenarioError as e:
+            raise ApiError(400, str(e))
+        started = self.start(name, "test", ["--only", case])
+        self.forget_status(name)
+        return {"unblocked": {k: v for k, v in entry.items() if k != "file"}, "started": started}
+
+    # ---------------------------------------------------------------------------------------- reviewers said
+
+    def address_run(self, name, args, timeout=180):
+        """`flow address|replies ARGS --json` in a build card's worktree (its address task holds the threads), as
+        JSON; a refusal is a 400, or a 409 when flow will not post yet."""
+        d = self.task_dir(name)
+        if self.task_state(d).get("kind", "build") != "build":
+            raise ApiError(400, "Reviewers said is for your own PR's card")
+        r = self.flow(list(args) + ["--json"], self.worktree(d), name, timeout=timeout)
+        out = None
+        try:
+            out = json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            pass
+        if r.returncode != 0 and not (isinstance(out, dict) and out.get("failed")):
+            why = (r.stderr or r.stdout).strip().splitlines()
+            why = (why[-1] if why else "flow %s failed" % args[0]).replace("flow: ", "", 1)[-500:]
+            raise ApiError(409 if why.startswith("Not posting") or "changed since you read it" in why else 400, why)
+        if not isinstance(out, dict):
+            raise ApiError(500, "flow %s printed no JSON: %s" % (args[0], r.stdout[-300:]))
+        return out
+
+    def address(self, name):
+        """GET /api/tasks/<task>/address: the unresolved review threads on the card's PR that wait on the user (as
+        `flow address` fetches them), each with Claude's proposal (fix, reply or skip) once prepared, its decision and
+        reply draft; the replies posted, the drafts waiting, and what keeps them from being posted. Threads with no
+        proposal yet are prepared in the background (`flow address --prepare`): `preparing` says so."""
+        out = self.address_run(name, ["address", "--threads"])
+        todo = [th for th in out["threads"] if not th.get("decision") and not th.get("proposal")]
+        if todo and not out.get("preparing"):
+            d = self.task_dir(name)
+            log = self.app_log(d, "address-prepare")
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(str(log), "w") as f:
+                proc = subprocess.Popen(self.flow_cmd + ["address", "--prepare"], cwd=self.worktree(d),
+                                        env=self.command_env(name), stdin=subprocess.DEVNULL, stdout=f,
+                                        stderr=subprocess.STDOUT, start_new_session=True)
+            threading.Thread(target=proc.wait, daemon=True).start()
+            out["preparing"] = True
+        return out
+
+    def address_decide(self, name, key, body):
+        """POST /api/tasks/<task>/address/threads/<key> {action: fix|reply|skip, reply?, note?, applied?}: the
+        person's decision on a thread, kept as `flow address` keeps it; a fix is made by the card's discussion (POST
+        /api/tasks/<task>/fix), and then recorded again with `applied`."""
+        body = body or {}
+        if body.get("action") not in ("fix", "reply", "skip"):
+            raise ApiError(400, "action is fix, reply or skip")
+        reply = body.get("reply") or ""
+        if not isinstance(reply, str) or not isinstance(body.get("note") or "", str):
+            raise ApiError(400, "reply and note are text")
+        path = self.message_file(reply, allow_empty=True)
+        try:
+            args = ["address", "--decide", key, "--action", body["action"], "--reply-file", path]
+            args += ["--note", body["note"]] if body.get("note") else []
+            args += ["--applied"] if body.get("applied") else []
+            return self.address_run(name, args)
+        finally:
+            os.unlink(path)
+
+    def address_redraft(self, name, key, body):
+        """POST /api/tasks/<task>/address/threads/<key>/redraft {hint}: Claude's proposal for the thread again, changed
+        by the person's one-line correction."""
+        hint = (body or {}).get("hint")
+        if not isinstance(hint, str) or not hint.strip():
+            raise ApiError(400, "hint is the correction, in a line")
+        return self.address_run(name, ["address", "--redraft", key, "--hint", hint.strip()], timeout=300)
+
+    def address_post(self, name, body):
+        """POST /api/tasks/<task>/address/post {replies: [{key, text}], push?}: posts exactly these replies on their
+        threads, as the person read them (`flow replies`); with `push`, first commits the fixes as the person and pushes
+        them to the PR's branch. The only route here that writes to GitHub; the app calls it only from the person's
+        click on Post. {posted: [{key, url}], failed, stale}."""
+        replies = (body or {}).get("replies")
+        if not isinstance(replies, list) or not replies or not all(
+                isinstance(r, dict) and isinstance(r.get("key"), str) and isinstance(r.get("text"), str) for r in replies):
+            raise ApiError(400, "replies is a list of {key, text}, as shown to the person")
+        path = self.message_file(json.dumps([{"key": r["key"], "text": r["text"]} for r in replies]))
+        try:
+            return self.address_run(name, ["replies", "--only-file", path] + (["--push"] if (body or {}).get("push")
+                                                                              else []), timeout=300)
+        finally:
+            os.unlink(path)
+
+    def flow_record(self, args, wt, name):
+        """Runs `flow record ARGS --json` in the task's worktree and gives back the JSON it printed."""
+        r = self.flow(["record"] + args + ["--json"], wt, name, timeout=900)
+        if r.returncode != 0:
+            raise ApiError(400, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow record failed")
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow record printed no JSON: %s" % r.stdout[-300:])
+
+    def route(self, method, path, query, body):
+        """(status, JSON-able object) for one request; raises ApiError."""
+        parts = [p for p in path.split("/") if p][1:]  # drop "api"
+        if method == "GET" and parts == ["machine"]:
+            return 200, self.machine()
+        if parts[:2] == ["machine", "repair"]:
+            return self.repair_route(method, parts[2:], body)
+        if parts[:1] == ["chats"]:
+            return self.repo_chats_route(method, [unquote(p) for p in parts[1:]], body)
+        if parts == ["machine", "lanes"] and method in ("GET", "POST"):
+            return 200, self.lanes(body if method == "POST" else None, query.get("repo") or [])
+        if parts == ["machine", "models"] and method in ("GET", "POST"):
+            return 200, self.models(body if method == "POST" else None)
+        if method == "GET" and parts == ["tasks"]:
+            return 200, {"tasks": self.tasks()}
+        if parts == ["browser"] and method == "GET":
+            return 200, self.browser_status()
+        if parts == ["browser"] and method == "POST":
+            want = (body or {}).get("running", True)
+            return 200, self.browser_start() if want else self.browser_stop()
+        if method == "POST" and parts == ["reviews"]:
+            return 202, self.start_review(body)
+        if method == "GET" and parts == ["reviews", "waiting"]:
+            return 200, self.waiting_reviews(query.get("repo") or [])
+        if method == "GET" and parts == ["reviews", "inbox"]:
+            return 200, self.inbox_get(query)
+        if method == "GET" and len(parts) == 5 and parts[:2] == ["reviews", "inbox"]:
+            return 200, self.inbox_preview(parts)
+        if method == "GET" and len(parts) == 6 and parts[:2] == ["reviews", "inbox"] and parts[5] == "glance":
+            return 200, self.inbox_glance(parts, query)
+        if method == "POST" and len(parts) == 6 and parts[:2] == ["reviews", "inbox"] and parts[5] == "hide":
+            return 200, self.inbox_hide(parts)
+        if method == "POST" and len(parts) == 6 and parts[:2] == ["reviews", "inbox"] and parts[5] == "start":
+            return self.inbox_start(parts, body)
+        if method == "GET" and len(parts) == 6 and parts[:2] == ["reviews", "inbox"] and parts[5] == "start":
+            return 200, self.inbox_start_state(parts)
+        if method == "POST" and parts == ["cards"]:
+            return self.new_card(body)
+        if method == "GET" and parts == ["machines"]:
+            return 200, self.machines(query.get("fresh", ["0"])[0] in ("1", "true"))
+        if method == "POST" and parts == ["machines"]:
+            return 200, self.add_machine(body)
+        if method == "DELETE" and len(parts) == 2 and parts[0] == "machines":
+            return 200, self.forget_machine(parts[1])
+        if method == "POST" and len(parts) == 3 and parts[0] == "machines" and parts[2] == "update":
+            return 200, self.update_machine(parts[1], body)
+        if method == "POST" and len(parts) == 3 and parts[0] == "machines" and parts[2] == "home":
+            return 200, self.machine_home(parts[1])
+        if method == "GET" and parts == ["placement"]:
+            return 200, self.placement(query)
+        if method == "GET" and parts == ["queue"]:
+            return 200, self.queue()
+        if method == "POST" and parts == ["queue", "check"]:
+            return 200, self.queue_check()
+        if method == "DELETE" and len(parts) == 2 and parts[0] == "queue":
+            return 200, self.queue_cancel(parts[1])
+        if method == "POST" and parts == ["attachments"]:
+            return 201, self.attach(None, body)
+        if method == "GET" and parts == ["repos"]:
+            return 200, self.repos(query.get("q", [""])[0], query.get("repo") or [],
+                                   query.get("refresh", ["0"])[0] in ("1", "true"))
+        if method == "GET" and parts == ["repos", "branches"]:
+            return 200, self.branches(query.get("repo", [None])[0], query.get("q", [None])[0])
+        if method == "POST" and parts == ["repos", "clone"]:
+            return 200, self.clone(body)
+        if method == "GET" and parts == ["pr"]:
+            return 200, self.pr(query.get("repo", [None])[0], query.get("pr", [None])[0])
+        if method == "GET" and parts == ["tickets", "mine"]:
+            return 200, self.my_tickets(query.get("limit", [None])[0])
+        if method == "GET" and parts == ["page-key"]:
+            return 200, self.page_key()
+        if method == "GET" and parts == ["record"]:
+            return 200, self.record(query.get("repo", [None])[0], query.get("q", [""])[0])
+        if method == "POST" and parts == ["decisions"]:
+            return 200, self.record_add(body, "--add-decision")
+        if method == "GET" and parts == ["record", "recent"]:
+            return 200, self.record_recent(*(query.get(k, [None])[0] for k in ("repo", "since", "limit")))
+        if method == "GET" and parts == ["record", "behaviour"]:
+            return 200, self.record_behaviour(query.get("repo", [None])[0], query.get("uid", [None])[0])
+        if method == "POST" and parts == ["record", "link"]:
+            return 200, self.record_link(body)
+        if method == "POST" and parts == ["evidence"]:
+            return 200, self.record_add(body, "--add-evidence")
+        if method == "GET" and parts == ["capacity"]:
+            return 200, self.capacity()
+        if method == "GET" and parts == ["connections"]:
+            return 200, self.connections()
+        if len(parts) == 2 and parts[0] == "connections" and method == "POST":
+            return 200, self.connect(parts[1], body)
+        if len(parts) == 2 and parts[0] == "connections" and method == "DELETE":
+            return 200, self.disconnect(parts[1])
+        if method == "GET" and parts == ["tickets"]:
+            return 200, self.ticket_view(query.get("ref", [None])[0], query.get("repo", [None])[0])
+        if len(parts) >= 2 and parts[0] == "tasks":
+            name = parts[1]
+            rest = parts[2:]
+            if method == "POST" and rest[:1] not in (["merge"], ["done"], ["reopen"], ["title"], ["pr"], ["ticket"], ["stops"], ["read"]):
+                # Work starts on a reopened card: its worktrees come back first.
+                self.restore_if_reopened(name)
+            if method == "GET" and not rest:
+                return 200, self.status(name)
+            if method == "GET" and rest == ["events"]:
+                try:
+                    after = int(query.get("after", ["0"])[0])
+                    wait = float(query.get("wait", ["0"])[0])
+                except ValueError:
+                    raise ApiError(400, "after and wait must be numbers")
+                return 200, self.events(name, after, wait)
+            if method == "POST" and len(rest) == 2 and rest[0] == "actions":
+                if rest[1] == "stop":
+                    return 200, self.stop(name)
+                extra = self.action_args(rest[1], body or {})
+                if (body or {}).get("live_browser") and rest[1] in ACTIONS:
+                    self.browser_start()
+                if rest[1] == "test" and (body or {}).get("show") is not None:
+                    return 202, self.show(name, body["show"], extra)
+                return 202, self.start(name, rest[1], extra)
+            if rest == ["retest"] and method == "POST":
+                return 202, self.retest(name, body)
+            if rest == ["retest", "cancel"] and method == "POST":
+                return 200, self.retest_cancel(name, body)
+            if rest[:1] == ["sessions"] and len(rest) == 2 and method == "GET":
+                return 200, self.session(name, rest[1])
+            if rest[:1] == ["sessions"] and len(rest) == 3 and method == "POST" and rest[2] == "turn":
+                return 200, self.session_turn(name, rest[1], body)
+            if rest[:1] == ["sessions"] and len(rest) == 3 and method == "POST" and rest[2] == "done":
+                return 200, self.session_done(name, rest[1])
+            if rest[:1] == ["sessions"] and len(rest) == 3 and method == "POST" and rest[2] == "stop":
+                return 200, self.session_stop(name, rest[1])
+            if rest[:1] == ["chats"]:
+                return self.card_chats_route(method, name, [unquote(p) for p in rest[1:]], body)
+            if rest[:1] == ["threads"] and len(rest) == 3 and rest[2] == "stop" and method == "POST":
+                return 200, self.thread_stop(name, unquote(rest[1]))
+            if rest == ["attachments"] and method == "POST":
+                return 201, self.attach(name, body)
+            if rest[:1] == ["threads"] and len(rest) == 2 and method == "GET":
+                return 200, self.thread(name, unquote(rest[1]))
+            if rest[:1] == ["threads"] and len(rest) == 3 and rest[2] == "turn" and method == "POST":
+                return 200, self.thread_turn(name, unquote(rest[1]), body)
+            if rest == ["fix"] and method == "POST":
+                return 200, self.fix(name, body)
+            if rest == ["decisions"] and method == "POST":
+                return 200, self.decide(name, body)
+            if rest == ["title"] and method == "POST":
+                return 200, self.rename(name, body)
+            if rest == ["record", "draft"] and method == "POST":
+                return 200, self.record_draft(name, body)
+            if rest == ["scenarios", "draft"] and method == "POST":
+                return 201, self.scenario_cases(name, body=body)
+            if len(rest) == 3 and rest[0] == "scenarios" and rest[2] in ("keep", "remove") and method == "POST":
+                return 200, self.scenario_cases(name, case=unquote(rest[1]), op=rest[2])
+            if len(rest) == 3 and rest[0] == "scenarios" and rest[2] == "mark" and method == "POST":
+                return 200, self.scenario_mark(name, unquote(rest[1]), body)
+            if len(rest) == 3 and rest[0] == "scenarios" and rest[2] == "unblock" and method == "POST":
+                return 200, self.scenario_unblock(name, unquote(rest[1]), body)
+            if rest == ["address"] and method == "GET":
+                return 200, self.address(name)
+            if rest == ["address", "post"] and method == "POST":
+                return 200, self.address_post(name, body)
+            if len(rest) == 3 and rest[:2] == ["address", "threads"] and method == "POST":
+                return 200, self.address_decide(name, unquote(rest[2]), body)
+            if len(rest) == 4 and rest[:2] == ["address", "threads"] and rest[3] == "redraft" and method == "POST":
+                return 200, self.address_redraft(name, unquote(rest[2]), body)
+            if len(rest) == 3 and rest[0] == "stops" and rest[2] == "dismiss" and method == "POST":
+                return 200, self.dismiss_stop(name, unquote(rest[1]))
+            if rest == ["read"] and method == "GET":
+                return 200, self.read_marks(name)
+            if rest == ["read"] and method == "POST":
+                return 200, self.mark_read(name, body)
+            if len(rest) == 2 and rest[0] == "comments" and method == "PUT":
+                if not rest[1].isdigit():
+                    raise ApiError(404, "no such comment")
+                return 200, self.edit_comment(name, int(rest[1]), body)
+            if rest == ["merge"] and method == "GET":
+                return 200, self.merge_check(name, query.get("fresh", [None])[0] == "1")
+            if rest == ["merge"] and method == "POST":
+                return 200, self.merge(name, body)
+            if rest == ["done"] and method == "POST":
+                return 200, self.done(name, body)
+            if rest == ["done", "browser"] and method == "POST":
+                return 200, self.done_browser(name, body)
+            if rest == ["reopen"] and method == "POST":
+                return 200, self.reopen(name)
+            if rest == ["pr-additions"] and method == "POST":
+                return 200, self.add_to_pr(name, body)
+            if len(rest) == 2 and rest[0] == "pr-additions" and method == "DELETE":
+                return 200, self.drop_pr_addition(name, unquote(rest[1]))
+            if rest == ["pr", "refresh"] and method == "POST":
+                return 200, {"pr": self.refresh_pr(name)}
+            if rest == ["ticket", "refresh"] and method == "POST":
+                return 200, {"ticket": self.refresh_ticket(name)}
+            if rest == ["walkthrough"] and method == "GET":
+                return 200, self.walkthrough(name)
+            if rest == ["related"] and method == "POST":
+                return 200, self.related_pr(name, body)
+            if rest == ["app", "mocks"] and method == "GET":
+                return 200, self.app_mocks(name)
+            if rest[:1] == ["app"]:
+                return self.app_route(method, rest[1:], name, body)
+            if rest == ["try"] and method == "POST":
+                return 200, self.try_run(name, body)
+            if rest == ["try", "stop"] and method == "POST":
+                return 200, self.try_stop(name, body)
+            if rest == ["doc"] and method == "POST":
+                return 202, self.start(name, "doc", [a for a in (body or {}).get("args") or [] if a == "--force"])
+            if rest == ["comment-drafts"] and method == "POST":
+                return 201, self.comment_draft(name, body)
+            if rest == ["file"] and method == "GET":
+                return 200, self.file_at(name, query)
+            if rest == ["diff"] and method == "GET":
+                return 200, self.diff(name, query.get("path", [None])[0], query.get("since", [None])[0])
+            if rest == ["followup", "replies"] and method == "POST":
+                return 200, self.followup_replies(name, body)
+            if rest == ["followup", "raise"] and method == "POST":
+                return 200, self.followup_raise(name, body)
+        raise ApiError(404, "no such endpoint")

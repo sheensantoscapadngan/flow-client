@@ -1,0 +1,96 @@
+// What the record's pieces on a card share: the card's record (the Behaviour view's chips read it without the view
+// knowing about it), how to open the Decisions or Evidence view at one entity, and a screenshot the Evidence view is
+// waiting for from the browser pane.
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { cardRecord, type CardRecord } from '../../../../shared/record'
+import { autoProveOf, type AutoProve } from '../../../../shared/autoprove'
+import type { TaskStatus } from '../../../../shared/types'
+
+export type RecordView = 'decisions' | 'evidence' | 'built'
+/** Opens a view of the card, scrolled to an entity (a decision or behaviour id) when given. */
+export type OpenView = (view: RecordView, id?: string | null) => void
+
+interface Entry {
+  record: CardRecord
+  open: OpenView | null
+  /** What Flow tests by itself on the card (shared/autoprove.ts): the chips say a behaviour is being tested. */
+  auto?: AutoProve | null
+}
+
+const cards = new Map<string, Entry>()
+const listeners = new Set<() => void>()
+const changed = () => listeners.forEach((l) => l())
+const subscribe = (l: () => void) => (listeners.add(l), () => void listeners.delete(l))
+
+/** The card's record, made once per status, and published for the chips while the card is open. */
+export function useCardRecord(task: string, s: TaskStatus | undefined, open: OpenView): CardRecord | null {
+  const record = useMemo(() => (s ? cardRecord(s) : null), [s])
+  const auto = useMemo(() => (s ? autoProveOf(s) : null), [s])
+  useEffect(() => {
+    if (!record) return
+    cards.set(task, { record, open, auto })
+    changed()
+  }, [task, record, open, auto])
+  useEffect(() => () => {
+    cards.delete(task)
+    changed()
+  }, [task])
+  return record
+}
+
+/** The record a card published, for its chips. */
+export function usePublished(task: string): Entry | null {
+  return useSyncExternalStore(subscribe, () => cards.get(task) ?? null)
+}
+
+// ------------------------------------------------------------------------------------------------ focus
+
+/** The entity a view was opened at: it scrolls there and shows it marked, once. */
+let focus: { task: string; id: string; at: number } | null = null
+const focusWatchers = new Set<(task: string) => void>()
+export function setFocus(task: string, id: string | null | undefined) {
+  focus = id ? { task, id, at: Date.now() } : null
+  // A view already open goes there too (one about to open takes it as it mounts): after the frame the tab changes in.
+  if (id) requestAnimationFrame(() => focusWatchers.forEach((w) => w(task)))
+}
+/** Called when a view is asked to go to an entity while it is open; returns the way to stop. */
+export function watchFocus(fn: (task: string) => void): () => void {
+  focusWatchers.add(fn)
+  return () => void focusWatchers.delete(fn)
+}
+/** The entity a view is about to be opened at, without taking it (a folded part opens for it). */
+export function peekFocus(task: string): string | null {
+  return focus && focus.task === task && Date.now() - focus.at < 5000 ? focus.id : null
+}
+export function takeFocus(task: string): string | null {
+  const f = focus
+  focus = null
+  return f && f.task === task && Date.now() - f.at < 5000 ? f.id : null
+}
+
+// ------------------------------------------------------------------------------------------------ a screenshot for "Add what you saw"
+
+type Waiting = (shot: File, path: string) => void
+const waiting = new Map<string, Waiting>()
+const waitListeners = new Set<() => void>()
+
+/** The Evidence view asks for the next capture from the browser pane; null stops waiting. */
+export function waitForShot(task: string, take: Waiting | null) {
+  if (take) waiting.set(task, take)
+  else waiting.delete(task)
+  waitListeners.forEach((l) => l())
+}
+
+/** The card's pane captured a screenshot: true when "Add what you saw" took it. */
+export function offerShot(task: string, shot: File, path: string): boolean {
+  const take = waiting.get(task)
+  if (!take) return false
+  waiting.delete(task)
+  waitListeners.forEach((l) => l())
+  take(shot, path)
+  return true
+}
+
+export function useWaitingForShot(task: string): boolean {
+  return useSyncExternalStore((l) => (waitListeners.add(l), () => void waitListeners.delete(l)), () => waiting.has(task))
+}

@@ -1,0 +1,100 @@
+# Progress for long commands
+
+One shape for everything that takes time, so the app can show how far along it is and roughly how long is left.
+The engine side is `lib/flowprogress.py` (tests: `tests/progress_test.py`, and the progress checks in
+`tests/run.py` events_test and `tests/machines_test.py` update_test). The app side is `src/shared/progress.ts` and
+`src/renderer/src/components/Progress.tsx` (tests: `tests/unit/progress.test.ts`, `tests/e2e/progress.spec.mts`).
+
+## The event
+
+A task's `events.jsonl` gets a `progress` event when a long command starts, at each step or count change, and at
+its end. A streamed route (`flow machine add|update --json`) sends the same object as a line with
+`"event": "progress"`.
+
+```
+{type: "progress", command, phase, step, of, label, steps: [label], count: {done, of, unit}|null,
+ started (this step), command_started, estimate_s|null, later_s, eta_s|null, took: [seconds per step done],
+ last_output, pid, state: running|done|failed|stopped}
+```
+
+- `step` is 1-based. The steps are fixed per command, and a command never goes back a step.
+- `count` is a step's inner count: reviews (6 of 10) and the walkthrough's parts.
+- `estimate_s` is the step's usual length and `later_s` the steps after it, so `eta_s` is what is left of the whole
+  command when the event was written.
+- Times are local, without a zone, like every other event.
+
+The steps, by command:
+
+| command | steps |
+| --- | --- |
+| plan | Write the plan, Review the plan |
+| run (also when approve or next goes on to run) | Build it, Check it is as simple as it can be, Review it (count), Fix what the reviews found, Try it end to end |
+| test | Start the app, Try each scenario |
+| finish | Run the tests again, Check what changed (test-report.md written), Write the PR description (pr.md written) |
+| doc | Write the walkthrough (parts count) |
+| review | Review it (count), Try it end to end, Write the walkthrough |
+| stack-init | Work out how to run the app |
+| machine-add | Install what Flow needs, Check the sign-ins, Put Flow there, Turn on updates, Send your settings, Check the machine |
+| machine-update | Put this app's Flow there |
+| fix (Fix it, Make the fixes) | Make the fixes, Check the edits; `flow next` after them keeps its own (run) |
+| app (start, restart, Run this PR) | Get the app image, Restore its data, Start it, Wait for it to answer |
+| glance (a PR's preview) | Read the PR and its diff, Say what it changes |
+| review-start (Start review from the inbox) | Get the code (its percent), Make the review card |
+
+A task command's step is read from what it is doing: its stages in state.json, the agents it started, and the
+files they wrote. Another long operation can use `flowprogress.Progress(command, steps, emit=...)` and call
+`step(n)`, `count(done, of, unit)`, `expect(seconds)`, `output()` and `end(state)` itself.
+
+The home server moves the last four itself:
+
+- **fix** (POST /api/tasks/<t>/fix): `progress` lines in its stream, and the task's progress.json.
+- **app** (POST /api/tasks/<t>/app): `progress` lines in its stream, and the task's progress.json while no command of
+  the task's own is running (`flowprogress.free`). A build that says "Building the app image, about 4 min" (from the
+  last build of that image here) sets the step's estimate to that (`expect`).
+- **glance**: GET .../glance answers `working` while it is running.
+- **review-start**: each starting PR in GET /api/reviews/inbox carries `working` until its card exists; a clone
+  counts in percent (unit `percent`, shown as "42%").
+
+`flow stack-init --done` only checks for the profile, so it keeps no progress.
+
+## Status
+
+`flow status --json` and the board items of GET /api/tasks carry the current one as `working`: the same fields,
+plus `output` (the last lines its agents wrote, after their prompt) and as judged now:
+
+- `state`: running; stalled (nothing written for 5 min while its process lives); stopped (the process is gone and
+  no end was written); done; failed.
+- `idle_s`: seconds since the last output.
+- `eta_s`: counted down to now.
+- `over`: the step has run past its estimate. The app then says "longer than usual" instead of a time.
+
+The running command keeps `progress.json` in the task folder current, every 5 s and at once on a stage change.
+`last_output` is the newest file in the task's `logs/` and `pending/`. The home server reads that file on every
+status, and leaves it out of the status cache's stamp.
+
+## Estimates
+
+Each finished step's length goes to `~/.local/state/flow/durations.jsonl` (or `$FLOW_STATE_DIR`) as
+`{command, phase, repo, s, at}`. An estimate is the median of the latest 20 runs of that step on this repository,
+otherwise on every repository, otherwise the step's default. A step that failed is not kept.
+
+## The app
+
+- **Card header:** a thin bar and one line under the stage dots, e.g. "Final checks · 2 of 3: check what changed ·
+  about 4 min left". The line opens to the steps with their times, and the latest output, folded.
+- **Board tile:** the same bar along its bottom edge, with the line on hover.
+- **Buttons:** a button that started long work (Finish, Run tests, Start review, Update) shows its step and time
+  inside it, with a bar along its bottom edge, instead of a spinner. Make the fixes shows the line under it.
+- **Inbox:** a starting PR's tile has the bar along its bottom edge; a glance that is reading shows a bar and its line
+  in What it changes.
+- **The app's pane:** starting the app shows a bar under "Starting the app" and the time left once known.
+- **Sidebar and Dock:** Build and Review show how many cards are working. The Dock's progress bar
+  (`setProgressBar`) shows the furthest-along running command.
+- **Activity:** a command is one row with its step count and how long it took, and a stage that ended shows how
+  long it ran.
+- **Stalled or stopped:** the line says "No output for 6 min, still running" with Stop, or "Stopped before it
+  finished" with Retry.
+
+Demo data: FLOW_APP_DEMO_PROGRESS=1 makes the building card run through its steps and Finish take its three steps,
+and inbox starts and glances take a few seconds (with FLOW_APP_DEMO_INBOX=1); "stalled" shows a stalled card and a
+stopped one. The demo app start streams the same progress lines.

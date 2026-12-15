@@ -1,0 +1,2142 @@
+"""Behaviours, decisions and evidence: the living record of a card (design.md section 19).
+
+Code is what agents produce; behaviours, decisions and evidence are what people produce, and flow keeps them as
+linked entities. `build()` makes the three from what flow already writes (the status snapshot `flow status --json`
+computes, plus the task folder's plan, walkthrough, test report and transcripts), with links by stable id. Ids are
+the task's own (D2's scheme, app/docs/shapes-behaviour.md); `uid` is `<task>/<id>`, unique across a repository's
+store.
+
+- behaviour: `{id, uid, question: behaves|looks|feels|rules, statement, before, after, anchor, source, origin:
+  intended|built|threatened, status: intended|built|proven|threatened|dropped, decisions: [ids], evidence: [ids],
+  criteria: [ids], shows: [ids], facets: [ids], context: bool (a Feel or existing-users row, or a rule the change keeps,
+  around the change: neither a facet nor a behaviour),
+  why_not: text or null (why it is not proven, in the user's words), why_not_refs: [evidence ids],
+  lineage: [{uid, relation: continues|changes|replaces, why, at}]}`.
+  `anchor` is the contract path, screen or thing a built behaviour is about; `lineage` links it to the earlier cards'
+  behaviours it follows. A built behaviour may also carry `code` (the `path:line` references where the code says it,
+  from the walkthrough item's `ref`, `refs` or `evidence.refs`) and `screen` (the Client surface screen it shows on:
+  a screen's own id, or a Feel row's `on`), so a row only read in the code can show that code, and a screenshot of
+  its screen, and Flow can show several rows on one screen working in one test. One behaviour per fact: a walkthrough item that shows a criterion is its facet (`shows`
+  on the item, `facets` on the criterion) and counts only through it. Ids are the plan's criteria (A1; a scenario T1 only when it proves no criterion), the
+  walkthrough's (J1, S1, C1, U1, O1, R1, ST1, FW1, FS1, FC1) and finding keys.
+- decision: `{id, uid, question, settles, options, chosen, recommended, why, who, at, source, ref, from, about,
+  supersedes, superseded_by, conflicts, conflict_details, sources, also, status: open|current|superseded}`. A
+  walkthrough decision that restates a plan decision is folded into it (`sources`, `also`).
+- evidence: `{id, uid, kind: test|codex|contract|ci|observation, proves: [behaviour ids], result: holds|fails|unsure,
+  observed, media, at, fresh}`.
+
+What people record themselves (a decision from any conversation, an observation with a screenshot) lives in the task
+folder's record.json. When a card finishes, `save_card()` copies its record to the repository's store in flow's
+private folder (repos/<name>/record/), which outlives the task folder; `search()` reads it. Linking a card's
+behaviours to the earlier cards' (`lineage_todo()`, then a cheap agent pass) gives each its lineage; the store's
+index.json has every behaviour by uid, and `behaviour_history()` turns a lineage into a timeline.
+
+Stdlib only; every read tolerates a missing or older file, so old task folders give what they have.
+"""
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import flowscenarios
+
+QUESTIONS = ("behaves", "looks", "feels", "rules")
+RESULTS = ("holds", "fails", "unsure")
+RECORD_FILE = "record.json"
+STORE = "record"
+CARDS = "cards"
+MEDIA = "media"
+THUMB_SIZE = 480
+QUOTE_MAX = 600
+CONVERSATIONS = "conversations"
+
+# The walkthrough's built behaviours: (section, list in its JSON block, question, statement, before, after).
+BUILT = [
+    ("flows", "journeys", "behaves", lambda i: i.get("statement") or i.get("title"), "before", "after"),
+    ("surface", "existing_users", "behaves", lambda i: i.get("situation"), "before", "after"),
+    ("surface", "screens", "looks", lambda i: ": ".join(x for x in (i.get("screen"), i.get("what")) if x), None, None),
+    ("surface", "outputs", "looks", lambda i: " ".join(x for x in (i.get("kind"), i.get("name")) if x), None, "sample"),
+    ("surface", "contracts", "rules",
+     lambda i: " ".join(str(x) for x in (i.get("method"), i.get("path")) if x) or i.get("kind"), None, "response"),
+    ("rules", "rules", "rules", lambda i: i.get("statement"), "before", "after"),
+    ("rules", "states", "rules", lambda i: "The states %s moves through" % (i.get("thing") or "it"), None, None),
+    ("feel", "waits", "feels",
+     lambda i: "%s: %s" % (i.get("step"), "%.1f s" % (i["ms"] / 1000.0) if isinstance(i.get("ms"), (int, float))
+                           else "not timed"), None, "shows"),
+    ("feel", "states", "feels", lambda i: "%s on %s" % (i.get("state"), i.get("where")), None, "shows"),
+    ("feel", "copy", "feels", lambda i: "%s: %s" % (i.get("where"), i.get("text")), None, "text"),
+    ("underneath", "schema", "rules", lambda i: " ".join(str(x) for x in (
+        (i.get("change") or "").capitalize(), i.get("object"), i.get("name")) if x), "before", "after"),
+    ("underneath", "migrations", "rules", lambda i: "Migration %s, %s" % (i.get("name"), {
+        True: "reversible", False: "not reversible"}.get(i.get("reversible"), "no way back")), None, "down"),
+    ("underneath", "backfills", "rules", lambda i: "Backfill: %s" % i.get("what"), None, "rows"),
+    ("underneath", "json_keys", "rules", lambda i: "%s in %s: %s" % (i.get("key"), i.get("column"), i.get("what")),
+     None, None),
+    ("underneath", "routes", "rules", lambda i: "%s route %s" % ((i.get("change") or "").capitalize(), " ".join(
+        str(x) for x in (i.get("method"), i.get("path")) if x)), None, "what"),
+    ("underneath", "also", "rules", lambda i: "%s: %s" % (i.get("name"), i.get("what")), None, None),
+]
+# What changed underneath (the database, the API routes, config, jobs, services, dependencies): each item is a facet of
+# the criteria it delivers, never a behaviour of its own, so one that names none is not in the record.
+UNDERNEATH = ("schema", "migrations", "backfills", "json_keys", "routes", "also")
+# Who made each kind of decision.
+WHO = {"plan": "user", "plan_review": "reviewer", "deviation": "claude", "review_fix_loop": "claude",
+       "discuss": "user", "triage": "user", "followup": "reviewer", "walkthrough": "claude", "recorded": "user"}
+OPTIONS = {"plan_review": ["changed", "kept"], "review_fix_loop": ["applied", "deferred", "out_of_scope", "rejected"],
+           "discuss": ["change", "drop", "note"], "triage": ["comment", "drop", "ask"],
+           "followup": ["addressed", "partly", "pushed-back", "open", "reopened"]}
+STOPWORDS = set("a an and are as at be by can could did do does for from had has have how i if in is it its of on or "
+                "so that the their them then there they this to was we were what when where which who why will with "
+                "would you".split())
+
+
+def now():
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def read_json(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def last_block(path):
+    """The final ```json block of a Markdown file flow or an agent wrote, or {}."""
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        return {}
+    blocks = re.findall(r"^```json[^\n]*\n(.*?)\n```", text, re.S | re.M)
+    try:
+        data = json.loads(blocks[-1]) if blocks else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_json(path, data):
+    """Writes atomically, so a reader never sees half a file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix="." + path.name, suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=1)
+        f.write("\n")
+    os.replace(tmp, str(path))
+
+
+def ids(values):
+    return [str(v) for v in values if isinstance(v, (str, int)) and str(v).strip()] if isinstance(values, list) else []
+
+
+# A reference to a line of code: `path:line` or `path:start-end`, the path with a folder or an extension in it.
+CODE_REF = re.compile(r"^(?:[\w.-]+:)?[\w.@\[\]$/-]*[/.][\w.@\[\]$/-]*:\d+(?:-\d+)?$")
+
+
+def code_refs(item):
+    """Where the code says a walkthrough item: its `ref`, `refs` and `evidence.refs` that are `path:line`, in order."""
+    found = [item.get("ref")] + list(item.get("refs") or []) + list(
+        (item.get("evidence") if isinstance(item.get("evidence"), dict) else {}).get("refs") or [])
+    return list(dict.fromkeys(r.strip().strip("`") for r in found if isinstance(r, str)
+                              and CODE_REF.match(r.strip().strip("`"))))[:5]
+
+
+def clip(text, n=QUOTE_MAX):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+
+
+# ---------------------------------------------------------------------------------------------- what people record
+
+def own(task_dir):
+    """The decisions and observations people recorded on this card, and the conflict checks of decisions made
+    elsewhere (`flow decide`, plan answers): {decisions, evidence, checks: {decision id: {check, conflicts,
+    conflict_details, key}}, stale: {evidence id: {basis, at}}}."""
+    data = read_json(Path(task_dir) / RECORD_FILE)
+    data = data if isinstance(data, dict) else {}
+    checks = data.get("checks") if isinstance(data.get("checks"), dict) else {}
+    stale = data.get("stale") if isinstance(data.get("stale"), dict) else {}
+    return {"decisions": [d for d in data.get("decisions") or [] if isinstance(d, dict)],
+            "evidence": [e for e in data.get("evidence") or [] if isinstance(e, dict)],
+            "checks": {k: v for k, v in checks.items() if isinstance(v, dict)},
+            "stale": {k: v for k, v in stale.items() if isinstance(v, dict)}}
+
+
+def _next_id(items, prefix):
+    """The next `prefix:N` id after those in `items`; an id is never given twice."""
+    numbers = [int(m.group(1)) for m in (re.match(re.escape(prefix) + r":(\d+)$", str(i.get("id") or ""))
+                                         for i in items) if m]
+    return "%s:%d" % (prefix, max(numbers or [0]) + 1)
+
+
+def _with_lock(task_dir, change):
+    import fcntl
+    task_dir = Path(task_dir)
+    with open(str(task_dir / ".record.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = own(task_dir)
+        out = change(data)
+        write_json(task_dir / RECORD_FILE, data)
+    return out
+
+
+class RecordError(Exception):
+    pass
+
+
+def _text(body, key, required=False, limit=4000):
+    value = body.get(key)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if required:
+            raise RecordError("%s is required" % key)
+        return None
+    if not isinstance(value, str):
+        raise RecordError("%s must be text" % key)
+    return value.strip()[:limit]
+
+
+def quote_turn(task_dir, conversation, turn):
+    """What the user said in turn `turn` (1-based) of a conversation's transcript, or None."""
+    if not isinstance(conversation, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", conversation):
+        return None
+    path = Path(task_dir) / CONVERSATIONS / ("%s.jsonl" % conversation)
+    turns = [line for line in transcript(path) if line.get("event") == "turn_start"]
+    if not isinstance(turn, int) or not 1 <= turn <= len(turns):
+        return None
+    return turns[turn - 1].get("text")
+
+
+def normal_from(task_dir, value):
+    """A decision's `from`: {conversation, kind, turn, quote}, where conversation names a transcript in the task's
+    conversations folder (`discuss-<session>`); the quote is the user's words of that turn when not given."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise RecordError("from is {conversation, turn, quote}")
+    conv = value.get("conversation")
+    if conv is not None and (not isinstance(conv, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", conv)):
+        raise RecordError("from.conversation names a conversation, such as discuss-<session>")
+    turn = value.get("turn")
+    if turn is not None and (not isinstance(turn, int) or isinstance(turn, bool) or turn < 1):
+        raise RecordError("from.turn is a turn number from 1")
+    quote = value.get("quote")
+    if quote is not None and not isinstance(quote, str):
+        raise RecordError("from.quote must be text")
+    quote = quote or (quote_turn(task_dir, conv, turn) if conv and turn else None)
+    out = {"conversation": conv, "kind": conv.split("-", 1)[0] if conv else None, "turn": turn,
+           "quote": clip(quote) if quote else None}
+    return out if any(out.values()) else None
+
+
+def add_decision(task_dir, body, diff_hash=None):
+    """Records a decision a person made in any conversation: {question, options?, chosen, why, about?, from?,
+    supersedes?, settles?, who?, kind?, expect?}. `expect` is what you would see if it is followed ([{what, via}]),
+    `kind` behaviour, build or process. Returns it as stored (id rec:N), before its conflict check."""
+    if not isinstance(body, dict):
+        raise RecordError("the body is a JSON object")
+    question, chosen = _text(body, "question", True), _text(body, "chosen", True)
+    why = _text(body, "why") or ""
+    options = body.get("options")
+    if options is not None and (not isinstance(options, list) or not all(isinstance(o, str) for o in options)):
+        raise RecordError("options is a list of text")
+    about = body.get("about")
+    if about is not None and (not isinstance(about, list) or not all(isinstance(a, str) for a in about)):
+        raise RecordError("about is a list of behaviour ids")
+    settles = body.get("settles")
+    if settles is not None and settles not in QUESTIONS:
+        raise RecordError("settles is one of %s" % ", ".join(QUESTIONS))
+    who = body.get("who") or "user"
+    if who not in ("user", "reviewer", "claude", "claude-recommended"):
+        raise RecordError("who is user, reviewer, claude or claude-recommended")
+    supersedes = _text(body, "supersedes", limit=200)
+    origin = normal_from(task_dir, body.get("from"))
+    kind = body.get("kind")
+    if kind is not None and kind not in ("behaviour", "build", "process"):
+        raise RecordError("kind is behaviour, build or process")
+    expect = body.get("expect")
+    if expect is not None and (not isinstance(expect, list) or len(expect_list(expect)) != len(expect)):
+        raise RecordError("expect is a list of {what, via}: what you would see if this is followed")
+
+    def change(data):
+        d = {"id": _next_id(data["decisions"], "rec"), "question": question, "options": [o.strip() for o in options or [] if o.strip()],
+             "chosen": chosen, "why": why, "about": about or [], "from": origin, "who": who, "at": now(),
+             "supersedes": supersedes, "settles": settles, "diff": diff_hash, "conflicts": [], "conflict_details": [],
+             "check": None}
+        if kind:
+            d["kind"] = kind
+        if expect is not None:
+            d["expect"] = [{"what": x["what"], "via": x["via"]} for x in expect_list(expect)]
+        data["decisions"].append(d)
+        return d
+    return _with_lock(task_dir, change)
+
+
+def decision_key(d):
+    """A decision's fingerprint: a check of a decision made elsewhere holds while what it says is unchanged."""
+    return hashlib.sha1(json.dumps([d.get("question"), d.get("chosen"), d.get("why")]).encode()).hexdigest()[:12]
+
+
+def set_check(task_dir, decision_id, check, conflicts=(), details=(), key=None):
+    """Keeps the conflict check's outcome: check {at, verdict: clear|conflict|failed, error?}. On a recorded decision
+    it is kept on the decision; for a decision made elsewhere, in `checks` under its id with its `key`."""
+    def change(data):
+        outcome = {"check": check, "conflicts": list(conflicts), "conflict_details": list(details)}
+        for d in data["decisions"]:
+            if d.get("id") == decision_id:
+                d.update(outcome)
+                return d
+        data["checks"][decision_id] = dict(outcome, key=key)
+        return data["checks"][decision_id]
+    return _with_lock(task_dir, change)
+
+
+def add_evidence(task_dir, body, diff_hash=None):
+    """Records a person's own observation: {proves: [behaviour ids], decisions?: [decision ids, or id/E2 for one
+    expectation], observed, result?, screenshot?}, where screenshot is a file inside the task folder (an attachment).
+    Returns it as stored (id obs:N)."""
+    if not isinstance(body, dict):
+        raise RecordError("the body is a JSON object")
+    proves = body.get("proves")
+    if isinstance(proves, str):
+        proves = [proves]
+    decisions = body.get("decisions")
+    if decisions is not None and (not isinstance(decisions, list) or not all(isinstance(x, str) and x
+                                                                             for x in decisions)):
+        raise RecordError("decisions names the decisions whose expectation this observation shows")
+    if proves in (None, []) and decisions:
+        proves = []
+    elif not isinstance(proves, list) or not proves or not all(isinstance(p, str) and p for p in proves):
+        raise RecordError("proves names the behaviour ids this observation is about")
+    observed = _text(body, "observed", True)
+    result = body.get("result") or "holds"
+    if result not in RESULTS:
+        raise RecordError("result is one of %s" % ", ".join(RESULTS))
+    shots = []
+    shot = body.get("screenshot")
+    if shot:
+        if not isinstance(shot, str):
+            raise RecordError("screenshot is a file in the task folder")
+        path = Path(shot) if os.path.isabs(shot) else Path(task_dir) / shot
+        try:
+            rel = path.resolve().relative_to(Path(task_dir).resolve())
+        except ValueError:
+            raise RecordError("the screenshot must be in the task folder (attach it first)")
+        if not path.is_file():
+            raise RecordError("no screenshot at %s" % shot)
+        shots.append(str(rel))
+
+    def change(data):
+        e = {"id": _next_id(data["evidence"], "obs"), "kind": "observation", "proves": proves, "result": result, "observed": observed,
+             "media": {"screenshots": shots, "video": None}, "at": now(), "diff": diff_hash, "who": "user"}
+        if decisions:
+            e["decisions"] = decisions
+        data["evidence"].append(e)
+        return e
+    return _with_lock(task_dir, change)
+
+
+# ---------------------------------------------------------------------------------------------- reading sources
+
+def transcript(path):
+    out = []
+    try:
+        with open(str(path)) as f:
+            for raw in f:
+                try:
+                    line = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(line, dict):
+                    out.append(line)
+    except OSError:
+        pass
+    return out
+
+
+def user_turns(task_dir, kind, session=None):
+    """[(conversation, turn number, at, text)] for every user turn in a kind of conversation, oldest first."""
+    folder = Path(task_dir) / CONVERSATIONS
+    found = []
+    pattern = "%s-%s.jsonl" % (kind, session) if session else "%s-*.jsonl" % kind
+    for path in sorted(folder.glob(pattern)) if folder.is_dir() else []:
+        n = 0
+        for line in transcript(path):
+            if line.get("event") != "turn_start":
+                continue
+            n += 1
+            if isinstance(line.get("text"), str) and line["text"].strip():
+                found.append((path.stem, n, line.get("at") or "", line["text"]))
+    return sorted(found, key=lambda x: x[2])
+
+
+def turn_from(turns, at=None, match=()):
+    """The `from` of a decision: the last user turn at or before `at` whose words name one of `match` (any turn
+    when `match` is empty)."""
+    words = [m.lower() for m in match if m]
+    for conv, n, when, text in reversed(turns):
+        if at and when and when > at:
+            continue
+        if words and not any(w in text.lower() for w in words):
+            continue
+        return {"conversation": conv, "kind": conv.split("-", 1)[0], "turn": n, "quote": clip(text)}
+    return None
+
+
+def own_answer(origin, qid):
+    """A plan turn that answers several questions ("Q1: yes ... Q2: inline ...") quoted for one: just its part."""
+    if not origin or not origin.get("quote"):
+        return origin
+    parts = re.split(r"(?:^|(?<=[\s.;,]))(?=Q\d+\s*[:\-\u2013\u2014)])", origin["quote"])
+    mine = [p.strip() for p in parts if re.match(r"%s\s*[:\-\u2013\u2014)]" % re.escape(qid), p.strip())]
+    return dict(origin, quote=mine[0]) if mine and len([p for p in parts if re.match(r"Q\d+", p.strip())]) > 1 \
+        else origin
+
+
+def plan_data(task_dir):
+    return last_block(Path(task_dir) / "plan.md")
+
+
+def scenario_lines(task_dir):
+    """{scenario id: {proves: [criteria ids], expected: text or None}} from the plan's Markdown lines
+    (`- **T1: name.** How: ... Expected: it shows 3. Proves: A1, A2`), for plans whose JSON leaves them out."""
+    try:
+        text = (Path(task_dir) / "plan.md").read_text()
+    except OSError:
+        return {}
+    out = {}
+    for m in re.finditer(r"^\s*[-*]\s*\*\*(T\d+)\b(.*)$", text, re.M):
+        proves = re.search(r"\bProves:\s*([A-Z]\d+(?:\s*,\s*[A-Z]\d+)*)", m.group(2))
+        expected = re.search(r"\bExpected:\s*(.*?)\s*(?:\bProves:.*)?$", m.group(2))
+        out.setdefault(m.group(1), {"proves": re.findall(r"[A-Z]\d+", proves.group(1)) if proves else [],
+                                    "expected": (expected.group(1) or None) if expected else None})
+    return out
+
+
+def walkthrough_data(task_dir):
+    data = read_json(Path(task_dir) / "walkthrough.json")
+    return data if isinstance(data, dict) else {}
+
+
+def section_block(section):
+    """A walkthrough section's JSON block: its `data`, else the block its raw Markdown ends with (a part written
+    before flow lifted it out), else None."""
+    if isinstance(section.get("data"), dict):
+        return section["data"]
+    raw = section.get("raw") or ""
+    i = raw.rfind("```json")
+    m = re.match(r"```json[ \t]*\n(.*?)\n```\s*$", raw[i:], re.S) if i >= 0 else None
+    try:
+        data = json.loads(m.group(1)) if m else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) and data.get("part") == section.get("id") else None
+
+
+def flow_headings(section):
+    """Journeys from Under the hood's numbered `### N. title` subsections, for a walkthrough without its block."""
+    text = section.get("raw") or section.get("md") or ""
+    return [{"id": "J%s" % m.group(1), "title": m.group(2).strip()}
+            for m in re.finditer(r"^###\s+(\d+)\.\s+(.+?)\s*$", text, re.M)]
+
+
+def test_scenarios(task_dir):
+    data = last_block(Path(task_dir) / "test-report.md")
+    return [s for s in data.get("scenarios") or [] if isinstance(s, dict) and s.get("id")]
+
+
+# ---------------------------------------------------------------------------------------------- matching facts
+
+# Words that say nothing about which fact a sentence is about.
+MATCH_STOP = {"no", "not", "now", "still", "same", "new", "old", "also", "just", "every", "each", "any", "all"}
+# The walkthrough's kinds that show a criterion rather than state a fact of their own.
+FACETS = ("screens", "states", "waits", "copy", "existing_users", "outputs") + UNDERNEATH
+# Of those, the ones that only present a criterion, so they never stand alone.
+PRESENTED = ("screens", "states", "waits", "copy")
+PATH = re.compile(r"(?<![\w/])/[\w.-]+(?:/[\w.-]+)*")
+SHORT_WORDS = 6
+SHORT_VERB = re.compile(r"(?:still|is|are|gets?|shows?|creates?|keeps?|returns?|stays?|sends?|signs?|says?|reads?|"
+                        r"opens?|saves?|makes?|adds?|lists?|fails?|works?)$", re.I)
+
+
+def stem(word):
+    """A word without its ending (`trimmed`, `trims` and `trim` are `trim`)."""
+    if len(word) <= 4:
+        return word
+    out = re.sub(r"(ing|ed|es|s|e)$", "", word)
+    return out[:-1] if len(out) > 3 and out[-1] == out[-2] and out[-1] not in "aeiouls" else out
+
+
+def fact_stems(text, pairs=False):
+    """The word stems of a sentence (with `pairs`, also each pair of neighbouring ones: "only space"), without code,
+    paths and words that name no fact."""
+    text = re.sub(r"`[^`]*`|\S*/\S*", " ", text or "")
+    stems = [stem(w) for w in terms(text) if w not in MATCH_STOP]
+    return set(stems) | ({"%s %s" % pair for pair in zip(stems, stems[1:])} if pairs else set())
+
+
+def rare_matches(text, candidates, corpus, floor=1.0, ratio=0.8):
+    """The candidates (ids in `corpus`, {id: sentence}) that `text` is about: each scored by the word stems it shares
+    with the text, weighted by how rare each is in the corpus, so words every candidate has count for nothing. The
+    best, and any close to it; none when even the best shares nothing rare. Close ones are told apart by the pairs
+    of words they share ("only spaces" against "and spaces")."""
+    def best_of(among, pairs):
+        stems = {i: fact_stems(t, pairs) for i, t in corpus.items()}
+        n = max(len(stems), 2)
+        df = {}
+        for found in stems.values():
+            for w in found:
+                df[w] = df.get(w, 0) + 1
+        mine = fact_stems(text, pairs)
+        scores = {c: sum(math.log(float(n) / df[w]) for w in mine & stems.get(c, set())) for c in among}
+        best = max(scores.values()) if scores else 0
+        return [c for c in among if scores[c] >= best * ratio] if best >= floor else []
+    found = best_of(candidates, False)
+    return (best_of(found, True) or found) if len(found) > 1 else found
+
+
+UNCHANGED_WORDS = re.compile(r"^(?:unchanged|same|no change|nothing changes|still the same)\b|\bas before\b", re.I)
+
+
+def says_unchanged(before, after):
+    """Whether a before and after say nothing changes: the same words, or an after of "Unchanged", "Same ...", "... as
+    before" (the app's record.ts saysUnchanged)."""
+    words = lambda t: re.sub(r"[^a-z0-9]+", " ", str(t or "").lower()).strip()
+    after = str(after or "").strip()
+    return bool(after) and (words(before) == words(after) or bool(UNCHANGED_WORDS.search(re.sub(r'^["\u201c]', "", after))))
+
+
+def attach_facets(behaviours, proven_by):
+    """One behaviour per fact: a walkthrough item that shows a criterion (a screen, state, wait, copy line, existing
+    user's situation or output, or any item that names its criteria) is attached to it, as `shows: [criterion ids]`
+    on the item and `facets: [ids]` on the criterion, instead of standing as a behaviour of its own. The criteria an
+    item names come first, then those its scenarios prove, then those whose rare words it shares. What shows no
+    criterion stands alone, except a Feel row (a state, wait or copy line) or an existing-users row whose walkthrough
+    says it shows none (`criteria: []`) and whose scenario proves none: that is `context`, around the change rather
+    than part of it (an inherited redirect, a loading state, a form the change leaves alone), neither a facet nor a
+    behaviour. A row whose `criteria` name a walkthrough rule (R6) shows that rule: its facet where the rule stands
+    alone, else a facet of the criteria the rule shows. Rows from walkthroughs before `criteria` still go by their
+    words."""
+    parents = {b["id"]: b for b in behaviours if b["origin"] == "intended"}
+    corpus = {i: b["statement"] for i, b in parents.items()}
+    via = {}
+    for a, scenarios in proven_by.items():
+        for sc in scenarios:
+            via.setdefault(sc, []).append(a)
+    built = {b["id"]: b for b in behaviours if b["origin"] == "built"}
+    for b in behaviours:
+        b["shows"], b["facets"], b["context"] = [], [], False
+        if b["origin"] == "intended" and b.get("kind") == "copy":
+            b["shows"] = [c for c in b.get("criteria") or [] if c in parents]
+        if b["origin"] != "built" or not parents:
+            continue
+        shows = [c for c in b.get("criteria") or [] if c in parents]
+        names_rule = any(c in built and c != b["id"] for c in b.get("criteria") or [])
+        if not shows and not names_rule and b.get("kind") in FACETS:
+            for sc in b.get("_scenarios") or []:
+                shows += [a for a in via.get(sc) or ([sc] if sc in parents else []) if a in parents and a not in shows]
+            b["context"] = not shows and b.get("_criteria_given") is True and not b.get("criteria") and (
+                b.get("_section") == "feel" or b.get("kind") == "existing_users")
+            shows = shows or ([] if b["context"] else rare_matches(b["statement"], list(parents), corpus))
+        b["shows"] = list(dict.fromkeys(shows))
+    # A row that names only a walkthrough rule shows it: under the rule where the rule stands alone, else under the
+    # criteria the rule shows (one level of facets).
+    for b in behaviours:
+        if b["shows"] or b["origin"] != "built" or not parents:
+            continue
+        named = [built[c] for c in b.get("criteria") or [] if c in built and c != b["id"]]
+        b["shows"] = list(dict.fromkeys(a for r in named for a in (r["shows"] or [r["id"]])))
+    # A screen, state, wait or copy line is never a behaviour of its own: one that matched nothing goes under the
+    # criterion of a screen at the same path, else the criterion it shares the most with, else the first.
+    screens = [b for b in behaviours if b["shows"] and b.get("kind") == "screens"]
+    for b in behaviours:
+        if b["shows"] or b["context"] or b["origin"] != "built" or b.get("kind") not in PRESENTED or not parents:
+            continue
+        paths = set(PATH.findall(b["statement"]))
+        at = next((x for x in screens if paths & set(PATH.findall("%s %s" % (x["statement"], x.get("anchor") or "")))),
+                  None)
+        b["shows"] = at["shows"][:1] if at else (rare_matches(b["statement"], list(parents), corpus, floor=0.01)
+                                                 or list(parents))[:1]
+    by_id = {b["id"]: b for b in behaviours}
+    for b in behaviours:
+        for a in b["shows"]:
+            by_id[a]["facets"].append(b["id"])
+    # A rule the change keeps, or a case for existing users that says nothing changes, that shows no criterion and that
+    # nothing shows: around the change, as a Feel row is (the app lists it under "things around it, unchanged").
+    for b in behaviours:
+        if b["origin"] == "built" and not b["shows"] and not b["facets"] and not b["context"] and (
+                (b.get("kind") == "rules" and b.get("change") == "kept")
+                or (b.get("kind") == "existing_users" and says_unchanged(b.get("before"), b.get("after")))):
+            b["context"] = True
+
+
+def short_names(behaviours, scenario_names):
+    """Each criterion's `short`: a name of a few words, distinct on the card, for chips ("Empty name"). The plan's, else
+    what its scenarios are called up to the first comma, when they agree ("Empty name, v1" and "Empty name, v2").
+    None where neither gives one, or where two criteria would read the same (the app then tells them apart)."""
+    def head(name):
+        words = re.split(r",\s|\s\(|:\s|\.\s", (name or "").strip(), 1)[0].strip().rstrip(".").split()
+        # A long name is cut before its verb: "Valid name creates the instance owner…" is "Valid name".
+        verb = next((i for i in range(2, 5) if i < len(words) and SHORT_VERB.match(words[i])), None)
+        words = words[:verb] if len(words) > SHORT_WORDS and verb else words
+        text = " ".join(words)
+        return text if 0 < len(words) <= SHORT_WORDS and not re.fullmatch(r"[A-Z]+\d+", text) else None
+    names = {}
+    for b in behaviours:
+        b["short"] = None
+        if b["origin"] != "intended" or b.get("kind") != "criterion":
+            continue
+        given = (b.get("_short") or "").strip().rstrip(".")
+        heads = {head(scenario_names.get(sc)) for sc in b.get("_scenarios") or []}
+        derived = heads.pop() if len(heads) == 1 else None
+        name = given or derived
+        if name:
+            names.setdefault(name.lower(), []).append(b)
+            b["short"] = name[0].upper() + name[1:]
+    for same in names.values():
+        if len(same) > 1:
+            for b in same:
+                b["short"] = None
+
+
+# Words that say a question is about the code, not what people see: where code lives and how it is put together.
+CODE_WORDS = re.compile(r"`|\b(?:schemas?|inline|modules?|helpers?|refactor\w*|functions?|class(?:es)?|imports?|"
+                        r"exports?|hooks?|components?|utils?|files?|folders?|librar(?:y|ies)|pipe|chain\w*|"
+                        r"\w+/\w+/)\b", re.I)
+# Words that say a question is about the work itself (which change a run builds, how a run goes), not the product.
+PROCESS_WORDS = re.compile(r"\b(?:proof run|test run|demo run|milestone \d+|this card|the card|which (?:real )?"
+                           r"(?:change|ticket|card|task|repo(?:sitory)?)\b.*\b(?:build|run|pick|use|take))", re.I)
+# What a decision's expectation is seen through, and the evidence that counts as seen running.
+VIA = ("test", "screen", "timing", "mock", "output")
+SEEN = ("test", "observation", "ci")
+
+
+# The app's choices on what the walkthrough leaves the person (app/src/shared/behaviour.ts changeChoices): whether to
+# raise a point or accept a risk, recorded as "Raise: <point>" or "Risk: <risk>" with these two answers.
+CHANGE_CHOICES = {"Raise": ({"Raise it", "Drop it"}, {"Comment on it", "Drop it"}),
+                  "Risk": ({"Fix it first", "Accept it"}, {"Raise it", "Accept it"})}
+
+
+def is_change_choice(d):
+    """Whether a recorded decision is one of the app's raise or risk choices: about the work (what to do about a
+    point), not something anyone could see in the running app."""
+    prefix = (d.get("question") or "").split(": ", 1)[0]
+    return set(d.get("options") or []) in CHANGE_CHOICES.get(prefix, ())
+
+
+def decision_kind(d, plan_questions):
+    """`behaviour` (it settles what someone sees or can do), `build` (how it is built: where code lives, how
+    checks are put together, what scope the code takes) or `process` (about the work, not the product: which change a
+    run builds). The plan's or the person's word, when given; the walkthrough's design choices are build; a plan or
+    recorded question about the work is process, one about code build; the rest behaviour."""
+    given = (plan_questions.get(str(d.get("subject") or "").split(":", 1)[-1]) or {}).get("kind") \
+        if d.get("source") == "plan" else d.get("kind")
+    if given in ("behaviour", "build", "process"):
+        return given
+    if d.get("source") == "walkthrough":
+        return "build"
+    if d.get("source") == "recorded" and is_change_choice(d):
+        return "process"
+    if d.get("source") in ("plan", "recorded") and PROCESS_WORDS.search(d.get("question") or ""):
+        return "process"
+    if d.get("source") in ("plan", "recorded") and CODE_WORDS.search(d.get("question") or ""):
+        return "build"
+    return "behaviour"
+
+
+def choice_question(choice, instead):
+    """A design choice as the question it settled: "Trim first, or leave blanks to the shared rules?"."""
+    if not instead:
+        return "%s?" % choice.rstrip(".?")
+    other = instead[0].lower() + instead[1:] if len(instead) > 1 and instead[1].islower() else instead
+    return "%s, or %s?" % (choice.rstrip(".?"), other.rstrip(".?"))
+
+
+def decides(text, about, known):
+    """The behaviours a walkthrough decision decides: its items stand for the criteria they show, and when that is
+    more than one, only those the decision's words are about (else the items as given)."""
+    rows = list(dict.fromkeys(r for a in about for r in (known[a].get("shows") or [a])))
+    if len(rows) <= 1:
+        return rows
+    facts = [b for b in known.values() if b["origin"] == "intended"] or \
+        [b for b in known.values() if not b.get("shows") and not b.get("context") and b["origin"] != "threatened"]
+    return rare_matches(text, rows, {b["id"]: b["statement"] for b in facts}) or about
+
+
+def fold_restated(out):
+    """Folds each walkthrough decision that restates a plan decision into it, so a choice is listed once: the plan's
+    decision keeps both sources (`sources`, and the walkthrough's in `also`) and their behaviours, and takes the
+    walkthrough's reason when it has none. A pair matches when each is the other's clear best by rare shared words:
+    when two come close, the pairs of words they share tell them apart, and when that does not, nothing is folded, so
+    a decision never shows another choice's reason."""
+    last = {}
+    for d in out:
+        if d["source"] == "plan":
+            last[d["subject"]] = d
+    plans, walks = list(last.values()), [d for d in out if d["source"] == "walkthrough"]
+    if not plans or not walks:
+        return out
+    n = len(plans) + len(walks)
+
+    def table(pairs):
+        text = {id(d): fact_stems(" ".join(str(x) for x in [d.get("question"), d.get("chosen"), d.get("recommended"),
+                                                              d.get("why")] + list(d.get("options") or []) if x), pairs)
+                for d in plans + walks}
+        df = {}
+        for stems in text.values():
+            for w in stems:
+                df[w] = df.get(w, 0) + 1
+        return text, df
+    tables = {False: table(False), True: table(True)}
+
+    def score(a, b, pairs=False):
+        """Rare words shared; with `pairs`, only the pairs of neighbouring words shared ("only spac")."""
+        text, df = tables[pairs]
+        return sum(math.log(float(n) / df[w]) for w in text[id(a)] & text[id(b)] if not pairs or " " in w)
+
+    def best(a, among, ratio=0.8):
+        """The one of `among` that `a` restates, or None when none shares enough rare words or two stay close."""
+        top = max(score(a, x) for x in among)
+        if top < 1.5:
+            return None
+        close = [x for x in among if score(a, x) >= top * ratio]
+        if len(close) > 1:
+            by_pair = {id(x): score(a, x, True) for x in close}
+            top = max(by_pair.values())
+            close = [x for x in close if top > 0 and by_pair[id(x)] >= top * ratio]
+        return close[0] if len(close) == 1 else None
+    gone = set()
+    for w in walks:
+        p = best(w, plans)
+        if p is None or best(p, walks) is not w:
+            continue
+        p["sources"] = list(dict.fromkeys((p.get("sources") or [p["source"]]) + ["walkthrough"]))
+        p.setdefault("also", []).append({k: w.get(k) for k in ("id", "source", "ref", "question", "options", "chosen",
+                                                               "why", "precedent")})
+        p["about"] = list(dict.fromkeys((p.get("about") or []) + (w.get("about") or [])))
+        p["why"] = p.get("why") or w.get("why") or ""
+        gone.add(id(w))
+    return [d for d in out if id(d) not in gone]
+
+
+# ---------------------------------------------------------------------------------------------- building
+
+def stage_status(status, name):
+    return next((s.get("status") for s in status.get("stages") or [] if s.get("name") == name), None)
+
+
+def build_behaviours(task_dir, status, walk):
+    """The card's behaviours, in reading order: the plan's intended ones, the walkthrough's built ones, and the
+    findings that threaten one. Each keeps internal links (`_scenarios`, `_section`) for the evidence."""
+    out, seen = [], set()
+
+    def add(b):
+        if b["id"] in seen or not b.get("statement"):
+            return
+        seen.add(b["id"])
+        out.append(b)
+
+    plan = status.get("plan") or {}
+    pdata = plan_data(task_dir) if plan.get("valid") else {}
+    md = scenario_lines(task_dir)
+    scenarios = [s for s in pdata.get("test_scenarios") or [] if isinstance(s, dict) and s.get("id")] or \
+        [s for s in plan.get("scenarios") or [] if isinstance(s, dict) and s.get("id")]
+    proven_by = {}
+    for s in scenarios:
+        for a in ids(s.get("proves")) or md.get(str(s["id"]), {}).get("proves") or []:
+            proven_by.setdefault(a, []).append(str(s["id"]))
+    given = pdata.get("acceptance_criteria")
+    criteria = given if isinstance(given, list) and given else plan.get("criteria") or \
+        plan.get("acceptance_criteria") or []
+    for n, c in enumerate(criteria, 1):
+        c = c if isinstance(c, dict) else {"text": str(c)}
+        cid = str(c.get("id") or "A%d" % n)
+        add({"id": cid, "question": c.get("question") if c.get("question") in QUESTIONS else "behaves",
+             "statement": (c.get("text") or "").strip(), "before": None, "after": None, "source": "plan",
+             "origin": "intended", "kind": "criterion", "_scenarios": proven_by.get(cid, []), "_section": None,
+             "_short": c.get("short") if isinstance(c.get("short"), str) else None})
+        # A limit's messages are the rule's copy: each a facet of it, not a behaviour of its own.
+        for k, m in enumerate([m for m in c.get("copy") or [] if isinstance(m, dict) and m.get("text")], 1):
+            add({"id": "%s.C%d" % (cid, k), "question": "feels", "statement": clip(
+                 "%s: %s" % (m["when"], m["text"]) if m.get("when") else m["text"], 400), "before": m.get("before"),
+                 "after": m["text"], "source": "plan", "origin": "intended", "kind": "copy", "criteria": [cid],
+                 "_scenarios": [], "_section": None})
+    # A scenario is evidence for the criteria it proves. One that proves none (a plan from before criteria had ids)
+    # is the intended behaviour itself, so its proof still counts.
+    for s in scenarios:
+        sid = str(s["id"])
+        if any(sid in proven_by.get(a, []) and a in seen for a in proven_by):
+            continue
+        add({"id": sid, "question": s.get("question") if s.get("question") in QUESTIONS else "behaves",
+             "statement": (s.get("name") or "").strip(), "before": None,
+             "after": s.get("expected") or md.get(sid, {}).get("expected"),
+             "how": s.get("how"), "source": "plan", "origin": "intended", "kind": "scenario",
+             "_scenarios": [sid], "_section": None})
+
+    sections = {s.get("id"): s for s in walk.get("sections") or [] if isinstance(s, dict)}
+    contracts = {str(c["id"]): ids(c.get("criteria")) for c in (section_block(sections.get("surface") or {}) or {})
+                 .get("contracts") or [] if isinstance(c, dict) and c.get("id")}
+    for key, field, question, statement, before, after in BUILT:
+        section = sections.get(key)
+        if not section:
+            continue
+        block = section_block(section) or {}
+        items = block.get(field)
+        if key == "flows" and field == "journeys" and not isinstance(items, list):
+            items = flow_headings(section)
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
+            linked = ids(evidence.get("scenarios")) + ([str(item["scenario"])] if item.get("scenario") else [])
+            # A screen's screenshots from the test pass are named after the scenario that took them (T1-2-saved.png).
+            linked += [m.group(1) for m in (re.match(r"(?:.*/)?([TX]\d+)-", str((sh or {}).get("shot") or ""))
+                                            for sh in item.get("shots") or [] if isinstance(sh, dict)) if m]
+            if field in UNDERNEATH:
+                # A route is about the criteria of the contract that shows its shapes, when it names none itself.
+                item = dict(item, criteria=ids(item.get("criteria")) or contracts.get(str(item.get("contract")), []))
+                if not item["criteria"] and not linked:
+                    continue
+            code = code_refs(item)
+            screen = str(item["id"]) if field == "screens" else str(item["on"]) if isinstance(item.get("on"), str) \
+                and item["on"].strip() else None
+            add(dict({"id": str(item["id"]), "question": question, "statement": clip(statement(item) or "", 400),
+                      "before": item.get(before) if before else None, "after": item.get(after) if after else None,
+                      "change": item.get("change"), "source": "walkthrough", "section": key, "origin": "built",
+                      "anchor": next((str(item[k]) for k in ("path", "screen", "thing", "where") if item.get(k)), None),
+                      "kind": field, "criteria": ids(item.get("criteria")), "_scenarios": linked, "_section": key,
+                      "_criteria_given": isinstance(item.get("criteria"), list)},
+                     **({"code": code} if code else {}), **({"screen": screen} if screen else {})))
+    attach_facets(out, proven_by)
+    short_names(out, {str(sc["id"]): sc.get("name") for sc in scenarios})
+
+    findings = status.get("findings") or {}
+    for f in findings.get("open") or []:
+        key = f.get("key")
+        if not key:
+            continue
+        add({"id": key, "question": f.get("question") if f.get("question") in QUESTIONS else "behaves",
+             "statement": clip(f.get("failure_scenario") or f.get("consequence") or f.get("title") or key, 400),
+             "before": None, "after": None, "source": "finding", "origin": "threatened", "kind": "finding",
+             "severity": f.get("severity"), "title": f.get("title"), "shows": [], "facets": [], "context": False,
+             "_scenarios": [], "_section": None})
+    return out
+
+
+# The repository's own checks, by what a scenario ran: lint, format, a type check, a build, or its own test suite.
+PROJECT_CHECK = re.compile(r"lint(?:er|ing)?\b|\bruff\b|\bflake8\b|\bclippy\b|\bgo vet\b|\bformat(?:ting|ter|[ -]check)\b|\bprettier\b|"
+                           r"\bblack\b|fmt\b|\btype[ -]?check|\btsc\b|\bmypy\b|\bpyright\b|\bcompile|"
+                           r"\bmake (?:check|test|lint)\b|"
+                           r"\bproject'?s (?:own )?(?:tests|test suite|checks)|\b(?:npm|pnpm|yarn) (?:run )?test\b|"
+                           r"\bpytest\b|\bgo test\b|\bcargo test\b|\bmix test\b|\bmvn test\b|\bgradlew? test\b|"
+                           r"\brspec\b|\brake test\b|\bunit tests?\b|\btest suite\b", re.I)
+
+
+def project_check(sc):
+    """Whether a test pass's scenario is one of the repository's own checks (lint, format, types, a build, its test
+    suite) rather than a scenario of the change: run as a suite or a command, and named or run as one."""
+    if sc.get("via") not in ("suite", "command"):
+        return False
+    return bool(PROJECT_CHECK.search(" ".join(str(sc.get(k) or "") for k in ("name", "did"))))
+
+
+def scenario_behaviour(sc, name, behaviours):
+    """The one behaviour a scenario with no links is about, by the rare words its name and expected outcome share
+    with it: [id], or [] when none is clearly it (two as close, or fewer than two words in common)."""
+    rows = {b["id"]: " ".join(str(x) for x in (b.get("statement"), b.get("after")) if x) for b in behaviours
+            if b.get("origin") in ("built", "intended") and not b.get("shows") and not b.get("context")}
+    text = ". ".join(str(x) for x in (name or sc.get("name"), sc.get("expected")) if x)
+    found = rare_matches(text, list(rows), rows) if rows and text else []
+    if len(found) != 1 or len(fact_stems(text) & fact_stems(rows[found[0]])) < 2:
+        return []
+    return found
+
+
+def plain_words(v):
+    """A plain-words field of the test report: its text, or None when it is missing or empty."""
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+
+def build_evidence(task_dir, status, walk, behaviours, diff_hash, head):
+    """Everything that says whether a behaviour holds, each with what it proves and whether the code moved on since."""
+    out = []
+    by_scenario = {}
+    for b in behaviours:
+        for s in b["_scenarios"]:
+            by_scenario.setdefault(s, []).append(b["id"])
+    test = status.get("test") or {}
+    test_fresh = test.get("status") == "done"
+    shown = {str(s.get("id")): s for s in test.get("scenarios") or [] if isinstance(s, dict)}
+    test_at = next((s.get("finished") for s in status.get("stages") or [] if s.get("name") == "test"), None)
+    planned = {str(s.get("id")): s for s in plan_data(task_dir).get("test_scenarios") or [] if isinstance(s, dict)}
+    for sc in test_scenarios(task_dir) or list(shown.values()):
+        sid = str(sc["id"])
+        view = shown.get(sid, {})
+        # What the test is called: the report's name, else the plan's, never its bare id ("Empty name, v1").
+        name = next((n.strip().rstrip(".") for n in (sc.get("name"), (planned.get(sid) or {}).get("name"))
+                     if isinstance(n, str) and n.strip() and n.strip() != sid), None)
+        result = {"pass": "holds", "fail": "fails"}.get(sc.get("result"), "unsure")
+        steps = [{"name": s.get("name"), "ms": s.get("ms")} for s in sc.get("steps") or [] if isinstance(s, dict)]
+        known = {b["id"] for b in behaviours}
+        proves = [p for p in dict.fromkeys(by_scenario.get(sid, []) + ids(sc.get("proves"))) if p in known]
+        check = project_check(sc)
+        if not proves and not check:
+            # A scenario nothing links to (a review's pass runs before the walkthrough names its rows): the behaviour
+            # its words are about, so a failing one marks that behaviour and never hides among the project's checks.
+            proves = scenario_behaviour(sc, name, behaviours)
+        out.append({"id": "test:%s" % sid, "kind": "test", "scenario": sid, "name": name, "project_check": check,
+                    "proves": proves, "result": result, "raw_result": sc.get("result"),
+                    # The person's own step (a test Flow couldn't get through is never a dead end), or one they skipped.
+                    "your_step": flowscenarios.your_step(sc), "skipped": flowscenarios.person_skipped(sc),
+                    "observed": sc.get("actual") or sc.get("note") or "", "expected": sc.get("expected"),
+                    # What it saw, and why it failed, in plain words, as the test pass wrote them once: the app leads
+                    # a failing test with these, and keeps `observed`'s detail for Details.
+                    "saw_plain": plain_words(sc.get("seen")), "why": plain_words(sc.get("why")) if result == "fails"
+                    else None,
+                    "media": {"video": view.get("video"), "screenshots": view.get("screenshots") or [
+                        p for p in sc.get("screenshots") or [] if isinstance(p, str)
+                        and (Path(task_dir) / p).is_file()]},
+                    "steps": steps, "states_seen": [s for s in sc.get("states_seen") or [] if isinstance(s, str)],
+                    "apps": [a for a in sc.get("apps") or [] if isinstance(a, str)],
+                    # What an API or command-line test sent and got back: its proof to look at, as a screenshot is.
+                    "exchanges": flowscenarios.exchanges(sc),
+                    "decisions": ids(sc.get("decisions")),
+                    "at": test_at, "fresh": view["fresh"] if isinstance(view.get("fresh"), bool) else test_fresh})
+
+    wt = status.get("walkthrough") or {}
+    # Codex's checks and the contracts are about the code: a test pass since the page was built does not age them.
+    walk_fresh = bool(wt.get("code_fresh", wt.get("fresh")))
+    by_section = {}
+    for b in behaviours:
+        if b["_section"]:
+            by_section.setdefault(b["_section"], []).append(b["id"])
+    for section in walk.get("sections") or []:
+        if not isinstance(section, dict) or not isinstance(section.get("check"), dict):
+            continue
+        c = section["check"]
+        proves = by_section.get(section.get("id"), [])
+        if not proves:
+            continue
+        doubtful = (c.get("disputed") or 0) + (c.get("unconfirmed") or 0)
+        piece = {"kind": "codex", "section": section["id"], "name": section.get("title"), "check": c, "media": None,
+                 "at": walk.get("generated") or wt.get("generated"), "fresh": walk_fresh}
+        checked = "%d claims checked against the code, %d corrected, %d disputed, %d not confirmed" % (
+            c.get("claims") or 0, c.get("flagged") or 0, c.get("disputed") or 0, c.get("unconfirmed") or 0)
+        doubts = c.get("doubts") if isinstance(c.get("doubts"), list) else None
+        placed = doubtful and doubts is not None and len(doubts) >= doubtful and all(
+            isinstance(d, dict) and ids(d.get("items")) for d in doubts)
+        if not placed:
+            # No doubt, or one the check does not tie to rows (a check from before it did): the part as one piece.
+            out.append(dict(piece, id="codex:%s" % section["id"], proves=proves,
+                            result="unsure" if doubtful else "holds", observed=checked))
+            continue
+        # A disputed or unconfirmed claim weighs only on the rows it is about; the part's other rows hold.
+        doubted = {i for d in doubts for i in ids(d.get("items"))}
+        holds = [p for p in proves if p not in doubted]
+        unsure = [p for p in proves if p in doubted]
+        if holds:
+            out.append(dict(piece, id="codex:%s" % section["id"], proves=holds, result="holds", observed=checked))
+        if unsure:
+            # A Disputed note reads "Codex says …. Claude: …"; an unconfirmed claim is quoted.
+            said = "; ".join(clip(d.get("text") if d.get("kind") == "disputed" and d.get("text") else
+                                  "“%s” is not confirmed in the code" % (d.get("text") or "a claim"), 240)
+                             for d in doubts if set(ids(d.get("items"))) & set(unsure))
+            out.append(dict(piece, id="codex:%s:doubt" % section["id"], proves=unsure, result="unsure",
+                            observed=said))
+    surface = next((section_block(s) for s in walk.get("sections") or [] if isinstance(s, dict)
+                    and s.get("id") == "surface"), None) or {}
+    for c in surface.get("contracts") or []:
+        if not isinstance(c, dict) or not c.get("id") or not isinstance(c.get("sibling"), dict):
+            continue
+        sib = c["sibling"]
+        diffs = [d for d in sib.get("differences") or [] if isinstance(d, str)]
+        out.append({"id": "contract:%s" % c["id"], "kind": "contract", "proves": [str(c["id"])], "result": "holds",
+                    "name": sib.get("name"), "observed": "Beside %s: %s" % (
+                        sib.get("name") or "its nearest sibling", "; ".join(diffs) or "no differences"),
+                    "sibling": sib, "media": None, "at": walk.get("generated") or wt.get("generated"),
+                    "fresh": walk_fresh})
+
+    pr = status.get("pr") or {}
+    details = pr.get("details") if isinstance(pr.get("details"), dict) else {}
+    checks = details.get("checks") if isinstance(details.get("checks"), dict) else {}
+    ci_head = details.get("head_sha") or pr.get("head_sha")
+    for item in checks.get("items") or []:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        state = item.get("state")
+        out.append({"id": "ci:%s" % "/".join(x for x in (item.get("workflow"), item["name"]) if x), "kind": "ci",
+                    "name": item["name"], "proves": [], "result": {"passing": "holds", "failing": "fails"}.get(
+                        state, "unsure"), "observed": "%s: %s" % (item["name"], item.get("conclusion") or state),
+                    "url": item.get("url"), "media": None, "at": item.get("completed") or item.get("started"),
+                    "fresh": bool(ci_head and head and ci_head == head)})
+
+    for e in own(task_dir)["evidence"]:
+        item = {k: v for k, v in e.items() if k != "diff"}
+        item["fresh"] = bool(e.get("diff") and diff_hash and e["diff"] == diff_hash)
+        out.append(item)
+    return out
+
+
+def build_decisions(task_dir, status, walk, behaviours):
+    """Every decision on the card, oldest first: the status snapshot's (plan, plan review, deviations, the fix loop,
+    discuss, triage, follow-up), the walkthrough's design choices, and the ones people recorded; the plan's and
+    triage's unanswered questions come first as open decisions."""
+    known = {b["id"]: b for b in behaviours}
+    pdata = plan_data(task_dir)
+    pq = {str(q.get("id")): q for q in pdata.get("open_decisions") or [] if isinstance(q, dict)}
+    plan_turns = user_turns(task_dir, "plan")
+    discuss_turns = user_turns(task_dir, "discuss")
+    points = {}
+    for p in (status.get("discuss") or {}).get("points") or []:
+        if isinstance(p, dict):
+            points["discuss:%s" % p.get("id")] = p
+            if p.get("finding"):
+                points[p["finding"]] = p
+    out, counts = [], {}
+
+    def thread_turns(key):
+        info = read_json(Path(task_dir) / "threads" / ("%s.json" % re.sub(r"[^A-Za-z0-9._-]", "_", key)))
+        return user_turns(task_dir, "thread", info.get("session_id")) if isinstance(info, dict) and \
+            info.get("session_id") else []
+
+    def about_of(subject, source):
+        if subject in known:
+            return [subject]
+        if source == "plan":
+            q = pq.get(subject.split(":", 1)[-1]) or {}
+            return [a for a in ids(q.get("about"))]
+        return []
+
+    for d in status.get("decisions") or []:
+        if not isinstance(d, dict):
+            continue
+        subject, source = str(d.get("subject") or ""), d.get("source") or ""
+        counts[subject] = counts.get(subject, 0) + 1
+        did = subject if counts[subject] == 1 else "%s#%d" % (subject, counts[subject])
+        options = list(OPTIONS.get(source, []))
+        recommended = None
+        origin = None
+        if source == "plan":
+            q = pq.get(subject.split(":", 1)[-1]) or {}
+            recommended = q.get("recommended")
+            options = [o for o in ids(q.get("options"))] or [x for x in (recommended,) if x]
+            if d.get("answer") and d["answer"] not in options:
+                options.append(d["answer"])
+            qid = subject.split(":", 1)[-1]
+            origin = own_answer(turn_from(plan_turns, None, [qid, d.get("answer") or ""]), qid)
+        elif source in ("discuss", "triage"):
+            p = points.get(subject) or {}
+            at = p.get("decided") or d.get("at")
+            turns = thread_turns(p.get("finding") or subject) if (p.get("thread") or source == "triage") else []
+            origin = turn_from(turns, at) or (turn_from(discuss_turns, at) if source == "discuss" else None)
+        who = WHO.get(source, "user")
+        if source == "plan" and recommended and d.get("answer") == recommended:
+            who = "claude-recommended"
+        out.append({"id": did, "subject": subject, "question": d.get("question") or "", "options": options,
+                    "chosen": d.get("answer"), "recommended": recommended, "why": d.get("reason") or "", "who": who,
+                    "at": d.get("at"), "source": source, "ref": d.get("ref"), "from": origin,
+                    "about": about_of(subject, source), "pending": bool(d.get("pending")),
+                    "expect_given": expect_list((pq.get(subject.split(":", 1)[-1]) or {}).get("expect"))
+                    if source == "plan" else None,
+                    "explicit_supersedes": (pq.get(subject.split(":", 1)[-1]) or {}).get("supersedes")
+                    if source == "plan" else None})
+
+    flows = next((section_block(s) for s in walk.get("sections") or [] if isinstance(s, dict)
+                  and s.get("id") == "flows"), None) or {}
+    for c in flows.get("decisions") or []:
+        if not isinstance(c, dict) or not c.get("id") or not c.get("choice"):
+            continue
+        about = [a for a in ids(c.get("about")) if a in known]
+        out.append({"id": "walkthrough:%s" % c["id"], "subject": "walkthrough:%s" % c["id"],
+                    "question": choice_question(c["choice"], c.get("instead_of")),
+                    "options": [x for x in (c.get("choice"), c.get("instead_of")) if x], "chosen": c["choice"],
+                    "recommended": None, "why": c.get("why") or "", "who": "claude", "at": walk.get("generated"),
+                    "source": "walkthrough", "ref": {"file": "walkthrough.json", "anchor": c["id"]}, "from": None,
+                    "about": decides("%s %s" % (c["choice"], c.get("instead_of") or ""), about, known),
+                    "precedent": c.get("precedent"), "expect_given": expect_list(c.get("expect"))})
+    out = fold_restated(out)
+
+    for r in own(task_dir)["decisions"]:
+        out.append({"id": r.get("id"), "subject": r.get("subject") or r.get("id"), "question": r.get("question"),
+                    "options": r.get("options") or [], "chosen": r.get("chosen"), "recommended": None,
+                    "why": r.get("why") or "", "who": r.get("who") or "user", "at": r.get("at"), "source": "recorded",
+                    "ref": {"file": RECORD_FILE, "anchor": r.get("id")}, "from": r.get("from"),
+                    "about": r.get("about") or [], "settles": r.get("settles"), "explicit_supersedes":
+                    r.get("supersedes"), "conflicts": r.get("conflicts") or [],
+                    "conflict_details": r.get("conflict_details") or [], "check": r.get("check"),
+                    "kind": r.get("kind"), "expect_given": expect_list(r.get("expect"))})
+
+    # Newest wins: a later decision on the same subject, or one that names an earlier one, supersedes it.
+    by_id = {d["id"]: d for d in out}
+    last = {}
+    for d in out:
+        d.setdefault("conflicts", [])
+        d.setdefault("conflict_details", [])
+        d.setdefault("sources", [d["source"]])
+        d.setdefault("also", [])
+        d["supersedes"], d["superseded_by"] = None, None
+        explicit = d.pop("explicit_supersedes", None) or ""
+        earlier = by_id.get(explicit) or last.get(d["subject"])
+        if "/" in explicit and explicit not in by_id:
+            d["supersedes"] = explicit  # another card's decision, which this one replaces on purpose
+        elif earlier is not None and earlier is not d and not earlier["superseded_by"]:
+            earlier["superseded_by"], d["supersedes"] = d["id"], earlier["id"]
+        last[d["subject"]] = d
+    checks = own(task_dir)["checks"]
+    for d in out:
+        d["kind"] = decision_kind(d, pq)
+        d["status"] = "superseded" if d["superseded_by"] else "current"
+        c = checks.get(d["id"])
+        if d["source"] != "recorded" and c and c.get("key") == decision_key(d):
+            d.update(check=c.get("check"), conflicts=list(c.get("conflicts") or []),
+                     conflict_details=list(c.get("conflict_details") or []))
+        if d["kind"] in ("build", "process"):
+            d["settles"] = None
+        elif not d.get("settles"):
+            d["settles"] = next((known[a]["question"] for a in d["about"] if a in known), None)
+
+    opened = []
+    plan = status.get("plan") or {}
+    for q in plan.get("open_decisions") or []:
+        if isinstance(q, dict) and q.get("answer") is None:
+            raw = pq.get(str(q.get("id"))) or {}
+            opened.append({"id": "plan:%s" % q.get("id"), "subject": "plan:%s" % q.get("id"),
+                           "question": q.get("question") or "", "options": ids(raw.get("options")) or
+                           [x for x in (q.get("recommended"),) if x], "chosen": None,
+                           "recommended": q.get("recommended"), "why": "", "who": None, "at": None, "source": "plan",
+                           "ref": {"file": "plan.md", "anchor": q.get("id")}, "from": None,
+                           "about": [a for a in ids(raw.get("about")) if a in known], "settles": None,
+                           "supersedes": None, "superseded_by": None, "conflicts": [], "conflict_details": [],
+                           "status": "open", "expect_given": expect_list(raw.get("expect"))})
+            opened[-1]["kind"] = decision_kind(opened[-1], pq)
+    triage = status.get("triage") or {}
+    titles = {f.get("key"): f for f in (status.get("findings") or {}).get("open") or [] if isinstance(f, dict)}
+    for key in triage.get("undecided") or []:
+        f = titles.get(key) or {}
+        opened.append({"id": key, "subject": key, "question": f.get("title") or key,
+                       "options": list(OPTIONS["triage"]), "chosen": None, "recommended": None, "why": "",
+                       "who": None, "at": None, "source": "triage", "ref": {"file": "findings.md", "anchor": f.get("id")},
+                       "from": None, "about": [key] if key in known else [], "settles": f.get("question"),
+                       "supersedes": None, "superseded_by": None, "conflicts": [], "conflict_details": [],
+                       "status": "open", "kind": "behaviour"})
+    return opened + out
+
+
+def live_conflicts(decisions):
+    """{decision id: [conflict ids still standing]}: a conflict stands while both decisions are current. One from
+    another card counts as current until this one is superseded, or until a current decision of this card supersedes
+    it on purpose (`supersedes: <card>/<id>`)."""
+    current = {d["id"] for d in decisions if d.get("status") == "current"}
+    replaced = {d.get("supersedes") for d in decisions if d.get("status") == "current"
+                and "/" in (d.get("supersedes") or "")}
+    out = {}
+    for d in decisions:
+        if d.get("status") != "current" or not d.get("conflicts"):
+            continue
+        left = [c for c in d["conflicts"] if ("/" in c and c not in replaced) or c in current]
+        if left:
+            out[d["id"]] = left
+    return out
+
+
+def evidence_state(evidence):
+    """How well a behaviour's evidence shows it, as the app's evidenceState says: fails (a current piece fails),
+    unproven (none, or a current piece not confirmed), stale (some piece the code has since outrun, and one held),
+    else proven: every piece holds and is current."""
+    fresh = [e for e in evidence if e.get("fresh")]
+    if any(e.get("result") == "fails" for e in fresh):
+        return "fails"
+    if not evidence or any(e.get("result") == "unsure" for e in fresh):
+        return "unproven"
+    if any(not e.get("fresh") for e in evidence):
+        return "stale" if any(e.get("result") == "holds" for e in evidence) else "unproven"
+    return "proven"
+
+
+def behaviour_status(b, evidence, dropped, built):
+    """dropped (a current decision dropped it), threatened (a finding, or current evidence that fails), proven
+    (evidence_state: every piece of its evidence holds and is current, so a current check not confirmed or one the
+    code has outrun leaves it unproven), built (the walkthrough describes it, or the plan's work is implemented),
+    else intended."""
+    if b["id"] in dropped:
+        return "dropped"
+    state = evidence_state(evidence)
+    if b["origin"] == "threatened" or state == "fails":
+        return "threatened"
+    if state == "proven":
+        return "proven"
+    return "built" if b["origin"] == "built" or built else "intended"
+
+
+def evidence_words(e):
+    """A piece of evidence as the user reads it, with no ids: a test by its name, a code check by its part."""
+    name = clip(" ".join(str(e.get("name") or "").split()).rstrip("."), 80)
+    kind = e.get("kind")
+    if kind == "test":
+        return "the test \u201c%s\u201d" % name if name else "a test"
+    if kind == "codex":
+        return "the code check of \u201c%s\u201d" % name if name else "a code check"
+    if kind == "ci":
+        return "CI\u2019s %s" % name if name else "CI"
+    if kind == "observation":
+        return "what you saw"
+    if kind == "contract":
+        return "the contract check"
+    return name or "a check"
+
+
+def why_not(b, status, evidence):
+    """Why a behaviour is not proven, in the user's words and without ids, and the evidence ids it speaks of:
+    (text, refs), or (None, []) for a proven or dropped one. What holds comes first, then what fails, could not be
+    tested (with the test report's reason), did not confirm it, or is out of date since the code changed. Each is
+    its own short sentence, by skills/writing-rules.md: one fact per sentence, in the active voice."""
+    if status in ("proven", "dropped"):
+        return None, []
+    fresh = [e for e in evidence if e.get("fresh")]
+    holds = [e for e in fresh if e.get("result") == "holds"]
+    parts, refs = [], []
+    if holds:
+        named = sorted(holds, key=lambda e: e.get("kind") != "test")[:1]
+        more = len(holds) - len(named)
+        parts.append("%s holds" % evidence_words(named[0]) + (
+            ", and %d more hold%s" % (more, "" if more > 1 else "s") if more else ""))
+        refs += [e["id"] for e in holds]
+
+    def reason(e):
+        said = clip(" ".join(str(e.get("observed") or "").split()).rstrip("."), 160)
+        return ": %s" % said if said else ""
+    for e in evidence:
+        words = evidence_words(e)
+        if not e.get("fresh"):
+            parts.append("%s is out of date: the code changed after it ran" % words)
+        elif e.get("result") == "fails":
+            parts.append("%s fails%s" % (words, reason(e)))
+        elif e.get("result") == "unsure" and e.get("your_step"):
+            # Never a dead end: it is the person's to try; why Flow couldn't is for the step's own Details.
+            parts.append("%s waits on you to try it" % words)
+        elif e.get("result") == "unsure" and e.get("skipped"):
+            parts.append("you skipped %s" % words)
+        elif e.get("result") == "unsure":
+            parts.append("%s doesn\u2019t confirm it%s" % (words, reason(e)))
+        else:
+            continue
+        refs.append(e["id"])
+    if b.get("origin") == "threatened":
+        parts.insert(0, "a review finding says this can break")
+    if not evidence and b.get("origin") != "threatened":
+        parts.append("no test or check shows it yet")
+    text = " ".join((p[0].upper() + p[1:]).rstrip(".") + "." for p in parts)
+    return text or None, list(dict.fromkeys(refs))
+
+
+def expect_list(raw):
+    """A decision's expectations as given ([{what, via}], or plain sentences), each with its id E1, E2, ...; None when
+    none were given, so they are derived from its behaviours instead. An empty list says nothing can be seen."""
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for x in raw:
+        what, via = (x, None) if isinstance(x, str) else (x.get("what"), x.get("via")) if isinstance(x, dict) else (None,
+                                                                                                                None)
+        if isinstance(what, str) and what.strip():
+            out.append({"id": "E%d" % (len(out) + 1), "what": clip(what, 400), "via": via if via in VIA else "test"})
+    return out
+
+
+def decision_ref(ref, task):
+    """(decision id, expectation id or None) from a scenario's or observation's `decisions` entry: "plan:Q1",
+    "plan:Q1/E2", or either with the card's uid prefix."""
+    ref = str(ref).strip()
+    if task and ref.startswith(task + "/"):
+        ref = ref[len(task) + 1:]
+    head, _, tail = ref.rpartition("/")
+    return (head, tail) if head and re.match(r"^E\d+$", tail) else (ref, None)
+
+
+def seen_state(pieces):
+    """One expectation's state from its evidence: only what was seen running (a test, an observation, CI) can show
+    it followed. (state, why, refs, checked_at); a code check alone leaves it unchecked."""
+    seen = [e for e in pieces if e.get("kind") in SEEN]
+    if not seen:
+        if pieces:
+            return "unchecked", "only checked in the code, not seen running", [e["id"] for e in pieces], None
+        return "unchecked", "nothing has shown it yet", [], None
+    at = max((str(e.get("at")) for e in seen if e.get("at")), default=None)
+    state = evidence_state(seen)
+    fresh = [e for e in seen if e.get("fresh")]
+
+    def said(e):
+        o = clip(" ".join(str(e.get("observed") or "").split()).rstrip("."), 160)
+        return ": %s" % o if o else ""
+    if state == "fails":
+        bad = [e for e in fresh if e.get("result") == "fails"]
+        return ("not_followed", "; ".join("%s fails%s" % (evidence_words(e), said(e)) for e in bad[:2]),
+                [e["id"] for e in bad], at)
+    holds = [e for e in seen if e.get("result") == "holds"]
+    named = sorted(holds, key=lambda e: e.get("kind") != "test")
+    seen_in = "seen in %s%s" % (evidence_words(named[0]), " (and %d more)" % (len(named) - 1)
+                                if len(named) > 1 else "") if named else ""
+    if state == "proven":
+        return "followed", seen_in, [e["id"] for e in holds], at
+    if state == "stale":
+        old = [e for e in seen if not e.get("fresh")]
+        return ("stale", "%s, but the code changed since" % (seen_in or "seen before"), [e["id"] for e in old + holds],
+                at)
+    unsure = [e for e in fresh if e.get("result") == "unsure"]
+    return ("unchecked", "; ".join("%s couldn’t show it%s" % (evidence_words(e), said(e)) for e in unsure[:2])
+            or "nothing has shown it yet", [e["id"] for e in unsure], at)
+
+
+FOLLOW_ORDER = ("not_followed", "unchecked", "stale", "followed")
+# Calls on a review's findings (comment on it, fix it now or later, how the author answered), not on the product:
+# nothing running shows them, so they have no `followed`.
+REVIEW_CALLS = ("triage", "review_fix_loop", "followup")
+
+
+def follow_decisions(decisions, behaviours, evidence, task):
+    """Each decision's `expect` (what you would see if it is followed: given by the plan, the walkthrough or the
+    person, else derived from the behaviours it is about) and `followed` {state, why, refs, checked_at, instead?}:
+    followed when every expectation was seen holding on the current code, not_followed when one was seen failing,
+    stale when the code changed since, unchecked when nothing seen running shows one. Null for an open, superseded or
+    process decision; state null when nothing can be seen (`expect: []`)."""
+    by_id = {e["id"]: e for e in evidence}
+    rows = {b["id"]: b for b in behaviours}
+    linked = {}
+    for e in evidence:
+        for r in e.get("decisions") or []:
+            linked.setdefault(decision_ref(r, task), []).append(e)
+    for d in decisions:
+        given = d.pop("expect_given", None)
+        if d.get("kind") == "process" or d.get("source") in REVIEW_CALLS:
+            d["expect"], d["followed"] = [], None
+            continue
+        stated = given is not None
+        if given is None:
+            given = []
+            for a in d.get("about") or []:
+                b = rows.get(a)
+                if b and not b.get("context") and b.get("status") != "dropped" and b.get("statement"):
+                    given.append({"id": "E%d" % (len(given) + 1), "what": b["statement"],
+                                  "via": "screen" if b.get("question") == "looks" else "test", "from": a})
+        d["expect"] = given
+        if d.get("status") != "current":
+            d["followed"] = None
+            continue
+        if not given:
+            # Said to be unseeable (`expect: []`): no state, not a made-up one. Else nobody has said what to look for.
+            d["followed"] = {"state": None, "refs": [], "checked_at": None,
+                             "why": "Nothing you could see shows whether this is followed: it is about how the code "
+                                    "is built."} if stated else {
+                "state": "unchecked", "refs": [], "checked_at": None,
+                "why": "Nothing says yet what you would see if this is followed."}
+            continue
+        for x in given:
+            pieces = linked.get((d["id"], x["id"]), []) + linked.get((d["id"], None), [])
+            if x.get("from") in rows:
+                pieces += [by_id[i] for i in rows[x["from"]].get("evidence") or [] if i in by_id]
+            pieces = list({e["id"]: e for e in pieces}.values())
+            x["state"], x["_why"], x["refs"], x["_at"] = seen_state(pieces)
+        state = next(s for s in FOLLOW_ORDER if any(x["state"] == s for x in given))
+        these = [x for x in given if x["state"] == state]
+        if state == "followed" and len(given) > 1:
+            # Every expectation was seen: say where, once.
+            seen = [by_id[i] for i in dict.fromkeys(i for x in given for i in x["refs"]) if i in by_id]
+            named = sorted(seen, key=lambda e: e.get("kind") != "test")
+            why = "seen in %s%s" % (evidence_words(named[0]), " (and %d more)" % (len(named) - 1)
+                                    if len(named) > 1 else "")
+        else:
+            many = len(given) > 1
+            why = "; ".join(("%s: %s" % (clip(x["what"], 80).rstrip("."), x["_why"])) if many else x["_why"]
+                            for x in these)
+        f = {"state": state, "why": why[:1].upper() + why[1:] + ("" if why.endswith(".") else "."),
+             "refs": list(dict.fromkeys(i for x in these for i in x["refs"])),
+             "checked_at": max((x["_at"] for x in given if x["_at"]), default=None)}
+        if state == "not_followed":
+            f["instead"] = "; ".join(clip(" ".join(str(by_id[i].get("observed") or "").split()), 200)
+                                     for i in f["refs"] if by_id.get(i, {}).get("observed")) or None
+        d["followed"] = f
+        for x in given:
+            del x["_why"], x["_at"]
+
+
+def followed_stop(record):
+    """The needs-you stop for current decisions seen not followed on the current code, or None."""
+    items = [{"key": d["id"], "label": "%s is not followed" % clip(d.get("chosen") or d.get("question"), 80),
+              "instead": (d.get("followed") or {}).get("instead")}
+             for d in record.get("decisions") or [] if (d.get("followed") or {}).get("state") == "not_followed"]
+    if not items:
+        return None
+    return {"code": "decision_not_followed", "title": "A decision isn't followed in the running app"
+            if len(items) == 1 else "%d decisions aren't followed in the running app" % len(items),
+            "detail": "; ".join("%s%s" % (i["label"], ": %s" % i["instead"] if i["instead"] else "") for i in items),
+            "action": "decisions", "items": items, "decisions": [i["key"] for i in items]}
+
+
+def build(task_dir, status, diff_hash=None, head=None):
+    """The card's record:{behaviours, decisions, evidence, summary: {decisions, open, behaviours, proven, stale,
+    threatened, conflicts}}. `status` is what `flow status --json` computes for the task; `diff_hash` and `head` are
+    the code's fingerprint and HEAD commit now, for freshness."""
+    task_dir = Path(task_dir)
+    status = status or {}
+    walk = walkthrough_data(task_dir)
+    behaviours = build_behaviours(task_dir, status, walk)
+    evidence = build_evidence(task_dir, status, walk, behaviours, diff_hash, head)
+    decisions = build_decisions(task_dir, status, walk, behaviours)
+    # What a later plan changed (flow plan --reopen, then approve) is kept, marked out of date (lib/flowreplan.py).
+    import flowreplan
+    flowreplan.mark_outdated(task_dir, behaviours, decisions, evidence)
+    evidence = stale_times(task_dir, evidence)
+    built = stage_status(status, "implement") in ("done", "stale") or bool(walk)
+    delivered = {c for b in behaviours if b["origin"] == "built" for c in b.get("criteria") or []}
+    proves = {}
+    for e in evidence:
+        for p in e.get("proves") or []:
+            proves.setdefault(p, []).append(e)
+    shaped = {}
+    for d in decisions:
+        for a in d.get("about") or []:
+            shaped.setdefault(a, []).append(d["id"])
+    dropped = {a for d in decisions if d.get("status") == "current" and d.get("chosen") in ("drop", "dropped")
+               for a in d.get("about") or []}
+    out = []
+    for b in behaviours:
+        ev = list({e["id"]: e for f in [b["id"]] + (b.get("facets") or []) for e in proves.get(f, [])}.values())
+        item = {k: v for k, v in b.items() if not k.startswith("_")}
+        item.update({"status": behaviour_status(b, ev, dropped, built or b["id"] in delivered or bool(b.get("facets"))),
+                     "_state": evidence_state(ev),
+                     "decisions": shaped.get(b["id"], []), "evidence": [e["id"] for e in ev],
+                     "criteria": b.get("criteria") or []})
+        item["why_not"], item["why_not_refs"] = why_not(b, item["status"], ev)
+        if b["origin"] == "intended" and b.get("kind") == "criterion":
+            item["delivered_by"] = [x["id"] for x in behaviours if b["id"] in (x.get("criteria") or [])
+                                    and x["origin"] == "built"]
+        out.append(item)
+    task = Path(task_dir).name
+    follow_decisions(decisions, out, evidence, task)
+    for e in out + decisions + evidence:
+        e["uid"] = "%s/%s" % (task, e["id"])
+    conflicts = live_conflicts(decisions)
+    standalone = [b for b in out if not b.get("shows") and not b.get("context")]
+    counted = [b for b in standalone if b["origin"] != "threatened" and b["status"] != "dropped"]
+    summary = {"decisions": sum(1 for d in decisions if d["status"] == "current"),
+               "open": sum(1 for d in decisions if d["status"] == "open"),
+               "behaviours": len(counted), "proven": sum(1 for b in counted if b["status"] == "proven"),
+               "stale": sum(1 for b in counted if b["_state"] == "stale"),
+               "threatened": sum(1 for b in standalone if b["status"] == "threatened"),
+               "conflicts": len(conflicts),
+               "decisions_followed": {s: sum(1 for d in decisions if (d.get("followed") or {}).get("state") == s)
+                                      for s in FOLLOW_ORDER}}
+    for b in out:
+        del b["_state"]
+    return {"behaviours": out, "decisions": decisions, "evidence": evidence, "summary": summary}
+
+
+def conflict_stop(record):
+    """The needs-you stop for decisions that conflict with another, or None."""
+    decisions = {d["id"]: d for d in record.get("decisions") or []}
+    standing = live_conflicts(list(decisions.values()))
+    if not standing:
+        return None
+    items = []
+    for did, against in standing.items():
+        d = decisions[did]
+        details = {c.get("id"): c for c in d.get("conflict_details") or [] if isinstance(c, dict)}
+        for cid in against:
+            c = details.get(cid) or {}
+            other = decisions.get(cid) or {}
+            what = c.get("chosen") or other.get("chosen") or cid
+            when = (c.get("at") or other.get("at") or "")[:10]
+            card = c.get("card_title") or c.get("card")
+            label = "%s conflicts with '%s'%s" % (
+                clip(d.get("chosen"), 80), clip(what, 80),
+                " (%s)" % ", ".join(x for x in ("decided %s" % when if when else "", "card '%s'" % card if card
+                                                else "") if x) if when or card else "")
+            items.append({"key": did, "label": label, "with": cid, "why": c.get("why")})
+    return {"code": "decision_conflict", "title": "A decision conflicts with another",
+            "detail": "; ".join(i["label"] for i in items), "action": "decisions", "items": items,
+            "decisions": sorted(standing)}
+
+
+# ---------------------------------------------------------------------------------------------- conflict check
+
+def check_input(record, decision, plan_file=None, repo_cards=(), card=None):
+    """What the conflict check reads: the new decision, the card's other current decisions, the plan's intended
+    behaviour, the current decisions other cards made about the same behaviours' lineage (`lineage_decisions`), and
+    the current decisions of the repository's other cards (newest first)."""
+    mine = [{k: d.get(k) for k in ("id", "question", "chosen", "why", "about", "at", "source")}
+            for d in record.get("decisions") or [] if d.get("status") == "current" and d.get("id") != decision["id"]]
+    behaviours = [{k: b.get(k) for k in ("id", "question", "statement", "before", "after", "status")}
+                  for b in record.get("behaviours") or [] if b.get("origin") != "threatened"]
+    others = []
+    for c in repo_cards:
+        if c.get("card") == card:
+            continue
+        for d in (c.get("record") or {}).get("decisions") or []:
+            if d.get("status") == "current" and d.get("chosen"):
+                others.append({"id": "%s/%s" % (c.get("card"), d.get("id")), "card": c.get("card"),
+                               "card_title": c.get("title"), "question": d.get("question"), "chosen": d.get("chosen"),
+                               "why": d.get("why"), "at": d.get("at")})
+    others.sort(key=lambda d: d.get("at") or "", reverse=True)
+    lineage = lineage_decisions(record, decision, repo_cards, card)
+    on_lineage = {d["id"] for d in lineage}
+    return {"decision": {k: decision.get(k) for k in ("id", "question", "options", "chosen", "why", "about", "from",
+                                                      "supersedes")},
+            "card_decisions": mine, "behaviours": behaviours, "plan": str(plan_file) if plan_file else None,
+            "lineage_decisions": lineage, "repo_decisions": [d for d in others if d["id"] not in on_lineage][:300]}
+
+
+def parse_verdict(data, given):
+    """The conflicts a verdict names that are in what the check was given: ([ids], [details])."""
+    known = {d["id"]: d for d in given.get("card_decisions") or []}
+    known.update({d["id"]: d for d in given.get("repo_decisions") or []})
+    known.update({d["id"]: d for d in given.get("lineage_decisions") or []})
+    if not isinstance(data, dict):
+        raise RecordError("the conflict check gave no verdict")
+    found, details = [], []
+    for c in data.get("conflicts") or []:
+        if not isinstance(c, dict) or c.get("id") not in known or c["id"] in found:
+            continue
+        d = known[c["id"]]
+        found.append(c["id"])
+        details.append({"id": c["id"], "card": d.get("card"), "card_title": d.get("card_title"),
+                        "question": d.get("question"), "chosen": d.get("chosen"), "at": d.get("at"),
+                        "why": clip(c.get("why") or "", 400)})
+    return found, details
+
+
+# ---------------------------------------------------------------------------------------------- lineage
+
+# How a behaviour relates to an earlier card's behaviour (skills/link-behaviours): it still holds and this card builds
+# on it, it holds differently now, or this one takes its place.
+RELATIONS = ("continues", "changes", "replaces")
+CANDIDATES_MAX = 5
+INDEX = "index.json"
+
+
+def words(b):
+    text = " ".join(x for x in (b.get("statement"), b.get("before"), b.get("after")) if isinstance(x, str))
+    return {stem(w) for w in terms(text)}
+
+
+def linkable(record):
+    """The card's behaviours to link: its standalone facts (criteria and what shows none), never a facet, a finding's
+    threat or a dropped behaviour. A record from before facets: what it built, else its intended ones."""
+    alive = [b for b in record.get("behaviours") or [] if isinstance(b, dict) and b.get("id")
+             and b.get("origin") != "threatened" and b.get("status") != "dropped"]
+    if any("shows" in b for b in alive):
+        return [b for b in alive if not b.get("shows") and not b.get("context")]
+    built = [b for b in alive if b.get("origin") == "built"]
+    return built or alive
+
+
+def closeness(b, c):
+    """How likely `c` is an earlier version of `b`, cheaply, or None when it is not a candidate: the same contract
+    path or screen, or most of the smaller one's words with the same question or kind."""
+    anchor = bool(b.get("anchor") and c.get("anchor") and b["anchor"].strip().lower() == c["anchor"].strip().lower())
+    mine, theirs = words(b), words(c)
+    shared = len(mine & theirs)
+    overlap = shared / float(min(len(mine), len(theirs)) or 1)
+    same_question, same_kind = b.get("question") == c.get("question"), b.get("kind") == c.get("kind")
+    if not anchor and not (shared >= 2 and overlap >= 0.5 and (same_question or same_kind)):
+        return None
+    return (anchor, round(overlap, 2), same_question, same_kind)
+
+
+def brief_behaviour(card, b):
+    return {"uid": "%s/%s" % (card.get("card"), b.get("id")), "card": card.get("card"),
+            "card_title": card.get("title"), "at": card.get("first_saved") or card.get("saved"),
+            **{k: b.get(k) for k in ("question", "kind", "statement", "before", "after", "anchor", "status")}}
+
+
+def lineage_todo(cards, card, previous=None):
+    """What linking `card` ({card, title, record}) to the repository's earlier cards needs: (given, kept, keys).
+
+    Each behaviour's candidates are the earlier cards' behaviours closest to it (closeness()). `keys` fingerprints each
+    behaviour with its candidates; one whose fingerprint `previous` (the card as stored) already has keeps its links in
+    `kept`, so an unchanged card costs no pass. `given` is the link pass's input for the rest, or None."""
+    previous = previous or {}
+    before = previous.get("first_saved")
+    earlier = [c for c in cards if c.get("card") != card.get("card")
+               and (not before or (c.get("first_saved") or c.get("saved") or "") < before)]
+    pool = [(c, b) for c in earlier for b in linkable(c.get("record") or {})]
+    old_links, old_keys = previous.get("lineage") or {}, previous.get("linked") or {}
+    todo, kept, keys = [], {}, {}
+    for b in linkable(card.get("record") or {}):
+        scored = sorted(((closeness(b, cb), c, cb) for c, cb in pool), key=lambda x: (x[0] or ()), reverse=True)
+        found = [brief_behaviour(c, cb) for score, c, cb in scored if score][:CANDIDATES_MAX]
+        if not found:
+            kept[b["id"]] = []
+            continue
+        mine = {k: b.get(k) for k in ("id", "question", "kind", "statement", "before", "after", "anchor")}
+        key = hashlib.sha1(json.dumps([mine, [(x["uid"], x["statement"], x["before"], x["after"]) for x in found]],
+                                      sort_keys=True, default=str).encode()).hexdigest()[:16]
+        keys[b["id"]] = key
+        if old_keys.get(b["id"]) == key and isinstance(old_links.get(b["id"]), list):
+            kept[b["id"]] = old_links[b["id"]]
+        else:
+            todo.append(dict(mine, candidates=found))
+    given = {"card": card.get("card"), "card_title": card.get("title"), "behaviours": todo} if todo else None
+    return given, kept, keys
+
+
+def parse_links(data, given):
+    """The link pass's verdict, {links: [{behaviour, earlier, relation, why}]}, as {behaviour id: [{uid, relation,
+    why, at}]} for every behaviour it was given; pairs it was not given and `unrelated` are left out."""
+    if not isinstance(data, dict) or not isinstance(data.get("links"), list):
+        raise RecordError("the link pass gave no links")
+    allowed = {(b["id"], c["uid"]) for b in given["behaviours"] for c in b["candidates"]}
+    out = {b["id"]: [] for b in given["behaviours"]}
+    for link in data["links"]:
+        if not isinstance(link, dict) or link.get("relation") not in RELATIONS:
+            continue
+        pair = (link.get("behaviour"), link.get("earlier"))
+        if pair in allowed and pair[1] not in [x["uid"] for x in out[pair[0]]]:
+            out[pair[0]].append({"uid": pair[1], "relation": link["relation"], "why": clip(link.get("why") or "", 300),
+                                 "at": now()})
+    return out
+
+
+def apply_lineage(record, lineage):
+    """Puts each behaviour's `lineage` ([{uid, relation, why, at}]) on the record's behaviours."""
+    for b in record.get("behaviours") or []:
+        if isinstance(b, dict):
+            b["lineage"] = list((lineage or {}).get(b.get("id")) or [])
+    return record
+
+
+def stored_card(store, name):
+    data = read_json(Path(store) / CARDS / ("%s.json" % name)) if re.fullmatch(r"[A-Za-z0-9._@-]+", name or "") \
+        else None
+    return data if isinstance(data, dict) else None
+
+
+def index_cards(cards):
+    """The repository's behaviours by uid, each with its card, what it says, its lineage, and the decisions and
+    evidence about it, so a behaviour's history reads without loading every card."""
+    entries = {}
+    for c in cards:
+        rec = c.get("record") or {}
+        decisions = {d.get("id"): d for d in rec.get("decisions") or [] if isinstance(d, dict)}
+        evidence = {e.get("id"): e for e in rec.get("evidence") or [] if isinstance(e, dict)}
+        for b in rec.get("behaviours") or []:
+            if not isinstance(b, dict) or not b.get("id"):
+                continue
+            entry = brief_behaviour(c, b)
+            entry.update({"id": b["id"], "origin": b.get("origin"), "pr": c.get("pr"),
+                          "merge_commit": c.get("merge_commit"), "live": bool(c.get("live")),
+                          "lineage": [x for x in b.get("lineage") or [] if isinstance(x, dict) and x.get("uid")],
+                          "decisions": [{k: decisions[i].get(k) for k in (
+                              "id", "uid", "question", "chosen", "why", "who", "at", "status", "supersedes",
+                              "conflicts")} for i in b.get("decisions") or [] if i in decisions],
+                          "evidence": [{k: evidence[i].get(k) for k in (
+                              "id", "uid", "kind", "name", "result", "fresh", "at", "observed", "media")}
+                              for i in b.get("evidence") or [] if i in evidence]})
+            entries[entry["uid"]] = entry
+    return entries
+
+
+def write_index(store):
+    """Rebuilds the store's index.json from its cards."""
+    write_json(Path(store) / INDEX, {"updated": now(), "behaviours": index_cards(load_cards([store]))})
+
+
+def read_index(store):
+    """The store's index, rebuilt when a card is newer than it."""
+    path = Path(store) / INDEX
+    folder = Path(store) / CARDS
+    newest = max([p.stat().st_mtime for p in folder.glob("*.json")] or [0]) if folder.is_dir() else 0
+    data = read_json(path) if path.is_file() and path.stat().st_mtime >= newest else None
+    if not isinstance(data, dict) or not isinstance(data.get("behaviours"), dict):
+        write_index(store)
+        data = read_json(path) or {}
+    return data.get("behaviours") or {}
+
+
+def load_index(stores, live=()):
+    """The behaviours of the given stores, with the cards in progress (`live`, as live_card() gives them) in place of
+    their stored copies."""
+    entries = {}
+    for store in stores:
+        entries.update(read_index(store))
+    names = {c.get("card") for c in live}
+    entries = {u: e for u, e in entries.items() if e.get("card") not in names}
+    entries.update(index_cards(live))
+    return entries
+
+
+def successors(entries):
+    """{uid: [{uid, relation, why, at}]}: the later behaviours whose lineage names each one."""
+    later = {}
+    for e in entries.values():
+        for link in e.get("lineage") or []:
+            later.setdefault(link["uid"], []).append({"uid": e["uid"], "relation": link.get("relation"),
+                                                      "why": link.get("why"), "at": link.get("at")})
+    return later
+
+
+def related(entries, uid, later=None):
+    """The behaviours on `uid`'s lineage: every earlier one it descends from and every later one descending from it."""
+    later = successors(entries) if later is None else later
+    seen = [uid]
+    for step in (lambda u: [x["uid"] for x in (entries.get(u) or {}).get("lineage") or []],
+                 lambda u: [x["uid"] for x in later.get(u) or []]):
+        todo = [uid]
+        while todo:
+            for nxt in step(todo.pop()):
+                if nxt in entries and nxt not in seen:
+                    seen.append(nxt)
+                    todo.append(nxt)
+    return seen
+
+
+def behaviour_history(entries, uid):
+    """GET /api/record/behaviour: {behaviour, timeline} for a behaviour uid, or None. `behaviour` is its index entry
+    with `later`; the timeline is its lineage, oldest first: [{uid, card, card_title, pr, merge_commit, at, live,
+    statement, before, after, status, relation, why, earlier, decisions, evidence}], where `relation` and `why` say how
+    the entry relates to `earlier`, the entry before it on the line (None for the first). A decision that a later
+    card's decision supersedes says so in `superseded_by`."""
+    if uid not in entries:
+        return None
+    later = successors(entries)
+    line = related(entries, uid, later)
+    superseded = {}
+    for u in line:
+        for d in entries[u]["decisions"]:
+            if d.get("supersedes") and "/" in d["supersedes"]:
+                superseded[d["supersedes"]] = d.get("uid")
+    timeline = []
+    for u in sorted(line, key=lambda x: (entries[x].get("at") or "~", x)):
+        e = entries[u]
+        link = next((x for x in e["lineage"] if x["uid"] in line), None)
+        decisions = [dict(d, superseded_by=superseded.get(d.get("uid")) or d.get("superseded_by"),
+                          status="superseded" if d.get("uid") in superseded else d.get("status"))
+                     for d in e["decisions"]]
+        timeline.append(dict({k: e.get(k) for k in ("uid", "card", "card_title", "pr", "merge_commit", "at", "live",
+                                                     "question", "statement", "before", "after", "status")},
+                             relation=link and link.get("relation"), why=link and link.get("why"),
+                             earlier=link and link["uid"], decisions=decisions, evidence=e["evidence"]))
+    return {"behaviour": dict(entries[uid], later=later.get(uid, [])), "timeline": timeline}
+
+
+def lineage_decisions(record, decision, repo_cards, card):
+    """The current decisions other cards made about behaviours on the lineage of the ones `decision` is about,
+    for the conflict check: [{id: <card>/<id>, card, card_title, behaviour, behaviour_statement, relation, question,
+    chosen, why, at}]."""
+    about = set(decision.get("about") or [])
+    if not about or not card:
+        return []
+    others = [c for c in repo_cards if c.get("card") != card]
+    entries = index_cards(others + [{"card": card, "record": record}])
+    later = successors(entries)
+    out, seen = [], set()
+    for b in sorted(about):
+        mine = "%s/%s" % (card, b)
+        if mine not in entries:
+            continue
+        for u in related(entries, mine, later)[1:]:
+            e = entries[u]
+            relation = next((x.get("relation") for x in e["lineage"] + entries[mine]["lineage"]
+                             if x["uid"] in (mine, u)), None)
+            for d in e["decisions"]:
+                key = "%s/%s" % (e["card"], d.get("id"))
+                if d.get("status") != "current" or not d.get("chosen") or key in seen or e["card"] == card:
+                    continue
+                seen.add(key)
+                out.append({"id": key, "card": e["card"], "card_title": e.get("card_title"), "behaviour": u,
+                            "behaviour_statement": e.get("statement"), "relation": relation,
+                            "question": d.get("question"), "chosen": d.get("chosen"), "why": d.get("why"),
+                            "at": d.get("at")})
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- the repository's store
+
+def store_dir(repo_dir):
+    return Path(repo_dir) / STORE
+
+
+def card_media(task_dir, record):
+    """Every media file the record references, relative to the task folder, with each video's poster (`<ID>.jpg`
+    beside it, bin/flow video_poster) where flow wrote one."""
+    found = []
+    for e in record.get("evidence") or []:
+        media = e.get("media") or {}
+        video = media.get("video") if isinstance(media.get("video"), str) else None
+        poster = [str(Path(video).with_suffix(".jpg"))] if video else []
+        for p in (media.get("screenshots") or []) + ([video] if video else []) + poster:
+            if isinstance(p, str) and p not in found and (Path(task_dir) / p).is_file():
+                found.append(p)
+    return found
+
+
+def thumbnail(src, dst):
+    """A small copy of a screenshot: sips scales it down on a Mac; elsewhere, or when that fails, a plain copy."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if shutil.which("sips"):
+        r = subprocess.run(["sips", "-Z", str(THUMB_SIZE), str(src), "--out", str(dst)], capture_output=True)
+        if r.returncode == 0 and dst.is_file():
+            return
+    shutil.copyfile(str(src), str(dst))
+
+
+IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+VIDEOS = (".mp4", ".webm")
+VIDEO_MAX = 50 * 1024 * 1024
+
+
+def save_card(store, task_dir, card):
+    """Writes a card's record to the repository's store: card is {card, kind, repo, title, ticket, branch, pr,
+    merge_commit, record}. Its media are kept under media/<card>/, screenshots and video posters as thumbnails and
+    videos (up to VIDEO_MAX) as they are, so the record still shows them once the task folder is gone; `thumbnails` maps each
+    task-folder path to its copy. Returns the stored card."""
+    store = Path(store)
+    name = card["card"]
+    if not re.fullmatch(r"[A-Za-z0-9._@-]+", name or ""):
+        raise RecordError("a card's name is letters, digits and ._@-")
+    previous = read_json(store / CARDS / ("%s.json" % name)) or {}
+    media = {rel: kept for rel, kept in (previous.get("thumbnails") or {}).items() if (store / kept).is_file()}
+    for rel in card_media(task_dir, card.get("record") or {}):
+        src = Path(task_dir) / rel
+        suffix = src.suffix.lower()
+        dst = store / MEDIA / name / rel.replace("/", "_")
+        try:
+            if suffix not in IMAGES and (suffix not in VIDEOS or src.stat().st_size > VIDEO_MAX):
+                continue
+            if not dst.exists() or dst.stat().st_mtime < src.stat().st_mtime:
+                if suffix in IMAGES:
+                    thumbnail(src, dst)
+                else:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(str(src), str(dst))
+            media[rel] = str(dst.relative_to(store))
+        except OSError:
+            pass
+    out = dict(card, saved=now(), first_saved=previous.get("first_saved") or card.get("first_saved") or now(), task_dir=str(task_dir),
+               thumbnails=media, merge_commit=card.get("merge_commit") or previous.get("merge_commit"))
+    # Linking is its own pass (lineage_todo); a save without it keeps the links the card had.
+    for key in ("lineage", "linked"):
+        if not isinstance(out.get(key), dict):
+            out[key] = previous.get(key) if isinstance(previous.get(key), dict) else {}
+    apply_lineage(out.get("record") or {}, out["lineage"])
+    write_json(store / CARDS / ("%s.json" % name), out)
+    write_index(store)
+    return out
+
+
+def media_file(stores, card, path):
+    """The store's copy of a card's media file (a task-folder path, as the record's evidence names it), for
+    GET /api/record/media; None for anything the store does not keep."""
+    if not isinstance(card, str) or not re.fullmatch(r"[A-Za-z0-9._@-]+", card) or not isinstance(path, str):
+        return None
+    for store in stores:
+        kept = ((read_json(Path(store) / CARDS / ("%s.json" % card)) or {}).get("thumbnails") or {}).get(path)
+        if not isinstance(kept, str):
+            continue
+        root = (Path(store) / MEDIA / card).resolve()
+        target = (Path(store) / kept).resolve()
+        if root in target.parents and target.suffix.lower() in IMAGES + VIDEOS and target.is_file():
+            return target
+    return None
+
+
+def load_cards(stores):
+    """Every card in the given stores, newest first."""
+    out = []
+    for store in stores:
+        folder = Path(store) / CARDS
+        for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+            data = read_json(path)
+            if isinstance(data, dict) and isinstance(data.get("record"), dict):
+                data["store"] = str(store)
+                out.append(data)
+    return sorted(out, key=lambda c: c.get("saved") or "", reverse=True)
+
+
+def terms(query):
+    words = re.findall(r"[a-z0-9][a-z0-9_-]*", (query or "").lower())
+    return [w for w in words if w not in STOPWORDS] or words
+
+
+def term_in(term, text):
+    if term in text:
+        return True
+    stem = re.sub(r"(ies|es|s|ed|ing)$", "", term)
+    return len(stem) >= 3 and stem in text
+
+
+def entity_text(kind, e):
+    if kind == "behaviour":
+        parts = [e.get("statement"), e.get("before"), e.get("after"), e.get("title")]
+    elif kind == "decision":
+        parts = [e.get("question"), e.get("chosen"), e.get("why"), " ".join(e.get("options") or []),
+                 (e.get("from") or {}).get("quote")]
+    else:
+        parts = [e.get("name"), e.get("observed"), e.get("expected")]
+    return " ".join(str(p) for p in parts if p).lower()
+
+
+def search(cards, query, limit=200, need=None):
+    """Plain text matching across statements, whys and quotes. Each hit: {kind: behaviour|decision|evidence, id, card,
+    title, repo, pr, merge_commit, score, entity}; most of the query's words first, then newest. A hit has at least
+    `need` of the query's words (by default three in five)."""
+    want = terms(query)
+    if need is None:
+        need = max(1, int(math.ceil(len(want) * 0.6))) if want else 0
+    later = successors(index_cards(cards))
+    hits = []
+    for c in cards:
+        rec = c.get("record") or {}
+        for kind, key in (("decision", "decisions"), ("behaviour", "behaviours"), ("evidence", "evidence")):
+            for e in rec.get(key) or []:
+                if not isinstance(e, dict):
+                    continue
+                text = entity_text(kind, e)
+                score = sum(1 for w in want if term_in(w, text))
+                if want and score < need:
+                    continue
+                hit = {"kind": kind, "id": e.get("id"), "card": c.get("card"), "title": c.get("title"),
+                       "repo": c.get("repo"), "pr": c.get("pr"), "merge_commit": c.get("merge_commit"),
+                       "score": score, "at": e.get("at") or c.get("saved"), "entity": e}
+                if kind == "behaviour":
+                    hit.update(lineage=e.get("lineage") or [],
+                               later=later.get("%s/%s" % (c.get("card"), e.get("id")), []))
+                hits.append(hit)
+    hits.sort(key=lambda h: h["at"] or "", reverse=True)
+    hits.sort(key=lambda h: (-h["score"], {"decision": 0, "behaviour": 1, "evidence": 2}[h["kind"]]))
+    return hits[:limit]
+
+
+# ------------------------------------------------------------------------------------------ decided before, for a plan
+
+DECIDED_BEFORE_MAX = 5
+# The app's contentWords (app/src/shared/record.ts): words that say what a title is about.
+CONTENT_STOP = set("why do does did the a an is are what how when who after we it of to in on for".split())
+GENERIC = set("add make show fix new use let allow support handle update change with from into that this and not its "
+              "their should can be as by at or only any all one so than then there them they our you your has have "
+              "get gets more less each every when".split())
+
+
+def content_words(text):
+    """The words of a text that say what it is about, stemmed, once each (as the app's contentWords)."""
+    out = []
+    for w in re.split(r"[\s/]+", (text or "").lower()):
+        w = re.sub(r"[^\w-]", "", w).strip("-")
+        if len(w) <= 2 or w in CONTENT_STOP or w in GENERIC:
+            continue
+        w = re.sub(r"(ies|es|s|ed|ing)$", "", w) if len(w) > 4 else w
+        if w not in out:
+            out.append(w)
+    return out
+
+
+def related_card(about, title):
+    """Whether a card titled `title` is about what `about` is: they share two content words, or all of a shorter
+    one's (as the app's decidedBefore asks)."""
+    aw, cw = content_words(about), content_words(title)
+    return bool(aw) and len([w for w in cw if w in aw]) >= max(1, min(2, len(aw), len(cw)))
+
+
+def decided_before(cards, about, card, limit=DECIDED_BEFORE_MAX):
+    """What related cards decided and built before on what `about` says (the card's title and its ticket's), for the
+    plan: other cards' standing decisions and behaviours whose text shares at least two of its words (and two in
+    five), from cards whose titles share two content words with it; best first, at most `limit`. Each: {uid, kind,
+    card, at, line}, the line "Decided on <card> (<date>): <question> → <chosen> because <why> [uid]" or "Built on
+    <card> (<date>): <statement> [uid]"."""
+    words = list(dict.fromkeys(terms(about)))
+    if len(words) < 2:
+        return []
+    need = max(2, int(math.ceil(len(words) * 0.4)))
+    replaced = {d.get("supersedes") for c in cards for d in (c.get("record") or {}).get("decisions") or []
+                if isinstance(d, dict) and d.get("status") == "current" and "/" in (d.get("supersedes") or "")}
+    others = [c for c in cards if c.get("card") != card and related_card(about, c.get("title"))]
+    out, seen = [], set()
+    for h in search(others, " ".join(words), need=need):
+        e, uid = h["entity"], "%s/%s" % (h["card"], h["id"])
+        when = (h.get("at") or "")[:10] or "undated"
+        if h["kind"] == "decision":
+            if e.get("status") != "current" or not e.get("chosen") or uid in replaced:
+                continue
+            why = " because %s" % e["why"] if e.get("why") else ""
+            text = "Decided on %s (%s): %s → %s%s" % (h["card"], when, e.get("question"), e.get("chosen"), why)
+        elif h["kind"] == "behaviour":
+            if e.get("status") == "dropped" or e.get("shows") or e.get("context"):
+                continue
+            text = "Built on %s (%s): %s" % (h["card"], when, e.get("statement"))
+        else:
+            continue
+        if uid in seen:
+            continue
+        seen.add(uid)
+        out.append({"uid": uid, "kind": h["kind"], "card": h["card"], "at": h.get("at"),
+                    "line": "%s [%s]" % (" ".join(text.split()), uid)})
+        if len(out) >= limit:
+            break
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- what changed lately
+
+RECENT_LIMIT = 100
+RECENT_MAX = 500
+
+
+def stale_times(task_dir, evidence):
+    """Gives each piece of evidence `stale_at`: when flow first saw it out of date (the code moved past the scenario
+    diff it ran on, or past the PR head CI ran on), or None while it is fresh. The time is kept in record.json's
+    `stale` with what the evidence ran on, so it stays put until the evidence is taken again."""
+    task_dir = Path(task_dir)
+    known = own(task_dir)["stale"] if task_dir.is_dir() else {}
+    new = {}
+    for e in evidence:
+        if e.get("fresh") is not False:
+            e["stale_at"] = None
+            continue
+        basis = json.dumps([e.get("at"), e.get("result"), e.get("url")])
+        k = known.get(e["id"])
+        if isinstance(k, dict) and k.get("basis") == basis:
+            e["stale_at"] = k.get("at")
+        else:
+            e["stale_at"] = new.setdefault(e["id"], {"basis": basis, "at": now()})["at"]
+    if new and task_dir.is_dir():
+        try:
+            _with_lock(task_dir, lambda data: data["stale"].update(new))
+        except OSError:
+            pass
+    return evidence
+
+
+def recent(cards, entries, since=None, limit=RECENT_LIMIT):
+    """What changed in the team's thinking, newest first, with conflicts to settle before everything else whatever
+    their date (GET /api/record/recent): (items, more). `cards` are the store's cards and those in progress (live
+    ones in place of their stored copies); `entries` is their behaviour index (load_index()). Each item is
+    {kind: conflict|decision|change|stale, uid, card, at, question (behaves|looks|feels|rules or null), entity,
+    other?, settles: [behaviour uids], stale_at? (stale)}:
+
+    - conflict: a current decision with a standing conflict, once per pair; `other` is the decision it conflicts with.
+    - decision: a current decision with an answer; `other` is the decision it superseded, if any.
+    - change: a behaviour that changed or replaced an earlier card's (its lineage); `other` is the earlier behaviour,
+      with `relation` and `why`.
+    - stale: evidence that went out of date; `at` is its `stale_at`.
+
+    `since` (an ISO time) leaves out what is older, except conflicts; `more` says items were left out past `limit`."""
+    decisions, questions = {}, {}
+    for c in cards:
+        rec = c.get("record") or {}
+        for d in rec.get("decisions") or []:
+            if isinstance(d, dict) and d.get("id"):
+                decisions["%s/%s" % (c.get("card"), d["id"])] = (c, d)
+        for b in rec.get("behaviours") or []:
+            if isinstance(b, dict) and b.get("id"):
+                questions["%s/%s" % (c.get("card"), b["id"])] = b.get("question")
+
+    def uid_of(card, i):
+        return i if "/" in (i or "") else "%s/%s" % (card, i)
+
+    def brief(u):
+        c, d = decisions.get(u) or ({}, {})
+        return {"uid": u, "card": c.get("card") or u.split("/")[0], "card_title": c.get("title"),
+                **{k: d.get(k) for k in ("question", "chosen", "why", "who", "at", "status")}}
+
+    items, pairs = [], set()
+    for c in cards:
+        rec = c.get("record") or {}
+        name = c.get("card")
+        behaviours = [b for b in rec.get("behaviours") or [] if isinstance(b, dict)]
+        standing = live_conflicts([d for d in rec.get("decisions") or [] if isinstance(d, dict)])
+        for d in rec.get("decisions") or []:
+            if not isinstance(d, dict) or d.get("status") != "current" or not d.get("chosen"):
+                continue
+            uid = uid_of(name, d["id"])
+            about = list(dict.fromkeys([uid_of(name, a) for a in d.get("about") or []] +
+                                       [uid_of(name, b["id"]) for b in behaviours if d["id"] in (b.get("decisions") or [])]))
+            question = d.get("settles") or next((questions.get(a) for a in about if questions.get(a)), None)
+            base = {"uid": uid, "card": name, "at": d.get("at"), "question": question, "entity": d, "settles": about}
+            against = [uid_of(name, x) for x in standing.get(d["id"]) or []]
+            fresh = [x for x in against if tuple(sorted((uid, x))) not in pairs]
+            pairs.update(tuple(sorted((uid, x))) for x in against)
+            if fresh:
+                other = brief(fresh[0])
+                detail = next((x for x in d.get("conflict_details") or [] if isinstance(x, dict)
+                               and uid_of(name, x.get("id")) == fresh[0]), {})
+                other.update({k: v for k, v in detail.items() if k in ("card", "card_title", "question", "chosen",
+                                                                       "at", "why") and v and not other.get(k)})
+                items.append(dict(base, kind="conflict", other=dict(other, why=detail.get("why") or other.get("why"))))
+            elif not against:
+                was = d.get("supersedes")
+                items.append(dict(base, kind="decision", **({"other": brief(uid_of(name, was))} if was else {})))
+        for e in rec.get("evidence") or []:
+            if not isinstance(e, dict) or e.get("fresh") is not False:
+                continue
+            proves = [uid_of(name, p) for p in e.get("proves") or []]
+            items.append({"kind": "stale", "uid": uid_of(name, e.get("id")), "card": name,
+                          "at": e.get("stale_at") or e.get("at"), "stale_at": e.get("stale_at"),
+                          "question": next((questions.get(p) for p in proves if questions.get(p)), None),
+                          "entity": e, "settles": proves})
+    for e in entries.values():
+        for link in e.get("lineage") or []:
+            if link.get("relation") not in ("changes", "replaces"):
+                continue
+            earlier = entries.get(link["uid"]) or {"uid": link["uid"], "card": link["uid"].split("/")[0]}
+            items.append({"kind": "change", "uid": e["uid"], "card": e.get("card"), "at": link.get("at") or e.get("at"),
+                          "question": e.get("question"), "entity": e,
+                          "other": dict({k: earlier.get(k) for k in ("uid", "card", "card_title", "question",
+                                                                     "statement", "before", "after", "at")},
+                                        relation=link["relation"], why=link.get("why")),
+                          "settles": [e["uid"], link["uid"]]})
+    if since:
+        items = [i for i in items if i["kind"] == "conflict" or (i.get("at") or "") >= since]
+    items.sort(key=lambda i: i.get("at") or "", reverse=True)
+    items.sort(key=lambda i: i["kind"] != "conflict")
+    limit = max(1, min(int(limit or RECENT_LIMIT), RECENT_MAX))
+    return items[:limit], len(items) > limit
+
+
+def card_summary(c):
+    return {"card": c.get("card"), "kind": c.get("kind"), "title": c.get("title"), "repo": c.get("repo"),
+            "ticket": c.get("ticket"), "branch": c.get("branch"), "pr": c.get("pr"),
+            "merge_commit": c.get("merge_commit"), "saved": c.get("saved"), "live": bool(c.get("live")),
+            "summary": (c.get("record") or {}).get("summary"), "media": sorted(c.get("thumbnails") or {})}
+
+
+def repo_matches(slug, repo):
+    """Whether a repository given as `owner/name` or `name` (any case) is `slug`."""
+    if not repo:
+        return True
+    if not slug:
+        return False
+    slug, repo = slug.lower(), repo.lower().strip("/")
+    return slug == repo or ("/" not in repo and slug.split("/")[-1] == repo)
+
+
+def repo_stores(config_dir, repo=None):
+    """The record stores in flow's private folder (repos/<name>/record), or only the one of `repo` (`owner/name` or
+    `name`): a repo.json names its remote, else the folder's name is the repository's."""
+    out = []
+    root = Path(config_dir) / "repos"
+    for d in sorted(root.iterdir()) if root.is_dir() else []:
+        if not d.is_dir():
+            continue
+        settings = read_json(d / "repo.json") or {}
+        remote = settings.get("remote") if isinstance(settings, dict) else None
+        if repo and not (repo_matches(remote, repo) if remote else d.name.lower() == repo.lower().split("/")[-1]):
+            continue
+        if (d / STORE / CARDS).is_dir():
+            out.append(d / STORE)
+    return out
+
+
+def live_card(name, status):
+    """A card that is still in progress, from its status snapshot, in the shape the store keeps."""
+    task = status.get("task") or {}
+    pr = status.get("pr") or {}
+    rec = status.get("record") or {}
+    return {"card": name, "kind": task.get("kind"), "repo": rec.get("repo"), "title": task.get("title"),
+            "ticket": task.get("ticket"), "branch": task.get("branch"),
+            "pr": {k: pr.get(k) for k in ("url", "number", "title", "state")} if pr.get("url") else None,
+            "merge_commit": None, "saved": None, "live": True, "record": rec}

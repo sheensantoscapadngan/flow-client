@@ -1,0 +1,214 @@
+#!/usr/bin/python3
+"""Progress for long commands (lib/flowprogress.py): steps, counts, estimates from history, and what status says
+about a command that is still going, stalled or gone: python3 tests/progress_test.py
+
+Runs with a throwaway state folder; nothing outside a temp folder is read or written."""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+TMP = Path(tempfile.mkdtemp(prefix="flow-progress-"))
+os.environ["FLOW_STATE_DIR"] = str(TMP / "state")
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import flowprogress as fp  # noqa: E402
+
+failures = []
+
+
+def check(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        failures.append(msg)
+
+
+class Clock:
+    def __init__(self, t=1_800_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def history(*rows):
+    path = fp.history_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def estimate_test():
+    print("== estimates: this repository's median, then every repository's, then the step's default")
+    history()
+    check(fp.estimate("finish", "retest", "acme/app", 600) == 600, "no history: the default")
+    history({"command": "finish", "phase": "retest", "repo": "acme/web", "s": 100},
+            {"command": "finish", "phase": "retest", "repo": "acme/web", "s": 300},
+            {"command": "finish", "phase": "verify", "repo": "acme/app", "s": 999})
+    check(fp.estimate("finish", "retest", "acme/app", 600) == 200, "no runs here: every repository's median")
+    history({"command": "finish", "phase": "retest", "repo": "acme/web", "s": 100},
+            {"command": "finish", "phase": "retest", "repo": "acme/app", "s": 400},
+            {"command": "finish", "phase": "retest", "repo": "acme/app", "s": 500},
+            {"command": "finish", "phase": "retest", "repo": "acme/app", "s": 9000})
+    check(fp.estimate("finish", "retest", "acme/app", 600) == 500, "runs here: their median, so one slow run does not swing it")
+    fp.history_path().write_text("not json\n" + json.dumps({"command": "finish", "phase": "retest", "s": "x"}) + "\n")
+    check(fp.estimate("finish", "retest", None, 42) == 42, "lines it cannot read are skipped")
+
+
+def progress_test():
+    print("== a command's progress: one event per step and count, history at each step's end, eta from estimates")
+    history()
+    clock = Clock()
+    events = []
+    path = TMP / "task" / fp.FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    p = fp.Progress("finish", fp.STEPS["finish"], emit=events.append, repo="acme/app", path=path, clock=clock)
+    first = events[-1]
+    check(first["step"] == 1 and first["of"] == 3 and first["label"] == "Run the tests again"
+          and first["steps"] == ["Run the tests again", "Check what changed", "Write the PR description"]
+          and first["state"] == "running" and first["pid"] == os.getpid(),
+          "it starts at step 1 of the command's fixed steps (%r)" % first)
+    check(first["eta_s"] == 600 + 300 + 180 and first["estimate_s"] == 600 and first["later_s"] == 480,
+          "time left is every step's estimate at the start")
+    clock.t += 120
+    p.count(3, 8, "scenarios")
+    check(events[-1]["count"] == {"done": 3, "of": 8, "unit": "scenarios"} and events[-1]["eta_s"] == 480 + 480,
+          "a count is an event, and time left counts down")
+    n = len(events)
+    p.count(3, 8, "scenarios")
+    p.output()
+    check(len(events) == n, "the same count again, or output, adds no event")
+    clock.t += 30
+    p.output()
+    on_disk = json.loads(path.read_text())
+    check(on_disk["last_output"] == fp.stamp(clock.t) and on_disk["count"]["done"] == 3,
+          "output keeps progress.json's last_output current")
+    clock.t += 150
+    p.step(2)
+    check(events[-1]["step"] == 2 and events[-1]["count"] is None and events[-1]["label"] == "Check what changed",
+          "the next step clears the count")
+    p.step(1)
+    check(events[-1]["step"] == 2, "a command never goes back a step")
+    clock.t += 60
+    p.step(3)
+    clock.t += 30
+    p.end("done")
+    check(events[-1]["state"] == "done" and events[-1]["eta_s"] == 0, "the end is an event with its state")
+    check(events[-1]["took"] == [300, 60, 30], "and with how long each step took")
+    rows = [json.loads(l) for l in fp.history_path().read_text().splitlines()]
+    check([(r["phase"], r["s"]) for r in rows] == [("retest", 300), ("verify", 60), ("pr", 30)]
+          and all(r["repo"] == "acme/app" and r["command"] == "finish" for r in rows),
+          "each step's length is kept for later estimates (%r)" % rows)
+    p2 = fp.Progress("finish", fp.STEPS["finish"], emit=None, repo="acme/app", clock=clock)
+    check(p2.estimates == [300, 60, 30], "the next finish here estimates from them")
+    p2.end("failed")
+    check(len(fp.history_path().read_text().splitlines()) == 3, "a step that failed is not kept as its length")
+    plain = fp.Progress("tests", ["Read the change", "Write the scenarios"], clock=clock)
+    check(plain.event()["phase"] == "Read the change" and plain.event()["of"] == 2, "plain labels work as steps")
+
+
+def judge_test():
+    print("== judge: running, stalled, stopped; time left and longer than usual")
+    now = 1_800_000_000.0
+    base = {"command": "finish", "phase": "verify", "step": 2, "of": 3, "label": "Check what changed",
+            "started": fp.stamp(now - 100), "estimate_s": 300, "later_s": 180, "last_output": fp.stamp(now - 10),
+            "pid": 4242, "state": "running", "written": fp.stamp(now - 10)}
+    w = fp.judge(base, now=now, is_alive=lambda pid: True)
+    check(w["state"] == "running" and w["idle_s"] == 10 and w["eta_s"] == 200 + 180 and not w["over"]
+          and "written" not in w, "running: time left counted down to now (%r)" % w)
+    w = fp.judge(dict(base, last_output=fp.stamp(now - 360)), now=now, is_alive=lambda pid: True)
+    check(w["state"] == "stalled" and w["idle_s"] == 360, "nothing written for 6 min while it lives: stalled")
+    w = fp.judge(dict(base, last_output=fp.stamp(now - 299)), now=now, is_alive=lambda pid: True)
+    check(w["state"] == "running", "under the threshold it is still running")
+    w = fp.judge(base, now=now, is_alive=lambda pid: False)
+    check(w["state"] == "stopped", "its process gone before it ended: stopped")
+    w = fp.judge(dict(base, started=fp.stamp(now - 400)), now=now, is_alive=lambda pid: True)
+    check(w["over"] and w["eta_s"] == 180, "past its estimate: longer than usual, and only the later steps are left")
+    w = fp.judge(dict(base, state="done"), now=now, is_alive=lambda pid: False)
+    check(w["state"] == "done" and not w["over"], "a command that ended is what it ended as, alive or not")
+    check(fp.judge(None) is None and fp.judge({}) is None, "nothing kept: nothing to say")
+    check(fp.read(TMP / "nowhere") is None, "a task with no progress.json reads as None")
+
+
+def ticker_test():
+    print("== a task's command: the step from its stages and files, reviews counted, last output from its logs")
+    history()
+    d = TMP / "card"
+    shutil.rmtree(str(d), ignore_errors=True)
+    for sub in ("logs", "pending"):
+        (d / sub).mkdir(parents=True)
+    events, stages, procs = [], {}, []
+    fp.TICK_S = 3600  # the test pokes it by hand
+    began = time.time()
+    t = fp.Ticker("finish", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append, repo="r")
+    check(events[-1]["step"] == 1 and (d / fp.FILE).exists(), "it starts at step 1 and writes progress.json")
+    (d / "pending" / "test-report.md").write_text("x")
+    t.poke()
+    check(events[-1]["step"] == 2 and events[-1]["label"] == "Check what changed",
+          "finish: the test report written moves it to checking what changed")
+    (d / "pending" / "pr.md").write_text("# x")
+    t.poke()
+    check(events[-1]["step"] == 3, "finish: the PR draft written moves it to the last step")
+    log = d / "logs" / "finish.log"
+    log.write_text("line")
+    later = time.time() + 30
+    os.utime(str(log), (later, later))
+    t.poke()
+    kept = json.loads((d / fp.FILE).read_text())
+    check(kept["last_output"] == fp.stamp(later) and kept["output"] == ["line"],
+          "the newest log is the last output, its last lines kept with it")
+    log.write_text("$ claude -p\n\n--- prompt ---\nsecret prompt\n--- output ---\n\x1b[36mRead calc.js\x1b[0m\n\nEdited calc.js\n")
+    os.utime(str(log), (later + 30, later + 30))
+    t.poke()
+    check(json.loads((d / fp.FILE).read_text())["output"] == ["Read calc.js", "Edited calc.js"],
+          "only what the agent wrote, after its prompt, without colours")
+    log.write_text("$ claude -p\n\n--- prompt ---\nsecret prompt\n")
+    check(fp.tail(log) == [], "a log with only its prompt so far shows nothing")
+    t.end("done")
+    check(events[-1]["state"] == "done" and fp.read(d)["state"] == "done", "the end is kept")
+
+    events.clear()
+    stages = {"implement": {"status": "done", "finished": fp.stamp(began + 1)}}
+    t = fp.Ticker("run", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append)
+    stages.update({"gate": {"status": "running"}})
+    t.poke()
+    check(events[-1]["phase"] == "simplicity", "run: the gate running is the simplicity step")
+    stages.update({"gate": {"status": "done", "finished": fp.stamp(time.time())},
+                   "review-bugs": {"status": "running"}, "review-security": {"status": "running"},
+                   "review-impact": {"status": "pending"},
+                   "review-old": {"status": "done", "finished": fp.stamp(began - 3600)}})
+    t.poke()
+    check(events[-1]["phase"] == "reviews" and events[-1]["count"] == {"done": 0, "of": 3, "unit": "reviews"},
+          "run: reviews counted, one from an earlier run left out (%r)" % events[-1].get("count"))
+    stages["review-bugs"] = {"status": "done", "finished": fp.stamp(time.time())}
+    t.poke()
+    check(events[-1]["count"] == {"done": 1, "of": 3, "unit": "reviews"}, "a review done counts up")
+    stages["review-bugs@api"] = {"status": "running"}
+    t.poke()
+    check(events[-1]["count"]["of"] == 4, "a linked repository's review counts too")
+    t.end("stopped")
+    check(fp.read(d, is_alive=lambda pid: True)["state"] == "stopped", "interrupted: stopped")
+
+    events.clear()
+    procs = [{"label": "doc-outline", "start": 1, "end": 2}, {"label": "doc-overview", "start": 2, "end": None},
+             {"label": "review-bugs", "start": 1, "end": None}]
+    t = fp.Ticker("doc", d, d / "logs", d / "pending", lambda: {}, lambda: procs, emit=events.append)
+    t.poke()
+    check(events[-1]["count"] == {"done": 1, "of": 2, "unit": "parts"}, "doc: the walkthrough's parts counted")
+    t.end("done")
+
+
+try:
+    for suite in (estimate_test, progress_test, judge_test, ticker_test):
+        suite()
+finally:
+    shutil.rmtree(str(TMP), ignore_errors=True)
+if failures:
+    print("\n%d FAILED" % len(failures))
+    for f in failures:
+        print("  - " + f)
+    sys.exit(1)
+print("\nALL PASSED")

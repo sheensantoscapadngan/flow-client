@@ -1,0 +1,118 @@
+import { useEffect, useRef, useState } from 'react'
+import type { FlowApi } from '../../preload'
+import { startPoll, windowShown } from '../../shared/poll'
+
+declare global {
+  interface Window {
+    flow: FlowApi
+  }
+}
+
+export const flow = () => window.flow
+
+/** A pane tab's icon, fetched by the main process through that webview's own session (main/preview.ts, paneFavicon),
+ * so the window itself loads no image from a local server. */
+export function faviconUrl(webContentsId: number, url: string): string {
+  return `flow-file://favicon/${webContentsId}?${new URLSearchParams({ u: url })}`
+}
+
+/** A task file (screenshot, video, report) through the main process, which adds the token when there is one. */
+export function fileUrl(task: string, path: string): string {
+  return `flow-file://task/${encodeURIComponent(task)}/${path.split('/').map(encodeURIComponent).join('/')}`
+}
+
+const LAST = new Map<string, unknown>()
+
+/**
+ * The last value seen for a key, kept for the session: a card opened while Flow is unreachable shows what it last knew.
+ */
+export function useLastKnown<T>(key: string, value: T | undefined): T | undefined {
+  if (value !== undefined) LAST.set(key, value)
+  return value ?? (LAST.get(key) as T | undefined)
+}
+
+/** Calls `load` now and again `ms` after each answer while mounted (shared/poll.ts: never two at once, slower while
+ * calls fail or are slow, paused while the window is hidden); returns the latest value and a way to refresh at once.
+ * It also loads at once when cards catch up after a sleep, so the board and open cards show what happened meanwhile. */
+export function usePoll<T>(load: () => Promise<T>, ms: number, deps: unknown[]): [T | undefined, () => void, string | null] {
+  const [value, setValue] = useState<T>()
+  const [error, setError] = useState<string | null>(null)
+  const loadRef = useRef(load)
+  loadRef.current = load
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    let alive = true
+    const poll = startPoll(() => loadRef.current().then(
+      (v) => alive && (setValue(v), setError(null)),
+      (e) => {
+        if (alive) setError(String(e?.message ?? e))
+        throw e
+      }
+    ), { every: ms, active: windowShown })
+    const off = flow().onCaughtUp((c) => c.cards.length && poll.now())
+    const shown = () => windowShown() && poll.now()
+    document.addEventListener('visibilitychange', shown)
+    return () => {
+      alive = false
+      poll.stop()
+      off()
+      document.removeEventListener('visibilitychange', shown)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...deps, tick, ms])
+  return [value, () => setTick((t) => t + 1), error]
+}
+
+/** Runs `fn` now (unless `immediate` is false) and again `ms` after each run ends, while mounted and `on`, the way
+ * usePoll does (shared/poll.ts). For a poll whose answer the caller keeps itself; `fn` may throw or reject to say
+ * the call failed, which makes the next one wait longer. Returns a way to run it at once. */
+export function useRepeat(fn: () => Promise<unknown> | unknown, ms: number, deps: unknown[],
+  opts: { on?: boolean; immediate?: boolean } = {}): () => void {
+  const fnRef = useRef(fn)
+  fnRef.current = fn
+  const pollRef = useRef<{ now(): void } | null>(null)
+  const on = opts.on ?? true
+  useEffect(() => {
+    if (!on) return
+    const poll = startPoll(async () => fnRef.current(), { every: ms, active: windowShown, immediate: opts.immediate })
+    pollRef.current = poll
+    const shown = () => windowShown() && poll.now()
+    document.addEventListener('visibilitychange', shown)
+    return () => {
+      poll.stop()
+      if (pollRef.current === poll) pollRef.current = null
+      document.removeEventListener('visibilitychange', shown)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...deps, ms, on])
+  return () => pollRef.current?.now()
+}
+
+export function timeAgo(at: string | null | undefined): string {
+  if (!at) return ''
+  const t = new Date(at.includes('T') && !/[Z+]/.test(at.slice(10)) ? at : at).getTime()
+  if (Number.isNaN(t)) return ''
+  const s = Math.max(0, (Date.now() - t) / 1000)
+  // Relative everywhere; the full date is the caller's tooltip.
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+  if (s < 86400 * 60) return `${Math.floor(s / 86400)}d ago`
+  return `${Math.floor(s / (86400 * 30))}mo ago`
+}
+
+/** Asks flow to look at the card's PR again (design.md section 15): on open, every minute while the card is shown
+ * and the window has focus, when the window comes back, and when the card's stage moves (a push, a finish). */
+export function usePrRefresh(name: string, hasPr: boolean, stage?: string | null) {
+  useEffect(() => {
+    if (!hasPr) return
+    const ask = () => document.visibilityState === 'visible' && void flow().refreshPr(name)
+    ask()
+    const timer = setInterval(() => document.hasFocus() && ask(), 60_000)
+    window.addEventListener('focus', ask)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', ask)
+    }
+  }, [name, hasPr, stage])
+}

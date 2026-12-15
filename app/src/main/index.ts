@@ -1,0 +1,892 @@
+import type { ReadSeen } from '../shared/readmarks'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, protocol, session, shell } from 'electron'
+import { execFile } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { onHosts } from '../shared/tickets'
+import { isGithubUrl } from '../shared/review'
+import { partitionFor } from '../shared/browser'
+import { METHODS, type MergeMethod } from '../shared/done'
+import type { ActionName, ActionOptions, BatchDecision, CardRequest, DecisionChoice, DoctorItem, MachineInfo, OwnFinding, ReviewRequest, StreamLine } from '../shared/types'
+import type { LanesPatch } from '../shared/lanes'
+import type { ModelsPatch } from '../shared/models'
+import { installWebviewRules, LocalResolver, paneFavicon, Previews, registerPreviewIpc } from './preview'
+import { MachineResolvers } from './preview-ssh'
+import { SshManager } from './ssh'
+import { appCursorStore, Homes, machineSource, mergedSource } from './homes'
+import { CatchUp } from './catchup'
+import { IMAGE_TYPES, MAX_IMAGE, offlineSource, type ChatOp, type DataSource, type SessionKind, type Upload } from './datasource'
+import { FixtureSource } from './fixtures'
+import { flowRun, loginEnv, type RunResult } from './flow'
+import { cachedFlight, DOCTOR_MAX_AGE, forgetDoctor, localDoctor } from './doctor'
+import { linkedToOldEngine, resolveEngine, terminalCheckout, type Engine } from './engine'
+import { filesToWatch, watchForUpdate } from './updated'
+import { AutoUpdate, developerIdSigned, FakeUpdater, updatesOff, type Updater } from './autoupdate'
+import { autoUpdater } from 'electron-updater'
+import { ServiceSource } from './service'
+import { machinesOf, registerMachinesIpc } from './machines'
+import { registerMocksIpc } from './mocks'
+import { behaviourDoc, commentDraft, fileAt, ownFinding, readBehaviour } from './behaviour'
+import type { CommentAbout } from '../shared/behaviour'
+import { askpassPath, SetupRunner, type SetupInput } from './setup'
+import { registerRemoteSetupIpc } from './setup-remote'
+import { forTerminalCheckout, type SetupLine, type SetupStepId } from '../shared/setup'
+import type { DecisionRequest, EvidenceRequest } from '../shared/record'
+import type { DraftAsk } from '../shared/draft'
+import type { CaseOp } from '../shared/tests'
+import type { StepMark, StepUnblock } from '../shared/step'
+import type { AddressDecision, FixOptions } from '../shared/address'
+import type { RoundReply } from '../shared/rounds'
+import { installCrashGuard, logError, loggedErrors } from './crash'
+
+// A build made for the local update test (README, "Test an update locally") carries its test environment, since the copy
+// Squirrel.Mac relaunches after an update gets none: its own user data, demo data and the local feed. Empty in every
+// other build, so the feed override below is not even in their code.
+declare const __FLOW_UPDATE_TEST_ENV__: string
+if (__FLOW_UPDATE_TEST_ENV__) Object.assign(process.env, JSON.parse(__FLOW_UPDATE_TEST_ENV__))
+
+// An error nothing caught goes to the app's log, never to Electron's raw dialog (crash.ts).
+const logFile = () =>
+  join(process.env.FLOW_APP_USER_DATA ? join(app.getPath('userData'), 'logs') : app.getPath('logs'), 'main.log')
+installCrashGuard(logFile, !app.isPackaged)
+// The e2e tests read what was logged in this run.
+if (process.env.FLOW_APP_USER_DATA) (globalThis as { __flowLoggedErrors?: typeof loggedErrors }).__flowLoggedErrors = loggedErrors
+
+// Tests and side-by-side runs keep their settings apart.
+if (process.env.FLOW_APP_USER_DATA) app.setPath('userData', process.env.FLOW_APP_USER_DATA)
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'flow-file', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } }
+])
+
+interface Settings {
+  repos?: string[]
+  /** New card's last repository (its key: owner/name or path) and base branch. */
+  newCard?: { repo?: string; base?: string }
+}
+
+const windowColor = () => (nativeTheme.shouldUseDarkColors ? '#0a0a0a' : '#ffffff')
+
+const settingsFile = () => join(app.getPath('userData'), 'settings.json')
+function readSettings(): Settings {
+  try {
+    return JSON.parse(readFileSync(settingsFile(), 'utf8'))
+  } catch {
+    return {}
+  }
+}
+function writeSettings(s: Settings) {
+  mkdirSync(app.getPath('userData'), { recursive: true })
+  writeFileSync(settingsFile(), JSON.stringify(s, null, 2))
+}
+
+let source: DataSource | null = null
+let sourceNote = ''
+
+// Demo data is for development and the e2e tests only (FLOW_APP_DEMO=1, or FLOW_APP_DATA=fixtures).
+const demo = () => process.env.FLOW_APP_DEMO === '1' || process.env.FLOW_APP_DATA === 'fixtures'
+
+// The engine: the copy of Flow the app came with (copied to Application Support on first launch of each build), or
+// a checkout named by FLOW_APP_ENGINE in development. Resolved once.
+const home = () => process.env.HOME || app.getPath('home')
+const engineBase = () =>
+  process.env.FLOW_APP_USER_DATA ? join(app.getPath('userData'), 'engine') : join(app.getPath('appData'), 'Flow', 'engine')
+let engine: Engine | null | undefined
+let engineError = ''
+function getEngine(): Engine | null {
+  if (engine !== undefined) return engine
+  try {
+    engine = resolveEngine({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, base: engineBase(), home: home() })
+  } catch (e) {
+    engine = null
+    engineError = String((e as Error).message ?? e)
+  }
+  // The terminal was linked to an earlier build's copy: move the links to this one (install.sh is safe to rerun).
+  if (engine?.origin === 'bundled' && linkedToOldEngine(engineBase(), home(), basename(engine.root)))
+    execFile('/bin/sh', [join(engine.root, 'install.sh')], () => {})
+  return engine
+}
+
+/** python3 is a stub that pops up Apple's installer until the Command Line Tools are here, so nothing runs flow before. */
+let clt = false
+async function hasCommandLineTools(): Promise<boolean> {
+  if (clt) return true
+  const env = await loginEnv()
+  return (clt = await new Promise((done) => execFile('xcode-select', ['-p'], { env }, (err) => done(!err))))
+}
+
+async function connect(): Promise<DataSource> {
+  sourceNote = ''
+  if (demo()) {
+    const f = new FixtureSource(join(app.getAppPath(), 'fixtures'), Number(process.env.FLOW_APP_SPEED || 1))
+    // The e2e tests read what the stand-in agent was sent.
+    if (process.env.FLOW_APP_DATA === 'fixtures') (globalThis as { __flowFixtures?: FixtureSource }).__flowFixtures = f
+    return (source = f)
+  }
+  const e = getEngine()
+  if (!e) return (source = offlineSource(engineError || 'This copy of the app has no Flow in it.'))
+  if (!(await hasCommandLineTools())) return (source = offlineSource("Flow needs Apple's Command Line Tools first."))
+  const svc = new ServiceSource(e.flow)
+  try {
+    await svc.connect()
+    return (source = svc)
+  } catch (err) {
+    sourceNote = `Flow did not start: ${String((err as Error).message ?? err)}`
+    return (source = offlineSource(sourceNote))
+  }
+}
+
+// One connection at a time: the first screen asks for several things at once, and each `flow home start` racing
+// another can start two services and hand the app a token the running one does not hold.
+let connecting: Promise<DataSource> | null = null
+
+/** This Mac's flow home (or the demo data, or the offline source). */
+async function own(): Promise<DataSource> {
+  return source ?? (connecting ??= connect().finally(() => (connecting = null)))
+}
+
+// Every machine's cards as one (design.md section 13): set up once the app is ready (homes.ts, mergedSource).
+let merge: ((base: DataSource) => DataSource) | null = null
+let merged: { base: DataSource; source: DataSource } | null = null
+
+/** The app's data: this Mac's home, merged with every other machine's once they are known. */
+async function ds(): Promise<DataSource> {
+  const base = await own()
+  if (!merge) return base
+  if (merged?.base !== base) merged = { base, source: merge(base) }
+  return merged.source
+}
+
+// `flow version --json` changes only with the engine: asked once per engine, however often This Mac's page polls.
+const versions = cachedFlight<RunResult>(DOCTOR_MAX_AGE)
+
+/** `fresh`: run doctor now rather than answer from the last half minute's run (Check again, a repair ended). */
+async function machine(fresh = false): Promise<MachineInfo> {
+  const s = await ds()
+  const m = await s.machine()
+  const e = getEngine()
+  let doctor: DoctorItem[] = []
+  // This Mac comes from the app's own doctor run (with ~/bin first on the PATH it checks, as setup runs it), whatever
+  // the data source, and only once python3 is real. Setup's checklist reads the same run (doctor.ts).
+  if (e && !demo() && (await hasCommandLineTools())) {
+    const r = await localDoctor(e.root, fresh)
+    try {
+      doctor = forTerminalCheckout(JSON.parse(r.stdout), terminalCheckout(home(), e.root), home())
+    } catch {
+      doctor = [{ level: 'fail', area: 'flow', message: `flow doctor did not answer: ${(r.stderr || r.stdout).trim().slice(0, 300)}`, fix: null }]
+    }
+  } else doctor = m.doctor ?? []
+  const info = e ? { origin: e.origin, commit: e.commit, root: e.root, dirty: false } : null
+  // Which Flow this is, in the engine's own words (`flow version --json`): its commit, and for a checkout whether it
+  // has changes of its own. The copy's folder name is only the fallback.
+  if (e && info && !demo() && (await hasCommandLineTools())) {
+    try {
+      const v = JSON.parse((await versions.get(e.root, () => flowRun(e.flow, ['version', '--json']), fresh)).stdout) as { commit?: string; dirty?: boolean }
+      if (v.commit) info.commit = v.commit
+      info.dirty = Boolean(v.dirty)
+    } catch {
+      // An older engine without `version --json`: the folder's commit stands.
+    }
+  }
+  return { ...m, engine: info, appVersion: app.getVersion(), doctor, note: [sourceNote, m.note].filter(Boolean).join(' ') || undefined }
+}
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1360,
+    height: 880,
+    minWidth: 980,
+    minHeight: 640,
+    title: 'Flow',
+    backgroundColor: windowColor(),
+    titleBarStyle: 'hiddenInset',
+    // Centred in the sidebar's 40px top strip.
+    trafficLightPosition: { x: 14, y: 13 },
+    show: false,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: true,
+      // Tests run the window hidden (FLOW_APP_HIDDEN=1), so a click on the desktop never lands in it; it must
+      // still render at full speed.
+      backgroundThrottling: process.env.FLOW_APP_HIDDEN !== '1'
+    }
+  })
+  if (process.env.FLOW_APP_HIDDEN !== '1') win.once('ready-to-show', () => win.show())
+  // The window's own errors, in the same log as the main process's.
+  win.webContents.on('console-message', (e) => {
+    if (e.level === 'error') logError(logFile(), 'renderer', `${e.message} (${e.sourceId}:${e.lineNumber})`)
+  })
+  win.webContents.on('render-process-gone', (_e, d) => logError(logFile(), 'renderer', `The window's process ended: ${d.reason} (${d.exitCode})`))
+  win.webContents.on('preload-error', (_e, path, err) => logError(logFile(), 'preload', `${path}: ${err.stack ?? err.message}`))
+  // The hidden title bar shows the window's own color while the page loads and behind the traffic lights: keep it
+  // the page's background in light and dark.
+  const recolor = () => !win.isDestroyed() && win.setBackgroundColor(windowColor())
+  nativeTheme.on('updated', recolor)
+  win.on('closed', () => nativeTheme.off('updated', recolor))
+  // Links leave the app for the user's browser; the app itself never navigates away.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  // A file dropped outside the chat box, or a link without a target, would replace the app with that page: the link
+  // opens in the browser instead, and the drop does nothing.
+  win.webContents.on('will-navigate', (e, url) => {
+    e.preventDefault()
+    if (/^https?:/.test(url)) shell.openExternal(url)
+  })
+  if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
+  else win.loadFile(join(__dirname, '../renderer/index.html'))
+  return win
+}
+
+function streamTo(sender: Electron.WebContents, id: string) {
+  return (line: StreamLine) => {
+    if (!sender.isDestroyed()) sender.send('turn-line', { id, line })
+  }
+}
+
+/**
+ * Runs a streamed call: its lines go to the renderer on 'turn-line', and so does its result, last. An invoke's reply
+ * can overtake messages sent before it, so the renderer waits for this end marker, not the reply, before it stops
+ * listening; otherwise the last lines of a fast turn are lost.
+ */
+async function streamed(sender: Electron.WebContents, id: string, run: (onLine: (l: StreamLine) => void) => Promise<Record<string, unknown>>) {
+  let r: Record<string, unknown>
+  try {
+    r = { ok: true, ...(await run(streamTo(sender, id))) }
+  } catch (err) {
+    r = { ok: false, error: String((err as Error).message ?? err) }
+  }
+  if (!sender.isDestroyed()) sender.send('turn-line', { id, end: r })
+  return r
+}
+
+// A page carries its libraries inside it (bin/flow page_template, shared/vendor), so it loads nothing from anywhere.
+const FILE_PAGE_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+  "img-src flow-file: data:; media-src flow-file:; font-src data:; form-action 'none'; base-uri 'none'"
+
+// Pictures only from GitHub's and the trackers' avatar hosts, so a page cannot make the app fetch anything else.
+const AVATAR_HOSTS = /^(avatars\.githubusercontent\.com|([a-z0-9-]+\.)*linear\.app|secure\.gravatar\.com)$/
+const avatars = new Map<string, Promise<{ type: string; bytes: ArrayBuffer } | null>>()
+async function avatar(u: string | null): Promise<Response> {
+  let url: URL
+  try {
+    url = new URL(u ?? '')
+  } catch {
+    return new Response('Not found', { status: 404 })
+  }
+  // Demo data and the tests never reach the network.
+  if (demo() || url.protocol !== 'https:' || !AVATAR_HOSTS.test(url.hostname)) return new Response('Not found', { status: 404 })
+  if (!avatars.has(url.href)) {
+    if (avatars.size > 500) avatars.clear()
+    avatars.set(url.href, fetch(url.href, { signal: AbortSignal.timeout(10_000) }).then(async (r) => {
+      const type = r.headers.get('content-type') ?? ''
+      if (!r.ok || !type.startsWith('image/')) {
+        void r.body?.cancel().catch(() => {})
+        return null
+      }
+      const bytes = await r.arrayBuffer()
+      return bytes.byteLength <= 2_000_000 ? { type, bytes } : null
+    }).catch(() => (avatars.delete(url.href), null)))
+  }
+  const hit = await avatars.get(url.href)
+  return hit ? new Response(hit.bytes, { headers: { 'Content-Type': hit.type, 'Cache-Control': 'max-age=86400' } }) : new Response('Not found', { status: 404 })
+}
+
+app.whenReady().then(() => {
+  // A packaged app takes its icon from the bundle (build/icon.icns); run from source, the Dock would show Electron's.
+  if (!app.isPackaged && process.platform === 'darwin') app.dock?.setIcon(join(app.getAppPath(), 'resources', 'icon.png'))
+  // A card's media may be read by the page, not only shown (a screenshot that is one colour is left out, ui/flat.ts).
+  // A card's own page (a follow-up round, in a sandboxed frame) shows text written from a PR, and the frame can read
+  // every flow-file answer too, so it is kept from sending anything anywhere: its scripts and styles inline only,
+  // its pictures and recordings from the card, no requests of its own (FILE_PAGE_CSP).
+  const readable = (r: Response) => {
+    const headers = new Headers(r.headers)
+    headers.set('Access-Control-Allow-Origin', '*')
+    headers.set('Content-Security-Policy', FILE_PAGE_CSP)
+    return new Response(r.body, { status: r.status, statusText: r.statusText, headers })
+  }
+  protocol.handle('flow-file', async (req) => {
+    // flow-file://task/<task>/<path inside the task folder>
+    const url = new URL(req.url)
+    // flow-file://avatar/?u=<https URL>: a person's picture from GitHub or a tracker, fetched once and kept.
+    if (url.host === 'avatar') return avatar(url.searchParams.get('u'))
+    // flow-file://favicon/<webview>?u=<icon>: a pane tab's icon (preview.ts).
+    if (url.host === 'favicon') return paneFavicon(Number(url.pathname.slice(1)), url.searchParams.get('u') ?? '')
+    // flow-file://record/<card>/<path>?repo=<repo>: a finished card's media, from the record's store.
+    if (url.host === 'record') {
+      const [, card, ...path] = decodeURIComponent(url.pathname).split('/')
+      const repo = url.searchParams.get('repo') ?? ''
+      const d = await ds()
+      if (!card || !path.length || [card, ...path].includes('..') || !d.recordMedia) return new Response('Not found', { status: 404 })
+      return readable(await d.recordMedia(repo, card, path.join('/'), req.headers.get('range')))
+    }
+    const [, task, ...rest] = decodeURIComponent(url.pathname).split('/')
+    if (url.host !== 'task' || !task || !rest.length || [task, ...rest].includes('..')) return new Response('Not found', { status: 404 })
+    return readable(await (await ds()).file(task, rest.join('/'), req.headers.get('range')))
+  })
+
+  ipcMain.handle('machine', (_e, fresh?: boolean) => machine(Boolean(fresh)))
+
+  // Setting up this Mac: the main process alone, since flow may not be here yet.
+  const setupOpts = {
+    askpass: askpassPath(app.getAppPath(), process.resourcesPath, app.isPackaged),
+    engine: () => {
+      const e = getEngine()
+      return e ? { root: e.root, error: null } : { root: null, error: engineError || 'This copy of the app has no Flow in it.' }
+    },
+    openExternal: (url: string) => {
+      if (/^https:\/\//.test(url)) void shell.openExternal(url)
+    }
+  }
+  const setup = new SetupRunner(setupOpts)
+  // Another machine's setup (section 13): the same checklist, its commands over SSH. A machine it puts Flow on joins
+  // this Mac's list (its own source: the merged one passes on only the list's calls).
+  const machineSetup = registerRemoteSetupIpc(streamed, { ...setupOpts, engineCommit: () => getEngine()?.commit ?? null, demo,
+    added: async (host) => machinesOf(await own()).remember?.(host) })
+  app.on('before-quit', () => (setup.stopAll(), machineSetup.stopAll()))
+
+  // This app replaced on disk under the running process (npm run package, a new Flow.app copied in): say so and offer a
+  // restart, rather than keep showing the old build without a word.
+  let updated = false
+  watchForUpdate(filesToWatch(app.isPackaged, process.resourcesPath), () => {
+    updated = true
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send('app-updated', true)
+  }, Number(process.env.FLOW_APP_UPDATE_POLL_MS || 3000))
+  ipcMain.handle('app-updated', () => updated)
+  // Flow updating itself from GitHub Releases (autoupdate.ts): checks, downloads in the background, and offers Restart.
+  const updates = startUpdates()
+  ipcMain.handle('update-state', async () => (await updates).state())
+  ipcMain.handle('update-check', async () => (await updates).check())
+  ipcMain.handle('update-restart', async () => {
+    setup.stopAll()
+    ;(await updates).restart()
+  })
+  ipcMain.handle('app-restart', () => {
+    setup.stopAll()
+    app.relaunch()
+    app.exit(0)
+  })
+  ipcMain.handle('setup-state', (_e, fresh?: boolean) => setup.state(Boolean(fresh)))
+  // Whether to look at all on start: not with demo data (no probing the Mac from fixture tests), and not with
+  // FLOW_APP_SETUP=0 (tests of the boards on a stand-in Mac that is not set up).
+  ipcMain.handle('setup-auto', () => process.env.FLOW_APP_SETUP !== '0' && !demo())
+  ipcMain.handle('setup-run', (e, id: string, step: SetupStepId, input: SetupInput) =>
+    streamed(e.sender, id, async (onLine) => {
+      const r = await setup.run(step, input ?? {}, onLine as unknown as (l: SetupLine) => void)
+      // The step changed the Mac (or tried to): the checklist's next look runs doctor again.
+      forgetDoctor()
+      if (!r.ok) throw new Error(r.error ?? 'That step did not finish.')
+      source = null
+      return {}
+    }))
+  ipcMain.handle('setup-input', (_e, step: string, text: string) => setup.input(step, text))
+  ipcMain.handle('setup-stop', (_e, step: string) => setup.stop(step))
+  ipcMain.handle('setup-identity', () => setup.identityDefaults())
+  ipcMain.handle('reconnect', async () => {
+    source = null
+    await ds()
+    return machine(true)
+  })
+  // What the board and a card poll every few seconds. A failure (Flow stopped, a machine offline) comes back as a value
+  // the preload throws again in the window, so Electron does not log "Error occurred in handler" on every poll.
+  const polled = <A extends unknown[], T>(channel: string, run: (...a: A) => Promise<T>) =>
+    ipcMain.handle(channel, async (_e, ...a) => {
+      try {
+        return { ok: true, value: await run(...(a as A)) }
+      } catch (err) {
+        return { ok: false, error: String((err as Error)?.message ?? err) }
+      }
+    })
+  polled('tasks', async () => (await ds()).tasks())
+  polled('task', async (name: string) => (await ds()).task(name))
+  polled('events', async (name: string, after: number) => (await ds()).events(name, after))
+  polled('transcript', async (name: string, session: string) => (await ds()).transcript(name, session as SessionKind))
+  ipcMain.handle('turn', (e, id: string, name: string, session: string, message: string, attachments: unknown) =>
+    streamed(e.sender, id, async (onLine) => {
+      const ids = Array.isArray(attachments) ? attachments.filter((a): a is string => typeof a === 'string') : []
+      await (await ds()).turn(name, session as SessionKind, message, ids, onLine)
+      return {}
+    }))
+  ipcMain.handle('copy-text', (_e, text: unknown) => clipboard.writeText(String(text ?? '')))
+  ipcMain.handle('stop-turn', (_e, name: string, session: string) => result(async () => (await ds()).stopTurn(name, session as SessionKind)))
+  ipcMain.handle('models', (_e, machine: string | null) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.models) throw new Error("This Flow can't choose models yet.")
+      return s.models(machine || null)
+    }))
+  ipcMain.handle('set-models', (_e, machine: string | null, patch: ModelsPatch) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.setModels) throw new Error("This Flow can't choose models yet.")
+      const view = await s.setModels(machine || null, patch)
+      // Doctor asks for the tools in use: This Mac's checks are asked again.
+      if (!machine) forgetDoctor()
+      return view
+    }))
+  const strings = (x: unknown): string[] => (Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string').slice(0, 200) : [])
+  ipcMain.handle('lanes', (_e, machine: string | null, repos: unknown) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.lanes) throw new Error("This Flow can't choose review lanes yet.")
+      return s.lanes(machine || null, strings(repos))
+    }))
+  ipcMain.handle('set-lanes', (_e, machine: string | null, patch: LanesPatch, repos: unknown) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.setLanes) throw new Error("This Flow can't choose review lanes yet.")
+      return s.setLanes(machine || null, patch, strings(repos))
+    }))
+  ipcMain.handle('repair-undo', (_e, name: string) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.repairUndo) throw new Error("This Flow cannot undo a repair yet. Run `flow fix --undo` in Terminal.")
+      return s.repairUndo(name)
+    }))
+  /** A file the window sends for a message, checked as the agent can take it. */
+  const toUpload = (file: { name?: unknown; type?: unknown; bytes?: unknown }): Upload => {
+    const bytes = file?.bytes instanceof Uint8Array ? file.bytes : file?.bytes instanceof ArrayBuffer ? new Uint8Array(file.bytes) : null
+    const fileName = typeof file?.name === 'string' && file.name.trim() ? file.name.trim().slice(0, 200) : 'pasted'
+    const type = typeof file?.type === 'string' ? file.type : ''
+    if (!bytes) throw new Error(`${fileName} could not be read.`)
+    if (type.startsWith('image/') && !IMAGE_TYPES.includes(type)) throw new Error(`${fileName}: only PNG, JPEG, GIF and WebP images can be attached.`)
+    if (IMAGE_TYPES.includes(type) && bytes.length > MAX_IMAGE) throw new Error(`${fileName} is over 5 MB, the most an attached image can be.`)
+    return { name: fileName, type, bytes }
+  }
+  ipcMain.handle('upload', (_e, name: string, file: { name?: unknown; type?: unknown; bytes?: unknown }) =>
+    result(async () => (await ds()).upload(name, toUpload(file))))
+  // Chats (design.md section 37): a card's extra chats, and chats about a repository before there is a card. Each
+  // answers null where this Flow has none yet, and the window hides them.
+  const chatOp = (op: unknown): ChatOp => (op === 'close' || op === 'reopen' ? op : 'rename')
+  const chatTitle = (t: unknown) => (typeof t === 'string' ? t.replace(/\s+/g, ' ').trim().slice(0, 120) : undefined)
+  polled('chats', async (name: string) => {
+    const d = await ds()
+    return d.chats ? d.chats(String(name)) : null
+  })
+  ipcMain.handle('chat-new', (_e, name: string, title?: unknown) => result(async () => {
+    const d = await ds()
+    if (!d.chatNew) throw new Error("This Flow can't keep more than one chat yet. Update Flow.")
+    return d.chatNew(String(name), chatTitle(title))
+  }))
+  ipcMain.handle('chat-set', (_e, name: string, id: string, op: unknown, title?: unknown) => result(async () => {
+    const d = await ds()
+    if (!d.chatSet) throw new Error("This Flow can't keep more than one chat yet. Update Flow.")
+    return d.chatSet(String(name), String(id), chatOp(op), chatTitle(title))
+  }))
+  const repoChats = async () => {
+    const d = await ds()
+    if (!d.repoChats) throw new Error("This Flow can't keep chats yet. Update Flow.")
+    return d as Required<Pick<DataSource, 'repoChats' | 'repoChatNew' | 'repoChatUpload' | 'repoChatBrief' | 'repoChatDismiss' | 'repoChatBuild' | 'repoChatSet'>>
+  }
+  polled('repo-chats', async () => {
+    const d = await ds()
+    return d.repoChats ? d.repoChats() : null
+  })
+  ipcMain.handle('repo-chat-new', (_e, repos: unknown) => result(async () => {
+    const list = (Array.isArray(repos) ? repos : []).flatMap((r): ({ repo: string } | { github: string })[] => {
+      const o = r && typeof r === 'object' ? (r as Record<string, unknown>) : {}
+      return typeof o.repo === 'string' && o.repo ? [{ repo: o.repo }] : typeof o.github === 'string' && o.github ? [{ github: o.github }] : []
+    }).slice(0, 3)
+    if (!list.length) throw new Error('Pick a repository to chat about.')
+    const chat = await (await repoChats()).repoChatNew(list)
+    // The repositories picked come first next time, in Chat and in New change.
+    const s = readSettings()
+    const paths = list.flatMap((r) => ('repo' in r ? [r.repo] : []))
+    if (paths.length) writeSettings({ ...s, repos: [...paths, ...(s.repos ?? []).filter((r) => !paths.includes(r))].slice(0, 12) })
+    return chat
+  }))
+  ipcMain.handle('repo-chat-upload', (_e, id: string, file: { name?: unknown; type?: unknown; bytes?: unknown }) =>
+    result(async () => (await repoChats()).repoChatUpload(String(id), toUpload(file))))
+  ipcMain.handle('repo-chat-brief', (_e, id: string) => result(async () => (await repoChats()).repoChatBrief(String(id))))
+  ipcMain.handle('repo-chat-dismiss', (_e, id: string) => result(async () => (await repoChats()).repoChatDismiss(String(id))))
+  ipcMain.handle('repo-chat-build', (e, sid: string, id: string, body: { title?: unknown; notes?: unknown; base?: unknown }) =>
+    streamed(e.sender, sid, async (onLine) => {
+      const title = chatTitle(body?.title) ?? ''
+      if (!title) throw new Error('Give the change a title.')
+      const notes = typeof body?.notes === 'string' ? body.notes.slice(0, 20_000) : ''
+      const base = typeof body?.base === 'string' && body.base.trim() ? body.base.trim() : undefined
+      return { task: await (await repoChats()).repoChatBuild(String(id), { title, notes, ...(base ? { base } : {}) }, onLine) }
+    }))
+  ipcMain.handle('repo-chat-set', (_e, id: string, op: unknown, title?: unknown) => result(async () =>
+    (await repoChats()).repoChatSet(String(id), op === 'delete' ? 'delete' : chatOp(op), chatTitle(title))))
+  ipcMain.handle('fix', (e, id: string, name: string, key: string | null, opts?: FixOptions) =>
+    streamed(e.sender, id, async (onLine) => ((await (await ds()).fix(name, key, onLine, opts)), {})))
+  ipcMain.handle('done', (e, id: string, name: string, session: SessionKind) =>
+    streamed(e.sender, id, async (onLine) => {
+      await (await ds()).done(name, session, (l) => {
+        // The stand-in app (demo data, an older flow) learns the repo can run now, as the engine's /app route does.
+        if (session === 'stack-init' && l.type === 'flow' && l.event === 'done' && l.outcome === 'ready') previews.demo.setUp(name)
+        onLine(l)
+      })
+      return {}
+    }))
+  const result = async <T>(run: () => Promise<T>): Promise<{ ok: boolean; error?: string; value?: T }> => {
+    try {
+      const value = await run()
+      return value === undefined ? { ok: true } : { ok: true, value }
+    } catch (err) {
+      return { ok: false, error: String((err as Error).message ?? err) }
+    }
+  }
+  ipcMain.handle('action', async (_e, name: string, action: ActionName, opts?: ActionOptions) =>
+    result(async () => (await ds()).action(name, action, opts)))
+  ipcMain.handle('decide', async (_e, name: string, subject: string, choice: DecisionChoice, reason: string) =>
+    result(async () => (await ds()).decide(name, subject, choice, reason)))
+  ipcMain.handle('decide-batch', async (_e, name: string, items: BatchDecision[]) =>
+    result(async () => (await ds()).decideBatch(name, items)))
+  ipcMain.handle('rename', async (_e, name: string, title: string) => result(async () => (await ds()).rename(name, title)))
+  ipcMain.handle('dismiss-stop', async (_e, name: string, code: string) => result(async () => (await ds()).dismissStop(name, code)))
+  // Read marks: an engine older than the route has none, and keeps none (the app says so where it marks).
+  ipcMain.handle('read-marks', async (_e, name: string) => result(async () => {
+    const d = await ds()
+    if (!d.readMarks) throw new Error("This Flow can't keep read marks yet. Update Flow.")
+    return d.readMarks(name)
+  }))
+  ipcMain.handle('mark-read', async (_e, name: string, key: string, hash: string | null, seen: unknown) => result(async () => {
+    const d = await ds()
+    if (!d.markRead) throw new Error("This Flow can't keep read marks yet. Update Flow.")
+    return d.markRead(name, key, hash, seen && typeof seen === 'object' && !Array.isArray(seen) ? seen as ReadSeen : null)
+  }))
+  ipcMain.handle('edit-draft', async (_e, name: string, n: number, body: string) =>
+    result(async () => (await ds()).editDraft(name, n, body)))
+  ipcMain.handle('refresh-pr', async (_e, name: string) => result(async () => (await ds()).refreshPr(name)))
+  // A card's end (design.md section 23): merge, mark done, reopen; each writes only after the person confirmed.
+  const ending = async () => {
+    const d = await ds()
+    if (!d.mergeCheck || !d.merge || !d.markDone || !d.reopen) throw new Error("This Flow can't finish changes yet. Update Flow.")
+    return d as Required<Pick<DataSource, 'mergeCheck' | 'merge' | 'markDone' | 'reopen'>> & DataSource
+  }
+  ipcMain.handle('merge-check', async (_e, name: string, fresh?: boolean) => result(async () => (await ending()).mergeCheck(name, Boolean(fresh))))
+  ipcMain.handle('card-merge', (e, id: string, name: string, method: MergeMethod | null) =>
+    streamed(e.sender, id, async (onLine) => ((await (await ending()).merge(name, METHODS.includes(method as MergeMethod) ? method : null, onLine)), {})))
+  ipcMain.handle('card-done', (e, id: string, name: string, force: boolean) =>
+    streamed(e.sender, id, async (onLine) => ((await (await ending()).markDone(name, force === true, onLine)), {})))
+  ipcMain.handle('card-reopen', async (_e, name: string) => result(async () => (await ending()).reopen(name)))
+  ipcMain.handle('done-browser', async (_e, name: string, stack: string, slot: number) =>
+    result(async () => (await ds()).doneBrowser?.(name, String(stack), Number(slot))))
+  // The browser pane's profile of a slot a done card gave back: its sign-ins and storage go with the slot's data.
+  ipcMain.handle('clear-slot-profile', async (_e, stack: string, slot: number) => result(async () => {
+    const profile = session.fromPartition(partitionFor(String(stack), Number(slot)))
+    await profile.clearStorageData()
+    await profile.clearCache()
+  }))
+  ipcMain.handle('reviews-waiting', async () => result(async () => (await ds()).reviewsWaiting(readSettings().repos ?? [])))
+  // The Review board's inbox (design.md section 6): read from GitHub through flow, nothing cloned until Start review.
+  const inboxOf = async () => {
+    const d = await ds()
+    if (!d.inbox) throw new Error('This Flow has no review inbox yet. Update Flow.')
+    return d
+  }
+  const inboxKey = (key: unknown) => {
+    if (typeof key !== 'string' || !/^[\w.-]+\/[\w.-]+#\d+$/.test(key)) throw new Error('A PR is owner/name#number.')
+    return key
+  }
+  // One waiting inbox request per window. A new one, the board going away (inbox-stop), or the page reloading ends the
+  // one before, rather than leave it open on flow home for up to a minute.
+  const waiting = new Map<number, AbortController>()
+  const watched = new Set<number>()
+  const stopWaiting = (id: number) => {
+    waiting.get(id)?.abort()
+    waiting.delete(id)
+  }
+  ipcMain.handle('inbox', async (e, opts: { fresh?: boolean; after?: number; wait?: number } = {}) => {
+    const wait = typeof opts?.wait === 'number' ? opts.wait : undefined
+    const id = e.sender.id
+    let ctl: AbortController | undefined
+    if (wait) {
+      stopWaiting(id)
+      waiting.set(id, (ctl = new AbortController()))
+      if (!watched.has(id)) {
+        watched.add(id)
+        e.sender.on('did-start-navigation', (n) => n.isMainFrame && !n.isSameDocument && stopWaiting(id))
+        e.sender.once('destroyed', () => {
+          stopWaiting(id)
+          watched.delete(id)
+        })
+      }
+    }
+    try {
+      return await result(async () => (await inboxOf()).inbox!({ fresh: opts?.fresh === true,
+        after: typeof opts?.after === 'number' ? opts.after : undefined, wait, signal: ctl?.signal }))
+    } finally {
+      if (ctl && waiting.get(id) === ctl) waiting.delete(id)
+    }
+  })
+  ipcMain.handle('inbox-stop', (e) => stopWaiting(e.sender.id))
+  ipcMain.handle('inbox-preview', async (_e, key: unknown) => result(async () => (await inboxOf()).inboxPreview!(inboxKey(key))))
+  ipcMain.handle('inbox-glance', async (_e, key: unknown, head: unknown, start: unknown) =>
+    result(async () => (await inboxOf()).inboxGlance!(inboxKey(key), typeof head === 'string' && /^[0-9a-f]{7,40}$/.test(head) ? head : null, start === true)))
+  ipcMain.handle('inbox-hide', async (_e, key: unknown) => result(async () => (await inboxOf()).inboxHide!(inboxKey(key))))
+  ipcMain.handle('inbox-start', async (_e, key: unknown, machine: unknown, related: unknown, wait: unknown) =>
+    result(async () => (await inboxOf()).inboxStart!(inboxKey(key), typeof machine === 'string' ? machine : undefined,
+      Array.isArray(related) ? related.map(String).slice(0, 4) : undefined, wait === true)))
+  ipcMain.handle('clone', (e, id: string, repo: string) =>
+    streamed(e.sender, id, async (onLine) => ({ path: await (await ds()).clone(String(repo ?? ''), onLine) })))
+  ipcMain.handle('create-review', async (_e, req: ReviewRequest) => {
+    const s = readSettings()
+    if (req.repo) writeSettings({ ...s, repos: [req.repo, ...(s.repos ?? []).filter((r) => r !== req.repo)].slice(0, 12) })
+    return result(async () => (await ds()).createReview(req)).then((r) => ({ ok: r.ok, error: r.error, task: r.value }))
+  })
+  // New card's pickers (design.md section 14): repositories, a repository's branches, the tickets assigned to you.
+  ipcMain.handle('repos', async (_e, q: unknown) =>
+    result(async () => ({ ...(await (await ds()).repos(typeof q === 'string' ? q.slice(0, 300) : '', readSettings().repos ?? [])), home: home() })))
+  ipcMain.handle('branches', async (_e, repo: unknown) =>
+    result(async () => (await ds()).branches(String(repo ?? ''))))
+  ipcMain.handle('my-tickets', async () => result(async () => (await ds()).myTickets()))
+  ipcMain.handle('create-card', async (e, id: string, req: CardRequest) => {
+    const s = readSettings()
+    // A card across repositories remembers its own (the first), as a one-repository card does.
+    const first = req.repos?.[0]
+    const path = first ? first.repo : req.repo
+    const key = first ? (first.repo ?? first.github) : (req.repo ?? req.github)
+    writeSettings({
+      ...s,
+      ...(path ? { repos: [path, ...(s.repos ?? []).filter((r) => r !== path)].slice(0, 12) } : {}),
+      ...(key ? { newCard: { repo: key, base: first ? first.base : req.base } } : {})
+    })
+    return streamed(e.sender, id, async (onLine) => ({ task: await (await ds()).createCard(req, onLine) }))
+  })
+  ipcMain.handle('related-pr', (e, id: string, name: string, pr: string) =>
+    streamed(e.sender, id, async (onLine) => {
+      const d = await ds()
+      if (!d.relatedPr) throw new Error("This Flow can't add a related PR yet.")
+      await d.relatedPr(String(name ?? ''), String(pr ?? '').slice(0, 500), onLine)
+      return {}
+    }))
+  ipcMain.handle('diff', async (_e, name: string, since?: string | null) => (await ds()).diff(name, since))
+  // The Behaviour view's walkthrough and, until status has the plan's criteria, plan.md (src/main/behaviour.ts).
+  ipcMain.handle('behaviour', async (_e, name: string, want: { walkthrough?: boolean; plan?: boolean }) => readBehaviour(await ds(), name, want ?? {}))
+  ipcMain.handle('behaviour-doc', async (_e, name: string, force: boolean) => behaviourDoc(await ds(), name, force))
+  ipcMain.handle('comment-draft', async (_e, name: string, about: CommentAbout, text: string | null) => commentDraft(await ds(), name, about, text))
+  // A finding of the reviewer's own: Add a finding, Raise as finding on a highlight, the pane's Raise a finding.
+  ipcMain.handle('own-finding', (_e, name: string, f: OwnFinding) => result(async () => ownFinding(await ds(), name, {
+    text: String(f?.text ?? ''), file: typeof f?.file === 'string' ? f.file : null, line: typeof f?.line === 'number' ? f.line : null,
+    screenshot: typeof f?.screenshot === 'string' ? f.screenshot : null, path: typeof f?.path === 'string' ? f.path : null
+  })))
+  ipcMain.handle('file-at', async (_e, name: string, path: string, repo: string, rev: string) => fileAt(await ds(), name, path, repo, rev))
+  // The living record (design.md section 19): a repository's record, and decisions and observations people record.
+  ipcMain.handle('record', async (_e, repo: unknown, q: unknown) =>
+    result(async () => {
+      const d = await ds()
+      if (!d.record) throw new Error("This Flow doesn't keep a record yet.")
+      return d.record(typeof repo === 'string' && repo ? repo : null, typeof q === 'string' ? q : '')
+    }))
+  ipcMain.handle('record-recent', async (_e, repo: unknown) =>
+    result(async () => {
+      const d = await ds()
+      // An older Flow: the page reads the feed from the record instead.
+      return d.recordRecent ? d.recordRecent(typeof repo === 'string' && repo ? repo : null) : null
+    }))
+  ipcMain.handle('record-behaviour', async (_e, repo: unknown, uid: unknown) =>
+    result(async () => {
+      const d = await ds()
+      if (!d.recordBehaviour || typeof uid !== 'string') throw new Error("This Flow doesn't link behaviours across changes yet.")
+      return d.recordBehaviour(typeof repo === 'string' && repo ? repo : null, uid)
+    }))
+  ipcMain.handle('record-decision', async (_e, body: DecisionRequest) =>
+    result(async () => ((await ds()).recordDecision?.(body) ?? { recorded: false })))
+  ipcMain.handle('add-evidence', async (_e, body: EvidenceRequest) =>
+    result(async () => ((await ds()).addEvidence?.(body) ?? { recorded: false })))
+  ipcMain.handle('draft-record', async (_e, name: string, ask: DraftAsk) =>
+    result(async () => ((await ds()).draftRecord?.(name, ask) ?? null)))
+  ipcMain.handle('cases', async (_e, name: string, op: CaseOp) => result(async () => ((await ds()).cases?.(name, op) ?? null)))
+  ipcMain.handle('mark-step', async (_e, name: string, id: string, mark: StepMark) => result(async () => {
+    const source = await ds()
+    return source.markStep ? source.markStep(name, id, mark) : false
+  }))
+  ipcMain.handle('unblock-step', async (_e, name: string, id: string, unblock: StepUnblock) => result(async () => {
+    const source = await ds()
+    return source.unblockStep ? source.unblockStep(name, id, unblock) : false
+  }))
+  // Test again (design.md section 19): these tests, or every one, now or once the card is free. An engine without the
+  // route answers null, and the app starts the run as it did before.
+  const scenarioIds = (x: unknown): string[] | null => (Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : null)
+  ipcMain.handle('retest', async (_e, name: string, scenarios: unknown) => result(async () => {
+    const source = await ds()
+    return source.retest ? source.retest(name, scenarioIds(scenarios)) : null
+  }))
+  ipcMain.handle('retest-cancel', async (_e, name: string, scenarios: unknown) => result(async () => {
+    const source = await ds()
+    if (!source.retestCancel) throw new Error('This version of Flow cannot cancel a waiting test yet; update it.')
+    return source.retestCancel(name, scenarioIds(scenarios))
+  }))
+  // The change's chat (design.md section 25): what the person adds for the pull request, kept until Flow posts it.
+  ipcMain.handle('pr-add', async (_e, name: string, where: unknown, body: unknown) => result(async () => {
+    const source = await ds()
+    if (!source.prAdd) throw new Error('This version of Flow cannot keep notes for the pull request yet; update it.')
+    return source.prAdd(name, { where: where === 'description' ? 'description' : 'comment', body: String(body ?? '') })
+  }))
+  ipcMain.handle('pr-drop', async (_e, name: string, id: string) => result(async () => (await ds()).prDrop?.(name, String(id))))
+  // Try it's terminal (design.md section 26): one command at a time in the change's worktree.
+  ipcMain.handle('try-run', (e, id: string, name: string, ask: { command?: unknown; log?: unknown }) =>
+    streamed(e.sender, id, async (onLine) => {
+      const source = await ds()
+      if (!source.tryRun) throw new Error('This version of Flow has no terminal for Try it yet; update it.')
+      await source.tryRun(name, ask?.log === true ? { log: true } : { command: String(ask?.command ?? '') }, onLine)
+      return {}
+    }))
+  ipcMain.handle('try-stop', async (_e, name: string, log?: boolean) =>
+    result(async () => (await ds()).tryStop?.(name, log === true) ?? { result: 'not running' }))
+  ipcMain.handle('address', async (_e, name: string) => result(async () => ((await ds()).address?.(name) ?? null)))
+  ipcMain.handle('address-decide', async (_e, name: string, key: string, body: AddressDecision) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.addressDecide) throw new Error('This Flow cannot answer review comments yet.')
+      return s.addressDecide(name, key, body)
+    }))
+  ipcMain.handle('address-redraft', async (_e, name: string, key: string, hint: string) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.addressRedraft) throw new Error('This Flow cannot answer review comments yet.')
+      return s.addressRedraft(name, key, hint)
+    }))
+  ipcMain.handle('address-post', async (_e, name: string, replies: { key: string; text: string }[], push: boolean) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.addressPost) throw new Error('This Flow cannot post replies yet.')
+      return s.addressPost(name, replies, push)
+    }))
+  ipcMain.handle('post-replies', async (_e, name: string, replies: RoundReply[]) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.postReplies) throw new Error('This Flow cannot post replies on your review yet.')
+      return s.postReplies(name, replies)
+    }))
+  ipcMain.handle('raise-finding', async (_e, name: string, id: string) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.raiseFinding) throw new Error('This Flow cannot keep a new finding yet.')
+      return s.raiseFinding(name, id)
+    }))
+  ipcMain.handle('settings', () => readSettings())
+  ipcMain.handle('set-settings', (_e, patch: Settings) => {
+    writeSettings({ ...readSettings(), ...patch })
+    source = null
+    return readSettings()
+  })
+  ipcMain.handle('pick-folder', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'], message: 'Choose the repository' })
+    return r.canceled ? null : r.filePaths[0]
+  })
+  ipcMain.handle('open-external', (_e, url: string) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url)
+  })
+  // The Dock's progress bar: the most advanced running command (0..1), or none. Kept for tests as flowDockProgress.
+  ipcMain.on('dock-progress', (e, f: unknown) => {
+    const value = typeof f === 'number' && Number.isFinite(f) ? Math.min(1, Math.max(0, f)) : -1
+    ;(globalThis as { flowDockProgress?: number }).flowDockProgress = value
+    BrowserWindow.fromWebContents(e.sender)?.setProgressBar(value)
+  })
+  // Connections (design.md section 11): the sources the engine reports, connected with a pasted key. The key goes
+  // from the field straight to the service and is never kept, logged or shown here.
+  ipcMain.handle('connections', async () => (await ds()).connections().catch(() => []))
+  ipcMain.handle('connection-connect', async (_e, source: string, key: string) => {
+    if (typeof key !== 'string' || !key.trim()) return { ok: false, error: 'Paste the key first.' }
+    try {
+      await (await ds()).connectSource(source, key.trim())
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: (err as Error).message.split(key.trim()).join('…') }
+    }
+  })
+  ipcMain.handle('connection-disconnect', async (_e, source: string) => {
+    try {
+      await (await ds()).disconnectSource(source)
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: (err as Error).message }
+    }
+  })
+  ipcMain.handle('ticket', async (_e, ref: string, repo?: string) =>
+    (await ds()).ticket(ref, repo || undefined).catch((err: Error) => ({ kind: 'error' as const, message: err.message })))
+  // A ticket chip or a key page: only an https page on a host one of the connected sources says is its own.
+  ipcMain.handle('open-source-url', async (_e, url: unknown) => {
+    const hosts = (await (await ds()).connections().catch(() => [])).flatMap((c) => c.hosts)
+    if (!onHosts(url, hosts)) return false
+    await shell.openExternal(url as string)
+    return true
+  })
+  // PR chips and review links: GitHub pages only, opened in the person's default browser.
+  ipcMain.handle('open-github', async (_e, url: unknown) => {
+    if (!isGithubUrl(url)) return false
+    await shell.openExternal(url)
+    return true
+  })
+
+  // The browser pane (design.md section 16): the card's app, Claude's browser live, and every webview's rules.
+  // A card on another machine (section 13) goes through that machine's SSH connection: made when its app is first
+  // asked for, checked again when the Mac wakes.
+  // FLOW_APP_SSH_CONTROL: the connections' ControlPath, for tests (a stand-in ssh; never the person's ~/.ssh).
+  const ssh = new SshManager({ env: loginEnv, flow: getEngine()?.flow, controlPath: process.env.FLOW_APP_SSH_CONTROL || undefined })
+  const resolvers = new MachineResolvers(new LocalResolver(), ssh)
+  const previews = new Previews(ds, resolvers)
+  registerPreviewIpc(previews, streamed)
+  // Other machines (design.md section 13): the Machines page, New card's Runs on, the board's queued cards.
+  registerMachinesIpc(ds, streamed)
+  registerMocksIpc(ds, resolvers)
+  installWebviewRules()
+  // Every machine's cards as one (section 13): the boards list them all, each card's calls go to its own home, and
+  // each card's event cursor is kept in the user data folder. The machines are the registry's (`flow machines`);
+  // the demo data has none, except FLOW_APP_MACHINES (hosts, comma-separated) for tests with a stand-in ssh.
+  const homes = new Homes(own, { store: appCursorStore(app.getPath('userData')) })
+  const testHosts = process.env.FLOW_APP_MACHINES
+  merge = (base) => mergedSource(homes, base, {
+    hosts: async () => testHosts != null ? testHosts.split(',').map((h) => h.trim()).filter(Boolean)
+      : base.kind === 'service' ? (await machinesOf(base).list(false)).filter((m) => !m.this && m.host).map((m) => m.host!) : [],
+    remote: (host) => machineSource(host, ssh, getEngine()?.flow)
+  })
+  // After a sleep, and when a machine comes back: the connections woken, then every card's events since its cursor,
+  // to the windows (catchup.ts). The renderer refreshes what shows those cards.
+  const catchUp = new CatchUp(homes, ssh, (c) => {
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('caught-up', c)
+  })
+  powerMonitor.on('resume', () => void catchUp.resume())
+  app.on('before-quit', () => {
+    homes.flush()
+    previews.dispose()
+    ssh.dispose()
+  })
+
+  createWindow()
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+})
+
+/** The updater for this copy: electron-updater in a signed package, a stand-in in tests, or none (autoupdate.ts). */
+async function startUpdates(): Promise<AutoUpdate> {
+  const send = (v: unknown) => {
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('update-state', v)
+  }
+  const log = (message: string) => logError(logFile(), 'update', message)
+  const feed = __FLOW_UPDATE_TEST_ENV__ ? process.env.FLOW_APP_UPDATE_FEED : undefined
+  const fake = process.env.FLOW_APP_UPDATE_FAKE
+  // The .app folder: Contents/MacOS/Flow is the executable.
+  const bundle = join(app.getPath('exe'), '..', '..', '..')
+  const signed = app.isPackaged && !fake && !feed ? await developerIdSigned(bundle) : false
+  const off = updatesOff({ packaged: app.isPackaged, signed, feed, fake, env: process.env })
+  const updater: Updater | null = off ? null
+    : fake && !app.isPackaged ? new FakeUpdater(fake, () => (app.relaunch(), app.exit(0)), Number(process.env.FLOW_APP_UPDATE_FAKE_MS || 300))
+    : releases(log, feed)
+  const updates = new AutoUpdate({ updater, current: app.getVersion(), send, log,
+    firstMs: Number(process.env.FLOW_APP_UPDATE_FIRST_MS) || undefined })
+  updates.start()
+  return updates
+}
+
+/** electron-updater on the GitHub Releases in electron-builder.yml's `publish`, or on a test build's local feed. */
+function releases(log: (message: string) => void, feed: string | undefined): Updater {
+  // Only what went wrong goes to the log; a check that finds nothing says nothing.
+  autoUpdater.logger = { info: () => {}, debug: () => {}, warn: (m: unknown) => log(String(m)), error: (m: unknown) => log(String(m)) }
+  if (feed) autoUpdater.setFeedURL({ provider: 'generic', url: feed })
+  return autoUpdater
+}
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
