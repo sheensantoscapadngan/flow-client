@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { toAppState } from '../../src/shared/browser'
-import { offersTry, paneControl, startsOnTry, toTryLine, tryButton, trySuggestions } from '../../src/shared/tryit'
+import { offersTry, paneControl, startsByItself, startsOnTry, toTryLine, tryButton, trySuggestions } from '../../src/shared/tryit'
 import { ChatDemo, chatDraft, demoKind, DemoPending } from '../../src/main/fixtures-chat'
 import { REPLAN_OPENING } from '../../src/shared/replan'
 import type { StreamLine, TaskStatus } from '../../src/shared/types'
@@ -47,6 +47,24 @@ describe('Try it', () => {
     expect(startsOnTry('service')).toBe(true)
     expect(startsOnTry('job')).toBe(true)
     expect(startsOnTry('cli')).toBe(false)
+  })
+
+  it('starts the app of a review you started by itself, with no Run this PR to press', () => {
+    const app = (state: string, kind = 'web') => toAppState({ state, kind })
+    const yours = { runsItself: true, stoppedByYou: false, flowStarting: false }
+    expect(startsByItself({ ...yours, app: app('none') })).toBe(true)
+    expect(startsByItself({ ...yours, app: app('stopped') })).toBe(true)
+    expect(startsByItself({ ...yours, app: app('stopped', 'service') })).toBe(true)
+    // Already up or on its way, or a state that is a real blocker with its own words: no start of its own.
+    for (const state of ['starting', 'running', 'failed', 'no_setup', 'busy']) expect(startsByItself({ ...yours, app: app(state) })).toBe(false)
+    expect(startsByItself({ ...yours, app: null })).toBe(false)
+    // A CLI's terminal runs it.
+    expect(startsByItself({ ...yours, app: app('none', 'cli') })).toBe(false)
+    // A change's pane, an ended review, or a PR whose code Flow may not run yet (Run their code first) still asks.
+    expect(startsByItself({ ...yours, runsItself: false, app: app('none') })).toBe(false)
+    // You stopped it on this card: it waits for you. Flow's own test pass starting it: not a second start beside it.
+    expect(startsByItself({ ...yours, stoppedByYou: true, app: app('stopped') })).toBe(false)
+    expect(startsByItself({ ...yours, flowStarting: true, app: app('none') })).toBe(false)
   })
 
   it("suggests the profile's commands, then the commands the plan's scenarios name", () => {

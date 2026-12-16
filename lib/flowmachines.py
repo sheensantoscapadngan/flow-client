@@ -5,8 +5,8 @@ The registry is this machine plus every other machine flow knows: the hosts `flo
 `flow machine add` set up, and machine.json's "machines" list. For each, over one shared SSH connection:
 
   {id: "local" | host, host: null | host, name, this, source: this | sync | added | settings,
-   reachable, latency_ms, error, flow: {commit, bundled, dirty, ...} | null, doctor: {ok, failing} | null,
-   capacity: `flow capacity --json` | null, checked}
+   reachable, latency_ms, error, flow: {commit, bundled, dirty, ...} | null, flow_problem: missing | failed | null,
+   doctor: {ok, failing} | null, capacity: `flow capacity --json` | null, checked}
 
 Placement (`place`): a card runs on one machine, with all of its repositories. A machine is eligible when it is
 reachable, its flow has the routes this one's app uses (flowops.API_LEVEL; another commit is fine) and its doctor is
@@ -40,8 +40,12 @@ FOLLOW_COST = 10
 # with about as much room gets the card first. This Mac still takes it when it has clearly more room.
 THIS_MAC_COST = 20
 SEP = "@@flow-machines@@"
-# A non-login SSH session leaves out flow's and Homebrew's folders (as bin/flow's REMOTE_PATH says).
-REMOTE_PATH = 'PATH="$HOME/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH; '
+# A non-login SSH session leaves out flow's and Homebrew's folders (as bin/flow's REMOTE_PATH says). ~/flow/bin is
+# where the app's Set up and `flow machine update` put Flow: `flow` is found there when ~/bin/flow (install.sh's link)
+# is missing.
+REMOTE_PATH = 'PATH="$HOME/bin:$HOME/flow/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH; '
+# Printed instead of the version when there is no flow there at all.
+NO_FLOW = "@@flow-machines-no-flow@@"
 # Flow's own SSH key (~/.ssh/flow_ed25519): the app's Add a machine puts it on a machine it signed in to with a
 # password, so the person never sets up SSH by hand. The keys ssh tries by itself, which naming one on the command
 # line would stop it trying.
@@ -143,12 +147,20 @@ def last_line(text):
     return lines[-1][:300] if lines else ""
 
 
+def probe_command():
+    """What the probe runs there: flow's version, then `flow capacity --json`, or NO_FLOW when there is no flow."""
+    return ("command -v flow >/dev/null 2>&1 || { echo %s; exit 0; }; FLOW_NO_UPDATE_NOTICE=1; "
+            "export FLOW_NO_UPDATE_NOTICE; flow version --json; echo %s; flow capacity --json" % (NO_FLOW, SEP))
+
+
 def probe_remote(host, ssh, source="sync"):
     """One machine's entry: a fast check over the shared connection (which also opens it), then its version and
     `flow capacity --json` in one more call. `ssh` is the argv before the host (`ssh` and its shared-connection
-    options)."""
+    options). `flow_problem` says why a machine that answers gives no report, for the app's own words: "missing" (no
+    flow there) or "failed" (flow there did not answer)."""
     entry = {"id": host, "host": host, "name": host, "this": False, "source": source, "reachable": False,
-             "latency_ms": None, "error": None, "flow": None, "doctor": None, "capacity": None, "checked": now()}
+             "latency_ms": None, "error": None, "flow": None, "flow_problem": None, "doctor": None, "capacity": None,
+             "checked": now()}
     quick = list(ssh) + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=%d" % CONNECT_TIMEOUT]
     started = time.time()
     try:
@@ -162,10 +174,17 @@ def probe_remote(host, ssh, source="sync"):
         return entry
     entry.update(reachable=True, latency_ms=int(round((time.time() - started) * 1000)))
     try:
-        r = subprocess.run(quick + [host, remote_command("flow version --json; echo %s; flow capacity --json" % SEP)],
+        r = subprocess.run(quick + [host, remote_command(probe_command())],
                            capture_output=True, text=True, timeout=PROBE_TIMEOUT, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as e:
-        entry["error"] = "flow did not answer: %s" % e
+        entry.update(error="flow did not answer: %s" % e, flow_problem="failed")
+        return entry
+    if r.returncode == 255 and SEP not in r.stdout and NO_FLOW not in r.stdout:
+        # ssh itself failed this time (the connection dropped): that is not reaching it, whatever flow there is.
+        entry.update(reachable=False, error=last_line(r.stderr) or "ssh exited 255")
+        return entry
+    if NO_FLOW in r.stdout:
+        entry.update(error="flow is not installed there; run `flow machine add %s`" % host, flow_problem="missing")
         return entry
     version, _, report = r.stdout.partition(SEP)
     try:
@@ -175,8 +194,8 @@ def probe_remote(host, ssh, source="sync"):
     try:
         entry["capacity"] = json.loads(report)
     except ValueError:
-        entry["error"] = ("flow is not installed there; run `flow machine add %s`" % host if entry["flow"] is None
-                          else "flow capacity failed there: %s" % (last_line(r.stderr) or "no report"))
+        entry.update(flow_problem="failed", error="flow %s there: %s" % (
+            "did not answer" if entry["flow"] is None else "capacity failed", last_line(r.stderr) or "no report"))
         return entry
     cap = entry["capacity"]
     # Named by what the person typed (the ssh host they know it by), never by its own hostname, which on a cloud

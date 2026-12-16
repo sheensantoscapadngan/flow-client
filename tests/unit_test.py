@@ -1275,9 +1275,36 @@ def trust_test():
     check(v["allowed"] and v["by"] == "you" and v["authors"] == ["a"], "allowed once, it runs")
 
 
+def confirmation_due_test():
+    print("== a chat turn that has the findings confirmed first says so before it starts")
+    flow = load_flow()
+    flow.collect_candidates = lambda t: [{"id": "SEC-1", "title": "x"}]
+    root = TMP / "confirmation-due"
+    root.mkdir(parents=True, exist_ok=True)
+    flow.confirmation_cache = lambda t, candidates: root / "confirmed.md"
+    said = lambda: [json.loads(l) for l in run_out(lambda: flow.note_confirmation_due(None)).splitlines()]
+    lines = said()
+    check(len(lines) == 1 and lines[0]["type"] == "flow" and lines[0]["event"] == "warning"
+          and "Checking the review's findings" in lines[0]["message"], "a confirmation still to make: a line the chat shows")
+    (root / "confirmed.md").write_text("checks\n")
+    check(said() == [], "confirmed already: nothing to say")
+    flow.collect_candidates = lambda t: []
+    check(said() == [], "no findings: nothing to say")
+
+
+def run_out(fn):
+    out = io.StringIO()
+    real, sys.stdout = sys.stdout, out
+    try:
+        fn()
+    finally:
+        sys.stdout = real
+    return out.getvalue()
+
+
 try:
     for t in (attach_scenarios_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
-              project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, trust_test):
+              project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, trust_test, confirmation_due_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

@@ -21,6 +21,10 @@ its end. A streamed route (`flow machine add|update --json`) sends the same obje
 - `count` is a step's inner count: reviews (6 of 10) and the walkthrough's parts.
 - `estimate_s` is the step's usual length and `later_s` the steps after it, so `eta_s` is what is left of the whole
   command when the event was written.
+- `took` is how long each step took. A step whose work is a set of stages (the reviews, with the gate in a review;
+  the simplicity check) took as long as the latest run of those stages, from the first starting to the last
+  finishing, even when this command found them already done and passed the step in seconds. Only stages this
+  command ran count towards later estimates.
 - Times are local, without a zone, like every other event.
 
 The steps, by command:

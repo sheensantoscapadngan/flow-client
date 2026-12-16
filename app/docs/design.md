@@ -727,6 +727,13 @@ others. The logic is `shared/fleet.ts` and the load's words `shared/machines.ts`
 "Running here", the engine line last. Another machine's has Set up or Repair in its header, and Check
 again, Set up again and Forget in ⋯; a status panel with why it can't be reached (Details for what ssh said), what is
 wrong there, an older Flow with Update; then "Running here", each card with its stage and a mark when it is working.
+A machine that answers but has no Flow is not "Not reachable": its status is Needs setup, and its row says "Flow
+isn't on this machine yet." with Put Flow there (`flow machine update`, as Set up's Flow step); one whose Flow fails
+says "Flow isn't answering", with what it said under Details. The engine's own text, written for `flow machines` in
+a terminal, is never shown. Flow also does it by itself, once per machine and version, whenever the list comes: it puts
+Flow on a listed machine without one, and updates one on an older app's Flow (`shared/machines.ts` `autoFlow`); a
+machine on a newer app's or a checkout's Flow keeps its Update button, so two Macs never take turns replacing it.
+The probe finds Flow on `~/bin/flow` or, without that link, in `~/flow` where Set up puts it.
 
 **On the boards.** Each tile carries a small chip with the machine it runs on (the same icon and name as on
 Machines), "This Mac" included, so a glance says where every card is working (2026-12-15: it used to show only once
@@ -778,9 +785,10 @@ warning line in any agent's log ("this sign-in ends between A and B"), and a run
 words for a sign-in that no longer works (Claude's "Login expired · Please run /login", Codex's "Your access token
 could not be refreshed ..."; only the end of what the agent printed, only on a non-zero exit). What runs said is kept
 in `signins.json` in flow's state folder, with the sign-in it was about (Claude's end date, Codex's credentials
-file's time; the file is never read), so a new sign-in clears it, as does a later run that finishes fine. Doctor puts
-it on `signin.claude` / `signin.codex` as `signin: {state: ends_soon|expired, from, ends}`: ending soon stays ok,
-ended fails. `flow capacity`'s doctor summary carries it as `signins`, so every machine's shows in the list.
+file's time; the file is never read), so a new sign-in clears it (the first one too, after a run refused while there
+was none), as does a later run that finishes fine. Doctor puts it on `signin.claude` / `signin.codex` as
+`signin: {state: ends_soon|expired, from, ends}`: ending soon stays ok, ended fails. `flow capacity`'s doctor summary carries it as `signins`, so every machine's shows in the list. Setup's
+sign-in step is done only when doctor agrees with the CLI; when it doesn't, the step fails with doctor's words.
 
 - **One banner over the boards** (not per card) while any machine's sign-in ends within three days or has ended:
   "Claude's sign-in on This Mac ends by Dec 17." with **Sign in again**, which is setup's own sign-in in place (on
@@ -977,8 +985,8 @@ pane).
 - **All slots in use:** the pane says "All 3 slots are in use", lists the cards holding them, and gives a Stop
   button on each.
 
-The app starts with Start app or with a test pass, never just by opening a card. It keeps running until the
-card finishes or the user stops it.
+The app starts with Start app or with a test pass, never just by opening a card, except a review's (below). It keeps
+running until the card finishes or the user stops it.
 
 **Build cards.** The pane is available as soon as the worktree has code.
 - If the stack reloads code on its own, changes show up after each agent edit. If not, the pane shows a quiet
@@ -987,8 +995,12 @@ card finishes or the user stops it.
   attaches it to the composer, says so in the pane, and puts the cursor in the box, which asks what is wrong with it.
 
 **Review cards.**
-- Starting a review offers "Run this PR": a slot on the PR's head. After that the reviewer clicks through the
-  change.
+- Starting a review is the choice to try the PR (2026-12-16): its pane, open and the PR's app not
+  running, starts it on the PR's head by itself, with no "Run this PR" to press (`shared/tryit.ts startsByItself`).
+  "Run this PR" stays only after the person stopped the app on that card (remembered per card in the app until they
+  run it again), and nothing starts while Flow's own test pass is starting it. A PR whose author Flow does not trust
+  still waits for Run their code (section 6), and no setup, a failed start and every slot in use keep their own words.
+  After that the reviewer clicks through the change.
 - **Screenshot to a comment** attaches the screenshot to a review comment draft.
 
 **Test logins.** The credentials Flow used under the hood can be copied from this view. Build and review cards alike.
@@ -3100,6 +3112,13 @@ What one may do follows where the card is, worked out on each turn (`chat_powers
   begins (or carries on), so **Done discussing** checks its edits with the discussion's. Done discussing works when
   only a chat edited (no main discussion yet), and a chat can run the same check itself (`POST .../chats/<id>/done`).
 - **A review**: read-only, and it records nothing by itself.
+On a review, the main chat is read-only too (`flow discuss --turn`, `review_chat_turn`): it answers at once, also while
+the review runs, from what is there so far (the PR, its diff, the reports already written), and is told when the
+review is still running or has finished since. It takes only its own conversation's lock, never the review's, and owes
+no check. What the person settles is offered for the record after the turn, as from every conversation; editing
+someone else's PR is `flow discuss` in a terminal. No chat or thread starts a confirmation of the findings: they read
+the confirmations already made. Only a turn that may edit has the findings confirmed first, and its chat then shows a
+line saying so while it waits.
 A chat that moved from one to another between turns is told so on its next turn, with what it now needs. Each first
 turn says what the chat may and may not do, and that there can be several chats on the change.
 

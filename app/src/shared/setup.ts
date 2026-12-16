@@ -326,6 +326,8 @@ function remoteState(p: SetupProbe, r: RemoteFacts): SetupState {
     }
     if (r.packages) return { ...base, status: 'blocked', note: mac ? 'Needs the Command Line Tools first.' : 'Needs the system packages first.' }
     if (id === 'flow') {
+      // A Flow there whose doctor doesn't answer is not done: every step after it goes by that doctor.
+      if (r.flow !== 'missing' && !p.doctor && p.doctorError) return { ...base, status: 'todo', note: `Flow there didn't answer its check: ${p.doctorError}` }
       if (r.flow === 'same' && r.settings && green(list)) return { ...base, status: 'done', note: 'On the same version as this app.' }
       const what = r.flow === 'missing' ? "Puts this app's version of Flow there" : r.flow === 'other' ? "Puts this app's version of Flow there (it has another)" : 'Links Flow there'
       return { ...base, status: 'todo', note: `${what}${r.settings ? '' : `, and copies your settings from ${THIS_MACHINE}, keys and each app's env file included`}.` }

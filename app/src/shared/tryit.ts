@@ -69,6 +69,19 @@ export const TRY_TITLE: Record<SoftwareKind, string> = { web: 'Browser', cli: 'T
 /** Whether Try it starts the software when it is not running: everything but a CLI, which the terminal runs itself. */
 export const startsOnTry = (kind: SoftwareKind) => kind !== 'cli'
 
+/**
+ * Whether the pane starts the app by itself, with no Run this PR to press (2026-12-16): starting a review is the
+ * person's choice to try the PR, so its pane does not ask again. `runsItself`: a review card, not ended, whose PR's code
+ * Flow may run (lib/flowtrust.py: Run their code still comes first for an author it does not trust). Only an app that
+ * is not running (never started, or stopped by something else); never one the person stopped on this card
+ * (`stoppedByYou`, until they start it again), while Flow's own test pass is starting it (`flowStarting`), or a CLI,
+ * whose terminal runs it. A failed start, no setup and every slot in use keep their own words and buttons.
+ */
+export function startsByItself(o: { runsItself: boolean; app: AppState | null; stoppedByYou: boolean; flowStarting: boolean }): boolean {
+  if (!o.runsItself || !o.app || o.stoppedByYou || o.flowStarting) return false
+  return (o.app.state === 'none' || o.app.state === 'stopped') && startsOnTry(o.app.kind)
+}
+
 /** A backticked span from the plan that reads as a command to type: `./bin/acme --help`, `npm run cli -- list`. */
 function commandLike(span: string): boolean {
   const c = span.trim()

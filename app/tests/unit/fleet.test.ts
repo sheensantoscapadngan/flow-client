@@ -52,6 +52,11 @@ describe('what runs where', () => {
 describe('status', () => {
   it('another machine: not reachable, needs setup, N to fix, ready', () => {
     expect(remoteStatus(m({ reachable: false, capacity: null }))).toEqual({ words: 'Not reachable', tone: 'neutral', attention: true })
+    // One that answers is reachable, whatever is wrong with its Flow.
+    expect(remoteStatus(m({ capacity: null, flow_problem: 'missing', error: 'flow is not installed there; run `flow machine add inference-2`' })))
+      .toEqual({ words: 'Needs setup', tone: 'needs', attention: true })
+    expect(remoteStatus(m({ capacity: null, flow_problem: 'failed', error: 'flow did not answer there: boom' })))
+      .toEqual({ words: 'Flow isn’t answering', tone: 'failed', attention: true })
     expect(remoteStatus(m({ doctor: { ok: false, failing: ['signin.codex'] } }))).toMatchObject({ words: 'Needs setup', attention: true })
     expect(remoteStatus(m({ doctor: { ok: false, failing: ['docker.running', 'signin.codex'] } }))).toEqual({ words: '2 to fix', tone: 'failed', attention: true })
     expect(remoteStatus(m())).toEqual({ words: 'Ready', tone: 'ready', attention: false })

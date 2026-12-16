@@ -201,8 +201,88 @@ def ticker_test():
     t.end("done")
 
 
+def review_span_test():
+    print("== the reviews step took as long as the reviews ran, not as long as this command spent in it")
+    fp.TICK_S = 3600  # the tests poke by hand
+    d = TMP / "review-card"
+    shutil.rmtree(str(d), ignore_errors=True)
+    for sub in ("logs", "pending"):
+        (d / sub).mkdir(parents=True)
+    at = lambda clock, s: fp.stamp(clock.t + s)
+    kept = lambda: [(r["command"], r["phase"], r["s"]) for r in
+                    (json.loads(l) for l in fp.history_path().read_text().splitlines())] \
+        if fp.history_path().exists() else []
+
+    # A first review: a review not needed is marked skipped before the others start, while the walkthrough's agents
+    # already run beside them. That is not the reviews over.
+    history()
+    clock, events = Clock(), []
+    stages, procs = {}, [{"label": "doc-outline", "start": 1, "end": None}]
+    t = fp.Ticker("review", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append,
+                  repo="acme/shop", clock=clock)
+    clock.t += 4
+    stages["review-cross-repo"] = {"status": "done", "skipped": "not linked", "finished": at(clock, 0)}
+    t.poke()
+    check(events[-1]["step"] == 1, "a review marked skipped before the others start leaves it reviewing (step %s)"
+          % events[-1]["step"])
+    clock.t += 8
+    for name in ("review-bugs", "review-security", "review-impact", "gate"):
+        stages[name] = {"status": "running", "started": at(clock, 0)}
+    t.poke()
+    for name, s in (("review-bugs", 240), ("review-security", 400), ("gate", 300), ("review-impact", 539)):
+        stages[name] = dict(stages[name], status="done", finished=at(clock, s))
+    clock.t += 540
+    stages["test"] = {"status": "running", "started": at(clock, 0)}
+    t.poke()
+    check(events[-1]["step"] == 2 and events[-1]["took"] == [539],
+          "first review: Review it took from the first review starting to the last finishing (%r)" % events[-1]["took"])
+    check(kept() == [("review", "reviews", 539)], "and that is kept for later estimates (%r)" % kept())
+    t.end("stopped")
+
+    # Run again later: the reviews are current, so this command passes their step in seconds. It still took them
+    # as long as they ran, and those seconds are no estimate of a review.
+    history()
+    clock.t += 3600
+    events.clear()
+    stages["test"] = {"status": "failed", "started": at(clock, -3000)}
+    t = fp.Ticker("review", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append,
+                  repo="acme/shop", clock=clock)
+    clock.t += 5
+    stages["test"] = {"status": "running", "started": at(clock, 0)}
+    t.poke()
+    check(events[-1]["step"] == 2 and events[-1]["took"] == [539],
+          "a rerun that found the reviews done: Review it still took 539 s, not 5 (%r)" % events[-1]["took"])
+    check(kept() == [], "and the rerun's 5 s is not kept as how long reviews take (%r)" % kept())
+    t.end("stopped")
+
+    # A review that only ran one lane again later: the latest run is that lane's own.
+    stages["review-bugs"] = {"status": "done", "started": at(clock, 100), "finished": at(clock, 220)}
+    snap = fp.Snap(stages, [], None, clock.t, now=clock.t + 300)
+    check(snap.span("review-", "gate") == 120, "an earlier run of the other reviews is not part of the latest")
+    stages["review-bugs"] = {"status": "running", "started": at(clock, 100)}
+    snap = fp.Snap(stages, [], None, clock.t, now=clock.t + 300)
+    check(snap.span("review-") == 200, "one still running counts until now")
+    check(fp.Snap({}, [], None, clock.t).span("review-") is None, "no reviews: no span")
+
+    # A build resumed past its reviews: the step passed over took what they took, not no time.
+    history()
+    events.clear()
+    stages = {"implement": {"status": "done", "started": at(clock, -5000), "finished": at(clock, -4000)},
+              "gate": {"status": "done", "started": at(clock, -4000), "finished": at(clock, -3900)},
+              "review-bugs": {"status": "done", "started": at(clock, -3800), "finished": at(clock, -3500)},
+              "review-security": {"status": "done", "started": at(clock, -3800), "finished": at(clock, -3200)}}
+    t = fp.Ticker("run", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append, clock=clock)
+    clock.t += 10
+    stages["autofix"] = {"status": "running", "started": at(clock, 0)}
+    t.poke()
+    check(events[-1]["phase"] == "autofix" and events[-1]["took"][1:] == [100, 600],
+          "build resumed at the fixes: the simplicity check and Review it took what their stages did, not 0 (%r)"
+          % events[-1]["took"])
+    t.end("stopped")
+
+
 try:
-    for suite in (estimate_test, progress_test, judge_test, ticker_test):
+    for suite in (estimate_test, progress_test, judge_test, ticker_test, review_span_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

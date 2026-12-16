@@ -6996,6 +6996,11 @@ def cmd_discuss(t, args):
                   "this branch are included). Folder: %s" % own.dir)
             t = own
     t.require()
+    if t.kind == "review" and getattr(args, "done", False):
+        raise FlowError("a review's chat in the app edits nothing, so Done has nothing to check; to edit someone "
+                        "else's PR, run `flow discuss` in a terminal")
+    if t.kind == "review" and getattr(args, "turn", False):
+        return review_chat_turn(t, args)
     if not getattr(args, "done", False):
         refuse_while_replanning(t, "discussing the change")
     acquire_lock(t, "discuss")
@@ -7004,6 +7009,8 @@ def cmd_discuss(t, args):
         raise FlowError("run `flow review` first so the change is checked out and its context fetched")
     t.write_manifest()
     ensure_slot(t, reset=False, start=False)
+    if getattr(args, "turn", False):
+        note_confirmation_due(t)
     write_findings_file(t, collect_findings(t))
     left = [] if review else open_findings(t)
     fixes = [] if review else walk_fixes(t)
@@ -7015,9 +7022,6 @@ def cmd_discuss(t, args):
                  "Ask the user, in one line, what they want to talk through.")
     st = t.stage("discuss")
     begin_fix_check(t)
-    if review and (getattr(args, "turn", False) or getattr(args, "done", False)):
-        raise FlowError("from the app, a discussion works on your own branch's task for now; on someone else's PR run "
-                        "`flow discuss` in a terminal")
     if review:
         earlier = review_edits(t)
         start_hash = t.diff_hash()
@@ -7043,14 +7047,8 @@ def discuss_lines(t, review, left, fixes, notes):
     _, chapters = doc_paths(t)
     page = t.p("walkthrough.html")
     if review:
-        pr = t.state["review"].get("pr")
         mode = ("Mode: someone else's PR. Decisions are comment, ask, or drop; make a `change` only when the user "
-                "explicitly asks you to edit the code (see the skill's \"Someone else's PR\"). %s"
-                % ("The PR is %s by @%s. To check the worktree is at its current head, run `git fetch -q "
-                   "https://github.com/%s/%s.git pull/%d/head` and compare `git rev-parse FETCH_HEAD` with `git "
-                   "rev-parse HEAD`." % (pr["url"], pr.get("author") or "its author", pr["owner"], pr["repo"],
-                                         pr["number"]) if pr else
-                   "This branch has no PR on GitHub; its author is whoever owns branch %s." % t.branch))
+                "explicitly asks you to edit the code (see the skill's \"Someone else's PR\"). %s" % review_pr_line(t))
     else:
         mode = "Mode: the user's own branch. Decisions are change, note, or drop; make agreed changes yourself."
     extra = intent_lines(t) + [
@@ -7082,6 +7080,92 @@ def discuss_lines(t, review, left, fixes, notes):
     if notes.exists():
         lines.append("An earlier discussion exists: read the notes file, keep its points, and continue their numbering.")
     return lines
+
+
+def review_pr_line(t):
+    """Which PR a review is of, by whom, and how to check the worktree is at its head."""
+    pr = t.state["review"].get("pr")
+    if not pr:
+        return "This branch has no PR on GitHub; its author is whoever owns branch %s." % t.branch
+    return ("The PR is %s by @%s. To check the worktree is at its current head, run `git fetch -q "
+            "https://github.com/%s/%s.git pull/%d/head` and compare `git rev-parse FETCH_HEAD` with `git rev-parse "
+            "HEAD`." % (pr["url"], pr.get("author") or "its author", pr["owner"], pr["repo"], pr["number"]))
+
+
+REVIEW_CHAT_HEAD = ("The review's main chat: the user opened it in the Flow desktop app on a review of someone else's PR, "
+                    "to ask about the PR and talk through what they would raise with its author. Each of your replies "
+                    "ends the turn; they answer in the app.")
+REVIEW_CHAT_RAISE = ("When the user settles something to raise with the author, say it back in a line as they would "
+                     "put it: after your reply Flow offers it to them to record, and drafts the comment from it.")
+
+
+def review_running_line(t, holder):
+    """What a review chat's turn is told while a command holds the review (the review itself, mostly): answer from
+    what is there so far."""
+    written = [str(t.p(f)) for f in report_files(t) if t.p(f).exists()]
+    return ("The review is still running (`flow %s`): answer from what is there so far: the PR, its diff, and the "
+            "reports already written (%s). Say so when the answer could change once it finishes, and do not wait for "
+            "it." % (holder["command"], ", ".join(written) if written else "none yet"))
+
+
+def chat_findings(t):
+    """findings.md for a conversation that edits nothing, from the confirmations already made: a chat never starts
+    one (an agent, minutes, while the person waits on their message). Left alone while a command holds the card: a
+    running review writes its own."""
+    if not lock_holder(t, "run"):
+        write_findings_file(t, cached_findings(t))
+
+
+def note_confirmation_due(t):
+    """Before an app turn that has the review's findings confirmed first (an agent, minutes): a line the chat shows
+    while it waits, so the wait is not a blank spinner."""
+    candidates = collect_candidates(t)
+    if candidates and not confirmation_cache(t, candidates).exists():
+        print(json.dumps({"type": "flow", "event": "warning", "at": now(),
+                          "message": "Checking the review's findings against the code first. This can take a few "
+                                     "minutes."}), flush=True)
+
+
+def review_chat_turn(t, args):
+    """`flow discuss --turn` on a review of someone else's PR: one turn of the review's main chat. It answers at once
+    and reads only, also while the review runs: it takes its own conversation's lock and never the review's, starts no
+    confirmation of findings, and owes no check of edits, since it makes none. What the person settles is offered for
+    the record after the turn (skills/draft-record), as from every conversation on the card. Editing someone else's PR
+    is `flow discuss` in a terminal."""
+    global HEADLESS_SESSIONS
+    HEADLESS_SESSIONS = True
+    words = app_message(args)
+    attached = turn_attachments(t, args)
+    if not words and not attached:
+        raise FlowError("a discussion turn needs a message (--message)")
+    acquire_lock(t, "discuss")
+    running = lock_holder(t, "run")
+    if not running and not t.p("pr-context.md").exists():
+        raise FlowError("run `flow review` first so the change is checked out and its context fetched")
+    chat_findings(t)
+    st = t.stage("discuss")
+    first = not st.get("session_id") or args.new
+    if first:
+        st["session_id"] = str(uuid.uuid4())
+    was_running, st["review_running"] = st.get("review_running"), bool(running)
+    t.save()
+    said = words or ATTACHED_ONLY
+    if first:
+        prompt = "\n\n".join([REVIEW_CHAT_HEAD, review_pr_line(t)] + chat_context(t, "review")
+                             + [chat_rules(t, "review"), REVIEW_CHAT_RAISE]
+                             + ([review_running_line(t, running)] if running else []) + ["The user: " + said])
+    elif running:
+        prompt = review_running_line(t, running) + "\n\nThe user: " + said
+    elif was_running:
+        prompt = ("The review has finished since your last reply; its findings are in %s.\n\nThe user: %s"
+                  % (t.p("findings.md"), said))
+    else:
+        prompt = said
+    stream = TurnStream(t, "discuss", st["session_id"], sys.stdout)
+    code = run_turn(t, "discuss", st["session_id"], prompt, first, stream, shown=(words or None) if first else words,
+                    extra=EDITS_NOTHING, attachments=attached, files=main_chat_files(t))
+    stream.flow("result")
+    return 0 if code == 0 else 1
 
 
 def discuss_resume_message(t, left, fixes, words):
@@ -7588,7 +7672,7 @@ def cmd_thread(t, args):
             info["opened"] = (words or "")[:4000]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(info, indent=1) + "\n")
-    write_findings_file(t, collect_findings(t))
+    chat_findings(t)
     stream = TurnStream(t, "thread", info["session_id"])
     before = t.diff_hash(fresh=True)
     opening = item_thread_prompt(t, item) if item else record_thread_prompt(t, *entity) if entity \
@@ -7798,8 +7882,10 @@ def chat_turn(t, cid, args):
         ensure_slot(t, reset=False, start=False)
         # Every edit from here on is checked by Done discussing, with the discussion's.
         begin_fix_check(t)
-    if powers != "read":
+        note_confirmation_due(t)
         write_findings_file(t, collect_findings(t))
+    elif powers != "read":
+        chat_findings(t)
     first = not chat.get("session_id") or args.new
     if first:
         sid = str(uuid.uuid4())
@@ -15652,7 +15738,8 @@ prepare <host> [--data NAME,...] [--json]
 --json        (add) its progress as NDJSON lines, for the app: it asks for nothing, and names the sign-ins left to do.
 """
 
-REMOTE_PATH = 'PATH="$HOME/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH; '
+# ~/flow/bin: Flow where `flow machine update` puts it, for a machine without install.sh's ~/bin/flow link.
+REMOTE_PATH = 'PATH="$HOME/bin:$HOME/flow/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH; '
 
 
 def ssh_cmd(host):

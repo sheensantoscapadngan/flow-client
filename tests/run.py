@@ -4920,6 +4920,98 @@ def discuss_turn_test():
     check(left and left[0]["severity"] and left[0]["title"] and state["fix_check_report"]["findings"] == left,
           "what the check could not settle is reported in the done line and kept in state.json")
 
+
+def turn_prompts(e, kind):
+    """The prompts each turn of a kind of conversation got, as the stand-in Claude kept them; none yet is []."""
+    path = os.path.join(e.count, "%s-turn-prompts" % kind)
+    return [json.loads(l) for l in open(path)] if os.path.exists(path) else []
+
+
+def review_chat_test():
+    print("== review chat: a review's main chat and its other chats answer at once, reading only, also while it runs")
+    e = Env("review-chat")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\nb\nc\nd\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("a\nB\nc\nd\n")
+    e.commit("fix average")
+    e.git("checkout", "-q", "main")
+    release = os.path.join(TMP, "review-chat-release")
+    rv = subprocess.Popen([FLOW, "review", "https://github.com/acme/app/pull/7", "--no-triage", "--no-test", "--no-doc"],
+                          cwd=e.repo, env=dict(e.env, FAKE_SLOW="review-security", FAKE_SLOW_UNTIL=release,
+                                               FAKE_SLOW_SECS="300"),
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        review_chat_while_running(e, rv)
+    finally:
+        open(release, "w").close()
+        rv.wait(timeout=300)
+    check(rv.returncode == 0, "the review finishes")
+    turn = review_chat_turn(e)
+    confirmations = e.n("confirm-findings")
+    r = turn("discuss", "--turn", "--message", "anything else?")
+    prompts = turn_prompts(e, "discuss") or [{"resume": None, "prompt": ""}]
+    check(r.returncode == 0 and prompts[-1]["resume"] and "has finished since your last reply" in prompts[-1]["prompt"],
+          "once the review is done, the main chat is told it finished")
+    r = turn("discuss", "--turn", "--new", "--message", "start over")
+    prompts = turn_prompts(e, "discuss") or [{"resume": None, "prompt": ""}]
+    check(r.returncode == 0 and not prompts[-1]["resume"] and "still running" not in prompts[-1]["prompt"]
+          and "findings.md" in prompts[-1]["prompt"], "on an idle review a new main chat opens with its findings")
+    r = turn("chat", "--new", "--turn", "--message", "what did the reviews find?")
+    check(r.returncode == 0 and e.n("confirm-findings") == confirmations and not e.state("review-feature").get("fix_check"),
+          "on an idle review the chats answer without a confirmation or a check")
+    out = e.flow("discuss", "--done", expect=1)
+    check("edits nothing" in out, "Done is refused on a review's chat in the app")
+
+
+def review_chat_turn(e):
+    return lambda *a: subprocess.run([FLOW] + list(a), cwd=e.repo, env=e.env, capture_output=True, text=True,
+                                     timeout=120)
+
+
+def review_chat_while_running(e, rv):
+    """review_chat_test's turns while the review runs (held by its slow security review)."""
+    turn = review_chat_turn(e)
+    folder = os.path.join(e.work, "review-feature")
+    deadline, done = time.time() + 120, []
+    while time.time() < deadline and len(done) < 3:
+        try:
+            done = [k for k, v in e.state("review-feature")["stages"].items()
+                    if k.startswith("review-") and v.get("status") == "done"]
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.2)
+    check(len(done) >= 3 and rv.poll() is None, "some reviews are written while the security review still runs")
+    confirmations = e.n("confirm-findings")
+    r = turn("discuss", "--turn", "--message", "what does this PR change?")
+    lines = ndjson(r.stdout)
+    starts = flow_events(lines, "turn_start")
+    check(r.returncode == 0 and starts and starts[0]["text"] == "what does this PR change?"
+          and any(x.get("type") == "assistant" for x in lines), "the main chat answers while the review runs")
+    prompts = turn_prompts(e, "discuss") or [{"resume": None, "prompt": ""}]
+    check("The review is still running" in prompts[0]["prompt"] and "Do not edit any file" in prompts[0]["prompt"]
+          and e.state("review-feature")["review"]["pr"]["url"] in prompts[0]["prompt"]
+          and "discuss-change/SKILL.md" not in prompts[0]["prompt"],
+          "its first turn opens with the PR, the review chat's rules, and that the review is still running")
+    args = os.path.join(e.count, "discuss-turn-args")
+    check(os.path.exists(args) and "--disallowedTools" in open(args).read(), "the main chat on a review reads only")
+    r = turn("discuss", "--turn", "--message", "and the tests?")
+    prompts = turn_prompts(e, "discuss") or [{"resume": None, "prompt": ""}]
+    check(r.returncode == 0 and prompts[-1]["resume"] and "still running" in prompts[-1]["prompt"]
+          and prompts[-1]["prompt"].endswith("and the tests?"), "a second turn resumes it, still while the review runs")
+    r = turn("chat", "--new", "--turn", "--message", "is the rename safe?")
+    check(r.returncode == 0 and any(x.get("type") == "assistant" for x in ndjson(r.stdout)),
+          "another chat on the review answers while it runs")
+    state = e.state("review-feature")
+    check(e.n("confirm-findings") == confirmations, "no chat turn starts a confirmation of the findings")
+    check(not state.get("fix_check"), "no chat turn owes a check of edits")
+    check(rv.poll() is None and not os.path.exists(os.path.join(folder, "findings.md")),
+          "the review ran on undisturbed, its findings left for it to write")
+
+
 def thread_decide_test():
     print("== finding threads and decisions: talk one finding through, decide it with a button, and the fix is made")
     e = Env("thread-decide")
@@ -6546,7 +6638,7 @@ def update_base_multi_test():
           "Push sends each repository's update to its own PR")
 
 
-suites = (agents_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, discuss_turn_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (agents_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, e2e_test, show_test)
 selected = set(sys.argv[1:])

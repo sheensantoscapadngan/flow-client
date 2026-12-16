@@ -2,7 +2,7 @@
 // status in a word or two, and the boards' machine filter. How loaded a machine is: machines.ts capacityLine. No Node,
 // no DOM: unit-tested.
 import { isDone } from './done'
-import { machineAction, machineState, type MachineEntry } from './machines'
+import { flowProblem, machineAction, machineState, type MachineEntry } from './machines'
 import { need } from './health'
 import { active } from './progress'
 import type { DoctorItem, TaskSummary } from './types'
@@ -64,6 +64,10 @@ const READY: MachineStatus = { words: 'Ready', tone: 'ready', attention: false }
 /** Another machine's status: not reachable, needs setup (what Set up settles), N to fix, or ready. */
 export function remoteStatus(m: MachineEntry): MachineStatus {
   const state = machineState(m)
+  // One that answers without a report is reachable: it needs Flow there, or Flow there isn't answering.
+  if (state === 'away' && m.reachable) {
+    return flowProblem(m).kind === 'missing' ? { words: 'Needs setup', tone: 'needs', attention: true } : { words: 'Flow isn’t answering', tone: 'failed', attention: true }
+  }
   if (state === 'away') return { words: 'Not reachable', tone: 'neutral', attention: true }
   if (state === 'ready') return READY
   if (machineAction(m) === 'setup') return { words: 'Needs setup', tone: 'needs', attention: true }

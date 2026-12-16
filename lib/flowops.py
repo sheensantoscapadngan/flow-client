@@ -134,6 +134,9 @@ SIGN_IN_ARGV = {"gh": ["gh", "auth", "login", "--web", "-h", "github.com", "-p",
 
 SIGN_IN_STATUS = {"gh": ["gh", "auth", "status"], "claude": ["claude", "auth", "status"],
                   "codex": ["codex", "login", "status"]}
+# How long a sign-in's status command may take. One that hasn't answered by then is said as that, never as "not
+# signed in": the app's own check after a sign-in waits for it, and the two would disagree.
+SIGN_IN_TIMEOUT = 20
 
 
 def claude_signed_in(r):
@@ -219,11 +222,15 @@ def check_tools(report, ctx):
         if shutil.which(name):
             meta = {"id": "signin.%s" % name, "required": name == "gh" or name in used,
                     "action": {"kind": "signin", "step": name, "argv": SIGN_IN_ARGV[name]}}
-            status = run(SIGN_IN_STATUS[name], timeout=20)
+            status = run(SIGN_IN_STATUS[name], timeout=SIGN_IN_TIMEOUT)
             # How long it still holds (lib/flowsignin.py): ends soon, or ended though the CLI still says signed in.
             ends = flowsignin.view(name, flowsignin.claude_status(status) if name == "claude" else None,
                                    ctx.get("state_dir") or STATE_DIR) if name in flowsignin.TOOLS else None
-            if not signed_in(status):
+            if status.returncode == 124 and status.stderr == "timed out":
+                report.fail("tools", "`%s` did not answer within %d seconds, so flow can't tell whether %s is signed in"
+                            % (" ".join(SIGN_IN_STATUS[name]), SIGN_IN_TIMEOUT, name), fix, **meta)
+                ends = None
+            elif not signed_in(status):
                 report.fail("tools", "%s is not signed in" % name, fix, **meta)
             elif ends and ends["state"] == "expired":
                 report.fail("tools", flowsignin.words(name, ends), fix, **meta)

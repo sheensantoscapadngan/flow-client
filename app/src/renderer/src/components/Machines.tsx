@@ -6,8 +6,8 @@
 import { Check, ChevronDown, ChevronRight, Laptop, Server } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import {
-  addError, machineAction, machineName, machineState, names, olderFlow, problems, reachProblem, signInLines,
-  SIGN_INS, type MachineEntry, type SignInLine
+  addError, autoFlow, flowProblem, machineAction, machineName, machineState, names, olderFlow, problems, reachProblem,
+  signInLines, SIGN_INS, type MachineEntry, type SignInLine
 } from '../../../shared/machines'
 import {
   cardShort, LOCAL, machineIdOf, remoteStatus, workOn, type MachineOption, type MachineStatus, type MachineWork, type StatusTone
@@ -64,7 +64,60 @@ export async function reloadMachines(fresh = false): Promise<string | null> {
   if (!r.ok || !r.value) return r.error ?? "Couldn't list the machines."
   known = r.value
   for (const l of listeners) l(r.value)
+  fixFlow(r.value)
   return null
+}
+
+// Putting this app's Flow on a machine (`flow machine update`): by its Update or Put Flow there, or by Flow itself
+// (shared/machines.ts autoFlow) once per machine and version it runs, each time the list comes. One at a time per
+// machine; its page shows it wherever it was started.
+interface FlowRun { busy: boolean; progress: Working | null; error: string | null; running: string[] | null }
+const IDLE: FlowRun = { busy: false, progress: null, error: null, running: null }
+const flowRuns = new Map<string, FlowRun>()
+const runListeners = new Set<() => void>()
+const tried = new Set<string>()
+
+function setRun(host: string, run: FlowRun) {
+  flowRuns.set(host, run)
+  for (const l of runListeners) l()
+}
+
+/** Puts this app's Flow on `host`. Without `force` it stops while cards run there: from a button that asks first
+ * (`running`), and Flow's own try just leaves it to the button. */
+export async function updateFlow(host: string, force: boolean, auto = false): Promise<void> {
+  if (flowRuns.get(host)?.busy) return
+  setRun(host, { ...IDLE, busy: true })
+  const r = await flow().machines.update(host, force, (l) => {
+    if (l.event === 'progress') setRun(host, { ...(flowRuns.get(host) ?? IDLE), progress: toWorking(l) })
+  })
+  const running = r.ok && r.running?.length ? r.running : null
+  setRun(host, { ...IDLE, error: r.ok ? null : addError(r.error ?? 'It did not finish.').line, running: auto ? null : running })
+  if (r.ok && !running) await reloadMachines(true)
+}
+
+function fixFlow(list: MachineEntry[]) {
+  for (const m of list) {
+    const key = `${m.id} ${m.flow?.commit ?? ''}`
+    if (!autoFlow(m, list) || tried.has(key)) continue
+    tried.add(key)
+    void updateFlow(m.id, false, true)
+  }
+}
+
+/** Each machine's run, kept current. */
+function useFlowRuns(): (host: string) => FlowRun {
+  const [, render] = useState(0)
+  useEffect(() => {
+    const l = () => render((n) => n + 1)
+    runListeners.add(l)
+    return () => void runListeners.delete(l)
+  }, [])
+  return (host) => flowRuns.get(host) ?? IDLE
+}
+
+function useFlowRun(host: string): [FlowRun, () => void] {
+  const runOf = useFlowRuns()
+  return [runOf(host), () => setRun(host, { ...runOf(host), running: null })]
 }
 
 /** Whether other machines are known: the page is then "Machines", and New card offers where to run. */
@@ -73,6 +126,7 @@ export function useHasOtherMachines(): boolean {
   return (list ?? []).some((m) => !m.this)
 }
 
+const UPDATING: MachineStatus = { words: 'Updating Flow…', tone: 'neutral', attention: false }
 const STATE_TONE: Record<StatusTone, Tone> = { ready: 'ready', needs: 'needs', failed: 'failed', neutral: 'neutral' }
 
 /** This Mac when the registry lists nothing (a Flow without the machine routes, or only this Mac). */
@@ -96,6 +150,7 @@ export function MachineList({ list, error, local, localAction, tasks, onOpen, on
   onSetUp: (host: string) => void
 }) {
   const [, reload] = useMachines()
+  const runOf = useFlowRuns()
   if (!list && !error) return <Skeleton className="mb-4 h-24" />
   const shown = list?.length ? list : [THIS_MAC]
   return (
@@ -103,7 +158,7 @@ export function MachineList({ list, error, local, localAction, tasks, onOpen, on
       {error && <Banner className="mb-2">{error}</Banner>}
       <div className="divide-y divide-border overflow-hidden rounded-[10px] border border-border bg-surface">
         {shown.map((m) => {
-          const status = m.this ? local : remoteStatus(m)
+          const status = m.this ? local : runOf(m.id).busy ? UPDATING : remoteStatus(m)
           const work = workOn(m, tasks)
           const action = machineAction(m)
           const wrong = m.this ? [] : problems(m)
@@ -192,40 +247,36 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
   const [forgetError, setForgetError] = useState<string | null>(null)
   const [details, setDetails] = useState(false)
   const [trying, setTrying] = useState(false)
-  const [updating, setUpdating] = useState(false)
-  // The update's own progress lines (the shape every long command uses), shown inside its button.
-  const [updateProgress, setUpdateProgress] = useState<Working | null>(null)
-  const [updateError, setUpdateError] = useState<string | null>(null)
-  const [busyThere, setBusyThere] = useState<string[] | null>(null)
+  // Update (or Put Flow there): onto this app's Flow, its progress lines inside its button. With cards running there
+  // it asks first (`running`), and goes ahead only when confirmed.
+  const [run, clearRunning] = useFlowRun(m.id)
+  const { busy: updating, progress: updateProgress, error: updateError, running: busyThere } = run
+  const update = (force: boolean) => updateFlow(m.id, force)
   const name = machineName(m)
   const state = machineState(m)
   const status = remoteStatus(m)
   const away = !m.reachable ? reachProblem(m) : null
+  // It answers without a report: Flow isn't there (its row puts it there), or isn't answering (Set up checks it).
+  const noFlow = !away && !m.capacity ? flowProblem(m) : null
   const wrong = away ? [] : problems(m)
   const work = workOn(m, tasks)
   const checks = health(remoteChecks(m))
-  // Update: onto this app's Flow. With cards running there it asks first, and goes ahead only when confirmed.
-  const update = async (force: boolean) => {
-    setUpdating(true)
-    setUpdateError(null)
-    setUpdateProgress(null)
-    const r = await flow().machines.update(m.id, force, (l) => {
-      if (l.event === 'progress') setUpdateProgress(toWorking(l))
-    })
-    setUpdating(false)
-    setUpdateProgress(null)
-    if (!r.ok) setUpdateError(addError(r.error ?? 'It did not finish.').line)
-    else if (r.running?.length) setBusyThere(r.running)
-    else await reload(true)
-  }
+  const updateButton = (label: string) => (
+    <Button size="sm" loading={updating && !updateProgress} disabled={updating} onClick={() => void update(false)}
+      className={updating && updateProgress ? 'relative overflow-hidden' : undefined} data-testid="machine-update">
+      {updating ? 'Updating' : label}
+      {updating && updateProgress && <ButtonProgress w={updateProgress} />}
+    </Button>
+  )
   const tryAgain = async () => {
     setTrying(true)
     await reload(true).finally(() => setTrying(false))
   }
-  const action = machineAction(m)
+  // Flow missing there has its own button, on its row: the top bar's Set up moves to ⋯.
+  const action = noFlow?.kind === 'missing' ? null : machineAction(m)
   const more = [
     { label: trying ? 'Checking…' : state === 'away' ? 'Try again' : 'Check again', onSelect: () => void (!trying && tryAgain()), testid: 'machine-retry' },
-    ...(action !== 'setup' ? [{ label: 'Set up again', onSelect: () => onSetUp(m.id), testid: 'machine-setup-again' }] : []),
+    ...(action !== 'setup' ? [{ label: noFlow ? 'Set up' : 'Set up again', onSelect: () => onSetUp(m.id), testid: 'machine-setup-again' }] : []),
     // One listed in machine.json's "machines" is taken out there, not here.
     ...(m.source !== 'settings' ? [{ label: 'Forget machine', onSelect: () => setForgetting(true), testid: 'machine-forget' }] : [])
   ]
@@ -241,7 +292,8 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
         <MoreMenu label={`More for ${name}`} items={more} />
       </PageHeader>
       {forgetError && <Banner className="mb-3">{forgetError}</Banner>}
-      <MachineHead local={false} name={name} tone={trying ? 'neutral' : status.tone} status={trying ? 'Checking…' : status.words}
+      <MachineHead local={false} name={name} tone={trying || updating ? 'neutral' : status.tone}
+        status={trying ? 'Checking…' : updating ? UPDATING.words : status.words}
         facts={machineFacts(m)} />
       {/* The same checks panel as This Mac's: what needs the person, each a row with what fixes it, then the rest. The
           one thing to do for the whole machine (Set up, Repair) is in the top bar. */}
@@ -262,7 +314,23 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
               </span>
             </ProblemRow>
           )}
-          {!away && !m.capacity && <ProblemRow tone="failed" id="flow"><span className="min-w-0 flex-1">{wrong[0]}</span></ProblemRow>}
+          {noFlow && (
+            <ProblemRow tone={noFlow.kind === 'missing' ? 'needs' : 'failed'} id="flow"
+              action={noFlow.kind === 'missing' && updateButton('Put Flow there')}>
+              <span className="min-w-0 flex-1" data-testid="machine-flow" data-problem={noFlow.kind}>
+                <span>{updating && noFlow.kind === 'missing' ? `Putting Flow on ${name}…` : noFlow.line}</span>
+                {noFlow.details && (
+                  <button type="button" aria-expanded={details} onClick={() => setDetails((d) => !d)}
+                    className="ml-1.5 cursor-pointer rounded px-0.5 text-muted underline decoration-border-strong underline-offset-2 outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60"
+                    data-testid="machine-details">Details</button>
+                )}
+                {details && noFlow.details && (
+                  <code className="mt-1 block rounded bg-surface-2 px-2 py-1 font-mono text-[11px] break-words select-text" data-testid="machine-details-text">{noFlow.details}</code>
+                )}
+                {updateError && <span className="block text-[12px] text-failed" data-testid="machine-update-error">{updateError}</span>}
+              </span>
+            </ProblemRow>
+          )}
           {checks.problems.map((d) => {
             const end = endOf(d)
             return (
@@ -276,14 +344,7 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
             )
           })}
           {olderFlow(m, list) && (
-            <ProblemRow tone="needs" id="flow.version"
-              action={
-                <Button size="sm" loading={updating && !updateProgress} disabled={updating} onClick={() => void update(false)}
-                  className={updating && updateProgress ? 'relative overflow-hidden' : undefined} data-testid="machine-update">
-                  {updating ? 'Updating' : 'Update'}
-                  {updating && updateProgress && <ButtonProgress w={updateProgress} />}
-                </Button>
-              }>
+            <ProblemRow tone="needs" id="flow.version" action={updateButton('Update')}>
               <span className="min-w-0 flex-1" data-testid="machine-older">
                 <span className="font-medium">Flow</span>
                 <span className="text-muted"><span aria-hidden className="text-faint"> · </span>Not the same version as on {thisMachine}.</span>
@@ -299,9 +360,9 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
       {(m.reachable || work.builds.length + work.reviews.length > 0) && <RunningHere work={work} capacity={m.reachable ? m.capacity : null} onOpenCard={onOpenCard} />}
       {busyThere && (
         <Confirm title={`Update Flow on ${name} now?`} action="Update anyway" testid="update-confirm"
-          onCancel={() => setBusyThere(null)}
+          onCancel={clearRunning}
           onConfirm={() => {
-            setBusyThere(null)
+            clearRunning()
             void update(true)
           }}>
           {busyThere.length === 1

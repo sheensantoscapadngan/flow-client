@@ -624,6 +624,20 @@ def doctor_data_test():
           and gh["action"]["argv"][:3] == ["gh", "auth", "login"] and gh["fix"] == "gh auth login",
           "a missing sign-in offers the sign-in command, and keeps its fix text")
     check(items.get("git.identity", {}).get("required") is True, "the git identity is its own required item")
+    # A status command that doesn't answer in time: flow can't tell, and says that, not "not signed in".
+    real_run = flowops.run
+    flowops.run = lambda args, **kw: (subprocess.CompletedProcess(args, 124, "", "timed out") if args[:3] == ["gh", "auth", "status"]
+                                      else real_run(args, **kw))
+    os.environ["PATH"] = str(fake)
+    try:
+        r = flowops.Report()
+        flowops.check_tools(r, ctx(TMP / "cfg"))
+    finally:
+        os.environ["PATH"] = saved
+        flowops.run = real_run
+    gh = {i["id"]: i for i in r.items}.get("signin.gh", {})
+    check(gh.get("level") == "fail" and "did not answer within 20 seconds" in gh["message"]
+          and "not signed in" not in gh["message"], "a sign-in check that times out says so, not that you are signed out")
     report = flowops.doctor(ctx(TMP / "nothing-here"), fetch=False)
     ids = [i["id"] for i in report.items]
     kinds = {"install", "signin", "command", "form", "open"}
@@ -996,6 +1010,20 @@ def signin_words_test():
               and fs.view("codex", None, state)["state"] == "expired", "a refused Codex run is a Codex sign-in that ended")
         os.utime(str(TMP / "codex-home" / "auth.json"), (2000, 2000))
         check(fs.view("codex", None, state) is None, "until Codex's credentials file changes: a new sign-in")
+        # A machine whose Codex was never signed in: a run there is refused ("Not logged in"), then the person signs in
+        # from Set up. That sign-in is the first, not the one the refusal was about.
+        never = TMP / "signin-never"
+        (TMP / "codex-home" / "auth.json").unlink()
+        log.write_text("--- output ---\nNot logged in. Run `codex login` or set CODEX_API_KEY.\n")
+        check(fs.observe(never, [fs.read_run("codex", log, 1)]) == ["codex"]
+              and fs.view("codex", None, never)["state"] == "expired", "a run refused before any Codex sign-in holds")
+        (TMP / "codex-home" / "auth.json").write_text("{}")
+        check(fs.view("codex", None, never) is None, "and is over once Codex is signed in there")
+        log.write_text("--- output ---\nNot logged in · Please run /login\n")
+        fs.observe(never, [fs.read_run("claude", log, 1)], claude_mark=None)
+        check(fs.view("claude", {"loggedIn": False, "loginExpiresAt": None}, never)["state"] == "expired"
+              and fs.view("claude", {"loggedIn": True, "loginExpiresAt": "2099-06-01T00:00:00Z"}, never) is None,
+              "the same for Claude: a refusal from before its first sign-in is over once it has one")
     finally:
         os.environ.pop("CODEX_HOME")
     now = datetime(2026, 12, 14, 10, tzinfo=timezone.utc)

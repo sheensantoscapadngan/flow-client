@@ -79,6 +79,10 @@ for name in ("gh", "claude", "codex"):
     if shutil.which(name):
         meta = {"id": "signin." + name, "required": True, "action": {"kind": "signin", "step": name, "argv": argv[name]}}
         add("ok" if on("signin." + name) else "fail", "tools", name + (" is signed in" if on("signin." + name) else " is not signed in"), **meta)
+        if on("signin." + name) and on("refused." + name):
+            # A run there was refused and flow still holds to it, though the CLI says it is signed in.
+            items[-1].update(level="fail", message="%s's sign-in has ended (its last run was refused)" % name, action=meta["action"],
+                             signin={"state": "expired", "from": None, "ends": None, "source": "run"})
 if shutil.which("docker"):
     if on("docker.running"):
         add("ok", "docker", "Docker Engine, 15.6 GB memory", id="docker.running", required=True)

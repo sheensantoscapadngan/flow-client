@@ -158,6 +158,24 @@ describe('flow\'s own lines', () => {
       'bad:flow stopped: flow: the plan is locked'
     ])
   })
+  it('says why a turn waits before it starts, on the same turn, and why one that never started failed', () => {
+    const waiting = { type: 'flow', event: 'warning', message: "Checking the review's findings against the code first. This can take a few minutes." }
+    const [t] = toChat([
+      { type: 'user_message', text: 'rename the helper' },
+      waiting,
+      { type: 'flow', event: 'turn_start', text: 'rename the helper' },
+      { type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: 'Renamed.' }] } },
+      { type: 'flow', event: 'turn_end', code: 0 }
+    ])
+    expect([t.user?.text, t.state, answerText(t)]).toEqual(['rename the helper', 'done', 'Renamed.'])
+    expect(t.notes).toMatchObject([{ kind: 'status', tone: 'info', text: waiting.message }])
+    const [failed] = toChat([
+      { type: 'user_message', text: 'rename the helper' },
+      waiting,
+      { type: 'flow', event: 'exit', code: 1, error: 'flow: code or reports changed during confirmation; rerun' }
+    ])
+    expect([failed.state, failed.error]).toEqual(['failed', 'flow stopped: flow: code or reports changed during confirmation; rerun'])
+  })
   it('opens a turn without words for the first planning turn, with the card made before it', () => {
     const turns = toChat([
       { type: 'flow', event: 'card_created', branch: 'eng-1' },

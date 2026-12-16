@@ -76,23 +76,17 @@ export function readProbe(host: string, out: string, ourCommit: string | null): 
   let flow: RemoteFacts['flow'] = 'missing'
   if (version && version !== 'missing') {
     let theirs: string | null = null
+    let known = true
     try {
       theirs = (JSON.parse(version.split('\n').pop() ?? '') as { commit?: string }).commit ?? null
     } catch {
-      // an older flow without version --json: it is there, its version unknown
+      // An older flow without version --json, or one that doesn't run: it is there, and not this app's.
+      known = false
     }
-    flow = theirs && ourCommit && theirs !== ourCommit ? 'other' : 'same'
+    flow = !known || (theirs && ourCommit && theirs !== ourCommit) ? 'other' : 'same'
   }
-  let items: DoctorItem[] | null = null
-  let doctorError: string | null = null
-  if (flow !== 'missing') {
-    try {
-      const parsed = JSON.parse(doctor.slice(doctor.indexOf('[')))
-      if (Array.isArray(parsed)) items = parsed
-    } catch {
-      doctorError = lastLine(stripAnsi(doctor)) ?? 'it printed nothing'
-    }
-  }
+  const items = flow === 'missing' ? null : doctorJson(doctor)
+  const doctorError = flow === 'missing' || items ? null : lastLine(stripAnsi(doctor)) ?? 'it printed nothing'
   return {
     facts: {
       host, os,
@@ -107,6 +101,24 @@ export function readProbe(host: string, out: string, ourCommit: string | null): 
     doctor: items,
     doctorError
   }
+}
+
+/** Doctor's JSON array from what it printed with its stderr (2>&1): a warning before or after it is not part of it.
+ * Its array starts a line of its own; the first such line that parses, to the end or to its last `]` line, is it. */
+export function doctorJson(text: string): DoctorItem[] | null {
+  const end = text.lastIndexOf('\n]')
+  for (const m of text.matchAll(/^\[/gm)) {
+    for (const body of [text.slice(m.index), end > m.index ? text.slice(m.index, end + 2) : null]) {
+      if (body === null) continue
+      try {
+        const parsed = JSON.parse(body)
+        if (Array.isArray(parsed)) return parsed
+      } catch {
+        // not this one
+      }
+    }
+  }
+  return null
 }
 
 /** This Mac's private folder has settings to send (its config.json). */

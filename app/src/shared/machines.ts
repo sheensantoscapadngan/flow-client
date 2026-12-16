@@ -25,8 +25,11 @@ export interface MachineEntry {
   reachable: boolean
   latency_ms: number | null
   error: string | null
-  /** The Flow it runs: its commit, and the level of the routes it has for the app (flowops.API_LEVEL). */
-  flow?: { commit?: string | null; bundled?: boolean; api?: number } | null
+  /** The Flow it runs: its commit, the app version it came with (a copy from the app), and the level of the routes it
+   * has for the app (flowops.API_LEVEL). */
+  flow?: { commit?: string | null; bundled?: boolean; app_version?: string | null; api?: number } | null
+  /** Why a machine that answers gives no report: no Flow there, or Flow there didn't answer (`error` has its last line). */
+  flow_problem?: 'missing' | 'failed' | null
   /** `signins`: Claude's and Codex's sign-ins there that end soon or have ended (lib/flowsignin.py). */
   doctor: { ok: boolean; failing: string[]; signins?: Partial<Record<'claude' | 'codex' | 'gemini', SignInEnd>> } | null
   capacity: Capacity | null
@@ -272,8 +275,47 @@ export function olderFlow(m: MachineEntry, list: MachineEntry[]): boolean {
 /** What is wrong with a machine, in plain lines; nothing when it is fine. */
 export function problems(m: MachineEntry): string[] {
   if (!m.reachable) return [reachProblem(m).line]
-  if (!m.capacity) return [m.error ?? "Flow didn't answer there."]
+  if (!m.capacity) return [flowProblem(m).line]
   return (m.doctor?.failing ?? []).map(checkWords)
+}
+
+/**
+ * Why a machine that answers gives no report, in the app's words: Flow isn't there yet (`missing`: Flow puts it there
+ * by itself, autoFlow), or it is there and didn't answer (`failed`; what it said goes under Details). Never the
+ * engine's own text, which names commands for the terminal.
+ */
+export function flowProblem(m: Pick<MachineEntry, 'flow_problem' | 'error'>): { kind: 'missing' | 'failed'; line: string; details: string | null } {
+  const kind = m.flow_problem ?? (/^flow is not installed/i.test(m.error ?? '') ? 'missing' : 'failed')
+  if (kind === 'missing') return { kind, line: 'Flow isn’t on this machine yet.', details: null }
+  return { kind, line: 'Flow is on this machine but didn’t answer.', details: m.error?.trim() || null }
+}
+
+/** -1, 0 or 1 for two app versions ("0.3.0"); null when either isn't one. */
+export function compareVersions(a: string | null | undefined, b: string | null | undefined): number | null {
+  const parse = (v: string | null | undefined) => (v && /^\d+(\.\d+)*$/.test(v) ? v.split('.').map(Number) : null)
+  const x = parse(a)
+  const y = parse(b)
+  if (!x || !y) return null
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0)
+    if (d) return d < 0 ? -1 : 1
+  }
+  return 0
+}
+
+/**
+ * What Flow does about a machine's Flow by itself, without asking (design.md section 13): puts this app's Flow on a
+ * machine on the list that answers but has none (`put`), or updates one whose Flow came with an older app than this
+ * one (`update`). Both are `flow machine update`, which keeps the machine's settings and cards and stops when cards
+ * are running there. A machine on another Flow that isn't known to be older (a newer app's, or a checkout's) is left
+ * to its Update button, so two Macs on different versions never take turns replacing it.
+ */
+export function autoFlow(m: MachineEntry, list: MachineEntry[]): 'put' | 'update' | null {
+  if (m.this || !m.reachable) return null
+  if (!m.capacity && flowProblem(m).kind === 'missing') return 'put'
+  const here = list.find((x) => x.this)?.flow
+  if (!olderFlow(m, list) || !m.flow?.bundled || !here?.bundled) return null
+  return compareVersions(m.flow.app_version, here.app_version) === -1 ? 'update' : null
 }
 
 // The sign-ins the doctor checks on every machine, and the command it names for each (flowops.SIGN_INS). The app
@@ -339,7 +381,8 @@ export function plainWhyNot(text: string): string {
   if (/^not reachable/i.test(t)) return "Can't reach it"
   if (/^flow on .+ is too old for this app/i.test(t)) return 'Its Flow is too old for this app: update it'
   if ((m = t.match(/^flow doctor fails on [^:]+: (.+)$/))) return `Needs fixing: ${m[1].split(/,\s*/).map(checkWords).join(', ')}`
-  if (/^flow (is not installed|capacity|did not answer)/i.test(t)) return "Flow isn't answering there"
+  if (/^flow is not installed/i.test(t)) return "Flow isn't on it yet"
+  if (/^flow (capacity|did not answer)/i.test(t)) return "Flow isn't answering there"
   if (/attachments are on this (Mac|computer)/.test(t)) return `Its files are on ${thisMachine}`
   if ((m = t.match(/^(.+?) is a checkout with no GitHub origin/))) return `Only ${thisMachine} has ${m[1].split('/').pop()}`
   if ((m = t.match(/^No machine can run it/))) return 'No machine can run it'

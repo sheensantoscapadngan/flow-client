@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { GITHUB_DEVICE, parseLogin, setupState, SIGN_IN_STATUS, signedIn, stripAnsi, type SetupLine, type SetupProbe, type SetupState, type SetupStepId } from '../shared/setup'
+import { GITHUB_DEVICE, isGreen, parseLogin, setupState, SIGN_IN_STATUS, signedIn, stripAnsi, type SetupLine, type SetupProbe, type SetupState, type SetupStepId } from '../shared/setup'
 import type { DoctorAction, DoctorItem } from '../shared/types'
 import { terminalCheckout } from './engine'
 import { installedBins, loginEnv } from './flow'
@@ -387,7 +387,14 @@ export class SetupRunner {
     // The tool can end without the sign-in holding (its keyring, a second question it asked): checked here, the way
     // flow doctor checks it, so the step says why instead of coming back as if nothing happened.
     const status = await this.exec(SIGN_IN_STATUS[step])
-    if (signedIn(step, status.code, status.out)) return { ok: true }
+    if (signedIn(step, status.code, status.out)) {
+      // The checklist goes by flow doctor, which can still disagree (a run there refused before this sign-in, a
+      // check that didn't answer in time): then the step says what doctor says, instead of coming back undone.
+      const left = setupState(await this.probe(true)).steps.find((s) => s.id === step)?.items.find((d) => d.id?.startsWith('signin.') && !isGreen(d))
+      if (!left) return { ok: true }
+      log(`flow doctor: ${left.message}\n`)
+      return { ok: false, error: `${SIGN_IN_NAME[step]} says you are signed in, but Flow's check still says: "${left.message}". See Details, then try again.` }
+    }
     log(status.out)
     const said = stripAnsi(status.out).split('\n').map((l) => l.trim()).filter(Boolean).pop()
     return { ok: false, error: `${SIGN_IN_NAME[step]}'s sign-in ended, but it still says you are not signed in${said ? `: "${said.slice(0, 160)}"` : ''}. See Details, then try again.` }

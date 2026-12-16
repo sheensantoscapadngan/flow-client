@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  addError, addProgress, capacityLine, checkWords, CPU_HIGH, loadMeters, MEMORY_LOW, slotsLine, machineAction, machineName, machineState, placementRepos, plainWhyNot,
+  addError, addProgress, autoFlow, capacityLine, compareVersions, flowProblem, checkWords, CPU_HIGH, loadMeters, MEMORY_LOW, slotsLine, machineAction, machineName, machineState, placementRepos, plainWhyNot,
   names, olderFlow, problems, repairMachine, repairStage, repairTask, signIn, signInLines, reachProblem, roomDetails, runsOnLabel, placeLine, followingLine, toMachines, toPlacement, toQueue, waiting, waitsFor, type MachineEntry,
   type Placement
 } from '../../src/shared/machines'
@@ -116,6 +116,42 @@ describe('the registry', () => {
     expect(olderFlow({ ...older, reachable: false }, list)).toBe(false)
     expect(olderFlow(older, [{ ...here, flow: null }, older])).toBe(false)
     expect(plainWhyNot('flow on box is too old for this app; run `flow machine update box`')).toBe('Its Flow is too old for this app: update it')
+  })
+
+  it('says a machine that answers without Flow needs it, in its own words, never a command to run', () => {
+    // What the engine says for the terminal (`flow machines`), and the app's words for it.
+    const bare = m({ id: 'build-box', capacity: null, doctor: null, flow: null, flow_problem: 'missing',
+      error: 'flow is not installed there; run `flow machine add build-box`' })
+    expect(problems(bare)).toEqual(['Flow isn’t on this machine yet.'])
+    expect(problems(bare).join(' ')).not.toMatch(/`|flow machine/)
+    expect(flowProblem(bare)).toEqual({ kind: 'missing', line: 'Flow isn’t on this machine yet.', details: null })
+    const broken = m({ capacity: null, flow_problem: 'failed', error: 'flow did not answer there: ImportError: boom' })
+    expect(problems(broken)).toEqual(['Flow is on this machine but didn’t answer.'])
+    expect(flowProblem(broken).details).toBe('flow did not answer there: ImportError: boom')
+    // From an engine before flow_problem, its words still read as missing.
+    expect(flowProblem({ error: 'flow is not installed there; run `flow machine add x`' }).kind).toBe('missing')
+    expect(plainWhyNot('flow is not installed there; run `flow machine add build-box`')).toBe("Flow isn't on it yet")
+    expect(plainWhyNot('flow did not answer there: boom')).toBe("Flow isn't answering there")
+  })
+
+  it('puts Flow on a machine by itself where that is safe: none there, or one from an older app', () => {
+    const here = m({ id: 'local', this: true, flow: { commit: 'a'.repeat(40), bundled: true, app_version: '0.3.0' } })
+    const flowOf = (commit: string, app_version: string | null, bundled = true) => ({ flow: { commit: commit.repeat(40), bundled, app_version } })
+    const list = (x: MachineEntry) => [here, x]
+    const bare = m({ capacity: null, flow: null, flow_problem: 'missing' })
+    expect(autoFlow(bare, list(bare))).toBe('put')
+    expect(autoFlow({ ...bare, reachable: false }, list(bare))).toBeNull()
+    expect(autoFlow({ ...bare, flow_problem: 'failed' }, list(bare))).toBeNull()
+    const older = m(flowOf('b', '0.2.1'))
+    expect(autoFlow(older, list(older))).toBe('update')
+    // A newer app's Flow, or a checkout's, or the same: left to the person's Update, so two Macs never take turns.
+    for (const x of [m(flowOf('b', '0.4.0')), m(flowOf('b', null, false)), m(flowOf('a', '0.3.0')), m(flowOf('b', '0.3.0'))]) {
+      expect(autoFlow(x, list(x))).toBeNull()
+    }
+    expect(autoFlow(here, [here])).toBeNull()
+    expect(compareVersions('0.2.10', '0.3.0')).toBe(-1)
+    expect(compareVersions('0.3.0', '0.3')).toBe(0)
+    expect(compareVersions('0.3.0-beta', '0.3.0')).toBeNull()
   })
 
   it("says why a machine can't be reached in a sentence with no SSH words, and keeps what ssh said for Details", () => {

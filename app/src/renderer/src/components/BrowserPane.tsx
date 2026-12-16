@@ -16,7 +16,7 @@ import {
   type OpenDetail, type PaneRequest, type Route, type Suggestion
 } from '../../../shared/pane-model'
 import type { LiveFrame, LiveStatus, TaskStatus } from '../../../shared/types'
-import { TRY_TITLE } from '../../../shared/tryit'
+import { startsByItself, TRY_TITLE } from '../../../shared/tryit'
 import { flow } from '../api'
 import { startPoll, windowShown } from '../../../shared/poll'
 import { Button } from '../ui/button'
@@ -53,6 +53,27 @@ function recall(task: string): PaneMemory {
     return readMemory(localStorage.getItem(memoryKey(task)))
   } catch {
     return readMemory(null)
+  }
+}
+
+// The person stopped this card's app themselves: a review's pane then waits for Run this PR instead of starting it
+// again by itself (shared/tryit.ts startsByItself), until they start it.
+const stoppedKey = (task: string) => `flow.app-stopped.${task}`
+
+function stoppedByYou(task: string): boolean {
+  try {
+    return localStorage.getItem(stoppedKey(task)) === '1'
+  } catch {
+    return false
+  }
+}
+
+function markStopped(task: string, stopped: boolean) {
+  try {
+    if (stopped) localStorage.setItem(stoppedKey(task), '1')
+    else localStorage.removeItem(stoppedKey(task))
+  } catch {
+    // storage off: a review's pane may start its app again by itself
   }
 }
 
@@ -335,6 +356,9 @@ export function useAppState(task: string, every = 2500) {
   }, [task, every])
 
   const act = useCallback(async (action: 'start' | 'stop' | 'restart' | 'run-pr', slot?: number) => {
+    // A stop of this card's own app is remembered; any start forgets it (another card's slot, `slot`, is not this one).
+    if (action !== 'stop') markStopped(task, false)
+    else if (slot == null) markStopped(task, true)
     streaming.current = action !== 'stop' || slot != null
     if (action !== 'stop') setBusy({ started: Date.now(), built: false, log: [] })
     let end: Extract<AppLine, { kind: 'exit' }> | null = null
@@ -374,11 +398,14 @@ export interface PaneProps {
   /** The card's pane layout, and a way to change it: the pane's own Fill the window / Back beside the card. */
   layout?: PaneLayout
   onLayout?: (layout: PaneLayout) => void
+  /** A review the person started, whose PR's code Flow may run: the pane starts its app by itself when it is not
+   * running, instead of offering Run this PR (shared/tryit.ts startsByItself). */
+  runsItself?: boolean
 }
 
 const RESET: Partial<Tab> = { src: null, partition: null, base: null, url: '', wc: null, title: '', favicon: null, back: false, forward: false, failed: null, next: undefined }
 
-export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: appState, overlay, layout, onLayout }: PaneProps) {
+export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: appState, overlay, layout, onLayout, runsItself = false }: PaneProps) {
   const { app, busy, act } = appState
   const asSheet = useSheet()
   // A card across repositories: an app tab per repository's app (none of this for a card of one).
@@ -601,6 +628,20 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
       void act(kind === 'review' ? 'run-pr' : 'start')
     }
   }, [waiting, app, busy, driving, act, kind])
+  // A review the person started runs its PR's app by itself: no Run this PR to press (shared/tryit.ts startsByItself).
+  // Once while the pane shows the card, until it runs, so a start that fails or is stopped shows that, with its button,
+  // instead of starting over and over.
+  const flowTesting = (status?.stages ?? []).some((st) => st.name === 'test' && st.status === 'running')
+  const selfStart = startsByItself({ runsItself, app, stoppedByYou: stoppedByYou(task), flowStarting: driving || flowTesting })
+  const [selfTried, setSelfTried] = useState<string | null>(null)
+  useEffect(() => {
+    if (app?.state === 'running' && selfTried === task) setSelfTried(null)
+    if (!selfStart || selfTried === task || busy || waiting) return
+    setSelfTried(task)
+    void act('run-pr')
+  }, [selfStart, app?.state, busy, waiting, act, task, selfTried])
+  // Until the start's own steps come in, the pane says it is starting; a try that ended without running says why.
+  const startingItself = selfStart && (selfTried !== task || busy != null)
   const pageUp = readyOf(repo) && appTab?.wc != null
   useEffect(() => {
     if (!waiting || driving) return
@@ -858,7 +899,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
         ) : tab?.kind === 'page' && !tab.src && !tab.failed ? (
           <Centered><Loader2 className="size-4 animate-spin text-muted" aria-label="Loading" /></Centered>
         ) : !tab || (onApp && !appUp) ? (
-          <AppEmpty task={task} app={app} kind={kind} busy={busy} act={act} onStop={stop} onLog={() => setLogOpen(true)} onOpenCard={onOpenCard} />
+          <AppEmpty task={task} app={app} kind={kind} busy={busy} act={act} onStop={stop} onLog={() => setLogOpen(true)} onOpenCard={onOpenCard} selfStart={startingItself} />
         ) : null}
         {!live && tab?.failed && (
           <Centered>
@@ -892,7 +933,7 @@ function Empty({ title, line, children, testid }: { title: string; line?: ReactN
   )
 }
 
-function AppEmpty({ task, app, kind, busy, act, onStop, onLog, onOpenCard }: {
+function AppEmpty({ task, app, kind, busy, act, onStop, onLog, onOpenCard, selfStart = false }: {
   task: string
   app: AppState | null
   kind: 'build' | 'review'
@@ -901,11 +942,13 @@ function AppEmpty({ task, app, kind, busy, act, onStop, onLog, onOpenCard }: {
   onStop: (slot?: number) => Promise<void>
   onLog: () => void
   onOpenCard?: (task: string, kind: 'build' | 'review') => void
+  /** It starts by itself now (a review the person started): its steps, never a Run this PR to press first. */
+  selfStart?: boolean
 }) {
   const [tick, setTick] = useState(0)
   // Setting up how the repo runs stays on screen until the app starts, whatever the app's state does meanwhile.
   const settingUp = useStackSetupOpen(task)
-  const starting = app?.state === 'starting'
+  const starting = app?.state === 'starting' || selfStart
   useEffect(() => {
     if (!starting) return
     const t = setInterval(() => setTick((n) => n + 1), 1000)
@@ -928,7 +971,7 @@ function AppEmpty({ task, app, kind, busy, act, onStop, onLog, onOpenCard }: {
     )
   const startAction = kind === 'review' ? 'run-pr' : 'start'
   if (settingUp && app.state !== 'starting' && app.state !== 'running') return <StackSetup task={task} onReady={() => void act(startAction)} />
-  switch (app.state) {
+  switch (selfStart ? 'starting' : app.state) {
     case 'starting':
       return (
         <Centered>

@@ -1,6 +1,7 @@
 // The browser pane (design.md section 16) in the built app on demo data: Try it (⌘T, ⌘B) opens it beside a card and
 // starts the app, which streams its steps and shows the card's app in a webview, the address bar shows the path only, navigation and tabs work,
-// mailto: goes to the system, Comment on this screen reaches the chat's composer (build) or a review note (review),
+// mailto: goes to the system, Comment on this screen reaches the chat's composer (build) or a review note (review), a
+// review you started runs its PR by itself in an open pane,
 // and each state reads in plain words: no setup, every slot in use, a failed start with its log, code changed.
 // The demo slots (main/preview.ts) serve a little app of their own, so nothing here needs Docker or flow.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -471,4 +472,26 @@ test('openInPane opens the pane, starts the app and loads the path (the walkthro
   await expect(pane()).toHaveAttribute('data-state', 'running', { timeout: 10_000 })
   await expect(pane().getByTestId('address')).toHaveValue('/settings/members')
   await expect.poll(async () => inPage('document.title')).toBe('Members')
+})
+
+test('a review you started runs its PR by itself in an open pane; one you stopped waits for Run this PR', async () => {
+  // The pane left open on a review whose app is not running: it starts the PR's app with no button to press.
+  await page.evaluate(() => localStorage.setItem('flow.browser.review-onboarding-copy', JSON.stringify({ layout: 'split', ratio: 0.5 })))
+  await openCard('Rewrite the onboarding emails', 'review')
+  await expect(pane()).toBeVisible()
+  await expect(pane().getByTestId('start-app')).toHaveCount(0)
+  await expect(pane()).toHaveAttribute('data-state', 'running', { timeout: 10_000 })
+  await expect(pane().getByTestId('address')).toHaveValue('/')
+  // A review whose app the person stopped on that card stays stopped until they run it again.
+  await page.evaluate(() => {
+    localStorage.setItem('flow.browser.review-billing-retries', JSON.stringify({ layout: 'split', ratio: 0.5 }))
+    localStorage.setItem('flow.app-stopped.review-billing-retries', '1')
+  })
+  await openCard('Retry failed card payments', 'review')
+  await expect(pane().getByTestId('app-none')).toBeVisible()
+  await page.waitForTimeout(800)
+  await expect(pane()).toHaveAttribute('data-state', 'none')
+  await pane().getByTestId('start-app').click()
+  await expect(pane()).toHaveAttribute('data-state', 'running', { timeout: 10_000 })
+  expect(await page.evaluate(() => localStorage.getItem('flow.app-stopped.review-billing-retries'))).toBeNull()
 })

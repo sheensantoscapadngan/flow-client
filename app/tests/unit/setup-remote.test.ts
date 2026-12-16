@@ -78,6 +78,15 @@ describe('what the probe found', () => {
     const r = readProbe('box', probeOut(['{"step": "system", "state": "ok", "message": "x"}', 'Linux', 'root', '{"commit": "a"}', '', '', 'Traceback\nKeyError: x']), null)
     expect(r.doctor).toBeNull()
     expect(r.doctorError).toBe('KeyError: x')
+    // A Flow there whose version doesn't answer is not taken for this app's.
+    expect(readProbe('box', probeOut(['{"step": "system", "state": "ok", "message": "x"}', 'Linux', 'root', 'unknown', '', '', '']), COMMIT).facts.flow).toBe('other')
+  })
+  it("reads doctor's items with its warnings around them (its stderr comes along)", () => {
+    const items = JSON.stringify([{ level: 'ok', area: 'tools', message: 'gh is signed in', id: 'signin.gh', required: true, action: null, fix: null }], null, 2)
+    const r = readProbe('box', probeOut(['{"step": "system", "state": "ok", "message": "x"}', 'Linux', 'root', `{"commit": "${COMMIT}"}`, 'settings', '',
+      `warning: [lib] something said this first\n${items}\nand [this] after it`]), COMMIT)
+    expect(r.doctorError).toBeNull()
+    expect(r.doctor?.map((d) => d.id)).toEqual(['signin.gh'])
   })
   it('on a Mac, the Command Line Tools are its system packages', () => {
     expect(readProbe('mini', probeOut(['{"step": "system", "state": "ok", "message": "macOS 15.1 · arm64"}', 'Darwin', 'password', 'missing', '', '', '']), null).facts)
@@ -118,6 +127,9 @@ describe("another machine's checklist, from the same definition as This Mac's", 
     const s = setupState(remote({ sudo: 'password' }, doctor))
     const step = (id: string) => s.steps.find((x) => x.id === id)!
     expect(step('flow')).toMatchObject({ status: 'done', note: 'On the same version as this app.' })
+    // Its doctor not answering leaves Flow to do, saying why, since every step after it goes by that doctor.
+    expect(setupState({ ...remote({}), doctorError: 'KeyError: x' }).steps.find((x) => x.id === 'flow'))
+      .toMatchObject({ status: 'todo', note: "Flow there didn't answer its check: KeyError: x" })
     expect(step('tools')).toMatchObject({ status: 'todo', password: true })
     expect(step('tools').why).toBe('Your AI tools and what Flow uses with them.')
     expect(step('containers')).toMatchObject({ status: 'todo', note: 'Installs Docker Engine, then starts it.', password: true })
@@ -217,8 +229,15 @@ describe('a bare Ubuntu server, set up from the checklist over the stand-in ssh'
     const forgot = await run('codex')
     expect(forgot).toMatchObject({ ok: false, error: 'Codex\'s sign-in ended, but it still says you are not signed in: "Not logged in". See Details, then try again.' })
     rmSync(join(state, 'codex-forgets'))
+    // One that holds by Codex's own word, while Flow's check there doesn't agree (it still holds to a refused run):
+    // the step says what that check says, instead of coming back as if nothing happened.
+    writeFileSync(join(state, 'refused.codex'), '')
+    const refused = await run('codex')
+    expect(refused).toMatchObject({ ok: false, error: 'Codex says you are signed in, but Flow\'s check still says: "codex\'s sign-in has ended (its last run was refused)". See Details, then try again.' })
+    rmSync(join(state, 'refused.codex'))
     const codex = await run('codex')
     expect(codex.ok).toBe(true)
+    expect((await setup.state()).steps.find((x) => x.id === 'codex')?.status).toBe('done')
     expect(codex.lines.find((l) => l.type === 'login' && l.code)).toMatchObject({ code: 'WXYZ-12345', url: 'https://auth.openai.com/codex/device' })
     // Claude: the page's code pasted back, into the machine's terminal.
     const claude = run('claude', {}, (l) => {

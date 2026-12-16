@@ -326,6 +326,8 @@ export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () =
   return (
     <BrowserSplit layout={pane.layout} ratio={pane.ratio} onLayout={pane.set}
       pane={<BrowserPane task={name} layout={pane.layout} onLayout={(l) => pane.set({ layout: l })} kind="review" status={s} app={app}
+        // You started this review: its pane runs the PR's app itself, unless Flow may not run their code yet.
+        runsItself={!ended && !notRun}
         onCapture={(file, path) => {
           // "Add what you saw" waiting for a screenshot takes it; otherwise it becomes a finding of your own.
           if (!offerShot(name, file, path)) setShot({ file, path })

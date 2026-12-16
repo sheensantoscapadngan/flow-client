@@ -416,6 +416,37 @@ def registry_test():
     write(HOME / ".local" / "state" / "flow" / "machines.json", json.dumps({"hosts": ["box-b"]}))
 
 
+def probe_test():
+    print("== a machine that answers but gives no report says why: no flow there, flow failing, or ssh dropping")
+    nolink = HOSTS / "box-nolink"  # Flow in ~/flow, as Set up puts it, without install.sh's ~/bin/flow link
+    write(nolink / "bin" / "docker", DOCKER, 0o755)
+    (nolink / "flow" / "bin").mkdir(parents=True)
+    os.symlink(str(CHECKOUT / "bin" / "flow"), str(nolink / "flow" / "bin" / "flow"))
+    write(nolink / ".config" / "flow" / "machine.json", json.dumps({"home_port": free_port()}))
+    stub("box-nolink", [])
+    e = fm.probe_remote("box-nolink", ["ssh"])
+    check(e["reachable"] and e["error"] is None and e["flow_problem"] is None and (e["flow"] or {}).get("commit")
+          and isinstance(e["capacity"], dict), "Flow where Set up puts it answers without its ~/bin link (%r)"
+          % e["error"])
+    (HOSTS / "box-bare").mkdir()
+    stub("box-bare", [])
+    e = fm.probe_remote("box-bare", ["ssh"])
+    check(e["reachable"] and e["flow_problem"] == "missing" and e["capacity"] is None
+          and e["error"].startswith("flow is not installed there"), "a machine with no flow at all says so")
+    write(HOSTS / "box-broken" / "bin" / "flow", "#!/bin/sh\necho 'ImportError: boom' >&2\nexit 1\n", 0o755)
+    stub("box-broken", [])
+    e = fm.probe_remote("box-broken", ["ssh"])
+    check(e["reachable"] and e["flow_problem"] == "failed" and "not installed" not in e["error"]
+          and "boom" in e["error"], "a flow that is there but fails is not called missing, and says what it said")
+    host("box-drop", [{"match": "capacity --json", "err": "Connection to box-drop closed by remote host.\n",
+                       "code": 255}])
+    e = fm.probe_remote("box-drop", ["ssh"])
+    check(not e["reachable"] and e["flow_problem"] is None and "closed by remote host" in (e["error"] or ""),
+          "ssh dropping on the second call is not reaching it, never flow missing (%r)" % e["error"])
+    calls = [c["cmd"] for c in ssh_log() if c["host"] == "box-nolink"]
+    check(calls and "FLOW_NO_UPDATE_NOTICE=1" in calls[-1], "the probe asks flow there for no update notices")
+
+
 def remote_home_test():
     print("== flow machine home: another machine's flow home, started over SSH, for the app to forward")
     host("box-a")
@@ -888,7 +919,7 @@ def record_test():
         flow("home", "stop", home=HOSTS / "box-r")
 
 
-SUITES = [place_test, registry_test, remote_home_test, api_test, prepare_test, bundled_add_test, update_test, record_test]
+SUITES = [place_test, registry_test, probe_test, remote_home_test, api_test, prepare_test, bundled_add_test, update_test, record_test]
 try:
     for suite in SUITES:
         if len(sys.argv) < 2 or suite.__name__ in sys.argv[1:]:

@@ -19,14 +19,16 @@ GET /api/machines[?fresh=1] is cached for 30 s:
 
 ```
 {machines: [{id: "local"|host, host|null, name, this, source: this|sync|added|settings, reachable, latency_ms,
-             error, flow: {commit, bundled, dirty, api}|null, doctor: {ok, failing, signins?}|null,
-             capacity: <flow capacity --json>|null, checked}], checked}
+             error, flow: {commit, bundled, dirty, app_version?, api}|null, flow_problem: missing|failed|null,
+             doctor: {ok, failing, signins?}|null, capacity: <flow capacity --json>|null, checked}], checked}
 ```
 
 Each machine is probed with two ssh calls, all machines in parallel. The calls use ControlMaster=auto,
 BatchMode and ConnectTimeout=5. `doctor.signins` (when there is something to say): Claude's and Codex's sign-ins
 there that end soon or have ended, `{claude?: {state: ends_soon|expired, from, ends, source}, codex?: ...}`
-(lib/flowsignin.py).
+(lib/flowsignin.py). `flow_problem` is set when the machine answers but gives no report: `missing` (no `flow` on
+its PATH, which includes `~/flow/bin`, where Set up and `machine update` put it) or `failed` (flow there didn't
+answer; `error` has its last line). A second call that ssh itself fails on is `reachable: false`.
 
 ## Add a machine
 

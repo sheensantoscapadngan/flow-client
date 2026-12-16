@@ -248,8 +248,10 @@ def view(tool, status, state_dir, now=None):
     if failed:
         mark = failed.get("mark")
         current = (status or {}).get("loginExpiresAt") if tool == "claude" else mark_of(tool)
-        # A failure about the sign-in still in place holds; once the person signs in again, the mark moves on.
-        if mark is None or current is None or mark == current:
+        # A failure about the sign-in still in place holds; once the person signs in again, the mark moves on. A run
+        # refused while there was no sign-in at all (no mark) is about none: a sign-in there now is a new one. Only when
+        # the CLI keeps its sign-in where flow can't see it (no mark now either) does the failure keep holding.
+        if current is None or mark == current:
             return {"state": "expired", "from": None, "ends": None, "source": "run", "line": failed.get("line")}
     if expires:
         state = from_expiry(expires, now)

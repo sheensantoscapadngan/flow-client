@@ -529,7 +529,8 @@ def fake_turn():
                 else "repochat" if opening.startswith(("Repository chat:", "Chat: the user opened a chat"))
                 else "plan" if "plan-task/SKILL.md" in prompt
                 else "thread" if "Finding thread" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt
-                else "discuss" if "discuss-change/SKILL.md" in prompt else "stack" if "stack-init/SKILL.md" in prompt
+                else "discuss" if "discuss-change/SKILL.md" in prompt or opening.startswith("The review's main chat")
+                else "stack" if "stack-init/SKILL.md" in prompt
                 else "other")
         sessions[sid] = {"kind": kind, "task": os.environ.get("FLOW_TASK_DIR"),
                          "notes": after("- Notes file (create or update it):"),

@@ -141,19 +141,34 @@ class Progress:
         except OSError:
             pass
 
-    def step(self, n):
-        """Moves to step `n` (1-based); a step already passed is never gone back to."""
+    def step(self, n, spans=None):
+        """Moves to step `n` (1-based); a step already passed is never gone back to. `spans` is {step: (seconds,
+        ran)} for the steps whose length their own work says (see `_close`)."""
         with self.lock:
             n = max(1, min(int(n), len(self.steps)))
             if n <= self.n or self.state != "running":
                 return
             now = self.clock()
             if self.n:
-                remember(self.command, self.steps[self.n - 1][0], self.repo, now - self.step_began)
-                # Steps passed over without being seen count as taking no time.
-                self.took += [int(now - self.step_began)] + [0] * (n - self.n - 1)
+                self._close(now, spans or {})
+                # Steps passed over without being seen count as taking no time, unless their work says otherwise.
+                self.took += [int((spans or {}).get(i, (0,))[0]) for i in range(self.n + 1, n)]
             self.n, self.counted, self.step_began = n, None, now
             self._changed()
+
+    def _close(self, now, spans):
+        """The current step is over: how long it took, kept for later estimates. A step whose work is a set of
+        stages (the reviews) took as long as they ran, `spans[step] = (seconds, ran)`, not as long as this command
+        spent in it: a rerun that found them already done passes it in seconds. Only work this command did (`ran`)
+        is kept for estimates."""
+        if self.n in spans:
+            took, ran = spans[self.n]
+            if ran:
+                remember(self.command, self.steps[self.n - 1][0], self.repo, took)
+        else:
+            took = now - self.step_began
+            remember(self.command, self.steps[self.n - 1][0], self.repo, took)
+        self.took.append(int(took))
 
     def expect(self, seconds):
         """This step should take about `seconds` (a live estimate the work itself gives, such as an image build's
@@ -181,13 +196,12 @@ class Progress:
                     self.tail = tail
                 self._write()
 
-    def end(self, state="done"):
+    def end(self, state="done", spans=None):
         with self.lock:
             if self.state != "running":
                 return
             if state == "done":
-                remember(self.command, self.steps[self.n - 1][0], self.repo, self.clock() - self.step_began)
-                self.took.append(int(self.clock() - self.step_began))
+                self._close(self.clock(), spans or {})
             self.state = state
             self._changed()
 
@@ -198,8 +212,9 @@ class Snap:
     """What a task's command is doing now, for STEPS' rules: its stages (state.json), the agents it started
     ([{label, start, end}]), the task folder's pending files, and when the command started."""
 
-    def __init__(self, stages, procs, pending, began):
+    def __init__(self, stages, procs, pending, began, now=None):
         self.stages, self.procs, self.pending, self.began = stages or {}, procs or [], pending, began
+        self.now = time.time() if now is None else now
 
     def running(self, *names):
         return any(_named(n, names) and (s or {}).get("status") == "running" for n, s in self.stages.items())
@@ -221,11 +236,42 @@ class Snap:
         between two looks)."""
         return self.running(*names) or bool(self.this_run(*names))
 
+    def ran(self, *names):
+        """The stages named that this command ran: this_run() without the ones it skipped (a review not needed for
+        this change is marked done, skipped, before the others start)."""
+        return [x for x in self.this_run(*names) if not x.get("skipped")]
+
+    def span(self, *names):
+        """How long the latest run of these stages took, in seconds, from the first starting to the last finishing
+        (one still running: until now), or None. Stages that ran in parallel, or one after another with less than
+        RUN_GAP_S between, are one run; an earlier run of some of them (a review rerun on its own, a review from
+        before the author's push) is not part of the latest."""
+        runs = []
+        for n, x in self.stages.items():
+            x = x or {}
+            began = seconds(x.get("started"))
+            ended = self.now if x.get("status") == "running" else seconds(x.get("finished"))
+            if _named(n, names) and not x.get("skipped") and began and ended and ended >= began:
+                runs.append((began, ended))
+        if not runs:
+            return None
+        runs.sort()
+        first, last = runs[0]
+        for began, ended in runs[1:]:
+            if began > last + RUN_GAP_S:
+                first = began
+            last = max(last, ended)
+        return last - first
+
     def agents(self, prefix):
         return [p for p in self.procs if str(p.get("label") or "").startswith(prefix)]
 
     def wrote(self, name):
         return bool(self.pending) and (Path(self.pending) / name).exists()
+
+
+# Stages that start within this long of the last one ending are one run (a review run again for the files it missed).
+RUN_GAP_S = 60
 
 
 def _named(name, names):
@@ -247,17 +293,18 @@ def _parts(s):
     return (sum(1 for j in jobs if j.get("end")), len(jobs), "parts") if jobs else None
 
 
-# Each command's steps: (phase, label, default seconds, reached(snap), count(snap) -> (done, of, unit) | None). The
-# first step is where a command starts; a later one is current once reached() holds, and the command never goes
-# back. Labels are the app's words: short, plain, no command names.
+# Each command's steps: (phase, label, default seconds, reached(snap), count(snap) -> (done, of, unit) | None[,
+# stages]). The first step is where a command starts; a later one is current once reached() holds, and the command
+# never goes back. `stages`, when given, are the stages that are the step's work: it took as long as they ran
+# (Snap.span), however long the command spent in it. Labels are the app's words: short, plain, no command names.
 STEPS = {
     "plan": [("plan", "Write the plan", 600, None, None),
              # The review's stage is written only when it ends; its agent says it has started.
              ("plan-review", "Review the plan", 300, lambda s: bool(s.agents("plan-review")) or s.reached("plan-review"),
               None)],
     "run": [("implement", "Build it", 1200, None, None),
-            ("simplicity", "Check it is as simple as it can be", 300, lambda s: s.reached("gate"), None),
-            ("reviews", "Review it", 600, lambda s: s.reached("review-"), _reviews),
+            ("simplicity", "Check it is as simple as it can be", 300, lambda s: s.reached("gate"), None, ("gate",)),
+            ("reviews", "Review it", 600, lambda s: s.reached("review-"), _reviews, ("review-",)),
             ("autofix", "Fix what the reviews found", 900, lambda s: s.reached("autofix"), None),
             ("test", "Try it end to end", 900, lambda s: s.reached("test"), None)],
     "test": [("app", "Start the app", 180, None, None),
@@ -271,10 +318,12 @@ STEPS = {
                     ("resolve", "Resolve the conflicts", 300, lambda s: bool(s.agents("implement-conflicts")), None),
                     ("check", "Check the merge", 300, lambda s: bool(s.agents("merge-check")), None)],
     # The walkthrough is written beside the reviews and the test pass; it is the step only once they are done.
-    "review": [("reviews", "Review it", 600, None, _reviews),
+    # The reviews include the gate (the simplicity review), which runs beside them. A review marked skipped before the
+    # others start is not one that ran.
+    "review": [("reviews", "Review it", 600, None, _reviews, ("review-", "gate")),
                ("test", "Try it end to end", 900, lambda s: s.reached("test"), None),
                ("doc", "Write the walkthrough", 600,
-                lambda s: bool(s.agents("doc-")) and not s.running("review-", "test") and bool(s.this_run("review-")),
+                lambda s: bool(s.agents("doc-")) and not s.running("review-", "gate", "test") and bool(s.ran("review-")),
                 _parts)],
     # Started by `flow comments --draft-only` itself (not by its name): posting is not drafting.
     "draft-comments": [("draft", "Write a comment for each finding raised", 90, None, None)],
@@ -321,11 +370,25 @@ class Ticker:
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
+    def snap(self):
+        return Snap(self.stages(), self.procs(), self.pending, self.progress.began, now=self.progress.clock())
+
+    def spans(self, snap):
+        """{step: (seconds, ran)} for the steps whose work is a set of stages that have run (STEPS)."""
+        out = {}
+        for i, rule in enumerate(self.rules):
+            names = rule[5] if len(rule) > 5 else None
+            took = snap.span(*names) if names else None
+            if took is not None:
+                out[i + 1] = (took, bool(snap.ran(*names)))
+        return out
+
     def poke(self):
         try:
-            snap = Snap(self.stages(), self.procs(), self.pending, self.progress.began)
+            snap = self.snap()
             reached = max([i for i, r in enumerate(self.rules) if i == 0 or (r[3] and r[3](snap))])
-            self.progress.step(reached + 1)
+            if reached + 1 > self.progress.n:
+                self.progress.step(reached + 1, self.spans(snap))
             rule = self.rules[self.progress.n - 1]
             counted = rule[4](snap) if rule[4] else None
             if not counted and self.count_from:
@@ -345,7 +408,11 @@ class Ticker:
     def end(self, state):
         self.stop_event.set()
         self.poke()
-        self.progress.end(state)
+        try:
+            spans = self.spans(self.snap())
+        except Exception:  # noqa: BLE001 - progress never fails the command
+            spans = {}
+        self.progress.end(state, spans)
 
 
 def latest_file(folders):
