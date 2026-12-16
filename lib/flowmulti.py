@@ -719,11 +719,26 @@ def web_tabs(entry, slot, single):
                           api=entry.get("api")) for a in apps[1:]]
 
 
+def group_pages(slots):
+    """The pages of a card's repositories, for the pane's tabs: each running slot's `pages` (flowpreview's state) with
+    its `repo`, and an id unique across the card (`<repo>/<id>`). `slots` is [(repo, slot state)] in the card's order.
+    A page two repositories share (the machine's one mail catcher) shows once, under the first."""
+    found, seen = [], set()
+    for repo, slot in slots:
+        for page in (slot or {}).get("pages") or []:
+            if not isinstance(page, dict) or not page.get("id") or page.get("url") in seen:
+                continue
+            seen.add(page.get("url"))
+            found.append(dict(page, id="%s/%s" % (repo, page["id"]), repo=repo))
+    return found
+
+
 class Group:
     """A task's stack group: GET and POST /api/tasks/<id>/app. The state is flowpreview's for the card (its own
     repository's slot, or the group's when it spans several), plus `apps`: one entry per repository, {repo, primary,
     role: app|uses|none, uses: [names], env, env_file, state, url, api, error, step, slot, stack, ...}. Start, stop and
-    restart act on every repository with a stack, siblings that others use first; `{"repo": name}` acts on one."""
+    restart act on every repository with a stack, siblings that others use first; `{"repo": name}` acts on one.
+    `pages`: the running repositories' pages beyond their apps, each with its `repo` (group_pages)."""
 
     def __init__(self, preview, config_dir=None):
         self.preview = preview
@@ -776,6 +791,9 @@ class Group:
         apps = [self.entry(task_dir, m, slots.get(m["name"]), members, slots) for m in members]
         out = self.summary(task_dir, [a for a in apps if a["role"] == "app"])
         out["apps"] = [t for a in apps for t in web_tabs(a, slots.get(a["repo"]), False)]
+        pages = group_pages([(m["name"], slots.get(m["name"])) for m in members if m["role"] == "app"])
+        if pages:
+            out["pages"] = pages
         return out
 
     def env_of(self, m, members, slots):

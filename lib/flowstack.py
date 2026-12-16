@@ -136,6 +136,77 @@ def read_web_apps(raw, f):
     return found
 
 
+def mail_catcher(m):
+    """Whether a mock is a mail catcher, whose inbox is the slot's Mail inbox page: the mailpit recipe, or an own
+    service with `"inspect": {"mail": ...}`."""
+    return m["recipe"] == "mailpit" or bool((m.get("inspect") or {}).get("mail"))
+
+
+def read_pages(raw, f, mocks, web_apps, port_offset=0):
+    """The profile's `pages`: services of the dev setup with a page of their own (a database admin, a queue's
+    dashboard), each shown as a named tab beside the app: [{id, name, service, port, path, port_base, mock}]. A page on
+    a mock is the mock's own address (`mock` is its name); any other service's `port` is published per slot as a
+    mock's is, on `port_base + N` (default web_port_base + 10 x its place after the mocks)."""
+    pages = raw.get("pages") or []
+    if not isinstance(pages, list):
+        raise StackError("%s: 'pages' is a list of {\"name\", \"service\", \"port\"} (see STACK.md)" % f)
+    by_mock = {m["name"]: m for m in mocks}
+    app_services = {a["service"] for a in web_apps}
+    # What already has a tab, by its id: the other web apps, the mail catchers, and the machine's catcher (`mail`).
+    taken = dict({a["name"]: "a web app's name" for a in web_apps},
+                 **{m["name"]: "the mail catcher's" for m in mocks if mail_catcher(m)})
+    if isinstance(raw.get("mail"), dict):
+        taken.setdefault("mail", "the mail catcher's")
+    found, ids = [], set()
+    for i, spec in enumerate(pages):
+        if not isinstance(spec, dict):
+            raise StackError("%s: page %d is not an object" % (f, i + 1))
+        name = spec.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise StackError("%s: page %d needs a 'name', plain words for its tab such as \"Database admin\"" % (f, i + 1))
+        name = name.strip()
+        service = spec.get("service")
+        if not isinstance(service, str) or not service:
+            raise StackError("%s: page %r needs the 'service' that serves it" % (f, name))
+        mock = by_mock.get(service)
+        if mock and mail_catcher(mock):
+            raise StackError("%s: page %r: the mock %s is a mail catcher, which already shows as the Mail inbox; take "
+                             "it out of 'pages'" % (f, name, service))
+        if service in app_services:
+            raise StackError("%s: page %r: %s is one of the web_apps, which already have tabs; take it out of 'pages'"
+                             % (f, name, service))
+        if mock is None and not str(spec.get("port", "")).isdigit():
+            raise StackError("%s: page %r needs the 'port' %s listens on inside Docker" % (f, name, service))
+        pid = spec.get("id") or slugify(name)
+        if not isinstance(pid, str) or not WEB_APP_NAME.match(pid):
+            raise StackError("%s: page %r needs an 'id' of lowercase letters, digits and dashes" % (f, name))
+        if pid in ids:
+            raise StackError("%s: two pages have the id %r; give one an 'id'" % (f, pid))
+        if pid in taken:
+            raise StackError("%s: page %r: its id %r is %s too; give the page another 'id'" % (f, name, pid, taken[pid]))
+        ids.add(pid)
+        path = spec.get("path")
+        if path is not None and (not isinstance(path, str) or not path.startswith("/") or path.startswith("//")):
+            raise StackError("%s: page %r: 'path' is a path on its service, such as \"/queues\"" % (f, name))
+        base = None
+        if mock is None:
+            if spec.get("port_base") is not None:
+                if not str(spec["port_base"]).isdigit():
+                    raise StackError("%s: page %r: 'port_base' is a number" % (f, name))
+                base = int(spec["port_base"]) + int(port_offset)
+            else:
+                base = int(raw["web_port_base"]) + 10 * (len(mocks) + i + 1)
+        found.append({"id": pid, "name": name, "service": service, "port": None if mock else int(spec["port"]),
+                      "path": path or "", "port_base": base, "mock": service if mock else None})
+    return found
+
+
+def plain_name(name):
+    """A web app's name as its tab says it: "shop-admin" is "Shop admin"."""
+    words = re.sub(r"[-_]+", " ", name).strip()
+    return words[:1].upper() + words[1:]
+
+
 def router_config(apps):
     """nginx's config for the router: the main app answers any host, each other app `<name>.<anything>`. The app's
     address is looked up per request (Docker's DNS), so the router starts before the apps and follows a restart."""
@@ -215,6 +286,7 @@ class Profile:
         self.baseline_db = primary.baseline_volume if primary else None
         self.mocks = read_mocks(self, f)
         self.web_apps = read_web_apps(self.raw, f)
+        self.pages = read_pages(self.raw, f, self.mocks, self.web_apps, self.port_offset)
         # The page the browser pane opens first, when the app has nothing at / (a JSON API, a Swagger UI at /api).
         self.home = self.raw.get("home") or None
         if self.home is not None and (not isinstance(self.home, str) or not self.home.startswith("/")
@@ -958,7 +1030,8 @@ class Stack:
         profile with neither has none, so its compose commands are what they always were."""
         f = self.wiring_file()
         uses = self.uses_env()
-        if not self.p.mocks and not uses and not self.p.web_apps:
+        published = [p for p in self.p.pages if not p["mock"]]
+        if not self.p.mocks and not uses and not self.p.web_apps and not published:
             if f.exists():
                 f.unlink()
             return None
@@ -985,6 +1058,15 @@ class Stack:
             data["services"][ROUTER] = {"image": ROUTER_IMAGE, "ports": ["127.0.0.1:%d:8080" % self.web_port],
                                         "volumes": ["%s:/etc/nginx/conf.d/default.conf:ro" % conf],
                                         "labels": {"flow.router": "web_apps"}}
+        if published:
+            have = set(self.app_services())
+            for page in published:
+                if page["service"] not in have:
+                    raise StackError("page %r names the service %s, which %s does not have (its services: %s)"
+                                     % (page["name"], page["service"], self.p.compose, ", ".join(sorted(have)) or "none"))
+                # Published as a mock's port is: per slot, on 127.0.0.1 only.
+                data["services"].setdefault(page["service"], {}).setdefault("ports", []).append(
+                    "127.0.0.1:%d:%d" % (page["port_base"] + self.slot, page["port"]))
         f.write_text(json.dumps(data, indent=2))
         return f
 
@@ -1002,6 +1084,43 @@ class Stack:
         if not self.is_https(self.slot):
             out += [{"name": a["name"], "url": app_url(self.url, a["name"]), "main": False} for a in apps[1:]]
         return out
+
+    def page_url(self, page):
+        """A `pages` entry's address in this slot: its mock's, or `<id>.localhost` on its own published port."""
+        if page["mock"]:
+            mock = next(m for m in self.p.mocks if m["name"] == page["mock"])
+            base = self.mock_context(mock)["url"]
+        else:
+            base = "http://%s.localhost:%d" % (page["id"], page["port_base"] + self.slot)
+        return base + page["path"]
+
+    def pages(self, running):
+        """The slot's pages beyond the app, for the browser pane's named tabs (app/src/shared/pane-tabs.ts StackPage):
+        the profile's other web apps, the mail catcher (a mock's, else the machine's own when it answers), and the
+        services listed in `pages`. `count` is how many emails the inbox holds, read as `flow stack mocks` reads it
+        (only while the slot runs). Ports never reach the UI's words; `url` carries the address."""
+        found = [{"id": a["name"], "name": plain_name(a["name"]), "kind": "app", "url": a["url"]}
+                 for a in self.web_app_urls()[1:]]
+        catchers = [m for m in self.p.mocks if mail_catcher(m)]
+        for m in catchers:
+            report = flowmocks.inspect(m, self.mock_context(m), self, running)
+            found.append(dict({"id": m["name"], "name": "Mail inbox", "kind": "mail", "url": report["url"]},
+                              **({"count": report["count"]} if running else {})))
+        ports = mail_ports(self.p)
+        if ports and not catchers and port_open(ports[1]):
+            page = {"id": "mail", "name": "Mail inbox", "kind": "mail", "url": "http://localhost:%d" % ports[1]}
+            if running:
+                page["count"] = len(flowmocks.mailhog_emails({"port": ports[1]}))
+            found.append(page)
+        found += [{"id": p["id"], "name": p["name"], "kind": "tool", "url": self.page_url(p)} for p in self.p.pages]
+        # Ids are unique within the slot: a web app and a mail mock of one name (an older profile) keep apart.
+        seen = set()
+        for page in found:
+            base, n = page["id"], 2
+            while page["id"] in seen:
+                page["id"], n = "%s-%d" % (base, n), n + 1
+            seen.add(page["id"])
+        return found
 
     def check_variables(self):
         """Names every ${FLOW_...} the compose file uses that flow does not set. Docker would quietly use a blank
@@ -2056,7 +2175,8 @@ def cmd_down(stack, path, opt_slot, args):
 
 def cmd_ls(stack, path, opt_slot, args):
     """Every slot. `--json` prints {stack, slots: [...], reloads, kind, try_commands, disk} for the app: each slot's
-    number, url, api, running, worktree (null when none), `reloads` (the profile's "reloads", true unless it says code
+    number, url, api, running, worktree (null when none), a running slot's `pages` (its pages beyond the app, for the
+    browser pane's tabs: Stack.pages), `reloads` (the profile's "reloads", true unless it says code
     changes need a restart), `kind` and `try_commands` (what Try it opens), and `disk.prunable_images`, the older app
     images the next build or purge removes."""
     rows = []
@@ -2074,6 +2194,8 @@ def cmd_ls(stack, path, opt_slot, args):
             row["web_apps"] = stack.web_app_urls()
         if stack.p.home:
             row["home"] = stack.home_url()
+        if running and "--json" in args:
+            row["pages"] = stack.pages(running)
         rows.append(row)
     if "--json" in args:
         # disk.prunable_images: what a build or `flow stack purge` would remove (prunable_images), a dry run.

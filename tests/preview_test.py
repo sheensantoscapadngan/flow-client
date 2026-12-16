@@ -224,6 +224,29 @@ def web_apps_test():
         flag("web_apps")
 
 
+def pages_test():
+    print("== the running slot's pages beyond the app: the pane's named tabs")
+    import flowmulti
+    pages = [{"id": "mail", "name": "Mail inbox", "kind": "mail", "url": "http://mail.localhost:841{slot}", "count": 2},
+             {"id": "database-admin", "name": "Database admin", "kind": "tool",
+              "url": "http://database-admin.localhost:843{slot}"}]
+    flag("pages", json.dumps(pages))
+    try:
+        d, wt = task("pages")
+        check("pages" not in P.state(d), "a slot that is not running has no pages")
+        drain(P.act(d, "start", {}))
+        s = P.state(d)
+        n = str(s["slot"])
+        check(s["state"] == "running" and s.get("pages") == json.loads(json.dumps(pages).replace("{slot}", n)),
+              "a running slot carries its pages from flow stack ls, as they are")
+        check(flowmulti.Group(P).state(d).get("pages") == s["pages"],
+              "a card of one repository gives them unchanged, without a repo")
+        drain(P.act(d, "stop", {}))
+        check("pages" not in P.state(d), "and loses them when it stops")
+    finally:
+        flag("pages")
+
+
 def home_test():
     print("== an app with nothing at /: the pane opens its home page")
     import flowmulti
@@ -578,7 +601,7 @@ def api_test():
 
 
 try:
-    for suite in (start_stop_test, web_apps_test, home_test, kind_test, concurrency_test, failed_test, stop_test, no_setup_test, busy_test, changed_test, review_test,
+    for suite in (start_stop_test, web_apps_test, pages_test, home_test, kind_test, concurrency_test, failed_test, stop_test, no_setup_test, busy_test, changed_test, review_test,
                   route_test, api_test):
         suite()
 finally:

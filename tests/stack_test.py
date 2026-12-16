@@ -1871,6 +1871,121 @@ def web_apps_test():
         flowstack.run = REAL_RUN
 
 
+PAGES_PROFILE = {"data": [],
+                 "web_apps": [{"name": "shop", "service": "web", "port": 80},
+                              {"name": "admin", "service": "admin", "port": 3000}],
+                 "mocks": [REPO_MAIL, {"name": "idp", "service": {"image": "acme/fake-idp:1"}}],
+                 "pages": [{"name": "Database admin", "service": "adminer", "port": 8080},
+                           {"name": "Sign-in admin", "id": "idp-admin", "service": "idp", "path": "/admin"},
+                           {"name": "Queue dashboard", "service": "jobs", "port": 9181, "port_base": 8480,
+                            "path": "/queues"}]}
+
+
+def pages_test():
+    print("== pages: the slot's pages beyond the app, for the browser pane's named tabs")
+    real_fetch, real_open = flowmocks.fetch_json, flowstack.port_open
+    try:
+        case = StoreCase("pages", PAGES_PROFILE)
+        st = case.stack
+        p = st.p.pages
+        check([(x["id"], x["port_base"], x["mock"]) for x in p] == [("database-admin", 8430, None),
+                                                                  ("idp-admin", None, "idp"),
+                                                                  ("queue-dashboard", 8480, None)],
+              "each page has an id from its name, and a port after the mocks' unless it says one; a mock's page has none")
+        case.fake.services = ["web", "admin", "api", "adminer", "jobs"]
+        st.use(1)
+        w = json.loads(st.write_wiring().read_text())["services"]
+        check(w["adminer"]["ports"] == ["127.0.0.1:8431:8080"] and w["jobs"]["ports"] == ["127.0.0.1:8481:9181"]
+              and "ports" in w["idp"] and w["idp"]["ports"] == ["127.0.0.1:8421:8421"],
+              "a page's port is published per slot on 127.0.0.1 only, as a mock's is; a mock's page uses the mock's")
+        case.fake.services = ["web", "admin", "api"]
+        try:
+            st.write_wiring()
+            refused = ""
+        except flowstack.StackError as e:
+            refused = str(e)
+        check("'Database admin' names the service adminer" in refused and "its services: admin, api, web" in refused,
+              "a page on a service the compose file does not have is refused, naming the services it has")
+        case.fake.services = ["web", "admin", "api", "adminer", "jobs"]
+        fetched = []
+
+        def fetch(url, method="GET", body=None):
+            fetched.append(url)
+            if url == "http://127.0.0.1:8411/api/v2/messages?limit=200":
+                return {"total": 2, "items": [{"ID": "m%d" % i, "From": {}, "To": [], "Content": {}} for i in (1, 2)]}
+            return None
+        flowmocks.fetch_json = fetch
+        st.running = lambda s: s == 1
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            flowstack.cmd_ls(st, None, None, ["--json"])
+        rows = json.loads(buf.getvalue())["slots"]
+        check(rows[0]["pages"] == [
+            {"id": "admin", "name": "Admin", "kind": "app", "url": "http://admin.slot1.localhost:8401"},
+            {"id": "mail", "name": "Mail inbox", "kind": "mail", "url": "http://mail.localhost:8411", "count": 2},
+            {"id": "database-admin", "name": "Database admin", "kind": "tool", "url": "http://database-admin.localhost:8431"},
+            {"id": "idp-admin", "name": "Sign-in admin", "kind": "tool", "url": "http://idp.localhost:8421/admin"},
+            {"id": "queue-dashboard", "name": "Queue dashboard", "kind": "tool",
+             "url": "http://queue-dashboard.localhost:8481/queues"}],
+            "a running slot lists its other web apps, the mail inbox with how many emails it holds, and each page")
+        check("pages" not in rows[1] and fetched == ["http://127.0.0.1:8411/api/v2/messages?limit=200"],
+              "a stopped slot lists none, and asks no inbox")
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            flowstack.cmd_ls(st, None, None, [])
+        check(len(fetched) == 1, "plain `flow stack ls` asks no inbox either")
+
+        print("== pages: the machine's own mail catcher")
+        machine = StoreCase("pages-mail", {"data": [], "mail": {"ui_port": 8025},
+                                           "web_apps": [{"name": "mail", "service": "web", "port": 80},
+                                                        {"name": "shop-admin", "service": "admin", "port": 80}]})
+        machine.stack.use(2)
+        flowmocks.fetch_json = lambda url, method="GET", body=None: (
+            {"items": [{"ID": "x", "From": {}, "To": [], "Content": {}}]} if url.startswith("http://127.0.0.1:8025/") else None)
+        flowstack.port_open = lambda port, host="127.0.0.1": port == 8025
+        check(machine.stack.pages(True) == [
+            {"id": "shop-admin", "name": "Shop admin", "kind": "app", "url": "http://shop-admin.slot2.localhost:8402"},
+            {"id": "mail", "name": "Mail inbox", "kind": "mail", "url": "http://localhost:8025", "count": 1}],
+            "the machine's catcher (the profile's `mail`) is the Mail inbox when it answers; a web app's name reads "
+            "as plain words")
+        flowstack.port_open = lambda port, host="127.0.0.1": False
+        check([x["kind"] for x in machine.stack.pages(True)] == ["app"], "and has no tab when nothing answers there")
+        restore_fakes()
+
+        print("== pages: the profile is checked")
+        mocks = [{"name": "mail", "recipe": "mailpit"}, {"name": "idp", "recipe": "oidc"}]
+        apps = [{"name": "shop", "service": "web", "port": 80}]
+        for bad, why in (({"name": "X"}, "is a list"),
+                         ([{"service": "adminer", "port": 8080}], "needs a 'name'"),
+                         ([{"name": "DB", "port": 8080}], "needs the 'service'"),
+                         ([{"name": "DB", "service": "adminer"}], "needs the 'port' adminer listens on"),
+                         ([{"name": "DB", "service": "adminer", "port": 8080, "id": "Db"}], "lowercase"),
+                         ([{"name": "DB", "service": "a", "port": 1}, {"name": "db", "service": "b", "port": 2}],
+                          "two pages have the id 'db'"),
+                         ([{"name": "Inbox", "service": "mail"}], "already shows as the Mail inbox"),
+                         ([{"name": "Shop", "service": "web", "port": 80}], "one of the web_apps"),
+                         ([{"name": "Shop", "service": "x", "port": 80}], "'shop' is a web app's name too"),
+                         ([{"name": "DB", "service": "adminer", "port": 8080, "path": "admin"}], "'path' is a path"),
+                         ([{"name": "DB", "service": "adminer", "port": 8080, "port_base": "x"}], "is a number")):
+            try:
+                flowstack.read_pages({"web_port_base": 8400, "pages": bad}, "stack.json", flowmocks.read(
+                    {"web_port_base": 8400, "mocks": mocks}), apps)
+                err = ""
+            except flowstack.StackError as e:
+                err = str(e)
+            check(why in err and err.startswith("stack.json: "), "pages %s is refused: %s (%s)" % (json.dumps(bad), why, err))
+        moved = flowstack.read_pages({"web_port_base": 8500, "pages": [{"name": "DB", "service": "a", "port": 1,
+                                                                        "port_base": 8480}]}, "f", [], [], 100)
+        check(moved[0]["port_base"] == 8580, "a machine's port offset moves a page's own port_base, as a mock's")
+        import flowops
+        check((8430, "page Database admin") in flowops.stack_extra_ports(dict(PAGES_PROFILE, web_port_base=8400))
+              and not any("Sign-in" in w for _, w in flowops.stack_extra_ports(dict(PAGES_PROFILE, web_port_base=8400))),
+              "flow doctor counts a page's ports among the profile's, and a mock's page as the mock's")
+    finally:
+        flowmocks.fetch_json, flowstack.port_open = real_fetch, real_open
+        restore_fakes()
+
+
 def home_test():
     print("== home: the page the browser pane opens, for an app with nothing at /")
     fake = FakeDocker()
@@ -2313,7 +2428,7 @@ try:
               kept_rows_test, images_test, prune_test, teardown_test, failed_reset_test, http_status_test, several_images_test, main_test, mail_test, legacy_test, profile_data_test,
               postgres_store_test, mysql_store_test, mongo_store_test, redis_store_test, volume_store_test,
               empty_store_test, mocks_profile_test, mocks_wiring_test, mocks_inspect_test, repo_service_mock_test, mocks_add_test,
-              uses_test, ls_mocks_test, http_mock_test, web_apps_test, home_test, kind_test, oidc_shim_test, progress_test, stand_in_setup_test, health_test,
+              uses_test, ls_mocks_test, http_mock_test, web_apps_test, pages_test, home_test, kind_test, oidc_shim_test, progress_test, stand_in_setup_test, health_test,
               not_ready_test):
         t()
 finally:

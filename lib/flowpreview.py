@@ -4,11 +4,12 @@ Each build or review task can run its worktree in a slot of its repository's sta
 what the pane needs and nothing more:
 
 - `state(task_dir)`: the task's slot as one small object,
-  `{state, url, api, error, log, holders, step, slot, stack, reloads, changed}`, where `state` is
+  `{state, url, api, error, log, holders, step, slot, stack, reloads, changed, pages?}`, where `state` is
   none | no_setup | starting | running | failed | stopped | busy. `url` is the slot's browser URL (the app's main
   process turns it into what the webview loads; the person never sees it). `holders` lists the tasks holding the
   slots when every slot is in use. `changed` says the worktree's code changed since the app started, for a stack
-  whose profile says it does not reload code by itself (`reloads: false`).
+  whose profile says it does not reload code by itself (`reloads: false`). `pages`, while the slot runs: its pages
+  beyond the app ([{id, name, kind: app|mail|tool, url, count?}], app/src/shared/pane-tabs.ts StackPage).
 - `act(task_dir, action, body)`: start, stop or restart the app, as NDJSON lines: `slot` (the state), `step`
   (building, restoring, starting, waiting), `output` (flow stack's own lines), then one `exit` line with the final
   state. "Run this PR" (`run-pr`) is start on a review task, whose worktree is the PR's head. A stop's `exit` says what
@@ -310,6 +311,9 @@ class Preview:
             if mine.get("web_apps"):
                 # The profile's several web apps on the slot's one port (flow stack's `web_apps`).
                 out["web_apps"] = mine["web_apps"]
+            if isinstance(mine.get("pages"), list):
+                # The running slot's pages beyond the app (flow stack's Stack.pages): the pane's named tabs.
+                out["pages"] = mine["pages"]
         if active and rec.get("action") in ("start", "restart", "run-pr"):
             out.update(state="starting", step=rec.get("step"))
         elif mine and mine.get("running"):

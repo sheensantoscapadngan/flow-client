@@ -11,6 +11,7 @@ State lives in $FAKE_STACK_DIR: `slots.json` (slot -> worktree, pid, port). File
   reloads    "false": the profile says code changes need a restart
   web_apps   comma-separated names: the profile's several web apps, the first at the slot's URL
   home       a path: the profile's `home`, the page the browser pane opens first
+  pages      JSON: a running slot's `pages` (flow stack's Stack.pages), with {slot} filled in each url
   kind       the profile's `kind` (web, cli, service, agent, job); unset, `ls --json` leaves it out, as before
 Slot N serves http://slotN.localhost:<port>, port = $FAKE_STACK_PORT (default 18300) + N. Pages: / (links to a
 settings page, a page that opens in a new window, a mailto: link, an outside page), /settings/members, /help, and
@@ -141,6 +142,9 @@ def main(argv):
                               "main": i == 0} for i, w in enumerate(names)]
         for r in listed if flag("home", "") else ():
             r["home"] = r["url"] + flag("home", "")
+        for r in listed if flag("pages", "") else ():
+            if r["running"]:
+                r["pages"] = json.loads(flag("pages").replace("{slot}", str(r["number"])))
         if "--json" in args:
             out = {"stack": "acme", "reloads": flag("reloads", "true") != "false", "slots": listed}
             if flag("kind", ""):

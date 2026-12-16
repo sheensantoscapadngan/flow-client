@@ -340,12 +340,13 @@ KNOWN_STACK_KEYS = {"web_port_base", "database", "db_port_base", "name", "slots"
                     "main_checkout", "env_file", "env_services", "health", "keep_tables", "volumes", "baseline",
                     "images", "overlays", "seeds", "https", "login_file", "restart_on_checkout", "agent_notes",
                     "helper_services", "compose", "slot_memory_gb", "data", "mocks", "uses", "reloads", "mail",
-                    "left_for_you", "web_apps", "home", "kind", "try_commands", "accounts"}
+                    "left_for_you", "web_apps", "home", "kind", "try_commands", "accounts", "pages"}
 
 
 def stack_extra_ports(data):
-    """(port base, label) for a profile's data stores and mocks (STACK.md); a mock without one takes
-    web_port_base + 10 x its place in the list. Labels name stores as databases, which tunnels leave out."""
+    """(port base, label) for a profile's data stores, mocks and pages (STACK.md); a mock without one takes
+    web_port_base + 10 x its place in the list, and a page the places after the mocks. Labels name stores as
+    databases, which tunnels leave out."""
     found = []
     for st in data.get("data") or [] if isinstance(data.get("data"), list) else []:
         if isinstance(st, dict) and isinstance(st.get("port_base"), int):
@@ -358,6 +359,18 @@ def stack_extra_ports(data):
             base = data["web_port_base"] + 10 * (i + 1)
         if isinstance(base, int):
             found.append((base, "mock %s" % (m.get("name") or m.get("recipe"))))
+    # A page on a service of the compose file has a port of its own, after the mocks' (flowstack.read_pages); a page
+    # on a mock is the mock's.
+    mocks = data.get("mocks") if isinstance(data.get("mocks"), list) else []
+    names = {m.get("name") or m.get("recipe") for m in mocks if isinstance(m, dict)}
+    for i, p in enumerate(data.get("pages") or [] if isinstance(data.get("pages"), list) else []):
+        if not isinstance(p, dict) or p.get("service") in names:
+            continue
+        base = p.get("port_base")
+        if not isinstance(base, int) and isinstance(data.get("web_port_base"), int):
+            base = data["web_port_base"] + 10 * (len(mocks) + i + 1)
+        if isinstance(base, int):
+            found.append((base, "page %s" % (p.get("name") or p.get("service"))))
     return found
 
 

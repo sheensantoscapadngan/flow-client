@@ -437,6 +437,25 @@ def web_tabs_test():
           "one web app, or a repository without an app of its own, is one tab as before")
 
 
+def group_pages_test():
+    print("== the pages of a card's repositories, as the pane's tabs")
+    inbox = {"id": "mail", "name": "Mail inbox", "kind": "mail", "url": "http://localhost:8025", "count": 3}
+    shop = {"state": "running", "pages": [{"id": "admin", "name": "Admin", "kind": "app",
+                                           "url": "http://admin.slot2.localhost:9002"}, inbox]}
+    api = {"state": "running", "pages": [{"id": "admin", "name": "Admin", "kind": "app",
+                                          "url": "http://admin.slot1.localhost:9101"}, dict(inbox),
+                                         {"id": "database-admin", "name": "Database admin", "kind": "tool",
+                                          "url": "http://database-admin.localhost:9131"}]}
+    pages = flowmulti.group_pages([("shop", shop), ("api", api), ("cli", None)])
+    check([(p["id"], p["repo"], p["name"]) for p in pages]
+          == [("shop/admin", "shop", "Admin"), ("shop/mail", "shop", "Mail inbox"), ("api/admin", "api", "Admin"),
+              ("api/database-admin", "api", "Database admin")],
+          "each repository's pages carry it as `repo`, with ids unique across the card")
+    check(pages[1]["count"] == 3 and pages[1]["url"] == "http://localhost:8025",
+          "the machine's one mail catcher, which both repositories send to, shows once, under the first")
+    check(flowmulti.group_pages([("shop", {"state": "stopped"})]) == [], "a repository that is not running has none")
+
+
 def group_test():
     print("== a stack group: the server runs, the CLI runs against it")
     srv = SRC / "server-worktrees" / "group"
@@ -807,6 +826,7 @@ try:
     entries_test()
     status_unit_test()
     web_tabs_test()
+    group_pages_test()
     task = card_test()
     group_test()
     core_test(task)
