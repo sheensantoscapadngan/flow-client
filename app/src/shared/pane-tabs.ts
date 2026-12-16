@@ -1,0 +1,53 @@
+// The browser pane's tabs beyond the card's app (design.md section 16): the stack's other pages (a mail inbox, an
+// admin, a queue's dashboard), files an agent made in a chat, and any address the person types. This file is the
+// contract between the engine (which pages a stack has), the main process (how a file is served) and the renderer
+// (how a tab is asked for). Ports and hosts never show for the stack's pages; a typed address shows in full.
+
+/** What a stack page is, for its icon and its words. `app` is a web app of the change itself. */
+export type StackPageKind = 'app' | 'mail' | 'tool'
+
+/** One page the running stack serves, from its profile: the engine's slot status lists them as `pages`. */
+export interface StackPage {
+  /** Stable within the slot: the web app's or the service's name ("admin", "mail"). */
+  id: string
+  /** Plain words for the tab: "Shop", "Admin", "Mail inbox", "Queue dashboard". */
+  name: string
+  kind: StackPageKind
+  /** The repository it belongs to, on a card across repositories; absent for one. */
+  repo?: string
+  /** Where it answers; the main process resolves it as it does the app's URL (a remote machine's goes through its
+   * proxy). The renderer never shows it. */
+  url: string
+  /** For `mail`: how many emails it holds, so the tab can show what arrived since the person last looked. */
+  count?: number
+}
+
+/** A tab the pane is asked to open. */
+export type PaneTarget =
+  /** One of the stack's pages, by its `StackPage.id`. */
+  | { kind: 'page'; id: string }
+  /** A file an agent wrote in a chat's own folder, by its path inside that folder. */
+  | { kind: 'file'; chat: string; path: string }
+  /** Any address the person typed or a chat linked to. */
+  | { kind: 'url'; url: string }
+
+/** The scheme files from a chat's folder are served on, only to the `FILES_PARTITION` session. */
+export const FILES_SCHEME = 'flow-file'
+
+/** The locked-down profile for agent-made files: no sign-ins, nothing kept, no Flow API, only that chat's folder. */
+export const FILES_PARTITION = 'flow-files'
+
+/** The ordinary profile for typed addresses: kept between sessions, apart from the app's test sign-ins. */
+export const WEB_PARTITION = 'persist:flow-web'
+
+/** A chat's folder id from its session key: a card's chat `<task>/chat:<id>`, a repository chat `repo-chat:<id>`. */
+export function fileUrl(chat: string, path: string): string {
+  const clean = path.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/')
+  return `${FILES_SCHEME}://${encodeURIComponent(chat)}/${clean}`
+}
+
+/** File kinds a chat reply offers as tabs; anything else stays a plain path. */
+export const OPENABLE = /\.(html?|svg|pdf|md|markdown|png|jpe?g|gif|webp)$/i
+
+/** Images open in the media viewer over the chat, not in a tab. */
+export const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
