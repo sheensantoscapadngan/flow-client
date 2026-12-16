@@ -33,6 +33,31 @@ with its image, its inbox published on `{port}` (`"ports": ["127.0.0.1:{port}:80
 listens on 8025), and `"inspect": {"mail": "mailhog"}` (or `"mailpit"`), so `flow stack mocks` lists each email
 and links the inbox.
 
+## Tools with a page
+
+A tool the dev setup runs that people open in a browser is not a mock: it runs in the slots as the dev setup runs it,
+and the profile marks it as a page (STACK.md, "Pages") so the app shows it as a named tab beside the app. Name it in
+plain words for what it is to the person, not for the tool:
+
+| The dev setup runs | Its entry in `pages` |
+|---|---|
+| a database admin (Adminer, pgAdmin, phpMyAdmin, Mongo Express, a Redis browser) | `{"name": "Database admin", "service": "<its service>", "port": <its port inside Docker>}` |
+| a queue or job dashboard (a background-job library's web UI, a message broker's management page) | `{"name": "Job dashboard", "service": "<its service>", "port": <port>, "path": "<its path, such as /jobs>"}` |
+| an object storage console (MinIO's console, an emulator's web UI) | `{"name": "Storage console", "service": "<its service, or the mock's name>", "port": <port>}` |
+| a workflow or scheduler engine's UI | `{"name": "Workflows", "service": "<its service>", "port": <port>}` |
+| a mail catcher | nothing: as a mock with `inspect` (or the `mailpit` recipe) it is the Mail inbox already |
+
+A page on a mock names the mock as its `service` and has no `port` (the mock's own address is the page). Publish no
+port for a page's service in the compose file; flow publishes it per slot on 127.0.0.1. For example, a shop whose dev
+compose runs `db-admin` on 8080 and a job queue's dashboard at `/queues` on the `worker` service's 9181:
+
+```json
+"pages": [
+  {"name": "Database admin", "service": "db-admin", "port": 8080},
+  {"name": "Job dashboard", "service": "worker", "port": 9181, "path": "/queues"}
+]
+```
+
 ## Notes per recipe
 
 - **mailpit**: `flow stack mocks --json` lists each email with `view`, a page that shows it, to open in the browser

@@ -960,8 +960,19 @@ card finishes or the user stops it.
 **Engine work (B-series).**
 - `lib/flowpreview.py` holds the slot actions for a task: start, stop and restart, with NDJSON progress. It also
   holds the slot state:
-  `slot: {state: none|no_setup|starting|running|failed|stopped|busy, url, api, error, log, holders?}`.
+  `slot: {state: none|no_setup|starting|running|failed|stopped|busy, url, api, error, log, holders?, pages?}`.
   Review tasks get a slot on the PR head.
+- **The stack's pages.** A running slot's `pages` are its pages beyond the app, for the pane's named tabs
+  (`shared/pane-tabs.ts` StackPage, `{id, name, kind: app|mail|tool, url, count?, repo?}`), worked out by
+  `flow stack ls --json` from the profile (STACK.md, "Pages"): the other `web_apps` (kind `app`, named by their name in
+  plain words), the mail catcher ("Mail inbox", with `count`, the emails it holds, as `flow stack mocks` reads them: a
+  mock that is one, else the machine's MailHog from `mail` while it answers), and the tools the profile's `pages`
+  lists ("Database admin"), each published per slot on 127.0.0.1 as a mock is. A card across repositories lists each
+  running repository's pages with `repo` and the id `<repo>/<id>`, and the machine's one mail catcher once.
+  `toAppState` carries them as `AppState.pages`. The main process opens one by its id (`app-page`, Previews.page) in
+  the session of the app it belongs to; on another machine each page's port joins the ports the card's proxy
+  reaches, with its session and credential, as a mock's does. Ports never reach the UI's words; `url` carries the
+  address.
 - Routes: POST `/api/tasks/<id>/app {action}` streaming NDJSON, the state in `/api/tasks`, and an event
   whenever the state changes.
 
@@ -1911,6 +1922,9 @@ the cross-repo review, and comments going to each repository's PR. The app makes
 - **Data adapters.** Postgres stays the default, and existing profiles read unchanged. The profile's
   `data:` lists stores, each with an adapter that implements snapshot, restore, reset, seed and keep:
   `postgres`, `mysql`, `mongo`, `redis`, and `volume` (a tar of a Docker volume, for anything else).
+- **Pages.** `pages:` in the profile marks the dev setup's tools that have a page of their own (a database admin, a
+  queue's dashboard) with plain names; with the other web apps and the mail catcher, they are the slot's `pages`, the
+  browser pane's named tabs (section 16). stack-init marks them.
 - **Mocks.** `mocks:` in the profile holds compose services that stand in for what the app depends on but
   cannot run locally:
   - Kubernetes: kind or k3d in Docker, with a kubeconfig handed to the app; the k3s mock runs privileged (k3s

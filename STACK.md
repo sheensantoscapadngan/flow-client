@@ -37,6 +37,7 @@ wiring it to that app.
 | `mocks` | no | Stand-ins for what the app depends on but cannot run locally: see "Mocks" below. |
 | `uses` | no | Other repositories' apps this one calls: see "Several repositories" below. |
 | `web_apps` | no | Several web apps on the slot's one web port: see "Several web apps" below. |
+| `pages` | no | The dev setup's tools that have a page of their own (a database admin, a queue's dashboard), shown as named tabs beside the app: see "Pages" below. |
 | `name` | no | Used in Docker names (`flow-<name>-slotN`). Defaults to the repo folder name. |
 | `slots` | no | Number of slots (default 3). |
 | `slot_memory_gb` | no | About how much memory one running slot takes, for `flow capacity` before any slot has run here (default 4). |
@@ -63,7 +64,7 @@ wiring it to that app.
 | `agent_notes` | no | Extra lines for agents working in the slot; `{slot_cache}` is the slot's cache folder. |
 | `left_for_you` | no | What the person still has to do for a part of the app to work, a short sentence each ("Social sign-in needs real Google keys in the env file"). The app shows them, quietly, on This Mac's row for the app and on the card that set it up; `flow doctor --json` carries them as the stack check's `notes`. |
 | `helper_services` | no | `[{"compose", "service"}]` agents may start with `docker compose -f <compose> up -d <service>`, such as a mail catcher. |
-| `mail` | no | `{"smtp_port", "ui_port", "image"}` (1025, 8025, a MailHog image): the mail catcher the slots send to through `host.docker.internal`. On Linux, `flow stack up` and `reset` start it as the `flow-mail` container when nothing answers on `smtp_port`, published on 127.0.0.1 and the Docker bridge's gateway only, never on every interface (Docker-published ports bypass ufw). The inbox is `http://localhost:<ui_port>`, which `flow doctor --tunnel` forwards. On a Mac, flow leaves mail to your own dev setup. |
+| `mail` | no | `{"smtp_port", "ui_port", "image"}` (1025, 8025, a MailHog image): the mail catcher the slots send to through `host.docker.internal`. On Linux, `flow stack up` and `reset` start it as the `flow-mail` container when nothing answers on `smtp_port`, published on 127.0.0.1 and the Docker bridge's gateway only, never on every interface (Docker-published ports bypass ufw). The inbox is `http://localhost:<ui_port>`, which `flow doctor --tunnel` forwards, and the slots' Mail inbox page whenever something answers there (see "Pages"). On a Mac, flow leaves mail to your own dev setup. |
 
 ### Data stores
 
@@ -294,8 +295,58 @@ Flow adds a router (nginx, the service `flow-router`) on the slot's web port: th
 (`http://slot1.localhost:8601`), each other one at its name before it (`http://result.slot1.localhost:8601`), which
 the browser and curl resolve to this Mac. Websockets and the `Host` header pass through, and the router finds each app
 by name per request, so it starts first and follows a restart. `flow stack url --app result` prints one app's URL,
-`flow stack ls --json` lists each slot's `web_apps`, and the desktop app's browser pane shows a tab per web app. Behind
+`flow stack ls --json` lists each slot's `web_apps` (and, while it runs, each other app among its `pages`), and the
+desktop app's browser pane shows a tab per web app. Behind
 an `https` tunnel only the main app is served.
+
+## Pages
+
+The desktop app's browser pane shows the stack's own pages as named tabs beside the app, never with a port or a host:
+the other web apps, the mail inbox, and the tools the dev setup runs that have a page of their own (a database admin,
+a queue or job dashboard, an object storage console, a workflow engine's UI). The web apps and the mail catcher are
+found by themselves; a tool is listed in `pages`:
+
+```json
+"pages": [
+  {"name": "Database admin", "service": "adminer", "port": 8080},
+  {"name": "Job dashboard", "id": "jobs", "service": "worker", "port": 9181, "path": "/jobs"},
+  {"name": "Storage console", "service": "storage"}
+]
+```
+
+| Key | Meaning |
+|---|---|
+| `name` | Plain words for the tab, as a person would say them: "Database admin", "Queue dashboard". |
+| `service` | The compose service that serves the page, or one of the profile's `mocks` (`storage` above): a mock's page is the mock's own address, so it needs no `port`. A mail catcher is the Mail inbox already, and a web app has its tab already, so neither goes here. |
+| `port` | The port the service listens on inside Docker, for a compose service. |
+| `path` | The page's path on the service, such as `/jobs` (default: its root). |
+| `id` | The page's name in the status (`[a-z0-9-]`; default: made from `name`, "database-admin"). It must differ from the web apps' names and the mail catcher's. |
+| `port_base` | Slot N's page on `port_base + N` on this machine (default `web_port_base + 10 x (its place in the list + the number of mocks + 1)`, the places after the mocks'). |
+
+Flow publishes a compose service's page as it publishes a mock: `127.0.0.1:<port_base + N>:<port>` in the slot's
+generated compose file, on 127.0.0.1 only, at `http://<id>.localhost:<port_base + N><path>`. The service must be in
+the compose file (`flow stack up` says so when it is not), and the compose file publishes nothing for it itself.
+
+`flow stack ls --json` lists each running slot's `pages`, in this order:
+
+- each of the `web_apps` after the main one: kind `app`, named by its name in plain words ("shop-admin" is "Shop
+  admin");
+- the mail catcher: kind `mail`, named "Mail inbox", with `count`, how many emails it holds (as `flow stack mocks`
+  reads them). It is each mock that is a mail catcher (the `mailpit` recipe, or `"inspect": {"mail": ...}`), else the
+  machine's own catcher from `mail` while something answers on its `ui_port`;
+- each entry of `pages`: kind `tool`.
+
+```json
+"pages": [
+  {"id": "admin", "name": "Admin", "kind": "app", "url": "http://admin.slot1.localhost:8401"},
+  {"id": "mail", "name": "Mail inbox", "kind": "mail", "url": "http://mail.localhost:8411", "count": 2},
+  {"id": "database-admin", "name": "Database admin", "kind": "tool", "url": "http://database-admin.localhost:8421"}
+]
+```
+
+`url` is where the page answers on the slot's machine. The desktop app loads it in the session of the card's app,
+and for a card on another machine through that card's own connection, so nobody sees the address. On a card across
+repositories, each page also has its `repo`, and its `id` is `<repo>/<id>`.
 
 ## Where state lives
 

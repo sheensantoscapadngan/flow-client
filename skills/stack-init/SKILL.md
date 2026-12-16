@@ -23,7 +23,7 @@ user hears from you once, at the end, and only about what nobody but them can kn
 - **Ports listen on 127.0.0.1 only.** Every published port is `"127.0.0.1:${FLOW_...}:<port>"`, with no host
   networking. `flow stack` refuses anything else.
 - **Pick port bases no other stack uses** (your prompt lists them), leaving room: the web base, each data store's
-  `port_base`, and each mock's `port_base` (default `web_port_base + 10 x n`). Keep slot URLs on separate hostnames
+  `port_base`, each mock's `port_base` (default `web_port_base + 10 x n`), and each page's (after the mocks'). Keep slot URLs on separate hostnames
   (`slot{slot}.localhost`).
 - **Reuse what the repository's dev setup already runs.** Its database, queue, mail catcher, LocalStack and the
   rest run in the slots as the repository runs them. Flow's recipes fill only the gaps (below).
@@ -51,7 +51,7 @@ duplicates one of them is noise: the user sees two mail catchers, and the slot b
   gets its own port per slot, and `flow stack mocks` shows it. Give a mail catcher
   `"inspect": {"mail": "mailhog"}` (or `"mailpit"`) and publish its inbox on `{port}`
   (`"ports": ["127.0.0.1:{port}:8025"]` for MailHog). Then `flow stack mocks` lists each email and links the
-  inbox. Give its `env` in the app's own variable names, with the host set to the mock's `name`. LocalStack the
+  inbox, and the app shows it as the Mail inbox tab beside the app. Give its `env` in the app's own variable names, with the host set to the mock's `name`. LocalStack the
   repository runs is the `localstack` recipe with its `image` set to the repository's one, and its init scripts
   in `init`.
 - **Add a recipe only for a gap:** an outside dependency the code uses that the dev setup does not provide (it
@@ -125,6 +125,15 @@ recipe; there is no need to read flow's code. Then write:
   flow runs the router that serves the main app at `slot<N>.localhost` and the others at `<app>.slot<N>.localhost`,
   and the app shows a tab for each. Give each one a `health` entry (`"app": "<name>"` for the others), and say in
   `agent_notes` that `flow stack url --app <name>` gives an app's URL. Never write a router of your own.
+- When the dev setup runs a tool with a page of its own, people open it while they try the app: a database admin, a
+  queue or job dashboard, an object storage console, a workflow engine's UI. Run it in the slots as the dev setup
+  does, and mark it as a page in `pages` (STACK.md, "Pages") with a plain name a person would say, never the tool's
+  or the service's name: `{"name": "Database admin", "service": "adminer", "port": 8080}`, where `port` is the one
+  it listens on inside Docker, plus `"path": "/jobs"` when its page is not at its root. Publish no port for it in
+  the compose file: flow publishes it per slot. A tool that runs as a mock (an object storage emulator) is
+  `{"name": "Storage console", "service": "<mock name>"}`, with no port. A mail catcher needs no entry: as a mock
+  with `inspect` it is the Mail inbox already, and so are the other web apps. The app shows each page as a named tab
+  beside the app, with no address.
 - An app with nothing to show at `/` (a JSON API, a Swagger UI at `/api`) gets `"home": "<path>"`, the page the
   app's browser pane opens first (a list endpoint, the API explorer). Keep `url` the bare origin: agents and
   sibling repositories build their paths on it.
@@ -203,7 +212,7 @@ When they answer, apply it (set `env_file`, `login_file`, the stores' `baseline`
 ### 5. Finish
 
 Say what you wrote (files and the key settings), the slot URL scheme, each data store and how it resets, each
-mock and what it stands in for, and anything the user still has to do. Write each thing the user still has to do
+mock and what it stands in for, each page the app shows beside it, and anything the user still has to do. Write each thing the user still has to do
 into the profile's `left_for_you` too, one short sentence each in plain words ("Social sign-in needs real Google
 keys in the env file"), so the app keeps showing it after this conversation; only what they can act on, never what
 you did or what already works. In the app, end with `--ready`.
