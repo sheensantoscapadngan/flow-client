@@ -2,9 +2,10 @@
 // again. Each comment is one conversation across rounds: what you said, what the author did (their words, the commits
 // that touched it), what you replied, and where it stands in plain words. The same model reads a review card's
 // follow-up (bin/flow followup's ledger, with each thread as GitHub has it now) and a build card's reviewer threads
-// (Reviewers said: the threads on your own PR). Pure, so the views only draw.
+// (Reviewers said: the threads on your own PR). Pure, so the views only draw. A round's new findings are not threads:
+// they are on the Findings tab, in their round (shared/findings.ts).
 import type { AddressView, ReviewThread } from './address'
-import type { CommitRef, FollowupPoint, RoundFinding } from './types'
+import type { CommitRef, FollowupPoint } from './types'
 import type { ReviewView } from './review'
 
 export type ThreadState = 'fixed' | 'answered' | 'open' | 'new'
@@ -47,8 +48,6 @@ export interface Conversation {
   turns: Turn[]
   /** The reply Claude drafted after the latest round, not posted yet; `resolve` when the comment is done. */
   draft: { text: string; resolve: boolean } | null
-  /** A finding the latest round's own review raised: new in that round, not a comment yet. */
-  finding?: RoundFinding
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
@@ -71,7 +70,7 @@ export function pointState(p: FollowupPoint, pushed: boolean): ThreadState {
   return 'open'
 }
 
-/** A review card's comments, each one conversation across rounds, then the latest round's new findings. */
+/** A review card's comments, each one conversation across rounds (the Conversation tab). */
 export function reviewConversations(v: Pick<ReviewView, 'followup' | 'pr'>): Conversation[] {
   const author = v.pr?.author ?? 'the author'
   const latest = v.followup.rounds.length
@@ -103,15 +102,13 @@ export function reviewConversations(v: Pick<ReviewView, 'followup' | 'pr'>): Con
     const draft = last && last.round === latest && !replied && last.reply ? { text: last.reply, resolve: last.status === 'addressed' } : null
     return { id: p.id, file: p.file, line: p.line, url: p.thread_url ?? p.link ?? null, state: pointState(p, v.followup.author_pushed), round: start, turns, draft }
   })
-  for (const f of v.followup.findings ?? [])
-    out.push({ id: `finding:${f.id}`, file: f.file, line: f.line, url: null, state: 'new', round: f.round + 1, turns: [], draft: null, finding: f })
   return out
 }
 
-/** How many of your comments are where: the round line's counts. New findings are not your comments yet. */
+/** How many of your comments are where: the round line's counts. */
 export function stateCounts(list: Conversation[]): Record<ThreadState, number> {
   const c: Record<ThreadState, number> = { fixed: 0, answered: 0, open: 0, new: 0 }
-  for (const x of list) if (!x.finding) c[x.state]++
+  for (const x of list) c[x.state]++
   return c
 }
 
@@ -120,7 +117,7 @@ export function stateCounts(list: Conversation[]): Record<ThreadState, number> {
  * anything: "Round 1 · you: 3 comments · priya hasn't answered yet". Null before any comment is up.
  */
 export function roundLine(v: Pick<ReviewView, 'followup' | 'pr'>, list = reviewConversations(v)): string | null {
-  const mine = list.filter((x) => !x.finding)
+  const mine = list
   if (!mine.length) return null
   const author = v.pr?.author ?? 'the author'
   const c = stateCounts(list)

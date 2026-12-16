@@ -1,4 +1,4 @@
-import type { ReadSeen } from '../shared/readmarks'
+import type { MeaningAsk, ReadSeen } from '../shared/readmarks'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, protocol, session, shell } from 'electron'
 import { execFile } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -604,6 +604,11 @@ app.whenReady().then(() => {
     const d = await ds()
     if (!d.markRead) throw new Error("This Flow can't keep read marks yet. Update Flow.")
     return d.markRead(name, key, hash, seen && typeof seen === 'object' && !Array.isArray(seen) ? seen as ReadSeen : null)
+  }))
+  ipcMain.handle('read-meaning', async (_e, name: string, pairs: unknown) => result(async () => {
+    const d = await ds()
+    if (!d.readMeaning) throw new Error("This Flow can't check what a change means yet. Update Flow.")
+    return d.readMeaning(name, Array.isArray(pairs) ? pairs as MeaningAsk[] : [])
   }))
   ipcMain.handle('edit-draft', async (_e, name: string, n: number, body: string) =>
     result(async () => (await ds()).editDraft(name, n, body)))

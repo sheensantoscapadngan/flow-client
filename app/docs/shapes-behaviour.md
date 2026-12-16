@@ -70,7 +70,14 @@ feel.data = {part:"feel", summary,                       // written after the te
 - `also_found_by` and `merged` (`[{id, key, review, title, file, line}]`): the repeats merged under a finding,
   with where each was found; a decision made on one of them counts for the finding (bin/flow carry_decisions).
 - A failing test scenario gets `question` "behaves" (or its plan scenario's question) and `failure_scenario`
-  "<did>: expected <x>, but <y>."
+  "<did>: expected <x>, but <y>." Once the explain-failure pass has read it (lib/flowexplain.py, design.md section
+  32), it has the pass's `title` and `failure_scenario` instead, `trigger` (who it hits), `problem` (the likely
+  cause), `fix`, `file`/`line` where the cause is, `confirmation_reach`/`_impact` with their `_why` when the pass
+  could tell, and `confirmation_evidence` "Seen in the running app: <did>: expected <x>, but <y>." Its `key` is
+  still made from the test's own title and file.
+- `same_as: "<key>"` (on a review): the finding restates an earlier one the reviewer already decided or posted
+  (that one's key; a follow-up round's as `round<n>:<key>`), and the earlier decision stands for it. A follow-up
+  round's findings (status followup.findings) carry it the same way.
 
 ## Ids (per task, stable)
 

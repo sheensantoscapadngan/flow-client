@@ -393,7 +393,8 @@ Read this before trusting the shapes above. The engine track's report, 2026-12-1
   `followup.rounds` is `[{n, at, from, to, needs}]`; points have `thread_url` (always null for now) and
   `link`; followup has `author_pushed`. `pages` is `[{name, href}]`. `findings` is `{open, folded, stale,
   error}`. Phase `ready_to_read` covers both "triage not started" and "nothing to post". Review stops:
-  `review_failed`, `test_needs_you`, `pr_moved`.
+  `review_failed` (with `reviews: [{lane, name, line, cause, says, log}]`, section 24; a build has it too, with
+  action `run`), `test_needs_you`, `pr_moved`.
 - **Review decisions:** `flow decide <key> comment|drop|ask` writes `triage-notes.md` under the triage lock
   and marks triage done when every finding is decided. `flow thread <key>` on a review offers Comment, Ask,
   Drop and runs with editing tools disabled.
@@ -752,6 +753,10 @@ says "Flow isn't answering", with what it said under Details. The engine's own t
 a terminal, is never shown. Flow also does it by itself, once per machine and version, whenever the list comes: it puts
 Flow on a listed machine without one, and updates one on an older app's Flow (`shared/machines.ts` `autoFlow`); a
 machine on a newer app's or a checkout's Flow keeps its Update button, so two Macs never take turns replacing it.
+Its own try is never forced, so it stops while cards run there; it then tries once more as soon as the machine's
+report (`capacity.running`, in the list the app already asks for every minute) says nothing runs there any more, and
+again after each try that cards stopped, until one goes through or fails (`autoFlowDue`; 2026-12-17: such a machine
+used to stay on its older Flow until the app restarted or the person pressed Update).
 The probe finds Flow on `~/bin/flow` or, without that link, in `~/flow` where Set up puts it.
 
 **On the boards.** Each tile carries a small chip with the machine it runs on (the same icon and name as on
@@ -784,8 +789,16 @@ This Mac and every other machine get the same page (components/MachinePage.tsx),
   is a row of its own, to fix first, with the one thing that fixes it (Sign in again, Fix, Update). Everything else
   is one quiet line, "Everything else is fine · Developer tools, Flow, …", that opens to every area (the ones with
   something to look at first), and each area to its checks; Accounts holds the connections. An optional tool that
-  isn't installed asks nothing and is said only in its area. Another machine reports only its failing required checks
-  and its ending sign-ins, so those become the same rows in This Mac's words (`remoteChecks`), and the line can't open.
+  isn't installed asks nothing and is said only in its area. Another machine reports only its failing required checks,
+  its ending sign-ins and the few warnings its page shows too (`doctor.warnings`, flowcapacity `REMOTE_WARNINGS`), so
+  those become the same rows in This Mac's words (`remoteChecks`), and the line can't open.
+- **Flow run as root.** On a Linux machine where Flow runs as root (a cloud server's default user), Claude Code
+  refuses `--dangerously-skip-permissions` unless `IS_SANDBOX=1`; `bin/flow` puts that in its own environment at
+  start (`flowrunners.root_env`), so every agent it starts has it (sessions in a terminal, background stages, chat
+  turns, unattended skills). Never on a Mac, never when not root. Doctor says so as a warning, never required, so
+  placement still sends work there: `security.root`, "Flow runs as root here, so its agents can change anything on
+  this machine. A regular user is safer.", an amber row to look at on that machine's page while its status stays
+  Ready (demo: inference-2).
 - **Running here.** What Flow runs there on the section's right ("1 running · room for 2 more"), CPU and memory as
   two small labelled meters under the heading (the name and the reading over a bar, "CPU 35%", "Memory 9.2 of 32 GB
   free", amber when nearly full, as on the list; side by side, one under the other in a narrow window), then what
@@ -1036,6 +1049,9 @@ running until the card finishes or the user stops it.
   other values (label, value, its note and the tests it was used in). User, password and each value have their own
   copy button, which turns to a check for 1.5 s; copying a masked password copies the real one. Esc or a click
   elsewhere closes it, Esc putting focus back on the button.
+  Nothing in a row is cut to fit: the role is a line of its own under where it signs in, and it, the user and each
+  value wrap, so a role that is a sentence ("Viewer in two workspaces, without export rights") or a long email
+  reads in full; the panel scrolls.
 - Read in the renderer from the task's test-report.md (the flow-file route) and again whenever a test pass ends or
   reruns a scenario; parsed by shared/test-logins.ts, which drops rows of the wrong shape, lists the same account
   once and cuts at 40. Contract: `logins: [{where, user, password, role?, made_by, note?}]`,
@@ -2381,10 +2397,33 @@ pull request: **Start triage** once Flow's review is ready, "1 finding left to d
 of what is left: the judgment calls; the lists settle with Apply's defaults, so once only they are left it says
 "Nothing left to decide" with **Review and apply**), "3 comments drafted" with **Post review (3)** and **Read them**,
 **Check new commits** when the author pushed, and "Waiting on <author>" with **Open the pull request**, or **Merge**
-when GitHub says the person can. A stop that holds the review is its sentence (a review that didn't finish, the PR
+when GitHub says the person can. Once the review is up it never says Waiting on the author over something new to
+decide: "1 new finding since you posted." with **Go through them**, then "1 more comment drafted. Read it, then
+post." with **Post 1 more comment** (section 31); the tile is in Your turn meanwhile. A stop that holds the review is its sentence (a review that didn't finish, the PR
 moving past what was triaged); one that doesn't is a note. No way to run the app is a line inside the panel with
 **Set up how to run it** and **Not needed for this review**. A review merged or closed on GitHub ticks every step and
 offers Mark done under them, as a change does.
+
+**A review that did not finish** (a lane of Flow's review on a review card, or of the review that runs during a
+build) is a stop that holds the card, `review_failed`. Its sentence names the reviews that failed, as the app names
+lanes elsewhere ("The security and usability reviews didn't finish."; past three, "The bugs, security and 3 other
+reviews"), then why in a line: the plain explanation when the cause is one Flow knows, else the tool's own last line
+("It ended with: …"); one reason shared by all is said once, different reasons say the first one's, naming its
+review. **Try again** reruns only the reviews that failed: `flow review` on a review, `flow run` on a build, each of
+which runs only the reviews that are not current, then goes on (the test pass the failure kept from running, the
+review-fix loop). **Show details** opens, under the sentence, each failed review's log with Copy (the same log view as
+a failed chat turn's Details), one at a time by name, with why above it.
+
+The engine works out why when the review fails (lib/flowfailure.py): Flow's own error when it says something, else
+the last meaningful line the tool printed (on stderr, in the run's log), matched against one table of known causes,
+each with what to do: Claude refusing to run as root (`--dangerously-skip-permissions cannot be used with root/sudo`:
+a machine on an older Flow; update Flow there), a Claude or Codex sign-in that ended, a usage limit, a model the tool
+can't use, the service too busy, and a timeout. A known cause that running it again cannot fix (root, a sign-in, a
+limit, a model) fails the review at once instead of after a second run. The stage keeps `log`, `agent` and
+`failure`; `flow status` shows the explanation and the log beside the failed review, and `flow review`'s output says
+it too. The status carries each failed review as `{lane, name, line, cause, says, log}` on the stop's `reviews`, so
+the app never parses the error. The demo (`FLOW_APP_DEMO_REVIEW_FAILED=<card>`, src/main/fixtures-failed.ts) fails a
+review card's security and usability reviews on the root refusal.
 
 **A change being made** reads the same before it exists: its name as the heading, where it runs, the stages at
 Planning, and the Next panel saying what is happening (the clone with its bar, waiting for room with **Back to
@@ -2392,7 +2431,7 @@ Build**, or why it wasn't made), until Claude's first turn opens the change itse
 
 **Tabs** are Chat, Behaviour, Decisions, Evidence and Activity (PR when it has one; section 19 has the order); on a review, Overview, Decisions,
 Evidence, then Comments while something is still to post (what is posted is on GitHub, and its threads are on
-Follow-up), Follow-up and PR once they have something, and Activity. A tab carries a count only when
+Conversation), Conversation and PR once they have something, and Activity. A tab carries a count only when
 something there needs the person.
 
 **Boards.** No Done column on either board. A quiet **Done · N** in the board's header opens a plain list of what
@@ -2407,8 +2446,9 @@ Review. "Not proven", never "Not yet proven". "Flow recommends" wherever a recom
 There is no Record page: each change keeps its record (Decisions and Evidence, and Earlier on a new change), and
 `flow record` in a terminal searches across them.
 
-Tests: `tests/run.py` (status_json_test, review_status_test, autopilot_test manual-pr),
-`app/tests/unit/stages.test.ts`, `app/tests/e2e/next.spec.mts`.
+Tests: `tests/run.py` (status_json_test, review_status_test, autopilot_test manual-pr, review_failed_test),
+`tests/failure_test.py`, `app/tests/unit/stages.test.ts`, `app/tests/e2e/next.spec.mts`,
+`app/tests/e2e/review-failed.spec.mts` (docs/ux/review-failed-*.png).
 
 ## 25. One chat, and changing the plan
 
@@ -2599,6 +2639,39 @@ keeps only its words and each piece of proof's result, never when it ran or what
 type check now fails (it passed then)" (on a change, "Changed since you read it"; when the checks themselves changed, it
 says that). Evidence counts toward the gate too.
 
+**Changed in meaning, not in words** (2026-12-17). An AI writes a card's behaviours, decisions and How it's built
+again each round, so their words differ a little every time; a row read before comes back only when its meaning or its
+result changed. `whatChanged` (shared/readmarks.ts) says only that:
+- *Words* (a row's line, its before and after, a decision's answer and why, How it's built's lines, what is folded
+  into a row) are compared with any time taken out ("takes 0.3 s", ": 1.2 s", "(not timed)": `timing`). Where they
+  still differ, a cheap AI check is asked whether they mean the same (below). Same meaning: the row stays read, quietly.
+  Different: the row says the check's one phrase ("Now refuses coupons over 50% off") in place of "Reworded. It said
+  …", "After was …" and the rest. Until the check has answered, and when it fails, the row says what changed word by
+  word, as before.
+- *A time* in the words counts only when the step got meaningfully slower (`slower`): it now takes a second or more
+  where it took less, or, above half a second, more than twice as long ("Slower: 2.4 s now, 0.3 s then"). Faster, a
+  little slower (0.3 s, then 0.1 s, then 0.4 s), or a time that comes or goes says nothing.
+- *Proof* counts by results only: a piece whose result changed ("passed then, failed now"), one that went out of date,
+  a new one that is not passing (or any new one where there was none), a failing one gone, and all of it gone ("No
+  proof shows it any more"). A passing test swapped or renamed for another that passes says nothing.
+- What is not words is compared as it was: a status, whether a decision is followed, a route's request and response,
+  a diagram, where a choice is in the code.
+
+*The meaning check.* The card's page (`components/record/reading.ts` `useCardReading`, so every tab's rows on a build
+and a review card) finds the rows marked read whose words differ from what was seen and that have no verdict yet
+(`meaningAsks`), and asks once per row and wording (`ReadMark.tsx` `useMeaningCheck`): POST
+`/api/tasks/<task>/read/meaning {pairs: [{key, kind, was, now}]}`, each pair the row's words then and now
+(`MeaningWords`, timings out) under a key hashed from both (`meaningPair`). The engine (lib/flowmeaning.py) answers the
+verdicts it keeps and the keys still waiting; for those it starts `flow record --meaning` detached (one at a time per
+card), which asks one cheap Claude pass (skills/same-meaning, on the conflict check's cheap model, read-only, no MCP)
+about up to 40 pairs at once and keeps each verdict in the task's `marks/meaning.json` (`{same}`, `{same: false,
+change}`, or `{failed}`, asked again after six hours); the pairs wait in `marks/meaning-todo.json`. GET
+`/api/tasks/<task>/read` carries the verdicts (`meaning`, once there are any), and the app reads it again every five
+seconds, for three minutes at most, until the verdicts come. The same words are never asked twice; no status read
+starts a check; embeddings are never used. An engine or a demo without the route: word by word, as before. The demo
+answers at once with a stand-in that calls words the same when they differ only in case, punctuation and spacing
+(main/fixtures-read.ts).
+
 **A behaviour's proof is read with it** (issue 29). A Behaviour row shows its proof in place, so marking it read marks
 the Evidence tab's row for the same behaviour read too (`ReadItem.also`, shared/evidence.ts `withEvidenceReads`,
 shared/readmarks.ts `linkedMarks`), its mark saying by what (`seen.by`). An Evidence row already read stays as the
@@ -2634,12 +2707,13 @@ shows no marks, counts or gate. The demo keeps them in the user data folder (mai
 pull request still works, but asks once first: "5 items not read yet", Cancel or Open it anyway. On a review, Post
 review already asks before anything goes up; that question says it too ("5 items not read yet. You can post now, ...").
 
-Code: `shared/readmarks.ts` (items, hashes, progress, the words), `components/record/ReadMark.tsx` (the store, the row
-hook, the checkbox, the tab's bar), `components/record/reading.ts` (the card's counts), wired into
+Code: `shared/readmarks.ts` (items, hashes, progress, the words, timings and the meaning check's pairs),
+`components/record/ReadMark.tsx` (the store, the row hook, the checkbox, the tab's bar, asking the meaning check),
+`components/record/reading.ts` (the card's counts), lib/flowmeaning.py and `flow record --meaning` (the check), wired into
 `behaviour/Layers.tsx`, `record/Decisions.tsx`, `record/Evidence.tsx` (with `shared/evidence.ts`),
 `behaviour/HowBuilt.tsx` and `behaviour/Underneath.tsx` (with `shared/builtread.ts` and `behaviour/BuiltRead.tsx`),
 `views/Card.tsx` and `views/ReviewCard.tsx`. Tests:
-`tests/run.py read_marks_test`, `app/tests/unit/readmarks.test.ts`, `app/tests/unit/builtread.test.ts`,
+`tests/run.py read_marks_test`, `tests/meaning_test.py`, `app/tests/unit/readmarks.test.ts`, `app/tests/unit/builtread.test.ts`,
 `app/tests/e2e/read-marks.spec.mts`, `app/tests/e2e/read-marks-built.spec.mts` (docs/ux/read-marks-*.png).
 
 ## 29. Load and polling (2026-12-14 incident: load average 360, "Can't reach Flow")
@@ -2733,8 +2807,8 @@ A review has a lot of back and forth: the reviewer sends a review, the author fi
 answers in turn. A review is rounds, not one pass. Your first review is round 1; each time you read
 what the author did, the next round starts.
 
-**One conversation per comment.** On the review card's Follow-up tab, each comment you posted is one thread across
-rounds: what you said, what the author said back, "priya changed the code" with the commits that touched it, and what
+**One conversation per comment.** On the review card's Conversation tab (Follow-up until 0.3.4; it holds only the
+threads with the author), each comment you posted is one thread across rounds: what you said, what the author said back, "priya changed the code" with the commits that touched it, and what
 you replied, each turn marked with its round. Turns from earlier rounds fold behind "N more from earlier rounds". A plain state sits on
 each thread: Fixed, Answered (the author gave a reason), Still open, or New since your last round (the author wrote, or
 the code under it moved, and no round has read it yet). A line above says where things stand: "Round 2 · you: 3
@@ -2743,8 +2817,8 @@ comments · priya: 1 fixed, 1 answered, 1 open" (shared/rounds.ts).
 **Since your last round.** Once the author pushes, the Next panel says what GitHub already knows: "priya pushed 2 new
 commits since your review: 1 of your 3 comments looks addressed", with one action, Review what changed (`flow
 followup`). It reads only what changed since the commit you last reviewed, judges each comment, drafts your reply on
-each (`reply` in the assessment, walkthrough-doc skill) and runs its own review of the new code; what that finds joins
-the list as "New in round 2". The commits and replies come from the PR cache (`.pr.json` `rounds`,
+each (`reply` in the assessment, walkthrough-doc skill) and runs its own review of the new code; what that finds is on
+the Findings tab, in round 2 (below). The commits and replies come from the PR cache (`.pr.json` `rounds`,
 lib/flowgithub.py `review_rounds`, read only), so the card says this before anything runs.
 
 **Flow drafts, you choose, then post.** After the round, the tab says what it is for before anything else: "Reply to
@@ -2754,11 +2828,35 @@ far ("1 reply and 1 new comment to post · 1 without a reply · 2 still to look 
 comment"; "Post your replies", greyed, until something is chosen). It is the one Post on the tab, and the Next panel's
 Post your replies opens the same question. Each thread carries Flow's "Draft reply": Post this reply, Edit, or Don't
 reply (nothing posted, the thread counts as handled). Choosing only marks it ("Will be posted", or "No reply, nothing
-posted", each with Undo); the label turns to "Your reply". A new finding has Raise it (`flow followup --raise`, which
-records it as a comment point for `flow comments` to draft) or Let it go. Post shows every reply and new comment once,
+posted", each with Undo); the label turns to "Your reply". While the round found something not decided yet, the top
+says "1 new finding to decide first, on Findings" with Go through it. Post shows every reply and new comment once,
 then sends the replies (`flow followup --post-replies`, a reply per thread and Resolve where the comment is fixed) and
 the new comments through the review's own Post. Nothing goes up without that confirm. The threads keep their order
 (fixed, answered, open, new): a thread does not jump away from the button just pressed.
+
+**A round's findings are findings (2026-12-17).** What a follow-up round's own review finds, and a failing case the
+reviewer added after posting, are decided where round 1's are: the Findings tab, as whole rows (what goes wrong, who it
+hits, how likely, the failing tests, the fix, the suggested comment, Comment on it, Drop it, Ask, Undo), grouped by
+round, newest first ("Round 2 · 1 new"; round 1's rows under "Round 1 · N"). `flow status` passes each round's
+findings whole (`followup.findings`, `round_findings`), with its key `round<n>:<key>`, `decision` (comment, drop, or
+null while not decided) and the discussion point that holds it. `flow decide round<n>:<key> comment|drop|undecided`
+(the app's same POST /decisions) records it as a discussion point (`round_decide`, source `followup`), so drafting
+and posting are round 1's: Comment on it is a comment to draft, Drop it is kept on disk, and `undecided` takes the
+point back while its comment is not up. `flow followup --raise` takes the round key too. Only the latest round's
+undecided findings count as new; one with `same_as` (section 32) is not new, its earlier decision stands.
+
+**Never waiting over something new.** Once your review is up, `review_phase` gives the author's turn only when nothing
+waits on you: the round's drafted replies (`followup.replies_due`) are `round`; anything new to decide
+(`followup.undecided`: a test finding with no decision, a latest round's finding with none) is `triage`; comments
+decided but not posted are `comments`, or `round` after a follow-up round; then `waiting_on_author`. Before, a test
+that failed after posting left the card in Waiting on author with nothing to say it. The Next panel says "1 new
+finding since you posted." with Go through them (Findings, at the first row not decided); once decided and drafted,
+"1 more comment drafted. Read it, then post." with **Post 1 more comment**. That goes up as a new review on the PR
+(event COMMENT), recorded with its round (`posted[].round`). A comment's round is the round open when it went up
+(`open_round`: one more than the follow-up rounds read, and one more again once something was posted since the last
+one); each finding's round is the round it was first seen in (`rounds_seen`, written at each post), so a finding that
+came after round 1 went up is in round 2. The board tile, inbox and Next panel follow the phase; an older engine's
+`waiting_on_author` over undecided findings reads as Your turn in the app too (`afterPosted`, shared/review.ts).
 
 **View changes since.** View changes has "All changes · Since your last review (2 commits)" once there is a round;
 What changed on the round line opens it there. `flow diff --json --since <sha>` lists only the PR's own commits after
@@ -2772,12 +2870,17 @@ the checkbox says Mark read again (2026-12-15: the notice on the checkbox itself
 **Your own PR.** On a build card's Reviewers said, a thread that went back and forth shows the same turns (the reviewer,
 you, the reviewer again), numbered by the reviewer's rounds, with "Round 2 · new since your reply" when they came back.
 
-Code: `shared/rounds.ts` (conversations, states, the lines, the replies to post), `components/Conversation.tsx`,
-`components/review.tsx` FollowupPanel, `components/Changes.tsx`, `address/ReviewersSaid.tsx`; engine `bin/flow`
-(`followup` history `replies`/`commits`/`reply`, `--post-replies`, `--raise`, `status` `followup.since`/`findings`,
-`diff --since`), lib/flowgithub.py, lib/flowapi.py (`/followup/replies`, `/followup/raise`, `diff?since=`). Demo:
-`main/fixtures-rounds.ts`, FLOW_APP_DEMO_REVIEWERS=rounds. Tests: `tests/run.py doc_test` (rounds),
-`tests/github_test.py`, `app/tests/unit/rounds.test.ts`, `app/tests/e2e/rounds.spec.mts` (docs/ux/rounds-*.png).
+Code: `shared/rounds.ts` (conversations, states, the lines, the replies to post), `shared/review.ts` (`afterPosted`,
+`newToDecide`, `repliesDue`), `shared/findings.ts` (`laterFindings`, `byRound`, `openRound`),
+`components/Conversation.tsx`, `components/review.tsx` FollowupPanel, `components/Changes.tsx`,
+`address/ReviewersSaid.tsx`; engine `bin/flow` (`followup` history `replies`/`commits`/`reply`, `--post-replies`,
+`--raise`, `status` `followup.since`/`findings`/`undecided`/`replies_due`, `round_findings`, `round_decide`,
+`open_round`, `mark_rounds_seen`, `review_phase`, `diff --since`), lib/flowgithub.py, lib/flowapi.py
+(`/followup/replies`, `/followup/raise`, `/decisions`, `diff?since=`). Demo: `main/fixtures-rounds.ts`,
+FLOW_APP_DEMO_REVIEWERS=rounds; `main/fixtures-later.ts`, FLOW_APP_DEMO_LATER=<card> (a case that fails after
+posting). Tests: `tests/run.py doc_test` (rounds) and `comments_later_batch_test`, `tests/github_test.py`,
+`app/tests/unit/rounds.test.ts`, `findings.test.ts`, `stages.test.ts`, `app/tests/e2e/rounds.spec.mts`
+(docs/ux/rounds-*.png) and `later.spec.mts` (docs/ux/later-*.png).
 
 ## 32. Findings: what goes into your review
 
@@ -2798,6 +2901,35 @@ says what goes wrong, then its parts under labels in a column of their own besid
 clear of its text: Who it hits; Failing tests, each a small card with
 its name and what it Expected and Got, two lines each until More; Why (Flow's reading, three lines until More); The
 fix, its code as code. The file:line, the raw scenario lines and the confirmation are behind Details.
+
+**A failing test no finding explains reads like a finding (2026-12-17).** A case the reviewer added that fails used
+to read "H3 <its name> fails end to end", and opened to one long "expected X, but Y": no fix, no one it hits, nothing to
+act on. After each test pass with failures (and a step marked failed), Flow runs `flow findings --explain-tests` in the
+background: one cheap read-only pass (skills/explain-failure, on the `check-decision` model setting) reads each failure
+no finding explains (its steps, what it expected and got, its failed checks and requests) against the code and the
+change's diff. It writes what a review's finding has: a short plain title with no test id and no "fails end to end",
+what goes wrong for whom (`failure_scenario`), who it hits (`trigger`), the likely cause (`problem`) at a file:line,
+a fix, and how likely and how bad (`confirmation_reach`, `confirmation_impact`). lib/flowexplain.py keeps each answer in
+the task folder's test-failures.json under the scenario as reported and the code it ran on, so the same failure is
+never asked twice. `scenario_findings` uses it when it is there, else the test's own words, and what the test saw stays
+the finding's evidence ("Seen in the running app: ..."). The finding's key is still made from the test's own title and
+file (`review_title`, `review_file`), so a decision made before it was explained stays on it. On a review, a failure
+that went under a finding is that finding's proof and is not explained apart. Nothing in a status read starts the pass;
+when it fails, or `explain_failures` is false, the finding reads as before. The row shows it with no change of its own.
+
+**A later finding that restates an earlier one is not new (2026-12-17).** Flow's reviews write each finding anew every
+round, so a follow-up round's review, or the reviews run again after the comments went up, can raise in new words a
+point the reviewer already posted or dropped. Flow keeps each finding the reviewer decided or posted, with its words as
+they were (settled-findings.json, `remember_settled`: when a decision is recorded, before the reviews run again or are
+archived, and when it matches). After a review, a follow-up round and a test pass, `flow findings --same-as` runs one
+cheap pass (skills/same-finding) on the later findings: the review's current undecided ones, compared with the settled
+ones it no longer shows, and each round's, compared with what was settled before that round. Same means one fix or one
+decision by the author settles both, whatever the words or lines; when in doubt, not the same. Each answer is kept per
+later finding and the earlier ones it was compared with (same-as.json), so nothing is asked twice. A later finding that
+restates one gets `same_as`: the earlier finding's key (a round's as `round<n>:<key>`). On the review's findings it
+comes from `cached_findings` (`with_same_as`); on a round's, from its findings.json. The earlier decision stands for it:
+it is not left to decide (`triage.undecided`, `followup.undecided`, and triage's `complete`). One the reviewer then
+decides themselves, or whose earlier decision was taken back, loses its `same_as`.
 
 **The banner's notes go somewhere.** "A case you added fails" opens the finding that test shows, scrolled to and
 marked; Evidence when no finding has it. What the running app doesn't do of what the change sets out to do is a note
@@ -2822,6 +2954,12 @@ in Needs you, opened and marked. A link to a row opens the fold it is in; adding
 comments, where it lands. With nothing left, Needs you is one quiet line: "All decided. Your 4 comments are on the
 Comments tab", the link opening that tab once the card has it (or "Only the tidy-ups below are left.").
 
+**Across rounds (2026-12-17).** Findings is everything to decide in any round: once a follow-up round found something,
+or a test failed after your review went up, each part (Needs you, Your comments, Dropped, Tidy-ups) is grouped by
+round, newest first ("Round 2 · 1 new", then "Round 1 · 3"); a review with one round has no groups. The rows are the
+same rows whatever their round, and the tab can be decided on at once after posting: there is no waiting for the
+author. A finding with `same_as` is not shown (the earlier decision stands). Section 31 has the engine side.
+
 **Next panel: one action, one path.** "6 findings to go through" with Go through findings, which opens the tab at the
 first one not decided (Start triage only ever switched tabs; the one-at-a-time judgment mode it led to is gone, as the
 rows are gone through in place, the next one opening after each). How far the reading is stays a quiet line ("12 of 30
@@ -2842,12 +2980,14 @@ comment. It counts as decided, never as left to go.
 
 **The pull request first.** The Pull request tab is permanent and first, and a review opens on it the first time (later
 visits remember the last tab; Flow's reviews finishing leaves the page where it is): the description, the author, a
-size line that opens View changes, and a line to the Follow-up tab once there are rounds. The #7 chip selects it;
+size line that opens View changes, and a line to the Conversation tab once there are rounds. The #7 chip selects it;
 GitHub is "On GitHub".
 
 Code: `shared/findings.ts`, `components/record/Findings.tsx`, `views/ReviewCard.tsx`, `shared/stages.ts`
 (`reviewStageView`), `components/PrDetails.tsx`; engine `bin/flow` (`attach_scenarios`, `review_findings`, `own_item`,
-`TRIAGE_UNDO`), lib/flowapi.py. Tests: `tests/unit_test.py` (attach_scenarios), `tests/run.py screen_comment_test`
+`TRIAGE_UNDO`, `explain_failures`, `match_earlier`, `remember_settled`), lib/flowexplain.py, skills/explain-failure,
+skills/same-finding, lib/flowapi.py. Tests: `tests/unit_test.py` (attach_scenarios), `tests/explain_test.py` (failing
+tests explained, later findings matched), `tests/run.py screen_comment_test`
 and `review_actions_test`, `app/tests/unit/findings.test.ts`, `app/tests/e2e/review.spec.mts` and `browser.spec.mts`
 (r3-findings-before/after-*.png).
 

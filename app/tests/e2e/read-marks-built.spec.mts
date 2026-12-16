@@ -86,7 +86,10 @@ test('a build card: each row of What it touches and each choice is marked read, 
   await expect(row('h:route:P2')).toHaveAttribute('data-read', 'changed')
   await expect(row('h:route:P2').getByTestId('read-mark').first()).toHaveText('Mark read again')
   await expect(row('h:route:P2').getByTestId('read-changes')).toContainText('Changed since you read it:')
-  await expect(row('h:route:P2').getByTestId('read-changes')).toContainText('What it does was “Returns the export as it was”')
+  // Its words were rewritten, so the meaning check says what changed in a phrase (the demo's stand-in for it), not
+  // word by word.
+  await expect(row('h:route:P2').getByTestId('read-changes')).toContainText(/Now: “.+”/)
+  await expect(row('h:route:P2').getByTestId('read-changes')).not.toContainText('What it does was')
   await expect(row('h:choice:DC3')).toHaveAttribute('data-read', 'changed')
   await expect(row('h:choice:DC3').getByTestId('read-changes')).toContainText(/The code moved: shop\/old-export\.js:1-5 → /)
 

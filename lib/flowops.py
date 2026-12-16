@@ -604,6 +604,20 @@ def docker_gateway():
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
+def check_root(report, platform=None, euid=None):
+    """Flow run as root on Linux works (bin/flow gives its agents IS_SANDBOX=1, lib/flowrunners.py root_env), but its
+    agents can then change anything on the machine. A warning, never required: placement still sends work there."""
+    platform = sys.platform if platform is None else platform
+    if not platform.startswith("linux"):
+        return
+    if flowrunners.runs_as_root(platform, euid):
+        report.warn("security", "flow runs as root here, so its agents can change anything on this machine; a regular "
+                    "user is safer", "set flow up again as a regular user",
+                    id="security.root")
+    else:
+        report.ok("security", "flow runs as a regular user", id="security.root")
+
+
 def check_exposure(report, ctx):
     mine = flow_ports(ctx)
     local = LOOPBACK | ({docker_gateway()} - {None})
@@ -614,6 +628,7 @@ def check_exposure(report, ctx):
                         "publish it on 127.0.0.1 only and restart it", id="security.exposure.%d" % port)
     else:
         report.ok("security", "no flow port listens beyond this machine", id="security.exposure")
+    check_root(report)
     if sys.platform.startswith("linux"):
         r = run(["sudo", "-n", "ufw", "status"], timeout=10)
         if r.returncode == 0 and "Status: active" in r.stdout:
@@ -739,8 +754,9 @@ def bundled(root):
 # and Test everything again, queued while the card is busy (/api/tasks/<task>/retest, and .../retest/cancel). 12: chats
 # (/api/tasks/<task>/chats, and /api/chats about repositories before there is a card). 13: Let Flow set it up, a blocked
 # test's own chat (the thread step:<id>) and keeping its setup for the repository (.../scenarios/<id>/remember). 14:
-# deleting a card (GET and POST /api/tasks/<task>/delete).
-API_LEVEL = 14
+# deleting a card (GET and POST /api/tasks/<task>/delete). 15: read marks by meaning (/api/tasks/<task>/read/meaning),
+# and a follow-up round's own findings decided like any other (/api/tasks/<task>/decisions takes their `round<n>:` keys).
+API_LEVEL = 15
 
 
 def version(root):

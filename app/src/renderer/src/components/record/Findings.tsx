@@ -5,13 +5,15 @@
 // same. Nothing is decided by default; "Comment on all N clear defects" is one explicit click, with Undo. Add a finding
 // takes your own, in a line, and Flow drafts the comment with the others. The list is in parts (shared/findings.ts
 // findingSections): Needs you first and open; Your comments, Dropped and the tidy-ups each a fold, so a decided row
-// leaves the list you are going through.
+// leaves the list you are going through. A review goes in rounds (design.md section 31): once anything is past your
+// first review (a case you added that fails after you posted, a follow-up round's own findings), each part is in rounds,
+// the newest first ("Round 2 · 5 new"), every row decided the same way at once, without waiting for the author.
 import { ChevronRight, MessageSquarePlus, Plus, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { behaviourModel, changeChoices, type ChangeChoice } from '../../../../shared/behaviour'
 import { displayText, displayTitle } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
-import { clearDefects, findingSections, findingsModel, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, sameAsTitle, scenarioParts, sectionOf, tallyLine, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
+import { byRound, clearDefects, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, sameAsTitle, scenarioParts, sectionOf, tallyLine, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
 import { decisionRequest, EXPLAIN_SIMPLY, repliesLine, type CardRecord } from '../../../../shared/record'
 import { codeLink, type ReviewView } from '../../../../shared/review'
 import type { FindingScenario, TaskStatus } from '../../../../shared/types'
@@ -56,7 +58,10 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments }: 
   onComments?: () => void
 }) {
   const task = s.task!.name
-  const editable = !cardEnded(s) && ['ready_to_read', 'triage', 'comments'].includes(v.stage)
+  // Decided at any step once Flow's review is in: what comes after your review is up is decided at once, without
+  // waiting for the author (a posted comment keeps its decision).
+  const editable = !cardEnded(s) && v.stage !== 'reviewing'
+  const rounds = hasRounds(model)
   // The row open now: the first one not decided, until the person opens or closes another (Go through findings sends
   // it to the first one again).
   const [open, setOpen] = useState<string | null>(() => peekFocus(task) ?? firstOpen(model))
@@ -154,6 +159,13 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments }: 
       }} toast={toast} onChanged={onChanged} />
   )
   const box = 'divide-y divide-border rounded-[10px] border border-border bg-surface'
+  // A part's rows, in rounds once there are any past the first, each round under its own small heading.
+  const list = (rows: FindingRow[], mixed = false) => byRound(rows, rounds).map((g) => (
+    <div key={g.round} className="flex flex-col gap-1.5" data-testid="findings-round" data-round={g.round}>
+      {g.label && <h4 className="m-0 text-[12px] font-medium text-muted" data-testid="findings-round-label">{g.label}</h4>}
+      <div className={box}>{g.rows.map(row(mixed))}</div>
+    </div>
+  ))
   return (
     <div ref={root} className="flex flex-col gap-4" data-testid="findings">
       {/* A finding of your own is your comment already: Your comments opens, so it is seen landing. */}
@@ -181,7 +193,7 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments }: 
             {sections.needs.length > 0 ? (
               <>
                 <h3 className="m-0 text-[12px] font-medium text-muted" data-testid="findings-needs-label">Needs you · {sections.needs.length}</h3>
-                <div className={box}>{sections.needs.map(row(false))}</div>
+                <div className="flex flex-col gap-3">{list(sections.needs)}</div>
               </>
             ) : (
               <p className="m-0 text-[13px] text-muted" data-testid="findings-needs-none">
@@ -199,12 +211,12 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments }: 
           </section>
           {sections.comments.length > 0 && (
             <FoldedRows sec="comments" label={`Your comments · ${sections.comments.length}`} open={folds.has('comments')} onToggle={toggleFold}>
-              <div className={box}>{sections.comments.map(row(false))}</div>
+              <div className="flex flex-col gap-3">{list(sections.comments)}</div>
             </FoldedRows>
           )}
           {sections.dropped.length > 0 && (
             <FoldedRows sec="dropped" label={`Dropped · ${sections.dropped.length}`} open={folds.has('dropped')} onToggle={toggleFold}>
-              <div className={box}>{sections.dropped.map(row(false))}</div>
+              <div className="flex flex-col gap-3">{list(sections.dropped)}</div>
             </FoldedRows>
           )}
         </div>
@@ -214,7 +226,7 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments }: 
       )}
       {model.tidy.length > 0 && (
         <FoldedRows sec="tidy" label={`Tidy-ups · ${model.tidy.length}${tidyLeft ? ` · ${tidyLeft} to go` : ''}`} open={folds.has('tidy')} onToggle={toggleFold}>
-          <div className={box}>{model.tidy.map(row(true))}</div>
+          <div className="flex flex-col gap-3">{list(model.tidy, true)}</div>
         </FoldedRows>
       )}
     </div>
@@ -271,17 +283,17 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, onToggle, onA
     setBusy(null)
   }
   const likely = likelihoodWord(r.likelihood)
-  const f = r.finding
   // Flow's findings take Undo; yours and the walkthrough's points are kept as decided (the Comments tab holds one back).
   const undoable = r.source === 'found'
-  const draftN = r.comment?.drafted ? v.drafts.find((d) => d.ids.some((id) => id === (f?.id ?? r.point?.id)))?.n ?? null : null
+  const draftN = r.comment?.drafted ? v.drafts.find((d) => d.ids.some((id) => id === r.draftId))?.n ?? null : null
   const canEdit = editable && !r.comment?.posted && (r.source === 'found' || draftN != null)
   return (
     <div className="group/row flex min-w-0 flex-col outline-none focus-visible:bg-hover data-[focused=true]:bg-hover data-[focused=true]:shadow-[inset_2px_0_0_var(--accent)]" data-testid="finding-row" data-entity={r.key}
-      data-ask-row={r.key} data-state={r.state} data-source={r.source} tabIndex={0}>
-      <div className="flex min-h-11 min-w-0 items-center gap-2.5 px-4 py-2 text-[13px]">
+      data-ask-row={r.key} data-state={r.state} data-source={r.source} data-round={r.round} tabIndex={0}>
+      {/* In a narrow window the buttons go under the title rather than squeezing it to a letter a line. */}
+      <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2 text-[13px]">
         <button type="button" onClick={onToggle} aria-expanded={open} data-testid="finding-open"
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none focus-visible:underline">
+          className="flex min-w-0 flex-1 basis-48 cursor-pointer items-center gap-2.5 text-left outline-none focus-visible:underline">
           <ChevronRight className={cn('size-3.5 flex-none text-faint transition-transform duration-150', open && 'rotate-90')} aria-hidden />
           {r.source === 'own' ? <Badge className="flex-none" data-testid="finding-yours">Yours</Badge> : <Severity s={r.severity ?? undefined} />}
           <span className={cn('min-w-0 flex-1', open ? '[overflow-wrap:anywhere]' : 'truncate', r.state !== 'open' && 'text-muted')} data-testid="finding-title">{displayTitle(r.title)}</span>

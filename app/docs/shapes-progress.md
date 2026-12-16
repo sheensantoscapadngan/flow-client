@@ -119,6 +119,10 @@ otherwise on every repository, otherwise the step's default. A step that failed 
 
 A review run again whose reviews were current runs only its test pass and the walkthrough: once its test pass has
 run, writing the walkthrough is its third step, not still "Try it end to end".
+A review that will run a test pass queues it first (the test stage's `queued_at`, set when the command decides to
+run it): the walkthrough is not the step until that pass has ended or was skipped, so the moment between the last
+review ending and the pass starting never ticks "Try it end to end" done. A pass queued by an earlier command that
+stopped is not waited for.
 
 Demo data: FLOW_APP_DEMO_PROGRESS=1 makes the building card run through its steps (its reviews and scenarios
 inside them) and Finish take its three steps,

@@ -4,9 +4,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ChangeChoice } from '../../src/shared/behaviour'
-import { clearDefects, findingSections, findingsModel, likelihoodWord, matchChoice, nextOpen, ownFindingOf, rowOrder, scenarioParts, sectionOf, suggestComment, tallyLine } from '../../src/shared/findings'
+import { byRound, clearDefects, findingSections, findingsModel, hasRounds, laterFindings, likelihoodWord, matchChoice, nextOpen, openRound, ownFindingOf, rowOrder, scenarioParts, sectionOf, suggestComment, tallyLine } from '../../src/shared/findings'
+import { DemoLater, LATER_KEY } from '../../src/main/fixtures-later'
 import { reviewView } from '../../src/shared/review'
-import type { DiscussPoint, Finding, TaskStatus, TriageDecision } from '../../src/shared/types'
+import type { DiscussPoint, Finding, RoundFinding, TaskStatus, TriageDecision } from '../../src/shared/types'
 
 const snap = (n: string): TaskStatus =>
   JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'review', 'status', `${n}.json`), 'utf8'))
@@ -154,5 +155,53 @@ describe('Add a finding', () => {
     expect(ownFindingOf('  The total has no currency ')).toEqual({ text: 'The total has no currency' })
     expect(ownFindingOf('Off by one in src/calc.js:14 on the last page')).toEqual({ text: 'Off by one in src/calc.js:14 on the last page', file: 'src/calc.js', line: 14 })
     expect(ownFindingOf('Ratio 3:2 looks wrong')).toEqual({ text: 'Ratio 3:2 looks wrong' })
+  })
+})
+
+describe('findings across rounds (design.md section 31)', () => {
+  // The first review is up (6-waiting); a case the person added afterwards fails (fixtures-later.ts).
+  const later = () => new DemoLater()
+  const status = (d = later()) => d.over('review-csv-import', snap('6-waiting'))
+
+  it('a finding after your review is up is round 2’s, open at once, and the list says each round', () => {
+    const v = reviewView(status())
+    const m = findingsModel({ v })
+    expect(v.stage).toBe('triage')
+    expect(m.rows[0]).toMatchObject({ key: LATER_KEY, round: 2, state: 'open', source: 'found' })
+    expect(m.rows[0].scenarios[0].name).toBe('A name with an emoji is imported')
+    expect(m.tally.left).toBe(1)
+    expect(hasRounds(m)).toBe(true)
+    const needs = findingSections(m).needs
+    expect(byRound(needs, true).map((g) => g.label)).toEqual(['Round 2 · 1 new'])
+    expect(byRound(findingSections(m).comments, true).map((g) => g.label)).toEqual(['Round 1 · 3'])
+    // One round only: no headings, the list as it always was.
+    expect(byRound(needs, false)).toEqual([{ round: 1, label: null, rows: needs }])
+    expect(nextOpen(m, 'x')?.key).toBe(LATER_KEY)
+  })
+
+  it('decided as a comment, it waits for its draft, then is one more comment to post', () => {
+    const d = later()
+    d.decide('review-csv-import', LATER_KEY, 'comment', 'Please read the file as UTF-8.')
+    let v = reviewView(status(d))
+    expect(v.stage).toBe('comments')
+    expect(v.toDraft).toEqual(['TEST-3'])
+    d.draft('review-csv-import')
+    v = reviewView(status(d))
+    const row = findingsModel({ v }).rows.find((r) => r.key === LATER_KEY)!
+    expect(row).toMatchObject({ state: 'comment', round: 2, draftId: 'TEST-3', comment: { drafted: true, posted: false } })
+    expect(openRound(v)).toBe(2)
+    d.post('review-csv-import')
+    v = reviewView(status(d))
+    expect(v.stage).toBe('waiting_on_author')
+    expect(findingsModel({ v }).rows.find((r) => r.key === LATER_KEY)).toMatchObject({ round: 2, comment: { posted: true } })
+  })
+
+  it('leaves out what restates an earlier finding, and an earlier round’s finding no one decided', () => {
+    const v = reviewView(status())
+    v.findings.set(LATER_KEY, { ...v.findings.get(LATER_KEY)!, same_as: 'BUG-1@69097f' })
+    expect(findingsModel({ v }).rows.some((r) => r.key === LATER_KEY)).toBe(false)
+    const rf = (round: number, id: string, more: Partial<RoundFinding> = {}): RoundFinding =>
+      ({ id, key: `round${round}:${id}@0`, title: id, file: null, line: null, round, raised: false, decision: null, ...more })
+    expect(laterFindings([rf(1, 'A'), rf(1, 'B', { decision: 'drop' }), rf(2, 'C'), rf(2, 'D', { same_as: 'round1:B@0' })]).map((f) => f.id)).toEqual(['B', 'C'])
   })
 })

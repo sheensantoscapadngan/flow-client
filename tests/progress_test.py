@@ -386,8 +386,71 @@ def drafting_beside_test():
     check(fp.current(d)["command"] == "draft-comments", "only the drafting kept one: the drafting")
 
 
+def test_gap_test():
+    print("== a review's test pass holds the walkthrough step until it ends, even before it starts")
+    fp.TICK_S = 3600  # the tests poke by hand
+    d = TMP / "gap-card"
+    shutil.rmtree(str(d), ignore_errors=True)
+    for sub in ("logs", "pending"):
+        (d / sub).mkdir(parents=True)
+    at = lambda clock, s: fp.stamp(clock.t + s)
+    history()
+    clock, events = Clock(), []
+    # The walkthrough's drafts are written beside the reviews, so its agents exist from the start.
+    stages, procs = {}, [{"label": "doc-outline", "start": 1, "end": None}]
+    t = fp.Ticker("review", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append,
+                  repo="acme/shop", clock=clock)
+    # The command queues its test pass before the reviews run (bin/flow cmd_review), then runs the reviews.
+    stages["test"] = {"status": "pending", "queued_at": at(clock, 1)}
+    clock.t += 2
+    stages["review-bugs"] = {"status": "running", "started": at(clock, 0)}
+    t.poke()
+    check(events[-1]["step"] == 1, "queued, with the reviews running: still Review it (step %s)" % events[-1]["step"])
+    # The last review ends; the test stage is still pending for a moment. Nothing runs.
+    clock.t += 700
+    stages["review-bugs"] = dict(stages["review-bugs"], status="done", finished=at(clock, 0))
+    t.poke()
+    check(events[-1]["step"] == 1,
+          "reviews done, test still pending: not on to the walkthrough (step %s)" % events[-1]["step"])
+    clock.t += 1
+    stages["test"] = dict(stages["test"], status="running", started=at(clock, 0))
+    t.poke()
+    check(events[-1]["step"] == 2, "the pass starts: Try it end to end (step %s)" % events[-1]["step"])
+    clock.t += 1800
+    t.poke()
+    check(events[-1]["step"] == 2, "half an hour into the pass: still Try it end to end (step %s)" % events[-1]["step"])
+    stages["test"] = dict(stages["test"], status="done", finished=at(clock, 0))
+    clock.t += 1
+    t.poke()
+    check(events[-1]["step"] == 3 and events[-1]["took"][1] >= 1800,
+          "the pass done: Write the walkthrough, and Try it end to end took its real length (%r)" % events[-1]["took"])
+    t.end("stopped")
+
+    # A test stage queued by an earlier command that stopped never holds the step: a rerun that only writes the page.
+    clock.t += 3600
+    events.clear()
+    stages.clear()
+    stages["test"] = {"status": "pending", "queued_at": at(clock, -3000)}
+    stages["review-bugs"] = {"status": "done", "started": at(clock, -2000), "finished": at(clock, -1500)}
+    t = fp.Ticker("review", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append,
+                  repo="acme/shop", clock=clock)
+    clock.t += 5
+    stages["review-bugs"] = {"status": "done", "started": at(clock, -4), "finished": at(clock, 0)}
+    t.poke()
+    check(events[-1]["step"] == 3,
+          "a rerun with no test pass this time reaches Write the walkthrough (step %s)" % events[-1]["step"])
+    t.end("stopped")
+
+    # A queued pass that is skipped (no slot, code not run) is over: the walkthrough follows.
+    snap = fp.Snap({"test": {"status": "done", "skipped": "no slot", "queued_at": fp.stamp(clock.t),
+                             "finished": fp.stamp(clock.t)}}, [], None, clock.t - 10, now=clock.t + 1)
+    check(not snap.waiting("test"), "a queued pass that was skipped is not waited for")
+    snap = fp.Snap({"test": {"status": "failed", "queued_at": fp.stamp(clock.t)}}, [], None, clock.t - 10, now=clock.t + 1)
+    check(not snap.waiting("test"), "nor one that failed")
+
+
 try:
-    for suite in (estimate_test, progress_test, judge_test, ticker_test, review_span_test, detail_test, drafting_beside_test):
+    for suite in (estimate_test, progress_test, judge_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

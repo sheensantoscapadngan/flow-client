@@ -3,7 +3,10 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { BUILD_STAGES, buildStage, columnOf, nextState, nextView, reviewNextView as nextReview, reviewReading, reviewStage, steps, stoppedOf } from '@shared/stages'
 import { reviewView } from '@shared/review'
-import type { TaskStatus } from '@shared/types'
+import type { FailedReview, TaskStatus } from '@shared/types'
+import { failedNames, failedWhy } from '@shared/failed'
+import { findingsModel } from '@shared/findings'
+import { DemoLater, LATER_KEY } from '../../src/main/fixtures-later'
 
 const FIX = join(__dirname, '..', '..', 'fixtures')
 const status = (name: string): TaskStatus => JSON.parse(readFileSync(join(FIX, 'status', `${name}.json`), 'utf8'))
@@ -254,6 +257,27 @@ describe('the Next panel on a review', () => {
     expect(next('6-waiting').says).toMatch(/^Waiting on \w+\. Flow says when they push or reply\.$/)
   })
 
+  it('never waits on the author over something new to decide since you posted, then posts it as more comments', () => {
+    const d = new DemoLater()
+    const at = () => d.over('review-csv-import', review('6-waiting'))
+    const now = () => {
+      const s = at()
+      const v = reviewView(s)
+      return { v, next: nextReview(s, v, { findings: findingsModel({ v }).tally }) }
+    }
+    expect(now().v.stage).toBe('triage')
+    expect(now().next).toMatchObject({ state: 'needs_you', says: '1 new finding since you posted.', primary: { kind: 'tab', label: 'Go through them', tab: 'decisions' } })
+    expect(columnOf({ kind: 'review', phase: at().phase!, next: null, running: [] } as never)).toBe('your_turn')
+    d.decide('review-csv-import', LATER_KEY, 'comment')
+    d.draft('review-csv-import')
+    expect(now().next).toMatchObject({ state: 'needs_you', says: '1 more comment drafted. Read it, then post.', primary: { label: 'Post 1 more comment', action: 'post' } })
+    d.post('review-csv-import')
+    expect(now().next).toMatchObject({ state: 'ready', primary: { label: 'Open the pull request' } })
+    // An older engine says it waits on the author with a finding no one decided: the app does not.
+    const fresh = new DemoLater().over('review-csv-import', review('6-waiting'))
+    expect(reviewView({ ...fresh, phase: 'waiting_on_author' } as TaskStatus).stage).toBe('triage')
+  })
+
   it('a review GitHub merged offers Mark done; one the person can merge, Merge', () => {
     expect(next('6-waiting', { closed: 'merged' }).primary).toEqual({ kind: 'clean', label: 'Mark done' })
     expect(next('6-waiting', { merge: { ready: true, canMerge: true } }).primary).toEqual({ kind: 'merge', label: 'Merge' })
@@ -283,5 +307,60 @@ describe('the Next panel on a review', () => {
   it('its steps are its own, the same on the board and the page', () => {
     expect(['1-reviewing', '2-ready-to-read', '3-triage', '5-comments', '6-waiting'].map((n) => reviewStage(review(n).phase ?? '')))
       .toEqual(['reviewing', 'your_turn', 'your_turn', 'your_turn', 'waiting_on_author'])
+  })
+})
+
+describe('a review that did not finish', () => {
+  const review = (name: string): TaskStatus => JSON.parse(readFileSync(join(FIX, 'review', 'status', `${name}.json`), 'utf8'))
+  const ROOT = "Claude won't run as root, and Flow runs as root on that machine. Update Flow there: newer versions let Claude run on a server as root."
+  const failed = (lane: string, name: string, why: Partial<FailedReview> = { cause: 'root', says: ROOT, line: '--dangerously-skip-permissions cannot be used with root/sudo privileges' }): FailedReview =>
+    ({ lane, name, log: `/home/tester/work/acme-42/logs/${lane}-20261217-101500.log`, ...why })
+  const stop = (reviews: FailedReview[], action = 'review') => ({ code: 'review_failed', title: 'x', action, reviews })
+  const onReview = (reviews: FailedReview[]) => {
+    const s = { ...review('3-triage'), needs_you: [stop(reviews)] }
+    return nextReview(s, reviewView(s))
+  }
+
+  it('names the one review that failed and says why, with Try again and Show details', () => {
+    expect(onReview([failed('review-security', 'security review')])).toMatchObject({
+      state: 'needs_you', says: `The security review didn't finish. ${ROOT}`,
+      primary: { kind: 'action', label: 'Try again', action: 'review' }, secondary: { kind: 'details', label: 'Show details' } })
+  })
+
+  it('names two, and three, and says a reason they share once', () => {
+    expect(onReview([failed('review-security', 'security review'), failed('review-usability', 'usability review')]).says)
+      .toBe(`The security and usability reviews didn't finish. ${ROOT}`)
+    expect(onReview([failed('review-security', 'security review'), failed('review-usability', 'usability review'), failed('gate', 'simplicity check')]).says)
+      .toBe(`The security and usability reviews and the simplicity check didn't finish. ${ROOT}`)
+    expect(failedNames([failed('review-bugs', 'bugs review'), failed('review-bugs-codex', 'bugs review'), failed('review-impact', 'impact review'), failed('review-writing', 'writing review')]))
+      .toBe('The bugs, impact and writing reviews')
+  })
+
+  it('past three, names two and counts the rest', () => {
+    const lanes = ['bugs', 'security', 'impact', 'usability', 'writing'].map((x) => failed(`review-${x}`, `${x} review`))
+    expect(onReview(lanes).says).toBe(`The bugs, security and 3 other reviews didn't finish. ${ROOT}`)
+  })
+
+  it("an unknown cause is the tool's own line; different reasons say the first one's, naming its review", () => {
+    expect(onReview([failed('review-impact', 'impact review', { line: 'unexpected token at line 3' })]).says)
+      .toBe("The impact review didn't finish. It ended with: unexpected token at line 3.")
+    expect(onReview([failed('review-impact', 'impact review', { line: 'unexpected token at line 3' }), failed('review-security', 'security review', { cause: 'limit', says: 'Codex has reached its usage limit. Try again once it resets.' })]).says)
+      .toBe("The impact and security reviews didn't finish. The impact review ended with: unexpected token at line 3.")
+    expect(onReview([failed('review-security', 'security review', { cause: 'limit', says: 'Codex has reached its usage limit. Try again once it resets.' }), failed('review-impact', 'impact review', { line: 'unexpected token at line 3' })]).says)
+      .toBe("The security and impact reviews didn't finish. Security review: Codex has reached its usage limit. Try again once it resets.")
+    // Nothing said at all: only who.
+    expect(onReview([failed('review-impact', 'impact review', {})]).says).toBe("The impact review didn't finish.")
+    expect(failedWhy(failed('review-impact', 'impact review', {}))).toBe('')
+  })
+
+  it("an older engine's stop, with only the stages in its detail, still names them", () => {
+    const s = { ...review('3-triage'), needs_you: [{ code: 'review_failed', title: 'A review did not finish', detail: 'review-security, gate', action: 'review' }] }
+    expect(nextReview(s, reviewView(s)).says).toBe("The security review and the simplicity check didn't finish.")
+  })
+
+  it("on a build, it holds the card, and Try again runs the build", () => {
+    const s = { ...status('6-ready-to-test'), needs_you: [stop([failed('review-security', 'security review')], 'run')] }
+    expect(nextView(s)).toMatchObject({ state: 'needs_you', says: `The security review didn't finish. ${ROOT}`,
+      primary: { kind: 'action', label: 'Try again', action: 'run' }, secondary: { kind: 'details', label: 'Show details' } })
   })
 })

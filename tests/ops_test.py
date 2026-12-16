@@ -207,6 +207,37 @@ def exposure_test():
           "the tunnel config forwards the mail inbox, not SMTP")
 
 
+def root_check_test():
+    print("== doctor: flow run as root on Linux")
+    import flowcapacity
+    items = {}
+    for platform, euid in (("linux", 0), ("linux", 1000), ("darwin", 0), ("darwin", 501)):
+        r = flowops.Report()
+        flowops.check_root(r, platform=platform, euid=euid)
+        items[(platform, euid)] = r.items
+    root = items[("linux", 0)]
+    check(len(root) == 1 and root[0]["id"] == "security.root" and root[0]["level"] == "warn"
+          and root[0]["required"] is False and "root" in root[0]["message"]
+          and "can change anything on this machine" in root[0]["message"] and "regular user is safer" in root[0]["message"],
+          "as root on Linux: a warning, not required, that says its agents can change anything and a regular user is safer")
+    user = items[("linux", 1000)]
+    check(len(user) == 1 and user[0]["id"] == "security.root" and user[0]["level"] == "ok",
+          "as a regular user on Linux: the same item, fine")
+    check(items[("darwin", 0)] == [] and items[("darwin", 501)] == [], "on a Mac: no item at all, whoever runs it")
+    # What another machine's page and placement read from it (flowcapacity.doctor).
+    r = flowops.Report()
+    flowops.check_root(r, platform="linux", euid=0)
+    r.warn("tools", "ngrok is not installed", id="tool.ngrok")
+    real = flowops.doctor
+    flowops.doctor = lambda c, fetch=True: r
+    try:
+        placed = flowcapacity.doctor(ctx(TMP / "cfg"))
+    finally:
+        flowops.doctor = real
+    check(placed == {"ok": True, "failing": [], "warnings": ["security.root"]},
+          "placement still sends work there, and the machine's report carries the warning for its page (%r)" % placed)
+
+
 def browser_check_test():
     print("== doctor: browser mode")
     for platform, ssh, mode, expect in (("linux", "", "chrome-extension", "is not a Mac"),
@@ -1134,7 +1165,7 @@ def install_check_test():
 
 
 try:
-    for t in (install_check_test, signin_words_test, doctor_data_test, docker_runtime_test, setup_script_test, git_identity_test, doctor_test, exposure_test, browser_check_test, test_video_check_test, backup_test, connections_check_test, plan_test, sync_test, update_test, session_test):
+    for t in (install_check_test, signin_words_test, doctor_data_test, docker_runtime_test, setup_script_test, git_identity_test, doctor_test, exposure_test, root_check_test, browser_check_test, test_video_check_test, backup_test, connections_check_test, plan_test, sync_test, update_test, session_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

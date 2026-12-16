@@ -273,8 +273,16 @@ def skeleton_test():
         fr.RUNNERS.pop("next")
 
 
+def root_env_test():
+    print("== root on Linux: the environment Claude needs to run unattended there")
+    check(fr.root_env("linux", 0) == {"IS_SANDBOX": "1"} and fr.runs_as_root("linux", 0),
+          "root on Linux: IS_SANDBOX is exactly \"1\"")
+    check(fr.root_env("linux", 1000) == {} and fr.root_env("darwin", 0) == {} and fr.root_env("darwin", 501) == {}
+          and not fr.runs_as_root("darwin", 0), "a regular user, or a Mac even as root: nothing")
+
+
 try:
-    for suite in (roles_test, back_compat_test, roles_resolve_test, view_test, adapters_test, skeleton_test):
+    for suite in (roles_test, back_compat_test, roles_resolve_test, view_test, adapters_test, skeleton_test, root_env_test):
         suite()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

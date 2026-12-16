@@ -3,11 +3,12 @@
 // attach_scenarios); the walkthrough's risks to decide and points worth raising restate the same problems in prose, so
 // each goes under the finding it is about, and stands as a row of its own only when it is about none. The person's
 // own findings (Add a finding, a highlight, the pane) join the list as Yours. Each row ends as your comment on the PR
-// or dropped; nothing is decided by default.
+// or dropped; nothing is decided by default. A review goes in rounds (design.md section 31): what turns up after your
+// comments are up (a case you added that fails, a follow-up round's own review) is the next round's, decided the same way.
 import type { ChangeChoice } from './behaviour'
 import { displayText } from './display'
 import { LIKELIHOOD_LABEL, type ReviewView } from './review'
-import type { DiscussPoint, Finding, FindingScenario, OwnFinding } from './types'
+import type { DiscussPoint, Finding, FindingScenario, OwnFinding, RoundFinding } from './types'
 
 export type RowState = 'open' | 'comment' | 'drop'
 
@@ -43,6 +44,10 @@ export interface FindingRow {
   comment: { text: string; drafted: boolean; posted: boolean } | null
   /** The comment Flow suggests when you click Comment on it. */
   suggested: string
+  /** The round it is decided in: 1 is your first review, each round after it the next. */
+  round: number
+  /** What its comment's draft is under (the finding's id, or the discussion point a later round's finding is kept as). */
+  draftId: string | null
 }
 
 export interface FindingsModel {
@@ -142,7 +147,7 @@ export function suggestComment(f: Pick<Finding, 'failure_scenario' | 'consequenc
 }
 
 export interface FindingsInput {
-  v: Pick<ReviewView, 'findings' | 'groups' | 'decisions' | 'drafts' | 'posted'>
+  v: Pick<ReviewView, 'findings' | 'groups' | 'decisions' | 'drafts' | 'posted'> & Partial<Pick<ReviewView, 'followup'>>
   /** The review's discussion points (status `discuss.points`): the person's own findings among them. */
   points?: DiscussPoint[]
   /** The walkthrough's risks to decide and points worth raising. */
@@ -173,18 +178,27 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
     else alone.push(c)
   }
   const rows: FindingRow[] = []
-  for (const f of found) {
-    const d = v.decisions.get(f.key)
+  const foundRow = (f: Finding, state: RowState, note: string | null | undefined, round: number, draftId: string): FindingRow => {
     const ps = under.get(f.key) ?? []
-    const state: RowState = !d ? 'open' : d.decision === 'drop' ? 'drop' : 'comment'
-    rows.push({
+    return {
       key: f.key, source: 'found', title: f.title, what: f.failure_scenario || f.consequence || f.problem || null,
       who: f.trigger || f.likelihood_why || null, severity: f.severity ?? null, likelihood: f.likelihood ?? null,
       tidy: f.kind === 'cleanup', unsure: Boolean(f.unsure), clear: f.kind === 'defect' && !f.unsure,
       finding: f, scenarios: f.scenarios ?? [], points: ps, choice: null, point: null, state,
-      comment: state === 'comment' ? comment(f.id, d?.note, f.title) : null,
-      suggested: suggestComment(f, ps, f.title)
-    })
+      comment: state === 'comment' ? comment(draftId, note, f.title) : null,
+      suggested: suggestComment(f, ps, f.title), round, draftId
+    }
+  }
+  // One that restates an earlier round's finding (`same_as`) is not new: the earlier decision stands, so it is not shown.
+  for (const f of found.filter((x) => !x.same_as)) {
+    const d = v.decisions.get(f.key)
+    const state: RowState = !d ? 'open' : d.decision === 'drop' ? 'drop' : 'comment'
+    rows.push(foundRow(f, state, d?.note, f.round ?? 1, f.id))
+  }
+  // A follow-up round's own findings: the round after the one that found them, each decided as any other.
+  for (const rf of laterFindings(v.followup?.findings ?? [])) {
+    const state: RowState = rf.decision === 'drop' ? 'drop' : rf.decision || rf.raised ? 'comment' : 'open'
+    rows.push(foundRow(roundAsFinding(rf), state, null, rf.round + 1, rf.point ?? rf.id))
   }
   // A comment you raised on a walkthrough point that stands alone is that point's: the row shows it.
   const ownPoints = points.filter(isOwn)
@@ -197,27 +211,75 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
       key: c.id, source: 'point', title: c.title, what: c.detail, who: null, severity: null, likelihood: null, tidy: false,
       unsure: false, clear: false, finding: null, scenarios: [], points: [], choice: c, point: p, state,
       comment: state === 'comment' ? comment(p?.id ?? c.id, p?.note, c.title) : null,
-      suggested: suggestComment(null, [c], [c.title, c.detail].filter(Boolean).join('. '))
+      suggested: suggestComment(null, [c], [c.title, c.detail].filter(Boolean).join('. ')), round: 1, draftId: p?.id ?? null
     })
   }
   const mine: FindingRow[] = ownPoints.filter((p) => !alone.some((c) => aboutChoice(p, c))).map((p) => ({
     key: `own:${p.id}`, source: 'own', title: p.summary || p.note || 'Your finding', what: p.summary && p.note !== p.summary ? p.note ?? null : null,
     who: null, severity: null, likelihood: null, tidy: false, unsure: false, clear: false, finding: null, scenarios: [], points: [],
-    choice: null, point: p, state: 'comment', comment: comment(p.id ?? '', p.note, p.summary ?? ''), suggested: p.note ?? ''
+    choice: null, point: p, state: 'comment', comment: comment(p.id ?? '', p.note, p.summary ?? ''), suggested: p.note ?? '',
+    round: ownRound(p, v), draftId: p.id ?? null
   }))
-  const sorted = rows.filter((r) => !r.tidy).sort(rowOrder)
-  const tidy = rows.filter((r) => r.tidy).sort(rowOrder)
-  // Yours newest first: the one just added is at the top, where you added it.
+  // The newest round first (what is new is what you go through), then severity and likelihood within it.
+  const newest = (a: FindingRow, b: FindingRow) => b.round - a.round
+  const sorted = rows.filter((r) => !r.tidy).sort((a, b) => newest(a, b) || rowOrder(a, b))
+  const tidy = rows.filter((r) => r.tidy).sort((a, b) => newest(a, b) || rowOrder(a, b))
+  // Yours newest first: the one just added is at the top, where you added it (in its round).
   const yours = [...mine].reverse()
-  const all = [...yours, ...sorted, ...tidy]
+  const all = [...yours, ...sorted].sort(newest).concat(tidy)
   const tally: Tally = {
     comments: all.filter((r) => r.state === 'comment').length,
     dropped: all.filter((r) => r.state === 'drop').length,
     left: all.filter((r) => r.state === 'open').length,
     total: all.length
   }
-  return { rows: [...yours, ...sorted], tidy, folded, tally }
+  return { rows: [...yours, ...sorted].sort(newest), tidy, folded, tally }
 }
+
+/** A follow-up round's findings the Findings tab lists: each one decided, and the latest round's not decided yet (an
+ * earlier round's one no one decided is over: the next round's review finds it again if it holds); none restating an
+ * earlier finding (`same_as`). An older engine's (no `decision`) are its kept ones, and the latest round's. */
+export function laterFindings(list: RoundFinding[]): RoundFinding[] {
+  const latest = Math.max(0, ...list.map((f) => f.round))
+  return list.filter((f) => !f.same_as && (f.decision || f.raised || f.round === latest))
+}
+
+/** A follow-up round's finding as a finding row reads it: its likelihood and impact under the app's names. */
+function roundAsFinding(rf: RoundFinding): Finding {
+  return {
+    ...rf, file: rf.file ?? undefined, line: rf.line ?? undefined, severity: rf.severity ?? 'medium',
+    likelihood: rf.likelihood ?? (rf.confirmation_reach as Finding['likelihood']) ?? null, likelihood_why: rf.likelihood_why ?? rf.confirmation_reach_why,
+    impact: rf.impact ?? rf.confirmation_impact ?? null, round: rf.round + 1
+  } as Finding
+}
+
+/** The round a finding of your own goes up in: the one it was posted in, else the one being decided now. */
+function ownRound(p: DiscussPoint, v: Pick<ReviewView, 'posted' | 'drafts'> & Partial<Pick<ReviewView, 'followup'>>): number {
+  const up = v.posted.find((x) => p.id && x.ids.includes(p.id))
+  return up?.round ?? (up ? 1 : openRound(v))
+}
+
+/** The round what is decided now goes up in: 1 until your first comments are up; once they are, the next round. */
+export function openRound(v: Pick<ReviewView, 'posted' | 'drafts'> & Partial<Pick<ReviewView, 'followup'>>): number {
+  const rounds = v.followup?.rounds ?? []
+  const since = rounds.at(-1)?.at ?? null
+  const posted = v.posted.some((p) => !since || (p.at ?? '') > since) || (!rounds.length && v.drafts.some((d) => d.posted))
+  return rounds.length + 1 + (posted ? 1 : 0)
+}
+
+/** The rows by round, the newest round first, each with its heading: "Round 2 · 5 new" for a later round, "Round 1 · 3"
+ * for your first review. One group with no heading while everything is round 1. */
+export function byRound(rows: FindingRow[], headed: boolean): { round: number; label: string | null; rows: FindingRow[] }[] {
+  if (!headed) return rows.length ? [{ round: 1, label: null, rows }] : []
+  const rounds = [...new Set(rows.map((r) => r.round))].sort((a, b) => b - a)
+  return rounds.map((n) => {
+    const list = rows.filter((r) => r.round === n)
+    return { round: n, label: n > 1 ? `Round ${n} · ${list.length} new` : `Round 1 · ${list.length}`, rows: list }
+  })
+}
+
+/** Whether the list has rounds to tell apart: any row past round 1. */
+export const hasRounds = (m: Pick<FindingsModel, 'rows' | 'tidy'>): boolean => [...m.rows, ...m.tidy].some((r) => r.round > 1)
 
 /** "Your review so far: 3 comments · 2 dropped · 6 to go"; null before anything is decided or raised. */
 export function tallyLine(t: Tally): string | null {

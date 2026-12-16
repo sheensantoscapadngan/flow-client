@@ -14,6 +14,8 @@ export interface Capacity {
   slots?: { repo: string; in_use: number | null; total: number }[]
   headroom?: number
   reason?: string
+  /** What Flow runs there now: one row per running stage of a card (flowcapacity.running), [] when nothing runs. */
+  running?: { task: string; stage: string; command: string; heavy: boolean }[]
 }
 
 export interface MachineEntry {
@@ -31,8 +33,9 @@ export interface MachineEntry {
   flow?: { commit?: string | null; bundled?: boolean; app_version?: string | null; api?: number } | null
   /** Why a machine that answers gives no report: no Flow there, or Flow there didn't answer (`error` has its last line). */
   flow_problem?: 'missing' | 'failed' | null
-  /** `signins`: Claude's and Codex's sign-ins there that end soon or have ended (lib/flowsignin.py). */
-  doctor: { ok: boolean; failing: string[]; signins?: Partial<Record<'claude' | 'codex' | 'gemini', SignInEnd>> } | null
+  /** `signins`: Claude's and Codex's sign-ins there that end soon or have ended (lib/flowsignin.py). `warnings`: the
+   * warnings its page shows too (flowcapacity.REMOTE_WARNINGS: Flow runs as root there); they never make it not ok. */
+  doctor: { ok: boolean; failing: string[]; signins?: Partial<Record<'claude' | 'codex' | 'gemini', SignInEnd>>; warnings?: string[] } | null
   capacity: Capacity | null
 }
 
@@ -205,7 +208,8 @@ const CHECKS: Record<string, string> = {
   'tool.npx': 'Node.js isn’t installed',
   'install.link': HERE === 'mac' ? 'Flow isn’t in Terminal' : 'Flow isn’t in your terminal',
   'install.skills.claude': 'Flow’s skills aren’t installed for Claude',
-  'install.skills.codex': 'Flow’s skills aren’t installed for Codex'
+  'install.skills.codex': 'Flow’s skills aren’t installed for Codex',
+  'security.root': 'Flow runs as root'
 }
 
 export function checkWords(id: string): string {
@@ -319,6 +323,24 @@ export function autoFlow(m: MachineEntry, list: MachineEntry[]): 'put' | 'update
   const here = list.find((x) => x.this)?.flow
   if (!olderFlow(m, list) || !m.flow?.bundled || !here?.bundled) return null
   return compareVersions(m.flow.app_version, here.app_version) === -1 ? 'update' : null
+}
+
+/**
+ * How Flow's own try at a machine's Flow went, per machine and the Flow it runs: `tried` (it finished, or failed: never
+ * again for that Flow there; the Update button is left), or `waiting` (it stopped because cards were running there).
+ */
+export type AutoTry = 'tried' | 'waiting'
+
+/**
+ * Whether Flow puts its Flow on a machine by itself now (autoFlow): the first time it sees one to update, and again,
+ * once, after a try that cards running there stopped, when the machine's report (the list the app already asks for
+ * every minute) says nothing runs there any more. Never with force: a card that starts in between stops it again.
+ */
+export function autoFlowDue(m: MachineEntry, list: MachineEntry[], last: AutoTry | undefined): 'put' | 'update' | null {
+  const what = autoFlow(m, list)
+  if (!what || last === 'tried') return null
+  if (last === 'waiting' && !(Array.isArray(m.capacity?.running) && m.capacity.running.length === 0)) return null
+  return what
 }
 
 // The sign-ins the doctor checks on every machine, and the command it names for each (flowops.SIGN_INS). The app

@@ -18,7 +18,8 @@ import flowwriting as fw  # noqa: E402
 failures = []
 # Every skill whose output a person reads, which must point at the writing rules.
 READ_BY_PEOPLE = ("plan-task", "confirm-findings", "triage-findings", "draft-record", "glance-pr", "address-comments",
-                  "raise-pr", "walk-review", "discuss-change", "link-behaviours", "draft-build")
+                  "raise-pr", "walk-review", "discuss-change", "link-behaviours", "draft-build",
+                  "same-meaning", "explain-failure")
 
 
 def check(cond, msg):

@@ -52,6 +52,23 @@ export interface NeedsYou {
   decisions?: string[]
   /** merges_unchecked: the merges from the base branch no merge check has passed over (Check the merge). */
   merges?: string[]
+  /** review_failed: each review that did not finish, with why (bin/flow failed_reviews, lib/flowfailure.py). */
+  reviews?: FailedReview[]
+}
+
+/** A review that did not finish: which, the first useful line of why, and a plain explanation when the cause is one
+ * Flow knows (Claude refusing to run as root, a sign-in that ended, a usage limit, a timeout). */
+export interface FailedReview {
+  /** Its stage: "review-security", "gate", "review-lane-rate-limits". */
+  lane: string
+  /** As people read it: "security review", "simplicity check". */
+  name: string
+  line?: string | null
+  /** root | signin | limit | model | overloaded | timeout, or null. */
+  cause?: string | null
+  says?: string | null
+  /** Its run's log, in the card's logs folder. */
+  log?: string | null
 }
 
 export interface OpenDecision {
@@ -158,6 +175,8 @@ export interface Finding {
   scenarios?: FindingScenario[]
   /** A failing scenario that is a finding of its own (no finding it shows): its id. */
   scenario?: string
+  /** It restates a finding of an earlier round (that one's key), whose decision stands: not shown as new. */
+  same_as?: string
   // filled in by reviewView() from confirmation_reach / _impact (the app's names)
   likelihood?: 'everyday' | 'realistic' | 'contrived' | null
   likelihood_why?: string
@@ -577,6 +596,8 @@ export interface Triage {
   started: boolean
   complete: boolean
   undecided: string[]
+  /** The round what is decided now goes up in (bin/flow open_round): 1 until your first comments are up. */
+  round?: number
 }
 
 export interface Draft {
@@ -623,6 +644,8 @@ export interface PostedComment {
   url: string | null
   at?: string | null
   link?: string | null
+  /** The round it went up in: 1 is your first review. */
+  round?: number
 }
 
 export interface ReviewComments {
@@ -690,17 +713,23 @@ export interface FollowupRound {
 }
 
 /** What the latest round's own review found that no comment of yours covers. */
-export interface RoundFinding {
+/** A follow-up round's own finding, whole (what goes wrong, who it hits, the fix), as the Findings tab shows it in its
+ * round. `round` is the follow-up round that found it (1 is your second round); `key` is `round<n>:<finding key>`. */
+export interface RoundFinding extends Omit<Partial<Finding>, 'key' | 'id' | 'title' | 'file' | 'line' | 'round'> {
   id: string
   key: string
   title: string
   file: string | null
   line: number | null
-  severity?: string | null
-  fix?: string | null
+  severity?: string
+  fix?: string
   round: number
   /** Kept as a comment to post. */
   raised: boolean
+  /** The person's decision on it; absent from an engine older than deciding it on Findings (API level 15). */
+  decision?: 'comment' | 'drop' | 'ask' | null
+  /** The discussion point that holds the decision, and the comment's draft. */
+  point?: string | null
 }
 
 export interface Followup {
@@ -710,6 +739,10 @@ export interface Followup {
   /** Since the commit you last reviewed: `round` 0 is your first review; `commits` null when GitHub has not said. */
   since?: { from: string | null; round: number; commits: CommitRef[] | null } | null
   findings?: RoundFinding[]
+  /** What keeps it your turn after your review is up: the latest round's replies not posted, and the findings new to
+   * decide (keys). Absent from an older engine. */
+  replies_due?: boolean
+  undecided?: string[]
   /** Flow checking the author's new commits by itself (lib/flowautoreview.py; read with autoReviewSoon). */
   auto?: unknown
 }

@@ -2,7 +2,7 @@
 // stand-in review, played as a small board of demo cards. Buttons move a card along the captured phases the way flow
 // would, so the whole slice can be driven (and tested) without the engine's service. Review snapshots are shaped per
 // design.md section 6 until R1 lands (see fixtures/review/README.md).
-import type { ReadSeen } from '../shared/readmarks'
+import type { MeaningAsk, ReadSeen } from '../shared/readmarks'
 import { standInStatus } from './behaviour'
 import { readFileSync, existsSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
@@ -54,6 +54,7 @@ import { toDraft, type DraftAsk } from '../shared/draft'
 import { fixtureDraft } from './fixtures-draft'
 import { DemoTests } from './fixtures-tests'
 import { DemoTrust } from './fixtures-trust'
+import { DemoFailed } from './fixtures-failed'
 import { autoProveDemo } from './fixtures-autoprove'
 import { DemoSteps } from './fixtures-step'
 import { goAhead } from '../shared/unblock'
@@ -67,6 +68,7 @@ import { demoDiff } from './fixtures-diff'
 import { DemoDone } from './fixtures-done'
 import { withDemoChecks } from './fixtures-checks'
 import { DemoRounds } from './fixtures-rounds'
+import { DemoLater } from './fixtures-later'
 import type { RoundReply } from '../shared/rounds'
 import { toDeleteCheck, toMerge, type MergeMethod } from '../shared/done'
 import { toChat } from '../shared/chat'
@@ -280,6 +282,8 @@ export class FixtureSource implements DataSource {
   private multi = new MultiDemo()
   /** A review's second round: priya's replies and commits, your replies (fixtures-rounds.ts). */
   private rounds = new DemoRounds()
+  // A finding after the first review is up (FLOW_APP_DEMO_LATER, fixtures-later.ts).
+  private later = new DemoLater()
   /** Cards' ends: merge, mark done, the cleanup (FLOW_APP_DEMO_DONE). */
   private demoDone?: DemoDone
   private get ending(): DemoDone {
@@ -331,6 +335,8 @@ export class FixtureSource implements DataSource {
   private steps = new DemoSteps()
   /** Reviews whose author Flow does not trust, until Run their code (FLOW_APP_DEMO_UNTRUSTED, fixtures-trust.ts). */
   private trust = new DemoTrust()
+  /** Reviews whose security and usability reviews did not finish, until Try again (FLOW_APP_DEMO_REVIEW_FAILED). */
+  private failedReviews = new DemoFailed()
 
   /** A demo card's own status fields (fixtures/behaviour/<card>/status.json): its plan, test pass and decisions. */
   private overlay(c: Card, s: TaskStatus): TaskStatus {
@@ -356,7 +362,7 @@ export class FixtureSource implements DataSource {
   }
 
   private statusOf(c: Card): TaskStatus {
-    const s = c.kind === 'review' ? this.trust.over(c.name, c.author ?? 'priya', this.withRecord(c, this.overlay(c, this.reviewStatus(c))))
+    const s = c.kind === 'review' ? this.failedReviews.over(c.name, this.trust.over(c.name, c.author ?? 'priya', this.withRecord(c, this.overlay(c, this.reviewStatus(c)))))
       : this.withRecord(c, this.overlay(c, this.buildStatus(c)))
     // Each thread's turns, as `flow status` counts them from threads/*.json.
     const threads = Object.fromEntries(Object.entries(c.transcript).filter(([k]) => k.startsWith('thread:'))
@@ -499,6 +505,7 @@ export class FixtureSource implements DataSource {
       if (s.followup) s.followup.points = s.followup.points.filter((p) => !heldIds.has(p.id))
     }
     if (this.rounds.has(c.name) && c.at >= RAT['7-author-pushed']) return this.rounds.over(s, c.at === RAT['8-followup'], c.number ?? 7)
+    if (this.later.has(c.name) && c.at === RAT['6-waiting']) return this.later.over(c.name, s)
     return s
   }
 
@@ -1015,7 +1022,18 @@ export class FixtureSource implements DataSource {
   }
 
   private reviewAction(c: Card, action: ActionName, opts?: ActionOptions) {
-    if (action === 'draft' && !c.busy && (c.at === RAT['4-to-draft'] || (c.at === RAT['5-comments'] && c.stale?.size))) {
+    if (this.later.has(c.name) && c.at === RAT['6-waiting'] && (action === 'draft' || action === 'post') && !c.busy) {
+      // The later comment (fixtures-later.ts): drafted after a moment, then posted as a new review.
+      if (action === 'post') {
+        if (!this.later.post(c.name)) throw new Error('No new comments to post.')
+        return
+      }
+      c.busy = 'comments'
+      this.demoProgress.start(c.name, 'draft-comments', () => {
+        c.busy = null
+        this.later.draft(c.name)
+      }, 1500)
+    } else if (action === 'draft' && !c.busy && (c.at === RAT['4-to-draft'] || (c.at === RAT['5-comments'] && c.stale?.size))) {
       // As `flow comments --draft-only`: a moment of drafting, then the drafts. A redraft writes only the drafts
       // whose decision changed; the others keep the person's edits.
       c.busy = 'comments'
@@ -1036,6 +1054,13 @@ export class FixtureSource implements DataSource {
       setTimeout(() => {
         c.busy = null
         c.at = RAT['8-followup']
+      }, 1500 / this.speed)
+    } else if (action === 'review' && !c.busy && this.failedReviews.waiting(c.name)) {
+      // Try again on reviews that did not finish (fixtures-failed.ts): they run a moment, then finish.
+      c.busy = 'review'
+      setTimeout(() => {
+        c.busy = null
+        this.failedReviews.retried(c.name)
       }, 1500 / this.speed)
     } else if (action === 'stop') {
       c.busy = null
@@ -1070,7 +1095,7 @@ export class FixtureSource implements DataSource {
 
   async readMarks(name: string) {
     this.card(name)
-    return this.reads.marks(name)
+    return this.reads.marksWithMeaning(name)
   }
 
   async markRead(name: string, key: string, hash: string | null, seen?: ReadSeen | null) {
@@ -1078,8 +1103,26 @@ export class FixtureSource implements DataSource {
     return this.reads.mark(name, key, hash, seen)
   }
 
+  async readMeaning(name: string, pairs: MeaningAsk[]) {
+    this.card(name)
+    return this.reads.meaning(name, pairs)
+  }
+
   async decideBatch(name: string, items: BatchDecision[]) {
-    this.triage(this.card(name), items)
+    const c = this.card(name)
+    const rest = items.filter((i) => !this.laterDecide(c, i.key, i.decision, i.note))
+    if (rest.length) this.triage(c, rest)
+  }
+
+  /** A decision on a finding that came after the first review went up: a follow-up round's own (fixtures-rounds.ts),
+   * or a failing case added after posting (fixtures-later.ts). False for any other finding. */
+  private laterDecide(c: Card, key: string, decision: string, note?: string): boolean {
+    if (this.rounds.has(c.name) && this.rounds.owns(key)) {
+      if (c.at !== RAT['8-followup']) throw new Error(`no finding with key ${key} in this review's rounds`)
+      this.rounds.decide(key, decision, note)
+      return true
+    }
+    return this.later.has(c.name) && c.at === RAT['6-waiting'] && this.later.decide(c.name, key, decision, note)
   }
 
   /** As `flow comment-draft` with {own: true}: the person's words kept as a comment to draft, as a discussion point. */
@@ -1302,7 +1345,10 @@ export class FixtureSource implements DataSource {
 
   async decide(name: string, subject: string, choice: DecisionChoice, reason: string) {
     const c = this.card(name)
-    if (c.kind === 'review') return this.triage(c, [{ key: subject, decision: choice as TriageChoice, note: reason }])
+    if (c.kind === 'review') {
+      if (this.laterDecide(c, subject, choice, reason)) return
+      return this.triage(c, [{ key: subject, decision: choice as TriageChoice, note: reason }])
+    }
     c.decided.push({ subject, choice, reason })
     if (c.at === AT['5-needs-you']) c.at = AT['6-ready-to-test']
   }

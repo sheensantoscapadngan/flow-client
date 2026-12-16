@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourReadItem, contentHash, decisionReadItem, decisionReadItems, linkedMarks, nextUnread, progressLine, readProgress, readState, toMarkSet, unreadAsk, unreadNote, whatChanged, type ReadItem } from '@shared/readmarks'
+import { behaviourReadItem, contentHash, decisionReadItem, decisionReadItems, linkedMarks, meaningAsks, meaningPair, nextUnread, progressLine, readProgress, readState, slower, timing, toMarkSet, toMeaningAnswer, unreadAsk, unreadNote, whatChanged, type ReadItem, type ReadSeen } from '@shared/readmarks'
 import { cardRecord, type CardRecord, type RecDecision } from '@shared/record'
 import { nextView, reviewNextView } from '@shared/stages'
 import { reviewView } from '@shared/review'
@@ -131,9 +131,16 @@ describe('what changed since it was read', () => {
       'Proven then, not proven now',
       'Says what it did before now',
       '“Search by title” passed then, failed now',
-      'New proof: “Empty search”, not settled',
-      'No longer shown by “Search by text”'
+      'New proof: “Empty search”, not settled'
     ])
+  })
+
+  it('says whether a decision is followed in words, never as its state name', () => {
+    const d: ReadSeen = { words: 'Which theme?', answer: 'The system setting', followed: 'followed' }
+    expect(whatChanged(d, { ...d, followed: 'not_followed' })).toEqual(['Now not followed in the code'])
+    expect(whatChanged({ ...d, followed: 'not_followed' }, d)).toEqual(['Now followed in the code'])
+    expect(whatChanged(d, { ...d, followed: 'stale' })).toEqual(['Not checked against the latest code yet'])
+    expect(whatChanged(d, { ...d, followed: 'unseen' })).toEqual([])
   })
 
   it('says nothing when what was seen was not kept, or nothing in words changed', () => {
@@ -191,8 +198,122 @@ describe('what changed since it was read', () => {
 
   it('reads the engine’s answer, and one from before `seen` was kept', () => {
     expect(toMarkSet({ marks: { 'b:A1': 'aa', bad: 3 }, seen: { 'b:A1': { words: 'x' }, odd: 'no' } }))
-      .toEqual({ marks: { 'b:A1': 'aa' }, seen: { 'b:A1': { words: 'x' } } })
-    expect(toMarkSet({ marks: { 'b:A1': 'aa' } })).toEqual({ marks: { 'b:A1': 'aa' }, seen: {} })
+      .toEqual({ marks: { 'b:A1': 'aa' }, seen: { 'b:A1': { words: 'x' } }, meaning: {} })
+    expect(toMarkSet({ marks: { 'b:A1': 'aa' } })).toEqual({ marks: { 'b:A1': 'aa' }, seen: {}, meaning: {} })
+  })
+})
+
+describe('changed only in meaning or result (design.md section 28)', () => {
+  const was: ReadSeen = { words: 'A shopper tries to create a coupon code takes 0.3 s', status: 'Proven', before: null, after: 'The refusal comes back at once',
+    proof: [{ title: 'A shopper can still list coupons but can’t edit them', result: 'passed' }] }
+  const item = (seen: ReadSeen): ReadItem => ({ key: 'b:A1', tab: 'behaviour', id: 'A1', title: seen.words ?? '', hash: 'new', seen })
+  const marks = { 'b:A1': 'old' }
+
+  it('takes a time out of the words, and says it in seconds', () => {
+    expect(timing('A shopper tries to create a coupon takes 0.1 s')).toEqual({ text: 'A shopper tries to create a coupon', secs: 0.1 })
+    expect(timing('Open the coupon list: 1.4 s')).toEqual({ text: 'Open the coupon list', secs: 1.4 })
+    expect(timing('Open the coupon list (not timed)')).toEqual({ text: 'Open the coupon list', secs: null })
+    expect(timing('Save the order takes 800 ms.')).toEqual({ text: 'Save the order.', secs: 0.8 })
+    // The engine writes an untimed step as 0.0 s.
+    expect(timing('Open the list: 0.0 s')).toEqual({ text: 'Open the list', secs: null })
+    expect(timing('Orders show newest first')).toEqual({ text: 'Orders show newest first', secs: null })
+  })
+
+  it('a time counts only when it gets meaningfully slower: past a second, or more than twice as long above half a second', () => {
+    expect(slower(0.3, 0.1)).toBe(false)
+    expect(slower(0.1, 0.3)).toBe(false)
+    expect(slower(0.3, 0.6)).toBe(false)
+    expect(slower(0.3, 0.7)).toBe(true)
+    expect(slower(0.8, 1.1)).toBe(true)
+    expect(slower(2, 3.5)).toBe(false)
+    expect(slower(2, 4.5)).toBe(true)
+    expect(slower(null, 3)).toBe(false)
+    expect(slower(3, null)).toBe(false)
+  })
+
+  it('a step timed again, faster or a little slower, stays read; one that got slow says so', () => {
+    const faster = { ...was, words: 'A shopper tries to create a coupon code takes 0.1 s' }
+    expect(whatChanged(was, faster)).toEqual([])
+    expect(readState(marks, item(faster), { 'b:A1': was })).toBe('read')
+    expect(readState(marks, item({ ...was, words: 'A shopper tries to create a coupon code (not timed)' }), { 'b:A1': was })).toBe('read')
+    const slow = { ...was, words: 'A shopper tries to create a coupon code takes 2.4 s' }
+    expect(whatChanged(was, slow)).toEqual(['Slower: 2.4 s now, 0.3 s then'])
+    expect(readState(marks, item(slow), { 'b:A1': was })).toBe('changed')
+    // In what is folded into a row too, matched by its words.
+    expect(whatChanged({ ...was, folded: ['Open the coupon list: 0.2 s'] }, { ...was, folded: ['Open the coupon list: 1.5 s'] }))
+      .toEqual(['Slower: “Open the coupon list” 1.5 s now, 0.2 s then'])
+    expect(whatChanged({ ...was, folded: ['Open the coupon list: 0.2 s'] }, { ...was, folded: ['Open the coupon list: 0.4 s'] })).toEqual([])
+  })
+
+  it('proof says only what changed in its results: a passing test swapped for another passing one says nothing', () => {
+    const swapped = { ...was, proof: [{ title: 'A shopper’s coupon is refused with the no-permission message', result: 'passed' }] }
+    expect(whatChanged(was, swapped)).toEqual([])
+    expect(readState(marks, item(swapped), { 'b:A1': was })).toBe('read')
+    expect(whatChanged(was, { ...was, proof: [{ title: 'Refused with a message', result: 'failed' }] })).toEqual(['New proof: “Refused with a message”, failed'])
+    expect(whatChanged(was, { ...was, proof: [{ title: 'Refused with a message', result: 'passed', stale: true }] })).toEqual(['“Refused with a message” is out of date now'])
+    expect(whatChanged(was, { ...was, proof: [{ ...was.proof![0], result: 'failed' }] })).toEqual(['“A shopper can still list coupons but can’t edit them” passed then, failed now'])
+    expect(whatChanged(was, { ...was, proof: [] })).toEqual(['No proof shows it any more'])
+    expect(whatChanged({ ...was, proof: [] }, was)).toEqual(['New proof: “A shopper can still list coupons but can’t edit them”, passed'])
+    // A failing test gone, another passing in its place: its result changed.
+    expect(whatChanged({ ...was, proof: [{ title: 'Old check', result: 'failed' }] }, was))
+      .toEqual(['No longer shown by “Old check”, which failed'])
+  })
+
+  it('reworded words ask the meaning check once per wording; same meaning stays read, a change says its phrase', () => {
+    const reworded = { ...was, words: 'A shopper tries to create a coupon takes 0.1 s', after: 'The request is refused straight away' }
+    const pair = meaningPair(was, reworded)!
+    expect(pair.key).toMatch(/^[0-9a-f]{16}$/)
+    // Timings are not the check's: they are taken out of what it reads.
+    expect(pair.was).toEqual({ words: 'A shopper tries to create a coupon code', after: 'The refusal comes back at once' })
+    expect(pair.now).toEqual({ words: 'A shopper tries to create a coupon', after: 'The request is refused straight away' })
+    expect(meaningPair(was, { ...was, words: 'A shopper tries to create a coupon code takes 0.2 s' })).toBeNull()
+    // No verdict yet: today's lines, word by word.
+    expect(whatChanged(was, reworded)).toEqual(['Reworded. It said “A shopper tries to create a coupon code takes 0.3 s”', 'After was “The refusal comes back at once”'])
+    expect(meaningAsks([item(reworded)], marks, { 'b:A1': was }, {})).toEqual([{ ...pair, kind: 'behaviour' }])
+    // The same meaning: read, and not asked again.
+    const same = { [pair.key]: { same: true } }
+    expect(whatChanged(was, reworded, same)).toEqual([])
+    expect(readState(marks, item(reworded), { 'b:A1': was }, same)).toBe('read')
+    expect(meaningAsks([item(reworded)], marks, { 'b:A1': was }, same)).toEqual([])
+    // A different meaning: its one phrase, with what else changed in its result.
+    const differs = { [pair.key]: { same: false, change: 'Now refuses a coupon over 50% off' } }
+    expect(whatChanged(was, { ...reworded, status: 'Fails' }, differs)).toEqual(['Now refuses a coupon over 50% off', 'Proven then, fails now'])
+    expect(whatChanged(was, reworded, differs)).toEqual(['Now refuses a coupon over 50% off'])
+    expect(readState(marks, item(reworded), { 'b:A1': was }, differs)).toBe('changed')
+    // A check that failed: word by word, as without one; and it is not asked again this round.
+    const failed = { [pair.key]: { failed: true } }
+    expect(whatChanged(was, reworded, failed)).toHaveLength(2)
+    expect(meaningAsks([item(reworded)], marks, { 'b:A1': was }, failed)).toEqual([])
+  })
+
+  it('rows read as they are, marked before the words were kept, or never read, are not asked about', () => {
+    const reworded = { ...was, words: 'A shopper tries to create a coupon' }
+    expect(meaningAsks([{ ...item(reworded), hash: 'old' }], marks, { 'b:A1': was }, {})).toEqual([])
+    expect(meaningAsks([item(reworded)], marks, {}, {})).toEqual([])
+    expect(meaningAsks([item(reworded)], {}, { 'b:A1': was }, {})).toEqual([])
+    // Two rows with the same words then and now are one question.
+    expect(meaningAsks([item(reworded), { ...item(reworded), key: 'e:A1', tab: 'evidence' }], { ...marks, 'e:A1': 'old' }, { 'b:A1': was, 'e:A1': was }, {})).toHaveLength(1)
+  })
+
+  it('every tab’s words go to the check: a decision’s answer and why, How it’s built’s lines', () => {
+    const d = { words: 'How long does a link last?', answer: '1 day', why: 'Short is safer' }
+    const pair = meaningPair(d, { ...d, why: 'Shorter is safer' })!
+    expect(pair.now).toEqual({ words: 'How long does a link last?', answer: '1 day', why: 'Shorter is safer' })
+    expect(whatChanged(d, { ...d, why: 'Shorter is safer' }, { [pair.key]: { same: true } })).toEqual([])
+    const built = { words: 'GET /api/orders/{id}', does: 'Returns the order', rules: ['Orders keep their total'] }
+    const b2 = { ...built, does: 'Answers with the order', rules: ['Every order keeps its total'] }
+    const bp = meaningPair(built, b2)!
+    expect(whatChanged(built, b2)).toEqual(['What it does was “Returns the order”', 'Now: Every order keeps its total', 'No longer: Orders keep their total'])
+    expect(whatChanged(built, b2, { [bp.key]: { same: true } })).toEqual([])
+    // A diagram or a contract is not words: it says it changed whatever the check said.
+    expect(whatChanged({ ...built, diagram: 'aa' }, { ...b2, diagram: 'bb' }, { [bp.key]: { same: true } })).toEqual(['The diagram changed'])
+  })
+
+  it('reads the engine’s verdicts, leaving out what is not one', () => {
+    expect(toMarkSet({ marks: {}, seen: {}, meaning: { a1: { same: true, at: 1 }, b2: { same: false, change: ' Now refuses ' }, c3: { same: false }, d4: { failed: true }, e5: 'x' } }).meaning)
+      .toEqual({ a1: { same: true }, b2: { same: false, change: 'Now refuses' }, d4: { failed: true } })
+    expect(toMeaningAnswer({ meaning: { a1: { same: true } }, pending: ['b2', 3] })).toEqual({ meaning: { a1: { same: true } }, pending: ['b2'] })
+    expect(toMeaningAnswer(null)).toEqual({ meaning: {}, pending: [] })
   })
 })
 

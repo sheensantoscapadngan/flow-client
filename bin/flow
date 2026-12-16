@@ -1153,6 +1153,12 @@ def runners_lib():
     return flowrunners
 
 
+# Flow run as root on Linux (a cloud server's default user): Claude Code refuses --dangerously-skip-permissions as
+# root unless IS_SANDBOX=1 is in its environment. Every agent Flow starts inherits this process's environment (each
+# card's env() starts from it), so setting it here once covers them all. Never on a Mac, never when not root.
+os.environ.update(runners_lib().root_env())
+
+
 def claude_model_args(label):
     """The `--model` and `--effort` flags for a Claude stage, from `claude_models` in the settings: the entry named
     exactly as the stage's label (without a linked repo's `@name`), else the longest entry the label starts with.
@@ -2517,6 +2523,57 @@ def review_count(t):
     return len([r for r in card_reviews(t) if STAGE_SPECS[r].get("only_when") != "linked" or linked(t)])
 
 
+def failure_lib():
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowfailure
+    return flowfailure
+
+
+def review_name(name):
+    """A review stage as people read it, as the app names it (shared/logic.ts stageName): "security review", "simplicity
+    check", a lane of one's own by its name. Claude's and Codex's bug reviews are one review to the person."""
+    if name == "gate":
+        return "simplicity check"
+    lane = (STAGE_SPECS.get(name) or {}).get("lane")
+    if lane and lane.get("name"):
+        words = lane["name"]
+        return (words[0].lower() + words[1:] if words[:1].isupper() and words[1:2].islower() else words) + " review"
+    rest = name[len("review-"):] if name.startswith("review-") else name
+    return re.sub(r"-codex$", "", rest).replace("-", " ") + " review"
+
+
+def failed_reviews(t):
+    """Each of the card's reviews that failed, with why in plain words (lib/flowfailure.py): {lane, name, line, cause,
+    says, log}. `line` is the first useful line of why, `says` the explanation of a known cause (None otherwise), `log`
+    the run's log. Read from the stage as the failed run left it, so a status read never reads more than a log's tail,
+    and only for a stage that failed before Flow kept why."""
+    out = []
+    for name in report_stages(t):
+        st = t.state["stages"].get(name) or {}
+        if st.get("status") != "failed":
+            continue
+        why = st.get("failure") if isinstance(st.get("failure"), dict) else None
+        log = st.get("log") or failure_lib().log_of(st.get("error"))
+        if why is None:
+            why = failure_lib().explain_log(st.get("error"), log, st.get("agent"))
+        out.append({"lane": name, "name": review_name(name), "line": why.get("line"), "cause": why.get("cause"),
+                    "says": why.get("says"), "log": log})
+    return out
+
+
+def failed_reviews_stop(t, failed, action):
+    """The review_failed stop: which reviews did not finish, why, and the command that runs them again (`flow review`
+    on a review, `flow run` on a build; each reruns only the reviews that are not current, so only these)."""
+    names = list(dict.fromkeys(f["name"] for f in failed))
+    return {"code": "review_failed", "title": "%s did not finish" % (
+                names[0][0].upper() + names[0][1:] if len(names) == 1 else "%d reviews" % len(names)),
+            "detail": "; ".join("%s: %s" % (f["name"], (f["says"] or f["line"] or "it stopped early").rstrip("."))
+                                for f in failed),
+            "action": action, "reviews": failed,
+            "items": [stop_item(f["lane"], f["name"]) for f in failed]}
+
+
 def merge_reports(t, name, parts):
     """One report from a stage's runs on each repository: their findings renumbered after one another so IDs stay
     unique, each run's text under a heading naming its repository, and one JSON block covering all of them."""
@@ -3001,6 +3058,7 @@ def run_reviews(t, names, delta_ok=True):
     """Runs the stages in parallel. With linked worktrees, each stage runs once per repository (see `split_stage`)
     and its runs are merged into one report. A skill review that leaves files of its scope out of `files_reviewed`
     is run once more for just those files; if it still leaves any out, the stage fails."""
+    keep_settled(t)
     if t.kind == "build" and not isinstance(t.state.get("lanes"), list):
         t.state["lanes"] = report_stages(t)
         t.save()
@@ -3060,7 +3118,7 @@ def run_reviews(t, names, delta_ok=True):
             if out.exists():
                 out.unlink()
             st = t.stage(name)
-            st.update({"status": "running", "started": now(),
+            st.update({"status": "running", "started": now(), "failure": None, "log": None,
                        "fallback": "claude (%s refused the content)" % on_claude[job] if job in on_claude else None})
             link = next((l for l in linked(t) if l["name"] == scope), None) if scope else None
             if spec.get("lane"):
@@ -3115,6 +3173,14 @@ def run_reviews(t, names, delta_ok=True):
             name, scope = job
             spec, st = STAGE_SPECS[name], t.stage(name)
             out = job_out(job)
+
+            def failed(e, why):
+                # Why, in plain words (lib/flowfailure.py), kept with the stage for the card and `flow status`.
+                st.update({"status": "failed", "error": str(e), "log": str(log),
+                           "agent": (PROC_INFO.get(proc) or {}).get("runner"), "failure": why})
+                errors.append("%s%s" % (e, " (%s)" % why["says"] if why.get("says") else ""))
+                t.save()
+
             try:
                 if proc.returncode != 0 or not out.exists() or not out.stat().st_size:
                     if job not in on_claude and agent_refused(proc):
@@ -3124,17 +3190,16 @@ def run_reviews(t, names, delta_ok=True):
                     raise FlowError("%s wrote no report; see %s" % (job_label(job), log))
                 data = validate_findings(out, spec["prefix"], need_verdict=name == "gate")
             except FlowError as e:
+                why = failure_lib().explain_log(str(e), log, (PROC_INFO.get(proc) or {}).get("runner"))
                 # A report that is missing or unreadable is usually a run that stopped early: one more run, then fail.
-                if job not in rerun:
+                # Not when the tool said why and running it again at once cannot help (root, a sign-in, a limit).
+                if job not in rerun and why.get("cause") not in failure_lib().LASTING:
                     rerun.add(job)
                     broken.append((job, str(e)))
                     st.update({"status": "incomplete", "error": str(e)})
                     t.save()
                     return
-                st.update({"status": "failed", "error": str(e)})
-                errors.append(str(e))
-                t.save()
-                return
+                return failed(e, why)
             try:
                 missing = coverage_gaps(t, data, scope, delta["files"] if in_delta(name) else None) \
                     if "skill" in spec and not spec.get("whole_change") else []
@@ -3142,10 +3207,7 @@ def run_reviews(t, names, delta_ok=True):
                     raise FlowError("%s still did not review %d file%s: %s; see %s" % (
                         job_label(job), len(missing), "" if len(missing) == 1 else "s", ", ".join(missing), log))
             except FlowError as e:
-                st.update({"status": "failed", "error": str(e)})
-                errors.append(str(e))
-                t.save()
-                return
+                return failed(e, failure_lib().explain(str(e)))
             if missing:
                 os.replace(str(out), str(out.with_name(out.name[:-3] + ".partial.md")))
                 gaps[job] = missing
@@ -4942,6 +5004,8 @@ def cmd_comments(t, args):
         print("Nothing posted.")
         return 0
     total = 0
+    # The round these comments go up in, before they count as posted (open_round).
+    rnd = open_round(review)
     for key, tg in targets.items():
         placed = [place(c)[0] for c in chosen if target_of(c)[0] == key]
         if not placed:
@@ -4973,7 +5037,9 @@ def cmd_comments(t, args):
         # reconstruct which decisions a comment merged or what it said. `url` is the review it went up in.
         review["posted"] = review.get("posted", []) + [
             {"ids": c["ids"], "file": c.get("file"), "line": c.get("line"), "body": c["body"].strip(),
-             "keys": [comment_key(d) for d in todo if d["id"] in c["ids"]], "url": url, "at": now()} for c in keep]
+             "keys": [comment_key(d) for d in todo if d["id"] in c["ids"]], "url": url, "at": now(),
+             "round": rnd} for c in keep]
+        mark_rounds_seen(t, review, rnd)
         t.save()
         total += len(keep)
         print("Posted %d comment%s: %s" % (len(keep), "" if len(keep) == 1 else "s", url))
@@ -6382,7 +6448,7 @@ def followup_raise(t, args):
         raise FlowError("no follow-up round has run yet")
     found = t.p("followup") / ("round-%d" % fu["round"]) / "findings.json"
     findings = json.loads(found.read_text()) if found.exists() else []
-    f = next((x for x in findings if args.raise_id in (x.get("id"), finding_key(x))), None)
+    f = next((x for x in findings if args.raise_id in (x.get("id"), finding_key(x), round_key(fu["round"], x))), None)
     if not f:
         raise FlowError("round %d found nothing with id %s" % (fu["round"], args.raise_id))
     notes = t.p("discuss-notes.md")
@@ -6609,6 +6675,8 @@ def cmd_followup(t, args):
     failing = followup_test(t, args)
     t.state["review"]["followup"]["rounds"][-1]["test_failed"] = [f["scenario"] for f in failing]
     t.save()
+    # The round's findings that restate one you already decided or posted get `same_as` (match_earlier).
+    same_as_later(t)
     out = render_followup_page(t, n)
     if refreshed:
         builder.finish()
@@ -7439,21 +7507,85 @@ TRIAGE_DECISIONS = ("comment", "drop", "ask")
 TRIAGE_UNDO = "undecided"
 
 
+def round_decide(t, items):
+    """Decisions on follow-up rounds' own findings (keys `round<n>:...`, round_key), as the Findings tab makes them on
+    any other finding: `comment` (or `ask`) keeps one as a comment to post, a discussion point as `flow followup
+    --raise` records it, which `flow comments` drafts and posts with the others; `drop` lets it go; `undecided` takes
+    the decision back while its comment is not on the PR. Returns what was recorded, as triage_decide does."""
+    fu = t.state["review"].get("followup") or {}
+    by_key = {round_key(r.get("round"), f): (r.get("round"), f) for r in fu.get("rounds") or []
+              for f in round_file_findings(t, r.get("round"))}
+    for item in items:
+        if item.get("key") not in by_key:
+            raise FlowError("no finding with key %s in this review's rounds (`flow status --json` lists them)"
+                            % item.get("key"))
+    posted = {i for p in t.state["review"].get("posted") or [] for i in p.get("ids") or []}
+    notes, recorded = t.p("discuss-notes.md"), []
+    with open(str(t.dir / ".notes.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        points = [p for p in notes_json(notes, "points") if isinstance(p, dict)] if notes.exists() else []
+        sections = []
+        for item in items:
+            n, f = by_key[item["key"]]
+            point = next((p for p in points if p.get("finding") == f["id"] and p.get("round") == n), None)
+            if point and point.get("id") in posted:
+                raise FlowError("your comment on %s is already on the pull request" % item["key"])
+            if item["decision"] == TRIAGE_UNDO:
+                if point:
+                    points.remove(point)
+                recorded.append({"id": f["id"], "key": item["key"], "decision": TRIAGE_UNDO})
+                continue
+            text = (item.get("note") or "").strip()
+            if not point:
+                numbers = [int(m.group(1)) for m in (re.match(r"D(\d+)$", str(p.get("id") or "")) for p in points) if m]
+                point = {k: v for k, v in {"id": "D%d" % (max(numbers or [0]) + 1), "file": f.get("file"),
+                                           "line": f.get("line"), "summary": f.get("title"), "finding": f["id"],
+                                           "round": n, "source": "followup"}.items() if v not in (None, "")}
+                points.append(point)
+            note = text or (" ".join(x.strip() for x in (f.get("title"), f.get("fix")) if x)
+                            if item["decision"] != "drop" else "dropped in the app")
+            point.update(decision=item["decision"], status="recorded", note=note, decided=now())
+            sections.append("## %s (new in follow-up round %d, decided in the app)\n\n%s\n\nDecision: %s."
+                            % (point["id"], n, note, item["decision"]))
+            recorded.append({"id": f["id"], "key": item["key"], "decision": item["decision"], "note": note,
+                             "point": point["id"]})
+        write_notes_points(notes, points, "\n\n".join(sections) or None)
+    for d in recorded:
+        emit(t, "decision", subject=d["key"], decision=d["decision"], recorded=d["decision"], point=d.get("point"),
+             reason=d.get("note"), pending=False)
+    return recorded
+
+
 def triage_decide(t, items):
     """Records triage decisions on a review ([{key, decision, note}]) in triage-notes.md, as the triage session
-    would, and marks triage done once every current finding is decided."""
-    acquire_lock(t, "triage")
-    findings = [dict(f, key=finding_key(f)) for f in cached_findings(t)]
-    by_key = {f["key"]: f for f in findings}
+    would, and marks triage done once every current finding is decided. A follow-up round's own finding is decided
+    the same way (round_decide)."""
     for item in items:
         if item.get("decision") not in TRIAGE_DECISIONS + (TRIAGE_UNDO,):
             raise FlowError("a triage decision is one of %s, not %r" % (", ".join(TRIAGE_DECISIONS + (TRIAGE_UNDO,)),
                                                                          item.get("decision")))
+    later = [i for i in items if ROUND_KEY.match(str(i.get("key") or ""))]
+    items = [i for i in items if i not in later]
+    acquire_lock(t, "triage")
+    findings = [dict(f, key=finding_key(f)) for f in cached_findings(t)]
+    by_key = {f["key"]: f for f in findings}
+    for item in items:
         if item.get("key") not in by_key:
             raise FlowError("no finding with key %s in this review (`flow status --json` lists them)" % item.get("key"))
+    from_rounds = round_decide(t, later) if later else []
+    if not items:
+        return from_rounds, (t.state["stages"].get("triage") or {}).get("status") == "done" and fresh(t, "triage")
     st = t.stage("triage")
     notes = t.p("triage-notes.md")
+    carried = []
     if notes.exists() and st.get("inputs") and st["inputs"].get("diff") != current_inputs(t, "triage")["diff"]:
+        # New code (a re-review, or a follow-up round): the notes start again, keeping only the decisions on findings
+        # that are still here as they were (the same key), such as a failing test you already commented on.
+        try:
+            carried = [dict(d, id=by_key[d["key"]]["id"]) for d in last_json(notes).get("decisions") or []
+                       if isinstance(d, dict) and d.get("key") in by_key]
+        except FlowError:
+            carried = []
         rounds = st.get("rounds", 0) + 1
         os.replace(str(notes), str(t.p("triage-notes.round%d.md" % rounds)))
         st["rounds"] = rounds
@@ -7462,7 +7594,7 @@ def triage_decide(t, items):
         data = last_json(notes) if notes.exists() else {}
     except FlowError:
         data = {}
-    decisions = [d for d in data.get("decisions") or [] if isinstance(d, dict)]
+    decisions = carried + [d for d in data.get("decisions") or [] if isinstance(d, dict)]
     recorded = []
     for item in items:
         f = by_key[item["key"]]
@@ -7472,9 +7604,9 @@ def triage_decide(t, items):
             recorded.append({"id": f["id"], "key": f["key"], "decision": TRIAGE_UNDO})
             continue
         text = (item.get("note") or "").strip()
-        d = {"id": f["id"], "decision": item["decision"], "file": f.get("file"), "line": f.get("line"),
-             "verdict": "unsure" if f.get("confirmation_verdict") == "unsure" else "valid", "source": "app",
-             "decided": now()}
+        d = {"id": f["id"], "key": f["key"], "decision": item["decision"], "file": f.get("file"),
+             "line": f.get("line"), "verdict": "unsure" if f.get("confirmation_verdict") == "unsure" else "valid",
+             "source": "app", "decided": now()}
         if item["decision"] == "drop":
             d["reason"] = text or "dropped in the app"
         else:
@@ -7483,7 +7615,8 @@ def triage_decide(t, items):
         decisions = [x for x in decisions if x.get("id") not in merged_ids(f)] + [d]
         recorded.append(dict(d, key=f["key"]))
     decided = {d.get("id") for d in carry_decisions(decisions, findings) if d.get("decision") in TRIAGE_DECISIONS}
-    complete = all(f["id"] in decided for f in findings)
+    # One that restates an earlier round's finding (`same_as`) is not new: the earlier decision stands.
+    complete = all(f["id"] in decided or f.get("same_as") for f in findings)
     lines = ["# Triage notes", ""]
     for d in decisions:
         lines += ["## %s: %s" % (d.get("id"), d.get("decision")), "", d.get("note") or d.get("reason") or "", ""]
@@ -7494,10 +7627,12 @@ def triage_decide(t, items):
     else:
         st.update({"status": "in_progress", "inputs": None})
     t.save()
+    # What is decided now, with its words, for a later round that restates it (remember_settled).
+    keep_settled(t, findings)
     for d in recorded:
         emit(t, "decision", subject=d["key"], decision=d["decision"], recorded=d["decision"], point=d["id"],
              reason=d.get("note") or d.get("reason"), pending=False)
-    return recorded, complete
+    return from_rounds + recorded, complete
 
 
 def cmd_decide(t, args):
@@ -12052,6 +12187,8 @@ def run_test(t, hand_off=False, only=None, anew=False):
                         "it" if len(waiting) == 1 else "them"),
                t, "needs_you", code="test_needs_you", scenarios=[str(sc.get("id")) for sc in waiting])
     print_test_summary(t)
+    # A failure no finding explains is written up as one, in the background (explain_failures).
+    explain_later(t)
 
 
 def merge_test_report(t, new, only):
@@ -12400,27 +12537,33 @@ def test_findings(t):
 
 
 def scenario_findings(t):
-    """The failing scenarios in test-report.md as findings, whether or not the pass is still current."""
+    """The failing scenarios in test-report.md as findings, whether or not the pass is still current. One the
+    explain-failure pass read (`flow findings --explain-tests`, lib/flowexplain.py) says what a review's finding says;
+    the others say what the test saw."""
     if not t.p("test-report.md").exists():
         return []
+    fe = explain_lib()
+    explained = fe.explained(t.dir)
     findings = []
     for i, sc in enumerate(last_json(t.p("test-report.md")).get("scenarios", []), 1):
         if sc.get("result") != "fail":
             continue
-        findings.append({"id": "TEST-%d" % i, "scenario": sc.get("id"), "severity": "high", "review": "test",
-                         "title": "%s %s fails end to end" % (sc.get("id"), sc.get("name") or ""),
-                         "file": sc.get("file"), "line": sc.get("line"),
-                         "problem": sc.get("note") or "See %s, scenario %s." % (t.p("test-report.md"), sc.get("id")),
-                         "consequence": "", "fix": "", "confirmation_verdict": "valid",
-                         "confirmation_evidence": "Observed in the running app; see test-report.md.",
-                         "confirmation_kind": "defect",
-                         "question": sc.get("question") if sc.get("question") in QUESTIONS else "behaves",
-                         "failure_scenario": "%s: expected %s, but %s." % (
-                             sc.get("did") or sc.get("name") or sc.get("id"), sc.get("expected") or "it to work",
-                             sc.get("actual") or sc.get("note") or "it failed"),
-                         # The scenario in its own words, for a finding it shows (attach_scenarios).
-                         "scenario_name": sc.get("name") or "", "expected": sc.get("expected") or "",
-                         "actual": sc.get("actual") or "", "did": sc.get("did") or ""})
+        f = {"id": "TEST-%d" % i, "scenario": sc.get("id"), "severity": "high", "review": "test",
+             "title": "%s %s fails end to end" % (sc.get("id"), sc.get("name") or ""),
+             "file": sc.get("file"), "line": sc.get("line"),
+             "problem": sc.get("note") or "See %s, scenario %s." % (t.p("test-report.md"), sc.get("id")),
+             "consequence": "", "fix": "", "confirmation_verdict": "valid",
+             "confirmation_evidence": "Observed in the running app; see test-report.md.",
+             "confirmation_kind": "defect",
+             "question": sc.get("question") if sc.get("question") in QUESTIONS else "behaves",
+             "failure_scenario": "%s: expected %s, but %s." % (
+                 sc.get("did") or sc.get("name") or sc.get("id"), sc.get("expected") or "it to work",
+                 sc.get("actual") or sc.get("note") or "it failed"),
+             # The scenario in its own words, for a finding it shows (attach_scenarios).
+             "scenario_name": sc.get("name") or "", "expected": sc.get("expected") or "",
+             "actual": sc.get("actual") or "", "did": sc.get("did") or ""}
+        e = explained.get(fe.scenario_key(sc, scenario_diff(t, sc.get("id")))) if explained else None
+        findings.append(fe.as_finding(f, e) if e else f)
     return findings
 
 
@@ -12466,6 +12609,271 @@ def review_findings(t, confirmed):
     finishing and accepting known failures decide them one by one."""
     tests = test_findings(t)
     return attach_scenarios(confirmed + tests, tests)[0] if t.kind == "review" and tests else confirmed + tests
+
+
+def explain_lib():
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowexplain
+    return flowexplain
+
+
+def scenario_diff(t, sid):
+    """The code a scenario of the last pass ran on (its diff hash), or "" when the pass did not record it."""
+    st = ((getattr(t, "state", None) or {}).get("stages") or {}).get("test") or {}
+    return (st.get("scenario_diffs") or {}).get(str(sid)) or ""
+
+
+# How much of the change's diff the explain-failure pass gets; it reads the changed files for the rest.
+FAILURE_DIFF_LIMIT = 200000
+
+
+def failure_change(t, folder):
+    """Where the change is, for the explain-failure pass: its diff (generated files left out), its manifest, and the
+    PR's context or the plan."""
+    paths = [f["path"] for f in t.manifest() if f.get("path") and not f.get("skim")]
+    diff = sh(["git", "diff", t.base(), "--"] + paths, cwd=str(t.worktree), check=False) if paths else ""
+    if len(diff) > FAILURE_DIFF_LIMIT:
+        diff = diff[:FAILURE_DIFF_LIMIT] + "\n[cut here: read the changed files in the manifest for the rest]\n"
+    (folder / "change.diff").write_text(diff)
+    intent = t.p("pr-context.md") if t.kind == "review" else t.p("plan.md")
+    return {"diff": str(folder / "change.diff"), "manifest": str(t.p("manifest.md")),
+            "intent": str(intent) if intent.exists() else None}
+
+
+def explain_failures(t):
+    """`flow findings --explain-tests`: each failing scenario of the last pass that no finding explains is read
+    against the code and the change by one cheap Claude pass (skills/explain-failure), which writes it up as a
+    review's finding (lib/flowexplain.py). A failure already explained on the same code is not asked about again; one
+    that went, or whose code changed, loses its explanation. A pass that fails leaves the failures as the test saw them.
+    Returns how many it explained."""
+    fe = explain_lib()
+    if not t.p("test-report.md").exists():
+        return 0
+    with open(str(t.dir / ".explain.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            failing = [sc for sc in last_json(t.p("test-report.md")).get("scenarios") or []
+                       if isinstance(sc, dict) and sc.get("result") == "fail" and sc.get("id")]
+        except FlowError:
+            return 0
+        keys = {str(sc["id"]): fe.scenario_key(sc, scenario_diff(t, sc["id"])) for sc in failing}
+        known = fe.explained(t.dir)
+        # On a review, a failure that went under a finding is that finding's proof: the finding already explains it.
+        folded = set()
+        if t.kind == "review":
+            try:
+                folded = {str(x.get("id")) for f in cached_findings(t) for x in f.get("scenarios") or []}
+            except FlowError:
+                pass
+        todo = [sc for sc in failing if str(sc["id"]) not in folded and keys[str(sc["id"])] not in known][:fe.BATCH]
+        found = {}
+        if todo:
+            folder = t.p("test-failures")
+            folder.mkdir(exist_ok=True)
+            added = {s["id"]: s for s in scenarios_lib().kept(t.dir)[0]}
+            given = fe.explain_input(todo, added, failure_change(t, folder))
+            source, out = folder / "failures.json", folder / "explained.md"
+            source.write_text(json.dumps(given, indent=1) + "\n")
+            if out.exists():
+                out.unlink()
+            body = ("Explain each failing test case, following the skill. The failures and the change: %s. Your final "
+                    "message ends with the explanations' JSON block." % source)
+            # Named after the conflict check, so it runs on that cheap model setting unless the settings name its own.
+            # It reads the change's code, so on a PR whose code Flow does not run it gets a review's limits too.
+            proc, log = claude_exec(t, "check-decision-failures", unattended_prompt(t, "explain-failure", body), out,
+                                    extra=READ_ONLY_PASS, reads_only=True)
+            wait_all([(proc, log)])
+            try:
+                if proc.returncode != 0 or not out.exists():
+                    raise FlowError("the explain pass failed; see %s" % log)
+                found = {keys[i]: e for i, e in fe.parse_explanations(agent_json(out), given).items()}
+            except (FlowError, fe.ExplainError) as e:
+                print("note: the failing tests stay as the test saw them: %s" % e, file=sys.stderr)
+        fe.keep_explanations(t.dir, found, set(keys.values()))
+    return len(found)
+
+
+def findings_later(t, flag):
+    """Runs `flow findings <flag>` for this card in the background, so the command that asks stays fast."""
+    logs = t.p("logs")
+    logs.mkdir(exist_ok=True)
+    with open(str(logs / ("findings%s-%s.log" % (flag.replace("--", "-"), time.strftime("%Y%m%d-%H%M%S")))), "a") as log:
+        subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "findings", flag], cwd=str(t.worktree),
+                         env=dict(os.environ, FLOW_APP_TASK=t.dir.name), start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+
+
+def explain_later(t):
+    """After a test pass, or a step marked failed: explains its failures in the background (explain_failures), then,
+    on a review, checks them and the review's other findings against what was decided before (match_earlier)."""
+    if CONFIG.get("explain_failures", True) and scenarios_with(t, "fail"):
+        findings_later(t, "--explain-tests")
+
+
+def same_as_later(t):
+    """After a review or a follow-up round on someone else's PR: match_earlier in the background, once there is
+    anything decided or posted for a later finding to restate."""
+    review = (t.state or {}).get("review") or {}
+    if t.kind == "review" and CONFIG.get("explain_failures", True) and (
+            review.get("posted") or t.p("triage-notes.md").exists() or t.p(explain_lib().SETTLED).exists()):
+        findings_later(t, "--same-as")
+
+
+def remember_settled(t, findings=None):
+    """What the person decided or posted on this review, kept with its words as it is now (lib/flowexplain.py
+    remember), so a later round that restates it can be matched to it after the review's own findings are gone: the
+    review's findings with a decision or a posted comment, and each follow-up round's findings decided as a comment or
+    a drop. Read from the findings on disk (cached_findings, else the reviews of older code), without starting a run.
+    Returns every finding kept as settled."""
+    if getattr(t, "kind", None) != "review" or not t.state:
+        return []
+    fe = explain_lib()
+    review = t.state.get("review") or {}
+    try:
+        found = cached_findings(t) if findings is None else list(findings)
+    except FlowError:
+        found = []
+    if not any(not f.get("scenario") for f in found):
+        # The review's own reports are on older code (a new head, a review about to run again): those findings are
+        # what the decisions in triage-notes.md were made on.
+        try:
+            found += stale_findings(t)
+        except FlowError:
+            pass
+    notes = t.p("triage-notes.md")
+    try:
+        decisions = [d for d in notes_json(notes, "decisions") if isinstance(d, dict)] if notes.exists() else []
+    except FlowError:
+        decisions = []
+    decided = {d.get("id"): d for d in carry_decisions(decisions, found) if d.get("decision") in TRIAGE_DECISIONS}
+    posted = {k: p for p in review.get("posted") or [] if isinstance(p, dict) for k in p.get("keys") or []}
+    live, considered = [], set()
+    for f in found:
+        key = finding_key(f)
+        considered.add(key)
+        d = decided.get(f["id"])
+        # Decisions are kept by ID, which a later review reuses: one made at another place was about another finding.
+        if d and d.get("file") and (d.get("file"), d.get("line")) != (f.get("file"), f.get("line")):
+            d = None
+        p = posted.get(comment_key(f))
+        if d or p:
+            live.append(fe.settled_entry(key, f, "posted" if p else d["decision"], "review", (p or {}).get("body")))
+    points = round_points(t)
+    for r in (review.get("followup") or {}).get("rounds") or []:
+        n = r.get("round")
+        for f in round_file_findings(t, n):
+            key = round_key(n, f)
+            considered.add(key)
+            p = points.get((n, f["id"]))
+            if p and p.get("decision") in ("comment", "drop"):
+                live.append(fe.settled_entry(key, f, p["decision"], "round%d" % n))
+    return fe.remember(t.dir, live, considered)
+
+
+def keep_settled(t, findings=None):
+    """remember_settled before something replaces what was decided (the reviews running again, their results
+    archived, a decision recorded), never failing what called it."""
+    if getattr(t, "kind", None) != "review":
+        return
+    try:
+        remember_settled(t, findings)
+    except Exception as e:  # noqa: BLE001 - matching later findings is worth having, never worth failing a review over
+        print("note: what you decided was not kept for later rounds: %s" % e, file=sys.stderr)
+
+
+def match_earlier(t):
+    """`flow findings --same-as`: which later findings on this review restate one the person already decided or
+    posted (remember_settled), by one cheap Claude pass (skills/same-finding) that reads their words, never their
+    ids. Later findings are the review's current ones not decided, compared with the settled ones it no longer shows,
+    and each follow-up round's, compared with those settled before that round. Answers are kept per later finding and
+    the earlier ones it was compared with (lib/flowexplain.py), so nothing is asked twice. cached_findings gives a
+    current finding its `same_as`; a round's goes into its findings.json. A pass that fails leaves them all new.
+    Returns how many later findings it checked."""
+    if getattr(t, "kind", None) != "review" or not t.state:
+        return 0
+    fe = explain_lib()
+    with open(str(t.dir / ".same-as.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        settled = remember_settled(t)
+        keys = {e["key"] for e in settled}
+        try:
+            current = cached_findings(t)
+        except FlowError:
+            current = []
+        shown = {finding_key(f) for f in current}
+        gone = [e["key"] for e in settled if e["key"] not in shown]
+        later = {}
+        for f in current:
+            if gone and finding_key(f) not in keys:
+                later[finding_key(f)] = (f, gone)
+        rounds = ((t.state.get("review") or {}).get("followup") or {}).get("rounds") or []
+        for r in rounds:
+            n = r.get("round")
+            before = [e["key"] for e in settled if e.get("source") == "review"
+                      or (re.match(r"^round(\d+)$", e.get("source") or "")
+                          and int(e["source"][5:]) < (n if isinstance(n, int) else 0))]
+            for f in round_file_findings(t, n):
+                key = round_key(n, f)
+                if before and key not in keys:
+                    later[key] = (f, before)
+        todo = dict(list(fe.unchecked(t.dir, later).items())[:fe.SAME_BATCH])
+        if todo:
+            folder = t.p("record-checks")
+            folder.mkdir(exist_ok=True)
+            given = fe.same_input(todo, settled)
+            source, out = folder / "same-as.json", folder / "same-as.md"
+            source.write_text(json.dumps(given, indent=1) + "\n")
+            if out.exists():
+                out.unlink()
+            body = ("Say which later findings restate an earlier one, following the skill. The findings: %s. Your final "
+                    "message ends with the matches' JSON block." % source)
+            # Named after the conflict check, so it runs on that cheap model setting unless the settings name its own.
+            proc, log = claude_exec(t, "check-decision-same-as", unattended_prompt(t, "same-finding", body), out,
+                                    extra=READ_ONLY_PASS)
+            wait_all([(proc, log)])
+            try:
+                if proc.returncode != 0 or not out.exists():
+                    raise FlowError("the check failed; see %s" % log)
+                fe.keep_matches(t.dir, given, fe.parse_matches(agent_json(out), given))
+            except (FlowError, fe.ExplainError) as e:
+                print("note: later findings were not matched to earlier ones: %s" % e, file=sys.stderr)
+        same = fe.same_as(t.dir)
+        for r in rounds:
+            n = r.get("round")
+            path = t.p("followup") / ("round-%s" % n) / "findings.json"
+            try:
+                found = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(found, list):
+                continue
+            marked = []
+            for f in found:
+                if isinstance(f, dict) and f.get("id"):
+                    f = {k: v for k, v in f.items() if k != "same_as"}
+                    if same.get(round_key(n, f)):
+                        f["same_as"] = same[round_key(n, f)]
+                marked.append(f)
+            if marked != found:
+                tmp = path.with_name(".findings.json.tmp")
+                tmp.write_text(json.dumps(marked, indent=1))
+                os.replace(str(tmp), str(path))
+    return len(todo)
+
+
+def with_same_as(t, findings):
+    """Each finding a pass found restating one the person already decided or posted (match_earlier), with `same_as`:
+    that one's key. Reads what is kept on disk; never starts a pass."""
+    if getattr(t, "kind", None) != "review":
+        return findings
+    same = explain_lib().same_as(t.dir)
+    if not same:
+        return findings
+    out = []
+    for f in findings:
+        k = finding_key(f)
+        out.append(dict(f, same_as=same[k]) if k in same else f)
+    return out
 
 
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -12515,9 +12923,11 @@ def finding_kind(f):
 def finding_key(f):
     """Names one finding across review rounds, which reuse IDs: a decision on IMP-1 must not settle a later IMP-1.
     Made from the title the review wrote (`review_title`, once the confirmation gave it a new one, headline_fields),
-    so a decision stays on its finding whatever title it shows."""
+    so a decision stays on its finding whatever title it shows. A failing test explained later (lib/flowexplain.py)
+    keeps the file the test named in `review_file`, for the same reason."""
     title = f.get("review_title") or f.get("title")
-    return "%s@%s" % (f["id"], short_hash(json.dumps([f.get("review"), f.get("file"), title]).encode())[:6])
+    where = f["review_file"] if "review_file" in f else f.get("file")
+    return "%s@%s" % (f["id"], short_hash(json.dumps([f.get("review"), where, title]).encode())[:6])
 
 
 def report_findings(t, current=True):
@@ -13331,7 +13741,7 @@ def cached_findings(t):
                         **headline_fields(f, check or {})))
     if checks:
         out = with_wording(out, cache)
-    return review_findings(t, fold_findings(out, checks)[0])
+    return with_same_as(t, review_findings(t, fold_findings(out, checks)[0]))
 
 
 def autofix_settled(t):
@@ -13449,11 +13859,23 @@ def require_findings_decided(t, flag):
 
 def cmd_findings(t, args):
     t.require()
+    if getattr(args, "explain_tests", False) or getattr(args, "same_as", False):
+        # Flow starts these in the background after a test pass, a review or a round (explain_later, same_as_later).
+        if args.explain_tests:
+            print("Explained %d failing test case%s." % plural_count(explain_failures(t)))
+        if t.kind == "review":
+            print("Checked %d later finding%s against what you decided before." % plural_count(match_earlier(t)))
+        return 0
     show_findings(t)
     return 0
 
 
+def plural_count(n):
+    return n, "" if n == 1 else "s"
+
+
 def archive_review_results(t, names):
+    keep_settled(t)
     paths = [t.p(STAGE_SPECS[n]["file"]) for n in names]
     paths += [t.p(name) for name in ("findings.md", "finding-confirmations", "triage-notes.md",
                                    "triage-briefs", "walkthrough-notes.md", "walk-briefs", "walk-outline")]
@@ -13592,10 +14014,17 @@ def cmd_review(_t, args):
     stale = only or [n for n in report_stages(t) if not fresh(t, n)]
     # The PR's code is fixed for the whole review, so the page is written beside the reviews and the test pass.
     doc = None if args.no_doc or only else start_doc(t)
+    tests_now = test and (args.force or held or not fresh(t, "test"))
+    if tests_now:
+        # Queued before the reviews run: the progress strip waits for this pass before the walkthrough step
+        # (flowprogress Snap.waiting), so the moment between the last review ending and the pass starting can't
+        # tick "Try it end to end" done.
+        t.stage("test")["queued_at"] = now()
+        t.save()
     try:
         if stale:
             run_reviews(t, stale)
-        if test and (args.force or held or not fresh(t, "test")):
+        if tests_now:
             run_test(t)
     finally:
         summary = show_findings(t)
@@ -13603,6 +14032,9 @@ def cmd_review(_t, args):
         doc.finish()
     notify("%s review done: %s." % (t.state["ticket"], summary), t, "ready", code="review_done")
     keep_record(t)
+    if not t.since:
+        # A review again after you decided or posted: what restates an earlier finding is not new (match_earlier).
+        same_as_later(t)
     end_progress("done")
     if t.since:
         remind_full_review()
@@ -13676,6 +14108,8 @@ def mark_step_cmd(t, args):
     if not (t and t.state):
         raise FlowError("there is no task on this branch with a test pass to mark")
     sc = mark_step(t, args.mark[0], args.mark[1], args.saw)
+    if sc.get("result") == "fail":
+        explain_later(t)
     if args.json:
         print(json.dumps({"marked": sc}))
     else:
@@ -14428,6 +14862,11 @@ def needs_you_view(t, plan, run, findings, blocking):
     if imp.get("status") == "blocked":
         stops.append({"code": "implement_blocked", "title": "Implementation is blocked",
                       "detail": imp.get("error") or run.get("blocked") or "", "action": "plan"})
+    # A review of the build that did not finish, while nothing runs on the card: which, why, and Try again (`flow run`
+    # runs only the reviews that are not current, then goes on).
+    failed = failed_reviews(t) if fresh(t, "implement") and not lock_holder(t) else []
+    if failed:
+        stops.append(failed_reviews_stop(t, failed, "run"))
     if run.get("alarm"):
         stops.append({"code": "rework_alarm", "title": "The fixes keep needing fixes",
                       "detail": "keep patching that code, or rethink it", "action": "discuss"})
@@ -14795,6 +15234,58 @@ def link_behaviours(t, store, card, again=False):
     return dict(card, lineage=lineage, linked=linked)
 
 
+def meaning_lib():
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowmeaning
+    return flowmeaning
+
+
+def record_meaning(t, as_json=False):
+    """`flow record --meaning`, started by the app (POST /api/tasks/<task>/read/meaning): for the rows whose words
+    changed since the person marked them read, one cheap Claude pass (skills/same-meaning) says whether each still means
+    the same, and if not, what changed in a short phrase. Takes the pairs waiting in the task's marks folder, BATCH at a
+    time, and keeps each verdict there (lib/flowmeaning.py); a pass that fails keeps a failure, and the app says what
+    changed word by word, as before. Never fails the card: it prints what it kept."""
+    fm = meaning_lib()
+    folder = t.dir / "marks"
+    me = os.getpid()
+    fm.started(folder, me)
+    kept = {"same": 0, "different": 0, "failed": 0}
+    try:
+        for _ in range(fm.ROUNDS):
+            pairs = fm.waiting(folder)[:fm.BATCH]
+            if not pairs:
+                break
+            work = t.p("record-checks")
+            work.mkdir(exist_ok=True)
+            source, out = work / "meaning.json", work / "meaning.md"
+            source.write_text(json.dumps(fm.given(pairs), indent=1) + "\n")
+            if out.exists():
+                out.unlink()
+            body = ("Say for each pair whether the words now mean what they meant then, following the skill. The "
+                    "pairs: %s. Your final message ends with the verdicts' JSON block." % source)
+            # Named after the conflict check, so it runs on that cheap model setting unless the settings name its own.
+            with contextlib.redirect_stdout(sys.stderr):
+                proc, log = claude_exec(t, "check-decision-meaning", unattended_prompt(t, "same-meaning", body), out,
+                                        extra=READ_ONLY_PASS)
+                wait_all([(proc, log)])
+            try:
+                if proc.returncode != 0 or not out.exists():
+                    raise FlowError("the meaning check failed; see %s" % log)
+                verdicts = fm.parse(agent_json(out), pairs)
+            except (FlowError, fm.MeaningError) as e:
+                print("note: the meaning check gave no verdicts: %s" % e, file=sys.stderr)
+                verdicts = fm.failed(pairs)
+            fm.keep(folder, verdicts)
+            for v in verdicts.values():
+                kept["failed" if v.get("failed") else "same" if v.get("same") else "different"] += 1
+    finally:
+        fm.finished(folder, me)
+    print(json.dumps(kept) if as_json else "Checked %d rows: %d mean the same, %d changed, %d not checked." % (
+        sum(kept.values()), kept["same"], kept["different"], kept["failed"]))
+    return 0
+
+
 def check_decision(t, decision_id):
     """The conflict check (skills/check-decision): a cheap Claude pass compares a recorded decision with the card's
     current decisions, the plan, and the repository's other cards. A conflict is kept on the decision and is a
@@ -14989,10 +15480,15 @@ def cmd_record(argv):
     p.add_argument("--session")
     p.add_argument("--hint")
     p.add_argument("--draft-body", metavar="FILE", help=argparse.SUPPRESS)
+    p.add_argument("--meaning", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
     fr = record_lib()
     if args.draft:
         return record_draft_cmd(args)
+    if args.meaning:
+        t = Task()
+        t.require()
+        return record_meaning(t, args.json)
     if args.check:
         t = Task()
         t.require()
@@ -15317,12 +15813,26 @@ def review_phase(t, stops, locks, triage, comments, followup):
         return "round"
     # A test run once Flow's reviews are in (Show it working, Prove it) is the person's own ask on the Evidence list:
     # the review stays where it was, its run shown as a run.
-    if commands & {"review", "ui", "doc"} or not any(fresh(t, n) for n in report_stages(t)):
+    # Once your review is up, a follow-up round leaves the first review's reports on older code: the review is in its
+    # rounds then, not reviewing again.
+    posted = bool(comments["posted"])
+    if commands & {"review", "ui", "doc"} or not posted and not any(fresh(t, n) for n in report_stages(t)):
         return "reviewing"
     if stops:
         return "needs_you"
     if followup["author_pushed"]:
         return "round"
+    if posted:
+        # The author's turn only once nothing waits on you (design.md section 31): a round's drafted replies, anything
+        # new to decide (a failing case you added after posting, a round's own findings), then the comments it raised.
+        unposted = [c for c in comments["drafts"] if not c["posted"]] or comments["to_draft"]
+        if followup.get("replies_due"):
+            return "round"
+        if followup.get("undecided"):
+            return "triage"
+        if unposted:
+            return "round" if followup["rounds"] else "comments"
+        return "waiting_on_author"
     if not triage["started"]:
         return "ready_to_read"
     if not triage["complete"]:
@@ -15380,20 +15890,76 @@ def commits_after(live, seen, head):
     return commits[shas.index(seen) + 1:]
 
 
-def round_findings(t, rounds):
-    """What the latest follow-up round's own review found, each with whether you kept it as a comment to post."""
-    if not rounds:
-        return []
-    n = rounds[-1].get("round")
+ROUND_KEY = re.compile(r"^round(\d+):(.+)$")
+
+
+def round_key(n, f):
+    """A follow-up round's finding as the app decides it: `round<n>:<finding key>`. The round's own review reuses IDs
+    and can restate a finding of the first review word for word, so its key says which round found it."""
+    return "round%d:%s" % (n, finding_key(f))
+
+
+def round_file_findings(t, n):
+    """What follow-up round `n`'s own review found (followup/round-N/findings.json), or []."""
     try:
         found = json.loads((t.p("followup") / ("round-%d" % n) / "findings.json").read_text())
     except (OSError, ValueError):
         return []
+    return [f for f in found if isinstance(f, dict) and f.get("id")] if isinstance(found, list) else []
+
+
+def round_points(t):
+    """The discussion points that hold the decisions on follow-up rounds' findings, by (round, finding id)."""
     notes = t.p("discuss-notes.md")
-    kept = {p.get("finding") for p in (notes_json(notes, "points") if notes.exists() else [])
-            if isinstance(p, dict) and p.get("round") == n}
-    return [dict({k: f.get(k) for k in ("id", "title", "file", "line", "severity", "fix", "kind")},
-                 key=finding_key(f), round=n, raised=f.get("id") in kept) for f in found if isinstance(f, dict)]
+    return {(p.get("round"), p.get("finding")): p for p in (notes_json(notes, "points") if notes.exists() else [])
+            if isinstance(p, dict) and p.get("round") and p.get("finding")}
+
+
+def round_findings(t, rounds):
+    """What the follow-up rounds' own reviews found (design.md section 31), each whole (what goes wrong, who it hits,
+    the fix) with the person's decision on it: `comment` (kept as a comment to post, `raised`), `drop`, or none. An
+    earlier round's finding no one decided is left out: that round is over, and the next round's review finds it again
+    if it still holds. `same_as` (a finding restating an earlier one, whose decision stands) is passed through."""
+    if not rounds:
+        return []
+    latest = rounds[-1].get("round")
+    points = round_points(t)
+    out = []
+    for r in rounds:
+        n = r.get("round")
+        for f in round_file_findings(t, n):
+            p = points.get((n, f["id"]))
+            decision = p.get("decision") if p and p.get("decision") in ("comment", "drop") else None
+            if not decision and n != latest:
+                continue
+            item = dict(compact_finding(f), key=round_key(n, f), round=n, decision=decision,
+                        raised=decision == "comment", point=p.get("id") if p else None)
+            for k in ("scenarios", "scenario", "merged", "also_found_by", "same_as"):
+                if f.get(k):
+                    item[k] = f[k]
+            out.append(item)
+    return out
+
+
+def open_round(review):
+    """The round what is decided now goes up in: your first review is round 1, each follow-up round the next, and
+    comments posted since the latest round (a finding that came after you posted) start the next one."""
+    rounds = (review.get("followup") or {}).get("rounds") or []
+    since = rounds[-1].get("at") if rounds else None
+    return len(rounds) + 1 + (1 if any(not since or (p.get("at") or "") > since for p in review.get("posted") or [])
+                              else 0)
+
+
+def mark_rounds_seen(t, review, rnd):
+    """Each current finding no round has gone up with yet belongs to round `rnd`, the one being posted, so one that
+    turns up later (a failing case you added after posting) is the next round's."""
+    try:
+        found = cached_findings(t)
+    except FlowError:
+        return
+    seen = review.setdefault("rounds_seen", {})
+    for f in found:
+        seen.setdefault(finding_key(f), rnd)
 
 
 def review_status(t, out, locks):
@@ -15417,7 +15983,7 @@ def review_status(t, out, locks):
     for f in findings:
         item = dict(compact_finding(f), key=finding_key(f), unsure=f.get("confirmation_verdict") == "unsure",
                     link=link(f.get("file"), f.get("line")))
-        for k in ("also_found_by", "merged", "scenarios", "scenario"):
+        for k in ("also_found_by", "merged", "scenarios", "scenario", "same_as"):
             if f.get(k):
                 item[k] = f[k]
         shown.append(item)
@@ -15450,9 +16016,18 @@ def review_status(t, out, locks):
                        key=keys.get(d.get("id")))
                   for d in carry_decisions([d for d in tdata.get("decisions") or [] if isinstance(d, dict)], findings)]
     decided = {d["id"] for d in tdecisions if d["decision"] in ("comment", "drop", "ask")}
+    # Each finding's round (design.md section 31): the one it went up with, else the one being decided now. Before
+    # rounds were kept, what was decided when the first comments went up is round 1.
+    seen, now_round = review.get("rounds_seen") or {}, open_round(review)
+    first = not seen and bool(review.get("posted"))
+    for f in shown:
+        f["round"] = seen.get(f["key"]) or (1 if first and f["id"] in decided else now_round)
+    # One that restates a finding of an earlier round (`same_as`) is not new: the earlier decision stands.
+    undecided = [f["key"] for f in shown if f["id"] not in decided and not f.get("same_as")]
+    # A finding that turns up after triage was done (a failing case added later) leaves it incomplete again.
     triage = {"groups": groups, "decisions": tdecisions, "started": notes.exists(),
-              "complete": t.state["stages"].get("triage", {}).get("status") == "done" and fresh(t, "triage"),
-              "undecided": [f["key"] for f in shown if f["id"] not in decided]}
+              "complete": t.state["stages"].get("triage", {}).get("status") == "done" and fresh(t, "triage")
+              and not undecided, "undecided": undecided, "round": now_round}
     posted_keys = set(review.get("posted_comments") or [])
     try:
         cdata = last_json(t.p("review-comments.md")) if t.p("review-comments.md").exists() else {}
@@ -15480,7 +16055,7 @@ def review_status(t, out, locks):
     drafted = {i for c in drafts for i in c["ids"]}
     pr = pr_view(t)
     head = pr.get("head_sha")
-    comments = {"drafts": drafts, "posted": [dict({k: p.get(k) for k in ("ids", "file", "line", "body", "url", "at")},
+    comments = {"drafts": drafts, "posted": [dict({k: p.get(k) for k in ("ids", "file", "line", "body", "url", "at", "round")},
                                                   link=link(p.get("file"), p.get("line"))) for p in posted_records],
                 "posted_keys": sorted(posted_keys), "to_draft": [d["id"] for d in todo if d["id"] not in drafted],
                 "pr_moved": bool(head and review.get("head") and head != review["head"])}
@@ -15507,6 +16082,14 @@ def review_status(t, out, locks):
                 "new_commits": bool(head and last_seen and head != last_seen), "head": head, "seen": last_seen,
                 "since": {"from": last_seen, "round": len(rounds), "commits": commits_after(live, last_seen, head)},
                 "findings": round_findings(t, rounds)}
+    # What keeps it your turn after your review is up (review_phase): the latest round's replies not posted yet, and
+    # what is new to decide, from the round's own review or since you posted.
+    latest = len(rounds)
+    followup["replies_due"] = bool(latest) and any(
+        (p["history"] or [{}])[-1].get("round") == latest and (p["history"] or [{}])[-1].get("reply")
+        and not any(x.get("round") == latest + 1 for x in p["replied"]) for p in followup["points"])
+    followup["undecided"] = triage["undecided"] + [f["key"] for f in followup["findings"] if f["round"] == latest
+                                                  and not f["decision"] and not f.get("same_as")]
     # The board and a refreshed PR show both without a second lookup: new commits since the code you last reviewed,
     # and whether they are the author's answer to comments you posted (a follow-up round is due).
     pr.update(author_pushed=followup["author_pushed"], new_commits=followup["new_commits"])
@@ -15515,10 +16098,9 @@ def review_status(t, out, locks):
         pages.append({"name": "test report", "href": "test-report.html"})
     pages += [{"name": "follow-up round %d" % x["round"], "href": x["href"]} for x in followup_pages(t)]
     stops = []
-    failed = [n for n in report_stages(t) if (t.state["stages"].get(n) or {}).get("status") == "failed"]
-    if failed and "review" not in {l["command"] for l in locks}:
-        stops.append({"code": "review_failed", "title": "A review did not finish", "detail": ", ".join(failed),
-                      "action": "review"})
+    failed = failed_reviews(t) if "review" not in {l["command"] for l in locks} else []
+    if failed:
+        stops.append(failed_reviews_stop(t, failed, "review"))
     waiting = waiting_on_you(t)
     if waiting:
         stops.append({"code": "test_needs_you", "title": "Test scenarios need a step only you can do",
@@ -15545,8 +16127,15 @@ def review_status(t, out, locks):
                               "question": d.get("note") or d.get("reason") or "", "answer": d["decision"],
                               "reason": d.get("reason") or d.get("note") or "", "ref": {"file": "triage-notes.md",
                                                                                       "anchor": d.get("id")}})
+    # A decision on a follow-up round's finding is a finding's decision, as triage's are (the Findings tab shows it).
+    round_keys = {(f["round"], f["id"]): f["key"] for f in followup["findings"]}
     for p in discuss:
-        if p.get("decision"):
+        rkey = round_keys.get((p.get("round"), p.get("finding")))
+        if p.get("decision") and rkey:
+            decisions.append({"subject": rkey, "source": "triage", "question": p.get("note") or "",
+                              "answer": p["decision"], "reason": p.get("note") or "",
+                              "ref": {"file": "discuss-notes.md", "anchor": p.get("id")}})
+        elif p.get("decision"):
             decisions.append({"subject": p.get("finding") or "discuss:%s" % p.get("id"), "source": "discuss",
                               "question": p.get("note") or "", "answer": p["decision"], "reason": p.get("note") or "",
                               "ref": {"file": "discuss-notes.md", "anchor": p.get("id")}})
@@ -15619,7 +16208,14 @@ def cmd_status(t, args):
             info.append("skipped: %s" % st["skipped"])
         elif "findings" in st and not review:
             info.append("%d findings" % st["findings"])
-        if st.get("error") and status in ("failed", "blocked"):
+        failed = next((f for f in failed_reviews(t) if f["lane"] == name), None) \
+            if status == "failed" and name in STAGE_SPECS else None
+        if failed:
+            # Why a review did not finish, in plain words (lib/flowfailure.py), and its log.
+            info.append(failed["says"] or failed["line"] or "it stopped early")
+            if failed.get("log"):
+                info.append("log: %s" % failed["log"])
+        elif st.get("error") and status in ("failed", "blocked"):
             info.append(st["error"].splitlines()[0][:100])
         if name == "test" and st.get("failed"):
             info.append("failing: %s" % ", ".join(st["failed"]))
@@ -19323,7 +19919,12 @@ def main():
     p.add_argument("--yes", action="store_true", help="post every draft without asking (for scripts and the app)")
     p.add_argument("--set", type=int, metavar="N", help="replace draft N's text with --body-file's (or standard input)")
     p.add_argument("--body-file", metavar="FILE", help="the new text for --set")
-    sub.add_parser("findings", help="print every finding from the reviews, grouped by file")
+    p = sub.add_parser("findings", help="print every finding from the reviews, grouped by file")
+    p.add_argument("--explain-tests", action="store_true",
+                   help="write up each failing test case no finding explains as a finding (what goes wrong, who it "
+                        "hits, where, the fix), and on a review, then do what --same-as does")
+    p.add_argument("--same-as", action="store_true",
+                   help="on a review: mark each later finding that restates one you already decided or posted")
     p = sub.add_parser("ui", help="screenshot the changed UI with Claude in Chrome, then judge each shot (interactive)")
     p.add_argument("--force", action="store_true", help="capture even when no changed file matches ui_patterns")
     p = sub.add_parser("address", help="go through your PR's unresolved review threads in batches with Claude, "

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { areaStatus, counted, health, machineFacts, need, phrase, remoteChecks, summary } from '@shared/health'
-import type { MachineEntry } from '@shared/machines'
+import { machineAction, machineState, type MachineEntry } from '@shared/machines'
+import { remoteStatus } from '@shared/fleet'
 import { describe as describeCheck } from '@shared/checks'
 import type { DoctorItem } from '@shared/types'
 
@@ -101,5 +102,25 @@ describe('what a machine is, and another machine as the same checks', () => {
     expect(health(checks).problems.map((c) => c.id)).toEqual(['signin.codex', 'docker.running', 'signin.claude'])
     expect(remoteChecks(m({ reachable: false }))).toEqual([])
     expect(remoteChecks(m({ doctor: null }))).toEqual([])
+  })
+
+  it('Flow run as root there is a warning to look at on its page, in plain words; the machine stays ready for work', () => {
+    const root = m({ doctor: { ok: true, failing: [], warnings: ['security.root'] } })
+    const checks = remoteChecks(root)
+    expect(checks.map((c) => [c.id, c.level, c.required, need(c), phrase(c)])).toEqual([['security.root', 'warn', false, 'look', '1 to look at']])
+    const words = describeCheck(checks[0])
+    expect(words).toMatchObject({ title: 'User', group: 'Security', own: true })
+    expect(words.text).toBe('Flow runs as root here, so its agents can change anything on this machine. A regular user is safer.')
+    expect(words.detail).toMatch(/still works here/)
+    const h = health(checks)
+    expect(h.problems.map((c) => c.id)).toEqual(['security.root'])
+    expect(h.areas.find((a) => a.name === 'Security')?.status).toEqual({ words: '1 to look at', tone: 'needs' })
+    // Never a failure: not to fix, and the machine's status and dot stay ready (shared/fleet.ts, shared/machines.ts).
+    expect(summary(checks)).toEqual({ words: 'Ready · 1 to look at', tone: 'needs' })
+    expect(remoteStatus(root)).toEqual({ words: 'Ready', tone: 'ready', attention: false })
+    expect(machineState(root)).toBe('ready')
+    expect(machineAction(root)).toBeNull()
+    // As a regular user, This Mac's own check is fine and says so.
+    expect(describeCheck(d('security.root', 'ok')).text).toBe('Flow runs as a regular user.')
   })
 })

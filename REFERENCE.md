@@ -60,6 +60,7 @@ Shared (`config.json`) or per repository (`repo.json`):
 | `walkthrough_settle_minutes` | `30` (default): while the app is open, `flow home` writes a build or review card's out-of-date walkthrough again by itself (`flow doc`) once the card's code has been quiet this long and nothing else runs for it. On a review card whose PR's author pushed, it also runs `flow followup` (you posted comments) or `flow review` (you did not) once the push has been quiet this long; both only read GitHub. |
 | `plan_review` | `true` (default): Fable reviews each finished plan, and `flow approve` waits for its approval. `false` turns the step off. |
 | `writing_check` | `true` (default): flow checks what it writes for people (walkthrough parts, plans, findings, PR drafts) against `skills/writing-rules.md` with `lib/flowwriting.py`, and gives the writer one revision pass with what it flags. What is still flagged after that pass is a note in the card's `writing.json`; it never stops the work. `false` turns the check off. |
+| `explain_failures` | `true` (default): after a test pass, a failing test case no finding explains is written up as a finding (`flow findings --explain-tests`, one cheap pass on the `check-decision` model setting): what goes wrong and for whom, who it hits, where in the code, and the fix. On a review, a later finding that restates one you already decided or posted is marked as the same (`flow findings --same-as`), so you are not asked again. Both run in the background and are kept, so the same question is never asked twice. `false` turns both off: a failure then reads as the test saw it. |
 | `merge_check_hook` | `true` (default): a build task installs `post-merge` and `post-commit` git hooks that run `flow merge-check` in the background after a merge from the base branch. `false` stops installing them (delete the hooks to remove them). |
 | `max_gate_retries`, `review_fix_rounds`, `delta_reviews`, `fix_check_review_passes` | How many times the gate and the review-fix loop run, and which reviews rerun on fixes (the gate always does). |
 | `rework_alarm_rounds` | After how many rounds running of findings in code the last fix round wrote the loop stops patching and asks you whether to rethink (default 2; 0 turns it off). |
@@ -95,7 +96,9 @@ does.
 ## Commands that keep a machine healthy
 
 - `flow doctor`: tools and sign-ins, the install, the private folder, stack profiles, the browser, ports
-  reachable from other machines, the firewall, updates. `--json` for tools, `--tunnel` for the SSH config.
+  reachable from other machines, the firewall, whether flow runs as root on Linux (a warning: it works, since flow
+  gives its agents `IS_SANDBOX=1` there, but they can then change anything on the machine), updates. `--json` for
+  tools, `--tunnel` for the SSH config.
 - `flow support-bundle [--days N] [--out FILE] [--json] [--summary]`: saves Flow's own logs as a zip to send to
   Flow's developer (default `./flow-logs-<date>.zip`, the last 7 days). It holds `README.txt` (what is and isn't in
   it), `summary.json` (versions of the app, Flow, the system and tools; `flow doctor`'s checks; which settings are
@@ -120,7 +123,8 @@ does.
   files changed there, then the named stacks' data. Only to hosts flow syncs with.
 - `flow capacity [--json]`: how much room this machine has for more work: CPUs and load, free memory and disk,
   the container runtime, slots in use per stack, the stages running now, the repositories and their stack data,
-  the required doctor items that fail, and a `headroom` score with the reason (formula in `lib/flowcapacity.py`).
+  the required doctor items that fail (and the warnings another machine's page shows too: flow runs as root), and a
+  `headroom` score with the reason (formula in `lib/flowcapacity.py`).
 - `flow home start|url|stop`: this machine's home page and the desktop app's API, on 127.0.0.1 only. Every request
   must name 127.0.0.1 or localhost as its Host. The API takes the token in `~/.local/state/flow/home-token`; the
   pages take a link with a key (`?k=`, good for an hour, then a 12-hour cookie), which `start` and `url` print and
@@ -161,8 +165,10 @@ does.
   would go and what would be lost. It asks first, or takes `--yes`, and refuses while a flow command runs for the card.
 - `flow decide <key> <decision>`: records a decision on one finding without a session. On your own change
   `fix`, `drop`, `note`, or `defer` (a point in `discuss-notes.md`; a `fix` stays pending until `flow discuss`
-  makes it); on a review `comment`, `drop`, or `ask` (a decision in `triage-notes.md`). `--reason` / `--note`,
-  `--batch FILE|-` (a JSON list of `{key, decision, note}`), `--json`.
+  makes it); on a review `comment`, `drop`, or `ask` (a decision in `triage-notes.md`). A follow-up round's own
+  finding takes its round key, `round<n>:<key>` (`followup.findings` in `flow status --json`), and is kept as a point
+  in `discuss-notes.md` that `flow comments` drafts and posts. `undecided` takes a decision back while its comment is
+  not up. `--reason` / `--note`, `--batch FILE|-` (a JSON list of `{key, decision, note}`), `--json`.
 - `flow chat`: more chats on a card beside its main one, each with its own history (app/docs/design.md section
   37). `--list [--json]`, `--new [--title T] [--json]`, `<id> --turn --message TEXT` (or `--message-file`,
   `--attach FILE`), `<id> --rename T`, `--close`, `--reopen`, and `<id> --done`, which checks a chat's edits as Done
@@ -179,6 +185,20 @@ does.
   its repo settings as `logins.json`, readable only by you. `--json` prints them; `--set-file FILE` replaces them
   with a JSON list of `{where, user, password, note}`. The test pass and `flow ui` are told to sign in with them
   first.
+- `flow findings --explain-tests`: writes up each failing test case of the last pass that no finding explains as a
+  finding (skills/explain-failure): a plain title, what goes wrong, who it hits, where it is likely caused, and a
+  fix. Kept in the task folder's `test-failures.json` per case and the code it ran on. On a review it then does what
+  `--same-as` does. `flow findings --same-as`: on a review, marks each later finding (a follow-up round's, or one
+  that came after you posted) that restates a finding you already decided or posted with `same_as`
+  (skills/same-finding); the earlier decision stands for it. Flow runs both in the background after a test pass, a
+  review and a follow-up round.
+- A review that did not finish: `flow status` shows why beside it, in plain words, and where its log is; `flow
+  status --json` lists each on the `review_failed` stop as `{lane, name, line, cause, says, log}` (on a review card
+  with action `review`, on a build with action `run`). Running `flow review` or `flow run` again reruns only the
+  reviews that are not current, so only the ones that failed, then goes on; `--only security,usability` runs exactly
+  those, even when they are current. The causes Flow knows (`lib/flowfailure.py`): Claude refusing to run as root (an
+  older Flow on that machine: update it), a sign-in that ended, a usage limit, a model the tool can't use, its service
+  too busy, a timeout. The first four fail the review at once instead of after a second run.
 - `flow comments --draft-only`: writes the review comment drafts and stops. `--yes` posts every draft without
   asking. `--set N --body-file FILE` replaces draft N's text.
 - `flow version` (or `flow --version`): the commit this flow runs, with `--json` as `{commit, bundled,

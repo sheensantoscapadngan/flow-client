@@ -8,7 +8,6 @@ import { couldnt } from '../../../shared/errors'
 import { hasTestAccess, madeByWords, testAccess, usedInWords, type SavedLogin, type SavedLogins, type TestAccess, type TestLogin, type TestValue } from '../../../shared/test-logins'
 import type { Scenario, TaskStatus } from '../../../shared/types'
 import { fileUrl, flow } from '../api'
-import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
@@ -155,7 +154,7 @@ function SavedRow({ login, onFill, onEdit, onRemove }: { login: SavedLogin; onFi
   return (
     <div className="rounded-lg border border-border bg-surface px-2.5 py-2" data-testid="saved-login">
       <div className="mb-1 flex min-w-0 items-center gap-1">
-        <span className="min-w-0 flex-1 truncate text-xs font-medium text-text">{login.where || login.note || 'Test account'}</span>
+        <span className="min-w-0 flex-1 text-xs font-medium text-text [overflow-wrap:anywhere]">{login.where || login.note || 'Test account'}</span>
         {onFill && <Button variant="outline" size="sm" className="h-6 px-2" onClick={onFill} data-testid="saved-login-fill"><LogIn />Fill</Button>}
         <Small label="Edit this login" onClick={onEdit} testid="saved-login-edit"><Pencil /></Small>
         <Small label="Remove this login" onClick={onRemove} testid="saved-login-remove"><Trash2 /></Small>
@@ -220,12 +219,10 @@ function LoginRow({ login, made }: { login: TestLogin; made: string | null }) {
   const foot = [made, login.note].filter(Boolean).join(' · ')
   return (
     <div className="rounded-lg border border-border bg-surface px-2.5 py-2" data-testid="test-login">
-      {(login.where || login.role) && (
-        <div className="mb-1 flex min-w-0 items-center gap-2">
-          {login.where && <span className="min-w-0 truncate text-xs font-medium text-text" data-testid="test-login-where">{login.where}</span>}
-          {login.role && <Badge className="flex-none" data-testid="test-login-role">{login.role}</Badge>}
-        </div>
-      )}
+      {/* Where it signs in, then who it is as a line of its own that wraps: a role is often a sentence ("Viewer in
+          two workspaces, without export rights"), so it is never cut to fit. */}
+      {login.where && <div className="text-xs font-medium text-text [overflow-wrap:anywhere]" data-testid="test-login-where">{login.where}</div>}
+      {login.role && <p className="m-0 mb-1 text-xs text-muted [overflow-wrap:anywhere]" data-testid="test-login-role">{login.role}</p>}
       <Field label="User" text={login.user} copy={login.user} copyLabel="Copy the user" testid="test-login-user" />
       {login.password ? (
         <Field label="Password" text={shown ? login.password : '••••••••'} copy={login.password} copyLabel="Copy the password" testid="test-login-password"
@@ -252,14 +249,15 @@ function ValueRow({ value, used }: { value: TestValue; used: string | null }) {
   )
 }
 
-/** A label, its value in mono (selectable), and its buttons. */
+/** A label, its value in mono (selectable), and its buttons. Both wrap rather than cut: a long email or value is read
+ * in full. */
 function Field({ label, text, copy, copyLabel, masked, quiet, wideLabel, testid, children }: {
   label: string; text: string; copy?: string; copyLabel?: string; masked?: boolean; quiet?: boolean; wideLabel?: boolean; testid: string; children?: ReactNode
 }) {
   return (
-    <div className="flex h-7 min-w-0 items-center gap-2">
-      <span className={cn('flex-none truncate text-xs text-muted', wideLabel ? 'max-w-[45%]' : 'w-16')} title={label}>{label}</span>
-      <span className={cn('min-w-0 flex-1 truncate text-xs', quiet ? 'text-muted' : 'font-mono text-text select-text', masked && 'tracking-wider')}
+    <div className="flex min-h-7 min-w-0 items-center gap-2 py-0.5">
+      <span className={cn('flex-none text-xs text-muted [overflow-wrap:anywhere]', wideLabel ? 'max-w-[45%]' : 'w-16')}>{label}</span>
+      <span className={cn('min-w-0 flex-1 text-xs [overflow-wrap:anywhere]', quiet ? 'text-muted' : 'font-mono text-text select-text', masked && 'tracking-wider')}
         title={masked || quiet ? undefined : text} data-testid={testid} data-masked={masked || undefined}>{text}</span>
       {children}
       {copy && <CopyValue text={copy} label={copyLabel ?? 'Copy'} testid={`${testid}-copy`} />}

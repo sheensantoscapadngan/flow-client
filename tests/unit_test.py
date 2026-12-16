@@ -1502,6 +1502,37 @@ def state_merge_test():
           "comes from disk (%r)" % saved.get("review"))
 
 
+def root_sandbox_test():
+    print("== Flow run as root on Linux: every agent it starts gets IS_SANDBOX=1, and nowhere else")
+    real = (sys.platform, getattr(os, "geteuid", None), os.environ.get("IS_SANDBOX"))
+    os.environ.pop("IS_SANDBOX", None)
+
+    def as_(platform, euid):
+        sys.platform, os.geteuid = platform, (lambda: euid)
+        os.environ.pop("IS_SANDBOX", None)
+        flow = load_flow()
+        sys.platform, os.geteuid = real[0], real[1]
+        t = flow.Task.__new__(flow.Task)
+        t.worktree, t.dir, t.state, t.slot, t.kind = TMP, TMP / "task", {}, None, "build"
+        env = t.env()
+        # What a launched agent sees: a child started with the card's environment, as interactive() and the
+        # background stages start theirs.
+        seen = REAL_RUN([sys.executable, "-c", "import os; print(os.environ.get('IS_SANDBOX', '-'))"], env=env,
+                        capture_output=True, text=True).stdout.strip()
+        return env.get("IS_SANDBOX"), seen
+    try:
+        check(as_("linux", 0) == ("1", "1"), "as root on Linux: the card's environment and the agent it starts have "
+                                             "IS_SANDBOX=1, exactly \"1\"")
+        check(as_("linux", 1000) == (None, "-"), "as a regular user on Linux: not set")
+        check(as_("darwin", 0) == (None, "-"), "on a Mac, even as root: not set")
+        check(as_("darwin", 501) == (None, "-"), "on a Mac as a regular user: not set")
+    finally:
+        sys.platform = real[0]
+        if real[1]:
+            os.geteuid = real[1]
+        os.environ.pop("IS_SANDBOX", None) if real[2] is None else os.environ.update(IS_SANDBOX=real[2])
+
+
 def run_out(fn):
     out = io.StringIO()
     real, sys.stdout = sys.stdout, out
@@ -1514,7 +1545,7 @@ def run_out(fn):
 
 try:
     for t in (attach_scenarios_test, fold_repeats_test, headline_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
-              project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, trust_test, confirmation_due_test, state_merge_test):
+              project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

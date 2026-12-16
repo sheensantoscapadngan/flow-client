@@ -56,6 +56,8 @@ import { FullRetest, useRetest } from '../components/record/Retest'
 import { lastStep } from '../../../shared/retest'
 import { proveError } from '../../../shared/record'
 import { goToNextUnread, useReadRounds } from '../components/record/ReadMark'
+import { FailedReviews } from '../components/FailedReviews'
+import { failedReviews } from '../../../shared/failed'
 
 // The pull request itself first, always: on a PR review it is always there and always the first thing
 // (2026-12-14); then the one Chat, as on a change; Behaviour (design.md
@@ -69,7 +71,8 @@ const TABS: { id: ReviewTab; label: string }[] = [
   { id: 'evidence', label: 'Evidence' },
   { id: 'built', label: 'How it’s built' },
   { id: 'comments', label: 'Comments' },
-  { id: 'followup', label: 'Follow-up' },
+  // Your threads with the author, round by round (design.md section 31); what is new to decide is on Findings.
+  { id: 'followup', label: 'Conversation' },
   { id: 'activity', label: 'Activity' }
 ]
 
@@ -97,17 +100,17 @@ function storeTab(name: string, t: ReviewTab) {
   }
 }
 
-/** The tabs with something in them; Follow-up only once comments are up. The pull request always. */
+/** The tabs with something in them; Conversation only once comments are up. The pull request always. */
 function visibleTabs(v: ReviewView, record: { decisions: number; evidence: number; built: boolean; findings: number; notRun?: boolean }): Set<ReviewTab> {
   const tabs = new Set<ReviewTab>(['pr', 'read', 'activity', 'conversation'])
-  if (triageCounts(v).total || v.stage === 'triage' || record.decisions || record.findings || ['ready_to_read', 'comments'].includes(v.stage)) tabs.add('decisions')
+  if (triageCounts(v).total || v.followup.findings?.length || v.stage === 'triage' || record.decisions || record.findings || ['ready_to_read', 'comments'].includes(v.stage)) tabs.add('decisions')
   // Evidence holds Run their code while Flow has not run the PR's code.
   if (record.evidence || record.notRun) tabs.add('evidence')
   if (record.built) tabs.add('built')
-  // Comments holds what is still to post. Once it is up, it is on GitHub, and Follow-up has each thread and where it
+  // Comments holds what is still to post. Once it is up, it is on GitHub, and Conversation has each thread and where it
   // stands: the posted ones are not listed again here (2026-12-15).
   if (v.drafts.some((d) => !d.posted) || v.toDraft.length || v.stage === 'comments') tabs.add('comments')
-  if (v.posted.length || v.drafts.some((d) => d.posted) || v.followup.points.length || v.followup.findings?.length || v.stage === 'round') tabs.add('followup')
+  if (v.posted.length || v.drafts.some((d) => d.posted) || v.followup.points.length || v.stage === 'round') tabs.add('followup')
   return tabs
 }
 
@@ -121,6 +124,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   // Holding a draft back needs flow to post only some drafts; the service cannot yet (fixtures can).
   const [canHold, setCanHold] = useState(false)
   const [postAsked, setPostAsked] = useState(0)
+  // Show details on a review that did not finish: each failed review's log, under the panel.
+  const [failLog, setFailLog] = useState(false)
   // Post your replies, from the Next panel: the Follow-up tab holds that question (design.md section 31).
   const [repliesAsked, setRepliesAsked] = useState(0)
   // Drafts held back from posting: kept here so the top bar's count leaves them out.
@@ -274,11 +279,15 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     findings: findings?.tally ?? null
   }, cardEndLine(s))
   // Drafting shows where the drafts will appear, on the Comments tab: the panel says it, without a second bar.
-  const shown = next.working?.command === 'draft-comments' && current === 'comments' ? { ...next, working: null } : next
+  const viewed = next.working?.command === 'draft-comments' && current === 'comments' ? { ...next, working: null } : next
+  const failedStop = (s.needs_you ?? []).find((n) => n.code === 'review_failed')
+  const failed = failedStop && viewed.secondary?.kind === 'details' ? failedReviews(failedStop) : null
+  const shown = failed && failLog ? { ...viewed, secondary: { kind: 'details' as const, label: 'Hide details' } } : viewed
   const needsYou = next.state === 'needs_you' || next.state === 'stopped'
   // Go through findings: the Findings tab, at the first one not decided, opened.
   const goFindings = () => (focusEntity(name, firstOpen(findings)), setTab('decisions'))
   const onAct = (a: ReviewAct) => {
+    if (a.kind === 'details') return setFailLog(!failLog)
     if (a.kind === 'tab' && a.tab === 'decisions') return goFindings()
     if (a.kind === 'stop') return setConfirmStop(true)
     if (a.kind === 'merge') return setEnding('merge')
@@ -377,7 +386,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
         <NextPanel view={shown} onAct={onAct} onNote={onNote} disabled={stale || acting} compact={chat}
           busy={starting === 'stop' ? 'stop' : starting && next.primary && actKey(next.primary) === starting ? starting : null}
           onRetry={shown.working?.command === 'review' ? () => void act('review') : undefined}
-          extra={noStack ? (
+          extra={failed && failLog ? <FailedReviews task={name} reviews={failed} /> : noStack ? (
             <NoStackReview name={name} title={noStack.title}
               onSetUp={() => {
                 openStackSetup(name)
@@ -405,8 +414,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
         tabs={TABS.filter((t) => visible.has(t.id)).map((t) => ({
           ...t,
           testid: `tab-${t.id}`,
-          // Distinct problems still to decide; nothing once the review is posted.
-          count: t.id === 'decisions' && !ended && ['ready_to_read', 'triage', 'comments'].includes(v.stage) ? findings?.tally.left ?? 0 : 0,
+          // Distinct problems still to decide, in any round (what came after your review is up counts too).
+          count: t.id === 'decisions' && !ended && v.stage !== 'reviewing' ? findings?.tally.left ?? 0 : 0,
           // What is not read yet, quietly (design.md section 28); Evidence's is its own, not part of what stands before posting.
           unread: t.id === 'read' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length : t.id === 'evidence' ? reading?.evidence.unread.length
             : t.id === 'built' ? reading?.built.unread.length : 0
@@ -480,7 +489,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       )}
       {current === 'followup' && (
         <FollowupPanel s={s} v={v} toast={toast} onChanged={refresh} postAsked={repliesAsked} unread={reading?.unread ?? 0}
-          onPostComments={() => act('post').then(() => {})} onViewChanges={() => setChanges('since')} />
+          onPostComments={() => act('post').then(() => {})} onViewChanges={() => setChanges('since')}
+          newFindings={findings?.tally.left ?? 0} onFindings={goFindings} />
       )}
       {current === 'activity' && <Activity task={name} kind="review" links={activityLinks} />}
       </InlineAsk>
@@ -503,7 +513,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   )
 }
 
-/** Your review's threads so far, in a line under the description, to the Follow-up tab where the rounds are. */
+/** Your review's threads so far, in a line under the description, to the Conversation tab where the rounds are. */
 function RoundsLine({ v, onOpen }: { v: ReviewView; onOpen: () => void }) {
   if (!v.followup.rounds.length && !v.posted.length) return null
   const c = stateCounts(reviewConversations(v))
@@ -512,7 +522,7 @@ function RoundsLine({ v, onOpen }: { v: ReviewView; onOpen: () => void }) {
     <button type="button" onClick={onOpen} data-testid="pr-rounds"
       className="mt-2 flex w-fit cursor-pointer items-center gap-1 rounded-sm text-left text-[12px] text-muted underline-offset-2 outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
       Your review threads{v.followup.rounds.length ? ` after round ${v.followup.rounds.length}` : ''}{parts.length ? `: ${parts.join(', ')}` : ''}
-      <span aria-hidden className="text-faint">·</span>Follow-up<ChevronRight className="size-3" aria-hidden />
+      <span aria-hidden className="text-faint">·</span>Conversation<ChevronRight className="size-3" aria-hidden />
     </button>
   )
 }

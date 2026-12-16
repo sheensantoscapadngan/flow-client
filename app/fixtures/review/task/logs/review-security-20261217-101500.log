@@ -1,0 +1,6 @@
+$ claude -p --dangerously-skip-permissions --settings /home/tester/.config/flow/claude-guard-review-settings.json --output-format text <prompt on stdin>
+
+--- prompt ---
+Review the change on branch fix-average of acme/app with the review-security skill. Write your report to /home/tester/work/review-fix-average/.pending/review-security.md.
+--- output ---
+--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons

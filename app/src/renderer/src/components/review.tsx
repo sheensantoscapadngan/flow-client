@@ -24,7 +24,7 @@ import { cn } from '../ui/cn'
 import { Confirm } from '../ui/confirm'
 import { Banner, EmptyState } from '../ui/feedback'
 import { couldnt } from '../../../shared/errors'
-import { displayText, displayTitle } from '../../../shared/display'
+import { displayTitle } from '../../../shared/display'
 import { openGithub } from './PrChip'
 import { ProgressBar, useNow } from './Progress'
 import { active, whenWords } from '../../../shared/progress'
@@ -330,15 +330,15 @@ function useRoundChoices(task: string, round: number): [Record<string, ReplyChoi
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /**
- * The follow-up (design.md section 31): the review as rounds of back-and-forth. Once a round is read, the tab opens on
- * what it is for: a heading and one line (Flow drafted your replies; choose, edit, post together; nothing goes to
- * GitHub until you post), then a bar that stays at the top while you scroll, with what is chosen so far and Post. A
- * line says where the rounds stand; then each comment you posted is one conversation (what you said, what the author
- * did, what you replied) with its state in plain words, and Flow's draft reply on each: Post this reply, Edit, or
- * Don't reply. The round's new findings join the list. Post sends the replies and any new comments together, after
- * one confirmation.
+ * The Conversation tab (design.md section 31): your threads with the author, as rounds of back-and-forth. Once a round
+ * is read, the tab opens on what it is for: a heading and one line (Flow drafted your replies; choose, edit, post
+ * together; nothing goes to GitHub until you post), then a bar that stays at the top while you scroll, with what is
+ * chosen so far and Post. A line says where the rounds stand; then each comment you posted is one conversation (what
+ * you said, what the author did, what you replied) with its state in plain words, and Flow's draft reply on each: Post
+ * this reply, Edit, or Don't reply. The round's new findings are on Findings, in their round; the line says how many
+ * are left there. One Post sends the replies and the new comments together, after one confirmation.
  */
-export function FollowupPanel({ s, v, toast, onChanged, onPostComments, postAsked, unread = 0, onViewChanges }: {
+export function FollowupPanel({ s, v, toast, onChanged, onPostComments, postAsked, unread = 0, onViewChanges, newFindings = 0, onFindings }: {
   s: TaskStatus
   v: ReviewView
   toast: Toast
@@ -350,6 +350,9 @@ export function FollowupPanel({ s, v, toast, onChanged, onPostComments, postAske
   unread?: number
   /** Opens View changes on what changed since your last review. */
   onViewChanges?: () => void
+  /** Findings new to decide (on the Findings tab), and the way there. */
+  newFindings?: number
+  onFindings?: () => void
 }) {
   const task = s.task!.name
   const list = useMemo(() => reviewConversations(v), [v])
@@ -365,9 +368,8 @@ export function FollowupPanel({ s, v, toast, onChanged, onPostComments, postAske
   const writing = replies.filter((r) => r.text)
   const undecided = repliesUndecided(list, choices).length
   const drafted = list.some((c) => c.draft)
-  const findingsOpen = list.filter((c) => c.finding && !c.finding.raised && !choices[c.id]).length
   // The round is read and something waits on the person: the tab says what it is for, and Post sits at its top.
-  const replying = v.stage === 'round' && !v.followup.author_pushed && !running && (drafted || findingsOpen > 0 || comments.length > 0)
+  const replying = v.stage === 'round' && !v.followup.author_pushed && !running && (drafted || newFindings > 0 || comments.length > 0)
   const canPost = v.stage === 'round' && !v.followup.author_pushed && (replies.length > 0 || comments.length > 0)
   // "2 replies and 1 comment": the top bar's Post and the question it opens say the same.
   const going = [writing.length && count(writing.length, 'reply', 'replies'), comments.length && count(comments.length, 'comment')].filter(Boolean).join(' and ')
@@ -375,14 +377,13 @@ export function FollowupPanel({ s, v, toast, onChanged, onPostComments, postAske
   const progress = [
     going && `${going.replace(/comments?$/, (w) => `new ${w}`)} to post`,
     replies.length > writing.length && `${replies.length - writing.length} without a reply`,
-    undecided + findingsOpen > 0 && `${undecided + findingsOpen} still to look at`
+    undecided > 0 && `${undecided} still to look at`
   ].filter(Boolean).join(' · ') || 'Nothing chosen yet'
   const ask = useRef<() => void>(undefined)
   ask.current = () => canPost && setConfirm(true)
   useEffect(() => {
     if (postAsked) ask.current?.()
   }, [postAsked])
-  const kept = new Map((s.discuss?.points ?? []).filter((p) => p.finding).map((p) => [`${p.round}:${p.finding}`, p.id]))
 
   const post = async () => {
     setPosting(true)
@@ -407,10 +408,16 @@ export function FollowupPanel({ s, v, toast, onChanged, onPostComments, postAske
           <h2 className="m-0 text-[15px] font-semibold">Reply to {author}'s changes</h2>
           <p className="m-0 text-[13px] text-muted" data-testid="round-intro">
             {drafted ? 'Flow drafted your replies. Choose the ones to post, edit any, then post them together.'
-              : findingsOpen ? 'Flow found something new in what changed. Raise it as a comment or let it go, then post.'
+              : newFindings ? 'Flow found something new in what changed.'
               : 'Your new comments are ready.'}
             {' '}Nothing goes to GitHub until you post.
           </p>
+          {newFindings > 0 && (
+            <p className="m-0 text-[13px] text-muted" data-testid="round-findings">
+              {newFindings === 1 ? '1 new finding' : `${newFindings} new findings`} to decide first, on Findings.{' '}
+              {onFindings && <Button variant="link" size="sm" className="text-[13px]" onClick={onFindings} data-testid="round-findings-go">Go through {newFindings === 1 ? 'it' : 'them'}</Button>}
+            </p>
+          )}
         </div>
       )}
       {/* Stays at the top of the page while you scroll the threads, so Post is always one click away. */}
@@ -435,8 +442,7 @@ export function FollowupPanel({ s, v, toast, onChanged, onPostComments, postAske
       {list.length > 0 && (
         <div className="flex flex-col gap-3" data-testid="threads">
           {list.map((c) => (
-            <ConversationCard key={c.id} task={task} c={c} v={v} s={s} choice={choices[c.id] ?? null} onChoose={(x) => choose(c.id, x)}
-              keptAs={c.finding ? kept.get(`${c.finding.round}:${c.finding.id}`) ?? null : null} onChanged={onChanged} toast={toast} />
+            <ConversationCard key={c.id} c={c} v={v} choice={choices[c.id] ?? null} onChoose={(x) => choose(c.id, x)} />
           ))}
         </div>
       )}
@@ -467,33 +473,27 @@ export function FollowupPanel({ s, v, toast, onChanged, onPostComments, postAske
   )
 }
 
-/** One thread: its state, where it is, the turns, and after a round Claude's reply (or, for a new finding, Raise it). */
-function ConversationCard({ task, c, v, s, choice, onChoose, keptAs, onChanged, toast }: {
-  task: string
+/** One thread: its state, where it is, the turns, and after a round Claude's reply. */
+function ConversationCard({ c, v, choice, onChoose }: {
   c: Conversation
   v: ReviewView
-  s: TaskStatus
   choice: ReplyChoice | null
   onChoose: (c: ReplyChoice | null) => void
-  keptAs: string | null
-  onChanged: () => void
-  toast: Toast
 }) {
   const link = c.url ?? codeLink(v.pr, c.file, c.line)
-  const f = c.finding
   return (
-    <div className="group/conv flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-surface px-4 py-3" data-testid="thread" data-state={c.state} data-finding={Boolean(f)}>
+    <div className="group/conv flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-surface px-4 py-3" data-testid="thread" data-state={c.state}>
       <div className="flex min-h-6 min-w-0 items-center gap-2">
-        {f ? <Badge className="flex-none" data-testid="thread-state" data-state="new">New in round {c.round}</Badge> : <ThreadStateBadge state={c.state} />}
+        <ThreadStateBadge state={c.state} />
         {c.file ? (
           <button type="button" onClick={() => link && openGithub(link)} disabled={!link} title={link ? 'Open on GitHub' : undefined}
             className="flex-none cursor-pointer disabled:cursor-default" data-testid="thread-where">
             <FileChip file={c.file} line={c.line ?? undefined} />
           </button>
         ) : <span className="text-[12px] text-muted">General</span>}
-        {!f && c.round > 1 && <span className="text-[12px] text-muted">from round {c.round}</span>}
+        {c.round > 1 && <span className="text-[12px] text-muted">from round {c.round}</span>}
       </div>
-      {f ? <NewFinding task={task} f={f} v={v} s={s} keptAs={keptAs} choice={choice} onChoose={onChoose} onChanged={onChanged} toast={toast} /> : <Turns c={c} />}
+      <Turns c={c} />
       {c.draft && <ReplyDraft c={c} choice={choice} onChoose={onChoose} />}
     </div>
   )
@@ -532,55 +532,6 @@ function ReplyDraft({ c, choice, onChoose }: { c: Conversation; choice: ReplyCho
         </div>
       ) : (
         <div className="min-w-0 text-[13px] [&_p]:my-0.5" onDoubleClick={() => !choice && (setBody(text), setEditing(true))}><Markdown text={text} /></div>
-      )}
-    </div>
-  )
-}
-
-/** A finding the round's own review raised: what it is and Claude's fix; Raise it keeps it as a comment, which Claude
- * then drafts and Post sends with the replies. */
-function NewFinding({ task, f, v, s, keptAs, choice, onChoose, onChanged, toast }: {
-  task: string
-  f: NonNullable<Conversation['finding']>
-  v: ReviewView
-  s: TaskStatus
-  keptAs: string | null
-  choice: ReplyChoice | null
-  onChoose: (c: ReplyChoice | null) => void
-  onChanged: () => void
-  toast: Toast
-}) {
-  const [busy, setBusy] = useState(false)
-  const draft = keptAs ? v.drafts.find((d) => d.ids.includes(keptAs)) : undefined
-  const raise = async () => {
-    setBusy(true)
-    const r = await flow().raiseFinding(task, f.id)
-    setBusy(false)
-    if (!r.ok) toast(couldnt('keep it as a comment', r.error))
-    onChanged()
-  }
-  const let_go = choice && !choice.keep
-  return (
-    <div className={cn('flex min-w-0 flex-col gap-1.5', let_go && 'opacity-60')} data-testid="new-finding" data-raised={f.raised}>
-      <div className="text-[13px] font-medium">{displayTitle(f.title)}</div>
-      {f.fix && <div className="text-[12px] text-muted">{displayText(f.fix)}</div>}
-      {f.raised ? (
-        draft ? (
-          <div className="flex min-w-0 flex-col gap-1 rounded-md bg-surface-2 px-3 py-2" data-testid="new-comment">
-            <span className="text-[12px] text-muted"><span className="font-medium text-text">Your new comment</span> · drafted by Flow{draft.posted ? ', posted' : ''}</span>
-            <div className="min-w-0 text-[13px] [&_p]:my-0.5"><Markdown text={draft.body} /></div>
-          </div>
-        ) : <span className="text-[12px] text-muted" data-testid="new-comment-drafting">{drafting(s, v) ? 'Drafting the comment…' : 'Kept. Flow drafts the comment next.'}</span>
-      ) : (
-        <div className="flex items-center gap-1">
-          {let_go ? <>
-            <span className="text-[12px] text-muted">Not raised</span>
-            <Button variant="ghost" size="sm" onClick={() => onChoose(null)}>Undo</Button>
-          </> : <>
-            <Button variant="outline" size="sm" loading={busy} onClick={() => void raise()} data-testid="finding-raise">Raise it</Button>
-            <Button variant="ghost" size="sm" onClick={() => onChoose({ keep: false })} data-testid="finding-drop">Let it go</Button>
-          </>}
-        </div>
       )}
     </div>
   )

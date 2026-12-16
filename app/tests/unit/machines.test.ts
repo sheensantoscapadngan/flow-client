@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  addError, addProgress, autoFlow, capacityLine, compareVersions, flowProblem, checkWords, CPU_HIGH, loadMeters, MEMORY_LOW, slotsLine, machineAction, machineName, machineState, placementRepos, plainWhyNot,
+  addError, addProgress, autoFlow, autoFlowDue, capacityLine, compareVersions, flowProblem, checkWords, CPU_HIGH, loadMeters, MEMORY_LOW, slotsLine, machineAction, machineName, machineState, placementRepos, plainWhyNot,
   names, olderFlow, problems, repairMachine, repairStage, repairTask, signIn, signInLines, reachProblem, roomDetails, runsOnLabel, placeLine, followingLine, toMachines, toPlacement, toQueue, waiting, waitsFor, linkFix, type MachineEntry,
   type Placement
 } from '../../src/shared/machines'
@@ -152,6 +152,28 @@ describe('the registry', () => {
     expect(compareVersions('0.2.10', '0.3.0')).toBe(-1)
     expect(compareVersions('0.3.0', '0.3')).toBe(0)
     expect(compareVersions('0.3.0-beta', '0.3.0')).toBeNull()
+  })
+
+  it('tries an older machine again once the cards that stopped its update have finished, and only then', () => {
+    const here = m({ id: 'local', this: true, flow: { commit: 'a'.repeat(40), bundled: true, app_version: '0.3.0' } })
+    const older = (running: NonNullable<MachineEntry['capacity']>['running']) =>
+      m({ flow: { commit: 'b'.repeat(40), bundled: true, app_version: '0.2.1' }, capacity: { ...m().capacity, running } })
+    const card = [{ task: 'fix-login', stage: 'implement', command: 'run', heavy: true }]
+    const idle = older([])
+    const busy = older(card)
+    // The first time: whatever runs there (the update itself stops for running cards, never forced).
+    expect(autoFlowDue(busy, [here, busy], undefined)).toBe('update')
+    // Stopped by running cards: not while they still run, then once they have finished.
+    expect(autoFlowDue(busy, [here, busy], 'waiting')).toBeNull()
+    expect(autoFlowDue(idle, [here, idle], 'waiting')).toBe('update')
+    // A report that doesn't say what runs there, or none at all: wait.
+    const unknown = older(undefined)
+    expect(autoFlowDue(unknown, [here, unknown], 'waiting')).toBeNull()
+    // Tried and done (or failed): never again for that Flow there, busy or not.
+    expect(autoFlowDue(idle, [here, idle], 'tried')).toBeNull()
+    // Once it runs this app's Flow there is nothing to do.
+    const same = m({ flow: { ...here.flow }, capacity: { ...m().capacity, running: [] } })
+    expect(autoFlowDue(same, [here, same], 'waiting')).toBeNull()
   })
 
   it("says why a machine can't be reached in a sentence with no SSH words, and keeps what ssh said for Details", () => {

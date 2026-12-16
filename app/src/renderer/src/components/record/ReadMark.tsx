@@ -5,7 +5,7 @@
 // says so. Each tab has its progress, Next unread (or `n`) and Show unread only; the page counts what is left.
 import { ArrowDown } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type HTMLAttributes, type ReactNode } from 'react'
-import { linkedMarks, nextUnread, progressLine, readProgress, readState, whatChanged, type MarkSet, type ReadItem, type ReadMarks, type ReadProgress, type ReadSeenMap, type ReadState, type ReadTab } from '../../../../shared/readmarks'
+import { linkedMarks, meaningAsks, nextUnread, progressLine, readProgress, readState, whatChanged, type MarkSet, type MeaningAsk, type MeaningMap, type ReadItem, type ReadMarks, type ReadProgress, type ReadSeenMap, type ReadState, type ReadTab } from '../../../../shared/readmarks'
 import { couldnt } from '../../../../shared/errors'
 import { flow } from '../../api'
 import { peekFocus, setFocus, watchFocus } from './store'
@@ -19,6 +19,8 @@ interface Entry {
   marks: ReadMarks | null
   /** What the person saw with each mark, where it was kept: what a changed row says changed. */
   seen: ReadSeenMap
+  /** The meaning check's verdicts on rows whose words changed since they were read (readmarks.ts meaningPair). */
+  meaning: MeaningMap
   error: string | null
   /** Read items opened again by a click, this session: they show in full while staying read. */
   peek: Set<string>
@@ -40,7 +42,7 @@ const loading = new Map<string, Promise<void>>()
 
 function entry(task: string): Entry {
   let e = entries.get(task)
-  if (!e) entries.set(task, (e = { marks: null, seen: {}, error: null, peek: new Set(), unreadOnly: new Set(), at: null }))
+  if (!e) entries.set(task, (e = { marks: null, seen: {}, meaning: {}, error: null, peek: new Set(), unreadOnly: new Set(), at: null }))
   return e
 }
 
@@ -53,6 +55,7 @@ function load(task: string, fresh: boolean) {
     if (r.ok && r.value) {
       e.marks = r.value.marks
       e.seen = r.value.seen
+      e.meaning = { ...e.meaning, ...r.value.meaning }
     }
     changed(task)
   }, () => {}).finally(() => loading.delete(task))
@@ -65,7 +68,7 @@ export function useReadMarks(task: string, fresh = false) {
   useEffect(() => load(task, fresh), [task, fresh])
   const e = useSyncExternalStore(subscribe, () => entries.get(task) ?? null)
   const set = useCallback((item: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'also'>, read: boolean) => setMark(task, item, read), [task])
-  return { marks: e?.marks ?? null, seen: e?.seen ?? null, error: e?.error ?? null, entry: e, set }
+  return { marks: e?.marks ?? null, seen: e?.seen ?? null, meaning: e?.meaning ?? null, error: e?.error ?? null, entry: e, set }
 }
 
 /** Marks the item read (or not), and with it what is read with it (`also`, readmarks.ts linkedMarks): each mark at
@@ -74,7 +77,7 @@ async function setMark(task: string, item: Pick<ReadItem, 'key' | 'hash' | 'seen
   const e = entry(task)
   if (!e.marks) return
   const before = { marks: e.marks, seen: e.seen }
-  const changes = linkedMarks(item, read, before.marks, before.seen)
+  const changes = linkedMarks(item, read, before.marks, before.seen, e.meaning)
   const next = { ...before.marks }
   const seen = { ...before.seen }
   for (const c of changes) {
@@ -113,8 +116,60 @@ async function setMark(task: string, item: Pick<ReadItem, 'key' | 'hash' | 'seen
 
 /** The progress of one card's items: null while the marks are not read, or where the engine keeps none. */
 export function useReadProgress(task: string, items: ReadItem[]): ReadProgress | null {
-  const { marks, seen } = useReadMarks(task)
-  return useMemo(() => (marks ? readProgress(items, marks, seen) : null), [marks, seen, items])
+  const { marks, seen, meaning } = useReadMarks(task)
+  return useMemo(() => (marks ? readProgress(items, marks, seen, meaning) : null), [marks, seen, meaning, items])
+}
+
+// ------------------------------------------------------------------------------------------------ the meaning check
+
+/** The pairs asked about this session, per card: each is asked once (the engine keeps its verdict for good). */
+const askedMeaning = new Map<string, Set<string>>()
+/** While a check runs, the marks' verdicts are read again this often, this many times at most (three minutes). */
+const MEANING_EVERY = 5000
+const MEANING_TRIES = 36
+
+/**
+ * Asks whether the rows whose words changed since they were read still mean the same (design.md section 28): once per
+ * row and wording, for the card's rows on every tab (`items`), while `on`. The engine answers the verdicts it has and
+ * starts one cheap check for the rest in the background; the marks are read again until those come. Until then, and
+ * when the check fails, a row says what changed word by word.
+ */
+export function useMeaningCheck(task: string, items: ReadItem[], on: boolean) {
+  const { marks, seen, meaning } = useReadMarks(task)
+  const asks = useMemo(() => (on && marks ? meaningAsks(items, marks, seen, meaning) : []), [on, marks, seen, meaning, items])
+  useEffect(() => {
+    if (asks.length) void askMeaning(task, asks)
+  }, [task, asks])
+}
+
+async function askMeaning(task: string, asks: MeaningAsk[]) {
+  const done = askedMeaning.get(task) ?? new Set<string>()
+  askedMeaning.set(task, done)
+  const fresh = asks.filter((a) => !done.has(a.key))
+  if (!fresh.length) return
+  for (const a of fresh) done.add(a.key)
+  // A Flow from before the check has none (an error here): the rows say what changed word by word.
+  const r = await flow().readMeaning(task, fresh).catch(() => null)
+  if (!r?.ok || !r.value) return
+  const e = entry(task)
+  e.meaning = { ...e.meaning, ...r.value.meaning }
+  changed(task)
+  if (r.value.pending.length) awaitMeaning(task, new Set(r.value.pending), MEANING_TRIES)
+}
+
+/** Reads the marks' verdicts again, a few seconds apart, until every key in `keys` has one or the tries run out. */
+function awaitMeaning(task: string, keys: Set<string>, tries: number) {
+  setTimeout(() => {
+    void flow().readMarks(task).then((r) => {
+      const e = entry(task)
+      if (r.ok && r.value?.meaning) {
+        e.meaning = { ...e.meaning, ...r.value.meaning }
+        changed(task)
+      }
+      const left = new Set([...keys].filter((k) => !e.meaning[k]))
+      if (left.size && tries > 1) awaitMeaning(task, left, tries - 1)
+    }, () => {})
+  }, MEANING_EVERY)
 }
 
 /** Cards in a later review round: there a mark that no longer matches changed in the author's new commits. */
@@ -205,7 +260,7 @@ export function useReadRow(task: string, item: ReadItem | null, inside?: readonl
     return watchFocus((t) => t === task && open(true))
   }, [task, item?.key, item?.id, insideKey])
   const on = Boolean(item && marks)
-  const state: ReadState = item && marks ? readState(marks, item, e?.seen) : 'unread'
+  const state: ReadState = item && marks ? readState(marks, item, e?.seen, e?.meaning) : 'unread'
   const peeking = Boolean(item && e?.peek.has(item.key))
   const collapsed = on && state === 'read' && !peeking
   const hidden = on && state === 'read' && Boolean(item && e?.unreadOnly.has(item.tab))
@@ -238,7 +293,7 @@ export function useReadRow(task: string, item: ReadItem | null, inside?: readonl
     expand,
     fold,
     mark: on ? <ReadMark state={state} onChange={(read) => void set(item!, read)} round={inRounds.has(task)} /> : null,
-    changes: on && state === 'changed' ? <ChangedLine lines={whatChanged(e?.seen[item!.key], item!.seen)} kept={Boolean(e?.seen[item!.key])} round={inRounds.has(task)} /> : null
+    changes: on && state === 'changed' ? <ChangedLine lines={whatChanged(e?.seen[item!.key], item!.seen, e?.meaning)} kept={Boolean(e?.seen[item!.key])} round={inRounds.has(task)} /> : null
   }
 }
 
@@ -283,8 +338,8 @@ export function ReadMark({ state, onChange, round, className }: { state: ReadSta
  * shows an item that is folded away before Next unread goes to it.
  */
 export function ReadBar({ task, tab, items, reveal, className }: { task: string; tab: ReadTab; items: ReadItem[]; reveal?: (key: string) => void; className?: string }) {
-  const { marks, seen, entry: e, error } = useReadMarks(task)
-  const p = useMemo(() => (marks ? readProgress(items, marks, seen) : null), [marks, seen, items])
+  const { marks, seen, meaning, entry: e, error } = useReadMarks(task)
+  const p = useMemo(() => (marks ? readProgress(items, marks, seen, meaning) : null), [marks, seen, meaning, items])
   const revealRef = useRef(reveal)
   revealRef.current = reveal
   const next = useCallback(() => {

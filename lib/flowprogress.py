@@ -248,6 +248,20 @@ class Snap:
     def running(self, *names):
         return any(_named(n, names) and (s or {}).get("status") == "running" for n, s in self.stages.items())
 
+    def waiting(self, *names):
+        """Whether a stage named is still to come in this command: queued by it (`queued_at`, set when the command
+        decides to run the stage) and neither running nor finished since. A stage queued by an earlier command that
+        stopped is not waited for, so it never holds a step."""
+        for n, s in self.stages.items():
+            s = s or {}
+            queued = seconds(s.get("queued_at"))
+            if not _named(n, names) or not queued or queued < self.began - 1 or s.get("status") in ("running", "failed"):
+                continue
+            finished = seconds(s.get("finished"))
+            if not (finished and finished >= queued):
+                return True
+        return False
+
     def this_run(self, *names):
         """The stages named that ran (or run) in this command: running, or finished since it started."""
         out = []
@@ -392,11 +406,13 @@ STEPS = {
     # others start is not one that ran.
     # A review run again whose reviews were current (only its test pass, or nothing but the page, runs again) is past
     # them once its test pass ran: it writes the walkthrough after that, never still "trying it end to end".
+    # A test pass this command queued (Snap.waiting) holds the walkthrough back too: between the last review ending and
+    # the test stage starting, nothing runs, and the step must not move on in that gap (steps never go back).
     "review": [("reviews", "Review it", 600, None, _reviews("review-", "gate"), ("review-", "gate")),
                ("test", "Try it end to end", 900, lambda s: s.reached("test"), None),
                ("doc", "Write the walkthrough", 600,
                 lambda s: bool(s.agents("doc-")) and not s.running("review-", "gate", "test")
-                and bool(s.ran("review-") or s.this_run("test")),
+                and not s.waiting("test") and bool(s.ran("review-") or s.this_run("test")),
                 _parts)],
     # Started by `flow comments --draft-only` itself (not by its name): posting is not drafting.
     "draft-comments": [("draft", "Write a comment for each finding raised", 90, None, None)],

@@ -1,6 +1,6 @@
 // Where the app's data comes from. The renderer only ever talks to a DataSource through IPC, so switching between the
 // captured fixtures and the real flow service changes nothing above this file.
-import type { MarkSet, ReadSeen } from '../shared/readmarks'
+import type { MarkSet, MeaningAnswer, MeaningAsk, ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
 import type { ModelsPatch, ModelsView } from '../shared/models'
 import type {
@@ -103,6 +103,9 @@ export interface DataSource {
   /** Marks one item read as it is now, with what it says (`seen`), or unmarks it with a null hash (POST
    * /api/tasks/<id>/read); answers every mark. */
   markRead?(name: string, key: string, hash: string | null, seen?: ReadSeen | null): Promise<MarkSet>
+  /** Whether rows whose words changed since they were read still mean the same (POST /api/tasks/<id>/read/meaning):
+   * the verdicts kept, and the keys a check started in the background is still on. */
+  readMeaning?(name: string, pairs: MeaningAsk[]): Promise<MeaningAnswer>
   /** Several triage decisions at once: the clear defects list, a pick list. */
   decideBatch(name: string, items: BatchDecision[]): Promise<void>
   /** Rewrites one comment draft of a review. */

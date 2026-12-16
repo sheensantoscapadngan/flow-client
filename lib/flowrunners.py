@@ -329,6 +329,22 @@ def guard_roots(env):
     return [r for r in roots if r]
 
 
+def runs_as_root(platform=None, euid=None):
+    """Whether Flow runs as root on Linux (a cloud server's default user). Never on a Mac."""
+    platform = sys.platform if platform is None else platform
+    if euid is None:
+        euid = os.geteuid() if hasattr(os, "geteuid") else -1
+    return platform.startswith("linux") and euid == 0
+
+
+def root_env(platform=None, euid=None):
+    """What every agent Flow starts needs in its environment when Flow runs as root on Linux: Claude Code refuses
+    --dangerously-skip-permissions as root unless IS_SANDBOX is "1" (exactly; "true" does not count). Codex and
+    Gemini have no such check and ignore it. Nothing otherwise. bin/flow adds it to its own environment at start, so
+    every child (interactive sessions, background stages, chat turns, unattended skills, lib/*.py's runs) has it."""
+    return {"IS_SANDBOX": "1"} if runs_as_root(platform, euid) else {}
+
+
 def git_common_dir(cwd):
     """The repository's own .git folder: a worktree's commits are written there, outside the worktree."""
     try:

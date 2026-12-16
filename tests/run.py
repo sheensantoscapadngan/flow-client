@@ -2742,6 +2742,55 @@ def comments_while_testing_test():
           "afterwards the card waits on the author, and its last command is the test pass")
 
 
+def comments_later_batch_test():
+    print("== comments: a finding after your review is up (a case you added fails) reopens it, and posts as a new review")
+    e = Env("comments-later")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 31)))
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    lines = open(e.repo + "/calc.js").read().splitlines()
+    lines[1], lines[24] = "two", "twenty-five"
+    open(e.repo + "/calc.js", "w").write("\n".join(lines) + "\n")
+    e.commit("change")
+    e.flow("review", "--no-triage", "--no-test", "--no-doc")
+    e.flow("triage", env={"FAKE_TRIAGE_RAISE": "2,12,0"})
+    e.flow("comments", "--yes")
+    st = json.loads(e.flow("status", "--json"))
+    first = st["comments"]["posted"]
+    check(st["phase"] == "waiting_on_author" and first and all(p["round"] == 1 for p in first)
+          and all(f["round"] == 1 for f in st["findings"]["open"]) and st["triage"]["round"] == 2,
+          "your first review goes up as round 1, and what is decided from now on is round 2")
+    # After posting, the person's own test pass finds a problem none of the reviews had: a finding of its own.
+    e.flow("test", env={"FAKE_T2": "fail", "FAKE_T2_NOTE": "the total shows NaN",
+                        "FAKE_T2_FIELDS": json.dumps({"file": "totals.js", "line": 40})})
+    st = json.loads(e.flow("status", "--json"))
+    new = [f for f in st["findings"]["open"] if f.get("scenario") == "T2"]
+    check(new and new[0]["round"] == 2 and st["triage"]["undecided"] == [new[0]["key"]] and not st["triage"]["complete"]
+          and st["followup"]["undecided"] == [new[0]["key"]],
+          "the failing test is a new finding of round 2, undecided, so triage is not complete")
+    check(st["phase"] == "triage" and st["next"]["state"] == "needs_you",
+          "with something new to decide the card is the person's turn again, not waiting on the author")
+    e.flow("decide", new[0]["key"], "comment", "--note", "The total shows NaN for an empty month.")
+    st = json.loads(e.flow("status", "--json"))
+    check(st["triage"]["complete"] and st["phase"] == "comments" and st["comments"]["to_draft"] == [new[0]["id"]],
+          "decided as a comment, it waits for its draft: the review's next batch")
+    out = e.flow("comments", "--yes")
+    reviews = [json.loads(x) for x in open(e.count + "/posted-reviews").read().splitlines()]
+    st = json.loads(e.flow("status", "--json"))
+    later = [p for p in st["comments"]["posted"] if new[0]["id"] in p["ids"]]
+    check(len(reviews) == 2 and len(reviews[1]["comments"]) + bool(reviews[1].get("body")) == 1
+          and later and later[0]["round"] == 2 and len(st["comments"]["posted"]) == len(first) + 1
+          and "Posted 1 comment" in out,
+          "the later comment goes up as a second review on the PR, recorded as round 2, the first ones not again")
+    check(st["phase"] == "waiting_on_author" and st["next"]["state"] == "ready"
+          and [f["round"] for f in st["findings"]["open"] if f.get("scenario") == "T2"] == [2],
+          "then it waits on the author again, and the finding stays in round 2")
+
+
 def rounds_checks(e, task):
     """A review's rounds as one conversation per thread (design.md section 29): what the author said and which commits
     touched each comment, Claude's reply to confirm, posting it, keeping a new finding as a comment, and the diff since
@@ -2784,6 +2833,31 @@ def rounds_checks(e, task):
           and snap["followup"]["findings"][0]["raised"] and snap["comments"]["to_draft"] == [point["id"]],
           "Raise it keeps a new finding as one comment to draft and post with the others, however often it is asked")
     e.flow("followup", "--raise", "NOPE-9", expect=1)
+    # The Findings tab decides a round's finding as it decides any other: flow decide with its round key.
+    found = snap["followup"]["findings"]
+    full = json.load(open(task + "/followup/round-1/findings.json"))[0]
+    check(all(f["key"].startswith("round1:") for f in found) and found[0]["decision"] == "comment"
+          and all(found[0].get(k) == full.get(k) for k in ("title", "fix", "file", "line") if full.get(k))
+          and (found[0].get("failure_scenario") or found[0].get("problem")) == (full.get("failure_scenario") or full.get("problem")),
+          "a round's finding comes whole, with its round key and the decision on it")
+    key = found[0]["key"]
+    e.flow("decide", key, "drop", "--note", "not worth it")
+    snap = json.loads(e.flow("status", "--json"))
+    f0 = snap["followup"]["findings"][0]
+    check(f0["decision"] == "drop" and not f0["raised"] and snap["comments"]["to_draft"] == []
+          and [d for d in snap["decisions"] if d["subject"] == key and d["source"] == "triage" and d["answer"] == "drop"],
+          "Drop it on a round's finding keeps it from the comments, and is a finding's decision in the record")
+    e.flow("decide", key, "undecided")
+    snap = json.loads(e.flow("status", "--json"))
+    check(snap["followup"]["findings"][0]["decision"] is None and key in snap["followup"]["undecided"]
+          and snap["phase"] == "round",
+          "Undo leaves it to decide again, and the round is the person's turn")
+    out = e.flow("decide", "--json", key, "comment", "--note", "Please guard this.")
+    snap = json.loads(e.flow("status", "--json"))
+    check(json.loads(out.strip().splitlines()[-1])["decision"] == "comment" and snap["followup"]["findings"][0]["raised"]
+          and len(snap["comments"]["to_draft"]) == 1 and key not in snap["followup"]["undecided"],
+          "Comment on it keeps it as one comment to draft and post, as Raise it does")
+    e.flow("decide", "round1:NOPE-1@000000", "comment", expect=1)
     replies = e.count + "/replies.json"
     json.dump([{"id": d1["id"], "text": "Thanks, this looks good now.", "resolve": True}], open(replies, "w"))
     before = open(e.count + "/posted-replies").read().count("\n") if os.path.exists(e.count + "/posted-replies") else 0
@@ -6290,6 +6364,86 @@ def lanes_run_test():
               "a change to the lanes after a build's review never reopens it: it keeps the lanes it ran")
 
 
+ROOT_REFUSAL = "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons"
+
+
+def review_failed_test():
+    print("== a review that did not finish: which, why in plain words, its log, and Try again reruns only those")
+    e = Env("review-failed")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("one\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("two\n")
+    e.commit("change")
+    lanes = {"default": ["review-bugs", "review-security", "review-usability", "review-impact"]}
+    with machine_settings({"review_lanes": lanes}):
+        out = e.flow("review", "--no-triage", "--no-test", env={"FAKE_LANE_FAIL": "review-security,review-usability",
+                                                                "FAKE_LANE_FAIL_SAYS": "Error: " + ROOT_REFUSAL}, expect=1)
+        check(e.n("review-security") == 1 and e.n("review-usability") == 1 and e.n("review-impact") == 1,
+              "a review that failed on a cause running it again cannot fix (root) is not run a second time")
+        check("Update Flow there" in out, "flow review's output says why in plain words (%r)" % out[-400:])
+        d = json.loads(e.flow("status", "--json"))
+        stop = next((s for s in d["needs_you"] if s["code"] == "review_failed"), None)
+        reviews = (stop or {}).get("reviews") or []
+        check(stop and stop["action"] == "review" and [r["lane"] for r in reviews] == ["review-security", "review-usability"]
+              and [r["name"] for r in reviews] == ["security review", "usability review"]
+              and stop["title"] == "2 reviews did not finish",
+              "the stop names each review that failed, as the app names it (%r)" % stop)
+        first = reviews[0] if reviews else {}
+        check(first.get("cause") == "root" and "won't run as root" in (first.get("says") or "")
+              and ROOT_REFUSAL in (first.get("line") or "") and not (first.get("line") or "").startswith("Error"),
+              "each carries the line it stopped on and the explanation of a known cause (%r)" % first)
+        check(first.get("log", "").startswith(e.work + "/review-feature/logs/review-security-")
+              and ROOT_REFUSAL in open(first["log"]).read(), "and the log of its run")
+        status = e.flow("status")
+        check(re.search(r"review-security\s+failed\s+\(Claude won't run as root", status) or
+              re.search(r"review-security\s+failed\s+\(Codex won't run as root", status),
+              "flow status shows the explanation beside the failed review (%r)" % status)
+        # A run that ended on something Flow does not know: its last line, as it said it, after one more try.
+        e.flow("review", "--no-triage", "--no-test", env={"FAKE_LANE_FAIL": "review-usability",
+                                                          "FAKE_LANE_FAIL_SAYS": "unexpected token at line 3"}, expect=1)
+        check(e.n("review-security") == 2 and e.n("review-usability") == 3 and e.n("review-impact") == 1
+              and e.n("review-bugs") == 1,
+              "Try again (`flow review`) reruns only the reviews that failed; an unknown cause gets one more try")
+        d = json.loads(e.flow("status", "--json"))
+        stop = next((s for s in d["needs_you"] if s["code"] == "review_failed"), None)
+        reviews = (stop or {}).get("reviews") or []
+        check(stop and [r["lane"] for r in reviews] == ["review-usability"] and reviews[0]["cause"] is None
+              and reviews[0]["says"] is None and reviews[0]["line"] == "unexpected token at line 3"
+              and stop["title"] == "Usability review did not finish",
+              "a cause Flow does not know shows the tool's own last line (%r)" % stop)
+        e.flow("review", "--no-triage", "--no-test")
+        d = json.loads(e.flow("status", "--json"))
+        check(not [s for s in d["needs_you"] if s["code"] == "review_failed"] and e.n("review-usability") == 4
+              and e.n("review-security") == 2, "once it finishes the stop goes")
+    b = Env("review-failed-build")
+    b.env["FAKE_AUTOFIX"] = "none"
+    b.git("init", "-q", "-b", "main")
+    open(b.repo + "/calc.js", "w").write("orig\n")
+    b.git("add", ".")
+    b.commit("init")
+    b.git("checkout", "-qb", "TEST-91")
+    b.flow("plan", "TEST-91", env={"FAKE_PLAN_ANSWER": "yes"})
+    with machine_settings({"autopilot": False, "review_lanes": {"default": ["review-bugs", "review-impact", "review-security"]}}):
+        b.flow("approve", "--no-run")
+        b.flow("run", env={"FAKE_LANE_FAIL": "review-security",
+                           "FAKE_LANE_FAIL_SAYS": "API Error: 429 rate_limit_error: usage limit reached"}, expect=1)
+        d = json.loads(b.flow("status", "--json"))
+        stop = next((s for s in d["needs_you"] if s["code"] == "review_failed"), None)
+        check(stop and stop["action"] == "run" and d["phase"] == "needs_you"
+              and [(r["lane"], r["cause"]) for r in stop["reviews"]] == [("review-security", "limit")]
+              and "usage limit" in stop["reviews"][0]["says"],
+              "a build's review that did not finish is the build's stop, with Try again running the build (%r)" % stop)
+        b.flow("run")
+        check(b.n("review-security") == 2 and b.n("review-impact") == 1,
+              "the build's Try again runs only the review that failed, then goes on")
+        d = json.loads(b.flow("status", "--json"))
+        check(not [s for s in d["needs_you"] if s["code"] == "review_failed"], "and its stop goes")
+
+
 def read_marks_test():
     print("== read marks: the app's Mark read on a card's behaviours and decisions, kept with the card")
     e = Env("read-marks")
@@ -6750,9 +6904,9 @@ def update_base_multi_test():
           "Push sends each repository's update to its own PR")
 
 
-suites = (agents_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (agents_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_while_testing_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, e2e_test, show_test)
+          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_while_testing_test, comments_later_batch_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, e2e_test, show_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

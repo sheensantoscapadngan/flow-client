@@ -232,12 +232,18 @@ test('The marks outlast the app starting again, and a mark clears when what was 
   await expect(behaviour('A1')).toHaveAttribute('data-read', 'read')
   await expect(behaviour('A2')).toHaveAttribute('data-read', 'read')
 
-  // The test that proves A2 now fails: its status changes, so the mark no longer holds.
+  // The test that proves A2 now fails: its status changes, so the mark no longer holds. A1's passing test is swapped
+  // for another that passes too: only a result changing counts, so A1 stays read.
   await app.evaluate(() => {
-    const f = (globalThis as unknown as { __flowFixtures: { records: Map<string, { evidence: { id: string; result: string }[]; decisions: { id: string; why: string }[] }> } }).__flowFixtures
+    type Ev = { id: string; uid: string; scenario: string; name: string; result: string; proves: string[] }
+    const f = (globalThis as unknown as { __flowFixtures: { records: Map<string, { evidence: Ev[]; behaviours: { id: string; evidence: string[] }[]; decisions: { id: string; why: string }[] }> } }).__flowFixtures
     const rec = f.records.get('members-csv')!
     rec.evidence.find((e) => e.id === 'test:T2')!.result = 'fails'
     rec.decisions.find((d) => d.id === 'discuss:D1')!.why = 'Two at once would double the load on the database.'
+    const t1 = rec.evidence.find((e) => e.id === 'test:T1')!
+    rec.evidence.push({ ...t1, id: 'test:T9', uid: 'members-csv/test:T9', scenario: 'T9', name: 'An owner exports the members and the link arrives', proves: ['A1'] })
+    t1.proves = t1.proves.filter((p) => p !== 'A1')
+    rec.behaviours.find((b) => b.id === 'A1')!.evidence = ['test:T9']
   })
   await expect(behaviour('A2')).toHaveAttribute('data-read', 'changed', { timeout: 10_000 })
   await expect(behaviour('A2').getByTestId('read-mark')).toHaveText('Mark read again')
@@ -250,7 +256,9 @@ test('The marks outlast the app starting again, and a mark clears when what was 
   await expect(page.locator('[data-testid=read-bar][data-tab=behaviour]')).toContainText('1 changed')
   await page.getByTestId('tab-decisions').click()
   await expect(decision('discuss:D1')).toHaveAttribute('data-read', 'changed')
-  await expect(decision('discuss:D1').getByTestId('read-changes')).toContainText('Why was “')
+  // Its reason was rewritten: the meaning check (the demo's stand-in for it) says what changed in one phrase.
+  await expect(decision('discuss:D1').getByTestId('read-changes')).toContainText('A new reason: “Two at once would double the load on the database”')
+  await expect(decision('discuss:D1').getByTestId('read-changes')).not.toContainText('Why was')
   // On Evidence, only the rows whose proof's results changed are unread again; the code checks did not change.
   await page.getByTestId('tab-evidence').click()
   await expect(proofRow('A2')).toHaveAttribute('data-read', 'changed')

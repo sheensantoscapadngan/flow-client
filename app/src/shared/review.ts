@@ -123,11 +123,9 @@ function normalize(f: Finding): Finding {
  */
 function stageOf(s: TaskStatus, v: Omit<ReviewView, 'stage' | 'phase'>): ReviewPhase {
   const posted = v.posted.length > 0 || v.drafts.some((d) => d.posted)
-  if (s.phase === 'reviewing' && !v.running && posted) {
-    if (v.followup.author_pushed) return 'round'
-    // After a round: your replies to confirm, and new comments to post with them, are your turn (design.md section 29).
-    return roundWaiting(v) ? 'round' : 'waiting_on_author'
-  }
+  // Once your review is up: an older engine reads a follow-up round's stale reports as reviewing, and says it waits on
+  // the author when a finding came after you posted.
+  if (posted && ((s.phase === 'reviewing' && !v.running) || s.phase === 'waiting_on_author')) return afterPosted(v)
   if (isReviewPhase(s.phase)) return s.phase
   // A test run (Show it working, Prove it) is the person's own ask on the Evidence list: the review stays where it was.
   if (runs(s).some((r) => r.command !== 'test')) return 'reviewing'
@@ -135,7 +133,39 @@ function stageOf(s: TaskStatus, v: Omit<ReviewView, 'stage' | 'phase'>): ReviewP
   if (!v.triage.started) return 'ready_to_read'
   if (!v.triage.complete) return 'triage'
   if (v.drafts.some((d) => !d.posted) || v.toDraft.length) return 'comments'
-  return posted ? 'waiting_on_author' : 'ready_to_read'
+  return posted ? afterPosted(v) : 'ready_to_read'
+}
+
+/** Where a review is once your comments are up (design.md section 31), as bin/flow review_phase says it: the author's
+ * turn only once nothing waits on you. Their new commits to read; your replies after a round; anything new to decide
+ * (a case you added that fails after you posted, a round's own findings); the comments that raised. */
+function afterPosted(v: Omit<ReviewView, 'stage' | 'phase'>): ReviewPhase {
+  if (v.followup.author_pushed || repliesDue(v)) return 'round'
+  if (newToDecide(v).length) return 'triage'
+  // A draft left unposted once the engine says it waits on the author is one held back from the post, not a later
+  // batch: a later batch is in the engine's own phase (comments, or round after a follow-up round).
+  if (v.toDraft.length) return v.followup.rounds.length ? 'round' : 'comments'
+  if (v.followup.rounds.length && v.drafts.some((d) => !d.posted)) return 'round'
+  return 'waiting_on_author'
+}
+
+/** The latest round's drafted replies not posted yet. */
+export function repliesDue(v: Pick<ReviewView, 'followup'>): boolean {
+  const latest = v.followup.rounds.length
+  return latest > 0 && v.followup.points.some((p) => {
+    const h = p.history.at(-1)
+    return h && h.round === latest && h.reply && !(p.replied ?? []).some((x) => x.round === latest + 1)
+  })
+}
+
+/** What is new to decide: findings no decision covers (none restating an earlier one), and the latest follow-up
+ * round's own findings not decided yet. Keys, as the Findings tab's rows have them. */
+export function newToDecide(v: Pick<ReviewView, 'findings' | 'groups' | 'decisions' | 'followup'>): string[] {
+  const own = GROUPS.flatMap((g) => v.groups[g]).filter((k) => !v.decisions.has(k) && !v.findings.get(k)?.same_as)
+  const latest = v.followup.rounds.length
+  // `decision` null: the engine says it is not decided; absent (an older engine), it is not counted.
+  const later = (v.followup.findings ?? []).filter((f) => f.round === latest && f.decision === null && !f.raised && !f.same_as).map((f) => f.key)
+  return [...own, ...later]
 }
 
 export function reviewView(s: TaskStatus): ReviewView {
@@ -189,13 +219,8 @@ export function autoReviewSoon(f: Pick<Followup, 'auto'>): boolean {
 /** After a follow-up round: Claude's replies on your threads not posted yet, or a new comment (a raised finding) not
  * posted. What keeps the round your turn once the author's push is read. */
 export function roundWaiting(v: Pick<ReviewView, 'followup' | 'drafts' | 'toDraft'>): boolean {
-  const latest = v.followup.rounds.length
-  if (!latest) return false
-  const replies = v.followup.points.some((p) => {
-    const h = p.history.at(-1)
-    return h && h.round === latest && h.reply && !(p.replied ?? []).some((x) => x.round === latest + 1)
-  })
-  return replies || v.drafts.some((d) => !d.posted) || v.toDraft.length > 0
+  if (!v.followup.rounds.length) return false
+  return repliesDue(v) || v.drafts.some((d) => !d.posted) || v.toDraft.length > 0
 }
 
 export function pageHref(v: ReviewView, name: string): string | null {
@@ -328,7 +353,10 @@ function commentsPrimary(v: ReviewView, held: number[]): ReviewPrimary {
   // Claude drafts by itself once triage is applied; this is for when that did not finish. Posting waits for it.
   if (draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
   const n = v.drafts.filter((d) => !d.posted && !held.includes(d.n)).length
-  return n ? { kind: 'action', label: `Post review (${n})`, action: 'post' } : none
+  if (!n) return none
+  // A later batch, once your review is up: it goes up as a new review on the PR.
+  const more = v.posted.length > 0 || v.drafts.some((d) => d.posted)
+  return { kind: 'action', label: more ? `Post ${n} more comment${n === 1 ? '' : 's'}` : `Post review (${n})`, action: 'post' }
 }
 
 /** Stop, beside the primary while flow reviews (an outline button that asks first). */

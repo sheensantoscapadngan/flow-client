@@ -1,5 +1,5 @@
 // The renderer's only door to the app: named calls over IPC. No Node, no token, no file system.
-import type { MarkSet, ReadSeen } from '../shared/readmarks'
+import type { MarkSet, MeaningAnswer, MeaningAsk, ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
 import type { UpdateView } from '../shared/update'
 import type { ModelsPatch, ModelsView } from '../shared/models'
@@ -130,6 +130,9 @@ const api = {
   /** Marks one item read as it is now, with what it says (`seen`), or unmarks it (`hash` null); `value` is every mark. */
   markRead: (name: string, key: string, hash: string | null, seen?: ReadSeen | null): Promise<Result & { value?: MarkSet }> =>
     ipcRenderer.invoke('mark-read', name, key, hash, seen ?? null),
+  /** Asks whether rows whose words changed since they were read still mean the same: the verdicts kept, and the keys a
+   * check started in the background is still on (they come with the marks, readMarks, once it is done). */
+  readMeaning: (name: string, pairs: MeaningAsk[]): Promise<Result & { value?: MeaningAnswer }> => ipcRenderer.invoke('read-meaning', name, pairs),
   /** PRs waiting on your review; `error` when GitHub could not be asked (signed out, offline). */
   reviewsWaiting: (): Promise<Result & { value?: WaitingPr[] }> => ipcRenderer.invoke('reviews-waiting'),
   /** The Review board's inbox: every PR on GitHub waiting on you. With `after` (the last `seq`) and `wait` (seconds),

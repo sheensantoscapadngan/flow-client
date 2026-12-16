@@ -67,7 +67,9 @@ const CHECKS: Record<string, Words> = {
   'browser.cdp': { title: 'Browser for tests', ok: 'Answering.', problem: null, group: 'Testing' },
   'security.exposure': { title: 'Network', ok: `Flow's apps answer only on ${thisMachine}.`, problem: null, group: 'Security' },
   'security.firewall': { title: 'Firewall', ok: 'On', problem: 'Off', group: 'Security', detail: HERE === 'mac' ? 'Turn it on in System Settings → Network → Firewall.' : 'Turn it on with sudo ufw enable (after sudo ufw allow OpenSSH if you sign in to it over SSH).' },
-  'security.ssh': { title: 'Remote login', ok: 'Safe.', problem: null, group: 'Security' }
+  'security.ssh': { title: 'Remote login', ok: 'Safe.', problem: null, group: 'Security' },
+  // Flow run as root on a Linux server: it works (its agents get IS_SANDBOX=1), but a warning, never a failure.
+  'security.root': { title: 'User', ok: 'Flow runs as a regular user.', problem: 'Flow runs as root here, so its agents can change anything on this machine. A regular user is safer.', group: 'Security', detail: 'Flow still works here. To limit what its agents can reach, set Flow up again under a regular user.' }
 }
 
 // Families of ids with a name in them: repos.<name>, stacks.<name>..., mail.<name>, security.exposure.<port>.

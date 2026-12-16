@@ -3,7 +3,7 @@
 // marks/read.json outlasts a restart.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { MarkSet, ReadSeen } from '../shared/readmarks'
+import type { MarkSet, MeaningAnswer, MeaningAsk, MeaningMap, MeaningWords, ReadSeen } from '../shared/readmarks'
 
 type Marks = Record<string, string>
 
@@ -63,4 +63,36 @@ export class DemoReadMarks {
     this.save()
     return this.marks(card)
   }
+
+  /** The demo's verdicts, by pair key (the engine's marks/meaning.json), kept for the session. */
+  private verdicts: Record<string, MeaningMap> = {}
+
+  /**
+   * As POST /api/tasks/<id>/read/meaning, answered at once: the demo's stand-in for the cheap AI check says two
+   * wordings mean the same when they differ only in case, punctuation and spacing, and otherwise names what the row
+   * says now. The real check (skills/same-meaning) judges the meaning.
+   */
+  meaning(card: string, pairs: MeaningAsk[]): MeaningAnswer {
+    const kept = (this.verdicts[card] ??= {})
+    for (const p of pairs) kept[p.key] ??= demoVerdict(p.was, p.now)
+    return { meaning: Object.fromEntries(pairs.map((p) => [p.key, kept[p.key]])), pending: [] }
+  }
+
+  /** The marks with the demo's verdicts, as GET /api/tasks/<id>/read answers once there are any. */
+  marksWithMeaning(card: string): MarkSet {
+    const out = this.marks(card)
+    return Object.keys(this.verdicts[card] ?? {}).length ? { ...out, meaning: { ...this.verdicts[card] } } : out
+  }
+}
+
+const flat = (w: MeaningWords) => JSON.stringify(w).toLowerCase().replace(/[^a-z0-9]+/g, '')
+/** What the demo's check says changed, by the first part that differs. */
+const FIELD: [keyof MeaningWords, string][] = [['answer', 'A new answer'], ['why', 'A new reason'], ['after', 'Now'], ['before', 'Before, now'], ['does', 'Now'], ['words', 'Now']]
+
+function demoVerdict(was: MeaningWords, now: MeaningWords): { same: boolean; change?: string } {
+  if (flat(was) === flat(now)) return { same: true }
+  const differs = (f: keyof MeaningWords) => JSON.stringify(was[f] ?? '').toLowerCase() !== JSON.stringify(now[f] ?? '').toLowerCase()
+  const [k, lead] = FIELD.find(([f]) => differs(f) && now[f]) ?? ['words', 'Now']
+  const said = String(now[k] ?? '').replace(/[.]$/, '')
+  return { same: false, change: said ? `${lead}: “${said.length > 60 ? `${said.slice(0, 59)}…` : said}”` : 'Says less than it did' }
 }

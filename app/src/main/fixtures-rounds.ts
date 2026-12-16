@@ -2,7 +2,8 @@
 // three comments in round 1; priya pushed two commits and replied on two threads. Before Review what changed, the card
 // says so from what GitHub has (`followup.since`, each thread as it is now); after it, each comment has the round's
 // verdict, what priya said and which commit touched it, and Claude's reply to keep, change or let be; the round's own
-// review found one new thing. Post sends the replies (recorded on `globalThis.__flowRoundPosts`, the stand-in of
+// review found one new thing, decided on the Findings tab in round 2 (Comment on it or Drop it, as `flow decide` with
+// its round key). Post sends the replies (recorded on `globalThis.__flowRoundPosts`, the stand-in of
 // GitHub) and any new comment. Its record has two decisions read in round 1; round 2's code breaks one of them, so that
 // one is unread again and the other keeps its mark. The Changes view's "Since your last review" is fixtures-diff.ts'.
 import type { RepliesPosted, RoundReply } from '../shared/rounds'
@@ -26,12 +27,18 @@ declare global {
 
 interface State {
   replied: Map<string, { text: string; resolved: boolean }>
-  raised: boolean
+  /** The decision on the round's finding: kept as a comment, dropped, or none yet. */
+  decision: 'comment' | 'drop' | null
+  /** The words of the comment, when the person gave them (Comment on it sends Flow's suggested comment). */
+  note: string | null
   posted: boolean
 }
 
+/** The round's own finding, whole, as bin/flow round_findings gives it. */
+export const ROUND_FINDING_KEY = 'round1:UX-7@3c9e1a'
+
 export class DemoRounds {
-  private state: State = { replied: new Map(), raised: false, posted: false }
+  private state: State = { replied: new Map(), decision: null, note: null, posted: false }
 
   has(name: string) {
     return name === ROUND_CARD
@@ -70,15 +77,30 @@ export class DemoRounds {
       points,
       author_pushed: !after,
       since: { from: after ? HEAD : ROUND_REVIEWED, round: after ? 1 : 0, commits: after ? [] : COMMITS },
-      findings: after ? [{ id: 'UX-7', key: 'UX-7@r1', title: 'The chart legend turns unreadable on hover in dark mode', file: 'src/charts/legend.css', line: 14,
-        severity: 'medium', fix: 'Use the theme’s text colour for the hovered legend item, as the axis labels do.', round: 1, raised: this.state.raised }] : []
+      findings: after ? [{ id: 'UX-7', key: ROUND_FINDING_KEY, review: 'review-ux', title: 'The chart legend turns unreadable on hover in dark mode',
+        file: 'src/charts/legend.css', line: 14, severity: 'medium', kind: 'defect', question: 'looks',
+        failure_scenario: 'In dark mode, hovering a legend item turns its label dark grey on the dark background, so the series name can’t be read.',
+        trigger: 'Anyone using the dashboard in dark mode who points at the chart legend.',
+        confirmation_verdict: 'valid', confirmation_reach: 'everyday', confirmation_reach_why: 'hovering the legend is how a series is picked out',
+        confirmation_impact: 'minor', confirmation_evidence: 'legend.css:14 sets a fixed #333 on :hover, outside the theme tokens.',
+        fix: 'Use the theme’s text colour for the hovered legend item, as the axis labels do.', round: 1,
+        decision: this.state.decision, raised: this.state.decision === 'comment', point: this.state.decision ? 'D1' : null }] : []
     } }
-    if (after && this.state.raised && out.comments) {
+    const kept = after && this.state.decision === 'comment'
+    if (kept && out.comments) {
       const draft: Draft = { n: out.comments.drafts.length + 1, ids: ['D1'], file: 'src/charts/legend.css', line: 14, posted: this.state.posted,
         body: 'In dark mode the hovered legend item turns dark grey on the dark background, so it can’t be read. Could it use the theme’s text colour, as the axis labels do?', url: null }
-      out.comments = { ...out.comments, drafts: [...out.comments.drafts, draft] }
-      out.discuss = { points: [{ id: 'D1', decision: 'comment', status: 'recorded', finding: 'UX-7', round: 1, file: 'src/charts/legend.css', line: 14, summary: 'The chart legend turns unreadable on hover in dark mode' }] }
+      out.comments = { ...out.comments, drafts: [...out.comments.drafts, draft],
+        posted: [...out.comments.posted, ...(this.state.posted ? [{ ids: ['D1'], file: draft.file, line: draft.line, body: draft.body, url: null, at: '2026-12-13T11:00:00', round: 2 }] : [])] }
     }
+    if (after && this.state.decision)
+      out.discuss = { points: [...(out.discuss?.points ?? []), { id: 'D1', decision: this.state.decision, status: 'recorded', finding: 'UX-7', round: 1, source: 'followup',
+        file: 'src/charts/legend.css', line: 14, summary: 'The chart legend turns unreadable on hover in dark mode', note: this.state.note ?? undefined }] }
+    // As bin/flow review_phase: the round's replies, then what is new to decide, then the new comment; then priya's turn.
+    const replies = after && points.some((p) => p.history.at(-1)?.reply && !this.state.replied.has(p.id))
+    out.phase = !after ? 'round' : replies ? 'round' : !this.state.decision ? 'triage' : kept && !this.state.posted ? 'round' : 'waiting_on_author'
+    const n = out.next as { state?: string } | undefined
+    if (n?.state === 'ready' || n?.state === 'needs_you') n.state = out.phase === 'waiting_on_author' ? 'ready' : 'needs_you'
     return out
   }
 
@@ -90,13 +112,25 @@ export class DemoRounds {
   }
 
   raise(id: string) {
-    if (id !== 'UX-7') throw new Error(`round 1 found nothing with id ${id}`)
-    this.state.raised = true
+    if (id !== 'UX-7' && id !== ROUND_FINDING_KEY) throw new Error(`round 1 found nothing with id ${id}`)
+    this.state.decision = 'comment'
+  }
+
+  /** As `flow decide <round key> comment|drop|undecided`: the Findings tab's decision on the round's finding. */
+  decide(key: string, decision: string, note?: string) {
+    if (key !== ROUND_FINDING_KEY) throw new Error(`no finding with key ${key} in this review's rounds`)
+    if (this.state.posted) throw new Error(`your comment on ${key} is already on the pull request`)
+    this.state.decision = decision === 'drop' ? 'drop' : decision === 'undecided' ? null : 'comment'
+    this.state.note = this.state.decision ? note || null : null
+  }
+
+  owns(key: string) {
+    return key === ROUND_FINDING_KEY
   }
 
   /** The new comment posted with the review's Post. */
   postComments(): boolean {
-    if (!this.state.raised || this.state.posted) return false
+    if (this.state.decision !== 'comment' || this.state.posted) return false
     this.state.posted = true
     return true
   }

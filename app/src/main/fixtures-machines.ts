@@ -42,7 +42,9 @@ export class DemoMachines implements MachinesApi {
     // of memory, so the Machines page shows both amber bars.
     this.machines = mode === 'one' ? [entry('local', 'tess-mbp', {}, [0, 3], [9.2, 32], [2.1, 35])] : [
       entry('local', 'tess-mbp', {}, full ? [3, 3] : [1, 3], [9.2, 32], [2.1, 35]),
-      entry('inference-2', 'inference-2', { flow: { ...OLD_FLOW } }, full ? [6, 6] : [2, 6], [36, 64], [14.2, 88]),
+      // A cloud server where Flow runs as root: its page has that as a warning to look at, and it still takes work.
+      entry('inference-2', 'inference-2', { flow: { ...OLD_FLOW }, doctor: { ok: true, failing: [], warnings: ['security.root'] } },
+        full ? [6, 6] : [2, 6], [36, 64], [14.2, 88]),
       entry('mini', 'mini', { doctor: { ok: false, failing: ['docker.running', 'signin.codex'] }, source: 'sync' }, [0, 2], [1.4, 16], [0.4, 6]),
       entry('build-box', 'build-box', { reachable: false, latency_ms: null, capacity: null, doctor: null,
         error: 'ssh: connect to host build-box port 22: Operation timed out' }, [0, 0], [0, 0], [0, 0])

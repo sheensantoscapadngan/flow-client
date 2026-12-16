@@ -1,9 +1,9 @@
 // Reviews as the back-and-forth they are (design.md section 29), on the two-round demo (src/main/fixtures-rounds.ts):
 // you posted three comments; priya pushed two commits and replied on two threads. The Next panel says so and offers
 // Review what changed; View changes shows only what changed since your review; after the round each comment is one
-// conversation with its state, Flow's draft reply to post, edit or not reply to, and the round's new finding to raise.
-// The tab says at its top what it is for, with Post there; it asks once, then sends the replies and the new comment (to
-// the stand-in of GitHub only). Read marks keep what
+// conversation with its state and Flow's draft reply to post, edit or not reply to, on the Conversation tab; the round's
+// new finding is on Findings, in round 2, decided as any other. The Conversation tab says at its top what it is for,
+// with Post there; it asks once, then sends the replies and the new comment (to the stand-in of GitHub only). Read marks keep what
 // did not change and say what did. On your own PR (FLOW_APP_DEMO_REVIEWERS=rounds), a reviewer's second round reads as
 // one conversation, and View changes offers "Since sam's review". Saved in light and dark to docs/ux/rounds-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -63,9 +63,10 @@ test('round 2 starts from what GitHub has: priya’s commits and replies, and on
   await expect(page.getByTestId('head-row')).toBeVisible()
   await expect(says()).toHaveText('priya pushed 2 new commits since your review: 1 of your 3 comments looks addressed.')
   await expect(page.getByTestId('primary')).toHaveText('Review what changed')
-  // It opens on the pull request (design.md section 32), whose line leads to the follow-up: each of your comments, and
-  // what priya said on it since.
-  await expect(page.getByTestId('pr-rounds')).toContainText('Follow-up')
+  // It opens on the pull request (design.md section 32), whose line leads to the conversation: each of your comments,
+  // and what priya said on it since.
+  await expect(page.getByTestId('pr-rounds')).toContainText('Conversation')
+  await expect(page.getByTestId('tab-followup')).toContainText('Conversation')
   await page.getByTestId('pr-rounds').click()
   await expect(page.getByTestId('round-line')).toContainText('Round 1 · you: 3 comments · priya: 2 new, 1 open')
   await expect(threads()).toHaveCount(3)
@@ -105,10 +106,11 @@ test('View changes: all of them, or only what changed since your review', async 
 
 test('Review what changed: each comment says where it stands, with what priya did and Flow’s draft reply', async () => {
   await page.getByTestId('primary').click()
-  await expect(threads()).toHaveCount(4, { timeout: 5000 })
-  await expect(page.getByTestId('round-line')).toContainText('Round 2 · you: 3 comments · priya: 1 fixed, 1 answered, 1 open')
-  expect(await threads().evaluateAll((els) => els.map((e) => e.getAttribute('data-state')))).toEqual(['fixed', 'answered', 'open', 'new'])
-  await expect(threads().getByTestId('thread-state')).toHaveText(['Fixed', 'Answered', 'Still open', 'New in round 2'])
+  await expect(page.getByTestId('round-line')).toContainText('Round 2 · you: 3 comments · priya: 1 fixed, 1 answered, 1 open', { timeout: 5000 })
+  // Only the threads with priya: the round's new finding is on Findings.
+  await expect(threads()).toHaveCount(3)
+  expect(await threads().evaluateAll((els) => els.map((e) => e.getAttribute('data-state')))).toEqual(['fixed', 'answered', 'open'])
+  await expect(threads().getByTestId('thread-state')).toHaveText(['Fixed', 'Answered', 'Still open'])
   const fixed = threads().first()
   await expect(fixed.locator('[data-testid=turn][data-kind=changed]')).toContainText('An empty list now gives 0')
   await expect(fixed.getByTestId('turn-commits')).toContainText('9c1e2a7 Return 0 for an empty list and show a dash')
@@ -117,14 +119,17 @@ test('Review what changed: each comment says where it stands, with what priya di
   await expect(fixed.getByTestId('reply-label')).toHaveText('Draft reply')
   await expect(fixed.getByTestId('reply-keep')).toHaveText('Post this reply')
   await expect(fixed.getByTestId('reply-skip')).toHaveText("Don't reply")
-  await expect(threads().nth(3).getByTestId('new-finding')).toContainText('The chart legend turns unreadable on hover in dark mode')
-  await expect(page.getByTestId('primary')).toHaveText('Post your replies')
-  await expect(says()).toHaveText('Round 2 is read: 1 fixed, 1 answered, 1 still open. Flow drafted your replies, and the round found one new thing. Choose the ones to post, then post them.')
+  await expect(page.getByTestId('new-finding')).toHaveCount(0)
+  // The new finding comes first: Go through them, with the replies a click away.
+  await expect(page.getByTestId('primary')).toHaveText('Go through them')
+  await expect(page.getByTestId('next-secondary')).toHaveText('Read them')
+  await expect(says()).toHaveText('Round 2 is read: 1 fixed, 1 answered, 1 still open. Flow drafted your replies, and found 1 new finding. Go through it, then post.')
   // The tab says what it is for before the first thread, with Post right there, greyed until something is chosen.
   const head = page.getByTestId('round-head')
   await expect(head.getByRole('heading')).toHaveText("Reply to priya's changes")
   await expect(head.getByTestId('round-intro')).toHaveText('Flow drafted your replies. Choose the ones to post, edit any, then post them together. Nothing goes to GitHub until you post.')
-  await expect(page.getByTestId('round-progress')).toHaveText('4 still to look at')
+  await expect(head.getByTestId('round-findings')).toContainText('1 new finding to decide first, on Findings.')
+  await expect(page.getByTestId('round-progress')).toHaveText('3 still to look at')
   await expect(page.getByTestId('round-post-button')).toHaveText('Post your replies')
   await expect(page.getByTestId('round-post-button')).toBeDisabled()
   const top = async (id: string) => (await page.getByTestId(id).first().boundingBox())!.y
@@ -141,21 +146,49 @@ test('read marks across rounds: what did not change stays read, what round 2 cha
   await shoot('read-marks')
 })
 
-test('replies chosen, edited and not replied to, a new finding raised; Post at the top asks once, then sends them', async () => {
+test('the round’s new finding: a whole row of Findings in round 2, Comment on it at once', async () => {
   await page.getByTestId('tab-followup').click()
+  await page.getByTestId('round-findings-go').click()
+  await expect(page.getByTestId('tab-decisions')).toHaveAttribute('aria-current', 'page')
+  const round = page.locator('[data-testid=findings-needs] [data-testid=findings-round][data-round="2"]')
+  await expect(round.getByTestId('findings-round-label')).toHaveText('Round 2 · 1 new')
+  const row = round.getByTestId('finding-row')
+  await expect(row).toHaveCount(1)
+  await expect(row.getByTestId('finding-title')).toHaveText('The chart legend turns unreadable on hover in dark mode')
+  // Opened, as any finding: what goes wrong, who it hits, the fix; Comment on it, Drop it and Ask.
+  await expect(row.getByTestId('finding-what')).toContainText('hovering a legend item turns its label dark grey')
+  await expect(row.getByTestId('finding-who')).toContainText('dark mode')
+  await expect(row.getByTestId('finding-fix')).toContainText('theme’s text colour')
+  await expect(row.getByTestId('finding-likely')).toHaveText('Likely')
+  await expect(row.getByTestId('finding-comment')).toBeVisible()
+  await expect(row.getByTestId('finding-drop')).toBeVisible()
+  await expect(row.getByTestId('finding-ask')).toBeVisible()
+  await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveText('1')
+  await shoot('findings')
+  await row.getByTestId('finding-comment').click()
+  await expect(page.getByTestId('findings-needs-none')).toBeVisible()
+  await page.getByTestId('findings-comments-toggle').click()
+  const kept = page.locator(`[data-testid=findings-comments] [data-entity="round1:UX-7@3c9e1a"]`)
+  await expect(kept).toHaveAttribute('data-state', 'comment')
+  await expect(kept.getByTestId('finding-undo')).toBeVisible()
+  // Nothing new is left: the replies are next, posted with the new comment.
+  await expect(page.getByTestId('primary')).toHaveText('Post your replies')
+})
+
+test('replies chosen, edited and not replied to; Post at the top asks once, then sends them with the new comment', async () => {
+  await page.getByTestId('tab-followup').click()
+  await expect(page.getByTestId('round-findings')).toHaveCount(0)
   await threads().nth(0).getByTestId('reply-keep').click()
   await expect(threads().nth(0).getByTestId('reply-choice')).toHaveText('Will be posted')
   await expect(threads().nth(0).getByTestId('reply-label')).toHaveText('Your reply')
-  await expect(page.getByTestId('round-progress')).toHaveText('1 reply to post · 3 still to look at')
-  await expect(page.getByTestId('round-post-button')).toHaveText('Post 1 reply')
+  await expect(page.getByTestId('round-progress')).toHaveText('1 reply and 1 new comment to post · 2 still to look at')
+  await expect(page.getByTestId('round-post-button')).toHaveText('Post 1 reply and 1 comment')
   await threads().nth(1).getByTestId('reply-edit').click()
   await threads().nth(1).getByTestId('reply-body').fill('Makes sense, thanks.')
   await threads().nth(1).getByTestId('reply-save').click()
   await expect(threads().nth(1).getByTestId('reply-draft')).toContainText('Makes sense, thanks.')
   await threads().nth(2).getByTestId('reply-skip').click()
   await expect(threads().nth(2).getByTestId('reply-choice')).toHaveText('No reply, nothing posted')
-  await threads().nth(3).getByTestId('finding-raise').click()
-  await expect(threads().nth(3).getByTestId('new-comment')).toContainText('hovered legend item')
 
   await expect(page.getByTestId('round-progress')).toHaveText('2 replies and 1 new comment to post · 1 without a reply')
   await expect(page.getByTestId('round-post-button')).toHaveText('Post 2 replies and 1 comment')

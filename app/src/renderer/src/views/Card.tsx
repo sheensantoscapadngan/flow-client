@@ -74,6 +74,8 @@ import { reviewerSince } from '../../../shared/rounds'
 import { baseLine, baseName, toBase } from '../../../shared/base'
 import { BaseLineView, BaseNote, UpdateSheet } from '../components/BaseUpdate'
 import { mod } from '../os'
+import { FailedReviews } from '../components/FailedReviews'
+import { failedReviews } from '../../../shared/failed'
 
 export interface CardNav {
   name: string
@@ -176,6 +178,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const [picked, setPicked] = useState<{ tab: TabId; phase: string | null } | null>(nav.tab ? { tab: nav.tab, phase: null } : null)
   const [pending, setPending] = useState<Pending | null>(nav.pending ?? null)
   const [confirmStop, setConfirmStop] = useState(false)
+  // Show details on a review that did not finish (failed below).
+  const [details, setDetails] = useState(false)
   const [changes, setChanges] = useState(false)
   // The browser pane (Try it, ⌘T): this branch's app beside the conversation.
   const pane = usePaneLayout(name)
@@ -428,7 +432,12 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   })
   const needsYou = next.state === 'needs_you' || next.state === 'stopped'
   const replanning = !ended && Boolean(s.replan?.open)
+  // Show details on a review that did not finish: each failed review's log, under the panel.
+  const failedStop = (s.needs_you ?? []).find((n) => n.code === 'review_failed')
+  const failed = failedStop && next.secondary?.kind === 'details' ? failedReviews(failedStop) : null
+  const shown = failed && details ? { ...next, secondary: { kind: 'details' as const, label: 'Hide details' } } : next
   const onAct = (a: NextAct) => {
+    if (a.kind === 'details') return setDetails(!details)
     if (a.kind === 'stop') return setConfirmStop(true)
     if (a.kind === 'merge') return setEnding('merge')
     if (a.kind === 'clean') return setEnding('done')
@@ -533,9 +542,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         <ReplanBanner view={next} onAct={onAct} onReadPlan={() => setReadPlan(true)} disabled={stale || acting || chatting} compact={chat}
           busy={starting && [next.primary, next.secondary].some((a) => a && actKey(a) === starting) ? starting : null} />
       ) : (
-        <NextPanel view={next} onAct={onAct} onNote={onNote} disabled={stale || acting || chatting} compact={chat}
+        <NextPanel view={shown} onAct={onAct} onNote={onNote} disabled={stale || acting || chatting} compact={chat}
           busy={starting === 'stop' ? 'stop' : starting && next.primary && actKey(next.primary) === starting ? starting : null}
-          extra={signingIn && next.state === 'stopped' ? (
+          extra={failed && details ? <FailedReviews task={name} reviews={failed} /> : signingIn && next.state === 'stopped' ? (
             // Signed in: the step that was refused runs again by itself.
             <SignInAgain tool={signingIn} onDone={() => (setSigningIn(null), next.secondary?.kind === 'action' && go(next.secondary))} />
           ) : s.stack_setup?.left.length && s.phase !== 'finished' ? <SetupLeft left={s.stack_setup.left} />

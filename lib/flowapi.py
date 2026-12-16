@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import flowattach
+import flowmeaning
 import flowprogress
 
 # Commands the app starts with a button. Each runs detached in the task's worktree and reports through the task's
@@ -2245,7 +2246,48 @@ class Api:
         except (OSError, ValueError):
             seen = None
         seen = {k: v for k, v in seen.items() if k in marks and isinstance(v, dict)} if isinstance(seen, dict) else {}
-        return {"marks": marks, "seen": seen}
+        out = {"marks": marks, "seen": seen}
+        # Whether a row's words, rewritten since it was read, still mean the same (lib/flowmeaning.py), once known.
+        meaning = flowmeaning.cache(path.parent)
+        if meaning:
+            out["meaning"] = meaning
+        return out
+
+    def read_meaning(self, name, body):
+        """POST /api/tasks/<task>/read/meaning {pairs: [{key, kind, was, now}]}: the rows whose words changed since they
+        were read, each as what it said then and says now (shared/readmarks.ts meaningAsks). Answers the verdicts
+        kept for them and the keys still waiting: {meaning: {key: verdict}, pending: [key]}. For pairs not asked
+        before, starts `flow record --meaning` detached (one cheap pass for all of them, lib/flowmeaning.py) unless
+        one is going on the card already. Never asked by a status read: the app asks once per pair."""
+        try:
+            pairs = flowmeaning.pairs_of(body)
+        except flowmeaning.MeaningError as e:
+            raise ApiError(400, str(e))
+        d = self.task_dir(name)
+        folder = self.read_marks_path(d).parent
+        with self._lock:
+            known, pending = flowmeaning.ask(folder, pairs)
+            if pending and not flowmeaning.running(folder):
+                try:
+                    wt = self.worktree(d)
+                except ApiError:
+                    wt = None
+                if not wt:
+                    # Nowhere to run the check (a card whose worktree is gone): the rows say what changed word by word.
+                    gave_up = flowmeaning.failed([p for p in pairs if p["key"] in pending])
+                    flowmeaning.keep(folder, gave_up)
+                    known.update(gave_up)
+                    pending = []
+                else:
+                    logs = d / "logs"
+                    logs.mkdir(exist_ok=True)
+                    with open(str(logs / ("app-meaning-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "w") as out:
+                        proc = subprocess.Popen(self.flow_cmd + ["record", "--meaning", "--json"], cwd=wt,
+                                                env=self.command_env(name), stdin=subprocess.DEVNULL, stdout=out,
+                                                stderr=subprocess.STDOUT, start_new_session=True)
+                    flowmeaning.started(folder, proc.pid)
+                    threading.Thread(target=proc.wait, daemon=True).start()
+        return {"meaning": known, "pending": pending}
 
     def mark_read(self, name, body):
         """POST /api/tasks/<task>/read {key, hash, seen?}: marks the item read as it is now, with what the person saw on
@@ -4263,6 +4305,8 @@ class Api:
                 return 200, self.read_marks(name)
             if rest == ["read"] and method == "POST":
                 return 200, self.mark_read(name, body)
+            if rest == ["read", "meaning"] and method == "POST":
+                return 200, self.read_meaning(name, body)
             if len(rest) == 2 and rest[0] == "comments" and method == "PUT":
                 if not rest[1].isdigit():
                     raise ApiError(404, "no such comment")

@@ -18,6 +18,7 @@ FAKE_DISCUSS_EDIT=1 makes a discussion of someone else's PR edit calc.js, as whe
 FAKE_GH_API names a JSON file of {"<api path prefix>": answer} that `gh api <path>` answers from (GitHub's listings
 for New card's repository picker), before anything else answers it.
 FAKE_REFUSE=<skill> makes Codex refuse that skill review the way OpenAI's cybersecurity filter does.
+FAKE_LANE_FAIL=<skill>[,<skill>] makes those skill reviews end with no report, printing FAKE_LANE_FAIL_SAYS on stderr.
 FAKE_MALFORMED=<skill> makes that skill review end its report without the JSON block, the first time it runs in a test
 (every time with FAKE_MALFORMED_STICKY=1).
 FAKE_MERGE_FINDINGS=0 makes the merge check find nothing (by default it raises MRG-1).
@@ -826,6 +827,49 @@ def fake_claude():
     if "-p" in args and "skills/draft-build/SKILL.md" in prompt:
         fake_draft_build()
         return
+    if "-p" in args and "skills/explain-failure/SKILL.md" in prompt:
+        # The write-up of failing tests (flow findings --explain-tests): nothing unless FAKE_EXPLAIN=1, which explains
+        # each failure; FAKE_EXPLAIN=fail fails the pass.
+        bump("explain-failure")
+        given = json.load(open(re.search(r"The failures and the change: (\S+?)\. ", prompt).group(1)))
+        open(os.path.join(C, "explain-failure-given.json"), "w").write(json.dumps(given))
+        if os.environ.get("FAKE_EXPLAIN") == "fail":
+            sys.exit(1)
+        out = [{"id": f["id"], "title": "%s %s fails end to end" % (f["id"], f.get("name") or "a case"),
+                "failure_scenario": "A member who tries %s sees an error." % (f.get("name") or "it"),
+                "who": "every member", "cause": "The handler never checks the empty case.", "file": "calc.js",
+                "line": 2, "fix": "Return 0 for an empty list.", "reach": "everyday", "reach_why": "any empty list",
+                "impact": "moderate", "impact_why": "the page shows an error", "kind": "defect"}
+               for f in given["failures"]] if os.environ.get("FAKE_EXPLAIN") == "1" else []
+        print("Explained.\n\n```json\n%s\n```" % json.dumps({"explanations": out}))
+        return
+    if "-p" in args and "skills/same-finding/SKILL.md" in prompt:
+        # The check of later findings against earlier ones (flow findings --same-as): FAKE_SAME_AS is a JSON map of a
+        # later finding's id to the earlier finding's id it restates; nothing restates anything without it.
+        bump("same-finding")
+        given = json.load(open(re.search(r"The findings: (\S+?)\. ", prompt).group(1)))
+        open(os.path.join(C, "same-finding-given.json"), "w").write(json.dumps(given))
+        want = json.loads(os.environ.get("FAKE_SAME_AS") or "{}")
+        ids = lambda key: key.split(":", 1)[-1].split("@")[0]
+        matches = []
+        for x in given["later"]:
+            to = [k for k in x["compare_with"] if ids(k) == want.get(ids(x["key"]))]
+            matches.append({"key": x["key"], "same_as": to[0] if to else None})
+        print("Matched.\n\n```json\n%s\n```" % json.dumps({"matches": matches}))
+        return
+    if "-p" in args and "skills/same-meaning/SKILL.md" in prompt:
+        # The read marks' meaning check (flow record --meaning): words that are the same once case, punctuation and
+        # "code" are left out mean the same; anything else changed. FAKE_MEANING=fail makes the pass fail.
+        bump("same-meaning")
+        if os.environ.get("FAKE_MEANING") == "fail":
+            sys.exit(1)
+        given = json.load(open(re.search(r"The pairs: (\S+?)\. ", prompt).group(1)))
+        flat = lambda w: re.sub(r"\bcode\b|[^a-z0-9]+", "", json.dumps(w, sort_keys=True).lower())
+        print("Checked.\n\n```json\n%s\n```" % json.dumps({"verdicts": [
+            {"id": p["id"], "same": True} if flat(p["then"]) == flat(p["now"]) else
+            {"id": p["id"], "same": False, "change": "Says something new: " + (p["now"].get("words") or "")[:40]}
+            for p in given["pairs"]]}))
+        return
     if "-p" in args and ("skills/check-decision/SKILL.md" in prompt or "skills/link-behaviours/SKILL.md" in prompt):
         # The record's cheap passes (tests/record_test.py answers them with its own stand-in): nothing conflicts or
         # links here.
@@ -1537,6 +1581,8 @@ def fake_exec(out):
     prefix = {"simplicity-gate": "SIM", "review-security": "SEC", "review-conventions": "CON", "review-impact": "IMP", "review-usability": "UX",
               "review-robustness": "ROB", "review-maintainability": "QUA", "review-integration": "INT", "review-writing": "WRT",
               "review-cross-repo": "XR"}[skill]
+    if skill in os.environ.get("FAKE_LANE_FAIL", "").split(","):
+        sys.exit(os.environ.get("FAKE_LANE_FAIL_SAYS") or "something went wrong")
     if kind == "codex" and skill == os.environ.get("FAKE_REFUSE"):
         sys.exit("ERROR: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.")
     if skill == "review-writing":

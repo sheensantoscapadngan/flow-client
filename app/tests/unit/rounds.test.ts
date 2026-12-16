@@ -15,7 +15,8 @@ import {
   reviewerSince, reviewSince, roundLine, sinceLine, stateCounts, toRepliesPosted
 } from '@shared/rounds'
 import type { FollowupPoint, TaskStatus } from '@shared/types'
-import { DemoRounds, ROUND_REVIEWED } from '../../src/main/fixtures-rounds'
+import { findingsModel } from '@shared/findings'
+import { DemoRounds, ROUND_FINDING_KEY, ROUND_REVIEWED } from '../../src/main/fixtures-rounds'
 
 const snap = (n: string): TaskStatus =>
   JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'review', 'status', `${n}.json`), 'utf8'))
@@ -63,14 +64,13 @@ describe('a review in its second round', () => {
     const v = reviewView(s)
     const list = reviewConversations(v)
     expect(currentRound(v)).toBe(2)
-    expect(list.map((c) => [c.id, c.state])).toEqual([['BUG-1', 'fixed'], ['CDX-1', 'answered'], ['IMP-1', 'open'], ['finding:UX-7', 'new']])
+    // Only your threads with the author: the round's new finding is on Findings, in round 2.
+    expect(list.map((c) => [c.id, c.state])).toEqual([['BUG-1', 'fixed'], ['CDX-1', 'answered'], ['IMP-1', 'open']])
     const bug = list[0]
     expect(bug.turns.map((t) => [t.name, t.kind, t.round])).toEqual([['You', 'said', 1], ['priya', 'said', 2], ['priya', 'changed', 2]])
     expect(commitLine(bug.turns[2].commits![0])).toBe('9c1e2a7 Return 0 for an empty list and show a dash')
     expect(bug.draft).toEqual({ text: 'Thanks, the dash reads well.', resolve: true })
     expect(list[1].draft?.resolve).toBe(false)
-    expect(list[3].finding).toMatchObject({ id: 'UX-7', raised: false })
-    // New findings are not your comments yet: the counts leave them out.
     expect(stateCounts(list)).toEqual({ fixed: 1, answered: 1, open: 1, new: 0 })
     expect(roundLine(v, list)).toBe('Round 2 · you: 3 comments · priya: 1 fixed, 1 answered, 1 open')
     // Replies to post: the stage holds until they go, and its button says so.
@@ -101,7 +101,33 @@ describe('a review in its second round', () => {
     const list = reviewConversations(v)
     expect(list[0].turns.at(-1)).toMatchObject({ you: true, round: 2, text: 'Thanks, the dash reads well.' })
     expect(list.every((c) => !c.draft)).toBe(true)
-    expect(v.stage).toBe('waiting_on_author')
+    // The round's own finding is not decided yet: still the person's turn, never "waiting" over it.
+    expect(v.stage).toBe('triage')
+    expect(nextReview(s, v, {})).toMatchObject({ says: '1 new finding since you posted.', primary: { label: 'Go through them', tab: 'decisions' } })
+    rounds.decide(ROUND_FINDING_KEY, 'drop')
+    expect(reviewView(demo(true, rounds)).stage).toBe('waiting_on_author')
+  })
+
+  it('the round’s new finding is a whole row of Findings in round 2, decided as any other', () => {
+    const rounds = new DemoRounds()
+    const v = reviewView(demo(true, rounds))
+    const m = findingsModel({ v })
+    const row = m.rows.find((r) => r.key === ROUND_FINDING_KEY)!
+    expect(row).toMatchObject({ round: 2, state: 'open', source: 'found', likelihood: 'everyday' })
+    expect(row.what).toContain('hovering a legend item')
+    expect(row.who).toContain('dark mode')
+    expect(row.finding?.fix).toContain('theme’s text colour')
+    expect(m.tally.left).toBe(1)
+    // With replies drafted and a finding to decide, the finding comes first; the replies are a click away.
+    expect(nextReview(demo(true, rounds), v, { findings: m.tally })).toMatchObject({
+      says: 'Round 2 is read: 1 fixed, 1 answered, 1 still open. Flow drafted your replies, and found 1 new finding. Go through it, then post.',
+      primary: { label: 'Go through them', tab: 'decisions' }, secondary: { label: 'Read them', tab: 'followup' } })
+    rounds.decide(ROUND_FINDING_KEY, 'comment', 'Could the hovered item use the theme’s text colour?')
+    const after = reviewView(demo(true, rounds))
+    const kept = findingsModel({ v: after }).rows.find((r) => r.key === ROUND_FINDING_KEY)!
+    expect(kept).toMatchObject({ state: 'comment', draftId: 'D1', comment: { drafted: true, posted: false } })
+    expect(after.stage).toBe('round')
+    expect(reviewPrimary(demo(true, rounds), after)).toMatchObject({ label: 'Post your replies' })
   })
 
   it('reads what the engine posted', () => {

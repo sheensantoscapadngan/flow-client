@@ -9,12 +9,13 @@ import { unreadNote } from './readmarks'
 import { besideDocRun, onlyDocRuns } from './autodoc'
 import { commandWords, toWorking, type Working } from './progress'
 import type { Primary, TabId } from './logic'
-import { autoReviewSoon, drafting, draftsDueKey, reviewPrimary, triageCounts, triageLeft, type ReviewPhase, type ReviewPrimary, type ReviewView } from './review'
+import { autoReviewSoon, drafting, draftsDueKey, newToDecide, reviewPrimary, triageCounts, triageLeft, type ReviewPhase, type ReviewPrimary, type ReviewView } from './review'
 import { currentRound, reviewConversations, sinceLine, stateCounts } from './rounds'
 import { changingView } from './replan'
 import { stopText } from './signins'
 import { tallyLine, type Tally } from './findings'
 import { baseLine, toBase } from './base'
+import { failedReviews, failedSays } from './failed'
 
 // ------------------------------------------------------------------------------------------------ stages
 
@@ -126,6 +127,8 @@ export type NextAct =
   | { kind: 'base'; label: string }
   /** A run was refused because a sign-in ended: sign in again here (the setup checklist's own sign-in), then carry on. */
   | { kind: 'signin'; label: string; tool: 'claude' | 'codex' }
+  /** A review that did not finish: its log, under the panel (components/FailedReviews.tsx). */
+  | { kind: 'details'; label: string }
 
 /** Something else that needs the person, or would surprise them: one short line, opening where it is settled. */
 export interface NextNote {
@@ -233,7 +236,10 @@ export function reviewReading(s: TaskStatus) {
 }
 
 /** The stop's sentence and the button that settles it (the card's own stops, in the order the engine lists them). */
-function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string; act: NextAct | null } | null {
+/** Show details, beside Try again on a review that did not finish: its log under the panel. */
+const SHOW_DETAILS = { kind: 'details', label: 'Show details' } as const
+
+function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string; act: NextAct | null; second?: NextAct | null } | null {
   const n = (s.needs_you ?? []).find((x) => x.code === code)
   if (!n) return null
   const many = (k: string[] | undefined) => k?.length ?? n.items?.length ?? 1
@@ -258,6 +264,9 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
       return { says: "Fixes you decided on aren't made yet.", act: { kind: 'fix', label: 'Make the fixes' } }
     case 'rework_alarm':
       return { says: 'The fixes keep needing fixes. Keep patching that code, or rethink it?', act: { kind: 'tab', label: 'Decide in the chat', tab: 'conversation' } }
+    case 'review_failed':
+      // Try again is `flow run`: it reruns only the reviews that are not current, then goes on.
+      return { says: failedSays(failedReviews(n)), act: { kind: 'action', label: 'Try again', action: 'run' }, second: SHOW_DETAILS }
     case 'test_needs_you':
       // A step Flow does itself never gets here (lib/flowautoprove.py leaves it out of the stop): this one needs the
       // person, at least to unblock it (shared/step.ts).
@@ -406,7 +415,7 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
     const first = blocking.map((n) => stopSays(n.code, s, ctx)).find(Boolean) ?? null
     const more = blocking.length - 1
     return { ...base, state, notes: more > 0 ? [{ text: `${plural(more, 'other thing')} also need${more === 1 ? 's' : ''} you`, tab: 'decisions', needs: true }, ...notes] : notes,
-      says: first?.says ?? 'Flow needs you before it can go on.', primary: first?.act ?? null }
+      says: first?.says ?? 'Flow needs you before it can go on.', primary: first?.act ?? null, secondary: first?.second ?? null }
   }
   if (ctx.notFollowed?.length && stage !== 'planning') {
     const d = ctx.notFollowed
@@ -485,6 +494,7 @@ function prLink(s: TaskStatus): NextAct | null {
 /** A review's Next panel buttons: its own actions and tabs (shared/review.ts), its tests again, Stop, and its end. */
 export type ReviewAct = Exclude<ReviewPrimary, { kind: 'wait' }> | { kind: 'action'; label: string; action: 'test' }
   | { kind: 'stop'; label: string } | { kind: 'merge'; label: string } | { kind: 'clean'; label: string } | { kind: 'step'; label: string } | { kind: 'read'; label: string }
+  | { kind: 'details'; label: string }
 
 export interface ReviewNextView {
   state: NextState
@@ -561,7 +571,7 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
   const holding = stops.find((n) => n.blocks !== false && n.code !== 'decision_not_followed')
   if (holding) {
     const x = reviewStopSays(holding)
-    return { ...base, state: 'needs_you', notes, says: x?.says ?? 'Flow needs you before it can go on.', primary: x?.act ?? null }
+    return { ...base, state: 'needs_you', notes, says: x?.says ?? 'Flow needs you before it can go on.', primary: x?.act ?? null, secondary: x?.second ?? null }
   }
   const out = reviewStageView(v, primary, author, ctx.merge, ctx.findings ?? null, ctx.unread ?? 0)
   // One path through a review (2026-12-14): the findings first, as they are what you post; then what is left to
@@ -580,11 +590,12 @@ function findingsSays(t: Tally): string {
 }
 
 /** A review's stop: its sentence and the button that settles it. */
-function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number]): { says: string; act: ReviewAct | null } {
+function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number]): { says: string; act: ReviewAct | null; second?: ReviewAct | null } {
   const many = n.items?.length ?? 1
   switch (n.code) {
     case 'review_failed':
-      return { says: "One of Flow's reviews didn't finish.", act: { kind: 'action', label: 'Try again', action: 'review' } }
+      // Which reviews, and why; Try again is `flow review`, which reruns only the reviews that are not current.
+      return { says: failedSays(failedReviews(n)), act: { kind: 'action', label: 'Try again', action: 'review' }, second: SHOW_DETAILS }
     case 'pr_moved':
       return { says: 'The pull request moved past the code you went through. Review the new commits before posting.', act: { kind: 'action', label: 'Review them', action: 'review' } }
     case 'test_needs_you':
@@ -609,11 +620,17 @@ function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: strin
   found: Tally | null = null, unread = 0): Pick<ReviewNextView, 'state' | 'says' | 'primary'> & { secondary?: ReviewAct | null } {
   // Go through findings opens the Findings tab at the first one not decided (ReviewCard).
   const through: ReviewAct = { kind: 'tab', label: 'Go through findings', tab: 'decisions' }
+  // Once your review is up, what came after it (a case you added that fails, a round's own findings) is new to decide.
+  const posted = v.posted.length > 0 || v.drafts.some((d) => d.posted)
+  const news = found ? found.left : newToDecide(v).length
+  const them: ReviewAct = { kind: 'tab', label: 'Go through them', tab: 'decisions' }
+  const sincePosted = `${news === 1 ? '1 new finding' : `${news} new findings`} since you posted.`
   switch (v.stage) {
     case 'reviewing':
       return { state: 'needs_you', says: "Flow's review didn't finish.", primary }
     case 'ready_to_read':
     case 'triage': {
+      if (posted && news > 0) return { state: 'needs_you', says: sincePosted, primary: them }
       // The Findings tab's own count when the page has it (one row per problem); flow's count of findings otherwise.
       const counts = triageCounts(v)
       const left = found ? found.left : counts.total - counts.decided
@@ -624,6 +641,9 @@ function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: strin
     case 'comments': {
       if (draftsDueKey(v)) return { state: 'needs_you', says: "Flow didn't finish drafting your comments.", primary }
       const unposted = v.drafts.filter((d) => !d.posted)
+      // A later batch: what you decided since your review went up, as a new review on the PR.
+      if (posted && primary && unposted.length)
+        return { state: 'needs_you', says: `${plural(unposted.length, 'more comment')} drafted. Read ${unposted.length === 1 ? 'it' : 'them'}, then post.`, primary, secondary: { kind: 'tab', label: unposted.length === 1 ? 'Read it' : 'Read them', tab: 'comments' } }
       // Reading the rest is the step before posting: the next action until it is done. Posting stays beside it, and
       // its question says what is not read yet.
       if (primary && unread > 0)
@@ -632,6 +652,8 @@ function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: strin
       return { state: 'needs_you', says: unposted.length ? 'Every drafted comment is held back.' : 'Nothing to post.', primary: { kind: 'tab', label: 'Open comments', tab: 'comments' } }
     }
     case 'waiting_on_author': {
+      // Never "waiting" over something new to decide (an older engine's phase).
+      if (news > 0) return { state: 'needs_you', says: sincePosted, primary: them }
       const url = v.pr?.url
       if (merge?.ready && merge.canMerge) return { state: 'ready', says: 'Approved, checks pass, no conflicts.', primary: { kind: 'merge', label: 'Merge' }, secondary: url ? { kind: 'link', label: 'Open the pull request', url } : null }
       return { state: 'ready', says: `Waiting on ${author}. Flow says when they push or reply.`, primary: url ? { kind: 'link', label: 'Open the pull request', url } : null }
@@ -643,14 +665,15 @@ function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: strin
       if (v.followup.author_pushed) return { state: 'needs_you', says: sinceLine(v), primary }
       const list = reviewConversations(v)
       const c = stateCounts(list)
-      const found = list.filter((x) => x.finding && !x.finding.raised).length
       const read = [c.fixed && `${c.fixed} fixed`, c.answered && `${c.answered} answered`, c.open && `${c.open} still open`, c.new && `${c.new} new`].filter(Boolean).join(', ')
       const drafted = list.some((x) => x.draft)
-      const news = found ? `${found === 1 ? 'one new thing' : `${found} new things`}` : ''
-      const then = drafted ? `Flow drafted your replies${news ? `, and the round found ${news}` : ''}. Choose the ones to post, then post them.`
-        : news ? `The round found ${news}. Raise it or let it go, then post.` : 'Your new comments are ready to post.'
+      // The round's new findings are on Findings, decided first; then one Post sends the replies and the new comments.
+      const found = news ? (news === 1 ? '1 new finding' : `${news} new findings`) : ''
+      const then = found ? `${drafted ? `Flow drafted your replies, and found ${found}` : `It found ${found}`}. Go through ${news === 1 ? 'it' : 'them'}, then post.`
+        : drafted ? 'Flow drafted your replies. Choose the ones to post, then post them.' : 'Your new comments are ready to post.'
+      const conversation: ReviewAct = { kind: 'tab', label: 'Read them', tab: 'followup' }
       return { state: 'needs_you', says: `Round ${currentRound(v)} is read${read ? `: ${read}` : ''}. ${then}`,
-        primary, secondary: { kind: 'tab', label: 'Read them', tab: 'followup' } }
+        primary: found ? them : primary, secondary: found ? (drafted ? conversation : primary) : conversation }
     }
   }
   return { state: 'needs_you', says: '', primary }

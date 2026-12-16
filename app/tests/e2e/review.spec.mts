@@ -415,9 +415,9 @@ test('comments: edit a draft, hold one back, confirm, post', async () => {
   await expect(page.getByTestId('next-says')).toHaveText('Waiting on teammate. Flow says when they push or reply.', { timeout: 5000 })
   await expect(page.getByTestId('stepper').locator('[data-step=waiting_on_author]')).toHaveAttribute('data-status', 'now')
   await expect(page.getByTestId('primary')).toHaveText('Open the pull request')
-  // What is posted is on GitHub, and each thread is on Follow-up: Comments lists only what is left to post, here the
+  // What is posted is on GitHub, and each thread is on Conversation: Comments lists only what is left to post, here the
   // one held back, and goes once nothing is.
-  await expect(page.getByTestId('tab-followup')).toBeVisible()
+  await expect(page.getByTestId('tab-followup')).toContainText('Conversation')
   await page.getByTestId('tab-comments').click()
   await expect(page.getByTestId('comments').getByTestId('draft')).toHaveCount(1)
   await expect(page.getByTestId('comments').locator('[data-testid=draft][data-posted=true]')).toHaveCount(0)
@@ -430,10 +430,12 @@ test('follow-up: Review what changed once the author pushed; each comment says w
   await expect(page.getByTestId('primary')).toHaveText('Review what changed')
   await expect(page.getByTestId('next-says')).toHaveText('priya pushed 2 new commits since your review: 1 of your 3 comments looks addressed.')
   await page.getByTestId('primary').click()
+  // The round's own finding is on Findings, decided first; the threads are the conversation with priya.
+  await expect(page.getByTestId('primary')).toHaveText('Go through them', { timeout: 5000 })
+  await page.getByTestId('tab-followup').click()
   const threads = page.getByTestId('thread')
-  await expect(threads).toHaveCount(4, { timeout: 5000 })
-  await expect(page.getByTestId('primary')).toHaveText('Post your replies')
-  await expect(threads.getByTestId('thread-state')).toHaveText(['Fixed', 'Answered', 'Still open', 'New in round 2'])
+  await expect(threads).toHaveCount(3)
+  await expect(threads.getByTestId('thread-state')).toHaveText(['Fixed', 'Answered', 'Still open'])
   await expect(page.getByTestId('round-line')).toContainText('Round 2')
   // The tab says what it is for at its top, and Post is there.
   await expect(page.getByTestId('round-head')).toContainText('Reply to priya')

@@ -6,8 +6,8 @@
 import { Check, ChevronDown, ChevronRight, Laptop, Server } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import {
-  addError, autoFlow, flowProblem, machineAction, machineName, machineState, names, olderFlow, problems, reachProblem,
-  signInLines, SIGN_INS, type MachineEntry, type SignInLine
+  addError, autoFlowDue, flowProblem, machineAction, machineName, machineState, names, olderFlow, problems, reachProblem,
+  signInLines, SIGN_INS, type AutoTry, type MachineEntry, type SignInLine
 } from '../../../shared/machines'
 import {
   cardShort, LOCAL, machineIdOf, remoteStatus, workOn, type MachineOption, type MachineStatus, type MachineWork, type StatusTone
@@ -69,23 +69,24 @@ export async function reloadMachines(fresh = false): Promise<string | null> {
 }
 
 // Putting this app's Flow on a machine (`flow machine update`): by its Update or Put Flow there, or by Flow itself
-// (shared/machines.ts autoFlow) once per machine and version it runs, each time the list comes. One at a time per
-// machine; its page shows it wherever it was started.
+// (shared/machines.ts autoFlowDue) once per machine and version it runs, each time the list comes, and once more when
+// cards running there stopped that try and have finished since. One at a time per machine; its page shows it wherever
+// it was started.
 interface FlowRun { busy: boolean; progress: Working | null; error: string | null; running: string[] | null }
 const IDLE: FlowRun = { busy: false, progress: null, error: null, running: null }
 const flowRuns = new Map<string, FlowRun>()
 const runListeners = new Set<() => void>()
-const tried = new Set<string>()
+const tried = new Map<string, AutoTry>()
 
 function setRun(host: string, run: FlowRun) {
   flowRuns.set(host, run)
   for (const l of runListeners) l()
 }
 
-/** Puts this app's Flow on `host`. Without `force` it stops while cards run there: from a button that asks first
- * (`running`), and Flow's own try just leaves it to the button. */
-export async function updateFlow(host: string, force: boolean, auto = false): Promise<void> {
-  if (flowRuns.get(host)?.busy) return
+/** Puts this app's Flow on `host`; whether cards running there stopped it. Without `force` it stops while cards run
+ * there: from a button that asks first (`running`), and Flow's own try waits for them to finish (fixFlow). */
+export async function updateFlow(host: string, force: boolean, auto = false): Promise<boolean> {
+  if (flowRuns.get(host)?.busy) return false
   setRun(host, { ...IDLE, busy: true })
   const r = await flow().machines.update(host, force, (l) => {
     if (l.event === 'progress') setRun(host, { ...(flowRuns.get(host) ?? IDLE), progress: toWorking(l) })
@@ -93,14 +94,17 @@ export async function updateFlow(host: string, force: boolean, auto = false): Pr
   const running = r.ok && r.running?.length ? r.running : null
   setRun(host, { ...IDLE, error: r.ok ? null : addError(r.error ?? 'It did not finish.').line, running: auto ? null : running })
   if (r.ok && !running) await reloadMachines(true)
+  return Boolean(running)
 }
 
 function fixFlow(list: MachineEntry[]) {
   for (const m of list) {
     const key = `${m.id} ${m.flow?.commit ?? ''}`
-    if (!autoFlow(m, list) || tried.has(key)) continue
-    tried.add(key)
-    void updateFlow(m.id, false, true)
+    if (!autoFlowDue(m, list, tried.get(key))) continue
+    tried.set(key, 'tried')
+    void updateFlow(m.id, false, true).then((stopped) => {
+      if (stopped) tried.set(key, 'waiting')
+    })
   }
 }
 

@@ -137,9 +137,9 @@ export function machineFacts(m: Pick<MachineEntry, 'this' | 'name' | 'host' | 'c
 }
 
 /**
- * Another machine's checks, as This Mac's page says them: the engine reports only the required checks that fail there
- * and its sign-ins that end, so each becomes a check in the same words (checks.ts) and the same vocabulary. Nothing
- * when it can't be reached or Flow there hasn't checked.
+ * Another machine's checks, as This Mac's page says them: the engine reports only the required checks that fail there,
+ * its sign-ins that end, and the few warnings its page shows too (Flow runs as root there), so each becomes a check in
+ * the same words (checks.ts) and the same vocabulary. Nothing when it can't be reached or Flow there hasn't checked.
  */
 export function remoteChecks(m: Pick<MachineEntry, 'reachable' | 'capacity' | 'doctor'>): DoctorItem[] {
   if (!m.reachable || !m.capacity || !m.doctor) return []
@@ -154,5 +154,8 @@ export function remoteChecks(m: Pick<MachineEntry, 'reachable' | 'capacity' | 'd
     if (end && !m.doctor.failing.includes(`signin.${t}`))
       out.push({ id: `signin.${t}`, level: end.state === 'expired' ? 'fail' : 'ok', required: true, area: 'accounts', message: '', fix: null, signin: end })
   }
+  // A warning its page shows too (Flow runs as root there): to look at, never to fix; the machine stays ready.
+  for (const id of m.doctor.warnings ?? [])
+    out.push({ id, level: 'warn', required: false, area: id.split('.')[0], message: checkWords(id), fix: null })
   return out
 }

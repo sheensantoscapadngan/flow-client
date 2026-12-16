@@ -1,6 +1,6 @@
 // A DataSource over flow's own service: `flow home start --json` gives {port, token, version}; every /api/ call
 // carries the token. The endpoints follow app/docs/design.md section 3. The token stays in the main process.
-import { toMarkSet, type ReadSeen } from '../shared/readmarks'
+import { toMarkSet, toMeaningAnswer, type MeaningAsk, type ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
 import type { ModelsPatch, ModelsView } from '../shared/models'
 import { runs, settleStops, summarize } from '../shared/logic'
@@ -441,6 +441,10 @@ export class ServiceSource implements DataSource {
 
   async markRead(name: string, key: string, hash: string | null, seen?: ReadSeen | null) {
     return toMarkSet(await this.json(`${this.t(name)}/read`, { method: 'POST', body: JSON.stringify({ key, hash, ...(hash && seen ? { seen } : {}) }) }))
+  }
+
+  async readMeaning(name: string, pairs: MeaningAsk[]) {
+    return toMeaningAnswer(await this.json(`${this.t(name)}/read/meaning`, { method: 'POST', body: JSON.stringify({ pairs }) }))
   }
 
   async refreshPr(name: string) {

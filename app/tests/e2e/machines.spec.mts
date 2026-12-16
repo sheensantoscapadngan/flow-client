@@ -158,6 +158,13 @@ test.describe('machines', () => {
     // inference-2 runs an older Flow than this app: its page says so, with Update; ready, so nothing to set up.
     await expect(detail.getByTestId('machine-older')).toHaveText(`Flow · Not the same version as on ${thisMachine}.`)
     await expect(page.getByTestId('machine-setup-open')).toHaveCount(0)
+    // Flow runs as root there: a warning to look at, in plain words, never to fix; the machine stays ready for work.
+    const root = detail.locator('[data-testid=problem][data-id="security.root"]')
+    await expect(root).toHaveAttribute('data-tone', 'needs')
+    await expect(root).toContainText('User · Flow runs as root here, so its agents can change anything on this machine. A regular user is safer.')
+    await expect(root.getByTestId('check-detail')).toHaveText('Flow still works here. To limit what its agents can reach, set Flow up again under a regular user.')
+    await expect(detail.getByTestId('machine-status')).toHaveText('Ready')
+    await expect(page.getByTestId('page-header').getByTestId('repair')).toHaveCount(0)
     await shot(app, page, 'detail')
     await page.getByTestId('back').click()
     // mini: what is wrong there, and its one thing to do.

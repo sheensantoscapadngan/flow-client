@@ -15,6 +15,7 @@ import { answerMessage } from '../../../shared/display'
 import { signedOutText, type SignInTool } from '../../../shared/signins'
 import { runsOn, useOpenMachine } from './Machines'
 import { SignInAgain } from './SignInAgain'
+import { LogView } from './LogView'
 import { useStickToBottomContext } from 'use-stick-to-bottom'
 import { Conversation, ConversationContent, ConversationEmptyState, ConversationFooter, ConversationScrollButton } from '../ai-elements/conversation'
 import { Message, MessageAction, MessageActions, MessageContent, MessageResponse, type LinkHandler } from '../ai-elements/message'
@@ -708,28 +709,7 @@ const Turn = memo(function Turn({ t, task, links, onLink, last, onView, failure,
  * flow's exit code and the log's path are never in the message.
  */
 function TurnError({ error, log, task, signin, onRetry }: { error?: string; log?: string; task: string; signin?: SignInTool; onRetry?: () => void }) {
-  const [text, setText] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const pre = useRef<HTMLPreElement>(null)
-  useEffect(() => {
-    if (!open || text != null || !log) return
-    let alive = true
-    const name = log.split('/').pop() ?? ''
-    const read = task && name ? fetch(fileUrl(task, `logs/${name}`)).then((r) => (r.ok ? r.text() : null)) : Promise.resolve(null)
-    void read.catch(() => null).then((t) => alive && setText(t ?? ''))
-    return () => {
-      alive = false
-    }
-  }, [open, text, log, task])
-  useEffect(() => {
-    pre.current?.scrollTo(0, pre.current.scrollHeight)
-  }, [text, open])
-  const copy = (value: string) => {
-    void flow().copy(value)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1200)
-  }
   if (signin) return <SignedOut tool={signin} task={task} onRetry={onRetry} />
   return (
     <div className="flex flex-col gap-1.5" data-testid="turn-failed">
@@ -744,26 +724,7 @@ function TurnError({ error, log, task, signin, onRetry }: { error?: string; log?
           </Button>
         )}
       </div>
-      {open && (
-        <div className="flex flex-col overflow-hidden rounded-md border border-border bg-surface-2" data-testid="turn-log-view">
-          {error && <p className="m-0 border-b border-border px-3 py-2 text-[12px] text-muted last:border-b-0" data-testid="turn-error-reason">{error}</p>}
-          {log && (
-            <>
-              <div className="flex h-8 flex-none items-center gap-1 border-b border-border pr-1 pl-3 last:border-b-0">
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted" title={log}>{log.split('/').pop()}</span>
-                <Button variant="ghost" size="sm" onClick={() => copy(text || log)}>{copied ? <Check /> : <Copy />}{copied ? 'Copied' : text ? 'Copy' : 'Copy path'}</Button>
-              </div>
-              {text == null ? (
-                <p className="m-0 px-3 py-2 text-[12px] text-muted">Reading the log…</p>
-              ) : text ? (
-                <pre ref={pre} className="m-0 max-h-64 overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted">{text}</pre>
-              ) : (
-                <p className="m-0 px-3 py-2 text-[12px] text-muted" data-testid="turn-log-missing">Flow could not open the log here. It is at <span className="font-mono break-all">{log}</span></p>
-              )}
-            </>
-          )}
-        </div>
-      )}
+      {open && <LogView task={task} log={log} reason={error} testid="turn-log-view" reasonTestid="turn-error-reason" />}
     </div>
   )
 }

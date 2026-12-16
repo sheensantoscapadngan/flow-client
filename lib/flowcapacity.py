@@ -333,7 +333,14 @@ def doctor(ctx):
     # Which `flow` a terminal finds when Flow isn't linked into it, so the app can say so in plain words.
     link = next((i for i in items if i.get("id") == "install.link" and i["level"] != "ok"), None)
     terminal = {"terminal": link.get("terminal")} if link and "terminal" in link else {}
-    return dict({"ok": not failing, "failing": failing}, **dict(terminal, **({"signins": signins} if signins else {})))
+    # The warnings another machine's page shows too (REMOTE_WARNINGS); they never make the machine not ok.
+    warnings = [i["id"] for i in items if i["level"] == "warn" and i.get("id") in REMOTE_WARNINGS]
+    extra = dict(terminal, **({"signins": signins} if signins else {}), **({"warnings": warnings} if warnings else {}))
+    return dict({"ok": not failing, "failing": failing}, **extra)
+
+
+# Warnings the app shows on another machine's page, not only on This Mac's: Flow runs as root there.
+REMOTE_WARNINGS = ("security.root",)
 
 
 def headroom(mem, cpus, load, slot_rows, busy, box=None):

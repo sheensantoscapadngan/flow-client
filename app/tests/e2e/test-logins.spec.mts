@@ -99,6 +99,12 @@ test('a build card: the accounts and values its tests used, the password masked 
   expect(await panel().innerText()).not.toContain('Flow-admin-7c4e')
   // The test that made an account, by its name.
   await expect(logins.nth(1).getByTestId('test-login-made')).toHaveText('Made by the test “A member cannot export”')
+  // A role that is a sentence and a long email read in full: nothing in the row is cut to fit.
+  const member = logins.nth(1)
+  await expect(member.getByTestId('test-login-role')).toHaveText('Viewer in the Acme test workspace and the Shop staging workspace, without export rights')
+  await expect(member.getByTestId('test-login-user')).toHaveText('read-only-reviewer.shop@example.com')
+  for (const id of ['test-login-role', 'test-login-user'])
+    expect(await member.getByTestId(id).evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
   // The other values, each with what it is for and where it was used.
   const values = panel().getByTestId('test-value')
   await expect(values).toHaveCount(2)
