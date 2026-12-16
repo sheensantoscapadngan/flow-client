@@ -74,10 +74,33 @@ export const FILES_PARTITION = 'flow-files'
 /** The ordinary profile for typed addresses: kept between sessions, apart from the app's test sign-ins. */
 export const WEB_PARTITION = 'persist:flow-web'
 
-/** A chat's folder id from its session key: a card's chat `<task>/chat:<id>`, a repository chat `repo-chat:<id>`. */
+/**
+ * The host that names a chat in a file's address: its key as lowercase hex, in labels of at most 60 characters. A
+ * chat's key (`acme/chat:c1`) has characters no host may hold, and Chromium refuses such an address on a standard
+ * scheme (ERR_INVALID_URL) and a label much over 63 characters. Each chat is its own origin, so a page from one chat's
+ * folder cannot read another's.
+ */
+export function chatHost(chat: string): string {
+  const hex = [...new TextEncoder().encode(chat)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  return hex.match(/.{1,60}/g)?.join('.') ?? ''
+}
+
+/** The chat a file address's host names, or null for a host that is not one (`task`, `avatar`...). */
+export function chatOfHost(host: string): string | null {
+  const hex = host.toLowerCase().replace(/\./g, '')
+  if (!hex || hex.length % 2 || !/^[0-9a-f]+$/.test(hex)) return null
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(hex.match(/../g)!.map((b) => parseInt(b, 16))))
+  } catch {
+    return null
+  }
+}
+
+/** A chat's folder id from its session key: a card's chat `<task>/chat:<id>` (its main chat `<task>/chat:main`), a
+ * repository chat `repo-chat:<id>`. */
 export function fileUrl(chat: string, path: string): string {
   const clean = path.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/')
-  return `${FILES_SCHEME}://${encodeURIComponent(chat)}/${clean}`
+  return `${FILES_SCHEME}://${chatHost(chat)}/${clean}`
 }
 
 /** File kinds a chat reply offers as tabs; anything else stays a plain path. */

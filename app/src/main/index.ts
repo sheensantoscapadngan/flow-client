@@ -12,6 +12,8 @@ import type { LanesPatch } from '../shared/lanes'
 import type { SavedLogin } from '../shared/test-logins'
 import type { ModelsPatch } from '../shared/models'
 import { installWebviewRules, LocalResolver, paneFavicon, Previews, registerPreviewIpc } from './preview'
+import { chatFileRequest, chatFileResponse, lockDownFiles } from './chat-files'
+import { FILES_PARTITION } from '../shared/pane-tabs'
 import { MachineResolvers } from './preview-ssh'
 import { SshManager } from './ssh'
 import { appCursorStore, Homes, machineSource, mergedSource } from './homes'
@@ -291,7 +293,8 @@ const FILE_PAGE_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src
 // Pictures only from GitHub's and the trackers' avatar hosts, so a page cannot make the app fetch anything else.
 const AVATAR_HOSTS = /^(avatars\.githubusercontent\.com|([a-z0-9-]+\.)*linear\.app|secure\.gravatar\.com)$/
 const avatars = new Map<string, Promise<{ type: string; bytes: ArrayBuffer } | null>>()
-async function avatar(u: string | null): Promise<Response> {
+/** A picture from the web, fetched once and kept: an https address `allowed` accepts, an image, at most `max` bytes. */
+async function webPicture(u: string | null, allowed: (url: URL) => boolean, max: number): Promise<Response> {
   let url: URL
   try {
     url = new URL(u ?? '')
@@ -299,7 +302,7 @@ async function avatar(u: string | null): Promise<Response> {
     return new Response('Not found', { status: 404 })
   }
   // Demo data and the tests never reach the network.
-  if (demo() || url.protocol !== 'https:' || !AVATAR_HOSTS.test(url.hostname)) return new Response('Not found', { status: 404 })
+  if (demo() || url.protocol !== 'https:' || !allowed(url)) return new Response('Not found', { status: 404 })
   if (!avatars.has(url.href)) {
     if (avatars.size > 500) avatars.clear()
     avatars.set(url.href, fetch(url.href, { signal: AbortSignal.timeout(10_000) }).then(async (r) => {
@@ -309,12 +312,18 @@ async function avatar(u: string | null): Promise<Response> {
         return null
       }
       const bytes = await r.arrayBuffer()
-      return bytes.byteLength <= 2_000_000 ? { type, bytes } : null
+      return bytes.byteLength <= max ? { type, bytes } : null
     }).catch(() => (avatars.delete(url.href), null)))
   }
   const hit = await avatars.get(url.href)
-  return hit ? new Response(hit.bytes, { headers: { 'Content-Type': hit.type, 'Cache-Control': 'max-age=86400' } }) : new Response('Not found', { status: 404 })
+  return hit ? new Response(hit.bytes, { headers: { 'Content-Type': hit.type, 'Cache-Control': 'max-age=86400', 'X-Content-Type-Options': 'nosniff' } })
+    : new Response('Not found', { status: 404 })
 }
+const avatar = (u: string | null) => webPicture(u, (url) => AVATAR_HOSTS.test(url.hostname), 2_000_000)
+// An image a chat's reply shows from the web, once the person asked to see it (components/ChatFiles.tsx): any https
+// host but this machine's and the local network's, so the window itself loads nothing from the web.
+const LOCAL_HOST = /^(localhost|.*\.localhost|[\d.]+|\[.*\])$/i
+const webImage = (u: string | null) => webPicture(u, (url) => !LOCAL_HOST.test(url.hostname), 10_000_000)
 
 app.whenReady().then(() => {
   // A packaged app takes its icon from the bundle (build/icon.icns); run from source, the Dock would show Electron's.
@@ -334,6 +343,12 @@ app.whenReady().then(() => {
     const url = new URL(req.url)
     // flow-file://avatar/?u=<https URL>: a person's picture from GitHub or a tracker, fetched once and kept.
     if (url.host === 'avatar') return avatar(url.searchParams.get('u'))
+    // flow-file://image/?u=<https URL>: a picture a chat's reply shows from the web, once the person asked for it.
+    if (url.host === 'image') return webImage(url.searchParams.get('u'))
+    // flow-file://<chat>/<path>: a picture in a chat's own folder, shown in its reply. The rest of the folder opens
+    // only in the pane's files profile (lockDownFiles).
+    const chatFile = chatFileRequest(req.url)
+    if (chatFile) return chatFileResponse(await ds(), chatFile, req.headers.get('range'), { images: true })
     // flow-file://favicon/<webview>?u=<icon>: a pane tab's icon (preview.ts).
     if (url.host === 'favicon') return paneFavicon(Number(url.pathname.slice(1)), url.searchParams.get('u') ?? '')
     // flow-file://record/<card>/<path>?repo=<repo>: a finished card's media, from the record's store.
@@ -348,6 +363,9 @@ app.whenReady().then(() => {
     if (url.host !== 'task' || !task || !rest.length || [task, ...rest].includes('..')) return new Response('Not found', { status: 404 })
     return readable(await (await ds()).file(task, rest.join('/'), req.headers.get('range')))
   })
+
+  // The pane's profile for what an agent made in a chat: that chat's folder only, nothing on this machine or network.
+  lockDownFiles(session.fromPartition(FILES_PARTITION), ds)
 
   ipcMain.handle('machine', (_e, fresh?: boolean) => machine(Boolean(fresh)))
 

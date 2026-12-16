@@ -902,6 +902,11 @@ build and review card, so the user never opens Chrome to try a change.
   the renderer never builds a URL.
 - Links that open a new window open as a new tab in the pane. Sign-in redirects to outside domains stay in
   the pane. `mailto:`, `tel:` and `sms:` go to the system; any other scheme (`file:`, `smb:`, an app's own) goes nowhere.
+- What a chat opens comes here too (section 37, "What a chat's agent makes"): a link in a reply, and a page, PDF
+  or Markdown file the agent made in the chat's own folder, each as a tab. A card's chats open them in the card's
+  pane; a repository chat, which has no card, in its own pane beside it (ChatPane). ⌘-click (Ctrl-click on Linux) on
+  a link opens it in the browser instead, and the link's hover text says so. The chat asks through one function,
+  `chat-open.ts` `openFromChat(chat, target)`, with a `PaneTarget` (shared/pane-tabs.ts).
 - One persistent session per repo and slot, so the user signs in once.
 
 **Starts on demand.** States on the pane, each in plain words:
@@ -2943,6 +2948,47 @@ since, or built), so a built idea is not offered again.
 ⋯ › Delete asks first in the app's own dialog and removes it for good; the cards it started stay in Build. ⌘K lists
 New chat and every open chat by its title or repositories.
 
+**What a chat's agent makes.** Each chat has a folder of its own for the files its agent makes for the person to look
+at (a page, a demo, a diagram, a chart, a PDF, a write-up), in Flow's data and outside every repository: a card's
+chats in the task folder's `chat-files/<id>/` (the main chat, its plan's and its discussion's conversation, in
+`chat-files/main/`), a repository chat in `.chats/<id>/files/`, so deleting the chat deletes them. On Done they stay
+with the transcripts. Every chat's agent, Claude or Codex, is told the folder on its session's first turn (and on the
+first turn after the folder was made): put what you make for the person there, not in the repository unless they ask
+for a file in it, and name each file by its full path. A chat that edits nothing still writes there: Claude keeps its
+file tools, which the guard holds to that folder (`FLOW_EDIT_ONLY`); Codex in such a chat stays in its read-only
+sandbox, and is not told. In the reply:
+- **Images inline.** An image in the reply's Markdown from the chat's folder (its full path, or a path relative to
+  the folder) shows in the reply at up to 360 px high; a click opens the media viewer. An image from the web waits
+  for a click ("Show the image from example.com"), since loading it would tell that server the reply was read, then
+  comes through the main process (`flow-file://image/`); the window itself still loads nothing from the web. One
+  that cannot be shown is its words.
+- **Links open beside the chat** as tabs in the pane (section 16), ⌘-click in the browser. A link to a file of the
+  folder opens that file's tab, or the viewer for a picture.
+- **The files under a reply.** The files the turn wrote, or named by their path, in the folder and of a kind that
+  opens (HTML, SVG, PDF, Markdown, PNG, JPEG, GIF, WebP) are chips under the reply, each with its name and an icon
+  for its kind: a picture opens the media viewer, paging through the turn's pictures; anything else opens a file tab.
+- **A repository chat's pane.** The Chat page has no card pane, so the open chat gets its own: the same resizable
+  split as a card's, which appears the first time the chat opens something, and a **Browser** toggle in the chat's
+  header from then on to hide and show it.
+
+**How a chat's file is served.** `flow-file://<chat>/<path>`, where `<chat>` is the chat's key (`<card>/chat:<id>`,
+`<card>/chat:main`, `repo-chat:<id>`) as lowercase hex in labels of up to 60 characters (`chatHost`; Chromium refuses
+a host with `/` or `:`, and a label much over 63), so each chat is its own origin. The main process asks the chat's
+machine for the bytes (`GET /api/tasks/<card>/chats/<id>/files/<path>`, `GET /api/chats/<id>/files/<path>`; a card on
+another machine through that machine's home, as its other files), and flow home answers only from that chat's folder:
+a relative path that climbs nowhere, to a regular file whose real path, any link followed, is still in the folder's.
+The pane's files profile (`FILES_PARTITION`) is the only one that serves a whole folder; the app's own window gets a
+folder's pictures and nothing else. Each file goes with its type; Markdown is rendered there as a page in Flow's look,
+light and dark, which runs nothing (micromark, raw HTML shown as text); a PDF opens in Chromium's viewer.
+- **A page's reach.** An HTML or SVG file is served with this policy: its own folder ('self', that chat alone), inline
+  scripts and eval, workers and its own frames, and scripts, styles, fonts and images from cdn.jsdelivr.net,
+  unpkg.com, cdnjs.cloudflare.com, esm.sh and Google Fonts; nothing else, for any request (fetch, image, form, socket).
+  So a page made to explain or demo something works as it normally would, with its libraries, and it cannot send
+  what it holds (it can hold what the agent read of private code) anywhere but those CDNs, nor reach Flow, the card's
+  app, another chat's files or the person's own. Beside the policy, the files profile refuses every request to this
+  machine or the local network and every `file:` address, whatever a page does (navigation included), and grants no
+  permission but full screen. The agent is told the same, so it puts a page's data and images in the folder.
+
 **Older engines.** Every chat route that answers 404 "no such endpoint" gives the app null: no Chat in the sidebar or
 ⌘K, no row on a card. Nothing errors.
 
@@ -2956,6 +3002,15 @@ the preload (`chats`, `repoChats`), demo `main/fixtures-chats.ts`. Tests: `app/t
 `chats-new-*.png` (New chat), `chats-ready-*.png` (the proposal), `chats-build-*.png` (Build this),
 `chats-building-*.png` (the chat after), `chats-delete-*.png`, `chats-card-*.png` (a card's second chat while
 planning) and `chats-card-after-approval-*.png`.
+
+A chat's files: `shared/chat-files.ts` (a chat's key, paths in its folder, the reply's images and links, the files a
+turn made), `shared/pane-tabs.ts` (`fileUrl`, `chatHost`), `components/ChatFiles.tsx` (images, links, chips),
+`renderer/src/chat-open.ts` (asking the pane), `main/chat-files.ts` (serving, types, Markdown, the policy, the files
+profile), `lib/flowchats.py` (`card_files`, `repo_files`, `chat_file`, `files_line`), `lib/flowhome.py` (the routes),
+`bin/flow` (`run_turn`'s `files`), `hooks/guard.py` (`FLOW_EDIT_ONLY`); demo `fixtures/chat-files/` with
+FLOW_APP_DEMO_FILES=1. Tests: `app/tests/unit/chat-files.test.ts`, `app/tests/e2e/chat-files.spec.mts`,
+`tests/chats_test.py`, `tests/unit_test.py` (guard). Shots: `docs/ux/chats-files-*.png` (a reply with its chart and
+its files).
 
 ## 38. Chats: more than one on a card, and about repositories before a card (engine)
 

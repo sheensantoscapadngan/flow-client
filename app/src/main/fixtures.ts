@@ -1384,6 +1384,14 @@ export class FixtureSource implements DataSource {
     return new Response(readFileSync(target), { headers: { 'Content-Type': type } })
   }
 
+  /** A file in a demo chat's own folder: fixtures/chat-files/<card>/<chat>/ or fixtures/chat-files/<repo chat id>/. */
+  async chatFile(name: string, chat: string, path: string) {
+    const root = join(this.dir, 'chat-files', chat === 'repo' ? name : join(name, chat))
+    const target = normalize(join(root, path))
+    if (!target.startsWith(root + '/') || !existsSync(target)) return new Response('Not found', { status: 404 })
+    return new Response(readFileSync(target))
+  }
+
   /** The repo's record: the store of finished cards (fixtures/record/repo.json) and every demo card's own. */
   async record(_repo: string | null, _q: string) {
     let repo = toRepoRecord(JSON.parse(readFileSync(join(this.dir, 'record', 'repo.json'), 'utf8')))

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invoice totals</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --text: #0a0a0a; --muted: #737373; --line: rgb(0 0 0 / 8%); --accent: #2563eb; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0a0a0a; --text: #f0f0f0; --muted: #acacac; --line: #ffffff12; --accent: #60a5fa; } }
+  body { margin: 0; padding: 32px 24px; background: var(--bg); color: var(--text); font: 14px/1.6 system-ui, sans-serif; }
+  main { max-width: 520px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p { color: var(--muted); margin: 0 0 20px; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.total td { font-weight: 600; border-bottom: 0; }
+  label { display: block; margin: 20px 0 6px; color: var(--muted); }
+  input { width: 100%; accent-color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Invoice ABC-123</h1>
+  <p>Lines, then the discount, then tax on what is left.</p>
+  <table id="steps"></table>
+  <label for="discount">Discount: <span id="pct">10</span>%</label>
+  <input id="discount" type="range" min="0" max="50" value="10">
+</main>
+<script>
+  const lines = [['Seats (3 × 40.00)', 120], ['Storage add-on', 25]]
+  const money = (n) => n.toFixed(2)
+  function draw() {
+    const pct = Number(document.getElementById('discount').value)
+    document.getElementById('pct').textContent = pct
+    const sum = lines.reduce((s, l) => s + l[1], 0)
+    const discount = sum * pct / 100
+    const tax = (sum - discount) * 0.18
+    const rows = [...lines, ['Discount', -discount], ['Tax (18%)', tax], ['Total', sum - discount + tax]]
+    document.getElementById('steps').innerHTML = rows
+      .map((r, i) => `<tr class="${i === rows.length - 1 ? 'total' : ''}"><td>${r[0]}</td><td>${money(r[1])}</td></tr>`).join('')
+  }
+  document.getElementById('discount').addEventListener('input', draw)
+  draw()
+</script>
+</body>
+</html>

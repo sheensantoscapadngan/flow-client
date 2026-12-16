@@ -4,7 +4,10 @@
 // read 4 files, ran 2 commands"), which opens to the calls; then the answer. Messages typed while Claude works wait
 // in a queue and go out in order; Stop (or Esc) interrupts the turn and the session goes on.
 import { Check, Copy, FileText, Map as MapIcon, RotateCcw, X } from 'lucide-react'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
+import { chatKey, turnFiles } from '../../../shared/chat-files'
+import { ChatFilesContext, FileChips, type ChatFilesValue } from './ChatFiles'
+import { MediaViewer, type Zoomed } from './Media'
 import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, workSummary, type Attachment, type ChatTurn, type Note, type Step } from '../../../shared/chat'
 import { chatTimeline, dividerText, type ChatSessionName, type TimelineEntry, type TimelineMarks } from '../../../shared/timeline'
 import type { StreamLine } from '../../../shared/types'
@@ -395,6 +398,10 @@ export function Chat({
   }, [task, session, draft, files])
   const [dragging, setDragging] = useState(false)
   const [viewing, setViewing] = useState<{ src: string; name: string } | null>(null)
+  // The chat's own folder of files: its replies' images, links and the files they made (components/ChatFiles.tsx).
+  const [zoom, setZoom] = useState<Zoomed | null>(null)
+  const chat = chatKey(task, session)
+  const chatFiles = useMemo<ChatFilesValue | null>(() => (chat ? { chat, view: setZoom } : null), [chat])
   const box = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
@@ -474,7 +481,7 @@ export function Chat({
     const el = root.current
     if (!el) return
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && busy && !viewing && el.contains(document.activeElement)) stop()
+      if (e.key === 'Escape' && busy && !viewing && !zoom && el.contains(document.activeElement)) stop()
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -497,6 +504,7 @@ export function Chat({
     : null
 
   return (
+    <ChatFilesContext.Provider value={chatFiles}>
     <div
       ref={root}
       className={cn('convo relative flex flex-col overflow-hidden', bare ? 'bare min-h-0 flex-1 bg-bg [--chat-bg:var(--bg)]' : 'rounded-[var(--radius)] border border-border bg-surface', className)}
@@ -613,7 +621,9 @@ export function Chat({
         </div>
       )}
       {viewing && <Lightbox {...viewing} onClose={() => setViewing(null)} />}
+      {zoom && <MediaViewer zoom={zoom} onClose={() => setZoom(null)} />}
     </div>
+    </ChatFilesContext.Provider>
   )
 }
 
@@ -666,10 +676,12 @@ const Turn = memo(function Turn({ t, task, links, onLink, last, onView, failure,
   const running = t.state === 'running'
   const showWork = work.length > 0 || (running && !answer.length)
   const failed = t.state === 'failed' && failure !== 'stale'
+  const chat = useContext(ChatFilesContext)?.chat ?? null
+  const made = useMemo(() => turnFiles(chat, t), [chat, t])
   return (
     <div className="flex flex-col gap-2" data-testid="turn" data-state={t.state}>
       {t.user && <UserMessage text={withoutPassage(t.user.text)} files={t.user.attachments} at={t.startedAt} task={task} onView={onView} />}
-      {(showWork || answer.length > 0 || t.notes.length > 0 || failed || t.state === 'stopped') && (
+      {(showWork || answer.length > 0 || made.length > 0 || t.notes.length > 0 || failed || t.state === 'stopped') && (
         <Message from="assistant">
           {showWork && <Work t={t} work={work} live={running && last} />}
           {answer.map((s) =>
@@ -679,6 +691,7 @@ const Turn = memo(function Turn({ t, task, links, onLink, last, onView, failure,
               </MessageContent>
             ) : null
           )}
+          <FileChips files={made} />
           {t.state === 'stopped' && !showWork && <p className="m-0 text-[12px] text-muted" data-testid="turn-stopped">Stopped</p>}
           {failed && <TurnError error={t.error} log={t.log} task={task} signin={t.signin} onRetry={failure === 'latest' && t.user && onRetry ? () => onRetry(t) : undefined} />}
           {t.notes.length > 0 && <Notes notes={t.notes} onLink={onLink} />}

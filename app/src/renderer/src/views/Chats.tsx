@@ -10,6 +10,9 @@ import { REPO_CHAT_EMPTY, repoLabel, sameBrief, turnProposal, type ChatBrief, ty
 import { couldnt } from '../../../shared/errors'
 import { flow, timeAgo } from '../api'
 import { Chat, useChatSession } from '../components/Chat'
+import { BrowserSplit, BrowserToggle, usePaneLayout } from '../components/BrowserPane'
+import { ChatPane } from '../components/ChatPane'
+import { useChatOpened } from '../chat-open'
 import { AddChatRepo, BuildSheet } from '../components/NewChat'
 import { ProposalIcon } from '../components/record/RecordDecision'
 import { Button } from '../ui/button'
@@ -134,6 +137,11 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   const [renaming, setRenaming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [busy, setBusy] = useState(false)
+  // Its own pane (design.md sections 16 and 37): beside the chat once the chat opens something there (a file Flow made,
+  // a link), resizable as a card's; the Browser toggle hides and shows it again.
+  const key = `repo-chat:${chat.id}`
+  const pane = usePaneLayout(key)
+  const opened = useChatOpened(key) > 0
   // A turn that ends: the list learns its title, its time, and what it proposes.
   const was = useRef(snap.running)
   useEffect(() => {
@@ -196,6 +204,7 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
             ))}
           </div>
         </div>
+        {opened && <BrowserToggle layout={pane.layout} onClick={pane.toggle} dot={null} />}
         {chat.closed ? (
           <Button variant="outline" size="sm" loading={busy} onClick={() => void set('reopen')} data-testid="repo-chat-reopen">Reopen</Button>
         ) : (
@@ -210,6 +219,9 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
           { label: 'Delete…', onSelect: () => setDeleting(true), testid: 'repo-chat-delete' }
         ]} />
       </div>
+      <div className="flex min-h-0 flex-1 flex-col">
+      <BrowserSplit layout={opened ? pane.layout : 'closed'} ratio={pane.ratio} onLayout={pane.set} pane={<ChatPane chat={key} />}>
+      <div className="flex h-full min-h-0 flex-col">
       <Chat task={chat.id} session="repo" bare autoFocus={!chat.turns && !chat.closed}
         closed={chat.closed ? 'This chat is closed. Reopen it to keep talking.' : undefined}
         empty={REPO_CHAT_EMPTY}
@@ -226,6 +238,9 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
             </div>
           </div>
         ) : undefined} />
+      </div>
+      </BrowserSplit>
+      </div>
       {sheet && (
         <BuildSheet chat={chat} brief={sheet.brief} onClose={() => setSheet(null)}
           onStart={(body) => {
@@ -239,7 +254,7 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
       )}
       {deleting && (
         <Confirm title="Delete this chat?" action="Delete" busy={busy} onConfirm={() => void remove()} onCancel={() => setDeleting(false)} testid="repo-chat-delete-confirm">
-          Its conversation is removed for good. {chat.cards.length ? 'The changes it started stay in Build.' : 'Close it instead to keep it under Closed.'}
+          Its conversation, and the files Flow made in it, are removed for good. {chat.cards.length ? 'The changes it started stay in Build.' : 'Close it instead to keep it under Closed.'}
         </Confirm>
       )}
     </section>

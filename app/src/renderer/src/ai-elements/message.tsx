@@ -1,11 +1,14 @@
 // Adapted from AI Elements (https://github.com/vercel/ai-elements, packages/elements/src/message.tsx),
 // Copyright 2023 Vercel, Inc., Apache-2.0 (see LICENSE in this folder). Changed: Flow's tokens; links open through
-// the app (web pages in the browser, `#flow/<panel>/<id>` in the card); only the code plugin; branches, tooltips
-// and the AI SDK message types are left out.
+// the app (web pages in the browser, `#flow/<panel>/<id>` in the card; in a chat, web pages and the chat's own files
+// beside it, and its images inline: components/ChatFiles.tsx); only the code plugin; branches, tooltips and the AI SDK
+// message types are left out.
 import { code } from '@streamdown/code'
-import { memo, type AnchorHTMLAttributes, type ComponentProps, type HTMLAttributes } from 'react'
+import { memo, useContext, type AnchorHTMLAttributes, type ComponentProps, type HTMLAttributes, type ImgHTMLAttributes } from 'react'
 import { Streamdown } from 'streamdown'
+import { chatMarkdown } from '../../../shared/chat-files'
 import { flow } from '../api'
+import { ChatFilesContext, ChatImage, chatLinkTitle, useChatLink } from '../components/ChatFiles'
 import { cn } from '../ui/cn'
 
 export const Message = ({ className, from, ...props }: HTMLAttributes<HTMLDivElement> & { from: 'user' | 'assistant' }) => (
@@ -52,12 +55,19 @@ export type LinkHandler = (panel: string, id: string) => void
 function link(onLink?: LinkHandler) {
   return function A({ href = '', children, className: _c, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) {
     delete (rest as { node?: unknown }).node
+    const chatLink = useChatLink()
     // Sanitising prefixes in-page anchors with "user-content-".
     const m = /^#(?:user-content-)?flow\/([\w-]+)\/(.+)$/.exec(href)
     if (m)
       return (
         <a href={href} className="flow-ref" data-testid="chat-ref" data-ref={decodeURIComponent(m[2])}
           onClick={(e) => (e.preventDefault(), onLink?.(m[1], decodeURIComponent(m[2])))}>
+          {children}
+        </a>
+      )
+    if (chatLink)
+      return (
+        <a href={href} {...rest} title={chatLinkTitle(href) ?? rest.title} data-testid="chat-link" onClick={(e) => (e.preventDefault(), chatLink(href, e))}>
           {children}
         </a>
       )
@@ -69,9 +79,15 @@ function link(onLink?: LinkHandler) {
   }
 }
 
+function Img({ src, alt }: ImgHTMLAttributes<HTMLImageElement> & { node?: unknown }) {
+  return <ChatImage src={typeof src === 'string' ? src : ''} alt={alt} />
+}
+
 /** Markdown that streams without flicker: an unfinished block is completed while it arrives. */
 export const MessageResponse = memo(
-  ({ className, children, streaming = false, onLink }: { className?: string; children: string; streaming?: boolean; onLink?: LinkHandler }) => (
+  ({ className, children, streaming = false, onLink }: { className?: string; children: string; streaming?: boolean; onLink?: LinkHandler }) => {
+    const chat = useContext(ChatFilesContext)?.chat ?? null
+    return (
     <Streamdown
       className={cn('md-stream min-w-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0', className)}
       mode={streaming ? 'streaming' : 'static'}
@@ -82,11 +98,12 @@ export const MessageResponse = memo(
       lineNumbers={false}
       controls={{ code: { copy: true, download: false }, table: { copy: true, download: false, fullscreen: false }, image: false }}
       linkSafety={{ enabled: false }}
-      components={{ a: link(onLink) }}
+      components={{ a: link(onLink), img: Img }}
     >
-      {children}
+      {chatMarkdown(children, chat)}
     </Streamdown>
-  ),
+    )
+  },
   (a, b) => a.children === b.children && a.streaming === b.streaming && a.onLink === b.onLink
 )
 MessageResponse.displayName = 'MessageResponse'

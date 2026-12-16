@@ -39,6 +39,31 @@ function readFile(id: string, path: string): StreamLine[] {
   ]
 }
 
+/** Where the demo's work folder is said to be, for the paths a demo reply names. */
+export const DEMO_WORK = '/fixture/work'
+
+type Made = { tool: 'Write'; path: string; content: string } | { tool: 'Bash'; command: string; description: string }
+
+/** A finished turn in which the agent made files in the chat's folder (a Write, a command), then answered. */
+function madeFiles(question: string, at: string, made: Made[], answer: string): StreamLine[] {
+  const id = `msg_seed_${msg++}`
+  return [
+    { type: 'flow', event: 'turn_start', at, text: question },
+    { type: 'stream_event', event: { type: 'message_start', message: { id } } },
+    ...made.flatMap((m, i): StreamLine[] => {
+      const tool = `toolu_${id}_${i}`
+      const input = m.tool === 'Write' ? { file_path: m.path, content: m.content } : { command: m.command, description: m.description }
+      return [
+        { type: 'assistant', message: { id: `${id}_${i}`, content: [{ type: 'tool_use', id: tool, name: m.tool, input }] } },
+        { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: tool, content: 'ok' }] } }
+      ]
+    }),
+    { type: 'assistant', message: { id: `${id}_a`, content: [{ type: 'text', text: answer }] } },
+    { type: 'result', subtype: 'success', duration_ms: 18400 },
+    { type: 'flow', event: 'turn_end', code: 0, at }
+  ]
+}
+
 interface RepoChatRec extends RepoChat {
   lines: StreamLine[]
   /** Proposals Not yet set aside: the next turn may propose again. */
@@ -81,6 +106,23 @@ export class DemoChats {
         ...exchange('Which billing pages show nothing at all when there is no data?', 'Three: invoices, payment methods and the usage chart. Invoices renders an empty table with its headers; the other two show a blank card. The API answers an empty list for each, so this is all in the app.', ago(60 * 26), 'src/billing/routes.ts'),
         ...exchange('Start with invoices, the others later.', 'Invoices first, then. Payment methods and usage can follow the same pattern once it is in.', ago(60 * 20))
       ]
+    })
+    // A chat whose agent made a page and a chart for the person, in the chat's own folder (fixtures/chat-files/).
+    // FLOW_APP_DEMO_FILES=1 only, so every other suite sees the demo's chats exactly as before.
+    const made = `${DEMO_WORK}/.chats/rc-5ee0a1/files`
+    if (process.env.FLOW_APP_DEMO_FILES === '1') this.repos.set('rc-5ee0a1', {
+      id: 'rc-5ee0a1', title: 'How do invoice totals add up?', repos: [APP], created: ago(12), updated: ago(4), turns: 1,
+      running: false, closed: false, dismissed: 0, proposal: null, cards: [],
+      lines: madeFiles('How do invoice totals add up? Show me.', ago(4), [
+        { tool: 'Write', path: `${made}/demo.html`, content: '<!doctype html>\n<title>Invoice totals</title>\n…' },
+        { tool: 'Bash', command: `python3 ${made}/chart.py`, description: 'Drew the chart' }
+      ], [
+        'Each invoice total is the sum of its lines, then the discount, then tax on what is left (`src/billing/totals.ts`).',
+        '',
+        `![Totals by month](${made}/chart.png)`,
+        '',
+        `I made a small page that walks through one invoice step by step: ${made}/demo.html. Number formatting follows [the number format guide](https://example.com/docs/number-format).`
+      ].join('\n'))
     })
     this.repos.set('rc-4c2e11', {
       id: 'rc-4c2e11', title: 'A weekly digest email?', repos: [API], created: ago(60 * 24 * 3), updated: ago(60 * 24 * 3), turns: 1,

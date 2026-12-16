@@ -843,6 +843,11 @@ export class ServiceSource implements DataSource {
       { headers: range ? { Range: range } : {} })
   }
 
+  chatFile(name: string, chat: string, path: string, range: string | null) {
+    const where = chat === 'repo' ? `/api/chats/${encodeURIComponent(name)}` : `${this.chatPath(name, chat)}`
+    return this.request(`${where}/files/${path.split('/').map(encodeURIComponent).join('/')}`, { headers: range ? { Range: range } : {} })
+  }
+
   async app(name: string): Promise<EngineSlot> {
     return this.json<EngineSlot>(`${this.t(name)}/app`)
   }

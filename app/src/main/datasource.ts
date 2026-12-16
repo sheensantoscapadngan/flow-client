@@ -150,6 +150,9 @@ export interface DataSource {
   relatedPr?(name: string, pr: string, onLine: (l: StreamLine) => void): Promise<void>
   /** A task file (screenshot, video, report) as an HTTP response, for the flow-file:// protocol. */
   file(name: string, path: string, range: string | null): Promise<Response>
+  /** A file in a chat's own folder (design.md section 37), as an HTTP response: `chat` is the card's chat (`main`,
+   * `c1`...) with `name` its card, or `repo` with `name` a repository chat's id. Absent where the engine cannot. */
+  chatFile?(name: string, chat: string, path: string, range: string | null): Promise<Response>
   /** The change, file by file, as `flow diff --json` lists it (shared/diff.ts reads it); with `since`, only what
    * changed after that commit (the one a reviewer last reviewed). */
   diff(name: string, since?: string | null): Promise<PatchEntry[]>
