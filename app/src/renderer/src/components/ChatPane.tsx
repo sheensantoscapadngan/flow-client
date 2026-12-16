@@ -6,7 +6,7 @@
 //
 // How it is asked to open something: `openInPane('repo-chat:<id>', target)` from BrowserPane.tsx, the same call a card
 // uses, keyed by the chat's folder key instead of a card's name (the chat side's `openFromChat` makes it):
-//   - a file: { kind: 'file', chat: 'repo-chat:<id>', path: 'out/report.html' } (a file always goes to the pane of the
+//   - a file: { kind: 'file', chat: 'repo-chat:<id>', path: 'pages/report.html' } (a file always goes to the pane of the
 //     chat that made it, whatever the first argument says: pane-model.ts paneFor);
 //   - a web address: { kind: 'url', url: 'https://example.com/docs' }.
 // A path in an app or a stack page means nothing here and is dropped. A request made before the pane is on screen

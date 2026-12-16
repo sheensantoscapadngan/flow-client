@@ -39,21 +39,8 @@ test.beforeAll(async () => {
   await app.evaluate(({ shell }) => {
     shell.openExternal = async () => {}
   })
-  // The chat files' own server and rules on the files profile (main/chat-files.ts): a stand-in here when this build
-  // has none, serving a little report and a diagram, refusing every permission and anything but the files.
-  await app.evaluate(({ session }, partition) => {
-    const s = session.fromPartition(partition)
-    if (s.protocol.isProtocolHandled('flow-file')) return
-    s.setPermissionRequestHandler((_wc, _p, done) => done(false))
-    s.setPermissionCheckHandler(() => false)
-    s.webRequest.onBeforeRequest((d, done) => done({ cancel: !/^(flow-file|data|blob|devtools|chrome-extension):/.test(d.url) }))
-    s.protocol.handle('flow-file', (req) => {
-      const path = new URL(req.url).pathname
-      if (path.endsWith('.svg'))
-        return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><rect width="200" height="80" fill="#4b7bec"/></svg>', { headers: { 'Content-Type': 'image/svg+xml' } })
-      return new Response('<!doctype html><title>Report</title><h1>Export report</h1><p>3 members exported.</p><a id=docs href="http://127.0.0.1:1/docs">Docs</a>', { headers: { 'Content-Type': 'text/html' } })
-    })
-  }, 'flow-files')
+  // A chat's files come from the demo's own folders (fixtures/chat-files/members-csv/c1/, fixtures/chat-files/rc-7f3a2c/),
+  // through the files profile's real server and rules (main/chat-files.ts).
   page = await app.firstWindow()
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900))
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -188,12 +175,12 @@ test('any address can be typed: it opens in the kept web profile with its full a
 
 test("a chat's file opens as a tab in the locked-down files profile, and offers itself again after \"+\"", async () => {
   await page.evaluate(([t]) => window.dispatchEvent(new CustomEvent('flow:open-in-pane', {
-    detail: { task: t, target: { kind: 'file', chat: `${t}/chat:c1`, path: 'out/report.html' } }
+    detail: { task: t, target: { kind: 'file', chat: `${t}/chat:c1`, path: 'pages/report.html' } }
   })), [TASK])
   const file = tab('report.html')
   await expect(file).toHaveAttribute('aria-selected', 'true')
   await expect(file).toHaveAttribute('data-kind', 'file')
-  await expect(address()).toHaveValue('out/report.html')
+  await expect(address()).toHaveValue('pages/report.html')
   await expect(address()).toHaveAttribute('readonly', '')
   await expect.poll(() => inView('flow-file://', 'document.title')).toBe('Report')
   expect((await views()).find((v) => v.url.startsWith('flow-file://'))?.partition).toBe('flow-files')
@@ -205,7 +192,7 @@ test("a chat's file opens as a tab in the locked-down files profile, and offers 
   // Opening it again switches to it; "+" offers it among the recent files.
   await tab('Acme').click()
   await page.evaluate(([t]) => window.dispatchEvent(new CustomEvent('flow:open-in-pane', {
-    detail: { task: 'anything', target: { kind: 'file', chat: `${t}/chat:c1`, path: 'out/report.html' } }
+    detail: { task: 'anything', target: { kind: 'file', chat: `${t}/chat:c1`, path: 'pages/report.html' } }
   })), [TASK])
   await expect(file).toHaveAttribute('aria-selected', 'true')
   await expect(tab('report.html')).toHaveCount(1)
