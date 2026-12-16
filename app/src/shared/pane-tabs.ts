@@ -22,6 +22,40 @@ export interface StackPage {
   count?: number
 }
 
+const KINDS: StackPageKind[] = ['app', 'mail', 'tool']
+
+function isPageUrl(url: string): boolean {
+  try {
+    return /^https?:$/.test(new URL(url).protocol)
+  } catch {
+    return false
+  }
+}
+
+/** The engine's `pages` (lib/flowstack.py Stack.pages; lib/flowmulti.py group_pages on a card across repositories),
+ * read tolerantly: an entry without an id, a name or an http address is left out, an unknown kind is a tool, and
+ * `count` is kept only on a mail page. */
+export function toStackPages(v: unknown): StackPage[] {
+  if (!Array.isArray(v)) return []
+  const seen = new Set<string>()
+  const out: StackPage[] = []
+  for (const raw of v) {
+    if (!raw || typeof raw !== 'object') continue
+    const r = raw as Record<string, unknown>
+    const id = typeof r.id === 'string' ? r.id.trim() : ''
+    const name = typeof r.name === 'string' ? r.name.trim() : ''
+    const url = typeof r.url === 'string' ? r.url : ''
+    if (!id || !name || !isPageUrl(url) || seen.has(id)) continue
+    seen.add(id)
+    const kind = KINDS.includes(r.kind as StackPageKind) ? (r.kind as StackPageKind) : 'tool'
+    const page: StackPage = { id, name, kind, url }
+    if (typeof r.repo === 'string' && r.repo) page.repo = r.repo
+    if (kind === 'mail' && typeof r.count === 'number' && Number.isFinite(r.count) && r.count >= 0) page.count = Math.floor(r.count)
+    out.push(page)
+  }
+  return out
+}
+
 /** A tab the pane is asked to open. */
 export type PaneTarget =
   /** One of the stack's pages, by its `StackPage.id`. */

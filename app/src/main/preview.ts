@@ -15,6 +15,7 @@ import { firstPage, linkTarget, paneMayHave, partitionFor, resolveAddress, toApp
 import type { LiveInput, LiveStatus, StreamLine } from '../shared/types'
 import { LiveBrowser } from './cdp'
 import { appSlot } from '../shared/multi'
+import { toStackPages } from '../shared/pane-tabs'
 import { demoApps } from './fixtures-multi'
 import { demoKind } from './fixtures-chat'
 import { parseKey } from './homes'
@@ -299,6 +300,28 @@ export class Previews {
     return r
   }
 
+  /**
+   * One of the stack's pages beyond the app (its admin, its mail inbox, a database admin; AppState.pages), by its id:
+   * the page's own URL, in the session of the app it belongs to (that repository's on a card across several). Resolving
+   * that app puts the page in reach: on this Mac it loads as it is; on another machine its port joins the ports the
+   * card's proxy reaches (preview-ssh.ts), as a mock's does. Null when the app isn't running or has no such page.
+   */
+  async page(task: string, id: string): Promise<Resolved | null> {
+    const find = (raw: EngineSlot | undefined) => toStackPages(raw?.pages).find((p) => p.id === id)
+    let raw = this.last.get(task)
+    if (!raw || !find(raw)) {
+      await this.state(task)
+      raw = this.last.get(task)
+    }
+    const page = find(raw)
+    if (!raw || !page) return null
+    const app = page.repo ? (appSlot(raw, page.repo) as EngineSlot | null) : raw
+    const r = app ? await this.resolver.resolve({ ...app, pages: [page] }) : null
+    if (!r) return null
+    trustSlot(r.partition, await this.trustOf(task))
+    return { url: page.url, partition: r.partition }
+  }
+
   /** A build card's app is the person's own; anything else, or a card that cannot be read, is treated as a PR's. */
   private async trustOf(task: string): Promise<PaneTrust> {
     const kind = await (await this.ds()).task(task).then((s) => s.task?.kind, () => null)
@@ -508,6 +531,7 @@ export function registerPreviewIpc(previews: Previews, streamed: Streamed) {
   ipcMain.handle('app-state', (_e, task: string) => previews.state(String(task)))
   const given = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
   ipcMain.handle('app-open', (_e, task: string, repo?: string) => previews.open(String(task), given(repo)))
+  ipcMain.handle('app-page', (_e, task: string, id: string) => previews.page(String(task), String(id ?? '')))
   ipcMain.handle('app-go', (_e, task: string, input: string, repo?: string) => previews.go(String(task), String(input ?? ''), given(repo)))
   ipcMain.handle('app-log', (_e, task: string) => previews.log(String(task)).catch((err: Error) => err.message))
   ipcMain.handle('app-action', (e, id: string, task: string, action: AppAction, slot?: number) =>

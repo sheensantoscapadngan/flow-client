@@ -23,6 +23,7 @@ import { connect, type Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { app, session, type WebContents } from 'electron'
 import { firstPage, partitionFor, type EngineSlot } from '../shared/browser'
+import { toStackPages } from '../shared/pane-tabs'
 import type { PreviewResolver, Resolved } from './preview'
 import type { MachineStatus, SshManager } from './ssh'
 
@@ -266,7 +267,7 @@ export class SshResolver implements PreviewResolver {
   readonly kind = 'ssh' as const
   private proxy: SlotProxy | null = null
   private proxied = new Set<string>()
-  /** The machine's ports the cards' apps use (web and API): the only ones the proxy reaches. */
+  /** The machine's ports the cards' apps use (web, API and their pages): the only ones the proxy reaches. */
   private mapped = new Set<number>()
   private onStatus = (s: MachineStatus) => s.host === this.machine && s.state === 'closed' && this.dispose()
   private closedHandlers: (() => void)[] = []
@@ -296,8 +297,9 @@ export class SshResolver implements PreviewResolver {
 
   async resolve(slot: EngineSlot): Promise<Resolved | null> {
     if (slot.state !== 'running' || !slot.url || !/^https?:\/\//.test(slot.url)) return null
-    // The app's own ports, forwarded first so the first page load does not wait on them.
-    for (const u of [slot.url, slot.api]) {
+    // The app's own ports, forwarded first so the first page load does not wait on them, then its pages' (a mail
+    // inbox, a database admin): each page's port joins the ports the proxy reaches, as a mock's does.
+    for (const u of [slot.url, slot.api, ...toStackPages(slot.pages).map((p) => p.url)]) {
       if (!u) continue
       const x = new URL(u)
       if (!isLoopback(x.hostname)) continue

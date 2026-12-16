@@ -295,6 +295,8 @@ const api = {
     /** The page to load and the webview's session, once the app runs; `repo`: that repository's app of a card across
      * several. */
     open: (task: string, repo?: string): Promise<{ url: string; partition: string } | null> => ipcRenderer.invoke('app-open', task, repo),
+    /** One of the stack's pages beyond the app (AppState.pages), by its id: its URL and the session it loads in. */
+    page: (task: string, id: string): Promise<{ url: string; partition: string } | null> => ipcRenderer.invoke('app-page', task, id),
     /** The URL for a path (or a pasted URL of the same app) typed in the address bar; null for anything else. */
     go: (task: string, input: string, repo?: string): Promise<string | null> => ipcRenderer.invoke('app-go', task, input, repo),
     log: (task: string): Promise<string> => ipcRenderer.invoke('app-log', task),

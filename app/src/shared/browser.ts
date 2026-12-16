@@ -4,6 +4,7 @@
 import { toAppTabs, type AppTab } from './multi'
 import type { TaskStatus } from './types'
 import type { Working } from './progress'
+import { toStackPages, type StackPage } from './pane-tabs'
 
 export type AppStateName = 'none' | 'no_setup' | 'starting' | 'running' | 'failed' | 'stopped' | 'busy'
 export type AppStep = 'building' | 'restoring' | 'starting' | 'waiting'
@@ -36,6 +37,9 @@ export interface AppState {
   kind: SoftwareKind
   /** The profile's few commands worth trying it with, for the terminal's suggestions. */
   tryCommands: string[]
+  /** The running stack's pages beyond the app (shared/pane-tabs.ts): its other web apps, the mail inbox, its tools.
+   * Each loads in the card's own session (main/preview.ts Previews.page); absent from an older flow. */
+  pages?: StackPage[]
 }
 
 export type SoftwareKind = 'web' | 'cli' | 'service' | 'agent' | 'job'
@@ -96,6 +100,8 @@ export interface EngineSlot {
   apps?: unknown[]
   /** The machine the card runs on (the fan-out's label); absent for this Mac. */
   machine?: string | null
+  /** A running slot's pages beyond the app (lib/flowstack.py Stack.pages), read by toStackPages. */
+  pages?: unknown[]
 }
 
 const STATES: AppStateName[] = ['none', 'no_setup', 'starting', 'running', 'failed', 'stopped', 'busy']
@@ -126,7 +132,8 @@ export function toAppState(raw: EngineSlot | null | undefined): AppState {
     stack: r.stack ?? null,
     kind: SOFTWARE_KINDS.includes(r.kind as SoftwareKind) ? (r.kind as SoftwareKind) : 'web',
     tryCommands: Array.isArray(r.try_commands) ? r.try_commands.filter((c): c is string => typeof c === 'string' && c.trim() !== '').slice(0, 12) : [],
-    ...(Array.isArray(r.apps) ? { apps: toAppTabs(r) } : {})
+    ...(Array.isArray(r.apps) ? { apps: toAppTabs(r) } : {}),
+    ...(Array.isArray(r.pages) ? { pages: toStackPages(r.pages) } : {})
   }
 }
 
