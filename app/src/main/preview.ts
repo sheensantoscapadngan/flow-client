@@ -18,6 +18,7 @@ import { appSlot } from '../shared/multi'
 import { toStackPages } from '../shared/pane-tabs'
 import { demoApps } from './fixtures-multi'
 import { demoKind } from './fixtures-chat'
+import { DemoPages } from './fixtures-pages'
 import { parseKey } from './homes'
 import { APP_STEPS, DemoSteps } from './fixtures-progress'
 import { toWorking } from '../shared/progress'
@@ -25,6 +26,8 @@ import type { DataSource } from './datasource'
 import { watchUnanswered } from './unanswered'
 import { appShortcut } from '../shared/shortcuts'
 import { osOf } from '../shared/platform'
+import { FILES_PARTITION, FILES_SCHEME, WEB_PARTITION } from '../shared/pane-tabs'
+import { fileOf } from '../shared/pane-model'
 
 export interface Resolved {
   /** What the webview loads first. */
@@ -87,6 +90,7 @@ export class DemoSlots {
   private base = ''
   private plan: Record<string, string>
   private logs = new Map<string, string>()
+  private pages = new DemoPages()
 
   constructor(private titles: () => Promise<{ name: string; title: string; kind: string }[]> = async () => []) {
     try {
@@ -143,7 +147,12 @@ export class DemoSlots {
     if (s.state === 'running' && !s.url) s.url = await this.serve()
     if (s.state === 'busy' && !s.holders?.length) s.holders = await this.holders(task)
     const apps = demoApps(task, s)
-    return apps ? { ...s, apps } : { ...s }
+    // The stack's other pages while it runs: an admin and a mail inbox, and on a card of one app the app itself by
+    // its own name, as a profile lists it (fixtures-pages.ts).
+    const pages = s.state === 'running' && s.url
+      ? [...(apps ? [] : [{ id: 'web', name: 'Acme', kind: 'app', url: s.url }]), ...(await this.pages.pages())]
+      : undefined
+    return { ...s, ...(apps ? { apps } : {}), ...(pages ? { pages } : {}) }
   }
 
   private async holders(task: string) {
@@ -215,6 +224,7 @@ export class DemoSlots {
 
   dispose() {
     this.server?.close()
+    this.pages.dispose()
   }
 }
 
@@ -437,8 +447,9 @@ function trustSlot(partition: string, trust: PaneTrust) {
 const trustOf = (ses: Session): PaneTrust => trusted.get(ses) ?? 'review'
 
 const guarded = new WeakSet<Session>()
-/** A slot's session (its webviews and their sign-in popups): the permissions paneMayHave allows for whose code it
- * serves, asked at the time, and no devices (the pane has no chooser for one either way). */
+/** A slot's session (its webviews and their sign-in popups), and the kept profile for typed addresses: the permissions
+ * paneMayHave allows for whose code it serves, asked at the time (a typed address is nobody's own, so strict), and no
+ * devices (the pane has no chooser for one either way). */
 function guardPermissions(ses: Session) {
   if (guarded.has(ses)) return
   guarded.add(ses)
@@ -448,23 +459,60 @@ function guardPermissions(ses: Session) {
   ses.setDevicePermissionHandler(() => false)
 }
 
-/** Every webview: no Node, no preload, only a slot's session; new-window links become tabs in the pane, a sign-in
- * popup keeps its opener in a small window, and other schemes go to the system or nowhere (linkTarget, by whose code
- * the slot serves). */
+/** Which of the pane's profiles a webview's session is. */
+type Profile = 'slot' | 'web' | 'files'
+function profileOf(ses: Session): Profile {
+  if (ses === session.fromPartition(FILES_PARTITION)) return 'files'
+  if (ses === session.fromPartition(WEB_PARTITION)) return 'web'
+  return 'slot'
+}
+
+/** The webview a partition and a first page may attach as: a slot's session with a web page, the kept web profile with
+ * a web page, or the files profile with a chat's file only. Anything else is refused. */
+export function attachable(partition: string | undefined, src: string | undefined): boolean {
+  const p = partition ?? ''
+  const at = src ?? ''
+  if (p === FILES_PARTITION) return at.startsWith(`${FILES_SCHEME}://`)
+  const web = /^https?:|^about:blank$/.test(at)
+  return web && (p === WEB_PARTITION || /^persist:slot-[\w.-]+$/.test(p))
+}
+
+/** Whether two addresses are files of the same chat. */
+const sameChat = (a: string, b: string) => {
+  const x = fileOf(a)
+  return x != null && x.chat === fileOf(b)?.chat
+}
+
+/** Every webview: no Node, no preload, and only the pane's profiles (attachable). In a slot's session or the web
+ * profile, new-window links become tabs in the pane, a sign-in popup keeps its opener in a small window, and other
+ * schemes go to the system or nowhere (linkTarget, by whose code the slot serves). A chat's file stays in its own
+ * chat's folder: a file of another chat or a web link from it opens as a tab of its own (a web tab in the web
+ * profile), never in place. */
 export function installWebviewRules() {
   app.on('web-contents-created', (_e, contents) => {
     contents.on('will-attach-webview', (event, prefs, params) => {
       delete prefs.preload
       prefs.nodeIntegration = false
+      prefs.nodeIntegrationInSubFrames = false
       prefs.contextIsolation = true
       prefs.sandbox = true
-      if (!/^persist:slot-[\w.-]+$/.test(params.partition ?? '') || !/^https?:|^about:blank$/.test(params.src ?? '')) event.preventDefault()
+      prefs.webSecurity = true
+      prefs.allowRunningInsecureContent = false
+      if (params.partition === FILES_PARTITION) {
+        // A PDF shows in Chromium's own viewer.
+        prefs.plugins = true
+        prefs.spellcheck = false
+      }
+      if (!attachable(params.partition, params.src)) event.preventDefault()
     })
     if (contents.getType() !== 'webview') return
-    // A page whose server is not answering yet reloads once it answers (main/unanswered.ts).
-    watchUnanswered(contents)
-    guardPermissions(contents.session)
+    const profile = profileOf(contents.session)
     const id = contents.id
+    // The files profile's own session rules (no permissions, no request but its chat's folder) are the chat files'
+    // (main/chat-files.ts lockDownFiles): a session takes one such handler.
+    if (profile !== 'files') guardPermissions(contents.session)
+    // A page whose server is not answering yet reloads once it answers (main/unanswered.ts): the stack's own pages.
+    if (profile === 'slot') watchUnanswered(contents)
     // Flow's own shortcuts reach Flow while the page has the keyboard (shared/shortcuts.ts).
     contents.on('before-input-event', (event, input) => {
       const key = appShortcut(input, osOf(process.platform))
@@ -474,6 +522,24 @@ export function installWebviewRules() {
     })
     contents.on('page-favicon-updated', (_e, icons) => favicons.set(id, icons))
     contents.once('destroyed', () => favicons.delete(id))
+    const newTab = (url: string) => contents.hostWebContents?.send('app-new-tab', { from: contents.id, url })
+    if (profile === 'files') {
+      const own = (url: string) => sameChat(url, contents.getURL())
+      contents.setWindowOpenHandler(({ url }) => {
+        if (own(url) || /^https?:/.test(url)) newTab(url)
+        else if (linkTarget(url, 'review') === 'system') void shell.openExternal(url)
+        return { action: 'deny' }
+      })
+      contents.on('will-navigate', (event, url) => {
+        if (own(url)) return
+        event.preventDefault()
+        if (/^https?:/.test(url)) newTab(url)
+        else if (linkTarget(url, 'review') === 'system') void shell.openExternal(url)
+      })
+      // A file redirects nowhere but to the files scheme (the protocol handler never sends it anywhere else).
+      contents.on('will-redirect', (event, url) => !url.startsWith(`${FILES_SCHEME}://`) && event.preventDefault())
+      return
+    }
     contents.setWindowOpenHandler(({ url, disposition }) => {
       const where = linkTarget(url, trustOf(contents.session))
       if (where === 'system') void shell.openExternal(url)
@@ -482,7 +548,7 @@ export function installWebviewRules() {
       if (disposition === 'new-window')
         return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 700, autoHideMenuBar: true,
           webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } } }
-      contents.hostWebContents?.send('app-new-tab', { from: contents.id, url })
+      newTab(url)
       return { action: 'deny' }
     })
     contents.on('will-navigate', (event, url) => {

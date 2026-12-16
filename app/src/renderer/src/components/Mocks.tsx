@@ -1,11 +1,12 @@
-// The browser pane's Mocks (design.md section 20): when the card's stack stands in for what the app talks to (an email
-// provider, a third-party API, AWS ...), a quiet "Mocks" in the toolbar. The email inbox opens as a tab, in the same
-// session; everything else is "What the app sent", one line per thing, each with "Add as evidence", which records an
-// observation (POST /api/evidence) with a screenshot: the email itself, or the line as the pane shows it.
-import { Boxes, Check, Inbox, ListChecks, Sparkles, X } from 'lucide-react'
+// What a card's mocks received (design.md section 20): when the card's stack stands in for what the app talks to (an
+// email provider, a third-party API, AWS ...), "What the app sent", one line per thing, each with "Add as evidence",
+// which records an observation (POST /api/evidence) with a screenshot: the email itself, or the line as the pane shows
+// it. Try it's pane for a job opens it (TryIt.tsx); the stack's mail inbox is a tab of the browser pane of its own
+// (PaneTabs.tsx), so the pane has no Mocks button.
+import { Check, Sparkles, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { couldnt } from '../../../shared/errors'
-import { countText, isInbox, itemKey, itemLine, itemPage, mockTitle, observedText, type MockItem, type MockReport } from '../../../shared/mocks'
+import { countText, itemKey, itemLine, itemPage, mockTitle, observedText, type MockItem, type MockReport } from '../../../shared/mocks'
 import type { EvidenceProposal } from '../../../shared/draft'
 import { evidenceRequest, type EvidenceResult } from '../../../shared/record'
 import { flow, timeAgo, useRepeat } from '../api'
@@ -13,7 +14,6 @@ import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { usePublished } from './record/store'
 import { useEscape } from '../ui/escape'
-import { useMenu } from '../ui/menu'
 
 export interface Mocks {
   list: MockReport[]
@@ -43,43 +43,6 @@ export function useMocks(task: string, on: boolean, repo?: string): Mocks {
   }, [on, refresh])
   const list = repo ? all.filter((m) => !m.repo || m.repo === repo) : all
   return { list, error, refresh }
-}
-
-const item = 'flex h-8 w-full cursor-default items-center gap-2 rounded-md px-2 text-left text-[13px] text-text outline-none hover:bg-hover focus-visible:bg-hover [&_svg]:size-3.5 [&_svg]:text-muted'
-
-/** "Mocks" in the pane's toolbar: the inbox, and what the app sent. */
-export function MocksButton({ task, mocks, wide, onInbox, onList }: { task: string; mocks: MockReport[]; wide: boolean; onInbox: (url: string) => void; onList: () => void }) {
-  const { open, setOpen, toggle, closeToButton, menu } = useMenu()
-  const inboxes = mocks.filter(isInbox)
-  const sent = mocks.reduce((n, m) => n + m.count, 0)
-  return (
-    <div {...menu} className="relative flex-none">
-      <Button variant="ghost" size="sm" onClick={toggle} aria-haspopup="menu" aria-expanded={open} title="Mocks" aria-label="Mocks" data-testid="mocks-button"
-        className={cn('text-muted', !wide && 'w-7 px-0')}>
-        <Boxes strokeWidth={1.75} />{wide && 'Mocks'}
-      </Button>
-      {open && (
-        <div role="menu" className="absolute top-8 right-0 z-30 w-56 rounded-xl border border-border-strong bg-surface p-1 shadow-lg" data-testid="mocks-menu">
-          {inboxes.map((m) => (
-            <button key={`${m.repo}-${m.name}`} type="button" role="menuitem" className={item} data-testid="mocks-inbox"
-              onClick={async () => {
-                setOpen(false)
-                // On another machine, the inbox's port joins the card's proxy first.
-                const r = await flow().app.mockOpen(task, m.inbox!, m.repo)
-                if (r.ok && r.value) onInbox(r.value.url)
-              }}>
-              <Inbox /><span className="flex-1">{inboxes.length > 1 ? `Inbox (${m.name})` : 'Email inbox'}</span>
-              {m.count > 0 && <span className="text-[12px] text-muted">{m.count}</span>}
-            </button>
-          ))}
-          <button type="button" role="menuitem" className={item} data-testid="mocks-sent" onClick={() => (closeToButton(), onList())}>
-            <ListChecks /><span className="flex-1">What it sent</span>
-            {sent > 0 && <span className="text-[12px] text-muted">{sent}</span>}
-          </button>
-        </div>
-      )}
-    </div>
-  )
 }
 
 /** What the app sent, by mock, over the page's foot; asked again every few seconds while open. */

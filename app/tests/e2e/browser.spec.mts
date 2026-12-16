@@ -175,12 +175,19 @@ test('the address bar takes a path; back and forward work', async () => {
   await expect(address).toHaveValue('/')
   await pane().getByRole('button', { name: 'Forward' }).click()
   await expect(address).toHaveValue('/settings/members')
-  // A URL of another site is not this app: nothing happens.
-  await address.click()
-  await address.fill('https://example.com/')
-  await address.press('Enter')
-  await expect(address).toHaveValue('/settings/members')
   await shot('browser-path')
+  // A URL of another site is not this app: it opens in a tab of its own, with its full address, and the app's tab keeps
+  // its page.
+  await address.click()
+  await address.fill('http://127.0.0.1:9/elsewhere')
+  await address.press('Enter')
+  const web = pane().locator('[data-testid=pane-tab][data-kind=web]')
+  await expect(web).toHaveCount(1)
+  await expect(web).toHaveAttribute('aria-selected', 'true')
+  await expect(address).toHaveValue('http://127.0.0.1:9/elsewhere')
+  await web.getByTestId('close-tab').click()
+  await expect(web).toHaveCount(0)
+  await expect(address).toHaveValue('/settings/members')
 })
 
 test('a page whose server is still starting says so, and reloads by itself once it answers', async () => {
@@ -202,16 +209,20 @@ test('new-window links open as tabs, outside sign-ins stay in the pane, mailto g
   await expect(pane().getByTestId('address')).toHaveValue('/')
   await expect.poll(async () => inPage('document.title')).toBe('Projects')
   await inPage("document.getElementById('newtab').click()")
-  await expect(pane().getByTestId('browser-tab')).toHaveCount(2)
+  // The one strip: the app, the stack's pages, and the new window's page after them, shown.
+  const tabs = pane().getByTestId('pane-tab')
+  await expect(tabs).toHaveCount(4)
+  await expect(tabs.nth(3)).toHaveAttribute('aria-selected', 'true')
   await expect(pane().getByTestId('address')).toHaveValue('/help')
-  // Each tab shows its page's icon, which the app fetches for the window (it loads no image from a local server).
-  await expect(pane().getByTestId('browser-tab').locator('img')).toHaveCount(2)
-  for (const icon of await pane().getByTestId('browser-tab').locator('img').all()) {
+  // A web page's tab shows its page's icon, which the app fetches for the window (it loads no image from a local
+  // server); the app's and the pages' tabs show what they are.
+  await expect(tabs.locator('img')).toHaveCount(1)
+  for (const icon of await tabs.locator('img').all()) {
     await expect(icon).toHaveAttribute('src', /^flow-file:\/\/favicon\/\d+\?u=/)
     await expect.poll(() => icon.evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth)).toBe(1)
   }
   await shot('browser-tabs')
-  await pane().getByTestId('browser-tab').first().click()
+  await tabs.first().click()
   await expect(pane().getByTestId('address')).toHaveValue('/')
   await inPage("document.getElementById('mail').click()")
   await expect.poll(async () => app.evaluate(() => (globalThis as { __opened?: string[] }).__opened)).toContain('mailto:help@example.com')
@@ -224,9 +235,9 @@ test('new-window links open as tabs, outside sign-ins stay in the pane, mailto g
   await expect(pane().getByTestId('address-outside')).toHaveText('127.0.0.1')
   await expect(pane().getByTestId('address')).toHaveValue('/signed-in')
   // Close the extra tab again.
-  await pane().getByTestId('browser-tab').nth(1).hover()
-  await pane().getByTestId('browser-tab').nth(1).getByRole('button', { name: 'Close tab' }).click()
-  await expect(pane().getByTestId('browser-tab')).toHaveCount(0)
+  await tabs.nth(3).hover()
+  await tabs.nth(3).getByTestId('close-tab').click()
+  await expect(tabs).toHaveCount(3)
 })
 
 test('the menu holds Copy link, Open in browser and Developer tools, and nothing else', async () => {

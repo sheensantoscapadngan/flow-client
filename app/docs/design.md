@@ -883,7 +883,7 @@ build and review card, so the user never opens Chrome to try a change.
   card, except the pane alone: a card left that way opens with the pane beside it, so the card itself always shows.
   While the pane covers the card, the card's title in the top bar brings it back.
 - The pane's toolbar has **Fill the window** / **Back beside the card** in sight, and no Mocks:
-  what the app's own stand-ins catch is a page like any other. Developer tools open in their own 960 by 640 window
+  what the app's own stand-ins catch is a page like any other (the mail inbox is a tab of its own, below). Developer tools open in their own 960 by 640 window
   over Flow, a child window, so macOS never makes it a full-screen space.
 - A Mac whose container app is installed but stopped is set up: the boards show, with "Docker Desktop isn't running"
   and Start; setup is asked again on each visit to a board and every 8 s while something is missing.
@@ -908,6 +908,54 @@ build and review card, so the user never opens Chrome to try a change.
   a link opens it in the browser instead, and the link's hover text says so. The chat asks through one function,
   `chat-open.ts` `openFromChat(chat, target)`, with a `PaneTarget` (shared/pane-tabs.ts).
 - One persistent session per repo and slot, so the user signs in once.
+
+**Tabs: never leave Flow.** One strip of tabs sits over the toolbar whenever the pane shows a page (and always on a
+card across repositories), with **+** at its end. It replaces the per-repository app row and the old strip that only
+appeared once a page opened a new window.
+- The first tab is the card's app, named as the stack names it (its page of the `app` kind at the app's address, else
+  the app's label, else "App"), with a window icon. A card across repositories has a tab per app, each with its state
+  dot (section 20). A card whose software is not a web UI keeps Try it's own pane (section 26); once a file or a page
+  opens beside it, Try it's pane is its first tab, named Terminal, Run log or Output.
+- The stack's other pages follow by name, from the slot status's `pages` (`shared/pane-tabs.ts` StackPage): a window
+  for an app, an envelope for mail, a wrench for a tool. Ports and hosts never show. They load the first time they are
+  shown, in the app's own session (the main process resolves each page's address as it does the app's, through the
+  card's machine), show their path only, and stay while the stack runs; they cannot be closed.
+- The mail tab shows a quiet count of the mail that arrived since the person last looked at it (the page's `count`
+  less what was there when its tab last showed, kept per card and page in `flow.pane.mail.<card>.<page>`). Showing the
+  tab clears it, and the inbox reloads if new mail came.
+- A link that opens a new window opens a tab after them: in the session of the page it came from, its path shown
+  against that page; a link from the app to one of the stack's pages opens that page's tab.
+- **+** opens "New tab" with the address bar focused. Below it, Flow suggests the card's app and pages ("This change")
+  and the files Flow made in this card's chats lately ("Recent files"); typing narrows them, ↑ ↓ and Enter pick one,
+  and Enter on words that are not an address opens the first. Any address can be typed: it opens in the kept web
+  profile (`persist:flow-web`, apart from the app's test sign-ins) and shows its full address; Flow is not a search
+  box. Typing one of the stack's own addresses (the app's, or a page's) opens that named tab at that path, wherever it
+  is typed. Opening something already open switches to it. In an app's or a page's tab a bare path stays in that tab.
+- A chat's file (HTML, SVG, PDF, Markdown that Flow made in a chat, section 37) opens as a tab with a file icon and
+  its name, its path read-only in the address bar, in the locked-down files profile (`flow-files`): no Node, no
+  preload, sandboxed, Chromium's PDF viewer, nothing kept, and (main/chat-files.ts) no permission and no request but
+  its own chat's folder. A link to another of the chat's files opens it as a file tab; a web link opens as a web tab,
+  never in the files profile. Images open in the media viewer over the chat instead.
+- Opened from elsewhere with `openInPane(task, target)`: `{kind: 'page', id}`, `{kind: 'file', chat, path}` (always the
+  pane of the chat that made it) or `{kind: 'url', url}`. The older `openInPane(task, path)` still opens the app at a
+  path. A path or a page starts the app first when it is not running; a file or an address opens at once.
+- ⋯ holds Copy link and Open in browser for a web page, and Developer tools; a file has no link to copy.
+
+**A repository chat's pane** (`components/ChatPane.tsx`, section 37). The same pane beside a chat that has no card:
+no app and no pages, only files and addresses, from `openInPane('repo-chat:<id>', target)`. It sits in the chat's own
+split (BrowserSplit with the chat's `usePaneLayout`), so it resizes, fills the window and becomes a sheet below
+1200 px as the card's pane does; the pane and the split share one layout. It shows nothing until something opens and
+closes with its last tab (or ×). Its tabs are kept while it is hidden, so the chat's Browser toggle hides and shows it
+as it was. "+" offers that chat's recent files.
+
+Code: `shared/pane-tabs.ts` (the contract), `shared/pane-model.ts` (routing a typed address, "+"'s suggestions, the
+mail count, which tab shows after one closes), `components/PaneTabs.tsx` (the strip, the new tab, the webview, the
+address field), `components/BrowserPane.tsx`, `components/ChatPane.tsx`, main `preview.ts` (`attachable` and the
+profiles' rules, `Previews.page`), demo `main/fixtures-pages.ts` (an Admin and a Mail inbox with two emails). Tests:
+`app/tests/unit/pane-model.test.ts`, `app/tests/e2e/pane-tabs.spec.mts`. Shots, light and dark:
+`docs/ux/pane-tabs-strip-*.png` (the strip), `pane-tabs-mail-*.png` (an email in the inbox's tab),
+`pane-tabs-new-*.png` ("+"), `pane-tabs-file-*.png` (a chat's file) and `pane-tabs-chat-*.png` (a repository chat's
+pane).
 
 **Starts on demand.** States on the pane, each in plain words:
 - **Not running:** one button, "Start app". The pane shows the steps as they stream: building, restoring data,
@@ -982,8 +1030,8 @@ card finishes or the user stops it.
   whenever the state changes.
 
 **App work.**
-- The browser pane: one component, both drivers, path-only address bar, tabs, the states above, and Comment on
-  this screen.
+- The browser pane: one component, both drivers, path-only address bar (the full address for a typed one), one
+  strip of tabs, the states above, and Comment on this screen.
 - The preview resolver (local now).
 - The ⌘B split on cards.
 

@@ -3,20 +3,30 @@
 // Take over. It starts the app on demand and says every state in plain words. Ports, hosts and slot numbers never
 // show: the main process hands over the URL, and the address bar shows the path.
 import {
-  Camera, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Loader2, Maximize2, Minimize2, MoreHorizontal, PanelRight,
-  Play, RotateCw, SquareTerminal, X
+  Camera, Check, ChevronLeft, ChevronRight, Copy, Loader2, Maximize2, Minimize2, PanelRight, Play, RotateCw, X
 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  claudeDriving, displayAddress, dragTo, elapsed, fitPath, readMemory, stopNote, SHEET_BELOW, stepRows, toggleDot, toggleLayout,
+  claudeDriving, displayAddress, dragTo, elapsed, readMemory, stopNote, SHEET_BELOW, stepRows, toggleDot, toggleLayout,
   type AppLine, type AppState, type PaneLayout, type PaneMemory
 } from '../../../shared/browser'
+import type { PaneTarget, StackPage } from '../../../shared/pane-tabs'
+import {
+  appName, fileName, fullAddress, pageAt, pageTabs, paneFor, pathOf, routeTyped, suggest, targetKey, toRequest, webName,
+  type OpenDetail, type PaneRequest, type Route, type Suggestion
+} from '../../../shared/pane-model'
 import type { LiveFrame, LiveStatus, TaskStatus } from '../../../shared/types'
-import { faviconUrl, flow } from '../api'
+import { TRY_TITLE } from '../../../shared/tryit'
+import { flow } from '../api'
 import { startPoll, windowShown } from '../../../shared/poll'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
-import { AppTabs, useAppTabs } from './AppTabs'
+import type { Tone } from '../ui/badge'
+import { useAppTabs } from './AppTabs'
+import {
+  AddressField, IconButton, makeTab, newWindowFrom, NewTabPage, Overflow, recentFiles, TabStrip, tabKey, useTabs, useUnseenMail,
+  WebTab, type StripTab, type Tab
+} from './PaneTabs'
 import { NoStack, StackSetup, useStackSetupOpen } from './StackSetup'
 import { useEscape } from '../ui/escape'
 import { ProgressBar } from './Progress'
@@ -46,66 +56,114 @@ function recall(task: string): PaneMemory {
   }
 }
 
-// ------------------------------------------------------------------------------------------------ open a path from elsewhere
+// ------------------------------------------------------------------------------------------------ open a tab from elsewhere
 
 const OPEN_EVENT = 'flow:open-in-pane'
-type OpenDetail = { task: string; path: string }
-const requests = new Map<string, { path: string; n: number }>()
+interface Pending {
+  req: PaneRequest
+  n: number
+}
+/** What each pane (a card's name, or a repository chat's folder key) is asked to open, oldest first. A path or a page
+ * waits for the app; only the latest of those is kept. */
+const requests = new Map<string, Pending[]>()
 let requestCount = 0
+const waits = (r: PaneRequest) => r.kind === 'path' || r.kind === 'page'
 // Registered at load, so it runs before any pane's listener: the panes read what this wrote.
 window.addEventListener(OPEN_EVENT, (e) => {
-  const { task, path } = (e as CustomEvent<OpenDetail>).detail
-  requests.set(task, { path, n: ++requestCount })
+  const d = (e as CustomEvent<OpenDetail>).detail
+  const req = toRequest(d)
+  const key = paneFor(d.task, req)
+  const list = (requests.get(key) ?? []).filter((p) => !(waits(req) && waits(p.req)))
+  requests.set(key, [...list, { req, n: ++requestCount }])
 })
 
-function onRequest(l: (task: string) => void) {
-  const h = (e: Event) => l((e as CustomEvent<OpenDetail>).detail.task)
+export function onRequest(l: (pane: string) => void) {
+  const h = (e: Event) => {
+    const d = (e as CustomEvent<OpenDetail>).detail
+    l(paneFor(d.task, toRequest(d)))
+  }
   window.addEventListener(OPEN_EVENT, h)
   return () => window.removeEventListener(OPEN_EVENT, h)
 }
 
 /**
- * Opens `path` (a path in the card's app, like "/settings/members") in the card's browser pane, for anything else on
- * the card, such as the walkthrough's "Open in the app". The pane opens beside the card (full width when both do not
- * fit), the app starts if it is not running (a review runs its PR), and the page loads once the app is up. While
- * Claude is using the app, the path waits until Claude finishes.
+ * Opens something in a pane, for anything else in Flow. `openInPane(task, path)` (a path in the card's app, like
+ * "/settings/members"; "" for the app from its start, as Try it) is the older form and still works, such as the
+ * walkthrough's "Open in the app". `openInPane(task, target)` opens a PaneTarget: one of the stack's pages, a chat's
+ * file (always in the pane of the chat that made it: a card's for a card's chat, the chat's own ChatPane for a
+ * repository chat), or a web address. For a repository chat's own pane, `task` is the chat's folder key
+ * (`repo-chat:<id>`, ChatPane.tsx). The pane opens beside the card (full width when both do not fit); the app starts
+ * for a path or a page if it is not running (a review runs its PR), and the page loads once the app is up. While
+ * Claude is using the app, a path waits until Claude finishes.
  */
-export function openInPane(task: string, path: string) {
-  window.dispatchEvent(new CustomEvent<OpenDetail>(OPEN_EVENT, { detail: { task, path } }))
+export function openInPane(task: string, target: string | PaneTarget) {
+  const detail: OpenDetail = typeof target === 'string' ? { task, path: target } : { task, target }
+  window.dispatchEvent(new CustomEvent<OpenDetail>(OPEN_EVENT, { detail }))
 }
 
-/** The path waiting to open in this card's pane, and a way to say it opened. */
-function useOpenRequest(task: string): [{ path: string; n: number } | null, () => void] {
-  const [path, setPath] = useState<{ path: string; n: number } | null>(() => requests.get(task) ?? null)
+/** What waits to open in this pane, and a way to say one opened. */
+export function useOpenRequests(pane: string): [Pending[], (n: number) => void] {
+  const [list, setList] = useState<Pending[]>(() => requests.get(pane) ?? [])
   useEffect(() => {
-    setPath(requests.get(task) ?? null)
-    return onRequest((t) => t === task && setPath(requests.get(task) ?? null))
-  }, [task])
-  const done = useCallback(() => {
-    requests.delete(task)
-    setPath(null)
-  }, [task])
-  return [path, done]
+    setList(requests.get(pane) ?? [])
+    return onRequest((k) => k === pane && setList(requests.get(pane) ?? []))
+  }, [pane])
+  const done = useCallback((n: number) => {
+    const left = (requests.get(pane) ?? []).filter((p) => p.n !== n)
+    if (left.length) requests.set(pane, left)
+    else requests.delete(pane)
+    setList(left)
+  }, [pane])
+  return [list, done]
 }
 
-/** Remembers the layout; closing the pane drops a page still waiting to open in it, so it does not open again. */
+/** Remembers the layout; closing the pane drops what still waits to open in it, so it does not open again. */
 function keep(task: string, m: PaneMemory) {
   remember(task, m)
   if (m.layout === 'closed') requests.delete(task)
 }
 
+// One layout per pane while it is on screen, shared by everything that shows or changes it (the card or chat around
+// the pane, and the pane's own Fill the window and close), so they never disagree.
+const layouts = new Map<string, PaneMemory>()
+const layoutSubs = new Map<string, Set<() => void>>()
+const layoutOf = (task: string) => layouts.get(task) ?? (layouts.set(task, recall(task)), layouts.get(task)!)
+function changeLayout(task: string, update: (m: PaneMemory) => PaneMemory) {
+  const was = layoutOf(task)
+  const next = update(was)
+  if (next === was) return
+  layouts.set(task, next)
+  layoutSubs.get(task)?.forEach((l) => l())
+}
+
+/** A pane's layout and a way to change it, without the keys and requests usePaneLayout also answers: for the pane
+ * itself (ChatPane's Fill the window, and closing with its last tab). */
+export function usePaneMemory(task: string) {
+  const mem = useSyncExternalStore(
+    useCallback((l: () => void) => {
+      const subs = layoutSubs.get(task) ?? (layoutSubs.set(task, new Set()), layoutSubs.get(task)!)
+      subs.add(l)
+      return () => {
+        subs.delete(l)
+        // Out of sight: the next look reads what was remembered (readMemory), so a card left with the pane alone
+        // comes back with the pane beside it.
+        if (!subs.size) layouts.delete(task)
+      }
+    }, [task]),
+    () => layoutOf(task)
+  )
+  const setMem = useCallback((update: (m: PaneMemory) => PaneMemory) => changeLayout(task, update), [task])
+  const set = useCallback((patch: Partial<PaneMemory>) => setMem((m) => {
+    const next = { ...m, ...patch }
+    keep(task, next)
+    return next
+  }), [setMem])
+  return { mem, setMem, set, layout: mem.layout, ratio: mem.ratio }
+}
+
 /** The card's pane layout, remembered per card. ⌘T and ⌘B are the top bar's (TryIt.tsx TryItButton): open or close. */
 export function usePaneLayout(task: string) {
-  const [mem, setMem] = useState<PaneMemory>(() => recall(task))
-  const set = useCallback(
-    (patch: Partial<PaneMemory>) =>
-      setMem((m) => {
-        const next = { ...m, ...patch }
-        keep(task, next)
-        return next
-      }),
-    [task]
-  )
+  const { mem, setMem, set } = usePaneMemory(task)
   const cycle = useCallback(() => setMem((m) => {
     const next = { ...m, layout: toggleLayout(m.layout, window.innerWidth) }
     keep(task, next)
@@ -122,7 +180,7 @@ export function usePaneLayout(task: string) {
         return next
       })
     }
-    if (requests.has(task)) l(task)
+    if (requests.get(task)?.length) l(task)
     return onRequest(l)
   }, [task])
   // Esc: the sheet closes; the full pane goes back beside the card. The bottom layer: anything opened over the card
@@ -303,36 +361,6 @@ export function useAppState(task: string, every = 2500) {
 
 // ------------------------------------------------------------------------------------------------ the pane
 
-type WebviewEl = HTMLElement & {
-  reload(): void
-  goBack(): void
-  goForward(): void
-  canGoBack(): boolean
-  canGoForward(): boolean
-  loadURL(url: string): Promise<void>
-  getURL(): string
-  getTitle(): string
-  getWebContentsId(): number
-  executeJavaScript(code: string): Promise<unknown>
-}
-
-interface Tab {
-  id: number
-  src: string
-  url: string
-  title: string
-  favicon: string | null
-  back: boolean
-  forward: boolean
-  wc: number | null
-  failed: string | null
-  /** A URL to load. The tab loads it once its webview is ready; loadURL before dom-ready throws and is lost. */
-  next?: { url: string; n: number }
-}
-
-let tabIds = 1
-let loads = 0
-
 export interface PaneProps {
   task: string
   kind: 'build' | 'review'
@@ -348,17 +376,17 @@ export interface PaneProps {
   onLayout?: (layout: PaneLayout) => void
 }
 
+const RESET: Partial<Tab> = { src: null, partition: null, base: null, url: '', wc: null, title: '', favicon: null, back: false, forward: false, failed: null, next: undefined }
+
 export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: appState, overlay, layout, onLayout }: PaneProps) {
   const { app, busy, act } = appState
   const asSheet = useSheet()
-  // A card across repositories: a tab per app, and the pages are the chosen one's (`repo`; undefined for one app).
-  const { apps: appTabs, current: appTab, repo, pick } = useAppTabs(task, app)
+  // A card across repositories: an app tab per repository's app (none of this for a card of one).
+  const { apps: appTabs } = useAppTabs(task, app)
+  const ops = useTabs(task)
+  const { tabs, setTabs, active, setActive, tab, views, view, patch, close, load } = ops
   const [agent, setAgent] = useState(false)
   const [taken, setTaken] = useState(false)
-  const [open, setOpen] = useState<{ url: string; partition: string } | null>(null)
-  const [tabs, setTabs] = useState<Tab[]>([])
-  const [active, setActive] = useState<number | null>(null)
-  const views = useRef(new Map<number, WebviewEl>())
   const [logOpen, setLogOpen] = useState(false)
   const [flash, setFlash] = useState(false)
   const [note, setNote] = useState<{ text: string; ok: boolean; testid: string } | null>(null)
@@ -390,6 +418,78 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   }, [testing, task])
   const driving = claudeDriving(status, agent)
 
+  // ---------------------------------------------------------------------------------------------- the pane's own tabs
+  // One app tab per app (a card across repositories has several), then the stack's pages, then whatever opened.
+  const readyOf = (repo: string | undefined) => (appTabs.length ? appTabs.find((a) => a.repo === repo)?.ready ?? false : app?.ready ?? false)
+  const anyReady = appTabs.length ? appTabs.some((a) => a.ready) : (app?.ready ?? false)
+  // A state line without the pages (a start's own lines) keeps the ones known while the stack runs.
+  const known = useRef<StackPage[]>([])
+  if (!anyReady) known.current = []
+  else if (app?.pages) known.current = app.pages
+  const pages = known.current
+  const appTabsNow = tabs.filter((t) => t.kind === 'app')
+  const shownPages = pageTabs(pages, appTabsNow.map((t) => t.base))
+  const repos: (string | undefined)[] = appTabs.length ? appTabs.map((a) => a.repo) : [undefined]
+  const fixed = [...repos.map((r) => `app:${r ?? ''}`), ...shownPages.map((p) => `page:${p.id}`)].join('\n')
+  useEffect(() => {
+    setTabs((ts) => {
+      const own = fixed.split('\n').map((key) => ts.find((t) => tabKey(t) === key)
+        ?? (key.startsWith('app:') ? makeTab('app', { repo: key.slice(4) || undefined }) : makeTab('page', { page: key.slice(5) })))
+      const next = [...own, ...ts.filter((t) => t.kind !== 'app' && t.kind !== 'page')]
+      return next.length === ts.length && next.every((t, i) => t === ts[i]) ? ts : next
+    })
+  }, [fixed, setTabs])
+  // The shown tab is always one there is: the first app's, when it closed or was never chosen.
+  useEffect(() => {
+    if (!tabs.length) return
+    if (active == null || !tabs.some((t) => t.id === active)) setActive(tabs[0].id)
+  }, [tabs, active, setActive])
+  // The app tab Flow's paths go to: the one shown last (the primary app's at first).
+  const lastApp = useRef<number | null>(null)
+  if (tab?.kind === 'app') lastApp.current = tab.id
+  const primary = appTabs.find((a) => a.primary)?.repo
+  const appTab = appTabsNow.find((t) => t.id === lastApp.current) ?? appTabsNow.find((t) => t.repo === primary) ?? appTabsNow[0] ?? null
+  const repo = appTab?.repo
+
+  // Each app's address, from the main process, once it is ready (so a page of the stack that is one of the card's apps
+  // shows once); its page loads once it is shown (or asked for), and goes when it stops.
+  const resolving = useRef(new Set<number>())
+  useEffect(() => {
+    for (const t of appTabsNow) {
+      if (!readyOf(t.repo)) {
+        if (t.src || t.partition) (views.current.delete(t.id), patch(t.id, RESET))
+        continue
+      }
+      const shown = t.id === active || t.id === appTab?.id
+      if (t.base && !t.src && shown) patch(t.id, { src: t.base, url: t.base })
+      if (t.base || resolving.current.has(t.id)) continue
+      resolving.current.add(t.id)
+      void flow().app.open(task, t.repo).then((o) => {
+        resolving.current.delete(t.id)
+        if (o) patch(t.id, { partition: o.partition, base: o.url, ...(shown ? { src: o.url, url: o.url } : {}) })
+      }, () => resolving.current.delete(t.id))
+    }
+  }) // eslint-disable-line react-hooks/exhaustive-deps
+  // A page's own address and session, once it is shown.
+  useEffect(() => {
+    if (tab?.kind !== 'page' || tab.src || tab.failed || resolving.current.has(tab.id)) return
+    const id = tab.id
+    resolving.current.add(id)
+    void flow().app.page(task, tab.page!).then((o) => {
+      resolving.current.delete(id)
+      patch(id, o ? { src: o.url, url: o.url, partition: o.partition, base: o.url } : { failed: 'This page isn’t answering. The stack may be restarting.' })
+    }, () => resolving.current.delete(id))
+  }, [tab, task, patch])
+
+  // The mail tab counts what arrived since the person last looked; looking at it clears that.
+  const unseen = useUnseenMail(task, shownPages, tab?.kind === 'page' ? tab.page ?? null : null)
+  const pick = (id: number) => {
+    const t = tabs.find((x) => x.id === id)
+    // New mail shows when the inbox comes back into view.
+    if (t?.kind === 'page' && t.page && unseen[t.page] && t.wc != null) views.current.get(id)?.reload()
+    setActive(id)
+  }
+
   // Stop says what it did, as the engine has it: stopped, it wasn't running, or why it couldn't.
   const stop = async (slot?: number) => {
     const { end, failed } = await act('stop', slot)
@@ -406,47 +506,11 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     if (!was || driving) return
     setTaken(false)
     setNote({ text: 'Flow finished', ok: true, testid: 'claude-finished' })
-    if (livePath && open) void flow().app.go(task, livePath, repo).then((u) => u && load(active, u))
+    const at = appTab
+    if (livePath && at?.src) void flow().app.go(task, livePath, at.repo).then((u) => u && load(at.id, u))
     const t = setTimeout(() => setNote(null), 6000)
     return () => clearTimeout(t)
   }, [driving]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // The page to show, from the main process, whenever the app becomes ready.
-  const ready = appTab ? appTab.ready : (app?.ready ?? false)
-  const shownRepo = useRef(repo)
-  useEffect(() => {
-    if (shownRepo.current === repo) return
-    shownRepo.current = repo
-    views.current.clear()
-    setOpen(null)
-    setTabs([])
-    setActive(null)
-  }, [repo])
-  useEffect(() => {
-    if (!ready) {
-      setOpen(null)
-      setTabs([])
-      setActive(null)
-      return
-    }
-    let alive = true
-    void flow().app.open(task, repo).then((o) => {
-      if (!alive || !o) return
-      setOpen((cur) => (cur && cur.url === o.url && cur.partition === o.partition ? cur : o))
-    })
-    return () => {
-      alive = false
-    }
-  }, [ready, task, repo])
-  useEffect(() => {
-    if (!open) return
-    setTabs((ts) => {
-      if (ts.length) return ts
-      const id = tabIds++
-      setActive(id)
-      return [{ id, src: open.url, url: open.url, title: '', favicon: null, back: false, forward: false, wc: null, failed: null }]
-    })
-  }, [open])
 
   // A page whose server is not answering yet: the main process asks again and reloads it once it answers
   // (main/unanswered.ts); meanwhile the pane says so, instead of leaving the page's own spinner to explain it.
@@ -458,43 +522,182 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     []
   )
 
-  // New-window links from one of this pane's pages open as a tab here.
+  // New-window links from one of this pane's pages open as a tab here: a link to one of the stack's pages opens its
+  // named tab.
+  const latest = useRef({ ops, pages, shownPages })
+  latest.current = { ops, pages, shownPages }
   useEffect(
     () =>
       flow().app.onNewTab(({ from, url }) => {
-        setTabs((ts) => {
-          if (!ts.some((t) => t.wc === from)) return ts
-          const id = tabIds++
-          setActive(id)
-          return [...ts, { id, src: url, url, title: '', favicon: null, back: false, forward: false, wc: null, failed: null }]
+        const { ops: o, shownPages: sp } = latest.current
+        newWindowFrom(o, from, url, (u) => {
+          const p = pageAt(u, sp)
+          const t = p && o.tabs.find((x) => x.kind === 'page' && x.page === p.id)
+          if (!p || !t) return false
+          showPageTab(t.id, p, pathOf(u))
+          return true
         })
       }),
-    []
+    [] // eslint-disable-line react-hooks/exhaustive-deps
   )
 
-  const patchTab = useCallback((id: number, patch: Partial<Tab>) => setTabs((ts) => ts.map((t) => (t.id === id ? { ...t, ...patch } : t))), [])
-  const closeTab = (id: number) => {
-    views.current.delete(id)
-    setTabs((ts) => {
-      const left = ts.filter((t) => t.id !== id)
-      if (active === id) setActive(left[left.length - 1]?.id ?? null)
-      return left
-    })
+  /** Shows a page's tab, at a path in it when one is given. */
+  const showPageTab = (id: number, p: StackPage, path: string) => {
+    setActive(id)
+    if (path && path !== '/') load(id, new URL(path, p.url).toString())
   }
-  const tab = tabs.find((t) => t.id === active) ?? null
-  const view = () => (active != null ? views.current.get(active) ?? null : null)
-  const load = (id: number | null, url: string) => id != null && patchTab(id, { next: { url, n: ++loads } })
+  /** Shows an app's tab, at a path in it when one is given. */
+  const showApp = (r: string | undefined, path: string) => {
+    const t = tabs.find((x) => x.kind === 'app' && x.repo === r)
+    if (!t) return
+    setActive(t.id)
+    if (path && readyOf(r)) void flow().app.go(task, path, r).then((u) => u && load(t.id, u))
+  }
+  const loadedApps = appTabsNow.filter((t) => t.base).map((t) => ({ repo: t.repo, url: t.base! }))
+  /** Opens a route: a named tab, or a web address in its own tab (in place in a web tab or a new tab). */
+  const follow = (r: Route, from: Tab | null) => {
+    const blank = from?.kind === 'new' ? from : null
+    if (r.to === 'here') {
+      if (from?.kind === 'app') void flow().app.go(task, r.path, from.repo).then((u) => u && load(from.id, u))
+      else if (from?.base) load(from.id, new URL(r.path, from.base).toString())
+      return
+    }
+    if (r.to === 'app') showApp(r.repo, r.path)
+    else if (r.to === 'page') {
+      const p = shownPages.find((x) => x.id === r.id)
+      const t = tabs.find((x) => x.kind === 'page' && x.page === r.id)
+      if (p && t) showPageTab(t.id, p, r.path)
+    } else {
+      const open = tabs.find((t) => tabKey(t) === targetKey({ kind: 'url', url: r.url }))
+      if (open) setActive(open.id)
+      else if (blank) return ops.settleNew(blank.id, r.url)
+      else if (from?.kind === 'web' && !from.base) return load(from.id, r.url)
+      else ops.openWeb(r.url)
+    }
+    if (blank) ops.settleNew(blank.id, null)
+  }
+
+  // ---------------------------------------------------------------------------------------------- open requests
+  // openInPane: a file or an address opens at once; a path or a page starts the app if it is not running (once per
+  // request) and opens once it is up.
+  const [wanted, opened] = useOpenRequests(task)
+  const waiting = wanted.find((w) => w.req.kind === 'path' || w.req.kind === 'page') ?? null
+  useEffect(() => {
+    for (const w of wanted) {
+      if (w.req.kind === 'file') (ops.openFile(w.req.chat, w.req.path), opened(w.n))
+      else if (w.req.kind === 'url') {
+        const r = routeTyped(w.req.url, { inApp: false, apps: loadedApps, pages: shownPages })
+        if (r) follow(r, null)
+        opened(w.n)
+      }
+    }
+  }, [wanted]) // eslint-disable-line react-hooks/exhaustive-deps
+  const startedFor = useRef<number | null>(null)
+  useEffect(() => {
+    if (!waiting || !app || busy || driving) return
+    // Try it starts the software; a CLI's terminal runs it itself (design.md section 26).
+    if (['none', 'stopped', 'failed'].includes(app.state) && startedFor.current !== waiting.n && startsOnTry(app.kind)) {
+      startedFor.current = waiting.n
+      void act(kind === 'review' ? 'run-pr' : 'start')
+    }
+  }, [waiting, app, busy, driving, act, kind])
+  const pageUp = readyOf(repo) && appTab?.wc != null
+  useEffect(() => {
+    if (!waiting || driving) return
+    const req = waiting.req
+    if (req.kind === 'page') {
+      if (!anyReady) return
+      const p = shownPages.find((x) => x.id === req.id)
+      const t = p && tabs.find((x) => x.kind === 'page' && x.page === p.id)
+      if (t) (opened(waiting.n), setActive(t.id))
+      // The stack runs and says its pages, without this one.
+      else if (app?.pages) opened(waiting.n)
+      return
+    }
+    if (!pageUp || !appTab) return
+    opened(waiting.n)
+    startedFor.current = null
+    setActive(appTab.id)
+    // No path (Try it): the pane's first page is the app's own start, already loading; a second load would undo a
+    // page the person went to meanwhile.
+    if (req.kind === 'path' && req.path) void flow().app.go(task, req.path, appTab.repo).then((u) => u && load(appTab.id, u))
+  }, [waiting, pageUp, driving, anyReady, shownPages.length]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------------------------------------------------------------------------------------------- "+"
+  const [draft, setDraft] = useState('')
+  const [marked, setMarked] = useState(-1)
+  const [focusAt, setFocusAt] = useState<number | null>(null)
+  const plus = () => {
+    setDraft('')
+    setMarked(-1)
+    ops.openNew()
+    setFocusAt(Date.now())
+  }
+  const appNames = appTabsNow.map((t) => ({ repo: t.repo, name: appTabName(t) }))
+  const items = tab?.kind === 'new' ? suggest(draft, { apps: appNames, pages: shownPages, recent: recentFiles(), pane: task }) : []
+  const choose = (s: Suggestion) => {
+    const from = tab
+    if (s.kind === 'go') return follow({ to: 'web', url: s.url }, from)
+    if (s.kind === 'app') follow({ to: 'app', repo: s.repo, path: '' }, from)
+    else if (s.kind === 'page') follow({ to: 'page', id: s.id, path: '' }, from)
+    else {
+      ops.openFile(s.chat, s.path)
+      if (from?.kind === 'new') ops.settleNew(from.id, null)
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------- what shows
+  function appTabName(t: Tab) {
+    const a = appTabs.find((x) => x.repo === t.repo)
+    if (ownPane(app)) return TRY_TITLE[app!.kind]
+    return a && appTabs.length > 1 ? a.label : appName(app?.apps?.[0]?.label ?? app?.stack?.split('/').pop(), pages, t.base)
+  }
+  const strip: StripTab[] = tabs.map((t) => {
+    if (t.kind === 'app') {
+      const a = appTabs.length > 1 ? appTabs.find((x) => x.repo === t.repo) : undefined
+      const word = a ? (WORD[a.state] ?? a.state) : null
+      return { id: t.id, name: appTabName(t), icon: 'app', closable: false, terminal: ownPane(app),
+        ...(a && word ? { state: { tone: TONE[a.state] ?? 'neutral', word, pulse: a.state === 'starting' }, repoIcon: !a.web } : {}) }
+    }
+    if (t.kind === 'page') {
+      const p = pages.find((x) => x.id === t.page)
+      return { id: t.id, name: p?.name ?? 'Page', icon: p?.kind ?? 'tool', count: t.page ? unseen[t.page] : 0, closable: false }
+    }
+    if (t.kind === 'file') return { id: t.id, name: fileName(t.file?.path ?? ''), icon: 'file', closable: true }
+    if (t.kind === 'new') return { id: t.id, name: 'New tab', icon: 'web', closable: true }
+    return { id: t.id, name: webName(t.title, t.url), icon: 'web', favicon: t.favicon, closable: true }
+  })
+  const extra = tabs.some((t) => t.kind !== 'app' && t.kind !== 'page')
+  const onApp = tab?.kind === 'app'
+  const live = driving && onApp
+  const appUp = onApp && readyOf(tab.repo) && Boolean(tab.src)
+  // The shown tab has a page of its own (not the app's empty state, not the new tab's suggestions).
+  const showPage = !live && tab != null && tab.kind !== 'new' && (onApp ? appUp : Boolean(tab.src))
+  const showStrip = !live && (appTabs.length > 1 || anyReady || extra)
+  const address = live
+    ? { path: livePath, outside: null }
+    : !tab || tab.kind === 'new'
+      ? { path: '', outside: null }
+      : tab.kind === 'file'
+        ? { path: tab.file?.path ?? '', outside: null }
+        : (tab.kind === 'app' || tab.kind === 'page') && !(tab.src && tab.base && showPage)
+          // Before the page is up: the path that will load.
+          ? { path: (onApp && waiting?.req.kind === 'path' ? waiting.req.path : '') || '/', outside: null }
+          : tab.base
+            ? displayAddress(tab.url, tab.base)
+            : { path: fullAddress(tab.url), outside: null }
+  const readOnly = live ? !taken : !tab || tab.kind === 'file' || ((tab.kind === 'app' || tab.kind === 'page') && !showPage)
 
   const shotLabel = kind === 'review' ? 'Raise a finding' : 'Screenshot to chat'
   const capture = async () => {
     let bytes: Uint8Array | null = null
     let path = ''
-    if (driving) {
+    if (live) {
       bytes = await flow().live.capture()
       path = livePath
     } else if (tab?.wc != null) {
       bytes = await flow().app.capture(tab.wc)
-      path = displayAddress(tab.url, open?.url ?? null).path
+      path = tab.kind === 'file' ? fileName(tab.file?.path ?? '') : address.path
     }
     if (!bytes) return
     setFlash(true)
@@ -508,92 +711,74 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   }
 
   const go = async (input: string) => {
-    if (driving && taken) {
+    if (live) {
+      if (!taken) return
       const u = await flow().app.go(task, input, repo)
       if (u) void flow().live.navigate(u)
       return
     }
-    const u = await flow().app.go(task, input, repo)
-    if (u) load(active, u)
+    const r = routeTyped(input, { inApp: tab?.kind === 'app' || tab?.kind === 'page' || Boolean(tab?.kind === 'web' && tab.base), apps: loadedApps, pages: shownPages })
+    if (r) return follow(r, tab)
+    // Words that are not an address, in a new tab: the first thing it offers for them.
+    if (tab?.kind === 'new' && items[0]) choose(items[0])
+  }
+  const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (tab?.kind !== 'new' || !items.length) return false
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      setMarked((m) => (e.key === 'ArrowDown' ? Math.min(items.length - 1, m + 1) : Math.max(-1, m - 1)))
+      return true
+    }
+    if (e.key === 'Enter' && marked >= 0 && items[marked]) {
+      e.preventDefault()
+      choose(items[marked])
+      return true
+    }
+    return false
   }
 
-  // openInPane: start the app if it is not running (once per request), then load the path when the page is up.
-  const [wanted, opened] = useOpenRequest(task)
-  const startedFor = useRef<number | null>(null)
-  useEffect(() => {
-    if (!wanted || !app || busy || driving) return
-    // Try it starts the software; a CLI's terminal runs it itself (design.md section 26).
-    if (['none', 'stopped', 'failed'].includes(app.state) && startedFor.current !== wanted.n && startsOnTry(app.kind)) {
-      startedFor.current = wanted.n
-      void act(kind === 'review' ? 'run-pr' : 'start')
-    }
-  }, [wanted, app, busy, driving, act, kind])
-  const pageUp = ready && tab?.wc != null
-  useEffect(() => {
-    if (!wanted || !pageUp || driving) return
-    opened()
-    startedFor.current = null
-    // No path (Try it): the pane's first page is the app's own start, already loading; a second load would undo a
-    // page the person went to meanwhile.
-    if (wanted.path) void flow().app.go(task, wanted.path, repo).then((u) => u && load(active, u))
-  }, [wanted, pageUp, driving]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const address = driving ? livePath : tab ? displayAddress(tab.url, open?.url ?? null) : null
-  const shown = typeof address === 'string' ? { path: address, outside: null } : address
   const wide = width >= 640
-  const showPage = ready && !driving
-  const changed = Boolean(app?.changed) && !changedHidden && showPage
-  // Anything but a web UI opens Try it's own pane: a terminal, a run log, a job's output (TryIt.tsx).
-  if (ownPane(app) && !driving) return <TryPane task={task} status={status} app={appState} />
+  const changed = Boolean(app?.changed) && !changedHidden && onApp && appUp && !driving
+  // Anything but a web UI opens Try it's own pane: a terminal, a run log, a job's output (TryIt.tsx). With files or
+  // pages opened beside it, it is the first tab.
+  const tryPane = ownPane(app) && !driving
+  if (tryPane && !extra) return <TryPane task={task} status={status} app={appState} />
 
   return (
     <div ref={root} className="relative flex min-h-0 flex-1 flex-col border-l border-border bg-surface" data-testid="browser-pane" data-state={app?.state ?? 'loading'}>
-      {!driving && <AppTabs apps={appTabs} current={appTab} onPick={pick} />}
-      {tabs.length > 1 && showPage && (
-        <div className="flex h-[30px] flex-none items-end gap-0.5 overflow-x-auto border-b border-border bg-surface-2 px-1.5" role="tablist" data-testid="browser-tabs">
-          {tabs.map((t) => (
-            <div key={t.id} role="tab" aria-selected={t.id === active} tabIndex={0} onClick={() => setActive(t.id)}
-              onKeyDown={(e) => e.key === 'Enter' && setActive(t.id)}
-              className={cn('group flex h-[26px] max-w-[160px] min-w-0 cursor-default items-center gap-1.5 rounded-t-md px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/60',
-                t.id === active ? 'bg-surface text-text' : 'text-muted hover:bg-hover')} data-testid="browser-tab">
-              {/* A page without an icon (its /favicon.ico missing) gets the plain square, not a broken image. */}
-              {t.favicon ? <img src={t.favicon} alt="" className="size-3.5 flex-none" onError={() => setTabs((ts) => ts.map((x) => (x.id === t.id ? { ...x, favicon: null } : x)))} />
-                : <span className="size-3.5 flex-none rounded-sm bg-border" />}
-              <span className="min-w-0 truncate">{t.title || displayAddress(t.url, open?.url ?? null).path || 'New tab'}</span>
-              <button type="button" aria-label="Close tab" onClick={(e) => (e.stopPropagation(), closeTab(t.id))}
-                className="ml-auto inline-flex size-4 flex-none items-center justify-center rounded text-faint hover:bg-hover hover:text-text [&_svg]:size-3">
-                <X />
-              </button>
-            </div>
-          ))}
-        </div>
+      {showStrip && (
+        <TabStrip tabs={strip} active={active} onPick={pick} onClose={close} onNew={plus}
+          onBrokenIcon={(id) => patch(id, { favicon: null })} />
       )}
-
+      {!(tryPane && onApp) && (
       <div className="flex h-9 flex-none items-center gap-1 border-b border-border px-2" data-testid="browser-toolbar">
-        {driving && !taken ? (
+        {live && !taken ? (
           <span className="flex flex-none items-center gap-1.5 px-1.5 text-xs text-text" data-testid="claude-driving">
             <span className="size-1.5 rounded-full bg-running animate-[pulse_2s_ease-in-out_infinite]" />
             Flow is trying it
           </span>
         ) : (
           <>
-            {driving && <span className="flex-none px-1.5 text-xs text-text" data-testid="you-driving">You're in control</span>}
-            <IconButton label="Back" disabled={driving ? false : !showPage || !tab?.back} onClick={() => (driving ? void flow().live.history('back') : view()?.goBack())}><ChevronLeft /></IconButton>
-            <IconButton label="Forward" disabled={driving ? false : !showPage || !tab?.forward} onClick={() => (driving ? void flow().live.history('forward') : view()?.goForward())}><ChevronRight /></IconButton>
-            <IconButton label="Reload" disabled={!driving && !showPage} onClick={() => (driving ? void flow().live.history('reload') : view()?.reload())}><RotateCw /></IconButton>
+            {live && <span className="flex-none px-1.5 text-xs text-text" data-testid="you-driving">You're in control</span>}
+            <IconButton label="Back" disabled={live ? false : !showPage || !tab?.back} onClick={() => (live ? void flow().live.history('back') : view()?.goBack())}><ChevronLeft /></IconButton>
+            <IconButton label="Forward" disabled={live ? false : !showPage || !tab?.forward} onClick={() => (live ? void flow().live.history('forward') : view()?.goForward())}><ChevronRight /></IconButton>
+            <IconButton label="Reload" disabled={!live && !showPage} onClick={() => (live ? void flow().live.history('reload') : view()?.reload())}><RotateCw /></IconButton>
           </>
         )}
         {/* Before the page is up, the row keeps its shape: the path that will load, read-only. */}
-        <AddressField path={driving || showPage ? (shown?.path ?? '') : (wanted?.path || '/')} outside={driving || showPage ? (shown?.outside ?? null) : null}
-          readOnly={driving ? !taken : !showPage} onGo={(v) => void go(v)} />
+        <AddressField key={tab?.id ?? 0} path={address.path} outside={address.outside} readOnly={readOnly} onGo={(v) => void go(v)}
+          placeholder={tab?.kind === 'new' ? 'Type an address, or pick a page' : undefined}
+          focus={tab?.kind === 'new' ? focusAt : null} onDraft={(v) => (setDraft(v), setMarked(-1))} onKey={onKey} />
         {/* Shown whatever the app's state: the person may want the account before starting it. The
             credentials Flow used under the hood can be copied from here. */}
-        <TestLogins task={task} access={testAccess} scenarios={status?.test?.scenarios} wide={width >= 520}
-          onFill={showPage && !driving ? async (l) => {
-            const v = view()
-            return v ? String(await v.executeJavaScript(fillScript(l.user, l.password))) : 'none'
-          } : undefined} />
-        {(showPage || driving) && (
+        {(onApp || !tab) && (
+          <TestLogins task={task} access={testAccess} scenarios={status?.test?.scenarios} wide={width >= 520}
+            onFill={appUp && !driving ? async (l) => {
+              const v = view()
+              return v ? String(await v.executeJavaScript(fillScript(l.user, l.password))) : 'none'
+            } : undefined} />
+        )}
+        {(showPage || live) && (
           // Named for what it does: a screenshot of this page into the chat (into a review comment on a review), where
           // the person says what is wrong with it ("Comment on this screen" did not say so).
           <Button variant="ghost" size="sm" onClick={() => void capture()} data-testid="comment-screen"
@@ -602,14 +787,14 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
             <Camera strokeWidth={1.75} />{wide && shotLabel}
           </Button>
         )}
-        {driving && (
+        {live && (
           <Button variant="outline" size="sm" onClick={async () => setTaken(await flow().live.takeOver(!taken))} data-testid="takeover"
             title={taken ? undefined : 'Your clicks and keys go to Flow’s browser until you hand back (Shift+Esc).'}>
             {taken ? 'Hand back' : 'Take over'}
           </Button>
         )}
-        {/* No Mocks button: what the app's own stand-ins catch (its mail catcher, say) is a page like any other, and
-            Claude reads them behind the scenes, so the pane needs no section for them. */}
+        {/* No Mocks button: the stack's mail inbox and its other pages are tabs of their own, and Claude reads what the
+            stand-ins caught behind the scenes. */}
         {showPage && <Overflow url={tab?.url ?? null} wc={tab?.wc ?? null} />}
         {/* The pane over the whole card and back, in sight, so filling the window is never hidden. */}
         {layout && onLayout && !asSheet && (
@@ -618,8 +803,9 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
             {layout === 'full' ? <Minimize2 /> : <Maximize2 />}
           </IconButton>
         )}
-        {!driving && app?.state === 'starting' && <Button variant="ghost" size="sm" onClick={() => void stop()} data-testid="stop-app">Stop</Button>}
+        {!driving && onApp && app?.state === 'starting' && <Button variant="ghost" size="sm" onClick={() => void stop()} data-testid="stop-app">Stop</Button>}
       </div>
+      )}
 
       {changed && (
         <div className="flex h-7 flex-none items-center gap-2 border-b border-border bg-surface-2 px-3 text-xs text-muted" data-testid="code-changed">
@@ -638,7 +824,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
         </div>
       )}
 
-      {!driving && showPage && unanswered && tab?.wc === unanswered.wc && (
+      {showPage && tab?.kind !== 'file' && unanswered && tab?.wc === unanswered.wc && (
         <div className="flex min-h-7 flex-none items-center gap-2 border-b border-border bg-surface-2 px-3 py-1 text-xs text-muted"
           role="status" data-testid="app-unanswered" data-state={unanswered.gaveUp ? 'gave-up' : 'waiting'}>
           {unanswered.gaveUp ? <span className="size-1.5 flex-none rounded-full bg-failed" /> : <Loader2 className="size-3.5 flex-none animate-spin" />}
@@ -658,20 +844,26 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
         </div>
       )}
       <div className="relative min-h-0 flex-1 bg-bg">
-        {driving ? (
-          <LiveView task={task} taken={taken} onTaken={setTaken} onPath={setLivePath} base={open?.url ?? null} />
-        ) : showPage ? (
-          tabs.map((t) => (
-            <WebTab key={t.id} tab={t} partition={open!.partition} visible={t.id === active}
-              onRef={(el) => (el ? views.current.set(t.id, el) : views.current.delete(t.id))} onPatch={(p) => patchTab(t.id, p)} />
-          ))
-        ) : (
+        {/* Every tab's page stays loaded while another shows; an app's goes while Claude drives it or it stops. */}
+        {tabs.map((t) => t.src && t.partition && !(t.kind === 'app' && (driving || !readyOf(t.repo) || tryPane)) && (
+          <WebTab key={t.id} tab={t} visible={t.id === active && !live}
+            onRef={(el) => (el ? views.current.set(t.id, el) : views.current.delete(t.id))} onPatch={(p) => patch(t.id, p)} />
+        ))}
+        {live ? (
+          <LiveView task={task} taken={taken} onTaken={setTaken} onPath={setLivePath} base={appTab?.base ?? null} />
+        ) : onApp && tryPane ? (
+          <div className="absolute inset-0 flex [&>[data-testid=try-pane]]:border-l-0"><TryPane task={task} status={status} app={appState} /></div>
+        ) : tab?.kind === 'new' ? (
+          <NewTabPage items={items} marked={marked} onPick={choose} />
+        ) : tab?.kind === 'page' && !tab.src && !tab.failed ? (
+          <Centered><Loader2 className="size-4 animate-spin text-muted" aria-label="Loading" /></Centered>
+        ) : !tab || (onApp && !appUp) ? (
           <AppEmpty task={task} app={app} kind={kind} busy={busy} act={act} onStop={stop} onLog={() => setLogOpen(true)} onOpenCard={onOpenCard} />
-        )}
-        {showPage && tab?.failed && (
+        ) : null}
+        {!live && tab?.failed && (
           <Centered>
-            <Empty title="This page didn't load" line={tab.failed}>
-              <Button variant="outline" size="sm" onClick={() => view()?.reload()}>Try again</Button>
+            <Empty title={tab.kind === 'file' ? 'This file didn’t open' : 'This page didn’t load'} line={tab.failed}>
+              <Button variant="outline" size="sm" onClick={() => (tab.src ? view()?.reload() : patch(tab.id, { failed: null }))}>Try again</Button>
             </Empty>
           </Centered>
         )}
@@ -683,168 +875,8 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   )
 }
 
-function IconButton({ label, onClick, disabled, children, small, testid }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode; small?: boolean; testid?: string }) {
-  return (
-    <button type="button" aria-label={label} title={label} disabled={disabled} onClick={onClick} data-testid={testid}
-      className={cn('inline-flex flex-none items-center justify-center rounded-md text-muted outline-none transition-colors duration-150 ease-out hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-3.5',
-        small ? 'size-5' : 'size-7')}>
-      {children}
-    </button>
-  )
-}
-
-/** The path only, in mono; click selects it, Enter goes there. A page outside the app shows its host first. */
-function AddressField({ path, outside, readOnly, onGo }: { path: string; outside: string | null; readOnly: boolean; onGo: (v: string) => void }) {
-  // What the person typed, until Enter, Escape or leaving the field; otherwise the field shows the page's path. Focus
-  // only widens the text: a focus event can arrive late in a window without focus, so it must not reset anything.
-  const [draft, setDraft] = useState<string | null>(null)
-  const [focused, setFocused] = useState(false)
-  // Unfocused, the path is fitted to the field's width, keeping the end that names the page (a real app's paths carry
-  // ids and queries: /organizations/<uuid>/projects?type=…).
-  const field = useRef<HTMLInputElement>(null)
-  const [fits, setFits] = useState(80)
-  useEffect(() => {
-    const el = field.current
-    if (!el) return
-    const ro = new ResizeObserver(() => setFits(Math.max(12, Math.floor(el.clientWidth / charWidth(el)))))
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-  const shown = draft ?? (focused ? path : fitPath(path, fits))
-  return (
-    <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md bg-surface-2 px-2.5 focus-within:ring-2 focus-within:ring-ring/60">
-      {outside && !focused && draft == null && <span className="flex-none truncate text-xs text-muted" data-testid="address-outside">{outside}</span>}
-      <input ref={field} value={shown} readOnly={readOnly} spellCheck={false} aria-label="Address" title={shown === path ? undefined : path}
-        onFocus={(e) => {
-          if (readOnly) return
-          setFocused(true)
-          requestAnimationFrame(() => e.target.select())
-        }}
-        onBlur={() => (setFocused(false), setDraft(null))}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            onGo(draft ?? path)
-            setDraft(null)
-            ;(e.target as HTMLInputElement).blur()
-          } else if (e.key === 'Escape') {
-            // The address's own Esc: the draft goes, and nothing else closes.
-            e.preventDefault()
-            setDraft(null)
-            ;(e.target as HTMLInputElement).blur()
-          }
-        }}
-        className="min-w-0 flex-1 bg-transparent font-mono text-xs text-text outline-none read-only:text-muted" data-testid="address" />
-    </div>
-  )
-}
-
-let mono: number | null = null
-/** One character's width in the address field's monospace font. */
-function charWidth(el: HTMLElement): number {
-  if (mono) return mono
-  // Measured in the page (a canvas doesn't know the system's ui-monospace).
-  const probe = document.createElement('span')
-  const css = getComputedStyle(el)
-  Object.assign(probe.style, { position: 'absolute', visibility: 'hidden', whiteSpace: 'pre', fontFamily: css.fontFamily, fontSize: css.fontSize, fontWeight: css.fontWeight, letterSpacing: css.letterSpacing })
-  probe.textContent = '0'.repeat(20)
-  document.body.appendChild(probe)
-  const w = probe.getBoundingClientRect().width / 20
-  probe.remove()
-  if (w > 0) mono = w
-  return w || 7.2
-}
-
-function Overflow({ url, wc }: { url: string | null; wc: number | null }) {
-  const [open, setOpen] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const box = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const close = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
-    window.addEventListener('mousedown', close)
-    return () => window.removeEventListener('mousedown', close)
-  }, [open])
-  useEscape(() => setOpen(false), open)
-  const item = 'flex h-8 w-full cursor-default items-center gap-2 rounded-md px-2 text-left text-[13px] text-text outline-none hover:bg-hover focus-visible:bg-hover [&_svg]:size-3.5 [&_svg]:text-muted'
-  return (
-    <div ref={box} className="relative flex-none">
-      <IconButton label="More" onClick={() => setOpen(!open)}><MoreHorizontal /></IconButton>
-      {open && (
-        <div role="menu" className="absolute top-8 right-0 z-30 w-48 rounded-xl border border-border-strong bg-surface p-1 shadow-lg" data-testid="browser-menu">
-          <button role="menuitem" className={item} onClick={() => {
-            if (url) void flow().app.copy(url)
-            setCopied(true)
-            setTimeout(() => (setCopied(false), setOpen(false)), 700)
-          }}>{copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy link'}</button>
-          <button role="menuitem" className={item} onClick={() => (url && void flow().app.external(url), setOpen(false))}><ExternalLink />Open in browser</button>
-          <button role="menuitem" className={item} onClick={() => (wc != null && void flow().app.devtools(wc), setOpen(false))}><SquareTerminal />Developer tools</button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-/** One tab: the person's own webview in the slot's persistent session. Hidden tabs stay loaded. */
-function WebTab({ tab, partition, visible, onRef, onPatch }: { tab: Tab; partition: string; visible: boolean; onRef: (el: WebviewEl | null) => void; onPatch: (p: Partial<Tab>) => void }) {
-  const ref = useRef<WebviewEl | null>(null)
-  const patch = useRef(onPatch)
-  patch.current = onPatch
-  const attached = useRef(false)
-  const loaded = useRef(0)
-  const next = useRef(tab.next)
-  next.current = tab.next
-  const loadNext = () => {
-    const el = ref.current
-    const n = next.current
-    if (!el || !attached.current || !n || loaded.current === n.n) return
-    loaded.current = n.n
-    el.loadURL(n.url).catch(() => {}) // superseded by a newer load (ERR_ABORTED); did-fail-load reports real failures
-  }
-  useEffect(loadNext, [tab.next]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    const el = ref.current
-    if (!el) return
-    onRef(el)
-    const nav = () => patch.current({ url: el.getURL(), back: el.canGoBack(), forward: el.canGoForward(), failed: null })
-    const ready = () => {
-      attached.current = true
-      patch.current({ wc: el.getWebContentsId(), title: el.getTitle() })
-      nav()
-      loadNext()
-    }
-    const title = (e: Event) => patch.current({ title: (e as Event & { title: string }).title })
-    const favicon = (e: Event) => {
-      const u = (e as Event & { favicons: string[] }).favicons?.[0]
-      patch.current({ favicon: u ? faviconUrl(el.getWebContentsId(), u) : null })
-    }
-    const fail = (e: Event) => {
-      const ev = e as Event & { errorCode: number; isMainFrame: boolean }
-      // -3 is an aborted load (a redirect, a new navigation), not a failure.
-      if (ev.isMainFrame && ev.errorCode !== -3) patch.current({ failed: 'It did not answer. It may be restarting.' })
-    }
-    el.addEventListener('dom-ready', ready)
-    el.addEventListener('did-navigate', nav)
-    el.addEventListener('did-navigate-in-page', nav)
-    el.addEventListener('page-title-updated', title)
-    el.addEventListener('page-favicon-updated', favicon)
-    el.addEventListener('did-fail-load', fail)
-    return () => {
-      el.removeEventListener('dom-ready', ready)
-      el.removeEventListener('did-navigate', nav)
-      el.removeEventListener('did-navigate-in-page', nav)
-      el.removeEventListener('page-title-updated', title)
-      el.removeEventListener('page-favicon-updated', favicon)
-      el.removeEventListener('did-fail-load', fail)
-      onRef(null)
-    }
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  // A webview must not be display:none (it stops painting and loses its size); a hidden tab moves out of sight.
-  return (
-    <webview ref={ref as never} src={tab.src} partition={partition} allowpopups={'true' as never} data-testid="browser-view"
-      className={cn('absolute inset-0 h-full w-full', !visible && 'invisible')} />
-  )
-}
+const TONE: Record<string, Tone> = { running: 'ready', starting: 'running', failed: 'failed' }
+const WORD: Record<string, string> = { running: 'Running', starting: 'Starting', failed: "Didn't start", stopped: 'Stopped', none: 'Not running', busy: 'Waiting for a slot' }
 
 function Centered({ children }: { children: ReactNode }) {
   return <div className="absolute inset-0 flex items-start justify-center overflow-y-auto bg-bg px-4 pt-16">{children}</div>
