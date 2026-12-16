@@ -84,6 +84,40 @@ def memory_test():
           "this machine's own reading is sane, or left out")
 
 
+def cpu_test():
+    print("== capacity: how busy the processors are, on macOS and Linux")
+    top = ("Processes: 612 total, 3 running, 609 sleeping, 3021 threads \n2026/12/16 10:00:00\n"
+           "Load Avg: 2.10, 2.40, 2.55 \nCPU usage: 9.52% user, 14.28% sys, 76.19% idle \n"
+           "SharedLibs: 600M resident, 90M data, 60M linkedit.\n"
+           "Processes: 612 total, 2 running, 610 sleeping, 3019 threads \n2026/12/16 10:00:01\n"
+           "Load Avg: 2.10, 2.40, 2.55 \nCPU usage: 20.50% user, 14.70% sys, 64.80% idle \n")
+    check(flowcapacity.parse_top_cpu(top) == 35, "macOS: 100 less the idle share of top's second sample")
+    check(flowcapacity.parse_top_cpu(top.split("SharedLibs")[0]) is None,
+          "macOS: one sample alone (counted from an arbitrary start) is no reading")
+    check(flowcapacity.parse_top_cpu("") is None and flowcapacity.parse_top_cpu(None) is None,
+          "macOS: nothing from top is no reading")
+    before = flowcapacity.parse_proc_stat("cpu  1000 50 400 8000 300 20 30 0 0 0\n"
+                                          "cpu0 500 25 200 4000 150 10 15 0 0 0\nintr 123456\n")
+    after = flowcapacity.parse_proc_stat("cpu  1250 50 500 8300 400 30 40 0 100 0\n"
+                                         "cpu0 625 25 250 4150 200 15 20 0 50 0\n")
+    check(before == (8300, 9800) and after == (8700, 10570),
+          "Linux: idle and iowait are idle; the total leaves out guest time, already in user")
+    check(flowcapacity.cpu_between(before, after) == 48, "Linux: the share in use between two readings")
+    check(flowcapacity.cpu_between(before, before) is None and flowcapacity.cpu_between(None, after) is None,
+          "Linux: no time between the readings, or a missing one, is no reading")
+    check(flowcapacity.parse_proc_stat("intr 1 2 3\n") is None and flowcapacity.parse_proc_stat("cpu  a b c d\n") is None,
+          "Linux: a /proc/stat without a readable cpu line is no reading")
+    stat = write(TMP / "proc-stat", "cpu  1000 50 400 8000 300 20 30 0 0 0\n")
+    linux = flowcapacity.cpu_sampler("linux", str(stat))
+    stat.write_text("cpu  1250 50 500 8300 400 30 40 0 100 0\n")
+    check(linux() == 48, "Linux: /proc/stat is read when it starts and again a second on")
+    check(flowcapacity.cpu_sampler("linux", str(TMP / "no-proc-stat"))() is None, "Linux: no /proc/stat is no reading")
+    began = time.time()
+    here = flowcapacity.cpu_sampler()()
+    check(here is None or (isinstance(here, int) and 0 <= here <= 100), "this machine's own reading is 0-100, or left out")
+    check(time.time() - began < 5, "and takes about a second")
+
+
 def slots_test():
     print("== capacity: slots in use per stack, and what one slot costs")
     write(CFG / "repos/app/repo.json", "{}")
@@ -213,7 +247,7 @@ def cli_test():
     except ValueError:
         data = {}
         print(r.stdout + r.stderr)
-    check(r.returncode == 0 and set(data) == {"host", "os", "cpus", "load", "memory", "disk_free", "containers", "slots",
+    check(r.returncode == 0 and set(data) == {"host", "os", "cpus", "load", "memory", "disk_free", "cpu_percent", "containers", "slots",
                                               "running", "repos", "doctor", "headroom", "reason", "headroom_parts"},
           "flow capacity --json gives every part of the report")
     check(data.get("containers") == {"runtime": "Docker Engine", "running": True, "memory_total": 8 * GiB}
@@ -221,6 +255,7 @@ def cli_test():
           and set(data.get("doctor") or {}) == {"ok", "failing"} and isinstance(data["doctor"]["failing"], list)
           and all(isinstance(i, str) for i in data["doctor"]["failing"]),
           "it reads this machine's containers, stacks and doctor")
+    check(data.get("cpu_percent") is None or 0 <= data["cpu_percent"] <= 100, "it says how busy the processors are")
     check(time.time() - began < 90, "and comes back in reasonable time")
     r = subprocess.run([str(ROOT / "bin" / "flow"), "capacity"], capture_output=True, text=True, env=env, timeout=120)
     check(r.returncode == 0 and "headroom" in r.stdout and "app: 2 of 3 slots in use" in r.stdout,
@@ -228,7 +263,7 @@ def cli_test():
 
 
 try:
-    for t in (memory_test, slots_test, running_test, containers_test, headroom_test, cli_test):
+    for t in (memory_test, cpu_test, slots_test, running_test, containers_test, headroom_test, cli_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

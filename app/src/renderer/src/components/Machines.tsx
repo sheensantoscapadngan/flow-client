@@ -10,7 +10,7 @@ import {
   SIGN_INS, type MachineEntry, type SignInLine
 } from '../../../shared/machines'
 import {
-  cardShort, LOCAL, loadLine, machineIdOf, remoteStatus, workOn, type MachineOption, type MachineStatus, type MachineWork, type StatusTone
+  cardShort, LOCAL, machineIdOf, remoteStatus, workOn, type MachineOption, type MachineStatus, type MachineWork, type StatusTone
 } from '../../../shared/fleet'
 import { describe } from '../../../shared/checks'
 import { health, machineFacts, remoteChecks, toneOf } from '../../../shared/health'
@@ -33,7 +33,7 @@ import { ButtonProgress } from './Progress'
 import { toWorking, type Working } from '../../../shared/progress'
 import { RepairButton } from './Repair'
 import { CheckWords } from './CheckWords'
-import { FineRow, MachineHead, PANEL, ProblemRow, RunningHere, Section } from './MachinePage'
+import { FineRow, LoadLine, MachineHead, PANEL, ProblemRow, RunningHere, Section } from './MachinePage'
 import { THIS_MACHINE, thisMachine } from '../os'
 
 // ---------------------------------------------------------------------------------------------- the list
@@ -105,7 +105,6 @@ export function MachineList({ list, error, local, localAction, tasks, onOpen, on
         {shown.map((m) => {
           const status = m.this ? local : remoteStatus(m)
           const work = workOn(m, tasks)
-          const load = m.reachable ? loadLine(m.capacity, work) : ''
           const action = machineAction(m)
           const wrong = m.this ? [] : problems(m)
           return (
@@ -138,7 +137,7 @@ export function MachineList({ list, error, local, localAction, tasks, onOpen, on
               <div className="flex min-w-0 flex-col gap-0.5 pl-[26px]">
                 {/* One that can't be reached says nothing of what it runs: Flow can't tell. */}
                 {(m.reachable || work.builds.length + work.reviews.length > 0) && <WorkLinks work={work} onOpenCard={onOpenCard} />}
-                {load && <div className="truncate text-xs text-muted" data-testid="machine-load">{load}</div>}
+                {m.reachable && <LoadLine capacity={m.capacity} />}
               </div>
             </div>
           )

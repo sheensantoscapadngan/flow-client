@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  attention, boardMachines, cardShort, LOCAL, loadLine, localStatus, machineIdOf, onMachine, remoteStatus, runsOn, workOn
+  attention, boardMachines, cardShort, LOCAL, localStatus, machineIdOf, onMachine, remoteStatus, runsOn, workOn
 } from '../../src/shared/fleet'
 import type { MachineEntry } from '../../src/shared/machines'
 import type { TaskSummary } from '../../src/shared/types'
@@ -46,13 +46,6 @@ describe('what runs where', () => {
     expect(workOn(here, tasks).builds.map((x) => x.name)).toEqual(['local-one'])
     expect(workOn(here, undefined)).toEqual({ builds: [], reviews: [], working: 0 })
     expect(cardShort(t('x', { title: '' }))).toBe('x')
-  })
-
-  it('load: app copies in use of total, working now, memory, busy; only what the engine reports', () => {
-    expect(loadLine(m().capacity, { working: 1 })).toBe('2 of 6 app copies running · 1 working now · 36 GB free')
-    expect(loadLine({ slots: [{ repo: 'a', in_use: 1, total: 1 }], cpus: 2, load: [3] }, { working: 0 })).toBe('1 of 1 app copy running · Busy')
-    expect(loadLine({ slots: [{ repo: 'a', in_use: null, total: 3 }] }, { working: 0 })).toBe('')
-    expect(loadLine(null, { working: 2 })).toBe('2 working now')
   })
 })
 

@@ -7,6 +7,8 @@ export interface Capacity {
   host?: string
   cpus?: number | null
   load?: number[] | null
+  /** How busy the processors are, 0-100, over about a second; missing from a Flow older than the reading. */
+  cpu_percent?: number | null
   memory?: { total: number; available: number } | null
   slots?: { repo: string; in_use: number | null; total: number }[]
   headroom?: number
@@ -128,25 +130,59 @@ export function machineName(m: Pick<MachineEntry, 'this' | 'name' | 'host' | 'id
   return m.this ? THIS_MACHINE : m.name || m.host || m.id
 }
 
-export const gb = (b: number) => `${(b / 2 ** 30).toFixed(b >= 10 * 2 ** 30 ? 0 : 1)} GB`
+/** Gigabytes as a number alone: "9.2", "36" (whole from 10 up). */
+const gbNumber = (b: number) => (b / 2 ** 30).toFixed(b >= 10 * 2 ** 30 ? 0 : 1)
+export const gb = (b: number) => `${gbNumber(b)} GB`
+
+/** The processors from this busy (percent), or memory with less than this share free, is nearly full: amber. */
+export const CPU_HIGH = 85
+export const MEMORY_LOW = 0.1
+
+/** One of a machine's two readings: its words ("CPU 35%"), how full it is (0-1) for its bar, and whether it is nearly
+ * full. */
+export interface LoadMeter {
+  kind: 'cpu' | 'memory'
+  label: string
+  /** The reading without its label: "35%", "9.2 of 32 GB free". */
+  value: string
+  fill: number
+  high: boolean
+}
+
+/** CPU in use and memory free of total, each when the engine reports it. */
+export function loadMeters(c: Capacity | null | undefined): LoadMeter[] {
+  const out: LoadMeter[] = []
+  const cpu = c?.cpu_percent
+  if (typeof cpu === 'number' && Number.isFinite(cpu)) {
+    const p = Math.min(Math.max(Math.round(cpu), 0), 100)
+    out.push({ kind: 'cpu', label: 'CPU', value: `${p}%`, fill: p / 100, high: p >= CPU_HIGH })
+  }
+  const mem = c?.memory
+  if (mem && mem.total > 0 && mem.available >= 0) {
+    const free = Math.min(mem.available / mem.total, 1)
+    out.push({ kind: 'memory', label: 'Memory', value: `${gbNumber(Math.min(mem.available, mem.total))} of ${gbNumber(mem.total)} GB free`, fill: 1 - free, high: free < MEMORY_LOW })
+  }
+  return out
+}
 
 /**
- * One line of how busy a machine is: what runs there and the room left, memory, and "Busy" when its processors are all
- * in use ("2 running · room for 4 more · 36 GB free"). The engine's slots are never named: to the person a machine runs
- * things and has room or not. Never "load 2.1" (QA fresh P11).
+ * What Flow runs there, in words: "2 running · room for 4 more", "3 running · Full". The engine's slots are never
+ * named: to the person a machine runs things and has room or not. Empty when the engine can't tell.
+ */
+export function slotsLine(c: Capacity | null | undefined): string {
+  const slots = (c?.slots ?? []).filter((s) => s.in_use !== null && s.in_use !== undefined)
+  if (!slots.length) return ''
+  const used = slots.reduce((n, s) => n + (s.in_use ?? 0), 0)
+  const total = slots.reduce((n, s) => n + s.total, 0)
+  return used >= total ? `${used} running · Full` : `${used} running · room for ${total - used} more`
+}
+
+/**
+ * One line of how loaded a machine is: its processors, its memory and what Flow runs there ("CPU 35% · Memory 9.2 of
+ * 32 GB free · 2 running · room for 4 more"). Only what the engine reports; never "load 2.1" (QA fresh P11).
  */
 export function capacityLine(c: Capacity | null | undefined): string {
-  if (!c) return ''
-  const parts: string[] = []
-  const slots = (c.slots ?? []).filter((s) => s.in_use !== null && s.in_use !== undefined)
-  if (slots.length) {
-    const used = slots.reduce((n, s) => n + (s.in_use ?? 0), 0)
-    const total = slots.reduce((n, s) => n + s.total, 0)
-    parts.push(used >= total ? `Full · ${used} running` : `${used} running · room for ${total - used} more`)
-  }
-  if (c.memory?.available) parts.push(`${gb(c.memory.available)} free`)
-  if (c.load?.length && c.cpus && c.load[0] >= c.cpus) parts.push('Busy')
-  return parts.join(' · ')
+  return [...loadMeters(c).map((m) => `${m.label} ${m.value}`), slotsLine(c)].filter(Boolean).join(' · ')
 }
 
 // The doctor's ids, said the way This Mac says them.

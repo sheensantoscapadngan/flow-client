@@ -73,15 +73,20 @@ test('a healthy Mac: what it is, everything fine in one line that opens to the a
     await expect(page.getByTestId('page-header')).toContainText(`Machines${THIS_MACHINE}`)
     await expect(head.getByTestId('machine-title')).toHaveText(THIS_MACHINE)
     await expect(page.getByTestId('machine-summary')).toHaveText('Ready')
-    await expect(head.getByTestId('machine-facts')).toHaveText(/^tess-mbp·16 cores·64 GB memory/)
+    await expect(head.getByTestId('machine-facts')).toHaveText(/^tess-mbp·16 cores·32 GB memory/)
     // Nothing needs a look: no rows of their own, one quiet line naming the areas.
     await expect(page.getByTestId('problem')).toHaveCount(0)
     const rest = page.getByTestId('health-rest')
     await expect(rest).toHaveText(/^Everything is fine · Accounts and connections, Developer tools, Containers, Flow, Settings, Apps, Security, Testing/)
     await expect(page.getByTestId('check-group')).toHaveCount(0)
-    // What runs here, each a link to its card, and how busy this Mac is.
-    await expect(page.getByTestId('running-here').getByTestId('running-card').first()).toBeVisible()
-    await expect(page.getByTestId('running-here').getByTestId('machine-load')).toHaveText('1 of 3 app copies running · 9.0 GB free')
+    // What runs here, each a link to its card, and how loaded this Mac is: what Flow runs on the right, and CPU and
+    // memory as small labelled meters.
+    const running = page.getByTestId('running-here')
+    await expect(running.getByTestId('running-card').first()).toBeVisible()
+    await expect(running.getByTestId('machine-slots')).toHaveText('1 running · room for 2 more')
+    await expect(running.getByTestId('machine-meter')).toHaveText(['CPU35%', 'Memory9.2 of 32 GB free'])
+    for (const m of await running.getByTestId('machine-meter').all()) await expect(m).toHaveAttribute('data-high', 'false')
+    await expect(running.getByTestId('machine-load')).toHaveCount(0)
     expect(await clipped(page)).toEqual([])
     await shot(app, page, 'fine')
 
@@ -112,10 +117,15 @@ test('a healthy Mac: what it is, everything fine in one line that opens to the a
     const mini = page.getByTestId('machine-detail')
     await expect(mini.getByTestId('machine-title')).toHaveText('mini')
     await expect(mini.getByTestId('machine-status')).toHaveText('2 to fix')
-    await expect(mini.getByTestId('machine-facts')).toHaveText('16 cores·64 GB memory')
+    await expect(mini.getByTestId('machine-facts')).toHaveText('16 cores·16 GB memory')
     await expect(mini.getByTestId('problem')).toHaveText(['Codex account · Not signed in yet.Sign in', 'Containers · Installed, but not running.'])
     await expect(mini.getByTestId('health-rest')).toHaveText('Everything else is fine')
     await expect(mini.getByTestId('running-none')).toHaveText('Nothing running here right now.')
+    // Its memory is nearly full: that meter is amber, its CPU isn't.
+    await expect(mini.locator('[data-testid=machine-meter][data-kind=memory]')).toHaveAttribute('data-high', 'true')
+    await expect(mini.locator('[data-testid=machine-meter][data-kind=memory]').getByTestId('machine-meter-value')).toHaveClass(/text-needs/)
+    await expect(mini.locator('[data-testid=machine-meter][data-kind=cpu]')).toHaveAttribute('data-high', 'false')
+    await expect(mini.getByTestId('machine-slots')).toHaveText('0 running · room for 2 more')
     await expect(page.getByTestId('page-header').getByTestId('repair')).toBeVisible()
     expect(await clipped(page)).toEqual([])
     await shot(app, page, 'remote')

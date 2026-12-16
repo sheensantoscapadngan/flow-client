@@ -17,11 +17,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 type Mode = 'one' | 'many' | 'full'
 
-function entry(id: string, name: string, over: Partial<MachineEntry>, slots: [number, number], free: number, load: number): MachineEntry {
+/** A demo machine: its slots [in use, total], memory [free, total] in GB, and its processors (load average, percent). */
+function entry(id: string, name: string, over: Partial<MachineEntry>, slots: [number, number], [free, total]: [number, number], [load, cpu]: [number, number]): MachineEntry {
   return {
     id, host: id === 'local' ? null : id, name, this: id === 'local', source: id === 'local' ? 'this' : 'added',
     reachable: true, latency_ms: id === 'local' ? 0 : 40, error: null, flow: { ...APP_FLOW }, doctor: { ok: true, failing: [] },
-    capacity: { host: name, cpus: 16, load: [load, load, load], memory: { total: 64 * GB, available: free * GB },
+    capacity: { host: name, cpus: 16, load: [load, load, load], cpu_percent: cpu, memory: { total: total * GB, available: free * GB },
       slots: [{ repo: 'app', in_use: slots[0], total: slots[1] }], headroom: slots[0] < slots[1] ? 40 : 0,
       reason: `${free} GB free after a 4.0 GB slot` },
     ...over
@@ -37,12 +38,14 @@ export class DemoMachines implements MachinesApi {
 
   constructor(private mode: Mode, private speed: number, private make: (req: CardRequest, onLine: (l: StreamLine) => void) => Promise<string>) {
     const full = mode === 'full'
-    this.machines = mode === 'one' ? [entry('local', 'tess-mbp', {}, [0, 3], 9, 2.1)] : [
-      entry('local', 'tess-mbp', {}, full ? [3, 3] : [1, 3], 9, 2.1),
-      entry('inference-2', 'inference-2', { flow: { ...OLD_FLOW } }, full ? [6, 6] : [2, 6], 36, 1.0),
-      entry('mini', 'mini', { doctor: { ok: false, failing: ['docker.running', 'signin.codex'] }, source: 'sync' }, [0, 2], 12, 0.4),
+    // Plausible readings: this Mac fairly busy, inference-2's processors nearly full with its two app copies, mini short
+    // of memory, so the Machines page shows both amber bars.
+    this.machines = mode === 'one' ? [entry('local', 'tess-mbp', {}, [0, 3], [9.2, 32], [2.1, 35])] : [
+      entry('local', 'tess-mbp', {}, full ? [3, 3] : [1, 3], [9.2, 32], [2.1, 35]),
+      entry('inference-2', 'inference-2', { flow: { ...OLD_FLOW } }, full ? [6, 6] : [2, 6], [36, 64], [14.2, 88]),
+      entry('mini', 'mini', { doctor: { ok: false, failing: ['docker.running', 'signin.codex'] }, source: 'sync' }, [0, 2], [1.4, 16], [0.4, 6]),
       entry('build-box', 'build-box', { reachable: false, latency_ms: null, capacity: null, doctor: null,
-        error: 'ssh: connect to host build-box port 22: Operation timed out' }, [0, 0], 0, 0)
+        error: 'ssh: connect to host build-box port 22: Operation timed out' }, [0, 0], [0, 0], [0, 0])
     ]
     // inference-2 runs a change and a review of the board's own (its two app copies in use), so the Machines page,
     // the tiles and the boards' filter show work on another machine.
@@ -99,12 +102,12 @@ export class DemoMachines implements MachinesApi {
       say({ event: 'machine_step_end', step: i + 1, id, ok: true })
     }
     say({ event: 'machine_added', ok: true, doctor: { ok: false, failing: ['signin.claude'] }, notes: ['claude is not signed in'] })
-    if (!this.machines.some((m) => m.id === host)) this.machines.push(entry(host, host, {}, [0, 4], 28, 0.2))
+    if (!this.machines.some((m) => m.id === host)) this.machines.push(entry(host, host, {}, [0, 4], [28, 32], [0.2, 3]))
   }
 
   /** Set up put Flow on a new machine: it joins the demo's list, ready and empty. */
   async remember(host: string) {
-    if (this.mode !== 'one' && !this.machines.some((m) => m.id === host)) this.machines.push(entry(host, host, {}, [0, 4], 28, 0.2))
+    if (this.mode !== 'one' && !this.machines.some((m) => m.id === host)) this.machines.push(entry(host, host, {}, [0, 4], [28, 32], [0.2, 3]))
   }
 
   /** Update: inference-2 moves onto the app's Flow; one with demo cards on it asks first (`running`). */

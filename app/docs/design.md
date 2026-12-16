@@ -605,8 +605,9 @@ and the app catches up from `events.jsonl` with its cursor. Machines are added i
 `flow machine add` does), and listed on a **Machines** page grown from This Mac.
 
 **Choosing a machine ("Auto", the default).**
-- Each machine reports `flow capacity --json`: slots in use and total per repo, free memory, load average,
-  running heavy stages, disk free, doctor status, whether the repo and its stack data are there and fresh.
+- Each machine reports `flow capacity --json`: slots in use and total per repo, free memory, load average, how
+  busy its processors are (`cpu_percent`, measured over about a second), running heavy stages, disk free, doctor
+  status, whether the repo and its stack data are there and fresh.
 - The app (or this Mac's flow, which sees every machine) scores the eligible machines: reachable, doctor
   green; then most headroom (free memory after the slot's need, fewest running heavy stages), preferring a
   machine with a warm baseline for that repo, and costing a little (`FOLLOW_COST`) when the repo or its stack
@@ -707,12 +708,19 @@ any has something to fix). This Mac's optional checks never count: "worth a look
 (laptop icon for This Mac, server for the others), its status in a word or two (Ready, Needs setup, Not reachable,
 N to fix, N worth a look), its one thing to do when it has one (Set up, or Repair), then what it runs now,
 "Building: Rate limit the login endpoint · Reviewing: PR #12", each card a link that opens it (a few of each, then
-"and N more"), and its load: "2 of 6 app copies running · 1 working now · 36 GB free". The load is only what the
-engine reports (the stack slots in use of the total, free memory, "Busy" when the load average reaches the
-processors) and how many of its cards are working now; nothing is estimated. Add a machine is in the page header,
+"and N more"), and its load on one line: "CPU 35% · Memory 9.2 of 32 GB free · 2 running · room for 4 more" ("3
+running · Full" once every copy of the app it has room for runs). CPU and memory each have a small bar after the
+number, grey, amber once nearly full (CPU at 85% or more, under a tenth of the memory free). The load is only what
+the engine reports: `cpu_percent` (`flow capacity`, from `top -l 2 -n 0 -s 1` on a Mac and two `/proc/stat` readings
+a second apart on Linux, measured while the report's other probes run), memory `{total, available}`, and the stack
+slots in use of the total; nothing is estimated, and never worked out from the load average. A machine whose Flow is
+too old to report the CPU shows the rest. Another machine's numbers come the same way (`flow machines` runs `flow
+capacity` there over SSH), and the list is asked again every minute while it shows. The line never wraps (it is cut
+short at a narrow window). Add a machine is in the page header,
 Check again in its ⋯. With no other machine, one plain line under the list: "Only this Mac so far. Add a machine to
 run changes on your servers too." The Connections group (each sign-in on every machine) ends the page once there are
-others. The logic is `shared/fleet.ts` (unit-tested in `tests/unit/fleet.test.ts`).
+others. The logic is `shared/fleet.ts` and the load's words `shared/machines.ts` (`capacityLine`, `loadMeters`,
+`slotsLine`; unit-tested in `tests/unit/fleet.test.ts` and `machines.test.ts`).
 
 **A machine's page.** A row opens the machine's own page, with Machines as its way back. This Mac's is its checks
 (or, until it is set up, the setup checklist, "Set up this Mac", where the app opens on a Mac that isn't), then
@@ -749,8 +757,10 @@ This Mac and every other machine get the same page (components/MachinePage.tsx),
   something to look at first), and each area to its checks; Accounts holds the connections. An optional tool that
   isn't installed asks nothing and is said only in its area. Another machine reports only its failing required checks
   and its ending sign-ins, so those become the same rows in This Mac's words (`remoteChecks`), and the line can't open.
-- **Running here.** What runs there, each opening its card, with how busy it is on the section's right ("1 of 3 app
-  copies running · 9.0 GB free"), or "Nothing running here right now."
+- **Running here.** What Flow runs there on the section's right ("1 running · room for 2 more"), CPU and memory as
+  two small labelled meters under the heading (the name and the reading over a bar, "CPU 35%", "Memory 9.2 of 32 GB
+  free", amber when nearly full, as on the list; side by side, one under the other in a narrow window), then what
+  runs there, each opening its card, or "Nothing running here right now."
 - **Top bar.** The one thing to do for the whole machine (Repair, Set up), and Check again in ⋯ on every
   machine's page, so nothing is cut at the window's edge. The Machines list says This Mac's status the same way ("1 to
   look at").

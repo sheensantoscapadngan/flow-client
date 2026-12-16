@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  addError, addProgress, capacityLine, checkWords, machineAction, machineName, machineState, placementRepos, plainWhyNot,
+  addError, addProgress, capacityLine, checkWords, CPU_HIGH, loadMeters, MEMORY_LOW, slotsLine, machineAction, machineName, machineState, placementRepos, plainWhyNot,
   names, olderFlow, problems, repairMachine, repairStage, repairTask, signIn, signInLines, reachProblem, roomDetails, runsOnLabel, placeLine, followingLine, toMachines, toPlacement, toQueue, waiting, waitsFor, type MachineEntry,
   type Placement
 } from '../../src/shared/machines'
@@ -53,17 +53,40 @@ describe('the registry', () => {
     expect(toMachines(null)).toEqual([])
   })
 
-  it('says how busy a machine is in one line', () => {
-    // Never "load 1.0": "Busy" once every processor is in use (QA fresh P11).
-    expect(capacityLine(m().capacity)).toBe('2 running · room for 4 more · 36 GB free')
-    expect(capacityLine({ ...m().capacity, cpus: 8, load: [8.4, 6, 5] })).toBe('2 running · room for 4 more · 36 GB free · Busy')
-    expect(capacityLine({ ...m().capacity, cpus: 8, load: [2.1, 2, 2] })).toBe('2 running · room for 4 more · 36 GB free')
+  it('says how loaded a machine is in one line: CPU, memory free of total, and what Flow runs there', () => {
+    expect(capacityLine({ ...m().capacity, cpu_percent: 35.4, memory: { total: 32 * GB, available: 9.2 * GB } }))
+      .toBe('CPU 35% · Memory 9.2 of 32 GB free · 2 running · room for 4 more')
+    // Never "load 1.0", and never "Busy": the percentage says it (QA fresh P11).
+    expect(capacityLine({ ...m().capacity, cpus: 8, load: [8.4, 6, 5], cpu_percent: 97 })).toBe('CPU 97% · Memory 36 of 64 GB free · 2 running · room for 4 more')
+    // A Flow too old to measure its processors leaves CPU out; nothing is worked out from the load average.
+    expect(capacityLine(m().capacity)).toBe('Memory 36 of 64 GB free · 2 running · room for 4 more')
     expect(capacityLine({ slots: [{ repo: 'a', in_use: 1, total: 3 }, { repo: 'b', in_use: 0, total: 2 }], memory: { total: 8 * GB, available: 3.5 * GB } }))
-      .toBe('1 running · room for 4 more · 3.5 GB free')
+      .toBe('Memory 3.5 of 8.0 GB free · 1 running · room for 4 more')
     // Never the engine's word for it.
-    expect(capacityLine({ slots: [{ repo: 'a', in_use: 3, total: 3 }] })).toBe('Full · 3 running')
+    expect(capacityLine({ slots: [{ repo: 'a', in_use: 3, total: 3 }] })).toBe('3 running · Full')
     expect(capacityLine({ slots: [{ repo: 'a', in_use: null, total: 3 }] })).toBe('')
+    expect(capacityLine({ cpu_percent: 0 })).toBe('CPU 0%')
     expect(capacityLine(null)).toBe('')
+    expect(slotsLine({ slots: [{ repo: 'a', in_use: 4, total: 3 }] })).toBe('4 running · Full')
+    expect(slotsLine(undefined)).toBe('')
+  })
+
+  it('fills each bar by how full it is, amber from 85% CPU or under a tenth of the memory free', () => {
+    expect(CPU_HIGH).toBe(85)
+    expect(MEMORY_LOW).toBe(0.1)
+    const [cpu, memory] = loadMeters({ cpu_percent: 35, memory: { total: 32 * GB, available: 8 * GB } })
+    expect(cpu).toEqual({ kind: 'cpu', label: 'CPU', value: '35%', fill: 0.35, high: false })
+    expect(memory).toEqual({ kind: 'memory', label: 'Memory', value: '8.0 of 32 GB free', fill: 0.75, high: false })
+    expect(loadMeters({ cpu_percent: 84.4 })[0].high).toBe(false)
+    expect(loadMeters({ cpu_percent: 84.6 })[0]).toMatchObject({ value: '85%', high: true })
+    expect(loadMeters({ cpu_percent: 140 })[0]).toMatchObject({ value: '100%', fill: 1, high: true })
+    expect(loadMeters({ cpu_percent: -3 })[0]).toMatchObject({ value: '0%', fill: 0 })
+    expect(loadMeters({ memory: { total: 32 * GB, available: 3.3 * GB } })[0].high).toBe(false)
+    expect(loadMeters({ memory: { total: 32 * GB, available: 3.1 * GB } })[0]).toMatchObject({ value: '3.1 of 32 GB free', high: true })
+    // What can't be read is left out, never a bar at zero.
+    expect(loadMeters({ cpu_percent: null, memory: { total: 0, available: 0 } })).toEqual([])
+    expect(loadMeters({ cpu_percent: Number.NaN })).toEqual([])
+    expect(loadMeters(null)).toEqual([])
   })
 
   it('names this Mac as This Mac and the others as they name themselves', () => {

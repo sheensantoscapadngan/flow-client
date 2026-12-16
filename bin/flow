@@ -15253,8 +15253,9 @@ def cmd_capacity(argv):
     gb = lambda b: "%.1f GB" % (b / 2 ** 30) if b is not None else "?"  # noqa: E731
     mem = data["memory"] or {}
     print("%s: headroom %d (%s)" % (data["host"], data["headroom"], data["reason"]))
-    print("  %s CPUs, load %s; memory %s free of %s; disk %s free" % (
-        data["cpus"], " ".join(str(x) for x in data["load"] or []), gb(mem.get("available")), gb(mem.get("total")),
+    print("  %s CPUs, %s in use, load %s; memory %s free of %s; disk %s free" % (
+        data["cpus"], "?" if data["cpu_percent"] is None else "%d%%" % data["cpu_percent"],
+        " ".join(str(x) for x in data["load"] or []), gb(mem.get("available")), gb(mem.get("total")),
         gb(data["disk_free"])))
     c = data["containers"]
     print("  containers: %s" % ("%s, %s" % (c["runtime"], gb(c["memory_total"])) if c["running"]

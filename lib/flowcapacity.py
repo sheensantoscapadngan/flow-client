@@ -4,6 +4,7 @@ so a report always comes back.
 
 The report:
   host, os, cpus, load [1, 5, 15 min], memory {total, available} (bytes), disk_free (bytes, the work folder's disk)
+  cpu_percent  how busy the processors are, 0-100, measured over about a second (null when it can't be measured)
   containers   {runtime: OrbStack | Docker Desktop | Docker Engine | null, running, memory_total}
   slots        per repository with a stack profile: {repo, in_use, total, per_slot_memory_estimate, estimate_from}
   running      the stages running now across tasks: {task, stage, command, heavy}
@@ -36,6 +37,7 @@ import time
 from pathlib import Path
 
 PROBE_TIMEOUT = 10
+CPU_SAMPLE_SECONDS = 1.0
 DEFAULT_SLOT_MEMORY = 4 * 2 ** 30
 STACK_DATA_MAX_AGE = 14 * 24 * 3600
 # Stages that run builds, test suites, browsers or slot containers on this machine. Plans, reviews, walks and
@@ -85,6 +87,76 @@ def memory():
             return parse_meminfo(f.read())
     except (OSError, ValueError, KeyError, AttributeError):
         return None
+
+
+def parse_top_cpu(text):
+    """macOS: the percent of the processors in use, from `top -l 2 -n 0 -s 1`: 100 less the idle share of its last
+    "CPU usage: 5.12% user, 9.0% sys, 85.88% idle" line. The first sample counts from an arbitrary start, so with
+    fewer than two there is no reading (None)."""
+    idle = re.findall(r"^CPU usage:.*?([\d.]+)% idle", text or "", re.M)
+    if len(idle) < 2:
+        return None
+    return int(round(min(max(100 - float(idle[-1]), 0.0), 100.0)))
+
+
+def parse_proc_stat(text):
+    """Linux: (idle, total) clock ticks from /proc/stat's "cpu" line, or None. Waiting on the disk counts as idle;
+    guest time is already in user, so only the first eight fields add up to the total."""
+    for line in (text or "").splitlines():
+        fields = line.split()
+        if fields[:1] == ["cpu"] and len(fields) >= 5:
+            try:
+                ticks = [int(x) for x in fields[1:9]]
+            except ValueError:
+                return None
+            return ticks[3] + (ticks[4] if len(ticks) > 4 else 0), sum(ticks)
+    return None
+
+
+def cpu_between(before, after):
+    """The percent of the processors in use between two /proc/stat readings, or None."""
+    if not before or not after or after[1] <= before[1]:
+        return None
+    total = after[1] - before[1]
+    busy = total - (after[0] - before[0])
+    return int(round(min(max(100.0 * busy / total, 0.0), 100.0)))
+
+
+def cpu_sampler(system=sys.platform, proc_stat="/proc/stat"):
+    """Starts measuring how busy the processors are over CPU_SAMPLE_SECONDS, so the report's other probes run
+    meanwhile; returns a function that waits for the reading and gives the percent, or None when it can't be had."""
+    started = time.time()
+    if system == "darwin":
+        try:
+            proc = subprocess.Popen(["top", "-l", "2", "-n", "0", "-s", "%d" % CPU_SAMPLE_SECONDS],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True)
+        except OSError:
+            return lambda: None
+
+        def mac():
+            try:
+                out, _ = proc.communicate(timeout=PROBE_TIMEOUT)
+            except subprocess.SubprocessError:
+                proc.kill()
+                proc.communicate()
+                return None
+            return parse_top_cpu(out) if proc.returncode == 0 else None
+        return mac
+
+    def read():
+        try:
+            with open(proc_stat) as f:
+                return parse_proc_stat(f.read())
+        except OSError:
+            return None
+    first = read()
+
+    def linux():
+        if first is None:
+            return None
+        time.sleep(max(0.0, CPU_SAMPLE_SECONDS - (time.time() - started)))
+        return cpu_between(first, read())
+    return linux
 
 
 def disk_free(path):
@@ -294,6 +366,7 @@ def headroom(mem, cpus, load, slot_rows, busy, box=None):
 
 def report(ctx, with_doctor=True):
     """The whole report. ctx is flow's ops context plus stack_state, stack_cache and stack_port_offset."""
+    cpu = cpu_sampler()
     try:
         load = [round(x, 2) for x in os.getloadavg()]
     except OSError:
@@ -305,11 +378,13 @@ def report(ctx, with_doctor=True):
     busy = running(ctx["work_dir"])
     box = containers()
     room = headroom(mem, cpus, load, slot_rows, busy, box)
+    repo_rows = repos(ctx["config_dir"], found, ctx["work_dir"])
+    checks = doctor(ctx) if with_doctor else None
     return {
         "host": socket.gethostname(), "os": "%s %s" % (platform.system(), platform.release()),
         "cpus": cpus, "load": load, "memory": mem, "disk_free": disk_free(ctx["work_dir"]),
-        "containers": box, "slots": slot_rows, "running": busy,
-        "repos": repos(ctx["config_dir"], found, ctx["work_dir"]),
-        "doctor": doctor(ctx) if with_doctor else None,
+        # Read last: the other probes ran while it measured.
+        "cpu_percent": cpu(), "containers": box, "slots": slot_rows, "running": busy,
+        "repos": repo_rows, "doctor": checks,
         "headroom": room["score"], "reason": room["reason"], "headroom_parts": room["parts"],
     }

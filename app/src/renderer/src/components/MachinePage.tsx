@@ -1,11 +1,12 @@
 // A machine's own page, This Mac's (views/Machine.tsx) and another machine's (Machines.tsx RemoteMachine), built from
 // the same parts (design.md section 13): a head that says what the machine is and how it is, its checks (what needs
 // the person as rows of their own with the one thing that fixes each, everything else one quiet line that opens to
-// the areas), and what runs there now with how busy it is. One status vocabulary throughout (shared/health.ts).
+// the areas), and what runs there now with how loaded it is (CPU and memory as small meters). One status vocabulary
+// throughout (shared/health.ts).
 import { Check, ChevronRight, GitPullRequest, Hammer } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { workingNow, loadLine, type MachineWork } from '../../../shared/fleet'
-import type { Capacity } from '../../../shared/machines'
+import { workingNow, type MachineWork } from '../../../shared/fleet'
+import { capacityLine, loadMeters, slotsLine, type Capacity, type LoadMeter } from '../../../shared/machines'
 import { BUILD_STAGES, columnOf, REVIEW_STAGES } from '../../../shared/stages'
 import type { HealthTone } from '../../../shared/health'
 import type { TaskSummary } from '../../../shared/types'
@@ -120,14 +121,72 @@ export function FineRow({ others, names, open, onToggle }: { others: boolean; na
   )
 }
 
-/** What a machine runs now, each opening its card, with how busy it is on the right; one quiet line when nothing. */
+/** A reading's bar: how full it is, grey, amber once nearly full. The words beside it say the same, so it is quiet. */
+function MeterBar({ m, className }: { m: LoadMeter; className?: string }) {
+  return (
+    <span className={cn('inline-block overflow-hidden rounded-full bg-surface-2 align-middle', className)} aria-hidden data-testid="meter-bar">
+      <span className={cn('block h-full rounded-full transition-[width] duration-500 ease-out', m.high ? 'bg-needs' : 'bg-muted')}
+        style={{ width: `${Math.max(m.fill * 100, 2)}%` }} />
+    </span>
+  )
+}
+
+const SEP = <span className="text-faint"> · </span>
+
+/**
+ * How loaded a machine is, in one line that never wraps, each reading with its small bar after it: "CPU 35% ▬ · Memory
+ * 9.2 of 32 GB free ▬ · 2 running · room for 4 more" (shared/machines.ts capacityLine, also its tooltip, for a window
+ * too narrow for all of it). Nothing when the engine says nothing.
+ */
+export function LoadLine({ capacity, className }: { capacity: Capacity | null | undefined; className?: string }) {
+  const meters = loadMeters(capacity)
+  const slots = slotsLine(capacity)
+  if (!meters.length && !slots) return null
+  return (
+    <div className={cn('truncate text-xs text-muted', className)} title={capacityLine(capacity)} data-testid="machine-load">
+      {meters.map((m, i) => (
+        <span key={m.kind} data-testid="machine-meter" data-kind={m.kind} data-high={m.high} title={m.high ? 'Nearly full' : undefined}>
+          {i > 0 && SEP}
+          {m.label} {m.value}
+          <MeterBar m={m} className="ml-1.5 h-1 w-6" />
+        </span>
+      ))}
+      {slots && <span data-testid="machine-slots">{meters.length > 0 && SEP}{slots}</span>}
+    </div>
+  )
+}
+
+/** A machine page's two readings as small labelled meters: the name and the reading over a bar, side by side. */
+function LoadMeters({ meters }: { meters: LoadMeter[] }) {
+  return (
+    <div className="mb-3 flex flex-wrap gap-x-6 gap-y-3 px-1" data-testid="machine-meters">
+      {meters.map((m) => (
+        <div key={m.kind} className="flex min-w-36 max-w-60 flex-1 flex-col gap-1.5" data-testid="machine-meter" data-kind={m.kind} data-high={m.high}
+          title={m.high ? 'Nearly full' : undefined}>
+          <div className="flex min-w-0 items-baseline justify-between gap-3 text-[12px]">
+            <span className="text-muted">{m.label}</span>
+            <span className={cn('truncate tabular-nums', m.high ? 'text-needs' : 'text-text')} data-testid="machine-meter-value">{m.value}</span>
+          </div>
+          <MeterBar m={m} className="block h-1.5 w-full" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/**
+ * What a machine runs now, each opening its card, with how loaded it is: what Flow runs there on the right, and its CPU
+ * and memory as small meters over the list; one quiet line when nothing runs.
+ */
 export function RunningHere({ work, capacity, onOpenCard }: { work: MachineWork; capacity?: Capacity | null; onOpenCard: (t: TaskSummary) => void }) {
   const cards = [...work.builds, ...work.reviews]
   const stage = (t: TaskSummary) => [...BUILD_STAGES, ...REVIEW_STAGES].find((s) => s.id === columnOf(t))?.label ?? ''
-  const load = loadLine(capacity, work)
+  const slots = slotsLine(capacity)
+  const meters = loadMeters(capacity)
   return (
     <Section title="Running here" testid="running-here"
-      aside={load && <span className="min-w-0 truncate text-[12px] text-muted" data-testid="machine-load">{load}</span>}>
+      aside={slots && <span className="min-w-0 truncate text-[12px] text-muted" data-testid="machine-slots">{slots}</span>}>
+      {meters.length > 0 && <LoadMeters meters={meters} />}
       {cards.length ? (
         <div className={PANEL}>
           {cards.map((t) => (

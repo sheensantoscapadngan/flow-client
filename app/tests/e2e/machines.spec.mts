@@ -112,9 +112,32 @@ test.describe('machines', () => {
     await expect(row('inference-2').getByTestId('machine-status')).toHaveText('Ready')
     await expect(row('mini').getByTestId('machine-status')).toHaveText('2 to fix')
     await expect(row('build-box').getByTestId('machine-status')).toHaveText('Not reachable')
-    // What each runs now, its cards by name (a review by its PR), and its load: app copies in use, memory.
+    // What each runs now, its cards by name (a review by its PR), and its load in one line: CPU, memory free of
+    // total, and what Flow runs there, each reading with a small bar that turns amber once nearly full.
     await expect(row('inference-2').getByTestId('machine-work')).toHaveText('Building: Rate limit the login endpoint · Reviewing: PR #12')
-    await expect(row('inference-2').getByTestId('machine-load')).toHaveText('2 of 6 app copies running · 36 GB free')
+    await expect(row('inference-2').getByTestId('machine-load')).toHaveText('CPU 88% · Memory 36 of 64 GB free · 2 running · room for 4 more')
+    const meter = (id: string, kind: string) => row(id).locator(`[data-testid=machine-meter][data-kind=${kind}]`)
+    await expect(meter('inference-2', 'cpu')).toHaveAttribute('data-high', 'true')
+    await expect(meter('inference-2', 'cpu').getByTestId('meter-bar').locator('span')).toHaveClass(/bg-needs/)
+    await expect(meter('inference-2', 'memory')).toHaveAttribute('data-high', 'false')
+    await expect(meter('inference-2', 'memory').getByTestId('meter-bar').locator('span')).toHaveClass(/bg-muted/)
+    await expect(row('local').getByTestId('machine-load')).toHaveText(/^CPU 35% · Memory 9\.2 of 32 GB free · 1 running · room for 2 more$/)
+    await expect(row('mini').getByTestId('machine-load')).toHaveText('CPU 6% · Memory 1.4 of 16 GB free · 0 running · room for 2 more')
+    await expect(meter('mini', 'memory')).toHaveAttribute('data-high', 'true')
+    // The row's load stays one line inside its row, even in the narrowest window.
+    const oneLine = async () => {
+      for (const id of ['local', 'inference-2', 'mini']) {
+        const [line, box] = [(await row(id).getByTestId('machine-load').boundingBox())!, (await row(id).boundingBox())!]
+        expect(line.height).toBeLessThan(20)
+        expect(line.x + line.width).toBeLessThanOrEqual(box.x + box.width)
+      }
+    }
+    await oneLine()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(980, 640))
+    await page.setViewportSize({ width: 980, height: 640 })
+    await oneLine()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 820))
+    await page.setViewportSize({ width: 1280, height: 820 })
     await expect(row('local').getByTestId('machine-work-builds')).toContainText(/^Building: .+ and \d+ more$/)
     await expect(row('local').getByTestId('machine-work-reviews')).toContainText('Reviewing: PR #')
     await expect(row('mini').getByTestId('machine-work')).toHaveText('Nothing running')

@@ -1,7 +1,8 @@
-// What runs where (design.md section 13): which machine each card runs on, what every machine is running now and how
-// loaded it is, its status in a word or two, and the boards' machine filter. No Node, no DOM: unit-tested.
+// What runs where (design.md section 13): which machine each card runs on, what every machine is running now, its
+// status in a word or two, and the boards' machine filter. How loaded a machine is: machines.ts capacityLine. No Node,
+// no DOM: unit-tested.
 import { isDone } from './done'
-import { gb, machineAction, machineState, type Capacity, type MachineEntry } from './machines'
+import { machineAction, machineState, type MachineEntry } from './machines'
 import { need } from './health'
 import { active } from './progress'
 import type { DoctorItem, TaskSummary } from './types'
@@ -48,25 +49,6 @@ export function workOn(m: Named, tasks: readonly TaskSummary[] | undefined): Mac
 /** A card as a short link: a review by its PR's number, a change by its title. */
 export function cardShort(t: Pick<TaskSummary, 'kind' | 'pr' | 'title' | 'name'>): string {
   return t.kind === 'review' && t.pr ? `PR #${t.pr.number}` : t.title || t.name
-}
-
-/**
- * How loaded a machine is, in one line: the copies of the app running out of those it has room for, how many changes
- * are working now, memory free, and "Busy" when its processors are all in use ("2 of 6 app copies running · 1 working
- * now · 36 GB free"). Only what the engine reports; nothing is guessed.
- */
-export function loadLine(c: Capacity | null | undefined, work: Pick<MachineWork, 'working'>): string {
-  const parts: string[] = []
-  const slots = (c?.slots ?? []).filter((s) => s.in_use !== null && s.in_use !== undefined)
-  if (slots.length) {
-    const used = slots.reduce((n, s) => n + (s.in_use ?? 0), 0)
-    const total = slots.reduce((n, s) => n + s.total, 0)
-    parts.push(`${used} of ${total} app ${total === 1 ? 'copy' : 'copies'} running`)
-  }
-  if (work.working) parts.push(`${work.working} working now`)
-  if (c?.memory?.available) parts.push(`${gb(c.memory.available)} free`)
-  if (c?.load?.length && c.cpus && c.load[0] >= c.cpus) parts.push('Busy')
-  return parts.join(' · ')
 }
 
 export type StatusTone = 'ready' | 'needs' | 'failed' | 'neutral'

@@ -164,7 +164,7 @@ def capacity_stub(name, in_use, total=6, headroom=40, present=True, data="fresh"
     """Stands in for a machine's `flow version --json` and `flow capacity --json`."""
     report = {"host": name, "os": "Linux 6.1", "cpus": 16, "load": [1.0, 1.0, 1.0],
               "memory": {"total": 64 * 2 ** 30, "available": 40 * 2 ** 30}, "disk_free": 10 ** 11,
-              "containers": {"runtime": "Docker Engine", "running": True, "memory_total": None},
+              "cpu_percent": 42, "containers": {"runtime": "Docker Engine", "running": True, "memory_total": None},
               "slots": [{"repo": r, "in_use": in_use, "total": total, "per_slot_memory_estimate": 4 * 2 ** 30,
                          "estimate_from": "default"} for r in repos],
               "running": [], "repos": [{"repo": r, "present": present, "stack_data": data} for r in repos],
@@ -360,6 +360,9 @@ def registry_test():
     b = by.get("box-b") or {}
     check(b.get("name") == "box-b" and b.get("hostname") == "inference-2" and b["capacity"]["slots"][0]["in_use"] == 2
           and b["doctor"]["ok"], "a machine is named by the host the person added it as; its own hostname is kept beside it")
+    cpu = lambda m: (m.get("capacity") or {}).get("cpu_percent", "missing")  # noqa: E731
+    check(all(cpu(m) is None or (isinstance(cpu(m), int) and 0 <= cpu(m) <= 100) for m in (here, a))
+          and cpu(b) == 42, "this machine and the others say how busy their processors are, through the same report")
     g = by.get("gone") or {}
     check(not g.get("reachable") and "Could not resolve hostname gone" in (g.get("error") or "")
           and g.get("capacity") is None, "a machine that does not answer is listed, with ssh's reason")
