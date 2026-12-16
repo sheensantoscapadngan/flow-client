@@ -3,6 +3,7 @@
 // this file reads those shapes tolerantly, derives what it can from a task's status where the engine has no record
 // yet, and turns them into what the views show: the header summary, the Decisions and Evidence views, the chips in
 // Behaviour rows, and the Record page's search and timelines.
+import { outcomeOf, rowReason } from './decided'
 import { displayText, plainText } from './display'
 import { toCardRepos, type CardRepo } from './multi'
 import type { Decision, Exchange, Finding, Scenario, TaskStatus } from './types'
@@ -1237,10 +1238,16 @@ export function chipNames(bs: (Pick<RecBehaviour, 'statement' | 'kind'> & { shor
   })
 }
 
-/** "was 7 days, changed because member lists hold personal data". */
-export function wasLine(old: RecDecision, now: RecDecision): string {
-  const because = now.why ? `, changed because ${now.why.replace(/^because\s+/i, '').replace(/\.$/, '')}` : ''
-  return displayText(`Was ${old.chosen ?? 'open'}${because}`)
+/**
+ * "Was 7 days, changed because member lists hold personal data". An answer on a finding says what happened to it
+ * ("Before: Left for later"), and no "because": its reason is the row's own, shown above it. A reason that only says
+ * the title again is left out too.
+ */
+export function wasLine(old: RecDecision, now: RecDecision, kind?: 'build' | 'review'): string {
+  const before = outcomeOf(old, kind)
+  const why = outcomeOf(now, kind) ? '' : rowReason(now)
+  const because = why ? `, changed because ${why.replace(/^because\s+/i, '').replace(/\.$/, '')}` : ''
+  return displayText(before ? `Before: ${before.label}${because}` : `Was ${old.chosen ?? 'open'}${because}`)
 }
 
 /** "Conflicts with ‘invites never expire’ (decided 3 Dec on ‘Org invites’)". */

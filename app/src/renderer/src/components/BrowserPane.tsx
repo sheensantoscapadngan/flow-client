@@ -21,6 +21,7 @@ import { NoStack, StackSetup, useStackSetupOpen } from './StackSetup'
 import { useEscape } from '../ui/escape'
 import { ProgressBar } from './Progress'
 import { TestLogins, useTestAccess } from './TestLogins'
+import { fillScript } from '../../../shared/test-logins'
 import { ownPane, startsOnTry, TryPane } from './TryIt'
 import { active, whenWords, type Working } from '../../../shared/progress'
 
@@ -311,6 +312,7 @@ type WebviewEl = HTMLElement & {
   getURL(): string
   getTitle(): string
   getWebContentsId(): number
+  executeJavaScript(code: string): Promise<unknown>
 }
 
 interface Tab {
@@ -585,7 +587,11 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
           readOnly={driving ? !taken : !showPage} onGo={(v) => void go(v)} />
         {/* Shown whatever the app's state: the person may want the account before starting it. The
             credentials Flow used under the hood can be copied from here. */}
-        <TestLogins access={testAccess} scenarios={status?.test?.scenarios} wide={width >= 520} />
+        <TestLogins task={task} access={testAccess} scenarios={status?.test?.scenarios} wide={width >= 520}
+          onFill={showPage && !driving ? async (l) => {
+            const v = view()
+            return v ? String(await v.executeJavaScript(fillScript(l.user, l.password))) : 'none'
+          } : undefined} />
         {(showPage || driving) && (
           // Named for what it does: a screenshot of this page into the chat (into a review comment on a review), where
           // the person says what is wrong with it ("Comment on this screen" did not say so).

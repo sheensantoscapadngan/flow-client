@@ -104,3 +104,53 @@ export function usedInWords(ids: string[], scenarios: Pick<Scenario, 'id' | 'nam
   })
   return `Used in ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]}`
 }
+
+// ------------------------------------------------------------------------------------------------ saved by the person
+
+/** A test login the person saved for a repository (flow#6): kept in Flow's private folder (`flow logins`), used by the
+ * test pass and `flow ui` to sign in, and one click from the browser pane's sign-in form. */
+export interface SavedLogin {
+  where: string
+  user: string
+  password: string
+  note: string
+}
+
+export interface SavedLogins {
+  /** The repository they are saved for (its folder in Flow's private folder). */
+  repo: string
+  logins: SavedLogin[]
+}
+
+/** The engine's answer as the app keeps it: each login with a user; anything unreadable is none. */
+export function toSavedLogins(raw: unknown): SavedLogins {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  const logins = rows(r.logins)
+    .map((l) => ({ where: str(l.where), user: str(l.user), password: str(l.password), note: str(l.note) }))
+    .filter((l) => l.user)
+  return { repo: str(r.repo), logins: logins.slice(0, MAX) }
+}
+
+/**
+ * The script the browser pane runs in its page to fill a sign-in form with a saved login: the first visible password
+ * field, and the visible email or text field before it (or the email/username field on a form that asks for the user
+ * first). Values are set as a person typing would (the native setter, then input and change events), so React and
+ * other frameworks see them. Answers what it filled: "both", "user", "password" or "none".
+ */
+export function fillScript(user: string, password: string): string {
+  return `(() => {
+  const user = ${JSON.stringify(user)}, password = ${JSON.stringify(password)};
+  const seen = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && !el.disabled && !el.readOnly; };
+  const inputs = [...document.querySelectorAll('input')].filter(seen);
+  const set = (el, v) => { const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); d.set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
+  const pw = inputs.find((el) => el.type === 'password');
+  const named = (el) => /user|email|login|name|account/i.test([el.name, el.id, el.autocomplete, el.placeholder, el.getAttribute('aria-label')].join(' '));
+  const textual = (el) => ['email', 'text', 'tel', ''].includes(el.type);
+  const before = pw ? inputs.slice(0, inputs.indexOf(pw)).filter(textual) : [];
+  const u = before.reverse().find(named) || before[0] || (!pw ? inputs.filter(textual).find((el) => el.type === 'email' || named(el)) : null);
+  if (u && user) set(u, user);
+  if (pw && password) set(pw, password);
+  (pw || u)?.focus();
+  return u && pw ? 'both' : u ? 'user' : pw ? 'password' : 'none';
+})()`
+}

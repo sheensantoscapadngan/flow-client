@@ -1,0 +1,21 @@
+# The secret scan of scripts/check-publish.sh: gitleaks' own rules, with the invented values the tests and demo data
+# use on purpose let through by name. Add a value here only when it is made up; a real key never goes in a test.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Invented values in tests and demo data"
+regexTarget = "line"
+regexes = [
+  # A recorded demo conversation's message ids (app/fixtures/turn.jsonl).
+  '''"api_message_id": "''',
+  # Demo review threads' ids (app/src/main/fixtures-address.ts).
+  '''PRRT_kwDOa910[0-9]-5910[0-9]''',
+  # Made-up Linear and Stripe keys the tests use.
+  '''lin_api_(live_0123456789|secret_mine_42|revoked_77)''',
+  '''sk_live_51Habc''',
+  '''sk_test_4eC39HqLyjW''',
+  # Made-up tokens the support bundle's tests plant to check they are scrubbed (tests/support_test.py).
+  '''eyJzdWIiOiJ6ZWxkYSJ9''',
+  '''eyJzdWIiOiIxMjM0NTY3ODkwIn0''',
+]

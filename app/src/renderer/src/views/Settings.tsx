@@ -1,6 +1,6 @@
 // Settings (design.md section 34): one setup for every machine. Models (which AI runs each step) and Review lanes
-// (which reviews run on a change, for every repository or one, and lanes of one's own); last, About Flow (this app's
-// version and its update, section 35). Each change saves on This Mac
+// (which reviews run on a change, for every repository or one, and lanes of one's own); then Troubleshooting (Flow's own
+// logs for its developer, components/Troubleshooting.tsx); last, About Flow (this app's version and its update, section 35). Each change saves on This Mac
 // at once and goes to every other machine that answers, so a card runs the same wherever it runs; a machine that
 // didn't take it says so here, with Try again. A machine's own page keeps only what is about that machine: its checks,
 // its AI tools, and what runs there.
@@ -14,6 +14,7 @@ import { flow } from '../api'
 import { useMachines } from '../components/Machines'
 import { PANEL, Section } from '../components/MachinePage'
 import { ModelsSection } from '../components/Models'
+import { Troubleshooting } from '../components/Troubleshooting'
 import { AboutFlow } from '../components/Update'
 import { Button } from '../ui/button'
 import { Checkbox } from '../ui/checkbox'
@@ -114,6 +115,7 @@ export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
       )}
       <ModelsSection machine={null} where="This Mac" onSaved={(models) => void give({ models })} />
       <LanesSection tasks={tasks} onSaved={(lanes) => void give({ lanes })} />
+      <Troubleshooting />
       <AboutFlow />
     </Page>
   )

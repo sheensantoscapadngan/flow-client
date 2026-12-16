@@ -355,6 +355,20 @@ export function onlyStopped(s: Pick<SetupState, 'done' | 'steps' | 'probe' | 'pr
 /** gh's device page for github.com, where the one-time code goes. */
 export const GITHUB_DEVICE = 'https://github.com/login/device'
 
+type SignInStep = 'github' | 'codex' | 'claude'
+
+/** What says whether each sign-in holds: the same commands, read the same way, as `flow doctor`'s checks. */
+export const SIGN_IN_STATUS: Record<SignInStep, string[]> = {
+  github: ['gh', 'auth', 'status'], codex: ['codex', 'login', 'status'], claude: ['claude', 'auth', 'status']
+}
+
+/** Whether a status command's exit code and output say the person is signed in. */
+export function signedIn(step: SignInStep, code: number, out: string): boolean {
+  if (step === 'claude') return code === 0 && /"loggedIn"\s*:\s*true/.test(out)
+  if (code !== 0) return false
+  return step === 'github' || (/logged in/i.test(out) && !/not logged in/i.test(out))
+}
+
 /** The hosts each provider signs people in on. Blog, changelog and docs hosts are not among them. */
 const AUTH_HOSTS: Record<'codex' | 'claude', RegExp> = {
   codex: /^(?:auth\.openai\.com|(?:[\w-]+\.)?chatgpt\.com)$/,

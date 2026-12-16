@@ -62,7 +62,7 @@ export function UpdateSheet({ view, sub, onClose, onPush, onUndo, onFindings, bu
   const pushError = u.repos.find((r) => r.pushError)?.pushError
   const push = u.hasPr ? (u.state === 'push_failed' ? 'Push again' : 'Push') : 'Keep it'
   return (
-    <Sheet title={waiting ? waitingWords(u, base) : `The update from ${base}`} sub={sub} onClose={onClose} testid="base-sheet">
+    <Sheet title={waiting ? waitingWords(u, base) : `The update from ${base}`} sub={sub} onClose={onClose} testid="base-sheet" wide>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <p className="m-0 mb-3 text-[13px] leading-5 text-text" data-testid="base-sheet-lead">
           {u.method === 'rebase' ? `Flow replayed the change on the latest ${base}` : `Flow merged the latest ${base} into the change`}

@@ -261,11 +261,15 @@ def card_test():
           and moved.rstrip().endswith("now that it is approved?"),
           "a chat from planning is told, on its next turn, that it may now edit and how")
     holder = Holder(task, ".lock-discuss", "discuss")
-    code, why = refused(api, "POST", "/api/tasks/TEST-80/chats/%s/turn" % out["id"], {"message": "more"})
+    code, lines = stream(api, "/api/tasks/TEST-80/chats/%s/turn" % out["id"], {"message": "what login can I use?"})
+    res = events(lines, "result")[-1] if events(lines, "result") else {}
+    busy_prompt = prompts(e, "chat")[-1]["prompt"]
+    check(code == 200 and res.get("can_edit") is False and "--disallowedTools" in open(e.count + "/chat-turn-args").read()
+          and "Something else is changing this code right now" in busy_prompt,
+          "while something else holds the card's code, a chat still answers, reading only, and says why (flow#5)")
+    code, why = refused(api, "POST", "/api/tasks/TEST-80/chats/%s/done" % out["id"], {})
     check(code == 409 and why == "another chat on this change is working; try again when it finishes",
-          "a second turn that can edit gets 409 while another holds the card")
-    r = e.run("chat", out["id"], "--turn", "--message", "more", expect=1)
-    check("another chat on this change is working" in r.stderr, "and the command refuses it too")
+          "its Done discussing waits for the other work to finish")
     holder.end()
     r = e.run("discuss", "--done")
     done = events(ndjson(r.stdout), "done")
@@ -280,6 +284,21 @@ def card_test():
           and e.n("review-security") > reviews, "POST /chats/<id>/done runs the same check from the chat")
     r = e.run("chat", "c2", "--done", expect=1)
     check("nothing of it to check" in r.stderr, "a chat that never edited has nothing to check")
+
+    # The test logins the person saves for the card's repository (flow#6): kept, cleaned, read back.
+    code, got = api.route("GET", "/api/tasks/TEST-80/logins", {}, None)
+    check(code == 200 and got.get("logins") == [] and got.get("repo"), "a repository starts with no saved logins (%r)" % got)
+    code, got = api.route("POST", "/api/tasks/TEST-80/logins", {}, {"logins": [
+        {"where": "http://localhost:8080/login", "user": " tester@example.com ", "password": "hunter22", "note": "admin"},
+        {"user": "", "password": "no user"}]})
+    code2, again = api.route("GET", "/api/tasks/TEST-80/logins", {}, None)
+    check(code == 200 and again["logins"] == got["logins"] == [{"where": "http://localhost:8080/login",
+                                                                "user": "tester@example.com", "password": "hunter22",
+                                                                "note": "admin"}],
+          "Save keeps each login with a user, trimmed, and reads it back (%r)" % again)
+    check("tester@example.com" in e.run("logins").stdout, "flow logins lists them in the card's worktree")
+    code, why = refused(api, "POST", "/api/tasks/TEST-80/logins", {"logins": "nope"})
+    check(code == 400, "anything but a list is refused")
 
     # Done: the chats go, their transcripts stay.
     import flowdone
@@ -372,7 +391,7 @@ def repo_test():
           "a turn sends the chat's attachments")
     code, got = api.route("POST", "/api/chats/%s/proposal/dismiss" % cid, {}, {})
     check(code == 200 and got["proposal"] is None, "POST /api/chats/<id>/proposal/dismiss")
-    check(refused(api, "POST", "/api/chats", {"repos": []})[0] == 400
+    check(refused(api, "POST", "/api/chats", {"repos": "nope"})[0] == 400
           and refused(api, "POST", "/api/chats", {"repos": [{"repo": "relative/path"}]})[0] == 400
           and refused(api, "POST", "/api/chats", {"repos": [{"repo": "/nope/not/here"}]})[0] == 400
           and refused(api, "GET", "/api/chats/rc-00000000", None)[0] == 404,
@@ -424,6 +443,28 @@ def repo_test():
           "a GitHub repository not on this machine is named now and cloned on the first turn")
     check(e.run("repo-chat", "--new", "--repo", "/nope", expect=1).returncode == 1,
           "a folder that is not a checkout is refused")
+    # A chat before choosing any repository (flow#7): it talks without code, takes one later, and builds only then.
+    code, bare = api.route("POST", "/api/chats", {}, {})
+    check(code == 201 and bare["repos"] == [] and bare["title"] == "New chat", "a chat starts with no repository")
+    code, lines = stream(api, "/api/chats/%s/turn" % bare["id"], {"message": "Should exports be async?"})
+    opening = prompts(e, "repochat")[-1]["prompt"]
+    check(code == 200 and events(lines, "exit")[-1]["code"] == 0 and "No repository is attached yet" in opening
+          and "Add a repository" in opening and "Edit nothing" in opening,
+          "its first turn says no code is attached and how to add it")
+    code, why = refused(api, "POST", "/api/chats/%s/build" % bare["id"], {"title": "Async export", "notes": "x"})
+    check(code == 409, "Build this asks for a repository first (%r)" % why)
+    code, got = api.route("POST", "/api/chats/%s/repos" % bare["id"], {}, {"repos": [{"repo": e.repo}]})
+    check(code == 200 and [x["repo"] for x in got["repos"]] == [repo], "a repository is added to the chat")
+    check(refused(api, "POST", "/api/chats/%s/repos" % bare["id"], {"repos": []})[0] == 400,
+          "adding takes at least one")
+    code, lines = stream(api, "/api/chats/%s/turn" % bare["id"], {"message": "Now look at calc.js"})
+    told = prompts(e, "repochat")[-1]["prompt"]
+    check(code == 200 and events(lines, "exit")[-1]["code"] == 0 and "The user added a repository" in told
+          and repo in told and told.rstrip().endswith("Now look at calc.js"),
+          "its next turn is told the repository was added, with its checkout")
+    code, lines = stream(api, "/api/chats/%s/turn" % bare["id"], {"message": "And again?"})
+    check("added a repository" not in prompts(e, "repochat")[-1]["prompt"], "and only once")
+
     help_text = e.run("repo-chat", "--help").stdout
     check("--build" in help_text and "--brief" in help_text and "flow repo-chat" in e.run("--help").stdout,
           "flow repo-chat is documented in --help")

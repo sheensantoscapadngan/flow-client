@@ -33,15 +33,17 @@ import {
   type RecBehaviour,
   type RecDecision
 } from '../../../../shared/record'
+import { outcomeOf, outcomeTitle, rowReason } from '../../../../shared/decided'
 import { displayText } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
 import { flow, timeAgo } from '../../api'
+import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { EmptyState } from '../../ui/feedback'
 import { RecordDecision } from './RecordDecision'
 import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
-import { FollowedChip, FollowedDetail } from './Followed'
+import { FollowedChip, FollowedDetail, ShowIt, followedSays } from './Followed'
 import { peekFocus, takeFocus, usePublished, watchFocus } from './store'
 import { aboutCode } from '../../../../shared/built'
 import { useHowBuilt } from '../behaviour/HowBuilt'
@@ -142,7 +144,7 @@ export function useFocus(task: string) {
 
 const panel = 'rounded-[10px] border border-border bg-surface transition-shadow duration-150 data-[focused=true]:ring-2 data-[focused=true]:ring-ring/60'
 
-function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, onRecord, deciding, hideOpen, hideCurrent, footer, session, onRecorded, answerOpen, threads, onShow = null, proving = [], extra, built: builtCount }: DecisionsProps & { extra?: ToDecide; built?: number }) {
+function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, onRecord, deciding, hideOpen, hideCurrent, footer, session, onRecorded, answerOpen, threads, onShow = null, proving = [], change, extra, built: builtCount }: DecisionsProps & { extra?: ToDecide; built?: number }) {
   const m = decisionsModel(record)
   const root = useFocus(task)
   // Ask about this on any decision: its own thread, from a click or `a` on the row in focus.
@@ -195,7 +197,7 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   const row = (e: DecisionEntry) => {
     const f = followedOf(record, e.d)
     return (
-      <Current key={e.d.id} task={task} e={e} f={f} about={aboutOf(e.d)} onConversation={onConversation} onBehaviour={onBehaviour} onRecord={onRecord}
+      <Current key={e.d.id} task={task} kind={change?.kind} e={e} f={f} about={aboutOf(e.d)} onConversation={onConversation} onBehaviour={onBehaviour} onRecord={onRecord}
         settle={session ? { task, session, onRecorded } : undefined} ask={askOf(e.d)} read={readOf.get(e.d.id) ?? null}
         onShow={f && onShow ? () => onShow(e.d, f) : null} showing={Boolean(f && proving.length && (f.tests.length ? f.tests.some((t) => proving.includes(t)) : proving.includes('*')))} />
     )
@@ -339,7 +341,8 @@ function Meta({ d, onConversation }: { d: RecDecision; onConversation?: (f: From
   const also = alsoLine(d)
   if (also) parts.push(<span key="also" data-testid="decision-also">{also}</span>)
   // A recorded decision is checked against the repo's earlier ones; say so while that runs, or when it could not.
-  if (d.pending) parts.push(<span key="check" data-testid="decision-pending">Checking it against earlier decisions…</span>)
+  // A discussion's `pending` is a change not made yet, which its chip says (shared/decided.ts).
+  if (d.pending && d.source !== 'discuss') parts.push(<span key="check" data-testid="decision-pending">Checking it against earlier decisions…</span>)
   else if (d.check?.verdict === 'failed') parts.push(<span key="check" title={d.check.error ?? undefined}>Not checked against earlier decisions</span>)
   return (
     <div className="flex flex-wrap items-center gap-x-1.5 text-[12px] text-muted">
@@ -429,8 +432,10 @@ function OpenDecision({ e, about, onChoose, onBehaviour, answerOpen, ask }: {
   )
 }
 
-function Current({ task, e, f, about, onConversation, onBehaviour, onRecord, settle, ask, onShow, showing, read }: {
+function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecord, settle, ask, onShow, showing, read }: {
   task: string
+  /** The card's kind: dropping a point on someone else's PR is not raising it. */
+  kind?: 'build' | 'review'
   /** The decision as it is read: its Mark read, and folded to its answer once read. */
   read: ReadItem | null
   e: DecisionEntry
@@ -447,6 +452,10 @@ function Current({ task, e, f, about, onConversation, onBehaviour, onRecord, set
 }) {
   const d = e.d
   const r = useReadRow(task, read)
+  // An answer on a finding or a review point, said as what happens to it ("Won’t fix"), as a chip under the title.
+  const outcome = outcomeOf(d, kind)
+  // Whether it is followed says more than its chip and Show it; when not, Show it sits on the footer line.
+  const says = f ? followedSays(f) : false
   const [folded, setFolded] = useState(true)
   // Settling a conflict: choose (accept another card's change, or record what holds now), then record.
   const [settling, setSettling] = useState<'choose' | 'record' | null>(null)
@@ -466,8 +475,19 @@ function Current({ task, e, f, about, onConversation, onBehaviour, onRecord, set
       data-followed={f?.state} {...askRow(d.id)} {...r.props}>
       <div className="flex min-w-0 items-start gap-2">
         <div className="min-w-0 flex-1 text-[13px]">
-          <span className="text-muted">{displayText(decidedTitle(d))}</span>
-          <div className="mt-0.5 font-medium text-text" data-testid="decision-chosen">{sentenceStart(displayText(d.chosen))}</div>
+          {outcome ? (
+            <>
+              <span className="text-text">{displayText(outcomeTitle(d))}</span>
+              <div className="mt-1 flex">
+                <Badge tone={outcome.tone} data-testid="decision-chosen" data-outcome={d.chosen?.toLowerCase()}>{outcome.label}</Badge>
+              </div>
+            </>
+          ) : (
+            <>
+              <span className="text-muted">{displayText(decidedTitle(d))}</span>
+              <div className="mt-0.5 font-medium text-text" data-testid="decision-chosen">{sentenceStart(displayText(d.chosen))}</div>
+            </>
+          )}
         </div>
         <Replies n={ask.replies} onClick={ask.onAsk} />
         <AskButton onClick={ask.onAsk} open={ask.open} />
@@ -475,8 +495,9 @@ function Current({ task, e, f, about, onConversation, onBehaviour, onRecord, set
         {r.mark}
       </div>
       {r.changes}
-      <Why d={d} />
-      {f && <FollowedDetail task={d.card?.task ?? task} f={f} onBehaviour={onBehaviour} onShow={onShow} showing={showing} />}
+      {/* The reason, unless it only says the title again. */}
+      <Why d={{ ...d, why: rowReason(d) }} />
+      {f && says && <FollowedDetail task={d.card?.task ?? task} f={f} onBehaviour={onBehaviour} onShow={onShow} showing={showing} />}
       {e.conflicts.map((c, i) => {
         const with_ = typeof c === 'string' ? null : c
         return (
@@ -502,23 +523,26 @@ function Current({ task, e, f, about, onConversation, onBehaviour, onRecord, set
         <RecordDecision task={settle.task} session={settle.session} supersedes={d} startOpen
           onClose={() => setSettling(null)} onRecorded={() => settle.onRecorded?.()} />
       )}
-      <Meta d={d} onConversation={onConversation} />
+      <div className="flex min-w-0 items-center gap-2">
+        <div className="min-w-0 flex-1"><Meta d={d} onConversation={onConversation} /></div>
+        {f && !says && <ShowIt f={f} onShow={onShow} showing={showing} />}
+      </div>
       <About items={about} onBehaviour={onBehaviour} />
       {e.was.length > 0 && (
         <div>
           <button type="button" aria-expanded={!folded} onClick={() => setFolded((v) => !v)} data-testid="decision-was"
             className="inline-flex max-w-full cursor-pointer items-center gap-1 text-left text-[12px] text-muted outline-none hover:text-text focus-visible:text-text">
             <ChevronRight className={cn('size-3 flex-none transition-transform duration-150', !folded && 'rotate-90')} aria-hidden />
-            <span className="min-w-0 truncate">{wasLine(e.was[0], d)}</span>
+            <span className="min-w-0 truncate">{wasLine(e.was[0], d, kind)}</span>
           </button>
           {!folded && (
             <div className="mt-2 flex flex-col gap-3 border-l border-border pl-4" data-testid="decision-history">
               {e.was.map((old) => (
                 <div key={old.id} className="flex flex-col gap-1">
-                  <div className="text-[13px] text-muted line-through decoration-faint">{old.chosen ? displayText(old.chosen) : 'Open'}</div>
+                  <div className="text-[13px] text-muted line-through decoration-faint">{outcomeOf(old, kind)?.label ?? (old.chosen ? displayText(old.chosen) : 'Open')}</div>
                   {old.from?.quote ? (
                     <div className="flex gap-1.5 text-[12px] text-muted"><MessageSquareQuote className="mt-px size-3.5 flex-none" aria-hidden />“{displayText(ownQuote(old))}”</div>
-                  ) : old.why ? <div className="text-[12px] text-muted">{displayText(old.why)}</div> : null}
+                  ) : rowReason(old) ? <div className="text-[12px] text-muted">{displayText(rowReason(old))}</div> : null}
                   <Meta d={old} onConversation={onConversation} />
                 </div>
               ))}

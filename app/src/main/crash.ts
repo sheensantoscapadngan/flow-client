@@ -1,7 +1,8 @@
 // What the main process does with an error nothing caught: it writes it to the app's log and carries on. Without a
 // handler, Electron shows its own "A JavaScript error occurred in the main process" dialog with a raw stack, which
 // tells the person nothing they can act on. The log is main.log in the app's logs folder (~/Library/Logs/Flow), with
-// the window's own console errors beside it.
+// the window's own console errors, failed calls and setup steps' results beside it. Settings' Save logs for support
+// sends it through Flow's support bundle, which keeps only the safe part of each line (lib/flowsupport.py).
 import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -41,6 +42,13 @@ export function logError(file: string, kind: string, e: unknown): void {
   } catch {
     // A log that cannot be written is not worth a second error.
   }
+}
+
+/** A setup step's end, as one line of the log: `<step> done`, or `<step> failed: <why>`, with `machine <host> `
+ * first for another machine's. Flow's support bundle reads these back as the setup results (lib/flowsupport.py). */
+export function setupLine(host: string | null, step: string, ok: boolean, error?: string | null): string {
+  const why = ok ? '' : `: ${(error ?? '').split('\n')[0].slice(0, 300) || 'it did not finish'}`
+  return `${host ? `machine ${host} ` : ''}${step} ${ok ? 'done' : 'failed'}${why}`
 }
 
 /** Catches what nothing else did, in the main process, from the first line on; `toStderr` also prints each one. */

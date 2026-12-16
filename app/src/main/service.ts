@@ -30,6 +30,7 @@ import { toCardChat, toCardChats, toRepoChat, toRepoChats, type CardChat, type C
 import { serviceMachines, type MachinesApi } from './machines'
 import { drop, httpFetch, type HttpInit } from './http'
 import { toAddress, toPosted, type AddressDecision, type AddressView, type FixOptions } from '../shared/address'
+import { toSavedLogins, type SavedLogin } from '../shared/test-logins'
 import { inboxPath, toGlance, toInbox, toInboxPreview, type Glance, type Inbox, type InboxPreview } from '../shared/inbox'
 
 export interface Endpoint {
@@ -310,6 +311,12 @@ export class ServiceSource implements DataSource {
   async repoChatNew(repos: ({ repo: string } | { github: string })[]): Promise<RepoChat> {
     const c = toRepoChat(await this.json<unknown>('/api/chats', this.post({ repos })))
     if (!c) throw new Error('Flow did not start the chat.')
+    return c
+  }
+
+  async repoChatAddRepos(id: string, repos: ({ repo: string } | { github: string })[]): Promise<RepoChat> {
+    const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/repos`, this.post({ repos })))
+    if (!c) throw new Error('Flow did not add the repository.')
     return c
   }
 
@@ -621,6 +628,14 @@ export class ServiceSource implements DataSource {
 
   async addressRedraft(name: string, key: string, hint: string) {
     return toAddress(await this.json(`${this.t(name)}/address/threads/${encodeURIComponent(key)}/redraft`, { method: 'POST', body: JSON.stringify({ hint }) }))
+  }
+
+  async logins(name: string) {
+    return toSavedLogins(await this.json(`${this.t(name)}/logins`))
+  }
+
+  async saveLogins(name: string, logins: SavedLogin[]) {
+    return toSavedLogins(await this.json(`${this.t(name)}/logins`, { method: 'POST', body: JSON.stringify({ logins }) }))
   }
 
   async addressUndo(name: string, key: string) {

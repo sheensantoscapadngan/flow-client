@@ -36,6 +36,7 @@ import { DemoInbox } from './fixtures-inbox'
 import { DemoAddress } from './fixtures-address'
 import { DemoReadMarks } from './fixtures-read'
 import { toAddress, type AddressDecision, type FixOptions } from '../shared/address'
+import { toSavedLogins, type SavedLogin } from '../shared/test-logins'
 import { DemoMocks } from './fixtures-mocks'
 import { DemoRepair } from './fixtures-repair'
 import { DemoLanes } from './fixtures-lanes'
@@ -340,6 +341,8 @@ export class FixtureSource implements DataSource {
     if (!over) return standInStatus(c.name, s)
     const out = { ...s, ...over } as TaskStatus
     if (over.plan && s.plan) out.plan = { ...s.plan, ...over.plan }
+    // A card's own run (its changes from the plan) over the snapshot's: the gate and the fix loop stay the snapshot's.
+    if (over.run && s.run) out.run = { ...s.run, ...over.run }
     // Before the build there is no test pass to lay over.
     if (over.test && (s.test?.status ?? 'pending') === 'pending') out.test = s.test
     return standInStatus(c.name, out)
@@ -1122,6 +1125,16 @@ export class FixtureSource implements DataSource {
     if (!this.addressDemo.has(name)) throw new Error('This card has no review comments.')
     return this.addressDemo.redraft(key, hint)
   }
+  // Saved for the repository: every demo card shares them, as cards of one repository do.
+  private savedLogins: SavedLogin[] = []
+  async logins(_name: string) {
+    return { repo: 'demo', logins: this.savedLogins }
+  }
+  async saveLogins(_name: string, logins: SavedLogin[]) {
+    const kept = toSavedLogins({ repo: 'demo', logins })
+    this.savedLogins = kept.logins
+    return kept
+  }
   addressUndo(name: string, key: string) {
     if (!this.addressDemo.has(name)) throw new Error('This card has no review comments.')
     return this.addressDemo.undo(key)
@@ -1307,6 +1320,12 @@ export class FixtureSource implements DataSource {
       : { name: r.github.split('/').pop() || r.github, repo: null, github: r.github }
     return this.chatsDemo.repoNew(repos.map(known))
   }
+  async repoChatAddRepos(id: string, repos: ({ repo: string } | { github: string })[]) {
+    const known = (r: { repo: string } | { github: string }): ChatRepo => 'repo' in r
+      ? { name: r.repo.split('/').pop() || r.repo, repo: r.repo, github: r.repo === '/fixture/repo' ? 'acme/app' : null }
+      : { name: r.github.split('/').pop() || r.github, repo: null, github: r.github }
+    return this.chatsDemo.repoAdd(id, repos.map(known))
+  }
   repoChatUpload(_id: string, file: Upload) {
     return this.upload('', file)
   }
@@ -1322,6 +1341,7 @@ export class FixtureSource implements DataSource {
   /** Build this: the card made as New change makes it, from the chat's repositories and the brief. */
   async repoChatBuild(id: string, body: { title: string; notes: string; base?: string }, onLine: (l: StreamLine) => void) {
     const chat = this.chatsDemo.repo(id)
+    if (!chat.repos.length) throw new Error('pick the repository to build in first')
     const one = (r: ChatRepo, base?: string) => ({ ...(r.repo ? { repo: r.repo } : { github: r.github ?? r.name }), ...(base ? { base } : {}) })
     const where: CardRequest = chat.repos.length > 1 ? { repos: chat.repos.map((r, i) => one(r, i === 0 ? body.base : undefined)) } : one(chat.repos[0], body.base)
     const branch = body.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'from-chat'

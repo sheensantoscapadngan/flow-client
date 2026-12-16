@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { describe as words } from '@shared/checks'
-import { forTerminalCheckout, onlyStopped, parseLogin, setupState, type SetupProbe } from '@shared/setup'
+import { forTerminalCheckout, onlyStopped, parseLogin, setupState, signedIn, type SetupProbe } from '@shared/setup'
 import type { DoctorAction, DoctorItem } from '@shared/types'
 
 const probe = (p: Partial<SetupProbe> = {}): SetupProbe => ({
@@ -226,6 +226,23 @@ describe("a settings file's problem", () => {
     expect(words(S1('warn', 'repos', 'app/repo.json has keys flow does not use: colour, sizes', 'repos.app', false)))
       .toEqual({ title: 'Settings for app', text: "Has keys Flow doesn't use: colour, sizes.", group: 'Repositories', own: true })
     expect(words(S1('ok', 'settings', 'machine.json is valid', 'settings.machine', true)).text).toBe('Readable.')
+  })
+})
+
+describe('whether a sign-in holds', () => {
+  it("reads Claude's sign-in on a Linux server: the page inside a terminal link, then the code asked for", () => {
+    const u = 'https://claude.ai/oauth/authorize?code=true&state=abc'
+    const out = `Opening browser to sign in…\r\nIf the browser didn't open, visit:\r\n\x1b]8;;${u}\x07${u}\x1b]8;;\x07\r\nPaste code here if prompted > `
+    expect(parseLogin(out, 'claude')).toEqual({ url: u, code: undefined, asksCode: true })
+  })
+  it('reads each status command as flow doctor does', () => {
+    expect(signedIn('github', 0, 'github.com\n  ✓ Logged in to github.com account tess (keyring)')).toBe(true)
+    expect(signedIn('github', 1, 'You are not logged into any GitHub hosts.')).toBe(false)
+    expect(signedIn('codex', 0, 'Logged in using ChatGPT')).toBe(true)
+    expect(signedIn('codex', 1, 'Not logged in')).toBe(false)
+    expect(signedIn('codex', 0, 'Not logged in')).toBe(false)
+    expect(signedIn('claude', 0, '{"loggedIn": true, "authMethod": "claude.ai"}')).toBe(true)
+    expect(signedIn('claude', 0, '{"loggedIn": false}')).toBe(false)
   })
 })
 

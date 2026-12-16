@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { BUILD_STAGES, buildStage, columnOf, nextState, nextView, reviewNextView as nextReview, reviewStage, steps, stoppedOf } from '@shared/stages'
+import { BUILD_STAGES, buildStage, columnOf, nextState, nextView, reviewNextView as nextReview, reviewReading, reviewStage, steps, stoppedOf } from '@shared/stages'
 import { reviewView } from '@shared/review'
 import type { TaskStatus } from '@shared/types'
 
@@ -152,6 +152,14 @@ describe('the Next panel', () => {
   it('reads an older engine: a command whose process is gone is stopped, interrupted', () => {
     const s = { ...status('6-ready-to-test'), working: { command: 'test', step: 1, of: 2, label: 'Testing', state: 'stopped' } }
     expect(stoppedOf(s)).toEqual({ command: 'test', why: 'interrupted', error: null, action: 'test' })
+  })
+
+  it("a review's reading that was stopped is not shown as reading on (flow#4)", () => {
+    const stages = [{ name: 'gather', status: 'done' }, { name: 'simplicity', status: 'running' }, { name: 'security', status: 'pending' }]
+    const stopped = { task: { name: 'r', kind: 'review' }, stages, next: { action: 'review', why: '', state: 'stopped', stopped: { command: 'review', why: 'interrupted' as const, error: null, action: 'review' } } } as unknown as TaskStatus
+    expect(reviewReading(stopped)).toMatchObject({ running: false, stopped: true, now: undefined, done: 1 })
+    const going = { ...stopped, next: { action: 'review', why: '', state: 'working' }, running: [{ command: 'review', pid: 1, lock: 'run' }] } as unknown as TaskStatus
+    expect(reviewReading(going)).toMatchObject({ running: true, stopped: false, done: 1, now: { name: 'simplicity' } })
   })
 
   it('a decision not followed: Fix the code or Change the decision, with what the test saw instead', () => {

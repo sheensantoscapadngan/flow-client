@@ -26,6 +26,7 @@ import { PrHeaderLine, PrPanel } from '../components/PrDetails'
 import { Behaviour, docRuns } from '../components/behaviour/Behaviour'
 import { useChoicesLeft } from '../components/behaviour/ToDecide'
 import { HowBuilt, useHowBuilt } from '../components/behaviour/HowBuilt'
+import { buildBegun } from '../../../shared/built'
 import { Sheet } from '../components/behaviour/Side'
 import '../components/record/Slots'
 import '../components/address/ReviewersSaid'
@@ -107,7 +108,8 @@ function visibleTabs(s: TaskStatus, hasPr: boolean, rec: { decisions: number; be
   // Decisions holds the open questions, what was decided, and the findings to decide; Evidence what proves each behaviour.
   if (s.plan?.exists || rec.decisions || s.findings?.open?.length || s.findings?.error) tabs.add('decisions')
   if (rec.behaviours || hasTests(s)) tabs.add('evidence')
-  // How it's built: the choices made while building and the system diagrams, once there are any.
+  // How it's built: how it works as built, the choices made while building and the system diagrams; from the start of
+  // the build, saying when it will be written until it is (`rec.built` counts that).
   if (rec.built) tabs.add('built')
   if (hasPr) tabs.add('pr')
   return tabs
@@ -203,7 +205,8 @@ export function Card({ nav, onBack, onMerged, toast }: {
   const mine = useMinePr(s?.pr?.url)
   // The risks and points worth raising that need the person: counted with the open decisions, as Decisions lists them.
   const choicesLeft = useChoicesLeft(name, 'build', s, record)
-  const howBuilt = useHowBuilt(name, 'build', s, record).has
+  // How it's built shows from the start of the build: before Flow writes how it works, it says when it will.
+  const howBuilt = useHowBuilt(name, 'build', s, record).has || Boolean(s && buildBegun(s))
   const settingUp = useStackSetupUnderway(name)
   // What is left to read (design.md section 28): once it is built, until it is merged.
   const readStage = s ? buildStage(s) : null
@@ -487,11 +490,11 @@ export function Card({ nav, onBack, onMerged, toast }: {
         <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1" data-testid="head-row">
           {multi ? (
             // One change: the repositories, each chip with its PR and, in its tooltip, its branch.
-            <RepoChips repos={repos} onOpen={() => pick('pr')} />
+            <RepoChips repos={repos} />
           ) : (
             <>
               <RepoBranch repo={(pr && /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(pr.url)?.[1]) || repoName(s.task?.worktree ?? s.worktree)} branch={s.task?.branch ?? s.branch} />
-              <PrChip pr={prRef(s.pr)} onOpen={hasPr ? () => pick('pr') : undefined} />
+              <PrChip pr={prRef(s.pr)} />
               {/* Who reviewed it, each face named (QA R9); the decision is in their tooltip. */}
               {pr && <PrHeaderLine d={pr} compact />}
             </>
@@ -602,7 +605,7 @@ export function Card({ nav, onBack, onMerged, toast }: {
           }}
           onBehaviour={(id) => openView('evidence', id)}
           onShow={retest ? showIt : null} proving={proving.ids}
-          deciding={s.findings?.open?.length || s.findings?.error || s.run?.loop.ledger.length
+          deciding={s.findings?.open?.length || s.findings?.error || s.run?.loop?.ledger?.length
             ? <RunGate s={s} kind="build" tab="findings"><Findings s={s} onDecide={decide} onFix={fix} focus={null} decideAbove={false} /></RunGate> : undefined}
           footer={<RecordDecision task={name} session={sess} onRecorded={refresh} />}
           session={sess} onRecorded={refresh} />
@@ -663,8 +666,8 @@ export function Card({ nav, onBack, onMerged, toast }: {
     )}
     {changes && <Changes task={name} own={repos.find((r) => r.primary)?.name} onClose={() => setChanges(false)} round={reviewerSince(pr?.reviews ?? [], s.pr?.head_sha)} />}
     {readPlan && (
-      <Sheet title="The plan" sub={title} onClose={() => setReadPlan(false)} testid="plan-sheet">
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+      <Sheet title="The plan" sub={title} onClose={() => setReadPlan(false)} testid="plan-sheet" wide>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere]">
           {ticket && <TicketCard ticket={ticket} full className="mb-6 bg-surface px-4 py-3" />}
           <PlanPanel s={s} onAnswer={answer} answerAbove={false}
             decisions={record?.decisions.length ?? 0} onDecisions={visible.has('decisions') ? () => (setReadPlan(false), pick('decisions')) : undefined} />

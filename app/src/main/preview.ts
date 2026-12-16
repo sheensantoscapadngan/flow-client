@@ -235,7 +235,9 @@ const DEMO_PAGES: Record<string, { title: string; body: string }> = {
 <button id=export onclick="this.textContent='members.csv downloaded'">Export as CSV</button>`
   },
   '/help': { title: 'Help', body: '<h1>Help</h1><div class=card>Ask in #support, or write to help@example.com.</div>' },
-  '/signed-in': { title: 'Signed in', body: '<h1>Signed in</h1><div class=card>You are signed in. <a href="/">Back to Acme</a>.</div>' }
+  '/signed-in': { title: 'Signed in', body: '<h1>Signed in</h1><div class=card>You are signed in. <a href="/">Back to Acme</a>.</div>' },
+  // For the pane's saved test logins and their Fill (flow#6): a hidden field first, as real sign-in pages have.
+  '/login': { title: 'Sign in', body: '<h1>Welcome back</h1><div class=card><input type=text name=search style="display:none"> <input type=email name=email placeholder=Email> <input type=password name=password placeholder=Password> <button>Continue with Email</button></div>' }
 }
 
 /** The demo app's tab icon: one blue pixel. */

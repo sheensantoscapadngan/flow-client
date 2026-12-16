@@ -421,8 +421,9 @@ def test_browser_args(t):
     """The test pass always drives the Playwright MCP, because only it records video: attached to the shared Chrome
     in the cdp modes, otherwise in a headless browser of its own (Claude in Chrome is turned off for the session)."""
     # Files the agent saves without a name land in the output folder, outside the worktree that bounds the names it
-    # may give, so the tool results name them by absolute path for the agent to copy into the task folder.
-    record = ["--caps=devtools", "--file-paths", "absolute"]
+    # may give, so the tool results name them by absolute path for the agent to copy into the task folder. The init
+    # page shows each tab's address in its videos, where the recording has no address bar of its own.
+    record = ["--caps=devtools", "--file-paths", "absolute", "--init-page", str(ROOT / "lib" / "flowvideo-url.js")]
     if browser_mode() == "chrome-extension":
         return playwright_mcp_args(t, "test-browser-mcp.json", ["--isolated", "--headless", "--viewport-size",
                                                                 "1280x800"] + record) + ["--no-chrome"]
@@ -7213,6 +7214,10 @@ def thread_passages(t):
 def find_finding(t, key):
     found = [dict(f, key=finding_key(f)) for f in cached_findings(t)] if t.kind == "review" else \
         open_findings(t, include_decided=True)
+    # A failing test is a finding only while its pass is current; the app may still show it (and take a decision on
+    # it) after the code moved on or while a new pass runs, so it is found from the test report too.
+    if t.kind != "review":
+        found = found + [dict(f, key=finding_key(f)) for f in scenario_findings(t)]
     for f in found:
         if f["key"] == key:
             return f
@@ -7622,6 +7627,12 @@ def chat_rules(t, powers):
                 "plainly. Do not edit any file, and do not record anything yourself (no notes, no decisions, no "
                 "comments): this chat only helps the user think. Deciding findings and drafting comments happen on "
                 "the card itself.")
+    if powers == "busy":
+        return ("Something else is changing this code right now (the main discussion, another chat, or Flow checking "
+                "and testing fixes), so for now this chat only reads. Answer the user's questions about the change, "
+                "its plan (%s), its record and the code: read them before you answer, and answer plainly. Do not edit "
+                "any file. When the user asks for a change, say in a line that it can be made here once that work "
+                "finishes, and what you would change." % t.p("plan.md"))
     if powers == "read":
         return ("Answer the user's questions about the plan (%s) and the code: read them before you answer, and answer "
                 "plainly. Do not edit any file, the plan included. Changing the plan is the main chat's job: when the "
@@ -7654,6 +7665,81 @@ def chat_opening(t, powers):
     return "\n\n".join([CHAT_HEAD] + chat_context(t, powers) + [chat_rules(t, powers)])
 
 
+SAVED_LOGINS = "logins.json"
+SAVED_LOGINS_MAX = 40
+
+
+def saved_logins_file(path):
+    """The repository's saved test logins in flow's private folder (repos/<name>/logins.json): the folder its repo.json
+    is in, or repos/<name> after the GitHub repository's name when it has none yet."""
+    d = repo_settings(path).get("_repo_dir")
+    if d:
+        return Path(d) / SAVED_LOGINS
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(path), capture_output=True,
+                         text=True).stdout.strip() or str(path)
+    return CONFIG_DIR / "repos" / slugify_name((github_repo(top) or Path(top).name).split("/")[-1]) / SAVED_LOGINS
+
+
+def clean_logins(items):
+    """The saved logins as kept: each with a user, and where, password and note as text; at most SAVED_LOGINS_MAX."""
+    out = []
+    for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict):
+            continue
+        row = {k: str(it.get(k) or "").strip()[:500] for k in ("where", "user", "password", "note")}
+        if row["user"]:
+            out.append(row)
+    return out[:SAVED_LOGINS_MAX]
+
+
+def saved_logins(path):
+    f = saved_logins_file(path)
+    try:
+        return clean_logins(json.loads(f.read_text()))
+    except (OSError, ValueError):
+        return []
+
+
+def saved_logins_line(path):
+    """What an agent working in the change's app is told about the person's saved test logins, or None."""
+    if not saved_logins(path):
+        return None
+    return ("- Test logins the user saved for this repository (`user`, `password`, `where` they sign in, `note`): %s. "
+            "Sign in with these first, before making new accounts; they are test accounts. Do not print their "
+            "passwords in the report." % saved_logins_file(path))
+
+
+def cmd_logins(t, args):
+    """`flow logins [--json] [--set-file FILE]`: the test logins the person saved for this card's repository, which
+    the test pass, `flow ui` and the app's browser pane use; --set-file replaces them with FILE's JSON list."""
+    where = t.worktree if t else Path.cwd()
+    f = saved_logins_file(where)
+    if args.set_file:
+        try:
+            items = clean_logins(json.loads(Path(args.set_file).read_text()))
+        except (OSError, ValueError) as e:
+            raise FlowError("could not read the logins in %s: %s" % (args.set_file, e))
+        f.parent.mkdir(parents=True, exist_ok=True)
+        repo_json = f.parent / "repo.json"
+        if not repo_json.exists():
+            slug = github_repo(where)
+            repo_json.write_text(json.dumps({"remote": slug} if slug else {}, indent=2) + "\n")
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items, indent=2) + "\n")
+        os.chmod(str(tmp), 0o600)
+        tmp.replace(f)
+        _REPO_SETTINGS.clear()
+    logins = saved_logins(where)
+    if args.json:
+        print(json.dumps({"repo": f.parent.name, "logins": logins}))
+    else:
+        for l in logins:
+            print("%s  %s%s" % (l["user"], l["where"] or "", ("  (%s)" % l["note"]) if l["note"] else ""))
+        if not logins:
+            print("No test logins saved for %s." % f.parent.name)
+    return 0
+
+
 def chat_turn(t, cid, args):
     """`flow chat <id> --turn`: one turn of a chat on the card, streamed as the main chat's are."""
     global HEADLESS_SESSIONS
@@ -7669,10 +7755,12 @@ def chat_turn(t, cid, args):
         raise FlowError("chat %s is closed; reopen it (`flow chat %s --reopen`) to carry on" % (cid, cid))
     acquire_lock(t, "chat-" + cid)
     powers = chat_powers(t)
+    holder = lock_holder(t, "discuss") if powers == "edit" else None
+    if holder and holder["pid"] != str(os.getpid()):
+        # Something else is changing the code now (the main discussion, another chat, or a check of fixes and its
+        # tests): this turn still answers, reading only, rather than turning the person away (flow#5).
+        powers = "busy"
     if powers == "edit":
-        holder = lock_holder(t, "discuss")
-        if holder and holder["pid"] != str(os.getpid()):
-            raise FlowError(CHAT_BUSY)
         acquire_lock(t, "discuss")
         t.write_manifest()
         ensure_slot(t, reset=False, start=False)
@@ -7703,7 +7791,7 @@ def chat_turn(t, cid, args):
     code = run_turn(t, "chat", sid, prompt, first, stream, shown=words, label="chat-%s" % cid,
                     extra=[] if powers == "edit" else EDITS_NOTHING, attachments=attached)
     edited = t.diff_hash(fresh=True) != before
-    if edited and powers != "edit":
+    if edited and powers not in ("edit", "busy"):
         stream.flow("warning", message="the code changed during this chat's turn; flow reviews such edits only in a "
                                        "discussion")
     chat = fc.card_update(t.dir, cid, lambda c: c.update(
@@ -11207,6 +11295,9 @@ def slot_lines(t, slot, browser_line=None, may_reset=False):
         lines.append("- Slot login file (never print its contents): %s" % (stack_dir / login))
     if profile.get("accounts"):
         lines.append("- Dev accounts the stack seeds: `accounts` in %s" % (stack_dir / "stack.json"))
+    saved = saved_logins_line(t.worktree)
+    if saved:
+        lines.append(saved)
     lines += ["- This slot's environment: `flow stack env set KEY=VALUE` from the worktree adds variables on top of "
               "the stack's env file and recreates the services that read it; its files folder %s is mounted in the "
               "containers the stack's compose file says. `flow stack env unset KEY` removes what you set."
@@ -17409,7 +17500,10 @@ class RepoChat:
         self.id = cid
         self.dir = fc.repo_folder(WORK, cid)
         self.logs = self.dir / "logs"
-        self.worktree = self.checkout() or self.dir
+        # Where its Claude session runs stays where its first turn ran: a session is resumed from the folder it began
+        # in, and a chat that began before it had a repository keeps its own folder.
+        began = self.state.get("cwd")
+        self.worktree = Path(began) if began and os.path.isdir(began) else self.checkout() or self.dir
 
     def checkout(self):
         here = next((r.get("repo") for r in self.state.get("repos") or [] if r.get("repo")), None)
@@ -17483,19 +17577,36 @@ def repo_chat_clone(r, put):
             raise FlowError(str(e))
         name = entry["github"]
         r.update(lambda c: [x.update(repo=path) for x in c["repos"] if x.get("github") == name])
-    r.worktree = r.checkout() or r.dir
+    if not r.state.get("cwd"):
+        r.worktree = r.checkout() or r.dir
+
+
+def repo_chat_repo_lines(repos):
+    return "\n".join("- %s%s: %s" % (x["name"], " (github.com/%s)" % x["github"] if x.get("github") else "", x["repo"])
+                     for x in repos)
 
 
 def repo_chat_opening(r):
     repos = r.state.get("repos") or []
+    if not repos:
+        return "\n\n".join([
+            "Chat: the user opened a chat in the Flow desktop app to brainstorm, ask something, or explore an idea, "
+            "before choosing any repository or making any change. No repository is attached yet, so there is no code "
+            "to read: answer from what you know, and ask what you need. Each of your replies ends the turn; they "
+            "answer in the app.",
+            "Edit nothing and run nothing that changes this machine: no files written, nothing installed, cloned, "
+            "pushed or posted.",
+            "When an answer needs the code, or the conversation lands on something to build, say in a line that they "
+            "can add the repository (or up to three) with Add a repository in the app; you then read its code. "
+            "Flow turns what is settled into a change (a build card) with Build this, which asks for the repository "
+            "if none is added yet. Never say you will build or change anything yourself."])
     return "\n\n".join([
         "Repository chat: the user opened a chat in the Flow desktop app about %s, to brainstorm, ask how something "
         "works, or explore an idea, before there is any change to build. This is a brainstorming and exploring "
         "conversation. Each of your replies ends the turn; they answer in the app."
         % ("this repository" if len(repos) == 1 else "these %d repositories" % len(repos)),
         "The repositories, each as it is checked out on this machine (its default branch as checked out here):\n"
-        + "\n".join("- %s%s: %s" % (x["name"], " (github.com/%s)" % x["github"] if x.get("github") else "", x["repo"])
-                    for x in repos),
+        + repo_chat_repo_lines(repos),
         "You are in %s. Read the code, and run read-only commands (git log, git show, git grep, ls, reading files) to "
         "answer from what is really there; say which files your answer rests on. Edit nothing: no file in any "
         "repository, no commits, branches or installs, nothing pushed or posted. When an answer needs the code run, "
@@ -17572,10 +17683,22 @@ def repo_chat_turn(r, args):
     first = not r.state.get("session_id") or args.new
     if first:
         sid = str(uuid.uuid4())
-        r.update(lambda c: c.update(session_id=sid, title=c.get("title") or chats_lib().title_from(words) or None))
+        began = str(r.worktree)
+        r.update(lambda c: c.update(session_id=sid, cwd=began, added=None,
+                                    title=c.get("title") or chats_lib().title_from(words) or None))
     sid = r.state["session_id"]
     stream = TurnStream(r, "chat", sid, real)
-    prompt = repo_chat_opening(r) + "\n\nThe user: " + (words or ATTACHED_ONLY) if first else (words or ATTACHED_ONLY)
+    if first:
+        prompt = repo_chat_opening(r) + "\n\nThe user: " + (words or ATTACHED_ONLY)
+    else:
+        added = [x for x in r.state.get("repos") or [] if (x.get("github") or x.get("repo")) in (r.state.get("added") or [])]
+        prompt = (("The user added %s to this chat, each as it is checked out on this machine (its default branch as "
+                   "checked out here):\n%s\nRead the code there to answer from what is really there, and say which "
+                   "files your answer rests on; edit nothing in it, as before.\n\n"
+                   % ("a repository" if len(added) == 1 else "%d repositories" % len(added), repo_chat_repo_lines(added)))
+                  if added else "") + (words or ATTACHED_ONLY)
+        if added:
+            r.update(lambda c: c.update(added=None))
     # A repository chat plans with the person: it runs on the model chosen for planning.
     code = run_turn(r, "chat", sid, prompt, first, stream, shown=words, label="plan-chat", extra=EDITS_NOTHING,
                     attachments=attached, env=r.env())
@@ -17590,7 +17713,8 @@ def repo_chat_turn(r, args):
 
 
 REPO_CHAT_USAGE = """Usage: flow repo-chat --list [--json]
-       flow repo-chat --new (--repo PATH | --github OWNER/NAME)... [--title TITLE] [--json]
+       flow repo-chat --new [--repo PATH | --github OWNER/NAME]... [--title TITLE] [--json]
+       flow repo-chat <id> --add (--repo PATH | --github OWNER/NAME)... [--json]
        flow repo-chat <id> [--json]
        flow repo-chat <id> --turn (--message TEXT | --message-file FILE) [--attach FILE]...
        flow repo-chat <id> --brief [--json]
@@ -17598,7 +17722,8 @@ REPO_CHAT_USAGE = """Usage: flow repo-chat --list [--json]
        flow repo-chat <id> --build [--title TITLE] [--notes TEXT | --notes-file FILE] [--base BRANCH]
        flow repo-chat <id> --rename TITLE | --close | --reopen | --delete [--json]
 
-Chats about one to three repositories before there is a card: brainstorm, ask how something works, explore an idea.
+Chats about up to three repositories before there is a card: brainstorm, ask how something works, explore an idea.
+A chat may start with none and add them later (--add); Build this needs one.
 Flow reads the code and runs read-only commands in each repository's checkout (a GitHub repository not on this
 machine is cloned first, as New change does); it edits nothing. After each turn Flow says when the conversation has
 settled something to build (--brief drafts that now); --build makes it a build card, as New change does, whose
@@ -17609,8 +17734,8 @@ planning starts from the chat. Chats are kept in the work folder's .chats/, neve
 def cmd_repo_chat(argv):
     p = argparse.ArgumentParser(prog="flow repo-chat", usage=REPO_CHAT_USAGE, add_help=False)
     p.add_argument("id", nargs="?")
-    for flag in ("--list", "--new", "--turn", "--brief", "--dismiss", "--build", "--close", "--reopen", "--delete",
-                 "--transcript", "--json", "--help", "-h"):
+    for flag in ("--list", "--new", "--add", "--turn", "--brief", "--dismiss", "--build", "--close", "--reopen",
+                 "--delete", "--transcript", "--json", "--help", "-h"):
         p.add_argument(flag, action="store_true")
     p.add_argument("--repo", action="append", default=[])
     p.add_argument("--github", action="append", default=[])
@@ -17633,18 +17758,33 @@ def cmd_repo_chat(argv):
                 print("%s  %-50s %s%s" % (c["id"], c["title"], ", ".join(x["name"] for x in c["repos"]),
                                           ", closed" if c["closed"] else ""))
             return 0
+        # The order the person named them in: --repo and --github as given on the command line.
+        given = [(a[2:], v) for a, v in zip(argv, argv[1:]) if a in ("--repo", "--github")] + \
+            [tuple(a[2:].split("=", 1)) for a in argv if a.startswith(("--repo=", "--github="))]
         if args.new:
-            # The order the person named them in: --repo and --github as given on the command line.
-            given = [(a[2:], v) for a, v in zip(argv, argv[1:]) if a in ("--repo", "--github")] + \
-                [tuple(a[2:].split("=", 1)) for a in argv if a.startswith(("--repo=", "--github="))]
-            if not given:
-                raise FlowError("name a repository: --repo PATH or --github OWNER/NAME")
+            # None named: a chat before the person knows which repository it is about (--add names them later).
             chat = fc.repo_new(WORK, repo_chat_repos(given), args.title)
             out = fc.repo_public(WORK, chat)
-            print(json.dumps(out) if args.json else "Opened chat %s about %s." % (
-                out["id"], ", ".join(x["name"] for x in out["repos"])))
+            print(json.dumps(out) if args.json else "Opened chat %s%s." % (
+                out["id"], " about " + ", ".join(x["name"] for x in out["repos"]) if out["repos"] else ""))
             return 0
         r = RepoChat(args.id)
+        if args.add:
+            if not given:
+                raise FlowError("name a repository to add: --repo PATH or --github OWNER/NAME")
+            have = r.state.get("repos") or []
+            known = {(x.get("github") or x.get("repo") or "").lower() for x in have}
+            new = [x for x in repo_chat_repos(given) if (x["github"] or x["repo"]).lower() not in known]
+            if len(have) + len(new) > fc.REPO_MAX:
+                raise FlowError("a chat is about up to %d repositories" % fc.REPO_MAX)
+            # Told to the chat on its next turn (repo_chat_turn); a chat with no turn yet gets them in its opening.
+            keys = [x["github"] or x["repo"] for x in new]
+            r.update(lambda c: c.update(repos=(c.get("repos") or []) + new,
+                                        added=(c.get("added") or []) + keys if c.get("session_id") else None))
+            out = r.public()
+            print(json.dumps(out) if args.json else "Chat %s is now about %s." % (
+                r.id, ", ".join(x["name"] for x in out["repos"])))
+            return 0
         if args.turn:
             return repo_chat_turn(r, args)
         if args.brief:
@@ -18222,7 +18362,74 @@ def cmd_lanes(argv):
     return 0
 
 
-UPKEEP = {"browser": cmd_browser, "doctor": cmd_doctor, "models": cmd_models, "lanes": cmd_lanes, "update": cmd_update, "autoupdate": cmd_autoupdate,
+SUPPORT_USAGE = """usage: flow support-bundle [--days N] [--out FILE] [--json] [--summary]
+
+Saves Flow's own logs as a zip to send to Flow's developer when something goes wrong: versions, Flow's checks of
+this machine, when each Flow command and step ran and how it ended, and Flow's own errors. Never your code, plans,
+chats, agent output, pull requests, titles, names, paths, accounts or keys; README.txt inside says exactly what is in it.
+
+  --days N          the last N days (default 7)
+  --out FILE        where to save it (default ./flow-logs-<date>.zip)
+  --json            say what was saved, as JSON: {out, files: [{name, bytes}]}
+  --summary         print the short diagnostics instead (versions and checks), saving nothing
+  --app-logs DIR    the Flow app's logs folder (the app passes it; default ~/Library/Logs/Flow when it exists)
+  --app-version V   the Flow app's version (the app passes it)"""
+
+
+def cmd_support_bundle(argv):
+    """`flow support-bundle`: Flow's own logs, safe to send (lib/flowsupport.py)."""
+    p = argparse.ArgumentParser(prog="flow support-bundle", add_help=False)
+    p.add_argument("--days", type=int, default=None)
+    p.add_argument("--out")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--summary", action="store_true")
+    p.add_argument("--app-logs")
+    p.add_argument("--app-version")
+    p.add_argument("-h", "--help", action="store_true")
+    try:
+        args = p.parse_args(argv)
+    except SystemExit:
+        print(SUPPORT_USAGE, file=sys.stderr)
+        return 2
+    if args.help:
+        print(SUPPORT_USAGE)
+        return 0
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowsupport
+    days = args.days if args.days is not None else flowsupport.DEFAULT_DAYS
+    if days < 1 or days > 90:
+        raise FlowError("--days must be between 1 and 90")
+    default_logs = Path.home() / "Library" / "Logs" / "Flow"
+    app_logs = Path(os.path.expanduser(args.app_logs)) if args.app_logs else (default_logs if default_logs.is_dir()
+                                                                             else None)
+    state, _ = stack_dirs()
+    fm = machines_lib()
+    ctx = {"root": ROOT, "config_dir": CONFIG_DIR, "work_dir": WORK, "home": str(Path.home()),
+           "cache_dir": Path(os.path.expanduser(CONFIG.get("cache_dir", "~/.cache/flow"))),
+           "state_dir": Path(os.environ.get("FLOW_STATE_DIR") or state.parent), "days": days,
+           "app_logs": app_logs, "app_version": args.app_version, "flow_version": ops().version(ROOT),
+           "doctor": lambda: ops().doctor(ops_context(), fetch=False).items,
+           "settings": {name: read_settings(CONFIG_DIR / name) for name in ("config.json", "machine.json")},
+           "known_keys": ops_context()["known_keys"],
+           "hosts": fm.hosts(ops().sync_hosts(CONFIG_DIR), state.parent, CONFIG),
+           "user_names": flowsupport.user_names(Path.home()), "host_names": flowsupport.host_names()}
+    files, summary = flowsupport.gather(ctx)
+    if args.summary:
+        text = flowsupport.diagnostics(summary)
+        print(json.dumps({"text": text}) if args.json else text, end="" if not args.json else "\n")
+        return 0
+    out = Path(os.path.abspath(os.path.expanduser(args.out))) if args.out else \
+        Path.cwd() / ("flow-logs-%s.zip" % time.strftime("%Y-%m-%d"))
+    listing = flowsupport.write_zip(files, out)
+    if args.json:
+        print(json.dumps({"out": str(out), "days": days, "files": listing}))
+    else:
+        print("Saved %s (%s). Open it to check what is in it before you send it." % (
+            out, ", ".join(f["name"] for f in listing)))
+    return 0
+
+
+UPKEEP = {"browser": cmd_browser, "doctor": cmd_doctor, "support-bundle": cmd_support_bundle, "models": cmd_models, "lanes": cmd_lanes, "update": cmd_update, "autoupdate": cmd_autoupdate,
           "machine": cmd_machine, "sync": cmd_sync, "pages": cmd_pages, "home": cmd_home, "connect": cmd_connect,
           "fix": cmd_fix, "ticket": cmd_ticket, "connections": cmd_connections, "capacity": cmd_capacity,
           "tickets": cmd_tickets, "repos": cmd_repos, "record": cmd_record, "machines": cmd_machines,
@@ -18508,6 +18715,8 @@ def main():
                                  "(`flow pages help`)")
     sub.add_parser("doctor", help="check this machine's flow: tools, sign-ins, settings, stacks, browser, exposed ports "
                                   "(--json, --offline, --tunnel)")
+    sub.add_parser("support-bundle", help="save Flow's own logs as a zip to send to Flow's developer; never your code, "
+                                          "chats or names (--days N, --out FILE, --summary)")
     sub.add_parser("capacity", help="how much room this machine has for more work (--json)")
     sub.add_parser("models", help="which AI tool and model runs each part of the work here (set '<json>', --json)")
     sub.add_parser("lanes", help="which reviews run on a change, per repository, and lanes of your own (set '<json>', "
@@ -18528,6 +18737,10 @@ def main():
                                      "make it a build card (--list, --new --repo PATH, <id> --turn --message ..., "
                                      "--brief, --build; `flow repo-chat --help`)")
     sub.add_parser("title", help="rename a card (<task> \"<title>\"); its branch and folder keep their names")
+    p = sub.add_parser("logins", help="the test logins you saved for this repository, which tests and the app use "
+                                      "(--json; --set-file FILE replaces them with FILE's JSON list)")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--set-file", metavar="FILE")
     sub.add_parser("next", help="run the next step for this task")
     p = sub.add_parser("logs", help="list logs, or show the latest log for a stage")
     p.add_argument("stage", nargs="?")
@@ -18543,7 +18756,7 @@ def main():
                 "address": cmd_address, "replies": cmd_replies, "test": cmd_test, "comments": cmd_comments,
                 "doc": cmd_doc, "discuss": cmd_discuss, "followup": cmd_followup, "link": cmd_link,
                 "unlink": cmd_unlink, "merge-check": cmd_merge_check, "update-base": cmd_update_base, "decide": cmd_decide, "thread": cmd_thread,
-                "chat": cmd_chat,
+                "chat": cmd_chat, "logins": cmd_logins,
                 "diff": cmd_diff, "stack-init": cmd_stack_setup, "comment-draft": cmd_comment_draft}
     kinds = {"plan": "build", "approve": "build", "run": "build", "finish": "build", "pr": "build", "merge-check": "build",
              "update-base": "build",

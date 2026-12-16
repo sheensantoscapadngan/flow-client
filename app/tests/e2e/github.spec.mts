@@ -78,9 +78,13 @@ test('a build card with a PR: the head row and the PR tab', async () => {
   await expect(line.getByTestId('pr-reviewers-line')).toHaveText('Priya approved, Sam commented')
   await line.getByTestId('pr-reviewers').click()
   await expect.poll(opened).toEqual(['https://github.com/acme/app/pull/42'])
-  // The chip opens the PR tab.
-  const panel = page.getByTestId('pr-panel')
+  // The chip opens the PR on GitHub, by click and by keyboard (issue #12); the PR tab is its tab.
   await head.getByTestId('pr-chip').click()
+  await expect.poll(opened).toEqual(['https://github.com/acme/app/pull/42'])
+  await head.getByTestId('pr-chip').press('Enter')
+  await expect.poll(opened).toEqual(['https://github.com/acme/app/pull/42'])
+  const panel = page.getByTestId('pr-panel')
+  await page.getByTestId('tab-pr').click()
   await expect(panel.getByTestId('pr-description')).toContainText('Lets people archive projects')
   await expect(panel.getByTestId('pr-label')).toHaveText(['feature', 'web'])
   // The size, at most, as one quiet line here.
@@ -103,8 +107,10 @@ test('a review card: the pull request first, while Flow reviews too, failing che
   await page.getByTestId('tab-read').click()
   await expect(page.getByTestId('run-gate')).toBeVisible()
   await expect(page.getByTestId('head-row').getByTestId('pr-chip')).toHaveAttribute('data-ci', 'failing')
-  // The PR chip opens the PR as GitHub has it.
+  // The PR chip opens the PR on GitHub; the Pull request tab shows it as GitHub has it.
   await page.getByTestId('head-row').getByTestId('pr-chip').click()
+  await expect.poll(opened).toHaveLength(1)
+  await page.getByTestId('tab-pr').click()
   await expect(page.getByTestId('pr-panel')).toBeVisible()
   await expect(page.getByTestId('pr-author')).toContainText('devon')
   const checks = page.getByTestId('pr-check')

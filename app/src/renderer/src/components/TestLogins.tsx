@@ -1,9 +1,11 @@
-// The browser pane's Test logins (design.md section 16): the throwaway accounts and values Flow's tests used on this
-// change's own app, so a person can sign in and go through it themselves. Read from test-report.md's JSON block
-// (shared/test-logins.ts); the button is there only when the report has some.
-import { Check, Copy, Eye, EyeOff, KeyRound } from 'lucide-react'
+// The browser pane's Test logins (design.md section 16): the test accounts the person saved for the card's repository,
+// to fill into the page in one click and for Flow's tests to sign in with (flow#6, `flow logins`), and the throwaway
+// accounts and values Flow's tests used on this change's own app, read from test-report.md's JSON block
+// (shared/test-logins.ts).
+import { Check, Copy, Eye, EyeOff, KeyRound, LogIn, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { hasTestAccess, madeByWords, testAccess, usedInWords, type TestAccess, type TestLogin, type TestValue } from '../../../shared/test-logins'
+import { couldnt } from '../../../shared/errors'
+import { hasTestAccess, madeByWords, testAccess, usedInWords, type SavedLogin, type SavedLogins, type TestAccess, type TestLogin, type TestValue } from '../../../shared/test-logins'
 import type { Scenario, TaskStatus } from '../../../shared/types'
 import { fileUrl, flow } from '../api'
 import { Badge } from '../ui/badge'
@@ -29,9 +31,36 @@ export function useTestAccess(task: string, status: TaskStatus | null): TestAcce
   return access
 }
 
-/** The toolbar's button and its panel; nothing when the tests used no logins or values. */
-export function TestLogins({ access, scenarios, wide }: { access: TestAccess | null; scenarios: Pick<Scenario, 'id' | 'name'>[] | null | undefined; wide: boolean }) {
+/** The logins saved for the card's repository; null until read (or when this Flow cannot keep them). */
+function useSavedLogins(task: string) {
+  const [saved, setSaved] = useState<SavedLogins | null>(null)
+  useEffect(() => {
+    let alive = true
+    void flow().logins(task).then((r) => alive && setSaved(r.ok && r.value ? r.value : null))
+    return () => {
+      alive = false
+    }
+  }, [task])
+  return [saved, setSaved] as const
+}
+
+/**
+ * The toolbar's button and its panel: always there, so a person can save a login before any test ran. `onFill` fills
+ * the page's sign-in form with a saved login (only while the pane shows the card's app); it answers what it filled.
+ */
+export function TestLogins({ task, access, scenarios, wide, onFill }: {
+  task: string
+  access: TestAccess | null
+  scenarios: Pick<Scenario, 'id' | 'name'>[] | null | undefined
+  wide: boolean
+  onFill?: (login: SavedLogin) => Promise<string>
+}) {
   const [open, setOpen] = useState(false)
+  const [saved, setSaved] = useSavedLogins(task)
+  // The form: a new login (-1) or the saved one at that index.
+  const [editing, setEditing] = useState<number | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [said, setSaid] = useState<string | null>(null)
   const box = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -41,41 +70,139 @@ export function TestLogins({ access, scenarios, wide }: { access: TestAccess | n
     document.addEventListener('mousedown', away)
     return () => document.removeEventListener('mousedown', away)
   }, [open])
+  useEffect(() => {
+    if (!said) return
+    const t = setTimeout(() => setSaid(null), 2500)
+    return () => clearTimeout(t)
+  }, [said])
   useEscape(() => {
+    if (editing !== null) return setEditing(null)
     setOpen(false)
     box.current?.querySelector<HTMLElement>('[aria-haspopup]')?.focus()
   }, open)
-  if (!hasTestAccess(access)) return null
-  const label = access.logins.length ? 'Test logins' : 'Test values'
+  const used = hasTestAccess(access)
+  if (!saved && !used) return null
+  const logins = saved?.logins ?? []
+  const save = async (next: SavedLogin[]) => {
+    const r = await flow().saveLogins(task, next)
+    if (!r.ok || !r.value) return setError(couldnt('save the logins', r.error)), false
+    setSaved(r.value)
+    setError(null)
+    return true
+  }
+  const fill = async (l: SavedLogin) => {
+    if (!onFill) return
+    const what = await onFill(l).catch(() => 'none')
+    setSaid(what === 'none' ? 'No sign-in form on this page.' : what === 'user' ? 'Filled the user. The password comes on the next page.' : 'Filled in.')
+    if (what !== 'none') setOpen(false)
+  }
+  const label = 'Test logins'
   return (
     <div ref={box} className="relative flex-none">
       <Button variant="ghost" size="sm" onClick={() => setOpen(!open)} data-testid="test-logins" aria-haspopup="dialog" aria-expanded={open}
-        aria-label={label} title={`The ${access.logins.length ? 'accounts' : 'values'} Flow’s tests used, to go through it yourself`}
+        aria-label={label} title="Test logins: the ones you saved for this repository, and the ones Flow’s tests used"
         className={cn(!wide && 'w-7 px-0', open && 'bg-hover text-text')}>
         <KeyRound strokeWidth={1.75} />{wide && label}
       </Button>
+      {said && !open && (
+        <div className="absolute top-8 right-0 z-30 whitespace-nowrap rounded-md border border-border bg-surface-raised px-2 py-1 text-xs text-muted shadow-[var(--shadow-raised)]" data-testid="test-logins-said">{said}</div>
+      )}
       {open && (
         <div ref={panel} role="dialog" aria-label={label} tabIndex={-1} data-testid="test-logins-panel"
-          className="absolute top-8 right-0 z-30 flex max-h-[min(520px,70vh)] w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-3 shadow-[var(--shadow-raised)] outline-none">
+          className="absolute top-8 right-0 z-30 flex max-h-[min(560px,75vh)] w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-3 shadow-[var(--shadow-raised)] outline-none">
           <div className="text-[13px] font-medium text-text">{label}</div>
-          <p className="mt-0.5 mb-3 text-xs text-muted">
-            {access.logins.length ? 'What Flow’s tests signed in with. Throwaway accounts on this change’s own app.' : 'What Flow’s tests used on this change’s own app.'}
-          </p>
-          <div className="flex flex-col gap-3">
-          {access.logins.length > 0 && (
-            <Group label={access.values.length ? 'Logins' : null}>
-              {access.logins.map((l, i) => <LoginRow key={i} login={l} made={madeByWords(l.madeBy, scenarios)} />)}
-            </Group>
-          )}
-          {access.values.length > 0 && (
-            <Group label={access.logins.length ? 'Other values' : null}>
-              {access.values.map((v, i) => <ValueRow key={i} value={v} used={usedInWords(v.usedIn, scenarios)} />)}
-            </Group>
-          )}
+          <div className="mt-3 flex flex-col gap-3">
+            {saved && (
+              <Group label={`Saved for ${saved.repo || 'this repository'}`}>
+                <p className="-mt-1 mb-0 text-xs text-muted">
+                  {logins.length ? 'Flow’s tests sign in with these first.' : 'Save a test account once: fill it into this page in one click, and Flow’s tests sign in with it.'}
+                </p>
+                {logins.map((l, i) => editing === i ? (
+                  <LoginForm key={i} start={l} onCancel={() => setEditing(null)}
+                    onSave={async (v) => (await save(logins.map((x, j) => (j === i ? v : x)))) && setEditing(null)} />
+                ) : (
+                  <SavedRow key={i} login={l} onFill={onFill ? () => void fill(l) : null} onEdit={() => setEditing(i)}
+                    onRemove={() => void save(logins.filter((_, j) => j !== i))} />
+                ))}
+                {editing === -1 ? (
+                  <LoginForm start={null} onCancel={() => setEditing(null)} onSave={async (v) => (await save([...logins, v])) && setEditing(null)} />
+                ) : (
+                  <Button variant="outline" size="sm" className="self-start" onClick={() => setEditing(-1)} data-testid="saved-login-add"><Plus />Add a login</Button>
+                )}
+                {error && <p className="m-0 text-xs text-failed" data-testid="saved-login-error">{error}</p>}
+              </Group>
+            )}
+            {used && access.logins.length > 0 && (
+              <Group label="What Flow’s tests signed in with">
+                {access.logins.map((l, i) => <LoginRow key={i} login={l} made={madeByWords(l.madeBy, scenarios)} />)}
+              </Group>
+            )}
+            {used && access.values.length > 0 && (
+              <Group label="Other values Flow’s tests used">
+                {access.values.map((v, i) => <ValueRow key={i} value={v} used={usedInWords(v.usedIn, scenarios)} />)}
+              </Group>
+            )}
           </div>
         </div>
       )}
     </div>
+  )
+}
+
+/** A saved login: its user and password to copy, Fill into the page, and Edit or Remove. */
+function SavedRow({ login, onFill, onEdit, onRemove }: { login: SavedLogin; onFill: (() => void) | null; onEdit: () => void; onRemove: () => void }) {
+  const [shown, setShown] = useState(false)
+  return (
+    <div className="rounded-lg border border-border bg-surface px-2.5 py-2" data-testid="saved-login">
+      <div className="mb-1 flex min-w-0 items-center gap-1">
+        <span className="min-w-0 flex-1 truncate text-xs font-medium text-text">{login.where || login.note || 'Test account'}</span>
+        {onFill && <Button variant="outline" size="sm" className="h-6 px-2" onClick={onFill} data-testid="saved-login-fill"><LogIn />Fill</Button>}
+        <Small label="Edit this login" onClick={onEdit} testid="saved-login-edit"><Pencil /></Small>
+        <Small label="Remove this login" onClick={onRemove} testid="saved-login-remove"><Trash2 /></Small>
+      </div>
+      <Field label="User" text={login.user} copy={login.user} copyLabel="Copy the user" testid="saved-login-user" />
+      {login.password && (
+        <Field label="Password" text={shown ? login.password : '••••••••'} copy={login.password} copyLabel="Copy the password" testid="saved-login-password" masked={!shown}>
+          <Small label={shown ? 'Hide the password' : 'Show the password'} pressed={shown} onClick={() => setShown(!shown)} testid="saved-login-reveal">
+            {shown ? <EyeOff /> : <Eye />}
+          </Small>
+        </Field>
+      )}
+      {login.where && login.note && <div className="mt-1 text-[11px] text-muted">{login.note}</div>}
+    </div>
+  )
+}
+
+/** Adding or changing a saved login: the user is the one thing it needs. */
+function LoginForm({ start, onSave, onCancel }: { start: SavedLogin | null; onSave: (l: SavedLogin) => Promise<unknown>; onCancel: () => void }) {
+  const [v, setV] = useState<SavedLogin>(start ?? { where: '', user: '', password: '', note: '' })
+  const [busy, setBusy] = useState(false)
+  const field = (key: keyof SavedLogin, label: string, extra: { type?: string; placeholder?: string; autoFocus?: boolean } = {}) => (
+    <label className="flex min-w-0 items-center gap-2">
+      <span className="w-16 flex-none text-xs text-muted">{label}</span>
+      <input value={v[key]} onChange={(e) => setV({ ...v, [key]: e.target.value })} data-testid={`saved-login-input-${key}`}
+        className="h-7 min-w-0 flex-1 rounded-md border border-border bg-surface px-2 text-xs text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+        spellCheck={false} autoComplete="off" {...extra} />
+    </label>
+  )
+  const submit = async () => {
+    if (!v.user.trim() || busy) return
+    setBusy(true)
+    await onSave(v)
+    setBusy(false)
+  }
+  return (
+    <form className="flex flex-col gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-2" data-testid="saved-login-form"
+      onSubmit={(e) => (e.preventDefault(), void submit())}>
+      {field('user', 'User', { placeholder: 'Email or username', autoFocus: true })}
+      {field('password', 'Password', { type: 'password' })}
+      {field('where', 'Where', { placeholder: 'Optional: the sign-in page, or which app' })}
+      {field('note', 'Note', { placeholder: 'Optional: its role, its org' })}
+      <div className="mt-1 flex justify-end gap-1.5">
+        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>Cancel</Button>
+        <Button type="submit" size="sm" disabled={!v.user.trim() || busy} data-testid="saved-login-save">{busy ? 'Saving…' : 'Save'}</Button>
+      </div>
+    </form>
   )
 }
 

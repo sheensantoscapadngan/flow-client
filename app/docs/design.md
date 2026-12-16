@@ -1285,7 +1285,9 @@ tests/autodoc_test.py). A stale walkthrough is not a banner (section 30): a quie
 "Updating soon" while Flow waits to write it again, "Out of date" when its own try did not finish, with when it was
 written ("Written before the latest test pass (2h ago).") in its tooltip and **Update now** a quiet icon button beside
 it. While it is written, the mark is a muted "Updating…" with a spinner (StaleMark.tsx, shared/autodoc.ts
-`staleMark`). A review card's walkthrough is kept up the same way (after a test pass, say), with the same marks;
+`staleMark`). How it's built (section 19) is read from the same walkthrough, so it carries the same mark and Update
+now beside its lead line: after a review fix or a discussion's edit it never shows the older version as current while
+Flow waits to write it again. A review card's walkthrough is kept up the same way (after a test pass, say), with the same marks;
 "May be out of date" is left for a card Flow keeps no automatic update on (a done card, an older engine). While the
 walkthrough is being written and nothing else runs, the Next panel shows the person's own next
 step with no note. It shows "Writing the walkthrough. Nothing needed from you." only when there is nothing else to do
@@ -1378,6 +1380,12 @@ screen. Where it conflicts with an earlier section, it wins.
   - The Decisions view shows current decisions first, each with its why quoted from the conversation and a
     link back to that turn.
   - Superseded decisions fold under the one that replaced them ("was X, changed because Y").
+  - A decision on a finding or a review point says what happens to it, as a small chip under its title, never the
+    engine's one word ("Drop", "Change"): **Won’t fix**, **Changed in the code** (**Not changed yet** until it is
+    made), **Noted, no change**, **Left for later**, **Out of scope**, **Will comment**, **Will ask the author**,
+    **Not raising it** (shared/decided.ts). Each thing is said once: a reason that only says the title again is left
+    out, what it replaced reads "Before: Left for later" with no "because" (its reason is the row's own), and "Not
+    seen yet" with nothing named to look for adds no line, only **Show it** on the row's footer (issue #11).
   - Open decisions sit on top with their options and Flow's recommendation.
 - **Conflicts are flagged automatically.** This is no longer deferred. Each new decision is checked against
   the card's current decisions, the plan, and the repo's record. It runs as a cheap agent pass with a
@@ -1612,7 +1620,8 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
 **How it's built, its own tab.** Behaviour's "How it's built · 5 choices" fold was unclear there. Implementation
 details are a section of their own, after Evidence, so Behaviour stays light.
 - Tabs: Chat, Behaviour, Decisions, Evidence, **How it's built**, (Pull request,) Activity, on build and review
-  cards, shown only when it has something in it (What it touches counts, even its one "nothing changes" line). It
+  cards, shown on a review card only when it has something in it (What it touches counts, even its one "nothing
+  changes" line), and on a build card from the approved plan on, saying when it will be written until it is. It
   opens with one line: "How the code does it: what it touches underneath, the choices made while building and why, and
   how the parts fit together. What people see is on Behaviour."
 - **What it touches** comes first (How it's built answers "how does the code do it, and what does it touch?"): one
@@ -1645,6 +1654,18 @@ details are a section of their own, after Evidence, so Behaviour stays light.
   `codeRef` finds it, else a path with a folder in it, as written. A ref that names no file shows as written, not as
   a chip, and a choice the record alone holds has none.
   Views: docs/ux/record-proof-how-built-*.png (`-code-` the change's lines, `-precedent-` the code it copies).
+- **On a build card, from the start of the build** (issue #13, 2026-12-16). A plan always differs a little from what
+  gets built, so the person's own change has How it's built as a review does, not only once something is written: the
+  tab shows from the approved plan on (`buildBegun`, shared/built.ts). Until Flow has written how it works from the code
+  as built (the walkthrough `flow run` writes once the code settles, after the reviews and their fixes, beside the test
+  pass), one calm box under the lead says where it stands (`howItWorksPending`): "How it works is written once the code
+  settles" while building, "Flow is writing how it works" while the doc lock is held, or "Flow didn't write how this
+  change works" with **Write it now** (`flow doc`) when the code is built and nothing is writing it (a run from a
+  terminal, where `run_doc` is off, or one that stopped first). After What it touches, **Built differently from the
+  plan · N changes** lists implement-plan's deviations (status `run.deviations`, from deviations.md), each with its
+  Why and Ask, so what was built reads against what was planned. Demo: members-csv carries two; Rate limit the login
+  endpoint shows the building state, Make average handle empty lists the unwritten one. Views:
+  docs/ux/how-built-build-*.png (how-built-build.spec.mts).
 
 ### Show it working, and how each behaviour is known
 
@@ -2711,6 +2732,24 @@ Code: `lib/flowlanes.py`, `bin/flow` (`configured_lanes`, `CUSTOM_LANES`, `cmd_l
 `shared/lanes.ts`, `views/Settings.tsx`, `views/settings-open.ts`, `components/Models.tsx` (toolsOnly), demo
 `main/fixtures-lanes.ts` from `fixtures/lanes.json`. Tests: `tests/lanes_test.py`, `tests/run.py lanes_run_test`,
 `app/tests/e2e/settings.spec.mts` (docs/ux/lanes-*.png).
+
+**Troubleshooting** sits between Review lanes and About Flow, for when something goes wrong and the person wants
+Flow's developer to look. Three rows. *Save logs for support* (Save logs…) first lists what the zip holds (versions,
+Flow's checks of this Mac, when each step ran and how it ended, Flow's own errors) and what it never holds (code,
+plans, findings, decisions, chats, agent output, PRs, test reports, screenshots, titles and names, accounts, keys,
+saved test logins), then a save dialog in Downloads named `flow-logs-<date>.zip`; once saved, the row says so with
+Show in Finder. *Copy diagnostics* puts the versions and the failing checks on the clipboard as text to paste in a
+message. *Logs folder* opens the app's own log folder (`main.log`, ~/Library/Logs/Flow). Both come from `flow
+support-bundle` (REFERENCE.md), run by the main process on This Mac's engine, not through the service, so they work
+when the service is what is broken. The privacy rule: the bundle holds only Flow's own records and nothing of the
+person's. It is built from an allowlist of fields (`lib/flowsupport.py`), and every text is scrubbed once more: the
+home folder becomes `~`, other paths `<path>` (Flow's files keep `bin/flow:1234`), tokens, emails, URLs and hosts are
+replaced, and each card, repository and machine is card-1, repo-1, machine-1 throughout. Other machines' logs are not
+gathered. The app's log takes failed calls and each setup step's result (`main/crash.ts` `setupLine`) for it.
+
+Code: `lib/flowsupport.py`, `bin/flow` (`cmd_support_bundle`); app `shared/support.ts`,
+`components/Troubleshooting.tsx`, `main/index.ts` (`support-*`), demo `fixtures/support/`. Tests:
+`tests/support_test.py`, `app/tests/unit/support.test.ts`, `app/tests/e2e/support.spec.mts`.
 
 ## 35. Updates
 

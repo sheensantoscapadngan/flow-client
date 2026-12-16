@@ -29,7 +29,11 @@ test.beforeAll(async () => {
     } as Record<string, string>
   })
   await app.evaluate(({ shell }) => {
-    shell.openExternal = async () => {}
+    const g = globalThis as unknown as { __opened: string[] }
+    g.__opened = []
+    shell.openExternal = async (url: string) => {
+      g.__opened.push(url)
+    }
   })
   page = await app.firstWindow()
   await page.setViewportSize({ width: 1280, height: 820 })
@@ -107,8 +111,11 @@ test("the card's head row names every repository, and the PR tab reads as one ch
   // No branch slug after the chips: each chip has its branch in its tooltip.
   await expect(head.getByTestId('branch')).toHaveCount(0)
   await expect(head.locator('[data-testid=repo-chip][data-repo=cli]')).toHaveAttribute('title', /branch members-csv/)
-  // A chip with a PR opens the PR tab.
+  // A chip with a PR opens that PR on GitHub (issue #12); the PR tab is its tab.
   await head.locator('[data-testid=repo-chip][data-repo=dashboard]').click()
+  await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened.at(-1)))
+    .toBe('https://github.com/acme/dashboard/pull/12')
+  await page.getByTestId('tab-pr').click()
   const strip = page.getByTestId('repo-pr-strip')
   await expect(strip.getByTestId('repo-pr-row')).toHaveCount(3)
   // Each row is the PR as it reads: its title, state and checks, not a branch name.

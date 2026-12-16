@@ -11,7 +11,8 @@ case "$1 $2" in
     echo "2. Enter this one-time code (expires in 15 minutes)"
     echo "   WXYZ-12345"
     sleep 1
-    touch "$FLOW_SETUP_STATE/signin.codex"
+    # A sign-in that ends well but doesn't hold (a test asks for it).
+    [ -f "$FLOW_SETUP_STATE/codex-forgets" ] || touch "$FLOW_SETUP_STATE/signin.codex"
     echo "Successfully logged in"
     exit 0 ;;
 esac

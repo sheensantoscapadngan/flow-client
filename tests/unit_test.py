@@ -75,6 +75,12 @@ def browser_test():
     check(args[-1] == "--no-chrome" and "--headless" in server and "--isolated" in server and "--caps=devtools" in server
           and "--cdp-endpoint" not in server and "nobody watches" in flow.test_browser_prompt_line(t),
           "with Claude in Chrome as the browser, the test pass records in a headless browser of its own instead")
+    for mode in ("chrome-extension", "cdp-local"):
+        flow = load_flow({"browser": mode})
+        server = json.loads(Path(flow.test_browser_args(t)[1]).read_text())["mcpServers"]["browser"]["args"]
+        page = server[server.index("--init-page") + 1] if "--init-page" in server else ""
+        check(page.endswith("flowvideo-url.js") and os.path.isfile(page),
+              "%s: the test pass's browser shows each tab's address in its videos (%s)" % (mode, page or "no --init-page"))
     setup = (Path(HERE).parent / "scripts" / "setup-machine.sh").read_text()
     check('PLAYWRIGHT_MCP="%s"' % flow.CONFIG["playwright_mcp"] in setup,
           "setup-machine.sh installs ffmpeg for the Playwright MCP version flow runs")
@@ -568,6 +574,44 @@ def home_token_test():
           "an empty token file is replaced by a new token, which is then kept")
 
 
+def app_command_notices_test():
+    print("== what the app has flow run prints no terminal reminder, and its error is the reason (issue #9)")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    config = TMP / "notices-config"
+    (config / ".sync").mkdir(parents=True)
+    (config / "config.json").write_text("{}\n")
+    # This Mac synced with "build-box" once, and its private folder changed since: a terminal gets the reminder.
+    (config / ".sync" / "hosts.json").write_text('["build-box"]\n')
+    flow_cmd = [sys.executable, os.path.join(os.path.dirname(HERE), "bin", "flow")]
+    env = dict(os.environ, FLOW_CONFIG_DIR=str(config), FLOW_WORK_DIR=str(TMP / "notices-work"))
+    env.pop("FLOW_NO_UPDATE_NOTICE", None)
+    real, subprocess.run = subprocess.run, REAL_RUN
+    try:
+        terminal = REAL_RUN(flow_cmd + ["decide", "--json", "X6", "drop"], cwd=str(TMP), env=env, capture_output=True,
+                            text=True, timeout=60)
+        api = flowapi.Api(flow_cmd, str(TMP / "notices-work"), "t", "test",
+                          env={"FLOW_CONFIG_DIR": str(config), "FLOW_WORK_DIR": str(TMP / "notices-work")})
+        saved = os.environ.pop("FLOW_NO_UPDATE_NOTICE", None)
+        try:
+            r = api.flow(["decide", "--json", "X6", "drop"], TMP)
+        finally:
+            if saved is not None:
+                os.environ["FLOW_NO_UPDATE_NOTICE"] = saved
+    finally:
+        subprocess.run = real
+    check("changed since the last sync with build-box" in terminal.stderr,
+          "in a terminal, flow still says the private folder changed since the last sync")
+    check(r.returncode != 0 and "sync push" not in r.stderr and "note:" not in r.stderr and "flow: " in r.stderr,
+          "a command the app runs prints no `run flow sync push` reminder, only its own error (%r)" % r.stderr[-300:])
+    failed = types.SimpleNamespace(stdout="", stderr="note: your private folder changed since the last sync with "
+                                   "build-box; run `flow sync push`\nflow: no finding with key X6 on this task\n")
+    check(flowapi.flow_error(failed) == "no finding with key X6 on this task",
+          "a note printed before flow's error never stands in for the reason (%r)" % flowapi.flow_error(failed))
+    check(flowapi.flow_error(types.SimpleNamespace(stdout="", stderr="Traceback\n  boom\n")) == "Traceback\n  boom",
+          "output with no `flow: ` line is kept whole")
+
+
 def login_file_test():
     print("== login file")
     flow = load_flow()
@@ -618,6 +662,112 @@ def test_video_test():
     flow.cut_test_videos(t)
     check((videos / "T5.webm").exists() and not (videos / "T5.mp4").exists(),
           "a recording ffmpeg cannot read is kept as recorded")
+
+
+# Drives lib/flowvideo-url.js on a stand-in for the Playwright MCP's page: its events, goto, screencast and screenshots.
+VIDEO_ADDRESS_HARNESS = r"""
+const EventEmitter = require('events')
+const init = require(process.argv[1])
+let now = 1000
+Date.now = () => now
+const tick = () => new Promise((r) => setTimeout(r, 5))
+class Screencast {
+  constructor() { this.overlays = new Map(); this.n = 0; this.hidden = false; this._started = false }
+  async start() { this._started = true }
+  async stop() { this._started = false }
+  async showOverlay(html) { const id = ++this.n; this.overlays.set(id, html); return { dispose: async () => this.overlays.delete(id) } }
+  async hideOverlays() { this.hidden = true }
+  async showOverlays() { this.hidden = false }
+}
+class Locator {
+  constructor(page) { this._page = page }
+  page() { return this._page }
+  async screenshot() { return this._page.seen() }
+}
+class Page extends EventEmitter {
+  constructor(redirects, started) {
+    super(); this._url = 'about:blank'; this.screencast = new Screencast(); this.screencast._started = !!started
+    this.frame = {}; this.redirects = redirects || {}
+  }
+  url() { return this._url }
+  mainFrame() { return this.frame }
+  locator() { return new Locator(this) }
+  async waitForLoadState() {}
+  seen() { return { hidden: this.screencast.hidden, strips: [...this.screencast.overlays.values()] } }
+  async screenshot() { return this.seen() }
+  commit(url) { this._url = url; this.emit('framenavigated', this.frame) }
+  async goto(url) {
+    let request = { url: () => url, redirectedFrom: () => null, isNavigationRequest: () => true, frame: () => this.frame }
+    for (let to = this.redirects[url]; to; to = this.redirects[to]) {
+      const from = request
+      request = { url: () => to, redirectedFrom: () => from, isNavigationRequest: () => true, frame: () => this.frame }
+    }
+    this.emit('request', request)
+    this.commit(request.url())
+  }
+}
+;(async () => {
+  const out = {}
+  const strips = (page) => [...page.screencast.overlays.values()]
+  const page = new Page({ 'http://app/old/order/1': 'http://app/orders/list' })
+  await init({ page })
+  await page.goto('http://app/start'); await tick()
+  out.before = strips(page)
+  await page.screencast.start({ path: 'v.webm' }); await tick()
+  out.started = strips(page)
+  await page.goto('http://app/old/order/1'); await tick()
+  out.server = strips(page)
+  await page.goto('/spa'); now += 500; page.commit('http://app/spa/landed'); await tick()
+  out.client = strips(page)
+  now += 5000; page.commit('http://app/clicked'); await tick()
+  out.later = strips(page)
+  page.commit('http://app/a'); page.commit('http://app/b?q=<b>x</b>'); await tick()
+  out.quick = strips(page)
+  out.shot = await page.screenshot(); out.afterShot = page.screencast.hidden
+  out.elementShot = await page.locator('button').screenshot()
+  await page.screencast.stop(); await tick()
+  out.stopped = strips(page)
+  const late = new Page({}, true)
+  late._url = 'http://app/popup'
+  await init({ page: late }); await tick()
+  out.late = strips(late)
+  const bare = new Page()
+  delete bare.screencast.showOverlay
+  try { await init({ page: bare }); out.bare = 'ok' } catch (e) { out.bare = String(e) }
+  console.log(JSON.stringify(out))
+})()
+"""
+
+
+def video_address_test():
+    print("== the page's address in test videos (lib/flowvideo-url.js)")
+    if not shutil.which("node"):
+        print("SKIP the address strip: node is not installed")
+        return
+    module = os.path.join(os.path.dirname(HERE), "lib", "flowvideo-url.js")
+    r = REAL_RUN(["node", "-e", VIDEO_ADDRESS_HARNESS, module], capture_output=True, text=True, timeout=60)
+    try:
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        check(False, "the address strip runs on a page (%s)" % (r.stderr.strip()[-300:] or r.stdout[-300:]))
+        return
+    one = lambda strips, *parts: len(strips) == 1 and all(p in strips[0] for p in parts)
+    check(out["before"] == [], "no strip before a video records")
+    check(one(out["started"], "http://app/start") and "&rarr;" not in out["started"][0],
+          "once a video records, a strip shows the page's address")
+    check(one(out["server"], "/old/order/1", "&rarr;", "http://app/orders/list"),
+          "an address the server redirects shows where it was opened and where it landed")
+    check(one(out["client"], "/spa", "&rarr;", "http://app/spa/landed"),
+          "so does an address the app itself redirects as it loads")
+    check(one(out["later"], "http://app/clicked") and "&rarr;" not in out["later"][0],
+          "a later navigation, such as a link the agent follows, shows only the new address")
+    check(one(out["quick"], "http://app/b?q=&lt;b&gt;x&lt;/b&gt;"),
+          "two quick navigations leave one strip, with the latest address, escaped")
+    check(out["shot"]["hidden"] and out["elementShot"]["hidden"] and out["afterShot"] is False,
+          "page and element screenshots are taken with the strip hidden, and it comes back after")
+    check(out["stopped"] == [], "the strip goes when the video stops")
+    check(one(out["late"], "http://app/popup"), "a tab opened while a video records gets the strip too")
+    check(out["bare"] == "ok", "a Playwright without screencast overlays leaves the tab alone")
 
 
 def claude_models_test():
@@ -932,6 +1082,28 @@ def test_extras_test():
     check("logins" not in flow.merge_test_report(t, new, ["T2"])[0], "with none on either side, none are added")
 
 
+def decide_stale_test_finding_test():
+    print("== a decision on a failing test is recorded even once its pass is no longer current")
+    flow = load_flow()
+    t = FakeTask()
+    t.state, t.kind, t.branch, t.slot = {"stages": {}}, "run", "b", None
+    t.p("test-report.md").write_text('```json\n{"report": "test-report", "scenarios": [{"id": "X6", "name": "Saving a '
+                                     'draft keeps its title", "result": "fail"}]}\n```\n')
+    real = flow.open_findings
+    flow.open_findings = lambda task, include_decided=False: []
+    try:
+        key = flow.finding_key(flow.scenario_findings(t)[0])
+        check(flow.find_finding(t, key)["title"] == "X6 Saving a draft keeps its title fails end to end",
+              "the failing scenario is found by its key though the pass isn't current (the app's Save on it worked)")
+        try:
+            flow.find_finding(t, "TEST-9@abcdef")
+            check(False, "an unknown key is still refused")
+        except flow.FlowError:
+            check(True, "an unknown key is still refused")
+    finally:
+        flow.open_findings = real
+
+
 def writing_pointer_test():
     print("== the writing rules' pointer in a skill changes no hash that keys finished work")
     flow = load_flow()
@@ -1092,8 +1264,8 @@ def trust_test():
 
 
 try:
-    for t in (attach_scenarios_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, login_file_test, test_video_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
-              project_suites_test, test_extras_test, writing_pointer_test, trust_test):
+    for t in (attach_scenarios_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
+              project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, trust_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

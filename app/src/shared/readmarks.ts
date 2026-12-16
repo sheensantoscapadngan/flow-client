@@ -4,6 +4,7 @@
 // again ("changed since you read it"). Raising the PR (or posting a review) with items unread asks once first.
 import { behaviourFor, decisionsModel, followedOf, proofFor, type CardRecord, type RecDecision } from './record'
 import type { Criterion } from './behaviour'
+import { outcomeOf } from './decided'
 
 /** The person's marks on one card: item key to the hash of what they read. */
 export type ReadMarks = Record<string, string>
@@ -108,7 +109,7 @@ export function proofSeen(items: { title: string; result: string; fresh?: boolea
 export function decisionReadItem(d: RecDecision, record: Pick<CardRecord, 'evidence'>): ReadItem {
   const f = followedOf(record, d)
   return {
-    key: `d:${d.id}`, tab: 'decisions', id: d.id, title: d.chosen ?? d.title, hash: contentHash([d.title, d.chosen, d.why, f?.state]),
+    key: `d:${d.id}`, tab: 'decisions', id: d.id, title: outcomeOf(d) ? d.title : d.chosen ?? d.title, hash: contentHash([d.title, d.chosen, d.why, f?.state]),
     seen: { words: cut(d.title)!, answer: cut(d.chosen), why: cut(d.why), followed: f?.state ?? null }
   }
 }

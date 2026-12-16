@@ -27,20 +27,16 @@ export function prWords(pr: PrRef): string[] {
   ].filter((x): x is string => Boolean(x))
 }
 
-/**
- * `inert` in a board tile: the tile opens the card, so the chip only shows. `onOpen` (a card's head row): a click opens
- * the PR tab and ⌘-click opens GitHub.
- */
-export function PrChip({ pr, inert, onOpen }: { pr: PrRef | null | undefined; inert?: boolean; onOpen?: () => void }) {
+/** `inert` in a board tile: the tile opens the card, so the chip only shows. Anywhere else a click opens the PR on GitHub. */
+export function PrChip({ pr, inert }: { pr: PrRef | null | undefined; inert?: boolean }) {
   if (!pr) return null
   const state = pr.state ?? 'open'
   const Icon = STATE_ICON[state as keyof typeof STATE_ICON] ?? GitPullRequest
   const tip = [pr.title, ...prWords(pr)].filter(Boolean).join(' · ')
-  const open = (e: { stopPropagation: () => void; preventDefault: () => void; metaKey?: boolean }) => {
+  const open = (e: { stopPropagation: () => void; preventDefault: () => void }) => {
     e.preventDefault()
     e.stopPropagation()
-    if (onOpen && !e.metaKey) onOpen()
-    else openGithub(pr.url)
+    openGithub(pr.url)
   }
   return (
     <span

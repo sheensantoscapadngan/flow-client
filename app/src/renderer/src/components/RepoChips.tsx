@@ -16,16 +16,14 @@ function chipTitle(r: CardRepo): string {
     ...(r.branch ? [`branch ${r.branch}`] : [])].join(' · ')
 }
 
-/** One repository: its name, then its PR's number and CI dot. `onOpen` (a card's head row): a click opens the PR
- * tab, ⌘-click the PR on GitHub. Inert in a tile, which opens the card. `shrink` (a tile's one row): no icon, and
- * the name gives way first. */
-export function RepoChip({ r, inert, onOpen, shrink }: { r: CardRepo; inert?: boolean; onOpen?: () => void; shrink?: boolean }) {
+/** One repository: its name, then its PR's number and CI dot. A click opens the PR on GitHub, as a PR chip does.
+ * Inert in a tile, which opens the card. `shrink` (a tile's one row): no icon, and the name gives way first. */
+export function RepoChip({ r, inert, shrink }: { r: CardRepo; inert?: boolean; shrink?: boolean }) {
   const live = !inert && Boolean(r.pr)
-  const open = (e: { preventDefault: () => void; stopPropagation: () => void; metaKey?: boolean }) => {
+  const open = (e: { preventDefault: () => void; stopPropagation: () => void }) => {
     e.preventDefault()
     e.stopPropagation()
-    if (onOpen && !e.metaKey) onOpen()
-    else if (r.pr) openGithub(r.pr.url)
+    if (r.pr) openGithub(r.pr.url)
   }
   return (
     <span
@@ -50,12 +48,12 @@ export function RepoChip({ r, inert, onOpen, shrink }: { r: CardRepo; inert?: bo
 
 /** Every repository of a card that spans several; nothing for one. `max` (a tile): one row, the repositories with a
  * PR first, then "+N" for the rest. */
-export function RepoChips({ repos, inert, onOpen, max, className }: { repos: CardRepo[] | null | undefined; inert?: boolean; onOpen?: () => void; max?: number; className?: string }) {
+export function RepoChips({ repos, inert, max, className }: { repos: CardRepo[] | null | undefined; inert?: boolean; max?: number; className?: string }) {
   if (!spansRepos(repos)) return null
   const { shown, more } = max ? tileRepos(repos!, max) : { shown: repos!, more: [] }
   return (
     <span className={cn('flex min-w-0 items-center gap-1.5', max ? 'max-w-full flex-nowrap' : 'flex-wrap', className)} data-testid="repo-chips">
-      {shown.map((r) => <RepoChip key={r.name} r={r} inert={inert} onOpen={onOpen} shrink={Boolean(max)} />)}
+      {shown.map((r) => <RepoChip key={r.name} r={r} inert={inert} shrink={Boolean(max)} />)}
       {more.length > 0 && (
         <span className="inline-flex h-5 flex-none items-center rounded-full border border-border px-1.5 text-[11px] font-medium tabular-nums text-muted"
           title={more.map(chipTitle).join('\n')} data-testid="repo-chips-more">+{more.length}</span>

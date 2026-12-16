@@ -81,7 +81,10 @@ test('a build card: the accounts and values its tests used, the password masked 
   await button.click()
   await expect(panel()).toBeVisible()
   await expect(button).toHaveAttribute('aria-expanded', 'true')
-  await expect(panel()).toContainText('What Flow’s tests signed in with. Throwaway accounts on this change’s own app.')
+  await expect(panel()).toContainText('What Flow’s tests signed in with')
+  // Nothing saved for the repository yet: it says what saving one does.
+  await expect(panel().getByTestId('saved-login')).toHaveCount(0)
+  await expect(panel()).toContainText('Save a test account once')
 
   const logins = panel().getByTestId('test-login')
   await expect(logins).toHaveCount(2)
@@ -102,7 +105,7 @@ test('a build card: the accounts and values its tests used, the password masked 
   await expect(values.nth(0)).toContainText('Organisation')
   await expect(values.nth(0).getByTestId('test-value-value')).toHaveText('Acme test')
   await expect(values.nth(0)).toContainText('Pick it after signing in · Used in “An admin exports 2,400 members and gets the link” and “A member cannot export”')
-  await expect(panel().getByText('Other values', { exact: true })).toBeVisible()
+  await expect(panel().getByText('Other values Flow’s tests used', { exact: true })).toBeVisible()
   await shot('panel')
 
   // A copy while masked copies the real password, and says so for a moment.
@@ -167,12 +170,48 @@ test('a review card shows the account its tests made', async () => {
   await expect(panel()).toHaveCount(0)
 })
 
-test('no button when the tests used no logins or values', async () => {
+test('a login saved for the repository is kept, filled into the sign-in page in one click, and changed (flow#6)', async () => {
   await page.getByTestId('back').click()
   await openCard('Make average handle empty lists')
   await openPane()
-  await expect(pane().getByTestId('browser-toolbar')).toBeVisible()
-  // The report is read once the pane opens: give it the time it takes, then it is still not there.
-  await page.waitForTimeout(800)
-  await expect(pane().getByTestId('test-logins')).toHaveCount(0)
+  // No test used a login here, and the button is still there: a person can save one before any test runs.
+  const button = pane().getByTestId('test-logins')
+  await expect(button).toBeVisible()
+  await expect(pane()).toHaveAttribute('data-state', 'running', { timeout: 10_000 })
+  await pane().getByTestId('address').fill('/login')
+  await pane().getByTestId('address').press('Enter')
+  const webview = (js: string) => app.evaluate(({ webContents }, code) =>
+    webContents.getAllWebContents().find((w) => w.getType() === 'webview' && w.getURL().includes('/login'))?.executeJavaScript(code), js)
+  await expect.poll(() => webview('document.title')).toBe('Sign in')
+
+  await button.click()
+  await expect(panel().getByTestId('test-login')).toHaveCount(0)
+  await panel().getByTestId('saved-login-add').click()
+  await expect(panel().getByTestId('saved-login-save')).toBeDisabled()
+  await panel().getByTestId('saved-login-input-user').fill('tester@acme.test')
+  await panel().getByTestId('saved-login-input-password').fill('Test-pass-1')
+  await panel().getByTestId('saved-login-input-note').fill('Admin of Acme')
+  await panel().getByTestId('saved-login-save').click()
+  const saved = panel().getByTestId('saved-login')
+  await expect(saved).toHaveCount(1)
+  await expect(saved.getByTestId('saved-login-user')).toHaveText('tester@acme.test')
+  await expect(saved.getByTestId('saved-login-password')).toHaveText('••••••••')
+  await expect(panel()).toContainText('Flow’s tests sign in with these first.')
+  await shot('saved')
+
+  // Fill: the page's email and password, as typed; the panel closes and says so.
+  await saved.getByTestId('saved-login-fill').click()
+  await expect(panel()).toHaveCount(0)
+  await expect(pane().getByTestId('test-logins-said')).toHaveText('Filled in.')
+  await expect.poll(() => webview('[...document.querySelectorAll("input")].map((i) => i.value).join("|")')).toBe('|tester@acme.test|Test-pass-1')
+
+  // Kept for the repository: another card of it has it too, and it can be changed and removed.
+  await button.click()
+  await panel().getByTestId('saved-login-edit').click()
+  await panel().getByTestId('saved-login-input-user').fill('owner@acme.test')
+  await panel().getByTestId('saved-login-save').click()
+  await expect(panel().getByTestId('saved-login-user')).toHaveText('owner@acme.test')
+  await panel().getByTestId('saved-login-remove').click()
+  await expect(panel().getByTestId('saved-login')).toHaveCount(0)
+  await page.keyboard.press('Escape')
 })

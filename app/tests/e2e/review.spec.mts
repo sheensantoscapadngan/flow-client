@@ -72,7 +72,7 @@ const theme = async (t: 'light' | 'dark') => {
 }
 
 // A review opens on its pull request (2026-12-14): what it is first, permanent and first among the tabs.
-test('a review opens on its pull request, the first tab, which the PR chip also opens', async () => {
+test('a review opens on its pull request, the first tab; the PR chip opens it on GitHub', async () => {
   await page.getByText('Fix average').click()
   await expect(page.getByTestId('stepper').locator('[data-step=your_turn]')).toHaveAttribute('data-status', 'needs')
   const tabs = page.locator('[data-testid^="tab-"]')
@@ -89,10 +89,13 @@ test('a review opens on its pull request, the first tab, which the PR chip also 
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('changes')).toHaveCount(0)
   await page.screenshot({ path: join(shots, 'r2-review-pr-tab.png') })
-  // Another tab is remembered; the chip comes back to the pull request.
+  // The chip opens the PR on GitHub and leaves the tab where it is (issue #12).
   await page.getByTestId('tab-read').click()
+  const before = (await opened()).length
   await page.locator('.card-head').getByTestId('pr-chip').click()
-  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Pull request/)
+  await expect.poll(async () => (await opened()).length).toBe(before + 1)
+  expect((await opened()).at(-1)).toMatch(/^https:\/\/github\.com\/.+\/pull\/\d+$/)
+  await expect(page.locator('.tabs .tab.active')).not.toHaveText(/^Pull request/)
 })
 
 // Findings (design.md section 32): one row per problem, each your comment or dropped the moment you say so, with
@@ -219,7 +222,7 @@ test('a finding of your own: from the box on Findings, from ⌘K, from a highlig
   await expect(rows.filter({ hasText: 'The empty case needs a dash, not 0.' })).toHaveAttribute('data-source', 'own')
 
   // And on the diff: View changes takes a highlight the same way.
-  await page.getByTestId('pr-chip').first().click()
+  await page.getByTestId('tab-pr').click()
   await page.getByTestId('pr-size-line').click()
   const line = page.getByTestId('diff-body').first().locator('.whitespace-pre').nth(1)
   await line.selectText()
@@ -439,9 +442,9 @@ test('build cards show their PR too', async () => {
   const chip = page.getByTestId('column-in_review').getByTestId('pr-chip')
   await expect(chip).toHaveText('#42')
   await page.getByTestId('column-in_review').getByTestId('tile').click()
-  // A click opens the PR tab; ⌘-click opens GitHub.
-  await page.locator('.card-head').getByTestId('pr-chip').click({ modifiers: ['Meta'] })
-  expect((await opened()).at(-1)).toBe('https://github.com/acme/app/pull/42')
+  // A click opens the PR on GitHub (issue #12).
+  await page.locator('.card-head').getByTestId('pr-chip').click()
+  await expect.poll(async () => (await opened()).at(-1)).toBe('https://github.com/acme/app/pull/42')
   await page.screenshot({ path: join(shots, 'r11-build-pr-chip.png') })
 })
 

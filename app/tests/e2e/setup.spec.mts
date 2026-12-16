@@ -128,12 +128,9 @@ for (const theme of ['light', 'dark'] as const) {
       await shot('02b-tools-installed')
       await step('tools').locator('.setup-step-head').click()
 
-      // Flow's skills: the copied engine's install.sh links ~/bin/flow and the skills to it.
-      await expect(step('link')).toHaveClass(/expanded/)
+      // Flow's skills: the app ran the copied engine's install.sh itself when it started (nothing linked ~/bin/flow
+      // yet), so ~/bin/flow and the skills already point at it and the step is done without a click.
       await expect(step('link')).toContainText('Flow skills for Claude and Codex')
-      await expect(go('link')).toHaveText('Install')
-      await shot('03-link')
-      await go('link').click()
       await done('link')
       expect(realpathSync(join(S, 'home', 'bin', 'flow'))).toBe(realpathSync(join(S, 'user-data', 'engine', '5ca1ab1e0000000000000000000000000000f10e', 'bin', 'flow')))
 

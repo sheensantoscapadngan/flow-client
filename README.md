@@ -454,8 +454,8 @@ scenario again but still reuses the setup.
 The pass ends with `test-report.html` in the task folder, a page to skim in a minute: per scenario,
 what was done, what was expected, what happened, its screenshots (saved in `test-shots/`), and its
 video (`test-videos/`), with failures and scenarios waiting on you first. `test-report.md` keeps the
-full detail. Each video opens on a title card naming the scenario, shows the cursor on every click,
-and keeps only a moment of each pause where Claude was reading or thinking, so a ten-minute scenario
+full detail. Each video opens on a title card naming the scenario and its input, shows the page's
+address throughout (with where a redirect came from), shows the cursor on every click, and keeps only a moment of each pause where Claude was reading or thinking, so a ten-minute scenario
 plays in a few minutes. flow cuts the pauses with ffmpeg; without it the videos play as recorded.
 
 Each failing scenario becomes a `TEST-N` finding next to the reviews' findings, for the walk, triage,

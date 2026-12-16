@@ -5,6 +5,8 @@
 // Decisions tab, and a record decision the walkthrough also wrote takes the walkthrough's words.
 import type { DecisionRow } from './behaviour'
 import { decisionsModel, isBuild, isProcess, unobservable, type CardRecord, type RecDecision } from './record'
+import { runs } from './running'
+import type { TaskStatus } from './types'
 
 /** The existing code a choice follows, or that it is new, as its chip says it: "Same as: the invoices export". */
 export interface Precedent {
@@ -105,4 +107,49 @@ export function precedentOf(raw: string | null | undefined): Precedent | null {
   if (fresh) return { kind: 'new', text: /^(for|in|to|here)\b/i.test(fresh[1]) ? `New ${fresh[1]}` : `New: ${fresh[1]}` }
   if (/\b(rule|convention|guideline|policy)\b/i.test(t) && !/\bsame\b/i.test(t)) return { kind: 'same', text: `Follows: ${t}` }
   return { kind: 'same', text: `Same as: ${t}` }
+}
+
+// ------------------------------------------------------------------------------------------------ on a build card
+
+/** Something the build did differently from the approved plan, as implement-plan records it in deviations.md. */
+export interface Deviation {
+  summary: string
+  reason: string | null
+}
+
+/** The build's changes from the plan (status's `run.deviations`), each with what it did and why. */
+export function deviationsOf(s: Pick<TaskStatus, 'run'>): Deviation[] {
+  return (s.run?.deviations ?? []).flatMap((d) => {
+    const summary = (d?.summary ?? '').trim()
+    return summary ? [{ summary, reason: (d.reason ?? '').trim() || null }] : []
+  })
+}
+
+/** Whether Flow is writing the walkthrough for this card now: its lock, a `flow doc` run, or its stage. */
+export const docWriting = (s: Pick<TaskStatus, 'running' | 'stages'>): boolean =>
+  (s.running ?? []).some((r) => r.lock === 'doc' || /(^|\s)(flow\s+)?doc(\s|$)/.test(r.command)) ||
+  (s.stages ?? []).some((st) => st.name === 'doc' && st.status === 'running')
+
+const stageDone = (s: Pick<TaskStatus, 'stages'>, name: string) => (s.stages ?? []).some((st) => st.name === name && st.status === 'done')
+
+/** Whether the build has begun: the plan is approved, or the code is being written. The tab shows from then on, so
+ * the person knows where how it works will be before Flow has written it. */
+export function buildBegun(s: Pick<TaskStatus, 'stages'>): boolean {
+  return stageDone(s, 'approve') || (s.stages ?? []).some((st) => st.name === 'implement' && st.status !== 'pending')
+}
+
+/**
+ * Where "how it works" stands on a build card that has none written yet. Flow writes it from the code as built once
+ * the code settles (after the reviews and their fixes, beside the test pass of `flow run`):
+ * - `building`: the code is still being written or reviewed, so it comes later;
+ * - `writing`: Flow is writing it now;
+ * - `unwritten`: the code is built and nothing is writing it (a run from a terminal, or one that stopped first).
+ */
+export type HowItWorksPending = 'building' | 'writing' | 'unwritten'
+
+export function howItWorksPending(s: Pick<TaskStatus, 'running' | 'stages'>): HowItWorksPending {
+  if (docWriting(s)) return 'writing'
+  // `flow approve` goes on into the run in the same process, so its lock says approve.
+  const building = runs(s).some((r) => r.command === 'run' || r.command === 'approve')
+  return building || !stageDone(s, 'implement') ? 'building' : 'unwritten'
 }

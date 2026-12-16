@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { GITHUB_DEVICE, parseLogin, setupState, stripAnsi, type SetupLine, type SetupProbe, type SetupState, type SetupStepId } from '../shared/setup'
+import { GITHUB_DEVICE, parseLogin, setupState, SIGN_IN_STATUS, signedIn, stripAnsi, type SetupLine, type SetupProbe, type SetupState, type SetupStepId } from '../shared/setup'
 import type { DoctorAction, DoctorItem } from '../shared/types'
 import { terminalCheckout } from './engine'
 import { loginEnv } from './flow'
@@ -382,8 +382,21 @@ export class SetupRunner {
           this.opts.openExternal(GITHUB_DEVICE)
         }, 1500)
       }
-    }, { key: step, pty: true, env: step === 'github' ? { GH_BROWSER: 'true', GH_PROMPT_DISABLED: '' } : {} })
-    return r.code === 0 ? { ok: true } : { ok: false, error: 'The sign-in did not finish; see Details, then try again.' }
+    }, { key: step, pty: true, env: this.signInEnv(step) })
+    if (r.code !== 0) return { ok: false, error: 'The sign-in did not finish; see Details, then try again.' }
+    // The tool can end without the sign-in holding (its keyring, a second question it asked): checked here, the way
+    // flow doctor checks it, so the step says why instead of coming back as if nothing happened.
+    const status = await this.exec(SIGN_IN_STATUS[step])
+    if (signedIn(step, status.code, status.out)) return { ok: true }
+    log(status.out)
+    const said = stripAnsi(status.out).split('\n').map((l) => l.trim()).filter(Boolean).pop()
+    return { ok: false, error: `${SIGN_IN_NAME[step]}'s sign-in ended, but it still says you are not signed in${said ? `: "${said.slice(0, 160)}"` : ''}. See Details, then try again.` }
+  }
+
+  /** The sign-in's environment. gh's `--web` sign-in, with prompts on, waits for Enter before polling (sent once its
+   * code is shown); GH_BROWSER keeps it from opening a browser, since the app opens the page itself. */
+  protected signInEnv(step: 'github' | 'codex' | 'claude'): Record<string, string> {
+    return step === 'github' ? { GH_BROWSER: 'true', GH_PROMPT_DISABLED: '' } : {}
   }
 
   protected async until(check: () => Promise<boolean>, seconds: number, error: string) {
@@ -400,6 +413,8 @@ export class SetupRunner {
     for (const c of this.running.values()) c.kill()
   }
 }
+
+const SIGN_IN_NAME = { github: 'GitHub', codex: 'Codex', claude: 'Claude' } as const
 
 /** The askpass helper's path: shipped beside the app, executable. */
 export function askpassPath(appPath: string, resourcesPath: string, packaged: boolean): string {

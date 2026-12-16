@@ -54,6 +54,10 @@ say(`Flow ${version}, ${tag} on ${repo}, at ${commit.slice(0, 12)}${dryRun ? ' (
 const dirty = out('git', ['status', '--porcelain'])
 if (dirty) fail(`the working tree has changes; commit them or set them aside first:\n${dirty}`)
 
+// Nothing private goes out: the deny list and the secret scan over every tracked file (scripts/check-publish.sh).
+const publishCheck = spawnSync('sh', [join(app, '..', 'scripts', 'check-publish.sh'), '--all'], { cwd: app, stdio: 'inherit' })
+if (publishCheck.status !== 0) fail('scripts/check-publish.sh --all found private words or secrets; nothing was published.')
+
 // GitHub, read only: the tag and release must be new, and the commit already there.
 const problems = []
 const auth = gh('auth', 'status', '--hostname', 'github.com')

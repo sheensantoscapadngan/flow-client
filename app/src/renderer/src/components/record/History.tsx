@@ -187,7 +187,7 @@ export function LineageChip({ uid, lineage, short }: { uid: string; lineage: Lin
 /** A behaviour's history in a slide-over: from a card's chip, or a row on the Record page. */
 export function HistorySheet({ repo, uid, onClose }: { repo: string | null; uid: string; onClose: () => void }) {
   return createPortal(
-    <Sheet title="Its history" sub="This behaviour on each change, oldest first" onClose={onClose} testid="history-sheet" dismiss>
+    <Sheet title="Its history" sub="This behaviour on each change, oldest first" onClose={onClose} testid="history-sheet" dismiss wide>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4"><HistoryFor repo={repo} uid={uid} /></div>
     </Sheet>,
     document.body

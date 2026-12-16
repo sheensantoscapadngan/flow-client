@@ -1,0 +1,1 @@
+{"out": "flow-logs.zip", "days": 7, "files": [{"name": "README.txt", "bytes": 2004}, {"name": "summary.json", "bytes": 4841}, {"name": "cards.json", "bytes": 3}, {"name": "runs.jsonl", "bytes": 0}, {"name": "service.log", "bytes": 0}, {"name": "app.log", "bytes": 109}, {"name": "machines.json", "bytes": 148}]}

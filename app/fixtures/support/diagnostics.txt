@@ -1,0 +1,9 @@
+Flow diagnostics, 2026-12-16 09:41:07
+App: 0.1.1
+Flow: 10bd9582e212 (came with the app 0.1.1)
+System: macOS 15.6.1, arm64, Python 3.9.6
+Tools: git 2.39.5, node 22.13.1, npm 10.9.2, gh 2.107.0, claude 2.1.332, codex 0.177.1, docker 29.8.2, ffmpeg 9.1
+Checks: 21 ok, 1 warning, 0 failures
+  WARN docker.memory: Docker Desktop has 7.7 GB; each running slot of a full app can use 3-5 GB
+Cards: 7 (1 address, 3 build, 1 fixes, 2 review)
+Other machines: 2

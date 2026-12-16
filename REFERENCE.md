@@ -97,6 +97,17 @@ does.
 
 - `flow doctor`: tools and sign-ins, the install, the private folder, stack profiles, the browser, ports
   reachable from other machines, the firewall, updates. `--json` for tools, `--tunnel` for the SSH config.
+- `flow support-bundle [--days N] [--out FILE] [--json] [--summary]`: saves Flow's own logs as a zip to send to
+  Flow's developer (default `./flow-logs-<date>.zip`, the last 7 days). It holds `README.txt` (what is and isn't in
+  it), `summary.json` (versions of the app, Flow, the system and tools; `flow doctor`'s checks; which settings are
+  set; card counts), `cards.json` (each card's stages with status, times and counts), `runs.jsonl` (each command run
+  with its start, length and exit code, stage changes, and Flow's own error lines and tracebacks), `service.log`
+  (`flow home`'s errors), `app.log` (the app's `main.log`, with `--app-logs DIR`) and `machines.json` (other
+  machines and setup step results). It is built from known-safe fields only, never by copying a file, so no code,
+  plan, finding, decision, chat, agent output, PR text, test report, title, branch, repository, path, host, account,
+  environment variable, key or saved login goes in; every text is then scrubbed again (`lib/flowsupport.py`), and
+  cards, repositories and machines are named card-1, repo-1, machine-1. `--summary` prints the short diagnostics
+  (versions and checks) the app's Copy diagnostics copies; `--json` says what was saved.
 - `flow update`: pulls this checkout, relinks skills, checks the result. `--rollback`, `--to <commit>`.
 - `flow autoupdate on|off|status`: a timer (systemd on Linux, launchd on a Mac) that runs `flow update --auto` every
   few minutes (`--every`).
@@ -153,11 +164,17 @@ does.
   `--attach FILE`), `<id> --rename T`, `--close`, `--reopen`, and `<id> --done`, which checks a chat's edits as Done
   discussing does. While the card plans a chat edits nothing; once its plan is approved one may edit the branch, one
   editing turn at a time per card, checked with the discussion's edits; on a review it is read-only.
-- `flow repo-chat`: chats about one to three repositories before there is a card, kept in the work folder's
-  `.chats/`. `--list`, `--new --repo PATH | --github OWNER/NAME` (repeatable), `<id> --turn --message TEXT`,
-  `<id> --brief` (what to build, drafted from the chat), `--dismiss`, `--build [--title T] [--notes TEXT]` (a build
-  card made as New change makes one, through this machine's flow home), `--rename`, `--close`, `--reopen`,
-  `--delete`. A turn reads the code and runs read-only commands; it edits nothing.
+- `flow repo-chat`: chats about up to three repositories before there is a card, kept in the work folder's
+  `.chats/`. `--list`, `--new [--repo PATH | --github OWNER/NAME]` (repeatable; a chat may start with none),
+  `<id> --add --repo PATH | --github OWNER/NAME` (a repository added later; the next turn is told),
+  `<id> --turn --message TEXT`, `<id> --brief` (what to build, drafted from the chat), `--dismiss`,
+  `--build [--title T] [--notes TEXT]` (a build card made as New change makes one, through this machine's flow
+  home; it needs a repository), `--rename`, `--close`, `--reopen`, `--delete`. A turn reads the code and runs
+  read-only commands; it edits nothing.
+- `flow logins`: the test logins you saved for the card's repository (the app's Test logins, Saved for), kept in
+  its repo settings as `logins.json`, readable only by you. `--json` prints them; `--set-file FILE` replaces them
+  with a JSON list of `{where, user, password, note}`. The test pass and `flow ui` are told to sign in with them
+  first.
 - `flow comments --draft-only`: writes the review comment drafts and stops. `--yes` posts every draft without
   asking. `--set N --body-file FILE` replaces draft N's text.
 - `flow version` (or `flow --version`): the commit this flow runs, with `--json` as `{commit, bundled,

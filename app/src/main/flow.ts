@@ -64,7 +64,9 @@ export async function doctorEnv(): Promise<NodeJS.ProcessEnv> {
 
 /** Runs flow (`python3 <engine>/bin/flow`) to completion with the login environment, in `cwd`. */
 export async function flowRun(flow: string, args: string[], cwd?: string, extraEnv: NodeJS.ProcessEnv = {}): Promise<RunResult> {
-  const env = { ...(await loginEnv()), ...extraEnv }
+  // No terminal reminders (`run flow sync push`, `run flow update`): they are commands for a terminal, and the app
+  // showed one in place of why a command failed. `flow home start` passes this on to what the service runs.
+  const env = { ...(await loginEnv()), FLOW_NO_UPDATE_NOTICE: '1', ...extraEnv }
   return new Promise((done) => {
     const child = spawn('python3', [flow, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''

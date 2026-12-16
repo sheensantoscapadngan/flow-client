@@ -62,7 +62,7 @@ query {
   viewer { login }
   requested: search(query: "is:open is:pr archived:false review-requested:@me", type: ISSUE, first: %d) {
     nodes { ...pr } }
-  assigned: search(query: "is:open is:pr archived:false assignee:@me", type: ISSUE, first: %d) { nodes { ...pr } }
+  assigned: search(query: "is:open is:pr archived:false assignee:@me -author:@me", type: ISSUE, first: %d) { nodes { ...pr } }
   reviewed: search(query: "is:open is:pr archived:false reviewed-by:@me -author:@me", type: ISSUE, first: %d) {
     nodes { ...pr } }
   mine: search(query: "is:open is:pr archived:false author:@me", type: ISSUE, first: %d) { nodes { ...mine } }
@@ -397,7 +397,8 @@ def yours(data, alone=None):
 
 def entries(data):
     """Every PR in the query's answer, newest first, each once (asked of you wins over assigned to you, and both over
-    reviewed by you)."""
+    reviewed by you). Never your own PR: people assign their PRs to themselves, and GitHub's search (the fallback for
+    an organization's PRs behind SAML) cannot leave them out; they are in `mine`, not here."""
     me = ((data or {}).get("viewer") or {}).get("login")
     found = {}
     assigned = {key_of((p.get("repository") or {}).get("nameWithOwner"), p.get("number"))
@@ -405,6 +406,8 @@ def entries(data):
     for kind in ("requested", "assigned", "reviewed"):
         for pr in _nodes((data or {}).get(kind)):
             if not pr.get("number") or not (pr.get("repository") or {}).get("nameWithOwner"):
+                continue
+            if me and ((pr.get("author") or {}).get("login") or "").lower() == me.lower():
                 continue
             k = key_of(pr["repository"]["nameWithOwner"], pr["number"])
             if k not in found:

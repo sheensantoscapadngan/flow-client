@@ -338,8 +338,8 @@ export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () =
         <h1 className="m-0 text-[20px] leading-[1.3] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]" data-testid="change-title">{title}</h1>
         <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1" data-testid="head-row">
           {/* A review across repositories (design.md section 20) shows a chip per repository, each with its PR. */}
-          {multi ? <RepoChips repos={repos} onOpen={() => setTab('pr')} />
-            : <PrChip pr={pr} onOpen={() => setTab('pr')} />}
+          {multi ? <RepoChips repos={repos} />
+            : <PrChip pr={pr} />}
           {details && <PrHeaderLine d={details} compact />}
           {!multi && v.pr?.owner && v.pr.repo && <span className="flex-none text-[12px] text-muted">{v.pr.owner}/{v.pr.repo}</span>}
           {author && (

@@ -423,7 +423,7 @@ export function Findings({ s, onDecide, onFix, focus, decideAbove }: {
 }) {
   const open = s.findings?.open ?? []
   const blocking = new Set(s.findings?.blocking ?? [])
-  const ledger = s.run?.loop.ledger ?? []
+  const ledger = s.run?.loop?.ledger ?? []
   // One open finding opens by itself, unless the stop card on top already asks about it; so does every finding whose
   // thread already has replies.
   const [shown, setShown] = useState<Set<string>>(() => new Set([

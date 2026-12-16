@@ -416,5 +416,17 @@
    "status": "current",
    "settles": "rules"
   }
- ]
+ ],
+ "run": {
+  "deviations": [
+   {
+    "summary": "The export job reads members a page of 1,000 at a time, not the whole list in one query as the plan said.",
+    "reason": "2,400 members fit in memory, but the largest organisations have over 50,000; paging keeps the job's memory flat, as the invoices export does."
+   },
+   {
+    "summary": "The download link is a signed file-storage link that expires on its own, not a new API route.",
+    "reason": "Storage already signs and expires links for the invoices export, so no route has to check the expiry itself."
+   }
+  ]
+ }
 }

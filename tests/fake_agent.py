@@ -524,7 +524,7 @@ def fake_turn():
     sessions = json.load(open(path)) if os.path.exists(path) else {}
     if "--session-id" in args:
         kind = ("chat" if prompt.startswith("Another chat on this change")
-                else "repochat" if prompt.startswith("Repository chat:")
+                else "repochat" if prompt.startswith(("Repository chat:", "Chat: the user opened a chat"))
                 else "plan" if "plan-task/SKILL.md" in prompt
                 else "thread" if "Finding thread" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt
                 else "discuss" if "discuss-change/SKILL.md" in prompt else "stack" if "stack-init/SKILL.md" in prompt

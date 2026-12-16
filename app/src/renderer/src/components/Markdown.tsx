@@ -1,6 +1,8 @@
 // A small Markdown renderer that builds React elements (never HTML strings): paragraphs, headings, lists, code
-// blocks, inline code, bold, italics and links. Enough for Claude's replies and flow's documents.
+// blocks, inline code, bold, italics and links. Enough for Claude's replies and flow's documents. GitHub text's HTML
+// (bots' markers, <details>, badges) is turned into Markdown first (shared/githubhtml.ts).
 import { Fragment, type ReactNode } from 'react'
+import { githubMarkdown } from '../../../shared/githubhtml'
 import { flow } from '../api'
 
 function inline(text: string, key = 0): ReactNode[] {
@@ -34,7 +36,7 @@ function inline(text: string, key = 0): ReactNode[] {
 }
 
 export function Markdown({ text }: { text: string }) {
-  const lines = text.replace(/\r/g, '').split('\n')
+  const lines = githubMarkdown(text.replace(/\r/g, '')).split('\n')
   const blocks: ReactNode[] = []
   let i = 0
   let k = 0

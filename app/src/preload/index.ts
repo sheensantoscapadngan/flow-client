@@ -24,6 +24,8 @@ import type { MockReport } from '../shared/mocks'
 import type { Glance, Inbox, InboxPreview } from '../shared/inbox'
 import type { MergeMethod, MergeReadiness } from '../shared/done'
 import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
+import type { SavedLogin, SavedLogins } from '../shared/test-logins'
+import type { SupportSaved } from '../shared/support'
 import type { ActionName, ActionOptions, BatchDecision, CardRequest, DecisionChoice, ReviewRequest, WaitingPr, FlowEvent, LiveFrame, LiveInput, LiveStatus, MachineInfo, PrAddition, OwnFinding, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
 
 type Result = { ok: boolean; error?: string }
@@ -80,7 +82,10 @@ const api = {
    * `list` answers null where this Flow has no Chat yet. */
   repoChats: {
     list: (): Promise<RepoChat[] | null> => polled('repo-chats'),
+    /** None is fine: a chat may start before the person knows which repository it is about. */
     create: (repos: ({ repo: string } | { github: string })[]): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-new', repos),
+    /** Adds repositories to the chat; its next turn reads them. */
+    addRepos: (id: string, repos: ({ repo: string } | { github: string })[]): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-repos', id, repos),
     upload: (id: string, file: { name: string; type: string; bytes: ArrayBuffer }): Promise<Result & { value?: Attachment }> =>
       ipcRenderer.invoke('repo-chat-upload', id, file),
     /** What to build, drafted now from the conversation. */
@@ -224,6 +229,9 @@ const api = {
   addressDecide: (name: string, key: string, body: AddressDecision): Promise<Result & { value?: AddressView }> => ipcRenderer.invoke('address-decide', name, key, body),
   addressRedraft: (name: string, key: string, hint: string): Promise<Result & { value?: AddressView }> => ipcRenderer.invoke('address-redraft', name, key, hint),
   addressUndo: (name: string, key: string): Promise<Result & { value?: AddressView }> => ipcRenderer.invoke('address-undo', name, key),
+  /** The test logins saved for the card's repository, and saving them (flow#6). */
+  logins: (name: string): Promise<Result & { value?: SavedLogins }> => ipcRenderer.invoke('logins', name),
+  saveLogins: (name: string, logins: SavedLogin[]): Promise<Result & { value?: SavedLogins }> => ipcRenderer.invoke('logins-save', name, logins),
   /** Commits and pushes the fixes, then posts exactly these replies: only from the person's click on Post. */
   addressPost: (name: string, replies: { key: string; text: string }[], push: boolean): Promise<Result & { value?: AddressPosted }> => ipcRenderer.invoke('address-post', name, replies, push),
   postReplies: (name: string, replies: RoundReply[]): Promise<Result & { value?: RepliesPosted }> => ipcRenderer.invoke('post-replies', name, replies),
@@ -236,6 +244,14 @@ const api = {
   dockProgress: (fraction: number | null) => ipcRenderer.send('dock-progress', fraction),
   /** Puts text on the clipboard (the window need not have focus, as navigator.clipboard does). */
   copy: (text: string): Promise<void> => ipcRenderer.invoke('copy-text', text),
+  /** Settings' Troubleshooting: Flow's own logs saved as a zip for its developer (null: the person closed the save
+   * dialog), the diagnostics put on the clipboard (and returned), that zip in Finder, and the app's logs folder. */
+  support: {
+    save: (): Promise<Result & { value?: SupportSaved | null }> => ipcRenderer.invoke('support-save'),
+    diagnostics: (): Promise<Result & { value?: string }> => ipcRenderer.invoke('support-diagnostics'),
+    show: (): Promise<void> => ipcRenderer.invoke('support-show'),
+    logsFolder: (): Promise<string> => ipcRenderer.invoke('support-logs-folder')
+  },
   /** Other machines (design.md section 13): the list, adding one (streamed), where a card would run, the queue. */
   machines: {
     list: (fresh = false): Promise<Result & { value?: MachineEntry[] }> => ipcRenderer.invoke('machines', fresh),

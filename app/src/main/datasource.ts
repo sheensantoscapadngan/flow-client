@@ -41,6 +41,7 @@ import type { RepliesPosted, RoundReply } from '../shared/rounds'
 import type { Glance, Inbox, InboxPreview } from '../shared/inbox'
 import type { MergeMethod, MergeReadiness } from '../shared/done'
 import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
+import type { SavedLogin, SavedLogins } from '../shared/test-logins'
 
 /** A card's conversations, the machine's repair, and the chats (shared/chats.ts): `chat:<id>` is a card's extra chat,
  * and `repo` a repository chat, named by its id where a card's name goes. */
@@ -236,6 +237,10 @@ export interface DataSource {
   addressRedraft?(name: string, key: string, hint: string): Promise<AddressView>
   /** Takes back what Flow decided alone on a thread (a fix it made comes back out of the code); the thread then waits on you. */
   addressUndo?(name: string, key: string): Promise<AddressView>
+  /** The test logins the person saved for the card's repository (flow#6). */
+  logins?(name: string): Promise<SavedLogins>
+  /** Replaces them; answers what is kept. */
+  saveLogins?(name: string, logins: SavedLogin[]): Promise<SavedLogins>
   /** The only step that writes to GitHub, from the person's click: commits and pushes the fixes, then posts exactly these replies. */
   addressPost?(name: string, replies: { key: string; text: string }[], push: boolean): Promise<AddressPosted>
   /** A review's next round (design.md section 29): posts the replies the person confirmed on their own threads,
@@ -268,6 +273,8 @@ export interface DataSource {
    */
   repoChats?(): Promise<RepoChat[] | null>
   repoChatNew?(repos: ({ repo: string } | { github: string })[]): Promise<RepoChat>
+  /** Adds repositories to a chat (one that began with none, flow#7); its next turn reads them. */
+  repoChatAddRepos?(id: string, repos: ({ repo: string } | { github: string })[]): Promise<RepoChat>
   repoChatUpload?(id: string, file: Upload): Promise<Attachment>
   /** What to build, drafted now from the conversation (Build this with nothing proposed). */
   repoChatBrief?(id: string): Promise<ChatBrief>

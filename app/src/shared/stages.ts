@@ -217,6 +217,21 @@ export function stoppedOf(s: TaskStatus): NonNullable<EngineNext['stopped']> | n
   return null
 }
 
+/**
+ * How far a review's reading has got, for the Behaviour tab before the walkthrough: its steps, how many are done, the
+ * one running now and whether Flow is reading at all. A step the engine last marked running is not running once its
+ * command stopped (Stop, or the process ended): only a live command, or a running step with no stop recorded, is
+ * reading (flow#4).
+ */
+export function reviewReading(s: TaskStatus) {
+  const stages = (s.stages ?? []).filter((st) => !st.skipped)
+  const done = stages.filter((st) => st.status === 'done').length
+  const live = runs(s).length > 0
+  const stopped = !live && Boolean(stoppedOf(s))
+  const now = stopped ? undefined : stages.find((st) => st.status === 'running')
+  return { stages, done, now, running: live || Boolean(now), stopped }
+}
+
 /** The stop's sentence and the button that settles it (the card's own stops, in the order the engine lists them). */
 function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string; act: NextAct | null } | null {
   const n = (s.needs_you ?? []).find((x) => x.code === code)

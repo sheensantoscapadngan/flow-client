@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, u
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { folderName, installEngine, linkedFolder, linkedToOldEngine, prune, resolveEngine, runningFrom, terminalCheckout } from '../../src/main/engine'
+import { folderName, installEngine, linkedFolder, linkedToOldEngine, prune, resolveEngine, runningFrom, shouldLink, terminalCheckout } from '../../src/main/engine'
 
 const A = 'a'.repeat(40)
 const B = 'b'.repeat(40)
@@ -60,6 +60,20 @@ describe('the engine the app came with', () => {
     expect(linkedFolder(m.base, m.home)).toBe(B)
     expect(linkedToOldEngine(m.base, m.home, A)).toBe(true)
     expect(linkedToOldEngine(m.base, m.home, B)).toBe(false)
+  })
+
+  it('links Flow into Terminal by itself on a new Mac or from an older copy, and leaves anything else alone', () => {
+    const m = mac()
+    const a = installEngine(m.bundle(A), m.base, m.home).root
+    // A new Mac: no ~/bin/flow yet (setup may have stopped before its link step).
+    expect(shouldLink(m.base, m.home, A)).toBe(true)
+    symlinkSync(join(a, 'bin', 'flow'), join(m.home, 'bin', 'flow'))
+    expect(shouldLink(m.base, m.home, A)).toBe(false)
+    expect(shouldLink(m.base, m.home, B)).toBe(true)
+    // A developer's own checkout (or any file) on ~/bin/flow stays.
+    rmSync(join(m.home, 'bin', 'flow'))
+    writeFileSync(join(m.home, 'bin', 'flow'), '#!/bin/sh\n')
+    expect(shouldLink(m.base, m.home, A)).toBe(false)
   })
 
   it('never takes a half-made copy for a whole one', () => {

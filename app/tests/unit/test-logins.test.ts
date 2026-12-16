@@ -1,7 +1,7 @@
 // The browser pane's Test logins: the accounts and values a test pass used, read from test-report.md's final JSON
 // block, tolerant of an old report, a half-written one, and fields of the wrong shape.
 import { describe, expect, it } from 'vitest'
-import { hasTestAccess, lastJsonBlock, madeByWords, testAccess, usedInWords } from '../../src/shared/test-logins'
+import { fillScript, hasTestAccess, lastJsonBlock, madeByWords, testAccess, toSavedLogins, usedInWords } from '../../src/shared/test-logins'
 
 const report = (data: unknown) => `# Tests\n\n## Findings\n\n\`\`\`json\n${JSON.stringify(data)}\n\`\`\`\n`
 
@@ -76,5 +76,49 @@ describe('madeByWords and usedInWords', () => {
     expect(usedInWords([], scenarios)).toBeNull()
     expect(usedInWords(['T1'], scenarios)).toBe('Used in “An admin exports members”')
     expect(usedInWords(['T1', 'T2', 'T3'], scenarios)).toBe('Used in “An admin exports members”, test T2 and test T3')
+  })
+})
+
+describe('saved test logins (flow#6)', () => {
+  it('keeps each login with a user', () => {
+    expect(toSavedLogins({ repo: 'shop', logins: [{ user: 'a@b.c', password: 'pw', where: '', note: 'admin' }, { password: 'x' }, 'junk'] }))
+      .toEqual({ repo: 'shop', logins: [{ user: 'a@b.c', password: 'pw', where: '', note: 'admin' }] })
+    expect(toSavedLogins(null)).toEqual({ repo: '', logins: [] })
+  })
+
+  /** The page as the script sees it: inputs with a value setter on their prototype, laid out and visible. */
+  class Input {
+    events: string[] = []
+    id = ''
+    autocomplete = ''
+    placeholder = ''
+    disabled = false
+    readOnly = false
+    private v = ''
+    constructor(public type: string, public name = '') {}
+    get value() { return this.v }
+    set value(v: string) { this.v = v }
+    getBoundingClientRect() { return { width: 10, height: 10 } }
+    getAttribute() { return null }
+    dispatchEvent(e: { type: string }) { this.events.push(e.type) }
+    focus() {}
+  }
+  const run = (inputs: Input[], user: string, password: string): string =>
+    new Function('document', 'getComputedStyle', 'HTMLInputElement', 'Event', `return ${fillScript(user, password)}`)(
+      { querySelectorAll: () => inputs }, () => ({ visibility: 'visible', display: 'block' }), Input,
+      class { constructor(public type: string) {} })
+
+  it('fills a sign-in form as a person typing would', () => {
+    const page = [new Input('text', 'search'), new Input('email', 'email'), new Input('password')]
+    expect(run(page, 'tester@example.com', 'p"w\'</script>`${x}')).toBe('both')
+    expect(page.map((i) => i.value)).toEqual(['', 'tester@example.com', 'p"w\'</script>`${x}'])
+    expect(page[1].events).toEqual(['input', 'change'])
+  })
+
+  it('fills the user alone on a form that asks for it first', () => {
+    const page = [new Input('email', 'login-email')]
+    expect(run(page, 'u@x.y', 'pw')).toBe('user')
+    expect(page[0].value).toBe('u@x.y')
+    expect(run([], 'u@x.y', 'pw')).toBe('none')
   })
 })

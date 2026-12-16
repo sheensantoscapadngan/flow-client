@@ -186,6 +186,16 @@ export class DemoChats {
     return publicChat(c)
   }
 
+  repoAdd(id: string, repos: ChatRepo[]): RepoChat {
+    const c = this.repo(id)
+    const key = (r: ChatRepo) => (r.github ?? r.repo ?? r.name).toLowerCase()
+    const have = new Set(c.repos.map(key))
+    const added = repos.filter((r) => !have.has(key(r)))
+    if (c.repos.length + added.length > 3) throw new Error('a chat is about up to 3 repositories')
+    c.repos = [...c.repos, ...added]
+    return publicChat(c)
+  }
+
   repoSet(id: string, op: 'rename' | 'close' | 'reopen' | 'delete', title?: string): RepoChat | null {
     const c = this.repo(id)
     if (op === 'delete') {
@@ -286,7 +296,7 @@ function briefOf(c: RepoChatRec): ChatBrief {
   return {
     title: t,
     notes: [`${t}.`, '', 'From the chat:', ...said.map((s) => `- ${s.split('\n')[0]}`), '',
-      `Leave alone: anything outside ${c.repos.map((r) => r.github ?? r.name).join(' and ')}.`].join('\n')
+      c.repos.length ? `Leave alone: anything outside ${c.repos.map((r) => r.github ?? r.name).join(' and ')}.` : 'Leave alone: anything the chat did not ask for.'].join('\n')
   }
 }
 

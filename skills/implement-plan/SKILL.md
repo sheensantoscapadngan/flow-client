@@ -284,12 +284,17 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   `before_screenshots`.
 - **Videos** (test mode; your prompt names the videos folder). Record each UI scenario as one video, so
   the reviewer watches the app being used. Get the browser signed in and to the scenario's starting page
-  first, then call `browser_start_video` with `size` `{"width": 1280, "height": 800}`, `cursor` `true`, and
-  no `filename`, then `browser_video_chapter` with the title `<scenario ID>: <name>`. Run the scenario
-  the way a user would, take its screenshots, then call `browser_stop_video` and copy the file its result
-  names into the videos folder as `<scenario ID>.webm` (`T3.webm`). Rerunning a scenario replaces its
-  video. Record only the scenario: setup through the API or a sign-in stays out of it. If the video tools
-  fail, note it in the progress file and keep testing; a missing video never blocks a scenario.
+  first (when opening an address is what the scenario tests, such as a redirect or a shared link, open
+  it once the video records instead), then call `browser_start_video` with `size` `{"width": 1280,
+  "height": 800}`, `cursor` `true`, and no `filename`, then `browser_video_chapter` with the title
+  `<scenario ID>: <name>` and a `description` naming the scenario's input: the address it opens and the
+  values it enters ("Opens /old/orders/42; enters `acme-prod` as the name"), never a password or a
+  secret. The video shows the page's address in its bottom-left corner throughout, and where opening an
+  address redirected (`/old/path → …/new/path`); screenshots leave it out. Run the scenario the way a
+  user would, take its screenshots, then call `browser_stop_video` and copy the file its result names
+  into the videos folder as `<scenario ID>.webm` (`T3.webm`). Rerunning a scenario replaces its video.
+  Record only the scenario: setup through the API or a sign-in stays out of it. If the video tools fail,
+  note it in the progress file and keep testing; a missing video never blocks a scenario.
 - **Timings and states** (test mode). The walkthrough's Feel part tells the reviewer how the change
   feels from what you record here, so for each scenario record:
   - `steps`: each step a user or client waits on, in order, as `{"name", "ms"}`: the name the way a

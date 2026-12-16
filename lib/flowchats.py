@@ -287,9 +287,10 @@ def repo_update(work, cid, change):
 
 
 def repo_new(work, repos, title=None):
-    """A new repository chat over `repos` [{name, repo, github}] (1 to REPO_MAX). Returns it as kept."""
-    if not isinstance(repos, list) or not 1 <= len(repos) <= REPO_MAX:
-        raise ChatError("a chat is about 1 to %d repositories" % REPO_MAX, 400, "bad_repo")
+    """A new repository chat over `repos` [{name, repo, github}] (none to REPO_MAX: a chat may start before the person
+    knows which repository it is about, and add them later). Returns it as kept."""
+    if not isinstance(repos, list) or len(repos) > REPO_MAX:
+        raise ChatError("a chat is about up to %d repositories" % REPO_MAX, 400, "bad_repo")
     root = repo_root(work)
     root.mkdir(parents=True, exist_ok=True)
     for _ in range(20):

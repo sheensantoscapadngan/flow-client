@@ -204,13 +204,20 @@ describe('a bare Ubuntu server, set up from the checklist over the stand-in ssh'
     expect(containers).toMatchObject({ ok: true })
     expect(await statusOf()).toMatchObject({ tools: 'done', containers: 'done', github: 'todo' })
 
-    // GitHub: the one-time code from the machine's gh, the device page opened here, Enter sent there.
+    // GitHub: gh without its prompts (with them it asks about git first, and nothing over ssh answers), the one-time
+    // code from the machine's gh, the device page opened here, and git set up there to push as that account.
     const gh = await run('github')
     expect(gh.ok).toBe(true)
     expect(gh.lines.some((l) => l.type === 'login' && l.code === 'AB12-CD34')).toBe(true)
     expect(opened).toEqual(['https://github.com/login/device'])
-    // Codex: its device sign-in, which works from a browser on any machine.
+    expect(existsSync(join(state, 'setup-git.gh'))).toBe(true)
+    // Codex: its device sign-in, which works from a browser on any machine. One that ends but doesn't hold says so.
+    writeFileSync(join(state, 'codex-forgets'), '')
+    const forgot = await run('codex')
+    expect(forgot).toMatchObject({ ok: false, error: 'Codex\'s sign-in ended, but it still says you are not signed in: "Not logged in". See Details, then try again.' })
+    rmSync(join(state, 'codex-forgets'))
     const codex = await run('codex')
+    expect(codex.ok).toBe(true)
     expect(codex.lines.find((l) => l.type === 'login' && l.code)).toMatchObject({ code: 'WXYZ-12345', url: 'https://auth.openai.com/codex/device' })
     // Claude: the page's code pasted back, into the machine's terminal.
     const claude = run('claude', {}, (l) => {

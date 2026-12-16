@@ -78,6 +78,22 @@ test('a stale walkthrough is a quiet mark beside its headline, with when in its 
   await expect(stale).toHaveCount(0)
 })
 
+test("How it's built carries the same mark, so it never shows an older version as current", async () => {
+  await launch(1800)
+  await page.getByTestId('nav-build').click()
+  await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
+  await expect(page.getByTestId('change-title')).toBeVisible()
+  await page.getByTestId('tab-built').click()
+  const view = page.getByTestId('how-built')
+  const stale = view.getByTestId('stale')
+  await expect(stale.getByTestId('stale-mark')).toContainText('Updating soon')
+  await expect(stale.getByTestId('stale-mark')).toHaveAttribute('title', /^Written before /)
+  await stale.getByTestId('update').click()
+  await expect(view.getByTestId('updating')).toHaveText('Updating…')
+  await expect(view.getByTestId('updating')).toBeHidden({ timeout: 10_000 })
+  await expect(view.getByTestId('stale')).toHaveCount(0)
+})
+
 test('once the code has been quiet for the window, the update starts by itself and the Next panel keeps the next step', async () => {
   await launch(4)
   const view = await openBehaviour()

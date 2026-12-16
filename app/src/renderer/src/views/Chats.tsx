@@ -10,7 +10,7 @@ import { REPO_CHAT_EMPTY, repoLabel, sameBrief, turnProposal, type ChatBrief, ty
 import { couldnt } from '../../../shared/errors'
 import { flow, timeAgo } from '../api'
 import { Chat, useChatSession } from '../components/Chat'
-import { BuildSheet } from '../components/NewChat'
+import { AddChatRepo, BuildSheet } from '../components/NewChat'
 import { ProposalIcon } from '../components/record/RecordDecision'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -129,6 +129,7 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   const live = before === undefined ? null : turnProposal(snap.lines)
   const proposal = [sameBrief(live, before ?? null) ? null : live, chat.proposal].find((p) => p && !aside.some((x) => sameBrief(x, p))) ?? null
   const [sheet, setSheet] = useState<{ brief: ChatBrief | null } | null>(null)
+  const [addingRepo, setAddingRepo] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -179,6 +180,13 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
                 <FolderGit2 className="size-3 flex-none" aria-hidden /><span className="truncate">{repoLabel(r)}</span>
               </span>
             ))}
+            {!chat.closed && chat.repos.length < 3 && (
+              <button type="button" onClick={() => setAddingRepo(true)} data-testid="repo-chat-add-repo"
+                title="Flow reads its code from its next answer on"
+                className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-full border border-dashed border-border px-1.5 text-[11px] text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+                <Plus className="size-3 flex-none" aria-hidden />{chat.repos.length ? 'Add' : 'Add a repository'}
+              </button>
+            )}
             {chat.cards.map((c) => (
               <button key={c.task} type="button" onClick={() => onOpenCard(c.task)} data-testid="chat-building" title="Open the change in Build"
                 className="inline-flex h-5 max-w-[280px] min-w-0 cursor-pointer items-center gap-1 rounded-full bg-surface-2 px-2 text-[11px] font-medium text-text outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60">
@@ -224,6 +232,9 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
             setSheet(null)
             onBuild(body)
           }} />
+      )}
+      {addingRepo && (
+        <AddChatRepo chat={chat} onClose={() => setAddingRepo(false)} onAdded={() => (setAddingRepo(false), refresh())} />
       )}
       {deleting && (
         <Confirm title="Delete this chat?" action="Delete" busy={busy} onConfirm={() => void remove()} onCancel={() => setDeleting(false)} testid="repo-chat-delete-confirm">

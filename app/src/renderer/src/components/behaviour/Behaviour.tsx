@@ -25,8 +25,9 @@ import {
 } from '../../../../shared/behaviour'
 import { nowDoing } from '../../../../shared/logic'
 import { couldnt } from '../../../../shared/errors'
-import { runs } from '../../../../shared/running'
+import { reviewReading } from '../../../../shared/stages'
 import { behaviourRows } from '../../../../shared/fold'
+import { docWriting } from '../../../../shared/built'
 import { cardRecord, contextOf, passageKey, passagePreface } from '../../../../shared/record'
 import { toPrDetails } from '../../../../shared/github'
 import type { TaskStatus } from '../../../../shared/types'
@@ -328,14 +329,13 @@ export function Cluster({ title, testid, children }: { title: string; testid: st
 }
 
 /** Whether flow doc runs for this task: its lock, its command, or its stage. */
-export const docRuns = (s: TaskStatus) =>
-  (s.running ?? []).some((r) => r.lock === 'doc' || /(^|\s)(flow\s+)?doc(\s|$)/.test(r.command)) || (s.stages ?? []).some((st) => st.name === 'doc' && st.status === 'running')
+export const docRuns = docWriting
 
 /**
  * Update: flow doc, detached (POST …/doc). Writing shows from the click until flow's run ends; the page then reads the
  * new walkthrough.json by itself, since its status says it changed.
  */
-function useUpdate(task: string, s: TaskStatus) {
+export function useUpdate(task: string, s: TaskStatus) {
   const [phase, setPhase] = useState<'idle' | 'starting' | 'seen'>('idle')
   const [error, setError] = useState<string | null>(null)
   const runs = docRuns(s)
@@ -371,21 +371,18 @@ export function unchecked(m: BehaviourModel, id: string): boolean {
 
 /** Until Flow's reading is ready: the PR in the author's words, and how far Flow has got. */
 function ReviewReading({ s }: { s: TaskStatus }) {
-  const stages = (s.stages ?? []).filter((st) => !st.skipped)
-  const done = stages.filter((st) => st.status === 'done').length
-  const now = stages.find((st) => st.status === 'running')
-  const running = runs(s).length > 0 || Boolean(now)
+  const { stages, done, now, running, stopped } = reviewReading(s)
   return (
     <>
       <div className="rounded-[10px] border border-border bg-surface px-4 py-3" data-testid="reading">
         <div className="flex items-center gap-2 text-[13px] font-medium">
           {running && <span className="size-1.5 animate-pulse rounded-full bg-running" aria-hidden />}
-          {running ? 'Flow is reading the change' : 'Flow has not read this change'}
+          {running ? 'Flow is reading the change' : stopped && done > 0 ? 'Flow stopped reading this change' : 'Flow has not read this change'}
           <span className="flex-1" />
           {stages.length > 0 && <span className="text-[12px] font-normal text-muted tabular-nums" data-testid="reading-progress">{done} of {stages.length} steps done</span>}
         </div>
         <p className="m-0 mt-0.5 text-[12px] text-muted">
-          {running ? `${now ? `Now: ${nowDoing(now.name)}. ` : ''}The behaviour, screens and rules show here once the reviews finish.` : 'Start the review to have Flow read it.'}
+          {running ? `${now ? `Now: ${nowDoing(now.name)}. ` : ''}The behaviour, screens and rules show here once the reviews finish.` : stopped ? 'Try again to have Flow finish reading it.' : 'Start the review to have Flow read it.'}
         </p>
         {stages.length > 0 && (
           <div className="mt-2.5 flex h-1 gap-px overflow-hidden rounded-full" aria-hidden>

@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { flowsOf, pathsIn, repoRef, toWalkthrough } from '../../src/shared/behaviour'
-import { aboutCode, buildChoices, precedentOf, rather } from '../../src/shared/built'
+import { aboutCode, buildBegun, buildChoices, deviationsOf, docWriting, howItWorksPending, precedentOf, rather } from '../../src/shared/built'
+import type { TaskStatus } from '../../src/shared/types'
 import { toRecord } from '../../src/shared/record'
 
 const fx = join(import.meta.dirname, '..', '..', 'fixtures')
@@ -114,5 +115,47 @@ describe('each choice in the code', () => {
     // On GitHub too, when the walkthrough links there.
     expect(repoRef('src/jobs/renew.ts:41-52', { files: [], linkBase: 'https://github.com/acme/app/blob/abc/', linkBases: {} })!.github)
       .toBe('https://github.com/acme/app/blob/abc/src/jobs/renew.ts#L41-L52')
+  })
+})
+
+// Issue #13: a build card has How it's built (how it works as built) like a review card, from the start of the build,
+// saying when it will be written until it is, with what the build did differently from the plan beside it.
+describe('how it works on a build card', () => {
+  const snap = (n: string) => json(`status/${n}.json`) as TaskStatus
+
+  it('shows the tab from the approved plan on, and not while planning', () => {
+    expect(buildBegun(snap('1-planning-open-decision'))).toBe(false)
+    expect(buildBegun(snap('2-plan-ready'))).toBe(false)
+    for (const n of ['3-approved', '4-building', '5-needs-you', '6-ready-to-test', '7-finished']) expect(buildBegun(snap(n)), n).toBe(true)
+  })
+
+  it('says it comes once the code settles while building, that it is being written, or that Flow did not write it', () => {
+    // Building: the run holds the card and the code is not written yet.
+    expect(howItWorksPending(snap('4-building'))).toBe('building')
+    // Approved, nothing running yet: still to be built.
+    expect(howItWorksPending(snap('3-approved'))).toBe('building')
+    // The code is built but the run goes on (the reviews, their fixes, the test pass): it comes with the run.
+    expect(howItWorksPending({ ...snap('6-ready-to-test'), running: [{ lock: 'run', command: 'run', pid: 1 }] })).toBe('building')
+    expect(howItWorksPending({ ...snap('6-ready-to-test'), running: [{ lock: 'run', command: 'approve', pid: 1 }] })).toBe('building')
+    // Being written: the run's walkthrough holds the doc lock, or `flow doc` runs.
+    expect(howItWorksPending({ ...snap('6-ready-to-test'), running: [{ lock: 'run', command: 'run', pid: 1 }, { lock: 'doc', command: 'run', pid: 1 }] })).toBe('writing')
+    expect(howItWorksPending({ ...snap('7-finished'), running: [{ lock: 'run', command: 'flow doc', pid: 2 }] })).toBe('writing')
+    expect(howItWorksPending({ ...snap('7-finished'), stages: [...snap('7-finished').stages!, { name: 'doc', status: 'running' }] })).toBe('writing')
+    // Built, and nothing is writing it: Flow did not write it (a run from a terminal, or one that stopped first).
+    expect(howItWorksPending(snap('6-ready-to-test'))).toBe('unwritten')
+    expect(howItWorksPending(snap('7-finished'))).toBe('unwritten')
+    // A retest is not the run: it never writes how it works.
+    expect(howItWorksPending({ ...snap('6-ready-to-test'), running: [{ lock: 'run', command: 'test', pid: 1 }] })).toBe('unwritten')
+    expect(docWriting(snap('6-ready-to-test'))).toBe(false)
+  })
+
+  it('reads the build\'s changes from the plan, each with why, and skips empty ones', () => {
+    expect(deviationsOf(snap('6-ready-to-test'))).toEqual([])
+    expect(deviationsOf({})).toEqual([])
+    const run = (deviations: { summary?: string; reason?: string }[]) => ({ run: { ...snap('6-ready-to-test').run!, deviations } })
+    expect(deviationsOf(run([{ summary: ' Pages the job ', reason: 'memory' }, { summary: 'Signed links' }, { summary: '  ', reason: 'nothing' }])))
+      .toEqual([{ summary: 'Pages the job', reason: 'memory' }, { summary: 'Signed links', reason: null }])
+    // The demo's members-csv carries two (fixtures/behaviour/members-csv/status.json).
+    expect(deviationsOf(json('behaviour/members-csv/status.json'))).toHaveLength(2)
   })
 })

@@ -3,7 +3,7 @@
 // ~/Library/Application Support/Flow/engine/<commit> (once per commit) and runs that copy: `python3 <copy>/bin/flow`.
 // FLOW_APP_ENGINE=<checkout> runs a checkout instead, for development.
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 
 /** What `.bundled` in the bundle says (written by scripts/bundle-engine.mjs). */
@@ -150,6 +150,20 @@ export function terminalCheckout(home: string, engineRoot: string): string | nul
   } catch {
     return null
   }
+}
+
+/**
+ * Whether the app should run install.sh by itself: ~/bin/flow is missing (a new Mac, where setup may not have reached
+ * its link step: reviews and runs need Flow in Terminal and its skills in Claude Code and Codex), or points into an
+ * older copy of the app's engine. Anything else on ~/bin/flow (a developer's checkout, a file) is left alone.
+ */
+export function shouldLink(base: string, home: string, current: string): boolean {
+  try {
+    lstatSync(join(home, 'bin', 'flow'))
+  } catch {
+    return true
+  }
+  return linkedToOldEngine(base, home, current)
 }
 
 /** Whether ~/bin/flow points into an older copy of the app's engine (so install.sh should move it to this one). */

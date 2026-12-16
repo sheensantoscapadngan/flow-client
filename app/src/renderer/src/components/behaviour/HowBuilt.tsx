@@ -7,20 +7,22 @@
 // the existing code it copies in the side sheet (2026-12-15); then the system diagrams of how the parts fit
 // together. A change an outside client would notice is also a row on Behaviour, saying what the client sees.
 import { useMemo } from 'react'
-import { behaviourModel, behaviourRef, repoRef, underneathAnswer, type BehaviourModel, type ContractCard, type Underneath } from '../../../../shared/behaviour'
-import { buildChoices, type BuildChoice } from '../../../../shared/built'
+import { behaviourModel, behaviourRef, freshness, repoRef, underneathAnswer, type BehaviourModel, type ContractCard, type Underneath } from '../../../../shared/behaviour'
+import { buildChoices, deviationsOf, howItWorksPending, type BuildChoice, type Deviation, type HowItWorksPending } from '../../../../shared/built'
 import { displayText } from '../../../../shared/display'
 import { seamsOf, type Seam } from '../../../../shared/multi'
 import { followedOf, type CardRecord } from '../../../../shared/record'
 import type { TaskStatus } from '../../../../shared/types'
 import { cn } from '../../ui/cn'
 import { Banner, Skeleton } from '../../ui/feedback'
+import { Button } from '../../ui/button'
 import { cardEnded } from '../Done'
 import { FollowedChip, FollowedDetail } from '../record/Followed'
 import { useFocus } from '../record/Decisions'
 import { peekFocus } from '../record/store'
-import { Cluster, Shell, unchecked, useWalkthrough } from './Behaviour'
+import { Cluster, Shell, unchecked, useUpdate, useWalkthrough } from './Behaviour'
 import { DetailsByArea } from './DetailsByArea'
+import { StaleMark } from './StaleMark'
 import { Askable, rowAttrs, useBehaviour } from './context'
 import { CrossRepoContracts } from './CrossRepo'
 import { Inline, Md, RefChip, refName } from './Md'
@@ -76,9 +78,22 @@ export function HowBuilt({ task, kind, s, session, record }: {
   record: CardRecord | null
 }) {
   const { read, error, w, flows, choices, diagrams, touches } = useHowBuilt(task, kind, s, record)
+  // A build card shows the tab from the start of the build (Card.tsx), so before Flow has written how it works it
+  // says when it will, and what the build already did differently from the plan.
+  const deviations = kind === 'build' ? deviationsOf(s) : []
+  const pending = kind === 'build' && read && !w ? howItWorksPending(s) : null
   // Opened at a choice (a decision not followed, from Decisions or the Next panel) or at a contract (from a Behaviour
   // row's "Request and response"): scrolled to it.
   const root = useFocus(task)
+  // Written before the latest changes (a review fix, a discussion's edit, a merge from the base branch) or being
+  // written again: the same quiet mark and Update now as the Behaviour tab's, beside the lead (design.md section 30),
+  // so the tab never shows an older version as if it were current while Flow waits to write it again.
+  const update = useUpdate(task, s)
+  const fresh = w ? freshness(s, w) : null
+  const ended = Boolean(cardEnded(s))
+  const mark = w && (update.writing || fresh?.stale)
+    ? <StaleMark s={s} written={fresh?.written ?? null} ended={ended} writing={update.writing} onUpdate={update.run} />
+    : null
   if (error && !read && !choices.length) return <Banner className="mt-2" testid="how-built-error">{error}</Banner>
   if (!read && !choices.length)
     return (
@@ -88,10 +103,18 @@ export function HowBuilt({ task, kind, s, session, record }: {
       </div>
     )
   return (
-    <Shell task={task} kind={kind} session={session} w={w} ended={cardEnded(s)} testid="how-built">
+    <Shell task={task} kind={kind} session={session} w={w} ended={ended} testid="how-built">
       <div ref={root}>
-        <p className="m-0 mt-1 max-w-[68ch] text-[13px] text-muted" data-testid="how-built-lead">{HOW_BUILT_LEAD}</p>
+        {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p className="m-0 max-w-[68ch] text-[13px] text-muted" data-testid="how-built-lead">{HOW_BUILT_LEAD}</p>
+          {mark}
+        </div>
+        {pending && <NotWritten task={task} s={s} state={pending} />}
         {hasTouches(touches) && <WhatItTouches t={touches!} task={task} />}
+        {/* What it touches stays first (design.md section 19); what the build did differently from the plan comes
+            next, beside the choices made while building. */}
+        {deviations.length > 0 && <FromThePlan deviations={deviations} />}
         {choices.length > 0 && (
           <section className="mt-5" data-testid="design-decisions">
             <h3 className="m-0 mb-2 text-[12px] font-medium text-muted">
@@ -122,6 +145,71 @@ export function HowBuilt({ task, kind, s, session, record }: {
         <DetailsByArea task={task} w={w} />
       </div>
     </Shell>
+  )
+}
+
+/** What each state says before how it works is written: the title, and when it will be there. */
+const PENDING_SAYS: Record<HowItWorksPending, { title: string; line: string }> = {
+  building: {
+    title: 'How it works is written once the code settles',
+    line: 'Flow writes it from the code as built, after the reviews and their fixes, while it tests the change. Nothing needed from you.'
+  },
+  writing: {
+    title: 'Flow is writing how it works',
+    line: 'From the code as built: what it touches, the choices made while building, and how the parts fit together. This fills in when it’s done.'
+  },
+  unwritten: { title: 'Flow didn’t write how this change works', line: '' }
+}
+
+/**
+ * How it works before it is written, on a build card: when it will be (still building), that it is being written, or
+ * that it was not, with a way to write it now. Shaped like a review's waiting tab (RunGate).
+ */
+function NotWritten({ task, s, state }: { task: string; s: TaskStatus; state: HowItWorksPending }) {
+  const update = useUpdate(task, s)
+  const writing = state === 'writing' || update.writing
+  const says = PENDING_SAYS[writing ? 'writing' : state]
+  const ended = cardEnded(s)
+  return (
+    <>
+      {update.error && <Banner className="mt-4" testid="update-error">{update.error}</Banner>}
+      <div className="mt-4 rounded-[10px] border border-border bg-surface px-4 py-3" role="status" data-testid="how-built-pending" data-state={writing ? 'writing' : state}>
+        <div className="flex items-center gap-2 text-[13px] font-medium text-text">
+          {state !== 'unwritten' || writing ? <span className="size-1.5 flex-none animate-pulse rounded-full bg-running" aria-hidden /> : null}
+          {says.title}
+        </div>
+        {says.line && <p className="m-0 mt-1 text-[12px] text-muted">{says.line}</p>}
+        {!writing && state === 'unwritten' && (
+          <p className="m-0 mt-1 flex flex-wrap items-baseline gap-x-2 text-[12px] text-muted">
+            It is written from the code as built, so it shows what was built rather than what was planned.
+            {!ended && <Button size="sm" variant="link" className="text-[12px]" onClick={update.run} data-testid="write-how-built">Write it now</Button>}
+          </p>
+        )}
+      </div>
+    </>
+  )
+}
+
+/**
+ * Where the build differs from the approved plan (implement-plan's deviations.md), each with why: next to how it
+ * works, so what was built reads against what was planned.
+ */
+function FromThePlan({ deviations }: { deviations: Deviation[] }) {
+  return (
+    <section className="mt-5" data-testid="deviations" data-part="Built differently from the plan">
+      <h3 className="m-0 mb-2 text-[12px] font-medium text-muted">
+        Built differently from the plan · {deviations.length} {deviations.length === 1 ? 'change' : 'changes'}
+      </h3>
+      <div className="divide-y divide-border rounded-[10px] border border-border bg-surface">
+        {deviations.map((d, i) => (
+          <Askable key={i} attrs={{ 'data-testid': 'deviation' }} quote={() => ({ text: [d.summary, d.reason && `Why: ${d.reason}`].filter(Boolean).join('. '), where: 'Built differently from the plan', item: null })}
+            className="px-4 py-3">
+            <div className="pr-[var(--ask-gutter,4rem)] text-[13px] font-medium" data-testid="deviation-summary"><Inline text={d.summary} /></div>
+            {d.reason && <div className="mt-1 text-[13px]" data-testid="deviation-why"><span className="text-muted">Why: </span><Inline text={d.reason} /></div>}
+          </Askable>
+        ))}
+      </div>
+    </section>
   )
 }
 

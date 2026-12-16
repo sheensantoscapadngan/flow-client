@@ -6,6 +6,7 @@
 import { Check, CircleDashed, CircleX, Clock, FlaskConical, ShieldCheck, UserRound, Workflow, FileCheck } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { KIND_LABEL, type EvidenceKind, type FollowedState, type FollowedView, type RecEvidence, type Seen, type SeenLine } from '../../../../shared/record'
+import { followedWhy } from '../../../../shared/decided'
 import { displayText, plainText } from '../../../../shared/display'
 import { fileUrl, flow } from '../../api'
 import { Button } from '../../ui/button'
@@ -98,6 +99,18 @@ function Line({ task, x, onZoom, onBehaviour }: { task: string; x: SeenLine; onZ
   )
 }
 
+/** Show it, on a decision not seen yet or out of date: runs the tests that would show it (Prove it's path). */
+export function ShowIt({ f, onShow, showing, className }: { f: Pick<FollowedView, 'state'>; onShow?: (() => unknown) | null; showing?: boolean; className?: string }) {
+  if (!(f.state === 'unseen' || f.state === 'stale') || !onShow) return null
+  return (
+    <Button variant="outline" size="sm" className={cn('-my-0.5 flex-none', className)} loading={showing} disabled={showing} onClick={() => void onShow()}
+      title="Run the tests that would show it" data-testid="decision-show">{showing ? 'Showing it…' : 'Show it'}</Button>
+  )
+}
+
+/** Whether FollowedDetail has anything to say beyond the chip and Show it: a why that adds to it, or What you'd see. */
+export const followedSays = (f: FollowedView) => Boolean(followedWhy(f) || f.instead || f.expect.length)
+
 /**
  * Under the decision: why it stands so, in a quiet line, then What you'd see. Show it, on one not seen yet or out of
  * date, runs the tests that would show it (Prove it's path).
@@ -110,15 +123,12 @@ export function FollowedDetail({ task, f, onBehaviour, onShow, showing }: {
   showing?: boolean
 }) {
   const [zoom, setZoom] = useState<Zoomed | null>(null)
-  const canShow = (f.state === 'unseen' || f.state === 'stale') && onShow
+  const why = followedWhy(f)
   return (
     <div className="flex flex-col gap-1.5" data-testid="decision-followed-detail">
       <div className="flex min-w-0 items-start gap-2">
-        <p className="m-0 min-w-0 flex-1 text-[12px] text-muted" data-testid="decision-followed-why">{f.why}</p>
-        {canShow && (
-          <Button variant="outline" size="sm" className="-my-0.5 flex-none" loading={showing} disabled={showing} onClick={() => void onShow()}
-            title="Run the tests that would show it" data-testid="decision-show">{showing ? 'Showing it…' : 'Show it'}</Button>
-        )}
+        <p className="m-0 min-w-0 flex-1 text-[12px] text-muted" data-testid="decision-followed-why">{why}</p>
+        <ShowIt f={f} onShow={onShow} showing={showing} />
       </div>
       {f.instead && <p className="m-0 text-[12px] text-failed" data-testid="decision-instead">Seen instead: {displayText(f.instead)}</p>}
       {f.expect.length > 0 && (

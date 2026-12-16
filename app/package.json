@@ -1,6 +1,6 @@
 {
   "name": "flow-app",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "license": "MIT",
   "description": "Flow for macOS: plan, build, test and review code changes with AI agents, judged by behaviour",

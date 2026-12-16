@@ -1,14 +1,15 @@
 import type { ReadSeen } from '../shared/readmarks'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, protocol, session, shell } from 'electron'
 import { execFile } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { onHosts } from '../shared/tickets'
 import { isGithubUrl } from '../shared/review'
 import { partitionFor } from '../shared/browser'
 import { METHODS, type MergeMethod } from '../shared/done'
 import type { ActionName, ActionOptions, BatchDecision, CardRequest, DecisionChoice, DoctorItem, MachineInfo, OwnFinding, ReviewRequest, StreamLine } from '../shared/types'
 import type { LanesPatch } from '../shared/lanes'
+import type { SavedLogin } from '../shared/test-logins'
 import type { ModelsPatch } from '../shared/models'
 import { installWebviewRules, LocalResolver, paneFavicon, Previews, registerPreviewIpc } from './preview'
 import { MachineResolvers } from './preview-ssh'
@@ -19,7 +20,7 @@ import { IMAGE_TYPES, MAX_IMAGE, offlineSource, type ChatOp, type DataSource, ty
 import { FixtureSource } from './fixtures'
 import { flowRun, loginEnv, type RunResult } from './flow'
 import { cachedFlight, DOCTOR_MAX_AGE, forgetDoctor, localDoctor } from './doctor'
-import { linkedToOldEngine, resolveEngine, terminalCheckout, type Engine } from './engine'
+import { resolveEngine, shouldLink, terminalCheckout, type Engine } from './engine'
 import { filesToWatch, watchForUpdate } from './updated'
 import { AutoUpdate, developerIdSigned, FakeUpdater, updatesOff, type Updater } from './autoupdate'
 import { autoUpdater } from 'electron-updater'
@@ -37,7 +38,8 @@ import type { CaseOp } from '../shared/tests'
 import type { StepMark, StepUnblock } from '../shared/step'
 import type { AddressDecision, FixOptions } from '../shared/address'
 import type { RoundReply } from '../shared/rounds'
-import { installCrashGuard, logError, loggedErrors } from './crash'
+import { installCrashGuard, logError, loggedErrors, setupLine } from './crash'
+import { parseSupportSaved, supportFileName, type SupportSaved } from '../shared/support'
 
 // A build made for the local update test (README, "Test an update locally") carries its test environment, since the copy
 // Squirrel.Mac relaunches after an update gets none: its own user data, demo data and the local feed. Empty in every
@@ -101,9 +103,10 @@ function getEngine(): Engine | null {
     engine = null
     engineError = String((e as Error).message ?? e)
   }
-  // The terminal was linked to an earlier build's copy: move the links to this one (install.sh is safe to rerun).
-  if (engine?.origin === 'bundled' && linkedToOldEngine(engineBase(), home(), basename(engine.root)))
-    execFile('/bin/sh', [join(engine.root, 'install.sh')], () => {})
+  // Flow isn't in Terminal yet, or is linked to an earlier build's copy: link this one (install.sh is safe to rerun),
+  // then check the Mac again so a review or run is not held back by the old answer.
+  if (engine?.origin === 'bundled' && shouldLink(engineBase(), home(), basename(engine.root)))
+    execFile('/bin/sh', [join(engine.root, 'install.sh')], () => forgetDoctor())
   return engine
 }
 
@@ -346,6 +349,7 @@ app.whenReady().then(() => {
   // Another machine's setup (section 13): the same checklist, its commands over SSH. A machine it puts Flow on joins
   // this Mac's list (its own source: the merged one passes on only the list's calls).
   const machineSetup = registerRemoteSetupIpc(streamed, { ...setupOpts, engineCommit: () => getEngine()?.commit ?? null, demo,
+    logStep: (host, step, ok, error) => logError(logFile(), 'setup', setupLine(host, step, ok, error)),
     added: async (host) => machinesOf(await own()).remember?.(host) })
   app.on('before-quit', () => (setup.stopAll(), machineSetup.stopAll()))
 
@@ -377,6 +381,7 @@ app.whenReady().then(() => {
   ipcMain.handle('setup-run', (e, id: string, step: SetupStepId, input: SetupInput) =>
     streamed(e.sender, id, async (onLine) => {
       const r = await setup.run(step, input ?? {}, onLine as unknown as (l: SetupLine) => void)
+      logError(logFile(), 'setup', setupLine(null, step, r.ok, r.error))
       // The step changed the Mac (or tried to): the checklist's next look runs doctor again.
       forgetDoctor()
       if (!r.ok) throw new Error(r.error ?? 'That step did not finish.')
@@ -480,23 +485,34 @@ app.whenReady().then(() => {
   const repoChats = async () => {
     const d = await ds()
     if (!d.repoChats) throw new Error("This Flow can't keep chats yet. Update Flow.")
-    return d as Required<Pick<DataSource, 'repoChats' | 'repoChatNew' | 'repoChatUpload' | 'repoChatBrief' | 'repoChatDismiss' | 'repoChatBuild' | 'repoChatSet'>>
+    return d as Required<Pick<DataSource, 'repoChats' | 'repoChatNew' | 'repoChatAddRepos' | 'repoChatUpload' | 'repoChatBrief' | 'repoChatDismiss' | 'repoChatBuild' | 'repoChatSet'>>
   }
   polled('repo-chats', async () => {
     const d = await ds()
     return d.repoChats ? d.repoChats() : null
   })
-  ipcMain.handle('repo-chat-new', (_e, repos: unknown) => result(async () => {
-    const list = (Array.isArray(repos) ? repos : []).flatMap((r): ({ repo: string } | { github: string })[] => {
-      const o = r && typeof r === 'object' ? (r as Record<string, unknown>) : {}
-      return typeof o.repo === 'string' && o.repo ? [{ repo: o.repo }] : typeof o.github === 'string' && o.github ? [{ github: o.github }] : []
-    }).slice(0, 3)
-    if (!list.length) throw new Error('Pick a repository to chat about.')
-    const chat = await (await repoChats()).repoChatNew(list)
-    // The repositories picked come first next time, in Chat and in New change.
+  const chatRepoList = (repos: unknown) => (Array.isArray(repos) ? repos : []).flatMap((r): ({ repo: string } | { github: string })[] => {
+    const o = r && typeof r === 'object' ? (r as Record<string, unknown>) : {}
+    return typeof o.repo === 'string' && o.repo ? [{ repo: o.repo }] : typeof o.github === 'string' && o.github ? [{ github: o.github }] : []
+  }).slice(0, 3)
+  // The repositories picked come first next time, in Chat and in New change.
+  const rememberRepos = (list: ({ repo: string } | { github: string })[]) => {
     const s = readSettings()
     const paths = list.flatMap((r) => ('repo' in r ? [r.repo] : []))
     if (paths.length) writeSettings({ ...s, repos: [...paths, ...(s.repos ?? []).filter((r) => !paths.includes(r))].slice(0, 12) })
+  }
+  // A chat may start with no repository (flow#7); it takes them later with repo-chat-repos.
+  ipcMain.handle('repo-chat-new', (_e, repos: unknown) => result(async () => {
+    const list = chatRepoList(repos)
+    const chat = await (await repoChats()).repoChatNew(list)
+    rememberRepos(list)
+    return chat
+  }))
+  ipcMain.handle('repo-chat-repos', (_e, id: string, repos: unknown) => result(async () => {
+    const list = chatRepoList(repos)
+    if (!list.length) throw new Error('Pick a repository to add.')
+    const chat = await (await repoChats()).repoChatAddRepos(String(id), list)
+    rememberRepos(list)
     return chat
   }))
   ipcMain.handle('repo-chat-upload', (_e, id: string, file: { name?: unknown; type?: unknown; bytes?: unknown }) =>
@@ -529,6 +545,8 @@ app.whenReady().then(() => {
       const value = await run()
       return value === undefined ? { ok: true } : { ok: true, value }
     } catch (err) {
+      // Something the person clicked failed: the app's log keeps it for Save logs for support.
+      logError(logFile(), 'call', err)
       return { ok: false, error: String((err as Error).message ?? err) }
     }
   }
@@ -744,6 +762,18 @@ app.whenReady().then(() => {
       if (!s.addressRedraft) throw new Error('This Flow cannot answer review comments yet.')
       return s.addressRedraft(name, key, hint)
     }))
+  ipcMain.handle('logins', async (_e, name: string) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.logins) throw new Error('This Flow cannot keep test logins yet.')
+      return s.logins(name)
+    }))
+  ipcMain.handle('logins-save', async (_e, name: string, logins: SavedLogin[]) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.saveLogins) throw new Error('This Flow cannot keep test logins yet.')
+      return s.saveLogins(name, logins)
+    }))
   ipcMain.handle('address-undo', async (_e, name: string, key: string) =>
     result(async () => {
       const s = await ds()
@@ -778,6 +808,58 @@ app.whenReady().then(() => {
     const win = BrowserWindow.fromWebContents(e.sender)
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'], message: 'Choose the repository' })
     return r.canceled ? null : r.filePaths[0]
+  })
+  // Troubleshooting in Settings (design.md section 34): Flow's own logs for its developer, the diagnostics as text, and
+  // the app's logs folder. The engine builds both from its allowlist (lib/flowsupport.py); demo data has fixtures.
+  const supportArgs = () => ['--app-logs', dirname(logFile()), '--app-version', app.getVersion()]
+  const supportEngine = async () => {
+    const e = getEngine()
+    if (!e) throw new Error(engineError || 'This copy of the app has no Flow in it.')
+    if (!(await hasCommandLineTools())) throw new Error("Flow needs Apple's Command Line Tools first.")
+    return e
+  }
+  const supportFailed = (r: RunResult) =>
+    new Error((r.stderr || r.stdout).trim().split('\n').pop()?.replace(/^flow: /, '') || 'Flow did not answer.')
+  let supportSaved: string | null = null
+  ipcMain.handle('support-diagnostics', () => result(async () => {
+    let text: string
+    if (demo()) text = readFileSync(join(app.getAppPath(), 'fixtures', 'support', 'diagnostics.txt'), 'utf8')
+    else {
+      const r = await flowRun((await supportEngine()).flow, ['support-bundle', '--summary', ...supportArgs()])
+      if (r.code !== 0) throw supportFailed(r)
+      text = r.stdout
+    }
+    clipboard.writeText(text)
+    return text
+  }))
+  ipcMain.handle('support-save', (e) => result(async (): Promise<SupportSaved | null> => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const folder = existsSync(app.getPath('downloads')) ? app.getPath('downloads') : app.getPath('desktop')
+    const options = { defaultPath: join(folder, supportFileName(new Date())), buttonLabel: 'Save',
+      filters: [{ name: 'Zip', extensions: ['zip'] }] }
+    const pick = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+    if (pick.canceled || !pick.filePath) return null
+    let saved: SupportSaved
+    if (demo()) {
+      const fixtures = join(app.getAppPath(), 'fixtures', 'support')
+      copyFileSync(join(fixtures, 'flow-logs.zip'), pick.filePath)
+      saved = { ...parseSupportSaved(readFileSync(join(fixtures, 'saved.json'), 'utf8')), path: pick.filePath }
+    } else {
+      const r = await flowRun((await supportEngine()).flow, ['support-bundle', '--out', pick.filePath, '--json', ...supportArgs()])
+      if (r.code !== 0) throw supportFailed(r)
+      saved = parseSupportSaved(r.stdout)
+    }
+    supportSaved = saved.path
+    return saved
+  }))
+  // Only the file just saved: the window names no path of its own.
+  ipcMain.handle('support-show', () => {
+    if (supportSaved) shell.showItemInFolder(supportSaved)
+  })
+  ipcMain.handle('support-logs-folder', async () => {
+    const folder = dirname(logFile())
+    mkdirSync(folder, { recursive: true })
+    return shell.openPath(folder)
   })
   ipcMain.handle('open-external', (_e, url: string) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url)

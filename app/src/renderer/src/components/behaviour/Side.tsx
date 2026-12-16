@@ -1,8 +1,9 @@
 // The Behaviour view's slide-overs, over the card's right edge so the page stays in view: a conversation about a
 // part of the change (the card's own chat, with the part quoted), and the code behind a `</>` reference.
 import { ExternalLink, FileCode, MessageSquarePlus, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { anchorWords, fileDiff, plain, type CodeRef, type CommentAbout, type CommentDraft, type FileAt } from '../../../../shared/behaviour'
+import { defaultSheetWidth, readSheetRatio, SHEET_MIN, SHEET_STEP, sheetWidth } from '../../../../shared/sheet'
 import type { PatchEntry } from '../../../../shared/diff'
 import { couldnt, plainError } from '../../../../shared/errors'
 import { flow } from '../../api'
@@ -14,13 +15,90 @@ import type { AskKind, Quote } from './context'
 import { useBehaviourSlots } from './slots'
 import { useEscape } from '../../ui/escape'
 
+const windowWidth = () => window.innerWidth
+const onResize = (l: () => void) => (window.addEventListener('resize', l), () => window.removeEventListener('resize', l))
+const widthKey = (testid: string) => `flow.sheet.${testid}`
+
+function recallRatio(testid: string): number | null {
+  try {
+    return readSheetRatio(localStorage.getItem(widthKey(testid)))
+  } catch {
+    return null
+  }
+}
+
+function rememberRatio(testid: string, ratio: number | null) {
+  try {
+    if (ratio == null) localStorage.removeItem(widthKey(testid))
+    else localStorage.setItem(widthKey(testid), String(ratio))
+  } catch {
+    // private window, storage off: the sheet still resizes, it just forgets
+  }
+}
+
 /**
- * A slide-over on the window's right edge. `dismiss`: a layer the person opened only to read (a behaviour's history)
+ * A sheet's width (shared/sheet.ts) and its left edge, which drags it wider or narrower, moves it SHEET_STEP px per
+ * arrow key and goes back to the default on a double-click. The width the person chose is kept per kind of sheet.
+ */
+function useSheetWidth(testid: string, wide: boolean) {
+  const win = useSyncExternalStore(onResize, windowWidth)
+  const [ratio, setRatio] = useState(() => recallRatio(testid))
+  const [dragging, setDragging] = useState(false)
+  const width = sheetWidth(ratio != null ? ratio * win : defaultSheetWidth(win, wide), win)
+  const to = (px: number, keep = true) => {
+    const w = window.innerWidth
+    const next = sheetWidth(px, w) / w
+    setRatio(next)
+    if (keep) rememberRatio(testid, next)
+  }
+  const startDrag = (e: React.PointerEvent) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    // The cover goes up only once the pointer moves: a click (or the double-click that resets) stays on the edge.
+    let moved = false
+    const move = (ev: PointerEvent) => {
+      if (!moved) (moved = true, setDragging(true))
+      to(window.innerWidth - ev.clientX, false)
+    }
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      setDragging(false)
+      if (moved) to(window.innerWidth - ev.clientX)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  const edge = (
+    <>
+      <div role="separator" aria-orientation="vertical" aria-label="Resize the panel" tabIndex={0}
+        aria-valuenow={width} aria-valuemin={SHEET_MIN} aria-valuemax={sheetWidth(win, win)}
+        title="Drag to resize, double-click to reset"
+        onPointerDown={startDrag} onDoubleClick={() => (setRatio(null), rememberRatio(testid, null))}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft') (e.preventDefault(), to(width + SHEET_STEP))
+          if (e.key === 'ArrowRight') (e.preventDefault(), to(width - SHEET_STEP))
+        }}
+        className="group absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize outline-none" data-testid="sheet-resize">
+        <span className={cn('absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-colors duration-150 group-hover:bg-ring group-focus-visible:bg-ring', dragging && 'bg-ring')} />
+      </div>
+      {/* While dragging, the page under the pointer (a webview in the browser pane) would swallow it. */}
+      {dragging && <div className="fixed inset-0 z-50 cursor-col-resize" />}
+    </>
+  )
+  return { width, edge }
+}
+
+/**
+ * A slide-over on the window's right edge. `wide`: a sheet one reads (the plan, the code) opens at half the window;
+ * one that sits beside the page it is about (a quoted part) opens narrow, so the part stays in view. Either resizes by
+ * its left edge, and keeps the width chosen. `dismiss`: a layer the person opened only to read (a behaviour's history)
  * also closes on a click on the page outside it, takes focus when it opens and gives it back when it closes; Esc
  * closes every sheet (an overlay the person opens is fine when one step dismisses it).
  */
-export function Sheet({ title, sub, onClose, actions, children, testid, dismiss }: { title: ReactNode; sub?: ReactNode; onClose: () => void; actions?: ReactNode; children: ReactNode; testid: string; dismiss?: boolean }) {
+export function Sheet({ title, sub, onClose, actions, children, testid, dismiss, wide = false }: { title: ReactNode; sub?: ReactNode; onClose: () => void; actions?: ReactNode; children: ReactNode; testid: string; dismiss?: boolean; wide?: boolean }) {
   useEscape(onClose)
+  const { width, edge } = useSheetWidth(testid, wide)
   const self = useRef<HTMLElement>(null)
   const close = useRef(onClose)
   close.current = onClose
@@ -42,7 +120,9 @@ export function Sheet({ title, sub, onClose, actions, children, testid, dismiss 
   }, [dismiss])
   return (
     <aside ref={self} tabIndex={dismiss ? -1 : undefined} role="dialog" aria-label={typeof title === 'string' ? title : undefined} data-testid={testid}
-      className="sheet outline-none fixed top-10 right-0 bottom-0 z-30 flex w-[min(480px,100vw)] flex-col border-l border-border-strong bg-surface-raised shadow-[var(--shadow-raised)]">
+      style={{ width }}
+      className="sheet outline-none fixed top-10 right-0 bottom-0 z-30 flex min-w-0 flex-col border-l border-border-strong bg-surface-raised shadow-[var(--shadow-raised)]">
+      {edge}
       <div className="flex h-11 flex-none items-center gap-2 border-b border-border px-4">
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13px] font-medium">{title}</div>
@@ -240,7 +320,7 @@ export function CodeSheet({ task, at, onClose }: { task: string; at: CodeRef; on
   }, [showFile, file, task, at.path, at.repo])
   const github = at.github ? <Button variant="ghost" size="sm" onClick={() => void flow().openGithub(at.github!)}><ExternalLink />GitHub</Button> : null
   return (
-    <Sheet title={at.path.split('/').pop()} sub={(at.repo ? at.repo + ': ' : '') + at.path + (at.line ? `:${at.line}` + (at.end ? `-${at.end}` : '') : '')} onClose={onClose} testid="code-sheet"
+    <Sheet title={at.path.split('/').pop()} sub={(at.repo ? at.repo + ': ' : '') + at.path + (at.line ? `:${at.line}` + (at.end ? `-${at.end}` : '') : '')} onClose={onClose} testid="code-sheet" wide
       actions={<>
         {lines && <Button variant="ghost" size="sm" onClick={() => setWhole(!whole)} disabled={!inDiff} data-testid="whole-file">{showFile ? 'The change' : 'Whole file'}</Button>}
         {github}

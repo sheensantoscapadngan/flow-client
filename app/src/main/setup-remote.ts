@@ -154,6 +154,13 @@ export class RemoteSetup extends SetupRunner {
     return this.ssh(command, onText, { key: opts.key, tty: opts.pty, input: sudo ? `${this.password}\n` : opts.input })
   }
 
+  /** gh with its prompts on asks the terminal for its colours and cursor, then whether to set git up, before showing
+   * its code; nothing answers over ssh, so on a Linux machine (no git credential helper) it waited there for good.
+   * Without prompts it shows the code at once and waits for the browser; Enter, sent anyway, does nothing. */
+  protected override signInEnv(step: 'github' | 'codex' | 'claude'): Record<string, string> {
+    return step === 'github' ? { GH_BROWSER: 'true', GH_PROMPT_DISABLED: '1' } : {}
+  }
+
   private async ssh(command: string, onText?: (t: string) => void, o: { key?: string; tty?: boolean; input?: string } = {}) {
     return super.exec(['ssh', ...this.sshArgs(Boolean(o.tty)), command], onText, { key: o.key, input: o.input, env: {} })
   }
@@ -331,7 +338,10 @@ export class RemoteSetup extends SetupRunner {
         // Codex's own sign-in waits for a browser on that machine; its device sign-in works from any browser.
         const action = todo[0]?.action
         const argv = step === 'codex' ? ['codex', 'login', '--device-auth'] : action?.argv
-        return this.signIn(step, argv ? { kind: 'signin', step, argv } : action, emit, log)
+        const res = await this.signIn(step, argv ? { kind: 'signin', step, argv } : action, emit, log)
+        // Without its prompts gh doesn't set git up to push with this account: done here, as its prompt would have.
+        if (res.ok && step === 'github') await this.exec(['gh', 'auth', 'setup-git'], log)
+        return res
       }
       case 'identity': {
         const name = input.name?.trim()
@@ -447,7 +457,7 @@ const HOST = /^(?!-)[A-Za-z0-9_.@:[\]-]{1,200}$/
  * sign-in's terminal, Start over, the identity form's defaults, and close (which forgets the password). With demo data
  * the machines are not real, so nothing connects, except in tests with a stand-in ssh (FLOW_APP_SSH_CONTROL).
  */
-export function registerRemoteSetupIpc(streamed: Streamed, opts: RemoteOpts & { demo: () => boolean }) {
+export function registerRemoteSetupIpc(streamed: Streamed, opts: RemoteOpts & { demo: () => boolean; logStep?: (host: string, step: string, ok: boolean, error?: string) => void }) {
   const runners = new Map<string, RemoteSetup>()
   const runner = (host: unknown): RemoteSetup => {
     const h = String(host ?? '').trim()
@@ -474,6 +484,7 @@ export function registerRemoteSetupIpc(streamed: Streamed, opts: RemoteOpts & { 
   ipcMain.handle('machine-setup-run', (e, id: string, host: unknown, step: SetupStepId, input: unknown) =>
     streamed(e.sender, id, async (onLine) => {
       const r = await runner(host).run(step, (input ?? {}) as SetupInput, onLine as unknown as (l: SetupLine) => void)
+      opts.logStep?.(String(host), step, r.ok, r.error)
       if (!r.ok) throw new Error(r.error ?? 'That step did not finish.')
       return {}
     }))

@@ -351,7 +351,10 @@ def inbox_test():
              "isDraft": False, "labels": [{"name": "docs"}], "number": 5977,
              "repository": {"name": "gateway", "nameWithOwner": "secretco/gateway"}, "title": "docs: strict host checks note",
              "updatedAt": "2026-04-08T22:31:00Z", "url": "https://github.com/secretco/gateway/pull/5977"}
-    (GH_DIR / "search-assigned.json").write_text(json.dumps([found]))
+    # Your own PR, assigned to yourself: search cannot leave it out, and the inbox does.
+    own = dict(found, number=4821, title="feat: my own change", author={"login": "Me"},
+               url="https://github.com/secretco/gateway/pull/4821")
+    (GH_DIR / "search-assigned.json").write_text(json.dumps([found, own]))
     (GH_DIR / "search-requested.json").write_text(json.dumps([dict(found, number=7, title="Fix average",
         repository={"name": "app", "nameWithOwner": "acme/app"}, url="https://github.com/acme/app/pull/7")]))
     (GH_DIR / "sso-secretco.txt").write_text(link)
@@ -363,7 +366,8 @@ def inbox_test():
           and gateway.get("sso") == {"org": "secretco", "url": link} and gateway.get("why") == "assigned to you"
           and gateway.get("title") == "docs: strict host checks note" and gateway.get("author") == "docs-bot[bot]"
           and gateway.get("url") == found["url"] and gateway.get("labels") == ["docs"] and by["acme/app#7"]["sso"] is None,
-          "the PR GraphQL nulled comes from search, with what search knows and the organization to sign in to (%r)"
+          "the PR GraphQL nulled comes from search, with what search knows and the organization to sign in to, and "
+          "never your own PR assigned to you (%r)"
           % gateway)
     check(out["errors"] == [{"org": "secretco", "error": "secretco uses single sign-on, so gh sees only the titles "
                              "of its PRs. Sign in there once; no gh command can do it.",

@@ -285,6 +285,14 @@ def cloned(progress, event):
         progress.count(int(event["percent"]), 100, "percent")
 
 
+def flow_error(r):
+    """Why a flow command failed, for the app, which shows the first line: from its `flow: ` error on, when it printed
+    one, so a line printed before it (a note) cannot stand in for the reason; else all it printed."""
+    lines = (r.stderr or r.stdout).strip().splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("flow: ")), 0)
+    return "\n".join(lines[start:]).replace("flow: ", "", 1)[-500:]
+
+
 class Api:
     def __init__(self, flow_cmd, work_dir, token, version, port=None, env=None, browser_dir=None, settings=None,
                  config_dir=None):
@@ -370,6 +378,10 @@ class Api:
     def command_env(self, task=None):
         env = dict(os.environ, **self.env)
         env["FLOW_SETUP"] = "0"
+        # A terminal's reminders (`run flow sync push`, `run flow update`) are for a terminal, not the app: the app
+        # sends the private folder to a machine itself before a card is placed there (`flow machine prepare`), and on
+        # stderr such a note came first and the app showed it in place of the reason a command failed.
+        env["FLOW_NO_UPDATE_NOTICE"] = "1"
         # The app's Behaviour view is the walkthrough, so the runs it starts write one (`run_doc`, off in a terminal).
         env.setdefault("FLOW_RUN_DOC", "1")
         # Their output goes to `.app-logs` files, which stay empty until exit when Python buffers it.
@@ -633,8 +645,9 @@ class Api:
             raise ApiError(409, "this chat is already working; wait for it, or stop it", "busy")
         if what == "turn" and chat.get("closed"):
             raise ApiError(409, "this chat is closed; reopen it to carry on", "closed")
-        # A turn that may edit takes the discussion's lock: one at a time on a card, whichever chat it is.
-        if what == "done" or self.chat_can_edit(name):
+        # Done discussing takes the discussion's lock: one check at a time on a card. A turn that finds the lock held
+        # answers reading only (bin/flow chat_turn), so the person is never turned away from asking (flow#5).
+        if what == "done":
             busy = [h for h in self.lock_holders(d) if h["lock"] == SESSIONS["discuss"]]
             if busy:
                 raise ApiError(409, "another chat on this change is working; try again when it finishes", "busy")
@@ -645,16 +658,6 @@ class Api:
         args = ["chat", cid, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) \
             + attached
         return 200, self.stream(args, wt, name, self.app_log(d, "chat-turn"), [msg])
-
-    def chat_can_edit(self, name):
-        """Whether a chat on the card may edit now: the person's own change with its plan approved and not open to
-        change (bin/flow chat_powers), from the card's status as the app last saw it."""
-        try:
-            s = self.status(name)
-        except ApiError:
-            return False
-        return ((s.get("task") or {}).get("kind") or "build") == "build" \
-            and bool((s.get("plan") or {}).get("approved")) and not (s.get("replan") or {}).get("open")
 
     def repo_chat_dir(self, cid):
         import flowchats
@@ -676,21 +679,8 @@ class Api:
         if not rest and method == "GET":
             return 200, {"chats": flowchats.repo_list(self.work)}
         if not rest and method == "POST":
-            repos = (body or {}).get("repos")
-            if not isinstance(repos, list) or not 1 <= len(repos) <= flowchats.REPO_MAX:
-                raise ApiError(400, "repos lists 1 to %d repositories, each {repo} or {github}" % flowchats.REPO_MAX,
-                               "bad_repo")
-            args = ["repo-chat", "--new", "--json"]
-            for item in repos:
-                if isinstance(item, dict) and isinstance(item.get("repo"), str) and os.path.isabs(item["repo"]) \
-                        and item.get("github") is None:
-                    args.append("--repo=" + item["repo"])
-                elif isinstance(item, dict) and isinstance(item.get("github"), str) and item["github"].strip() \
-                        and item.get("repo") is None:
-                    args.append("--github=" + item["github"].strip())
-                else:
-                    raise ApiError(400, "each repository is {repo} (a checkout's absolute path) or {github} "
-                                        "(owner/name or its URL)", "bad_repo")
+            # No repository is fine: a chat may start before the person knows which one it is about (flow#7).
+            args = ["repo-chat", "--new", "--json"] + self.repo_chat_args((body or {}).get("repos", []), 0)
             title = (body or {}).get("title")
             if isinstance(title, str) and title.strip():
                 args += ["--title=" + title]
@@ -724,6 +714,11 @@ class Api:
             return 200, self.flow_out(["repo-chat", cid, "--json"] + flag, cwd)
         if what == "build":
             return 200, self.repo_chat_build(cid, d, body)
+        if what == "repos":
+            # Add a repository to a chat that has none yet, or another (up to three); the chat reads it from its next
+            # turn on.
+            return 200, self.flow_out(["repo-chat", cid, "--add", "--json"]
+                                      + self.repo_chat_args((body or {}).get("repos"), 1), cwd)
         if what != "turn":
             raise ApiError(404, "no such endpoint")
         if running:
@@ -735,6 +730,27 @@ class Api:
         args = ["repo-chat", cid, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) \
             + attached
         return 200, self.stream(args, cwd, None, self.app_log(d, "chat-turn"), [msg])
+
+    @staticmethod
+    def repo_chat_args(repos, least):
+        """--repo=/--github= for a chat's repositories as the app sends them: each {repo} (a checkout's absolute path)
+        or {github} (owner/name or its URL), `least` to REPO_MAX of them."""
+        import flowchats
+        if not isinstance(repos, list) or not least <= len(repos) <= flowchats.REPO_MAX:
+            raise ApiError(400, "repos lists %d to %d repositories, each {repo} or {github}" % (least, flowchats.REPO_MAX),
+                           "bad_repo")
+        args = []
+        for item in repos:
+            if isinstance(item, dict) and isinstance(item.get("repo"), str) and os.path.isabs(item["repo"]) \
+                    and item.get("github") is None:
+                args.append("--repo=" + item["repo"])
+            elif isinstance(item, dict) and isinstance(item.get("github"), str) and item["github"].strip() \
+                    and item.get("repo") is None:
+                args.append("--github=" + item["github"].strip())
+            else:
+                raise ApiError(400, "each repository is {repo} (a checkout's absolute path) or {github} "
+                                    "(owner/name or its URL)", "bad_repo")
+        return args
 
     def repo_chat_build(self, cid, d, body):
         """POST /api/chats/<id>/build {title, notes, base?}: the chat becomes a build card exactly as New change makes
@@ -752,7 +768,9 @@ class Api:
         chat = flowchats.repo_load(self.work, cid)
         repos = [{"repo": x["repo"]} if x.get("repo") and os.path.isdir(x["repo"]) else {"github": x.get("github")}
                  for x in chat.get("repos") or []]
-        if not repos or any(r.get("github") is None and "repo" not in r for r in repos):
+        if not repos:
+            raise ApiError(409, "pick the repository to build in first", "no_repo")
+        if any(r.get("github") is None and "repo" not in r for r in repos):
             raise ApiError(409, "a repository of this chat is no longer on this machine", "bad_repo")
         cwd = self.repo_chat_cwd()
         card = dict({"repos": repos, "notes": notes, "title": title, "from_chat": cid},
@@ -2074,7 +2092,7 @@ class Api:
         finally:
             os.unlink(path)
         if r.returncode != 0:
-            raise ApiError(409, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow pr --add failed")
+            raise ApiError(409, flow_error(r) or "flow pr --add failed")
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -2087,7 +2105,7 @@ class Api:
         d = self.task_dir(name)
         r = self.flow(["pr", "--drop", item_id], self.worktree(d), name)
         if r.returncode != 0:
-            raise ApiError(409, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow pr --drop failed")
+            raise ApiError(409, flow_error(r) or "flow pr --drop failed")
         return {"dropped": item_id}
 
     def rename(self, name, body):
@@ -2100,7 +2118,7 @@ class Api:
             raise ApiError(400, "title is text of 1 to %d characters" % flowtickets.CARD_TITLE_MAX)
         r = self.flow(["title", "--json", "--", name, title], d, name)
         if r.returncode != 0:
-            raise ApiError(409, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow title failed")
+            raise ApiError(409, flow_error(r) or "flow title failed")
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -2113,7 +2131,7 @@ class Api:
         d = self.task_dir(name)
         r = self.flow(["dismiss", "--json", "--", name, code], d, name)
         if r.returncode != 0:
-            msg = (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow dismiss failed"
+            msg = flow_error(r) or "flow dismiss failed"
             if "not a stop you can set aside" in msg:
                 raise ApiError(400, msg, "not_dismissible")
             raise ApiError(409, msg)
@@ -2217,7 +2235,7 @@ class Api:
             if path:
                 os.unlink(path)
         if r.returncode != 0:
-            raise ApiError(409, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow decide failed")
+            raise ApiError(409, flow_error(r) or "flow decide failed")
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -2259,7 +2277,7 @@ class Api:
         finally:
             os.unlink(path)
         if r.returncode != 0:
-            message = (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow comment-draft failed"
+            message = flow_error(r) or "flow comment-draft failed"
             code = 404 if "walkthrough" in message or "no point" in message or "no item" in message \
                 or "not on the walkthrough" in message or "no screenshot" in message else \
                 400 if "is not an image" in message or "page, when given" in message else 409
@@ -2352,7 +2370,7 @@ class Api:
         finally:
             os.unlink(path)
         if r.returncode != 0:
-            raise ApiError(409, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:])
+            raise ApiError(409, flow_error(r))
         return json.loads(r.stdout.strip().splitlines()[-1])
 
     def known_repos(self, extra=()):
@@ -3104,6 +3122,25 @@ class Api:
         except flowpreview.PreviewError as e:
             raise ApiError(e.code, str(e), getattr(e, "reason", None))
 
+    def saved_logins(self, name, body=None):
+        """GET|POST /api/tasks/<task>/logins [{logins: [{where, user, password, note}]}]: the test logins the person
+        saved for the card's repository (`flow logins`), which the test pass and `flow ui` sign in with; POST replaces
+        them. {repo, logins}."""
+        d = self.task_dir(name)
+        if body is None:
+            return self.flow_out(["logins", "--json"], self.worktree(d), name)
+        logins = (body or {}).get("logins")
+        if not isinstance(logins, list):
+            raise ApiError(400, "logins is a list")
+        f = self.message_file(json.dumps(logins), allow_empty=False)
+        try:
+            return self.flow_out(["logins", "--json", "--set-file", f], self.worktree(d), name)
+        finally:
+            try:
+                os.unlink(f)
+            except OSError:
+                pass
+
     def try_run(self, name, body):
         """POST /api/tasks/<task>/try {command}: one command in the change's worktree, as the person's login shell runs
         it, for Try it's terminal (a CLI, or what a service or agent is sent). The running slot's URL is in FLOW_URL.
@@ -3291,7 +3328,7 @@ class Api:
         r = self.flow(["machine", "home", host, "--json"], self.work if self.work.is_dir() else Path.home(),
                       timeout=120)
         if r.returncode != 0:
-            raise ApiError(502, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:], "unreachable")
+            raise ApiError(502, flow_error(r), "unreachable")
         return json.loads(r.stdout.strip().splitlines()[-1])
 
     def placement(self, query):
@@ -3763,7 +3800,7 @@ class Api:
         finally:
             os.unlink(path)
         if r.returncode != 0:
-            raise ApiError(400, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow record failed")
+            raise ApiError(400, flow_error(r) or "flow record failed")
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -3946,7 +3983,7 @@ class Api:
         """Runs `flow record ARGS --json` in the task's worktree and gives back the JSON it printed."""
         r = self.flow(["record"] + args + ["--json"], wt, name, timeout=900)
         if r.returncode != 0:
-            raise ApiError(400, (r.stderr or r.stdout).strip().replace("flow: ", "", 1)[-500:] or "flow record failed")
+            raise ApiError(400, flow_error(r) or "flow record failed")
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -4157,6 +4194,8 @@ class Api:
                 return 200, self.try_run(name, body)
             if rest == ["try", "stop"] and method == "POST":
                 return 200, self.try_stop(name, body)
+            if rest == ["logins"] and method in ("GET", "POST"):
+                return 200, self.saved_logins(name, body if method == "POST" else None)
             if rest == ["doc"] and method == "POST":
                 return 202, self.start(name, "doc", [a for a in (body or {}).get("args") or [] if a == "--force"])
             if rest == ["comment-drafts"] and method == "POST":

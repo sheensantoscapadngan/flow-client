@@ -100,17 +100,20 @@ async function narrow(check: () => Promise<void>) {
   }
 }
 
-test('a new chat: pick the repository, talk, Build this, and the card opens in Build', async () => {
+test('a new chat with no repository: talk, Build this asks where, and the card opens in Build (flow#7)', async () => {
   await page.getByTestId('repo-chat-new').click()
   const dialog = page.getByTestId('new-chat')
   await expect(dialog).toBeVisible()
-  // The repository used last is already picked.
-  await expect(page.getByTestId('chat-repo-value')).toHaveText('acme/app')
+  // Nothing is picked for the person: a chat may start before they know which repository it is about.
+  await expect(page.getByTestId('chat-repo-value')).toHaveCount(0)
+  await expect(page.getByTestId('chat-start')).toBeEnabled()
   await shot('new')
   await page.getByTestId('chat-start').click()
   await expect(dialog).toHaveCount(0)
-  // The chat opens with the box ready to type in, and says what it is for.
+  // The chat opens with the box ready to type in, and says what it is for; a repository can be added any time.
   await expect(page.getByTestId('repo-chat-heading')).toHaveText('New chat')
+  await expect(page.getByTestId('repo-chat-repo')).toHaveCount(0)
+  await expect(page.getByTestId('repo-chat-add-repo')).toHaveText('Add a repository')
   await expect(box()).toBeFocused()
   await expect(page.getByTestId('chat')).toContainText('Talk through an idea, ask how something works, or explore before you build.')
   await page.keyboard.type('Could we let people archive old projects from the sidebar?')
@@ -129,6 +132,8 @@ test('a new chat: pick the repository, talk, Build this, and the card opens in B
   // Build this: the brief, editable, and the base branch; Start building makes the card and opens it.
   await page.getByTestId('chat-ready-build').click()
   await expect(page.getByTestId('build-sheet')).toBeVisible()
+  // No repository yet: Build this asks where, the one used last first.
+  await expect(page.getByTestId('build-repo-pick-value')).toHaveText('acme/app')
   await expect(page.getByTestId('build-title')).toHaveValue('Let people archive old projects from the sidebar')
   await expect(page.getByTestId('build-notes')).toHaveValue(/Archive action/)
   await expect(page.getByTestId('build-base-value')).toHaveText('main')
@@ -146,10 +151,25 @@ test('a new chat: pick the repository, talk, Build this, and the card opens in B
   await row.click()
   await expect(row.getByTestId('repo-chat-row-building')).toHaveText('Building: Archive old projects from the sidebar')
   await expect(page.getByTestId('chat-building')).toHaveText('Building: Archive old projects from the sidebar')
+  await expect(page.getByTestId('repo-chat-repo')).toHaveText(['acme/app'])
   await expect(page.getByTestId('chat-ready')).toHaveCount(0)
   await shot('building')
   await page.getByTestId('chat-building').click()
   await expect(page.getByTestId('crumb')).toHaveText('Archive old projects from the sidebar')
+})
+
+test('a repository is added to a chat later, from its header', async () => {
+  await page.getByTestId('nav-chat').click()
+  await page.getByTestId('repo-chat-new').click()
+  await page.getByTestId('chat-start').click()
+  await expect(page.getByTestId('repo-chat-heading')).toHaveText('New chat')
+  await page.getByTestId('repo-chat-add-repo').click()
+  await expect(page.getByTestId('chat-add-repo')).toBeVisible()
+  await expect(page.getByTestId('chat-add-repo-pick-value')).toHaveText('acme/app')
+  await page.getByTestId('chat-add-repo-save').click()
+  await expect(page.getByTestId('chat-add-repo')).toHaveCount(0)
+  await expect(page.getByTestId('repo-chat-repo')).toHaveText(['acme/app'])
+  await expect(page.getByTestId('repo-chat-add-repo')).toHaveText('Add')
 })
 
 test('Build this with nothing proposed drafts the brief from the chat; Not yet sets a proposal aside', async () => {

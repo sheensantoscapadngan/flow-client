@@ -499,12 +499,20 @@ ANSWERS = {"behaves": "Owners and admins export the member list in the backgroun
            "feels": "The page never waits; every state says what happened.",
            "rules": "Owners and admins only, one export at a time, links last 24 hours."}
 
+DEVIATIONS = [
+    {"summary": "The export job reads members a page of 1,000 at a time, not the whole list in one query as the plan said.",
+     "reason": "2,400 members fit in memory, but the largest organisations have over 50,000; paging keeps the job's memory flat, as the invoices export does."},
+    {"summary": "The download link is a signed file-storage link that expires on its own, not a new API route.",
+     "reason": "Storage already signs and expires links for the invoices export, so no route has to check the expiry itself."}]
+
 write("members-csv", "status.json", {
     "plan": {"title": "Export members as CSV", "scenarios": SCENARIOS, "open_decisions": PLAN_DECISIONS, "questions": QUESTIONS,
              "acceptance_criteria": [c["text"] for c in CRITERIA], "criteria": [{k: c[k] for k in ("id", "text", "question")} for c in CRITERIA]},
     "test": {"status": "done", "skipped": None, "failed": [], "report": "test-report.html",
              "scenarios": [{k: t.get(k) for k in ("id", "name", "via", "did", "expected", "actual", "result", "screenshots", "video", "steps", "states_seen", "question", "proves")} for t in TESTS]},
     "decisions": DECISIONS,
+    # What the build did differently from the plan (deviations.md), shown on How it's built; laid over the snapshot's run.
+    "run": {"deviations": DEVIATIONS},
 })
 
 # ------------------------------------------------------------------------------------------------ before the build: webhook-retries
