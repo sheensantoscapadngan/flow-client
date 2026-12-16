@@ -173,6 +173,24 @@ def task_file(work_dir, url_path, logs=False):
     return target
 
 
+def chat_file(work_dir, task, cid, rel):
+    """A file in a chat's own folder (lib/flowchats.py): a card's chat when `task` is given (its id c1, c2, ... or
+    main), else the repository chat `cid`. None for anything outside that folder, a link out of it included."""
+    import flowchats
+    root = Path(work_dir).resolve()
+    try:
+        if task is not None:
+            d = (root / task).resolve()
+            if d.parent != root or not (d / "state.json").is_file():
+                return None
+            folder = flowchats.card_files(d, cid)
+        else:
+            folder = flowchats.repo_files(root, cid)
+    except flowchats.ChatError:
+        return None
+    return flowchats.chat_file(folder, rel)
+
+
 def byte_range(header, size):
     """(start, end) for a `Range: bytes=a-b` header the file can satisfy, or None; video seeking needs it."""
     m = re.match(r"^bytes=(\d*)-(\d*)$", header or "")
@@ -295,6 +313,15 @@ def make_handler(work_dir, page_data, health, password_for=None, api=None, token
                 target = api.record_media(*((q.get(k) or [None])[0] for k in ("repo", "card", "path")))
                 if not target:
                     self.send_json(404, {"error": "no such media in the record"})
+                    return True
+                self.serve_file(target)
+                return True
+            m = re.match(r"^/api/(?:tasks/([^/]+)/chats/([^/]+)|chats/([^/]+))/files/(.+)$", url.path)
+            if method == "GET" and m:
+                # A chat's own files (design.md section 37): only from that chat's folder, any kind of file.
+                target = chat_file(work_dir, m.group(1), m.group(2) or m.group(3), unquote(m.group(4)))
+                if not target:
+                    self.send_json(404, {"error": "no such file"})
                     return True
                 self.serve_file(target)
                 return True

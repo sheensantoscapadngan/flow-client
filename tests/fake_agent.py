@@ -523,8 +523,10 @@ def fake_turn():
     path = os.path.join(C, "sessions.json")
     sessions = json.load(open(path)) if os.path.exists(path) else {}
     if "--session-id" in args:
-        kind = ("chat" if prompt.startswith("Another chat on this change")
-                else "repochat" if prompt.startswith(("Repository chat:", "Chat: the user opened a chat"))
+        # A chat's first turn may open with its folder of files (bin/flow run_turn `files`), before its own opening.
+        opening = prompt.split("\n\n", 1)[-1] if prompt.startswith("Files for the user to look at:") else prompt
+        kind = ("chat" if opening.startswith("Another chat on this change")
+                else "repochat" if opening.startswith(("Repository chat:", "Chat: the user opened a chat"))
                 else "plan" if "plan-task/SKILL.md" in prompt
                 else "thread" if "Finding thread" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt
                 else "discuss" if "discuss-change/SKILL.md" in prompt else "stack" if "stack-init/SKILL.md" in prompt
@@ -595,7 +597,7 @@ def fake_turn():
         open("calc.js", "a").write("thread edit\n")
     if kind in ("chat", "repochat"):
         open(os.path.join(C, "%s-turn-cwd" % kind), "w").write(json.dumps(
-            dict({k: os.environ.get(k) for k in ("FLOW_WORKTREE", "FLOW_TASK_DIR")}, cwd=os.getcwd())))
+            dict({k: os.environ.get(k) for k in ("FLOW_WORKTREE", "FLOW_TASK_DIR", "FLOW_EDIT_ONLY")}, cwd=os.getcwd())))
     if kind == "chat" and (os.environ.get("FAKE_CHAT_EDIT") or os.path.exists(os.path.join(C, "chat-edit"))):
         # A chat on the change that edits (after approval): its change, and its point in the discussion's notes.
         open("calc.js", "a").write("chat edit %d\n" % n)

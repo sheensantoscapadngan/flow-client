@@ -112,6 +112,32 @@ def unit_test():
         missing = x.code
     check(missing == 404, "an unknown chat is a 404")
 
+    print("== a chat's own folder of files, and nothing outside it")
+    check(fc.card_files(d, "main") == d / "chat-files" / "main" and fc.card_files(d, "c2") == d / "chat-files" / "c2",
+          "a card's chats keep their files in the task folder, the main chat's under main")
+    for bad in ("../c1", "c0", "x", "", None):
+        try:
+            fc.card_files(d, bad)
+            refused_id = False
+        except fc.ChatError:
+            refused_id = True
+        check(refused_id, "a chat id that is not one names no folder (%r)" % bad)
+    folder = fc.card_files(d, "c2")
+    (folder / "pages").mkdir(parents=True)
+    (folder / "pages" / "demo.html").write_text("<p>hi</p>")
+    (d / "plan.md").write_text("secret plan")
+    (folder / "plan.md").symlink_to(d / "plan.md")
+    (folder / "inside.html").symlink_to(folder / "pages" / "demo.html")
+    real = (folder / "pages" / "demo.html").resolve()
+    check(fc.chat_file(folder, "pages/demo.html") == real and fc.chat_file(folder, "inside.html") == real,
+          "a file in the folder is found, through a link that stays inside it too")
+    for bad in ("../plan.md", "pages/../../plan.md", "/etc/hosts", "plan.md", "pages", "missing.html", "",
+                "pages//demo.html", "./pages/demo.html", "a\\b", None):
+        check(fc.chat_file(folder, bad) is None, "a path out of the folder, to a folder, or to nothing is refused (%r)" % bad)
+    check(fc.chat_file(d / "chat-files" / "c9", "demo.html") is None, "a chat with no folder yet has no files")
+    check("%s/demo.html" % folder in fc.files_line(folder) and "unless they ask for a file in the repository"
+          in fc.files_line(folder), "the agent is told where its files go, and that the repository is not the place")
+
     work = Path(rt.TMP) / "chats-unit-work"
     check(fc.repo_list(work) == [], "no repository chats when the folder is missing")
     a = fc.repo_new(work, [{"name": "app", "repo": "/x/app", "github": "acme/app"}])
@@ -127,6 +153,8 @@ def unit_test():
           "repository chats list newest first, skip corrupt folders, and are in the contract's shape")
     check(fc.REPO_ID.match(a["id"]) and str(fc.repo_folder(work, a["id"])).startswith(str(work / ".chats")),
           "a repository chat lives in the work folder's .chats")
+    check(fc.repo_files(work, a["id"]) == work / ".chats" / a["id"] / "files",
+          "its files are in its own folder, so deleting the chat deletes them")
     try:
         fc.repo_folder(work, "../../etc")
         bad = None
@@ -163,8 +191,14 @@ def card_test():
           and "Do not edit any file, the plan included" in first and "Change the plan" in first
           and first.rstrip().endswith("And zero?"),
           "its first turn gets the card's context, what it may not do, and that there can be several chats")
-    check("--disallowedTools Edit,Write,MultiEdit,NotebookEdit" in open(e.count + "/chat-turn-args").read(),
-          "while planning, a chat's agent cannot use the editing tools")
+    files = os.path.join(task, "chat-files", "c1")
+    args = open(e.count + "/chat-turn-args").read()
+    env = json.load(open(e.count + "/chat-turn-cwd"))
+    check("--disallowedTools NotebookEdit" in args and "Edit,Write" not in args and env["FLOW_EDIT_ONLY"] == files,
+          "while planning, a chat's agent keeps its file tools only for its own folder (the guard holds them there)")
+    check(first.startswith("Files for the user to look at: this chat has its own folder, %s," % files)
+          and "not in the repository, unless they ask for a file in the repository" in first
+          and os.path.isdir(files), "its first turn names the chat's own folder of files, made outside the repository")
     chats = e.json("status", "--json").get("chats") or []
     check(len(chats) == 1 and chats[0]["id"] == "c1" and chats[0]["title"] == "How does average handle negatives?"
           and chats[0]["turns"] == 1 and chats[0]["updated"] and not chats[0]["running"],
@@ -174,7 +208,16 @@ def card_test():
           "its transcript is kept beside the main chat's")
     r = e.run("chat", "c1", "--turn", "--message", "thanks")
     check(prompts(e, "chat")[-1]["resume"] and prompts(e, "chat")[-1]["prompt"] == "thanks",
-          "a later turn resumes the chat's own session with only the person's words")
+          "a later turn resumes the chat's own session with only the person's words (the folder was named once)")
+    open(os.path.join(files, "demo.html"), "w").write("<h1>demo</h1>")
+    os.symlink(os.path.join(task, "plan.md"), os.path.join(files, "plan.md"))
+    import flowhome
+    check(flowhome.chat_file(e.work, "TEST-80", "c1", "demo.html") == Path(files, "demo.html").resolve()
+          and flowhome.chat_file(e.work, "TEST-80", "c1", "plan.md") is None
+          and flowhome.chat_file(e.work, "TEST-80", "c1", "../../plan.md") is None
+          and flowhome.chat_file(e.work, "TEST-80", "c2", "demo.html") is None
+          and flowhome.chat_file(e.work, "../TEST-80", "c1", "demo.html") is None,
+          "flow home serves a chat's file from its own folder only: no climbing out, no link out, no other chat's")
 
     closed = e.json("chat", "c1", "--close", "--json")
     r = e.run("chat", "c1", "--turn", "--message", "more", expect=1)
@@ -247,7 +290,8 @@ def card_test():
           and res.get("points", 0) >= 1 and not events(lines, "warning"),
           "after approval, a chat edits the branch, records its point in the discussion's notes, and owes the check")
     check("--disallowedTools" not in open(e.count + "/chat-turn-args").read()
-          and "chat edit" in open(os.path.join(e.repo, "calc.js")).read() != calc,
+          and "chat edit" in open(os.path.join(e.repo, "calc.js")).read() != calc
+          and json.load(open(e.count + "/chat-turn-cwd"))["FLOW_EDIT_ONLY"] is None,
           "its agent may use the editing tools")
     edit_prompt = prompts(e, "chat")[-1]["prompt"]
     check("discuss-change/SKILL.md" in edit_prompt and "Done discussing" in edit_prompt
@@ -344,9 +388,13 @@ def repo_test():
                              "nothing")
     args = open(e.count + "/repochat-turn-args").read()
     where = json.load(open(e.count + "/repochat-turn-cwd"))
-    check("--disallowedTools Edit,Write,MultiEdit,NotebookEdit" in args and "--model planning-model" in args
-          and os.path.realpath(where["cwd"]) == repo and where["FLOW_WORKTREE"] == folder,
-          "it runs read-only in the repository's checkout, on the planning model, the guard writing only its folder")
+    check("--disallowedTools NotebookEdit" in args and "--model planning-model" in args
+          and os.path.realpath(where["cwd"]) == repo and where["FLOW_WORKTREE"] == folder
+          and where["FLOW_EDIT_ONLY"] == os.path.join(folder, "files"),
+          "it runs read-only in the repository's checkout, on the planning model, its file tools only for its own "
+          "folder of files")
+    check(first.startswith("Files for the user to look at: this chat has its own folder, %s,"
+                           % os.path.join(folder, "files")), "its first turn names that folder")
     check(e.n("draft-build") == 1 and "--tools Read,Grep,Glob" in open(e.count + "/draft-build-args").read(),
           "a cheap read-only pass reads the conversation after the turn")
 
@@ -433,9 +481,18 @@ def repo_test():
     code, made = api.route("POST", "/api/chats", {}, {"repos": [{"repo": e.repo}], "title": "Throwaway"})
     check(code == 201 and made["title"] == "Throwaway" and made["repos"][0]["repo"] == repo,
           "POST /api/chats opens a chat")
+    made_files = fc.repo_files(e.work, made["id"])
+    made_files.mkdir()
+    (made_files / "chart.png").write_bytes(b"\x89PNG")
+    import flowhome
+    check(flowhome.chat_file(e.work, None, made["id"], "chart.png") == made_files.resolve() / "chart.png"
+          and flowhome.chat_file(e.work, None, made["id"], "../chat.json") is None
+          and flowhome.chat_file(e.work, None, "rc-nothere", "chart.png") is None,
+          "flow home serves a repository chat's file from its folder of files only")
     code, got = api.route("DELETE", "/api/chats/%s" % made["id"], {}, None)
     check(code == 200 and got == {"deleted": made["id"]}
-          and not os.path.exists(os.path.join(e.work, ".chats", made["id"])), "DELETE /api/chats/<id> removes it")
+          and not os.path.exists(os.path.join(e.work, ".chats", made["id"])),
+          "DELETE /api/chats/<id> removes it, its files with it")
     r = e.run("repo-chat", "--new", "--github", "acme/nothing-here", "--json")
     out = ndjson(r.stdout)
     check(r.returncode == 0 and out and out[-1]["repos"][0] == {"name": "nothing-here", "repo": None,

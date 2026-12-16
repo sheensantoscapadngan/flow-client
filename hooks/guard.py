@@ -39,9 +39,13 @@ def allowed_roots():
     return [os.path.realpath(r) for r in roots if r]
 
 
-def under_roots(path, cwd):
+def under(path, cwd, roots):
     p = os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
-    return any(p == r or p.startswith(r + os.sep) for r in allowed_roots())
+    return any(p == r or p.startswith(r + os.sep) for r in roots)
+
+
+def under_roots(path, cwd):
+    return under(path, cwd, allowed_roots())
 
 
 def tokenize(command):
@@ -416,7 +420,12 @@ def main():
         reason = check_command(detail, cwd)
     elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         detail = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        if detail and not under_roots(detail, cwd):
+        only = os.environ.get("FLOW_EDIT_ONLY")
+        if only:
+            # A chat that edits nothing writes only its own folder of files (bin/flow run_turn `files`).
+            if not detail or not under(detail, cwd, [os.path.realpath(only)]):
+                reason = "this chat edits no file but those in its own folder, %s" % only
+        elif detail and not under_roots(detail, cwd):
             reason = "file edits are limited to the task's worktrees and the task folder"
     if reason:
         log_block(reason, detail)

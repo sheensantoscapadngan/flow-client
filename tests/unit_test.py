@@ -304,6 +304,18 @@ def guard_test():
               "$HOME, or from where it runs) or reads the keychain is refused (%r), and others are not (%r)"
               % ([c for c in named if not guard.check_command(c, cwd)], [c for c in fine if guard.check_command(c, cwd)]))
         check(hook("Monitor", "cat ~/.ssh/id_rsa") == 2, "and so is one Monitor runs")
+        files = TMP / "guard-chat-files"
+        files.mkdir(exist_ok=True)
+        (files / "out").symlink_to(worktree)
+        write = lambda path, only: REAL_RUN(
+            [sys.executable, os.path.join(os.path.dirname(HERE), "hooks", "guard.py")],
+            input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": path, "content": "x"}, "cwd": cwd}),
+            capture_output=True, text=True, env=dict(os.environ, **({"FLOW_EDIT_ONLY": only} if only else {}))).returncode
+        check(write(str(files / "demo.html"), str(files)) == 0 and write(str(worktree / "a.js"), str(files)) == 2
+              and write("/tmp/x.html", str(files)) == 2 and write(str(files / "out" / "a.js"), str(files)) == 2
+              and write(str(worktree / "a.js"), None) == 0,
+              "a chat that edits nothing writes its own folder of files only (FLOW_EDIT_ONLY), never the worktree, "
+              "the temp folders, or through a link out of the folder")
     finally:
         for key in ("FLOW_WORKTREE", "FLOW_GUARD_HELPERS", "FLOW_LINKED_WORKTREES", "FLOW_STACK_SETUP", "FLOW_GUARD_SECRETS"):
             os.environ.pop(key, None)

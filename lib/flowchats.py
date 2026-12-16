@@ -9,6 +9,11 @@ chat's. Ids are c1, c2, ... per card.
 A repository chat has no card: it lives in the work folder's .chats/<id>/ (chat.json, conversations/, logs/,
 attachments/), never in the private folder. Ids are rc-<8 hex digits>.
 
+Each chat has a folder of its own for the files its agent makes for the person to look at (a page, a demo, an image, a
+chart), outside every repository: a card's chats in the task folder's chat-files/<id>/ (the main chat's is
+chat-files/main/), a repository chat's in its own folder's files/. The app shows them beside the chat (design.md
+section 37); flow home serves them from that folder only (chat_file).
+
 This module reads and writes those files and nothing else: bin/flow runs the turns (`flow chat`, `flow repo-chat`)
 and lib/flowapi.py serves them. Every read tolerates a missing or corrupt file, and listing never starts an agent.
 """
@@ -30,6 +35,11 @@ CONVERSATIONS = "conversations"
 # edit also holds the discussion's lock, so only one turn that can edit runs on a card.
 CARD_TURN_LOCK = ".lock-chat-%s"
 REPO_TURN_LOCK = ".lock-chat"
+# Each chat's own folder for the files its agent makes: <task>/chat-files/<id>/ (the main chat's id is "main"), and a
+# repository chat's .chats/<id>/files/.
+CARD_FILES = "chat-files"
+REPO_FILES = "files"
+MAIN = "main"
 TITLE_MAX = 60
 CARD_ID = re.compile(r"^c[1-9][0-9]{0,5}$")
 REPO_ID = re.compile(r"^rc-[0-9a-f]{8}$")
@@ -157,6 +167,49 @@ def transcript_markdown(title, folder, session_id):
         parts += ["## Turn %d" % t["turn"], "", "**The person:**", "", t["person"] or "(attachments only)", "",
                   "**Flow:**", "", t["flow"] or "(no reply)", ""]
     return "\n".join(parts)
+
+
+# ------------------------------------------------------------------------------------------------- a chat's files
+
+def card_files(task_dir, cid):
+    """The folder of a card chat's files: `cid` is one of its chats (c1, c2, ...) or MAIN, its main chat."""
+    if not isinstance(cid, str) or not (cid == MAIN or CARD_ID.match(cid)):
+        raise ChatError("no chat %s on this card" % cid, 404, "no_chat")
+    return Path(task_dir) / CARD_FILES / cid
+
+
+def repo_files(work, cid):
+    return repo_folder(work, cid) / REPO_FILES
+
+
+def chat_file(folder, rel):
+    """The file `rel` names inside a chat's `folder`, or None: a relative path that climbs nowhere, to a regular file
+    whose real path (any link followed) is still inside the folder's real path."""
+    if not isinstance(rel, str) or not rel or "\0" in rel or "\\" in rel or rel.startswith("/"):
+        return None
+    if any(part in ("", ".", "..") for part in rel.split("/")):
+        return None
+    try:
+        root = Path(folder).resolve(strict=True)
+        target = (root / rel).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if root not in target.parents or not target.is_file():
+        return None
+    return target
+
+
+def files_line(folder):
+    """What a chat's agent is told about its folder: what goes there, how the person sees it, and what a page in it
+    can reach (the app's content security policy, app/src/main/chat-files.ts)."""
+    return ("Files for the user to look at: this chat has its own folder, %(f)s, outside every repository. Put the "
+            "pages, demos, diagrams, images, charts, PDFs and write-ups you make for the user there, not in the "
+            "repository, unless they ask for a file in the repository. Name each file you made by its full path in "
+            "your reply (for example %(f)s/demo.html): the app shows it under your reply, and the user opens it in "
+            "one click, beside the chat. An image shown with Markdown (![chart](%(f)s/chart.png)) appears in the "
+            "reply. A page there can load scripts, styles and fonts from cdn.jsdelivr.net, unpkg.com, "
+            "cdnjs.cloudflare.com, esm.sh and Google Fonts, and everything in this folder by a relative path; it "
+            "cannot reach any other address, so put the data and images it needs in the folder." % {"f": folder})
 
 
 # ------------------------------------------------------------------------------------------------- card chats

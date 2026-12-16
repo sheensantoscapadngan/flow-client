@@ -3591,6 +3591,14 @@ def app_session_line(kind):
             "up to date with its base branch (merging or rebasing on it, and resolving its conflicts) is Flow's own "
             "step, which the app offers in one click: when they ask for it, say so in a line, and do not merge, "
             "rebase or resolve conflicts yourself." % end)
+
+
+def main_chat_files(t):
+    """The folder of the card's main chat's files (its plan's conversation, then its discussion's): lib/flowchats.py."""
+    fc = chats_lib()
+    return fc.card_files(t.dir, fc.MAIN)
+
+
 # A turn's text when the user sent only attachments.
 ATTACHED_ONLY = "(The user sent only the attachments below.)"
 # Set while a command runs on behalf of the app: no step may hand the user an interactive terminal session.
@@ -3657,12 +3665,18 @@ def turn_attachments(t, args):
     return found
 
 
-def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None, extra=(), attachments=(), env=None):
+def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None, extra=(), attachments=(), env=None,
+             files=None):
     """One turn of a session: Claude's events stream as they arrive. Attached images go to Claude as image blocks in
     a stream-json message on standard input; other attached files are named by path. Ctrl+C (or the app's Stop)
     interrupts Claude, ends the stream with a stopped turn_end, and leaves the session to resume. Returns Claude's
     exit code. The session runs on the tool chosen for its step (lib/flowrunners.py) when it starts, and stays on
-    that tool for every later turn; another tool's events reach the stream in Claude's shape."""
+    that tool for every later turn; another tool's events reach the stream in Claude's shape.
+
+    `files`: a chat's own folder for what its agent makes for the person (lib/flowchats.py card_files, repo_files).
+    The agent is told about it on a session's first turn (and on the first turn after the folder was made), and may
+    write there even in a chat that edits nothing else: Claude keeps its file tools, which the guard holds to that
+    folder (FLOW_EDIT_ONLY). Codex in a read-only chat stays read-only, so it is not told."""
     fr = runners_lib()
     step = label or ("%s-turn" % kind)
     choice = choose_runner(t, step, legacy_models=False,
@@ -3673,6 +3687,15 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
         choice = fr.Choice(runner=name, model=None, effort=None)
     r = fr.runner(name)
     claude = name == "claude"
+    read_only = any("Write" in x or "Edit" in x for x in extra)
+    if files is not None and (claude or not read_only):
+        told = files.is_dir()
+        files.mkdir(parents=True, exist_ok=True)
+        if claude and read_only:
+            extra = list(CHAT_FILES_ONLY)
+            env = dict(env or t.env(), FLOW_EDIT_ONLY=str(files))
+        if first or not told:
+            prompt = chats_lib().files_line(files) + "\n\n" + prompt
     images = [a["path"] for a in attachments if a["kind"] == "image"] if not claude else []
     prompt, blocks = attach_lib().message(prompt, [a for a in attachments if claude or a["kind"] != "image"]) \
         if attachments else (prompt, None)
@@ -3680,8 +3703,9 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     # nothing between it and the prompt, Claude reads the prompt as a tool name and exits 1.
     run = fr.Run(prompt, t.worktree, model=choice["model"], effort=choice["effort"], mode="turn",
                  session=session_id if first else None, resume=None if first else (session_id if claude else native),
-                 read_only=not claude and any("Write" in x or "Edit" in x for x in extra), images=images,
-                 writable=() if claude else fr.guard_roots(env or t.env()), extra=list(extra) if claude else (),
+                 read_only=not claude and read_only, images=images,
+                 writable=() if claude else fr.guard_roots(env or t.env()) + ([str(files)] if files else []),
+                 extra=list(extra) if claude else (),
                  guard=guard_settings() if claude else None, scratch=t.logs if hasattr(t, "logs") else None,
                  legacy={"blocks": json.dumps({"type": "user", "message": {"role": "user", "content": blocks}}) + "\n"}
                  if blocks else {}, untrusted=untrusted_code(t))
@@ -3823,13 +3847,13 @@ def plan_app(t, args):
             if replanning(t):
                 told = replan_told(t, told)
             code = run_turn(t, "plan", st["session_id"], told, False, stream, shown=words,
-                            attachments=attached)
+                            attachments=attached, files=main_chat_files(t))
         else:
             st["session_id"] = str(uuid.uuid4())
             t.save()
             stream = TurnStream(t, "plan", st["session_id"], real)
             code = run_turn(t, "plan", st["session_id"], plan_first_prompt(t) + "\n\n" + app_session_line("plan"), True,
-                            stream, shown=words or ticket or None, attachments=attached)
+                            stream, shown=words or ticket or None, attachments=attached, files=main_chat_files(t))
         if t.plan_hash() != before:
             emit(t, "plan_updated", message="plan.md changed")
             stream.flow("plan_updated", plan=plan_state_line(t))
@@ -7085,14 +7109,14 @@ def discuss_app(t, args, st, lines, left, fixes, words, notes):
                 raise FlowError("a discussion turn needs a message (--message)")
             stream = TurnStream(t, "discuss", st["session_id"], real)
             code = run_turn(t, "discuss", st["session_id"], message + "\n\n" + kept_notes_line(), False, stream,
-                            shown=words, attachments=attached)
+                            shown=words, attachments=attached, files=main_chat_files(t))
         else:
             st["session_id"] = str(uuid.uuid4())
             t.save()
             stream = TurnStream(t, "discuss", st["session_id"], real)
             first = lines + [kept_notes_line(), app_session_line("discuss")]
             code = run_turn(t, "discuss", st["session_id"], "\n\n".join(first), True, stream, shown=words or None,
-                            attachments=attached)
+                            attachments=attached, files=main_chat_files(t))
         points = notes_json(notes, "points") if notes.exists() else []
         stream.flow("result", points=len(points), open_findings=[f["key"] for f in open_findings(t)])
         return 0 if code == 0 else 1
@@ -7599,6 +7623,9 @@ def chats_lib():
 
 # What a chat that edits nothing is denied, as a finding thread is.
 EDITS_NOTHING = ["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit"]
+# A chat that edits nothing still writes its own folder of files (run_turn `files`): Claude keeps its file tools there,
+# the guard refusing them anywhere else (FLOW_EDIT_ONLY).
+CHAT_FILES_ONLY = ["--disallowedTools", "NotebookEdit"]
 CHAT_BUSY = "another chat on this change is working; try again when it finishes"
 
 
@@ -7794,7 +7821,8 @@ def chat_turn(t, cid, args):
         prompt = (words or ATTACHED_ONLY) + ("\n\n" + kept_notes_line() if powers == "edit" else "")
     before = t.diff_hash(fresh=True)
     code = run_turn(t, "chat", sid, prompt, first, stream, shown=words, label="chat-%s" % cid,
-                    extra=[] if powers == "edit" else EDITS_NOTHING, attachments=attached)
+                    extra=[] if powers == "edit" else EDITS_NOTHING, attachments=attached,
+                    files=fc.card_files(t.dir, cid))
     edited = t.diff_hash(fresh=True) != before
     if edited and powers not in ("edit", "busy"):
         stream.flow("warning", message="the code changed during this chat's turn; flow reviews such edits only in a "
@@ -17706,7 +17734,7 @@ def repo_chat_turn(r, args):
             r.update(lambda c: c.update(added=None))
     # A repository chat plans with the person: it runs on the model chosen for planning.
     code = run_turn(r, "chat", sid, prompt, first, stream, shown=words, label="plan-chat", extra=EDITS_NOTHING,
-                    attachments=attached, env=r.env())
+                    attachments=attached, env=r.env(), files=chats_lib().repo_files(WORK, r.id))
     r.update(lambda c: c.update(updated=now(), turns=int(c.get("turns") or 0) + 1))
     if code == 0:
         build = repo_chat_draft(r, "propose")
