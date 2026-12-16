@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  alsoReadItem, builtReadItems, choiceReadItem, databaseReadItem, inventoryReadItem, routeReadItem, underneathTextReadItem, type BuiltParts
+  alsoReadItem, builtReadItems, choiceReadItem, databaseReadItem, flowReadItem, flowsIntroReadItem, inventoryReadItem, routeReadItem, underneathTextReadItem,
+  type BuiltParts
 } from '@shared/builtread'
 import type { BuildChoice } from '@shared/built'
 import type { ContractCard, OtherChange, RouteChange, Underneath } from '@shared/behaviour'
@@ -110,6 +111,27 @@ describe('How it’s built read marks', () => {
     expect(builtReadItems(null, [], null)).toEqual([])
     const p = readProgress(items, { 'h:db': items[0].hash, 'h:choice:F1': items[5].hash })
     expect(p).toMatchObject({ total: 7, read: 2 })
+  })
+
+  it('reads each journey of How the parts fit together with its diagrams, and says when the diagram or its words changed', () => {
+    const diagram = (to: string) => ['Before:', '', '```mermaid', 'flowchart TD', `  A[Admin submits the form] --> B[${to}]`, '```'].join('\n')
+    const j = { id: 'J1', title: '1. Submitting the form: before and after', md: diagram('Sends the request'), statement: 'An empty name is refused.' }
+    const was = flowReadItem(j)
+    expect(was.key).toBe('h:flow:J1')
+    expect(was.seen?.rules).toEqual(['Before:'])
+    // The diagram alone changed: the row says so, without the diagram's source.
+    const redrawn = flowReadItem({ ...j, md: diagram('Shows "Name is required"') })
+    expect(redrawn.hash).not.toBe(was.hash)
+    expect(whatChanged(was.seen, redrawn.seen)).toEqual(['The diagram changed'])
+    expect(readState({ 'h:flow:J1': was.hash }, redrawn, { 'h:flow:J1': was.seen! })).toBe('changed')
+    // Its words changed around the same diagram.
+    const reworded = flowReadItem({ ...j, md: j.md.replace('Before:', 'Before this change:') })
+    expect(whatChanged(was.seen, reworded.seen)).toEqual(['Now: Before this change:', 'No longer: Before:'])
+    // A journey with no id is keyed by its title.
+    expect(flowReadItem({ ...j, id: null }).key).toMatch(/^h:flow:[0-9a-z]+$/)
+    expect(flowsIntroReadItem('  ')).toBeNull()
+    const items = builtReadItems(null, [choice()], null, { intro: 'The form talks to the API.', subs: [j, { ...j, id: 'J2', title: '2. Signing in' }] })
+    expect(items.map((i) => i.key)).toEqual(['h:choice:F1', 'h:flows', 'h:flow:J1', 'h:flow:J2'])
   })
 
   it('leaves decisions about the code out of what Decisions counts: they are read on How it’s built', () => {

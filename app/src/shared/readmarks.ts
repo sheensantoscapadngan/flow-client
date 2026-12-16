@@ -57,6 +57,8 @@ export interface ReadSeen {
   instead?: string | null
   /** Where a choice made while building is in the code (`path:line`). */
   code?: string[]
+  /** A short hash of the diagrams in a part of How the parts fit together: that one changed is all a line can say. */
+  diagram?: string | null
 }
 
 /** The engine keeps a mark's words within a few kilobytes: long text is cut. */
@@ -172,6 +174,7 @@ export function whatChanged(was: ReadSeen | undefined, now: ReadSeen | undefined
   if (!same(was.followed, now.followed) && now.followed) out.push(`Now ${now.followed === 'followed' ? 'followed in the code' : now.followed === 'broken' ? 'not followed in the code' : now.followed}`)
   if (!same(was.does, now.does) && (was.does || now.does)) out.push(was.does ? `What it does was ${quote(was.does)}` : 'Says what it does now')
   if (was.contract && now.contract && was.contract !== now.contract) out.push('Its request or response changed')
+  if (was.diagram && now.diagram && was.diagram !== now.diagram) out.push('The diagram changed')
   if (!same(was.instead, now.instead) && was.instead) out.push(`Rather than ${quote(was.instead)} then`)
   // Where a choice is in the code: a mark kept before Flow kept it has nothing to compare, so it says nothing.
   if (was.code && now.code && was.code.join(', ') !== now.code.join(', '))

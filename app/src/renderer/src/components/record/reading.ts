@@ -43,7 +43,7 @@ export function useCardReading(task: string, kind: 'build' | 'review', s: TaskSt
   const built = useMemo(() => {
     if (!w) return []
     const m = behaviourModel(w, null)
-    return builtReadItems(builtPartsOf(m), buildChoices(m.flows?.decisions, record), record)
+    return builtReadItems(builtPartsOf(m), buildChoices(m.flows?.decisions, record), record, m.flows)
   }, [w, record])
   const decisions = useMemo(() => (record ? decisionReadItems(record, hide) : []), [record, hide])
   const scenarios = s?.test?.scenarios

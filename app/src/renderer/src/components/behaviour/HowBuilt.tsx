@@ -9,8 +9,8 @@
 // Each row of What it touches and each choice can be marked read (design.md section 28), for progress only: the tab's
 // "N of M read" and its quiet count, never part of what is read before opening the PR or posting a review.
 import { useCallback, useMemo } from 'react'
-import { behaviourModel, behaviourRef, freshness, repoRef, underneathAnswer, type BehaviourModel, type ContractCard, type Underneath } from '../../../../shared/behaviour'
-import { builtPartsOf, builtReadItems, choiceKey, INVENTORY_KEY } from '../../../../shared/builtread'
+import { behaviourModel, behaviourRef, freshness, repoRef, underneathAnswer, type BehaviourModel, type ContractCard, type Flows, type Underneath } from '../../../../shared/behaviour'
+import { builtPartsOf, builtReadItems, choiceKey, flowKey, FLOWS_INTRO_KEY, INVENTORY_KEY } from '../../../../shared/builtread'
 import { buildChoices, deviationsOf, howItWorksPending, type BuildChoice, type Deviation, type HowItWorksPending } from '../../../../shared/built'
 import { displayText } from '../../../../shared/display'
 import { seamsOf, type Seam } from '../../../../shared/multi'
@@ -100,7 +100,7 @@ export function HowBuilt({ task, kind, s, session, record }: {
     ? <StaleMark s={s} written={fresh?.written ?? null} ended={ended} writing={update.writing} onUpdate={update.run} />
     : null
   // What can be marked read, in page order: only once something built is written, and never on a done card.
-  const reads = useMemo(() => (w && !ended ? builtReadItems(touches ? builtPartsOf(touches.m) : null, choices, record) : []), [w, ended, touches, choices, record])
+  const reads = useMemo(() => (w && !ended ? builtReadItems(touches ? builtPartsOf(touches.m) : null, choices, record, flows) : []), [w, ended, touches, choices, record, flows])
   const readsValue = useMemo((): BuiltReadsValue => ({ task, byKey: new Map(reads.map((i) => [i.key, i])) }), [task, reads])
   // Next unread opens What it touches first when a row in it is folded away.
   const reveal = useCallback(() => {
@@ -142,25 +142,40 @@ export function HowBuilt({ task, kind, s, session, record }: {
           )}
           {(flows?.intro || diagrams.length > 0) && (
             <Cluster title="How the parts fit together" testid="how-parts-fit">
-              {flows?.intro && (
-                <ShowRow label="How the parts touch" testid="flows-intro" attrs={{ 'data-part': 'How the parts touch' }}>
-                  <Md text={flows.intro} where="How the parts touch" />
-                </ShowRow>
-              )}
-              {diagrams.map((f, i) => {
-                const b = behaviourRef('flow', 'behaves', f.title, f.id)
-                return (
-                  <ShowRow key={f.id ?? i} label={displayText(f.title)} verb={/```mermaid/.test(f.md) ? 'Show diagram' : 'Show'} right={<Trailing b={b} />} attrs={rowAttrs(b)} testid="flow">
-                    <Md text={f.md} where={f.title} />
-                  </ShowRow>
-                )
-              })}
+              {flows?.intro && <FlowsIntro md={flows.intro} />}
+              {diagrams.map((f, i) => <Journey key={f.id ?? i} f={f} />)}
             </Cluster>
           )}
           <DetailsByArea task={task} w={w} />
         </div>
       </BuiltReads.Provider>
     </Shell>
+  )
+}
+
+/** How the parts touch, the words over the journeys: one row, read as a whole. */
+function FlowsIntro({ md }: { md: string }) {
+  const read = useBuiltRow(FLOWS_INTRO_KEY)
+  return (
+    <ShowRow label="How the parts touch" testid="flows-intro" right={read.mark} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
+      fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())}
+      attrs={{ 'data-part': 'How the parts touch', ...builtRowAttrs(read, 'show') }}>
+      <Md text={md} where="How the parts touch" />
+    </ShowRow>
+  )
+}
+
+/** One journey with its diagrams, before and after: marked read as a whole, and says when it changed since. */
+function Journey({ f }: { f: Flows['subs'][number] }) {
+  const b = behaviourRef('flow', 'behaves', f.title, f.id)
+  const read = useBuiltRow(flowKey(f))
+  return (
+    <ShowRow label={displayText(f.title)} verb={/```mermaid/.test(f.md) ? 'Show diagram' : 'Show'} testid="flow"
+      right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
+      fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())}
+      attrs={{ ...rowAttrs(b), ...builtRowAttrs(read, 'show') }}>
+      <Md text={f.md} where={f.title} />
+    </ShowRow>
   )
 }
 

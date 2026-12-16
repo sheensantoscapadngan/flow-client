@@ -2503,8 +2503,11 @@ says that). Evidence counts toward the gate too.
 method and path) its method and path, what it does, a short hash of its request and response, and its status chip
 (Proven, Not proven, …); a row of Also underneath (`h:also:<id>`) its area, name, kind and what it does; everything
 people and clients touch (`h:inventory`) each row's line; a choice made while building its words, what else was
-weighed, why, whether it is followed and where it is in the code. A choice the record holds as a decision keeps its
+weighed, why, whether it is followed and where it is in the code; How the parts fit together, its words over the
+journeys (`h:flows`) and each journey with its diagrams (`h:flow:<id>`, or its title), their words by line and their
+diagrams as a short hash. A choice the record holds as a decision keeps its
 mark under that decision (`d:<id>`). What changed reads "What it does was …", "Its request or response changed",
+"The diagram changed",
 "Rather than … then", "The code moved: a.js:83-89 → b.js:12-30", or what the database or the list says now and no
 longer. The tab has its own progress, Next unread, Show unread only and quiet count, but none of it is in the card's
 count of what is left, the Next panel's "Read through N more" or the question before opening the PR or posting: it

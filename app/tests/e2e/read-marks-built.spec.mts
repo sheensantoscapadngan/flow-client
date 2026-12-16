@@ -81,8 +81,8 @@ test('a build card: each row of What it touches and each choice is marked read, 
   await page.getByTestId('tab-built').click()
   await expect(bar()).toBeVisible()
   // Read before and changed since: the route says what it did then, the choice where its code was.
-  await expect(progress()).toHaveText('0 of 7 read · 2 changed')
-  await expect(unreadOn('built')).toHaveText('7')
+  await expect(progress()).toHaveText('0 of 10 read · 2 changed')
+  await expect(unreadOn('built')).toHaveText('10')
   await expect(row('h:route:P2')).toHaveAttribute('data-read', 'changed')
   await expect(row('h:route:P2').getByTestId('read-mark').first()).toHaveText('Mark read again')
   await expect(row('h:route:P2').getByTestId('read-changes')).toContainText('Changed since you read it:')
@@ -99,8 +99,8 @@ test('a build card: each row of What it touches and each choice is marked read, 
   await expect(route).toHaveAttribute('data-read-collapsed', '')
   await expect(route).not.toHaveAttribute('data-open', '')
   await expect(route.getByTestId('read-mark').first()).toHaveText('Read')
-  await expect(progress()).toHaveText('1 of 7 read · 2 changed')
-  await expect(unreadOn('built')).toHaveText('6')
+  await expect(progress()).toHaveText('1 of 10 read · 2 changed')
+  await expect(unreadOn('built')).toHaveText('9')
   // Opened again, it stays read; closed, it folds back.
   await route.getByTestId('show-row').first().click()
   await expect(route).not.toHaveAttribute('data-read-collapsed', '')
@@ -131,8 +131,8 @@ test('a build card: each row of What it touches and each choice is marked read, 
   await expect(row('h:route:P2')).toHaveAttribute('data-read', 'read')
   await expect(row('h:route:P2').getByTestId('read-changes')).toHaveCount(0)
   await expect(route).toHaveAttribute('data-read-collapsed', '')
-  await expect(progress()).toHaveText('5 of 7 read · 1 changed')
-  await expect(unreadOn('built')).toHaveText('2')
+  await expect(progress()).toHaveText('5 of 10 read · 1 changed')
+  await expect(unreadOn('built')).toHaveText('5')
 
   // Next unread goes to what is left, in page order; `n` to the one after.
   await bar().getByTestId('next-unread').click()
@@ -143,6 +143,21 @@ test('a build card: each row of What it touches and each choice is marked read, 
   await page.waitForTimeout(1700)
   await page.evaluate(() => (document.querySelector('.content')!.scrollTop = 0))
   await shoot('read-marks-built')
+
+  // How the parts fit together: each journey, its diagrams with it, is marked read and folds to its line.
+  const journey = page.locator('[data-testid=flow][data-read-key]').first()
+  const jkey = (await journey.getAttribute('data-read-key'))!
+  expect(jkey).toMatch(/^h:flow:/)
+  await journey.getByTestId('show-row').first().click()
+  await expect(journey).toHaveAttribute('data-open', '')
+  await check(jkey)
+  await expect(row(jkey)).toHaveAttribute('data-read', 'read')
+  await expect(row(jkey)).not.toHaveAttribute('data-open', '')
+  await expect(progress()).toHaveText('6 of 10 read · 1 changed')
+  // A journey without a diagram (its words only) is read the same way.
+  const words = page.locator('[data-testid=flow][data-read-key]').nth(2)
+  await check((await words.getAttribute('data-read-key'))!)
+  await expect(progress()).toHaveText('7 of 10 read · 1 changed')
 
   // Show unread only: what is read leaves the tab until it is turned off.
   await bar().getByTestId('unread-only').getByRole('checkbox').check()

@@ -3,7 +3,7 @@
 // marked read, as on Behaviour, Decisions and Evidence, so a later round shows only what changed in how it is built.
 // For progress only: the tab's "N of M read" and its quiet count; these never hold up opening the PR or posting a
 // review. Each item hashes what the person reads on it and keeps it in words, so a changed one can say what changed.
-import { behaviourRef, type BehaviourModel, type InventoryRow, type OtherChange, type RouteChange, type Underneath } from './behaviour'
+import { behaviourRef, type BehaviourModel, type Flows, type InventoryRow, type OtherChange, type RouteChange, type Underneath } from './behaviour'
 import type { BuildChoice } from './built'
 import { chipsFor, followedOf, type CardRecord } from './record'
 import { contentHash, type ReadItem } from './readmarks'
@@ -47,6 +47,7 @@ export function underneathTextReadItem(md: string): ReadItem {
 export const DB_KEY = 'h:db'
 export const UNDERNEATH_KEY = 'h:underneath'
 export const INVENTORY_KEY = 'h:inventory'
+export const FLOWS_INTRO_KEY = 'h:flows'
 
 /** A route's key: its id where the walkthrough gives one, else its method and path. */
 const routeId = (r: RouteChange) => r.id || [r.method, r.path].filter(Boolean).join(' ')
@@ -104,6 +105,35 @@ export function choiceReadItem(c: BuildChoice, record: Pick<CardRecord, 'evidenc
   }
 }
 
+type Journey = Flows['subs'][number]
+/** A journey's key: D2's id (J1…) where the walkthrough gives one, else its title. */
+export const flowKey = (f: Journey) => `h:flow:${f.id || contentHash([f.title])}`
+
+/** A part's words and its diagrams apart: the prose by line, and the diagrams (```mermaid blocks) as one hash, since
+ * a diagram's source is no line to show a person. */
+function prose(md: string): { lines: string[]; diagram: string | null } {
+  const blocks = md.match(/```mermaid[\s\S]*?(?:```|$)/g) ?? []
+  const lines = md.replace(/```mermaid[\s\S]*?(?:```|$)/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean)
+  return { lines: lines.map((l) => cut(l, 200)!).slice(0, LINES), diagram: blocks.length ? contentHash(blocks.map((b) => b.trim())) : null }
+}
+
+/** One journey of How the parts fit together ("Submitting the form: before and after"): its words and its diagrams. */
+export function flowReadItem(f: Journey): ReadItem {
+  const key = flowKey(f)
+  const { lines, diagram } = prose(f.md)
+  return { key, tab: 'built', id: key, title: f.title, hash: contentHash(['flow', f.title, f.statement ?? null, f.md.trim()]),
+    seen: { words: cut(f.title) ?? '', does: cut(f.statement ?? null), rules: lines, diagram } }
+}
+
+/** How the parts touch, the words over the journeys, read as one. */
+export function flowsIntroReadItem(md: string): ReadItem | null {
+  if (!md.trim()) return null
+  const { lines, diagram } = prose(md)
+  const title = 'How the parts touch'
+  return { key: FLOWS_INTRO_KEY, tab: 'built', id: FLOWS_INTRO_KEY, title, hash: contentHash(['flows', md.trim()]),
+    seen: { words: title, rules: lines, diagram } }
+}
+
 /** What How it's built reads from the walkthrough: what it touches underneath, and everything people and clients touch. */
 export interface BuiltParts {
   u: Underneath | null
@@ -118,8 +148,10 @@ export function builtPartsOf(m: Pick<BehaviourModel, 'underneath' | 'rules' | 's
 }
 
 /** The tab's read items in page order: the database (or the part as written), each route, each other change, the
- * list of everything people and clients touch, then each choice made while building. */
-export function builtReadItems(parts: BuiltParts | null, choices: BuildChoice[], record: CardRecord | null): ReadItem[] {
+ * list of everything people and clients touch, each choice made while building, then How the parts fit together (its
+ * words over the journeys, then each journey with its diagrams). */
+export function builtReadItems(parts: BuiltParts | null, choices: BuildChoice[], record: CardRecord | null,
+  flows: Pick<Flows, 'intro' | 'subs'> | null = null): ReadItem[] {
   const out: ReadItem[] = []
   const u = parts?.u ?? null
   if (u?.md) out.push(underneathTextReadItem(u.md))
@@ -131,6 +163,9 @@ export function builtReadItems(parts: BuiltParts | null, choices: BuildChoice[],
   const inv = parts ? inventoryReadItem(parts.inventory, parts.intro, parts.other) : null
   if (inv) out.push(inv)
   out.push(...choices.map((c) => choiceReadItem(c, record)))
+  const intro = flows ? flowsIntroReadItem(flows.intro) : null
+  if (intro) out.push(intro)
+  out.push(...(flows?.subs ?? []).map(flowReadItem))
   // A key twice (two routes with neither id nor path apart) is read once.
   const seen = new Set<string>()
   return out.filter((i) => !seen.has(i.key) && Boolean(seen.add(i.key)))
