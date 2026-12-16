@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { GITHUB_DEVICE, parseLogin, setupState, SIGN_IN_STATUS, signedIn, stripAnsi, type SetupLine, type SetupProbe, type SetupState, type SetupStepId } from '../shared/setup'
 import type { DoctorAction, DoctorItem } from '../shared/types'
 import { terminalCheckout } from './engine'
-import { loginEnv } from './flow'
+import { installedBins, loginEnv } from './flow'
 import { forgetDoctor, localDoctor } from './doctor'
 
 export interface SetupInput {
@@ -97,7 +97,7 @@ export class SetupRunner {
   private async env(extra: NodeJS.ProcessEnv = {}): Promise<NodeJS.ProcessEnv> {
     const env = await loginEnv()
     // Homebrew may have just arrived: its bin is on PATH for every later step (tests keep only their stand-ins).
-    const more = process.env.FLOW_APP_INHERIT_ENV === '1' ? [join(home(), 'bin')] : ['/opt/homebrew/bin', '/usr/local/bin', join(home(), 'bin')]
+    const more = installedBins(home())
     const path = [env.PATH, ...more].filter(Boolean).join(':')
     return { ...env, PATH: path, NONINTERACTIVE: '1', SUDO_ASKPASS: this.opts.askpass, GH_PROMPT_DISABLED: '1', ...extra }
   }
@@ -162,7 +162,7 @@ export class SetupRunner {
   }
 
   /** This Mac's doctor, shared with This Mac's page and kept half a minute (doctor.ts); `fresh` runs it now. */
-  private async doctor(checkout: string, fresh: boolean): Promise<{ items: DoctorItem[] | null; error: string | null }> {
+  protected async doctor(checkout: string, fresh: boolean): Promise<{ items: DoctorItem[] | null; error: string | null }> {
     const ran = await localDoctor(checkout, fresh)
     const r = { code: ran.code, out: ran.stdout + ran.stderr }
     try {
@@ -416,9 +416,10 @@ export class SetupRunner {
 
 const SIGN_IN_NAME = { github: 'GitHub', codex: 'Codex', claude: 'Claude' } as const
 
-/** The askpass helper's path: shipped beside the app, executable. */
-export function askpassPath(appPath: string, resourcesPath: string, packaged: boolean): string {
-  const p = packaged ? join(resourcesPath, 'askpass.sh') : join(appPath, 'resources', 'askpass.sh')
+/** The askpass helper's path (macOS's dialog, or the Linux desktop's): shipped beside the app, executable. */
+export function askpassPath(appPath: string, resourcesPath: string, packaged: boolean, platform: string = process.platform): string {
+  const name = platform === 'darwin' ? 'askpass.sh' : 'askpass-linux.sh'
+  const p = packaged ? join(resourcesPath, name) : join(appPath, 'resources', name)
   try {
     if ((statSync(p).mode & 0o111) === 0) chmodSync(p, 0o755)
   } catch {

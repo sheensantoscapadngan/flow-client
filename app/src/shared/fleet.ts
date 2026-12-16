@@ -5,6 +5,7 @@ import { gb, machineAction, machineState, type Capacity, type MachineEntry } fro
 import { need } from './health'
 import { active } from './progress'
 import type { DoctorItem, TaskSummary } from './types'
+import { THIS_MACHINE } from './platform'
 
 /** This Mac's id, as the machine registry names it. */
 export const LOCAL = 'local'
@@ -122,11 +123,11 @@ export interface MachineOption {
  * list doesn't (one forgotten while its cards still run there), each with how many of the board's cards run on it.
  */
 export function boardMachines(tasks: readonly TaskSummary[], list: readonly MachineEntry[]): MachineOption[] {
-  const known: Named[] = list.some((m) => m.this) ? [...list] : [{ id: LOCAL, host: null, name: 'This Mac', this: true }, ...list]
+  const known: Named[] = list.some((m) => m.this) ? [...list] : [{ id: LOCAL, host: null, name: THIS_MACHINE, this: true }, ...list]
   const named = [...new Set(tasks.map((t) => t.machine).filter((x): x is string => Boolean(x)))]
   for (const n of named) if (!known.some((m) => runsOn({ machine: n }, m))) known.push({ id: n, host: n, name: n, this: false })
   const sorted = [...known.filter((m) => m.this), ...known.filter((m) => !m.this)]
-  return sorted.map((m) => ({ id: m.id, name: m.this ? 'This Mac' : m.name || m.host || m.id, this: m.this, count: tasks.filter((t) => runsOn(t, m)).length }))
+  return sorted.map((m) => ({ id: m.id, name: m.this ? THIS_MACHINE : m.name || m.host || m.id, this: m.this, count: tasks.filter((t) => runsOn(t, m)).length }))
 }
 
 /** The board's cards on one machine (by its id), or all of them. */

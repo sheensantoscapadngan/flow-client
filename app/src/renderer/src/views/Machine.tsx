@@ -28,6 +28,7 @@ import { RepairButton } from '../components/Repair'
 import { ModelsSection } from '../components/Models'
 import { openSettings } from './settings-open'
 import { runStep, SetupChecklist, SetupProgress, SignIn, signInStep } from './Setup'
+import { THIS_MACHINE, thisMachine } from '../os'
 
 /** Which Flow the app runs: the one it came with (by its commit), or a developer's checkout. */
 function engineLine(info: MachineInfo): string {
@@ -105,7 +106,7 @@ export function Machine({ id, info, setup, setupDone, tasks, onChange, onSetupDo
   return (
     <Page narrow data-testid="machine" data-page={id ?? 'list'}>
       {/* Repair with Claude opens here, over the page (InlineAsk). */}
-      <InlineAsk task={null} kind="build" session="discuss" place={remote ? machineName(remote) : local ? 'This Mac' : 'Machines'}>
+      <InlineAsk task={null} kind="build" session="discuss" place={remote ? machineName(remote) : local ? THIS_MACHINE : 'Machines'}>
       {!id ? (
         <>
           <PageHeader title="Machines">
@@ -118,7 +119,7 @@ export function Machine({ id, info, setup, setupDone, tasks, onChange, onSetupDo
             localAction={!setupDone && setup ? (
               <Button variant="outline" size="sm" onClick={() => onOpenMachine(LOCAL)} data-testid="machine-setup-local">Set up</Button>
             ) : localFails.length > 0 && (
-              <RepairButton machine={null} where="This Mac" onEnded={() => void flow().machine(true).then(onChange)}
+              <RepairButton machine={null} where={THIS_MACHINE} onEnded={() => void flow().machine(true).then(onChange)}
                 problems={`To fix: ${localFails.map((d) => describe(d).title).join(', ')}`} />
             )} />
           {!others && (machines?.length ?? 0) > 0 && <NoOtherMachines onAdd={() => setSettingUp(null)} />}
@@ -135,12 +136,12 @@ export function Machine({ id, info, setup, setupDone, tasks, onChange, onSetupDo
       ) : (
         <>
           {/* The page has its own heading (the head below), so the top bar's title is only where you are. */}
-          <PageHeader title={checklist && !state.done ? 'Set up this Mac' : 'This Mac'} crumb={!checklist && !loading} back={{ label: 'Machines', onClick: toList }}>
+          <PageHeader title={checklist && !state.done ? `Set up ${thisMachine}` : THIS_MACHINE} crumb={!checklist && !loading} back={{ label: 'Machines', onClick: toList }}>
             {!checklist && localFails.length > 0 && (
-              <RepairButton machine={null} where="This Mac" onEnded={() => void flow().machine(true).then(onChange)}
+              <RepairButton machine={null} where={THIS_MACHINE} onEnded={() => void flow().machine(true).then(onChange)}
                 problems={`To fix: ${localFails.map((d) => describe(d).title).join(', ')}`} />
             )}
-            <MoreMenu label="More for This Mac"
+            <MoreMenu label={`More for ${THIS_MACHINE}`}
               items={[{ label: busy ? 'Checking…' : 'Check again', onSelect: () => void (!busy && check()), testid: 'machine-retry' }]} />
           </PageHeader>
           {loading ? (
@@ -157,7 +158,7 @@ export function Machine({ id, info, setup, setupDone, tasks, onChange, onSetupDo
               <ThisMacHead info={info} entry={localEntry} busy={busy} />
               <Checks info={info} onChange={onChange} signIn={setup} />
               {/* A tool chosen for a role but not here yet: This Mac's setup (its checklist) asks for it. */}
-              <ModelsSection machine={null} where="This Mac" toolsOnly onSettings={openSettings} onSetUp={setup ? () => void refresh(true) : undefined} />
+              <ModelsSection machine={null} where={THIS_MACHINE} toolsOnly onSettings={openSettings} onSetUp={setup ? () => void refresh(true) : undefined} />
               <RunningHere work={workOn(localEntry ?? THIS_MAC, tasks)} capacity={localEntry?.capacity} onOpenCard={onOpenCard} />
             </>
           )}
@@ -184,14 +185,14 @@ function ThisMacHead({ info, entry, busy }: { info: MachineInfo; entry: MachineE
   const doctor = shownChecks(info)
   const status: { words: string; tone: HealthTone | 'neutral' } = busy ? { words: 'Checking…', tone: 'neutral' }
     : doctor.length ? summary(doctor)
-    : { words: info.source === 'fixtures' ? 'Demo data. Nothing here is checked.' : info.source === 'none' && info.note ? info.note : 'Flow could not check this Mac.', tone: 'neutral' }
+    : { words: info.source === 'fixtures' ? 'Demo data. Nothing here is checked.' : info.source === 'none' && info.note ? info.note : `Flow could not check ${thisMachine}.`, tone: 'neutral' }
   const engine = (info.engine || info.source !== 'fixtures') ? <Engine info={info} /> : null
-  return <MachineHead local name="This Mac" tone={status.tone} status={status.words} statusTestid="machine-summary" facts={[...machineFacts(entry), engine]} />
+  return <MachineHead local name={THIS_MACHINE} tone={status.tone} status={status.words} statusTestid="machine-summary" facts={[...machineFacts(entry), engine]} />
 }
 
 function Skeleton() {
   return (
-    <div className="flex flex-col gap-3" aria-busy="true" aria-label="Looking at this Mac">
+    <div className="flex flex-col gap-3" aria-busy="true" aria-label={`Looking at ${thisMachine}`}>
       <div className="mb-3 flex items-center gap-3.5">
         <div className="size-11 animate-pulse rounded-[10px] bg-surface-2" />
         <div className="flex flex-col gap-2">

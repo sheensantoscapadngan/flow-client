@@ -22,14 +22,15 @@ export const CHECK_EVERY_MS = 4 * 3600_000
  * Why this copy does not update itself, or null when it does: only a packaged app signed with a Developer ID can take
  * a signed update (Squirrel.Mac checks the new app is signed by the same team). Development builds, unsigned packages
  * and test runs (their own user data) never check, unless a test names a feed (`feed`, test builds only) or asks for
- * a stand-in (`fake`, never in a packaged app).
+ * a stand-in (`fake`, never in a packaged app). On Linux `signed` means it runs as an AppImage, the one Linux package
+ * that replaces itself; a .deb or .rpm is updated the way it was installed.
  */
-export function updatesOff(o: { packaged: boolean; signed: boolean; feed?: string; fake?: string; env: NodeJS.ProcessEnv }): string | null {
+export function updatesOff(o: { packaged: boolean; signed: boolean; feed?: string; fake?: string; env: NodeJS.ProcessEnv; os?: 'mac' | 'linux' }): string | null {
   if (o.fake && !o.packaged) return null
   if (o.feed) return null
   if (!o.packaged) return 'a development build'
   if (o.env.FLOW_APP_USER_DATA || o.env.FLOW_APP_DEMO === '1' || o.env.FLOW_APP_DATA === 'fixtures') return 'a test run'
-  if (!o.signed) return 'not signed with a Developer ID'
+  if (!o.signed) return o.os === 'linux' ? 'installed from a package: update it with your package manager' : 'not signed with a Developer ID'
   return null
 }
 

@@ -488,7 +488,7 @@ test('Record a decision closes the chat and keeps the quote; it shows in Decisio
   // Nothing settled in the chat yet: the decision in the person's own words, which flow structures to confirm.
   // No standing button under the chat: on demand, Record a decision is in ⌘K.
   await expect(page.getByTestId('record-decision-open')).toBeHidden()
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await page.getByTestId('palette-item').filter({ hasText: 'Record a decision' }).click()
   await page.getByTestId('record-say').fill('Only the admin who asked gets the export email, because other admins did not ask for the data')
   await page.getByTestId('record-say-submit').click()

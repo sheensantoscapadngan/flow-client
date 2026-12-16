@@ -225,7 +225,7 @@ def place_test():
     check([m["id"] for m in p["machines"][:2]] == ["inference-a", "inference-b"] and by["inference-a"]["warm"]
           and by["inference-a"]["score"] == 40 + fm.WARM_BONUS and by["inference-b"]["score"] == 50,
           "the eligible machines with room come first, best first")
-    check(by["local"]["why_not"] == "flow doctor fails on this Mac: docker"
+    check(by["local"]["why_not"] == "flow doctor fails on %s: docker" % fm.HERE
           and by["inference-d"]["why_not"] == "not reachable: no route",
           "each machine that cannot run it says why: doctor, reachability")
     check(by["inference-c"]["eligible"] and by["inference-c"]["room"] and by["inference-c"]["why_not"] is None
@@ -306,8 +306,8 @@ def place_test():
     check(fm.card_repos({"repo": "/src/app", "notes": "x"}, origin) == (["acme/app"], None, ["acme/app"])
           and fm.card_repos({"repos": ["/src/app", "acme/web"]}, origin) == (["acme/app", "acme/web"], None, ["acme/app"])
           and fm.card_repos({"repo": "/src/lone"}, origin)[1] == "/src/lone is a checkout with no GitHub origin, so "
-          "only this Mac has it" and fm.card_repos({"github": "acme/app", "attachments": ["a1"]}, origin)[1]
-          == "the card's attachments are on this Mac", "a card's repositories, and what keeps it on this Mac")
+          "only %s has it" % fm.HERE and fm.card_repos({"github": "acme/app", "attachments": ["a1"]}, origin)[1]
+          == "the card's attachments are on %s" % fm.HERE, "a card's repositories, and what keeps it on this Mac")
     check(fm.for_remote({"repo": "/src/app", "base": "main", "notes": "x", "machine": "auto"}, origin)
           == {"github": "acme/app", "base": "main", "notes": "x"}
           and fm.for_remote({"repos": [{"repo": "/src/app", "base": "dev"}, "acme/web"]}, origin)

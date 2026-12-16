@@ -15,6 +15,7 @@ import re
 import secrets
 import signal
 import subprocess
+import shutil
 import sys
 import tempfile
 import threading
@@ -215,6 +216,9 @@ def gone_within(holders, wait):
             return left
         time.sleep(0.1)
 
+
+# Google Chrome and Chromium on Linux, by the names their packages put on PATH.
+LINUX_CHROMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
 
 class ApiError(Exception):
     def __init__(self, code, message, reason=None, source=None):
@@ -2141,10 +2145,11 @@ class Api:
             raise ApiError(500, "flow dismiss printed no JSON: %s" % r.stdout[-300:])
 
     # The person's read marks on a card (the app's "Mark read", like GitHub's Viewed): item key to a short hash of what
-    # they read, so a mark stops holding once the item changes. Kept in a folder of the task's own, which the status
+    # they read, so a mark stops holding once the item changes. Keys: b: a behaviour, d: a decision, e: evidence, h: a
+    # row of How it's built (read for progress only). Kept in a folder of the task's own, which the status
     # stamp does not read (a mark never rebuilds the status) and Done keeps.
     READ_MAX = 2000
-    READ_KEY = re.compile(r"^[bde]:[^\x00-\x1f]{1,300}$")
+    READ_KEY = re.compile(r"^[bdeh]:[^\x00-\x1f]{1,300}$")
     READ_HASH = re.compile(r"^[0-9a-f]{1,32}$")
 
     # With each mark, what the person saw on the item in words (the app's ReadSeen), so a row that changed since can
@@ -2177,7 +2182,7 @@ class Api:
         as GET does."""
         key, digest, seen = (body or {}).get("key"), (body or {}).get("hash"), (body or {}).get("seen")
         if not isinstance(key, str) or not self.READ_KEY.match(key):
-            raise ApiError(400, "a read mark is {key: b:<id>|d:<id>|e:<id>, hash}")
+            raise ApiError(400, "a read mark is {key: b:<id>|d:<id>|e:<id>|h:<id>, hash}")
         if digest is not None and (not isinstance(digest, str) or not self.READ_HASH.match(digest)):
             raise ApiError(400, "a read mark's hash is up to 32 hex digits, or null to unmark")
         if seen is not None and (not isinstance(seen, dict) or len(json.dumps(seen)) > self.READ_SEEN_MAX):
@@ -3549,6 +3554,12 @@ class Api:
             exe = os.path.join(app, "Google Chrome.app", "Contents", "MacOS", "Google Chrome")
             if os.access(exe, os.X_OK):
                 return exe
+        if sys.platform != "darwin":
+            # Linux: Google Chrome or Chromium from the system's packages.
+            for name in LINUX_CHROMES:
+                exe = shutil.which(name)
+                if exe:
+                    return exe
         found = []
         for pattern in ("chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
                         "chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",

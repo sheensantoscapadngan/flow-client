@@ -101,7 +101,7 @@ export function duration(seconds: number): string {
 
 // What each command is, in the card's words.
 const COMMANDS: Record<string, string> = {
-  plan: 'Planning', run: 'Building', test: 'Testing', finish: 'Final checks', doc: 'Writing the walkthrough',
+  plan: 'Planning', run: 'Building', test: 'Testing', finish: 'Final checks', doc: 'Updating Behaviour and How it’s built',
   review: 'Reviewing', 'stack-init': 'Setting up how it runs', 'stack-up': 'Starting it', app: 'Starting it', 'review-start': 'Starting the review', 'machine-add': 'Adding the machine',
   'machine-update': 'Updating Flow', glance: 'Reading the PR', address: 'Working through the review', tests: 'Writing test scenarios', fix: 'Making the fixes',
   'draft-comments': 'Drafting comments', 'update-base': 'Bringing in the base branch'
@@ -109,6 +109,12 @@ const COMMANDS: Record<string, string> = {
 export const commandWords = (command: string) => COMMANDS[command] ?? command.replace(/[-_]/g, ' ').replace(/^./, (c) => c.toUpperCase())
 
 const lower = (s: string) => s.replace(/^./, (c) => c.toLowerCase())
+
+// A step the engine names by its own file, which the person never sees: what it does (Behaviour and How it's built
+// show what it writes).
+const STEP_LABELS: Record<string, string> = { 'Write the walkthrough': 'Write it up' }
+/** A step's label in the card's words. */
+export const stepLabel = (label: string) => STEP_LABELS[label] ?? label
 
 /** The time part: "about 4 min left", "longer than usual", or, stalled or stopped, what happened. */
 export function whenWords(w: Working, now = Date.now()): string {
@@ -126,14 +132,14 @@ export const countWords = (c: NonNullable<Working['count']>) => (c.unit === 'per
 /** One line: "Final checks · 2 of 3: checking what changed (6 of 10 reviews) · about 4 min left". */
 export function progressLine(w: Working, now = Date.now(), named = true): string {
   const count = w.count ? ` (${countWords(w.count)})` : ''
-  const step = w.of > 1 ? `${w.step} of ${w.of}: ${lower(w.label)}` : lower(w.label)
+  const step = w.of > 1 ? `${w.step} of ${w.of}: ${lower(stepLabel(w.label))}` : lower(stepLabel(w.label))
   // `named`: false under a sentence that already says what is running ("Building. Nothing needed from you.").
   return [named ? commandWords(w.command) : '', `${named ? step : step.replace(/^./, (c) => c.toUpperCase())}${count}`, whenWords(w, now)].filter(Boolean).join(' · ')
 }
 
 /** The steps with their state and how long each took: a done one in full, the current one so far. */
 export function stepList(w: Working, now = Date.now()): { label: string; state: 'done' | 'current' | 'next'; took: number | null }[] {
-  const labels = w.steps.length === w.of ? w.steps : Array.from({ length: w.of }, (_, i) => (i === w.step - 1 ? w.label : `Step ${i + 1}`))
+  const labels = (w.steps.length === w.of ? w.steps : Array.from({ length: w.of }, (_, i) => (i === w.step - 1 ? w.label : `Step ${i + 1}`))).map(stepLabel)
   return labels.map((label, i) => {
     const state = i < w.step - 1 || w.state === 'done' ? 'done' : i === w.step - 1 ? 'current' : 'next'
     return { label, state, took: state === 'current' ? timing(w, now).took : state === 'done' ? (w.took[i] ?? null) : null }

@@ -217,7 +217,7 @@ for (const theme of ['light', 'dark'] as const) {
     await page.getByTestId('try-it-header').click()
     await expect(page.getByTestId('browser-pane')).toBeVisible()
     // ⌘B, as Try it pressed again, closes it.
-    await page.keyboard.press('Meta+b')
+    await page.keyboard.press('ControlOrMeta+b')
     await expect(page.getByTestId('browser-split')).toHaveCount(0)
     // Opened, everything is there. File names only in Details by area, on Evidence.
     await openAll(view)

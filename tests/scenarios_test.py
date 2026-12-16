@@ -90,6 +90,31 @@ def unit_test():
     check(fs.counted(progress, ["T1", "H2", "T3"]) == (2, 3, "scenarios") and fs.counted(progress, []) is None
           and fs.counted(progress, ["T1"], since=time.time() + 60) == (0, 1, "scenarios"),
           "the count for the pass's progress line: the ones it must report that have a result, none from an older file")
+    # A pass writes its lines in many shapes; each one missed is a scenario that looks still running, and the count
+    # stops short ("9 of 12") while the pass goes on. Twelve scenarios: nine as the skill asks, three otherwise.
+    twelve = ["T%d" % i for i in range(1, 13)]
+    shapes = "".join("- T%d: pass, the export of /orders/%d works\n" % (i, 40 + i) for i in range(1, 10)) + \
+        "10. T10: passed, the CSV has a header row\n### T11: Export as CSV for shop\n\n**Result:** FAILED\n" + \
+        "| T12 | Large export for acme | ✅ |\n"
+    open(progress, "w").write(shapes)
+    check(fs.counted(progress, twelve) == (12, 12, "scenarios")
+          and fs.progress(progress)["T10"] == "pass" and fs.progress(progress)["T11"] == "fail"
+          and fs.progress(progress)["T12"] == "pass",
+          "two-digit scenarios count whatever shape their line takes: numbered, a heading with its result below, a table")
+    each = {
+        "1. T1: pass": "pass", "### T1 — fail": "fail", "- [x] T1: pass": "pass", "| T1 | Export | needs you |": "needs-you",
+        "- ✅ T1 Export members": "pass", "- ❌ T1 Export members": "fail", "- `T1`: untestable": "untestable",
+        "- Scenario T1: Passed": "pass", "- **T1:** FAILED, refused": "fail", "\x1b[32m✓\x1b[0m T1 export": "pass",
+        "- T1: running\r- T1: pass": "pass", "- T1: fail, it passes nothing": "fail",
+        "- T1: an empty name fails validation → pass": "pass", "### T1 Export\nStatus: not testable": "untestable",
+        "- T1+1: pass": "pass", "- T1+1: fail\n- T1: pass": "pass",
+    }
+    wrong = {line: fs.progress_of(line).get("T1") for line, want in each.items() if fs.progress_of(line).get("T1") != want}
+    check(not wrong, "each shape of a result line gives its scenario's result%s" % ("" if not wrong else ": %r" % wrong))
+    unsaid = ["| ID | Scenario | Result |", "Set up acme with tester@example.com.",
+              "### T1 Export\nThe form fails when the name is empty.\n### Setup\nResult: pass", "- T1: started"]
+    check(all("T1" not in fs.progress_of(t) for t in unsaid),
+          "a table's header, a setup note, a result word in a sentence, or one under another heading gives none")
     import flowprogress as fp
     fp.TICK_S = 3600  # poked by hand
     events, stages = [], {"test": {"status": "running"}}

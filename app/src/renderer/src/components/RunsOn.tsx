@@ -9,6 +9,7 @@ import { flow } from '../api'
 import { cn } from '../ui/cn'
 import { useHasOtherMachines } from './Machines'
 import { useMenu } from '../ui/menu'
+import { THIS_MACHINE } from '../os'
 
 export function RunsOn({ repos, value, onChange }: { repos: string[]; value: string; onChange: (m: string) => void }) {
   const others = useHasOtherMachines()
@@ -38,7 +39,7 @@ export function RunsOn({ repos, value, onChange }: { repos: string[]; value: str
         <div role="menu" className="w-[440px] max-w-[calc(100vw-80px)] rounded-lg border border-border bg-surface-raised p-1" data-testid="runs-on-menu">
           <Item on={value === 'auto'} title="Auto" line={autoLine} onPick={() => pick('auto')} testid="runs-on-auto" />
           {(placement?.machines ?? []).map((m) => (
-            <Item key={m.id} on={value === m.id} title={m.this ? 'This Mac' : m.name} disabled={!m.eligible}
+            <Item key={m.id} on={value === m.id} title={m.this ? THIS_MACHINE : m.name} disabled={!m.eligible}
               line={placeLine(m)} onPick={() => pick(m.id)} testid="runs-on-machine" id={m.id} />
           ))}
         </div>

@@ -410,6 +410,16 @@ the app are Apple's own (the Command Line Tools installer, the admin password di
 
 Another machine sets itself up from the same definition, over SSH (section 13).
 
+**On Linux** the app sets up the computer it runs on as it does another Linux machine, in its own words: **Set up
+this computer**. Step 0 is the system's own packages (git, python3, curl and the rest, from apt or dnf:
+`setup-machine.sh --only packages`), named and counted ("Installs ffmpeg."), or, on a system Flow cannot set up, one
+line saying why. Tools come from `setup-machine.sh`'s Linux steps (no Homebrew); containers are Docker Engine,
+installed and started with systemd, and the person joins the docker group, with the socket's access list letting
+them in until their next login. sudo asks through the desktop's own password dialog (`resources/askpass-linux.sh`:
+zenity, kdialog or an ssh-askpass), so the password goes from the dialog to sudo and never through the app. Without a
+terminal sudo keeps no time stamp between commands, so a step that runs several asks more than once. Everywhere the
+app says "This Mac" it says "This computer", "Terminal" becomes "a terminal", and ⌘ becomes Ctrl (shared/platform.ts).
+
 ### Order (each step can be skipped once green; the app re-runs doctor after each)
 
 | # | Step | How the app does it |
@@ -1439,6 +1449,19 @@ screen. Where it conflicts with an earlier section, it wins.
     year too in another year; shared/when.ts), in one right-aligned column as wide as the widest time so the rows
     line up; a step's length sits before it, quieter ("took 10 min"). A stage's heading says when it began, "Discussion
     · Dec 13, 6:10 PM", with the whole date and how long ago in its tooltip.
+    **Activity is a history of outcomes** (2026-12-16; `activity` and `activityGroups` in shared/logic.ts): one row
+    per thing that happened, said as how it went. A long command shows where it is while it runs ("Final checks · 2 of
+    3: check what changed"), then merges into the rows that say how it went ("Tested 1 case again: 1 passed · took 2
+    min"), never "· 3 steps" beside them; one that left no such row says what it did. Rows use the words of the tabs,
+    not Flow's: the walkthrough is "Updated Behaviour and How it's built", a test case goes by its title, and a
+    discussion's end says what came of it ("Checked what the chat changed: nothing to fix", "The chat changed no
+    code"). What the person did starts with "You" ("You approved the plan", "You reopened the plan to change it").
+    Work Flow does by itself that leaves nothing to read here (the write-up kept up to date, a run under a second
+    that changed nothing, a plan reopened and kept as it was) folds into one quiet line per stage group, "Flow kept
+    Behaviour up to date 3 times · Show", which opens in place; a failure or a stop never folds. A row links to where
+    its thing lives: the plan ("Read the plan"), Decisions (the plan's questions, the plan review, the findings;
+    Findings on a review), the tests in Evidence, the write-up in Behaviour. A stage shows once, as its end; its start
+    only while it runs. The stage headings stay.
   - Over the chat the Next panel is compact (no notes; the tabs carry the counts), so the chat keeps the room. The plan
     document stays one click away ("Read the plan" in `⋯`). Its content already lives in Behaviour (intended) and Decisions (open).
   - Review cards: **Chat**, then **Behaviour, Decisions** (triage is deciding on findings, so it lives here, alongside discuss
@@ -1535,7 +1558,7 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   view says so plainly and offers to set it up; a library suite turns each added case into a small test in the
   suite copy.
 - **Activity** says what each pass ran, "Tested 8 cases: 7 passed, 1 couldn't be tested" ("Tested 1 case again: 1
-  failed" for a rerun), and opens the list. Engine: `flow test --add "words" [--check-of T2] [--correct H1]`,
+  failed" for a rerun), and links to the list ("in Evidence"). Engine: `flow test --add "words" [--check-of T2] [--correct H1]`,
   `--keep`, `--remove`; `POST /api/tasks/<id>/scenarios/draft`, `…/<id>/keep|remove` (API level 6); status
   `test.scenarios[]` carries steps, checks, mocks, proves, decisions, `added_by` and `ran_at`, with `test.added` and
   `test.running` (shapes in app/src/shared/tests.ts). Views: docs/ux/tests-*.png.
@@ -1666,6 +1689,17 @@ details are a section of their own, after Evidence, so Behaviour stays light.
   Why and Ask, so what was built reads against what was planned. Demo: members-csv carries two; Rate limit the login
   endpoint shows the building state, Make average handle empty lists the unwritten one. Views:
   docs/ux/how-built-build-*.png (how-built-build.spec.mts).
+- **Read marks, for progress only** (2026-12-16; section 28). Someone who cares about the implementation can go
+  through the tab as through Behaviour: the Database part, each API route, each row of Also underneath, the
+  "Everything people and clients touch" group and each choice made while building have Mark read, and fold to their
+  line once read (a part to its label, a route to its row, a choice to what was chosen), chips and mark still in view.
+  What it touches written as Markdown is one item. The tab has its own "N of M read", Next unread (`n`; it opens What
+  it touches first when the row is folded inside it) and Show unread only under the lead, and a quiet grey count on the
+  tab, all only once something built is written and never on a done card. None of it is part of what is read before
+  opening the PR or posting a review: the tab never holds anyone up. A choice the record holds as a decision is marked
+  as that decision (`d:<id>`), one mark wherever it is read; decisions about the code are no longer counted by
+  Decisions, which never listed them. Code: shared/builtread.ts, behaviour/BuiltRead.tsx; demo views:
+  docs/ux/read-marks-built-*.png (read-marks-built.spec.mts).
 
 ### Show it working, and how each behaviour is known
 
@@ -2360,7 +2394,7 @@ A "done reading" mark, like marking files as viewed on GitHub, keeps a large cha
 through every behaviour and every decision, confirms it, and marks it read.
 
 **On each row.** Every behaviour row (Behaviour, What it does), every row of Evidence's list (each behaviour, and the
-code checks' line) and every decided decision (Decisions, in all three groups) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
+code checks' line), every decided decision (Decisions, in all three groups) and every row of How it's built (below) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
 line, dimmed, its status chip and mark still in view; a click opens it again (still read), and closing it folds it
 back. Opened at from anywhere else (a chip on Behaviour, a link to a piece of proof inside it), a folded read row
 opens too, still read (`useReadRow`'s `inside`). Evidence never asks for a row to be unmarked to see proof it holds:
@@ -2387,8 +2421,20 @@ keeps only its words and each piece of proof's result, never when it ran or what
 type check now fails (it passed then)" (on a change, "Changed since you read it"; when the checks themselves changed, it
 says that). Evidence counts toward the gate too.
 
+**How it's built, for progress only** (section 19). Its rows are read the same way, under `h:` keys
+(shared/builtread.ts): the database (`h:db`) keeps each of its changes in a line; an API route (`h:route:<id>`, or its
+method and path) its method and path, what it does, a short hash of its request and response, and its status chip
+(Proven, Not proven, …); a row of Also underneath (`h:also:<id>`) its area, name, kind and what it does; everything
+people and clients touch (`h:inventory`) each row's line; a choice made while building its words, what else was
+weighed, why, whether it is followed and where it is in the code. A choice the record holds as a decision keeps its
+mark under that decision (`d:<id>`). What changed reads "What it does was …", "Its request or response changed",
+"Rather than … then", "The code moved: a.js:83-89 → b.js:12-30", or what the database or the list says now and no
+longer. The tab has its own progress, Next unread, Show unread only and quiet count, but none of it is in the card's
+count of what is left, the Next panel's "Read through N more" or the question before opening the PR or posting: it
+never holds anyone up. Decisions about the code (shown only on How it's built) are not Decisions' items either.
+
 **Kept with the card.** The engine keeps the marks in the task folder's `marks/read.json` (GET and POST
-`/api/tasks/<task>/read`, `{key, hash, seen?}`, a null hash to unmark; lib/flowapi.py), and what was seen with
+`/api/tasks/<task>/read`, `{key, hash, seen?}`, a null hash to unmark; keys `b:`, `d:`, `e:` and `h:`; lib/flowapi.py), and what was seen with
 each in `marks/seen.json` beside it, so `read.json` stays key to hash. A folder of its own: the status stamp
 reads only the task folder's own files, so a mark never rebuilds the status, and Done keeps it. Marks are the person's
 own: on a review card, the reviewer's machine holds them. An engine older than the route keeps none, and the app then
@@ -2401,10 +2447,11 @@ review already asks before anything goes up; that question says it too ("5 items
 
 Code: `shared/readmarks.ts` (items, hashes, progress, the words), `components/record/ReadMark.tsx` (the store, the row
 hook, the checkbox, the tab's bar), `components/record/reading.ts` (the card's counts), wired into
-`behaviour/Layers.tsx`, `record/Decisions.tsx`, `record/Evidence.tsx` (with `shared/evidence.ts`), `views/Card.tsx` and
-`views/ReviewCard.tsx`. Tests:
-`tests/run.py read_marks_test`, `app/tests/unit/readmarks.test.ts`, `app/tests/e2e/read-marks.spec.mts`
-(docs/ux/read-marks-*.png).
+`behaviour/Layers.tsx`, `record/Decisions.tsx`, `record/Evidence.tsx` (with `shared/evidence.ts`),
+`behaviour/HowBuilt.tsx` and `behaviour/Underneath.tsx` (with `shared/builtread.ts` and `behaviour/BuiltRead.tsx`),
+`views/Card.tsx` and `views/ReviewCard.tsx`. Tests:
+`tests/run.py read_marks_test`, `app/tests/unit/readmarks.test.ts`, `app/tests/unit/builtread.test.ts`,
+`app/tests/e2e/read-marks.spec.mts`, `app/tests/e2e/read-marks-built.spec.mts` (docs/ux/read-marks-*.png).
 
 ## 29. Load and polling (2026-12-14 incident: load average 360, "Can't reach Flow")
 
@@ -2667,10 +2714,14 @@ own session, so its step says how (run `gemini` in Terminal, Sign in with Google
 sign-in command for it. Its sign-in is read from `~/.gemini` (or GEMINI_API_KEY) and from what its runs print; the
 boards' sign-in banner and a card's stop cover all three tools.
 
-**Models in Settings** (moved from each machine's page, since the models in use are the same on every machine). Settings has the Models section: the AI tools on This Mac (set up, not signed in, not installed; used or not), then one row per role with what runs now, a tool picker
-(Same as default, then each tool; a tool not set up on that machine can't be chosen), a free-text model with the
-tool's known ids as suggestions (the app's own list, as its menus are: the browser's datalist drew them bold), the tool's efforts, the recommendation with its reason and Use recommended (shown
-only when it differs), what the chosen tool can't do for those steps, and "Codex · Not set up on mini · Set up" when
+**Models in Settings** (moved from each machine's page, since the models in use are the same on every machine). Settings has the Models section: the AI tools on This Mac (set up, not signed in, not installed; used or not), then one row per role whose fields always show what runs:
+a tool picker (each tool; a tool not set up on that machine can't be chosen; Code review also offers its mix, "Claude
+Code and Codex", each review on the tool it was made for), a free-text model with the tool's known ids as suggestions
+(the app's own list, as its menus are: the browser's datalist drew them bold; empty reads "Claude Code decides"), the
+tool's efforts ("Claude Code decides" when unset: the tool's own default, never "default", which is the Default row's). A row nobody chose shows what Flow runs for it (from Default, or the settings
+Flow had before roles); changing a field makes it chosen as it runs, with that change, and a chosen row has Reset,
+which hands it back to Flow; beside it, Use recommended (only when it differs; what it sets shows on hover, never
+as a line: the choice is the person's). Under the row, what the chosen tool can't do for those steps, and "Codex · Not set up on mini · Set up" when
 a role names a tool that isn't. Set up adds the tool to the ones used and opens that machine's setup. Each change
 saves at once, on This Mac, and goes to every other machine (section 34). A machine's own page keeps an *AI tools*
 section: its tools' state, a line per role whose tool isn't set up there ("Write-ups uses Codex, which isn't set up on
@@ -2734,11 +2785,9 @@ Code: `lib/flowlanes.py`, `bin/flow` (`configured_lanes`, `CUSTOM_LANES`, `cmd_l
 `app/tests/e2e/settings.spec.mts` (docs/ux/lanes-*.png).
 
 **Troubleshooting** sits between Review lanes and About Flow, for when something goes wrong and the person wants
-Flow's developer to look. Three rows. *Save logs for support* (Save logs…) first lists what the zip holds (versions,
-Flow's checks of this Mac, when each step ran and how it ended, Flow's own errors) and what it never holds (code,
-plans, findings, decisions, chats, agent output, PRs, test reports, screenshots, titles and names, accounts, keys,
-saved test logins), then a save dialog in Downloads named `flow-logs-<date>.zip`; once saved, the row says so with
-Show in Finder. *Copy diagnostics* puts the versions and the failing checks on the clipboard as text to paste in a
+Flow's developer to look. Three rows. *Save logs for support* (Save logs…) opens a save dialog in Downloads named
+`flow-logs-<date>.zip` straight away, with no list first (the zip's own README.txt says what it holds); once saved,
+the row says so with Show in Finder. *Copy diagnostics* puts the versions and the failing checks on the clipboard as text to paste in a
 message. *Logs folder* opens the app's own log folder (`main.log`, ~/Library/Logs/Flow). Both come from `flow
 support-bundle` (REFERENCE.md), run by the main process on This Mac's engine, not through the service, so they work
 when the service is what is broken. The privacy rule: the bundle holds only Flow's own records and nothing of the
@@ -2759,7 +2808,9 @@ Flow updates itself from the public repository's GitHub Releases (`sheensantosca
 
 - **Who checks.** Only a packaged Flow signed with a Developer ID: Squirrel.Mac installs an update only when it is
   signed by the same team. Development builds, unsigned `npm run package` builds and test runs never check; Settings
-  says "This copy of Flow doesn't update itself."
+  says "This copy of Flow doesn't update itself." On Linux the AppImage checks (electron-updater replaces the file,
+  from `latest-linux.yml`, or `latest-linux-arm64.yml` on arm64); a `.deb` or `.rpm` is updated the way it was
+  installed.
 - **When.** Ten seconds after launch, then every four hours, and on Check now. A newer version downloads in the
   background with no prompt. When it is ready, the bar under the top bar says "A new version of Flow is ready." with
   Restart, in the same style as "Flow was updated" (an app replaced on disk). Restart installs it and opens the new

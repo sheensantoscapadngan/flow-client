@@ -4,6 +4,10 @@
 import { leftForYou } from './stacksetup'
 import { endOf, rowText, UNATTENDED } from './signins'
 import type { DoctorItem } from './types'
+import { A_TERMINAL, HERE, thisMachine } from './platform'
+
+/** The check that flow is on PATH, by the name of where people type it. */
+const FLOW_IN_TERMINAL = HERE === 'mac' ? 'Flow in Terminal' : 'Flow in your terminal'
 
 export interface CheckText {
   title: string
@@ -34,33 +38,33 @@ const CHECKS: Record<string, Words> = {
   'signin.gh': { title: 'GitHub account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS },
   'signin.codex': { title: 'Codex account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS },
   'signin.claude': { title: 'Claude account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS },
-  'signin.gemini': { title: 'Gemini account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS, detail: 'Run gemini in Terminal and sign in with Google.' },
+  'signin.gemini': { title: 'Gemini account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS, detail: `Run gemini in ${A_TERMINAL} and sign in with Google.` },
   'agents.chosen': { title: 'AI tools', ok: 'Chosen.', problem: 'Choose the AI tools you use.', group: 'Developer tools' },
   'docker.running': { title: 'Containers', ok: 'Running.', problem: 'Installed, but not running.', group: 'Containers' },
   'docker.memory': { title: 'Container memory', ok: 'Enough for your apps.', problem: 'Docker Desktop has little memory for running several copies of your app. Raise it in its settings.', group: 'Containers' },
-  'install.link': { title: 'Flow in Terminal', ok: 'Ready to run.', problem: 'Not set up yet.', group: 'Flow' },
+  'install.link': { title: FLOW_IN_TERMINAL, ok: 'Ready to run.', problem: 'Not set up yet.', group: 'Flow' },
   // On a developer Mac: the terminal keeps their own checkout (the message names it).
-  'install.own': { title: 'Flow in Terminal', ok: null, problem: null, group: 'Flow' },
+  'install.own': { title: FLOW_IN_TERMINAL, ok: null, problem: null, group: 'Flow' },
   'install.skills.claude': { title: 'Flow in Claude Code', ok: 'Connected.', problem: 'Not connected yet.', group: 'Flow' },
   'install.skills.codex': { title: 'Flow in Codex', ok: 'Connected.', problem: 'Not connected yet.', group: 'Flow' },
   'update.behind': { title: 'Updates', ok: 'Up to date.', problem: 'A newer Flow is available.', group: 'Flow' },
   'update.clone': { title: 'Updates', ok: 'Flow can update itself.', problem: 'This copy of Flow was not downloaded with Git, so it cannot update itself.', group: 'Flow' },
   'settings.folder': { title: 'Settings folder', ok: 'Created.', problem: 'Not created yet; Flow runs on its defaults.', group: 'Settings' },
-  'settings.permissions': { title: 'Settings privacy', ok: 'Only you can read them.', problem: 'Other people who use this Mac can read them.', group: 'Settings' },
+  'settings.permissions': { title: 'Settings privacy', ok: 'Only you can read them.', problem: `Other people who use ${thisMachine} can read them.`, group: 'Settings' },
   'settings.config': { title: 'Settings', ok: 'Readable.', problem: null, group: 'Settings' },
-  'settings.machine': { title: 'Settings for this Mac', ok: 'Readable.', problem: null, group: 'Settings' },
+  'settings.machine': { title: `Settings for ${thisMachine}`, ok: 'Readable.', problem: null, group: 'Settings' },
   'testvideo.ffmpeg': { title: 'Test videos', ok: 'Tests can record video.', problem: 'Tests cannot record video yet.', group: 'Testing' },
   'testvideo.chrome': { title: 'Test browser', ok: 'Installed.', problem: 'The browser tests run in is not installed yet.', group: 'Testing' },
   'browser.mode': { title: 'Browser for tests', ok: 'Set up.', problem: null, group: 'Testing' },
   'browser.cdp': { title: 'Browser for tests', ok: 'Answering.', problem: null, group: 'Testing' },
-  'security.exposure': { title: 'Network', ok: "Flow's apps answer only on this Mac.", problem: null, group: 'Security' },
-  'security.firewall': { title: 'Firewall', ok: 'On', problem: 'Off', group: 'Security', detail: 'Turn it on in System Settings → Network → Firewall.' },
+  'security.exposure': { title: 'Network', ok: `Flow's apps answer only on ${thisMachine}.`, problem: null, group: 'Security' },
+  'security.firewall': { title: 'Firewall', ok: 'On', problem: 'Off', group: 'Security', detail: HERE === 'mac' ? 'Turn it on in System Settings → Network → Firewall.' : 'Turn it on with sudo ufw enable (after sudo ufw allow OpenSSH if you sign in to it over SSH).' },
   'security.ssh': { title: 'Remote login', ok: 'Safe.', problem: null, group: 'Security' }
 }
 
 // Families of ids with a name in them: repos.<name>, stacks.<name>..., mail.<name>, security.exposure.<port>.
 const FAMILIES: [RegExp, (m: RegExpMatchArray) => Words][] = [
-  [/^security\.exposure\.\d+$/, () => ({ title: 'Network', ok: '', problem: "One of Flow's apps answers beyond this Mac.", group: 'Security' })],
+  [/^security\.exposure\.\d+$/, () => ({ title: 'Network', ok: '', problem: `One of Flow's apps answers beyond ${thisMachine}.`, group: 'Security' })],
   [/^repos\.(.+)$/, (m) => ({ title: `Settings for ${m[1]}`, ok: 'Readable.', problem: null, group: 'Repositories' })],
   [/^stacks\.ports\.\d+$/, () => ({ title: 'App ports', ok: '', problem: 'Two apps would use the same ports.', group: 'Apps' })],
   [/^stacks\.([^.]+)(\..+)?$/, (m) => ({ title: `${m[1]} app`, ok: 'Ready.', problem: null, group: 'Apps' })],

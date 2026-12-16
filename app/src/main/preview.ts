@@ -23,6 +23,7 @@ import { toWorking } from '../shared/progress'
 import type { DataSource } from './datasource'
 import { watchUnanswered } from './unanswered'
 import { appShortcut } from '../shared/shortcuts'
+import { osOf } from '../shared/platform'
 
 export interface Resolved {
   /** What the webview loads first. */
@@ -443,7 +444,7 @@ export function installWebviewRules() {
     const id = contents.id
     // Flow's own shortcuts reach Flow while the page has the keyboard (shared/shortcuts.ts).
     contents.on('before-input-event', (event, input) => {
-      const key = appShortcut(input)
+      const key = appShortcut(input, osOf(process.platform))
       if (!key) return
       event.preventDefault()
       contents.hostWebContents?.send('app-shortcut', key)

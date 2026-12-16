@@ -1,4 +1,4 @@
-# Packaging for macOS: a Flow.app for Apple silicon and Intel, built into release/, each also zipped with a blockmap and
+# Packaging for macOS (and Linux, below): a Flow.app for Apple silicon and Intel, built into release/, each also zipped with a blockmap and
 # described in latest-mac.yml, which is what Flow's updater reads (design.md section 35). `npm run package` leaves it
 # unsigned (no Developer ID needed; see README for opening it on another Mac); `npm run package:signed` signs it with
 # this Mac's Developer ID Application certificate under the hardened runtime and, given a notary login, notarizes it
@@ -35,6 +35,38 @@ mac:
       arch: [arm64, x64]
   artifactName: ${productName}-${version}-${arch}.${ext}
   darkModeSupport: true
+# Linux: an AppImage (runs on most distributions, and updates itself from latest-linux.yml as the Mac app does), a
+# .deb and an .rpm, for x64 and arm64. Built on Linux (`npm run package:linux`). The program is flow-desktop, so the
+# packages never put a second `flow` on PATH beside the command-line one.
+linux:
+  target:
+    - target: AppImage
+      arch: [x64, arm64]
+    - target: deb
+      arch: [x64, arm64]
+    - target: rpm
+      arch: [x64, arm64]
+  executableName: flow-desktop
+  icon: resources/icon.png
+  category: Development
+  synopsis: Plan, build, test and review code changes with AI agents
+  maintainer: Flow
+  vendor: Flow
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  desktop:
+    entry:
+      StartupWMClass: Flow
+  extraResources:
+    # sudo's askpass helper on Linux (the desktop's own password dialog) and the window's icon.
+    - from: resources/askpass-linux.sh
+      to: askpass-linux.sh
+    - from: resources/icon.png
+      to: icon.png
+# The AppImage's own runtime: the static one (1.0.x), which needs neither libfuse2 nor an unversioned libz.so, so it
+# opens on a fresh Ubuntu 24.04 (the legacy runtime's arm64 build stops there with "libz.so: cannot open shared object
+# file", and both legacy ones need libfuse2, which Ubuntu no longer installs by default).
+toolsets:
+  appimage: '1.0.3'
 # Where Flow looks for updates (electron-updater, src/main/autoupdate.ts): the public repository's GitHub Releases,
 # the newest one that is not a draft or prerelease. electron-builder writes it into the app as app-update.yml.
 publish:

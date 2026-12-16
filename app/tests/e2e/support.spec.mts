@@ -1,5 +1,5 @@
-// Settings' Troubleshooting (design.md section 34): Save logs for support says what the zip holds and never holds,
-// then saves it where the person picks and shows it in Finder; Copy diagnostics puts Flow's own text on the clipboard;
+// Settings' Troubleshooting (design.md section 34): Save logs for support opens the save dialog straight away, saves
+// the zip where the person picks and shows it in Finder; Copy diagnostics puts Flow's own text on the clipboard;
 // Open opens the app's logs folder. Demo data: the zip and the text are fixtures the engine made
 // (fixtures/support); the save dialog, Finder and the folder are stand-ins, so nothing opens on the Mac.
 import { _electron as electron, expect, test } from '@playwright/test'
@@ -38,7 +38,7 @@ test("Settings' Troubleshooting: Save logs for support lists what is and isn't i
     const seen = () => app.evaluate(() => (globalThis as { __support?: Seen }).__support ?? {})
 
     await expect(page.getByTestId('nav-build')).toBeVisible()
-    await page.keyboard.press('Meta+,')
+    await page.keyboard.press('ControlOrMeta+,')
     const section = page.getByTestId('troubleshooting')
     await expect(section).toBeVisible()
     await expect(section.locator('h2')).toHaveText('Troubleshooting')
@@ -46,28 +46,18 @@ test("Settings' Troubleshooting: Save logs for support lists what is and isn't i
     await expect(section.getByTestId('support-copy')).toHaveText('Copy')
     await expect(section.getByTestId('support-logs')).toHaveText('Open')
 
-    // Save logs… first says what the zip holds and what it never holds.
-    await section.getByTestId('support-save').click()
-    await expect(section.getByTestId('support-included')).toContainText("Flow's checks of this Mac and their results")
-    const never = section.getByTestId('support-never')
-    for (const line of ['Your code, diffs and plans', 'Findings, decisions, notes and chats', 'What Claude, Codex or another agent wrote',
-      'Card titles, branch, repository and file names', 'Tokens, keys, passwords and saved test logins'])
-      await expect(never).toContainText(line)
-
-    await section.screenshot({ path: join(root, 'test-results', 'shots', 'support-what.png') })
-
-    // Closing the save dialog saves nothing and keeps the list open.
+    // Save logs… opens the save dialog straight away; closing it saves nothing and leaves the row as it was.
     await app.evaluate(() => void ((globalThis as { __supportCancel?: boolean }).__supportCancel = true))
-    await section.getByTestId('support-save-go').click()
+    await section.getByTestId('support-save').click()
     await expect.poll(async () => (await seen()).asked?.defaultPath ?? '').toMatch(/\/flow-logs-\d{4}-\d\d-\d\d\.zip$/)
-    await expect(section.getByTestId('support-what')).toBeVisible()
+    await expect(section.getByTestId('support-save-row')).toContainText("A zip of Flow's own logs to send to Flow's developer.")
+    await expect(section.getByTestId('support-show')).toHaveCount(0)
     expect(existsSync(out)).toBe(false)
 
-    // Save… goes through: the zip is where the person picked, and Show in Finder shows it.
+    // Saved: the zip is where the person picked, and Show in Finder shows it.
     await app.evaluate(() => void ((globalThis as { __supportCancel?: boolean }).__supportCancel = false))
-    await section.getByTestId('support-save-go').click()
+    await section.getByTestId('support-save').click()
     await expect(section.getByTestId('support-save-row')).toContainText("Saved flow-logs-picked.zip. Send it to Flow's developer.")
-    await expect(section.getByTestId('support-what')).toHaveCount(0)
     expect(readFileSync(out).subarray(0, 2).toString()).toBe('PK')
     expect(readFileSync(out).includes(Buffer.from('flow-logs/README.txt'))).toBe(true)
     await section.screenshot({ path: join(root, 'test-results', 'shots', 'support-saved.png') })

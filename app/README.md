@@ -40,6 +40,12 @@ Each app is also zipped (`release/Flow-<version>-<arch>.zip`, with a blockmap) a
 `release/latest-mac.yml`: what the updater reads. Every build passes `--publish never`; only `npm run release`
 uploads anything.
 
+On Linux, `npm run package:linux` builds, for x64 and arm64, an AppImage (runs on most distributions as it is, and
+updates itself from `release/latest-linux.yml` and `latest-linux-arm64.yml`), a `.deb` and an `.rpm` (installed as
+`/opt/Flow`, started as `flow-desktop`, and updated the way they were installed). Build it on Linux: the packages'
+tools run there. The AppImage uses the static AppImage runtime (`toolsets.appimage` in `electron-builder.yml`), so it
+needs neither libfuse2 nor anything else from the system to open.
+
 `npm run package` replaces the app under a running instance. On macOS closing the window does not quit Flow, so
 clicking it in the Dock brings back the old process, still showing the old build. The app watches its own `app.asar`
 and `Info.plist` and, when either changes, shows "Flow was updated. Restart to use the new version" with a Restart

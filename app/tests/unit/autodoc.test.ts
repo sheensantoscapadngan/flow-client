@@ -57,7 +57,7 @@ describe('the Next panel while the walkthrough is written', () => {
     // In review with no pull request to open from here: nothing to press, so it says what Flow is doing.
     const quiet = nextView({ ...status('7-finished'), pr: null, running: [doc], next: { action: 'done', why: '', state: 'running' } } as TaskStatus, { canStop: true })
     expect(quiet.state).toBe('running')
-    expect(quiet.says).toMatch(/^Writing the walkthrough.*Nothing needed from you\.$/)
+    expect(quiet.says).toMatch(/^Updating Behaviour and How it’s built.*Nothing needed from you\.$/)
     expect(quiet.secondary).toEqual({ kind: 'stop', label: 'Stop' })
     const build = nextView({ ...status('4-building'), running: [{ lock: 'run', command: 'run', pid: 3 }, { lock: 'doc', command: 'run', pid: 3 }] } as TaskStatus, { canStop: true })
     expect(build.state).toBe('running')

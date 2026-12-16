@@ -2,15 +2,13 @@
 // Activity; the changes open over the body from the `⋯` menu. Each reads only what flow wrote, with no engine IDs.
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { activity, activityStage, groupReviews, stageName, type ActivityItem } from '../../../shared/logic'
+import { activity, activityGroups, stageName, type ActivityItem, type ActivityLink } from '../../../shared/logic'
 import type { DecisionChoice, Finding, FlowEvent, RunView, TaskStatus } from '../../../shared/types'
 import { plainError } from '../../../shared/errors'
 import { duration } from '../../../shared/progress'
 import { clockTime, fullTime } from '../../../shared/when'
 import { displayText, displayTitle } from '../../../shared/display'
 import { repliesLine } from '../../../shared/record'
-import { testedSeqs, withTested } from '../../../shared/tests'
-import { usePublished } from './record/store'
 import { fileUrl, flow, timeAgo } from '../api'
 import { startPoll, windowShown } from '../../../shared/poll'
 import { Badge, Dot, type Tone } from '../ui/badge'
@@ -482,10 +480,13 @@ export function Findings({ s, onDecide, onFix, focus, decideAbove }: {
 
 const TONE: Record<ActivityItem['tone'], Tone> = { info: 'neutral', good: 'ready', attention: 'needs', bad: 'failed' }
 
-/** What happened on the card, newest first, grouped by phase; each group's label carries its time. */
-/** What flow did on the card. `planReview`: the plan review's one line (P1-8); `onDecisions`: rows that asked for a
- * decision link there. */
-export function Activity({ task, kind = 'build', planReview, onDecisions, rounds }: { task: string; kind?: 'build' | 'review'; planReview?: string | null; onDecisions?: () => void; /** The review-fix loop's rounds (status run.loop.history). */ rounds?: RunView['loop']['history'] }) {
+/** Where a row's link goes, from the card: what the link says ("in Evidence") and how to go there. A place the card
+ * does not have is left out, and its rows do not link. */
+export type ActivityLinks = Partial<Record<ActivityLink, { label: string; open: () => void }>>
+
+/** What happened on the card, newest first, grouped by stage; each group's label carries its time. `planReview`: the
+ * plan review's one line (P1-8); `links`: where rows about the plan, decisions, tests, the write-up and findings go. */
+export function Activity({ task, kind = 'build', planReview, links, rounds }: { task: string; kind?: 'build' | 'review'; planReview?: string | null; links?: ActivityLinks; /** The review-fix loop's rounds (status run.loop.history). */ rounds?: RunView['loop']['history'] }) {
   const [events, setEvents] = useState<FlowEvent[]>([])
   useEffect(() => {
     let alive = true
@@ -508,10 +509,7 @@ export function Activity({ task, kind = 'build', planReview, onDecisions, rounds
       off()
     }
   }, [task])
-  // A test pass's end says what it ran ("Tested 8 cases: 7 passed, …") and opens the list of tests.
-  const groups = activityGroups(withTested(activity(events), events), kind, rounds)
-  const tested = testedSeqs(events)
-  const pub = usePublished(task)
+  const groups = activityGroups(activity(events), kind, rounds)
   // A stop that work went on after was settled: history, not something that needs the person now (the Next panel says that).
   const last = Math.max(0, ...groups.flatMap((g) => g.items).filter((x) => x.tone !== 'attention').map((x) => x.seq))
   const settled = (it: ActivityItem) => it.tone === 'attention' && it.seq < last
@@ -520,39 +518,60 @@ export function Activity({ task, kind = 'build', planReview, onDecisions, rounds
   const now = Date.now()
   const widest = groups.flatMap((g) => g.items.flatMap((it) => [it, ...(it.children ?? [])]))
     .map((it) => clockTime(it.at, { now })).reduce((a, b) => (b.length > a.length ? b : a), '')
+  const row = (it: ActivityItem) => ({ it, now, widest, links, settled: settled(it), planReview })
   return (
     <div data-testid="activity">
       {groups.map((g, i) => (
         <Section key={i} label={<span title={whenTip(g.at)} data-testid="activity-group">{g.label} · {clockTime(g.at, { now })}</span>} className="mb-4">
           <Rows>
-            {g.items.map((it) => it.children ? <ReviewRun key={it.seq} it={it} now={now} widest={widest} /> : (
-              <div key={it.seq} className="flex min-h-8 min-w-0 items-center gap-2.5 px-4 py-1.5 text-[13px]" data-testid="activity-item"
-                data-settled={settled(it) || undefined}>
-                <Dot tone={settled(it) ? 'neutral' : TONE[it.tone]} />
-                <span className="min-w-0 flex-1">
-                  {it.stage === 'plan-review' && it.tone === 'good' && planReview ? planReview
-                    : tested.has(it.seq) && pub?.open ? (
-                      <button type="button" onClick={() => pub.open?.('evidence', 'tests')} data-testid="activity-tests"
-                        className="inline-flex cursor-pointer items-center gap-0.5 text-left underline-offset-2 hover:underline">
-                        {it.text}<ChevronRight className="size-3 text-faint" aria-hidden />
-                      </button>
-                    ) : settled(it) ? it.text.replace(/^Needs you\b/, 'Asked you') : it.text}
-                  {it.detail && <ActivityDetail text={it.detail} />}
-                </span>
-                {it.decides && onDecisions && !settled(it) && (
-                  <button type="button" onClick={onDecisions} data-testid="activity-decisions"
-                    className="flex flex-none cursor-pointer items-center gap-0.5 text-[12px] text-muted hover:text-text">
-                    in Decisions <ChevronRight className="size-3" />
-                  </button>
-                )}
-                {it.took != null && <span className="flex-none text-[12px] text-faint tabular-nums" data-testid="activity-took">took {duration(it.took)}</span>}
-                <When at={it.at} now={now} widest={widest} />
-              </div>
-            ))}
+            {g.items.map((it) => it.children ? <Opens key={it.seq} {...row(it)} /> : <Row key={it.seq} {...row(it)} />)}
           </Rows>
         </Section>
       ))}
     </div>
+  )
+}
+
+interface RowProps {
+  it: ActivityItem
+  now: number
+  widest: string
+  links?: ActivityLinks
+  /** A stop work went on after: said as past ("Asked you"), with no way to Decisions as if it still needed you. */
+  settled?: boolean
+  planReview?: string | null
+  /** A row inside an opened one: smaller and indented. */
+  inner?: boolean
+}
+
+/** One thing that happened: what it came to, a link to where it lives, how long it took, and when. */
+function Row({ it, now, widest, links, settled, planReview, inner }: RowProps) {
+  const text = it.stage === 'plan-review' && it.tone === 'good' && planReview ? planReview : settled ? it.text.replace(/^Needs you\b/, 'Asked you') : it.text
+  return (
+    <div className={cn('flex min-w-0 items-center gap-2.5', inner ? 'min-h-7 py-1 pr-4 pl-10 text-[12px] text-muted' : 'min-h-8 px-4 py-1.5 text-[13px]')}
+      data-testid={inner ? 'activity-inner' : 'activity-item'} data-settled={settled || undefined}>
+      <Dot tone={settled ? 'neutral' : TONE[it.tone]} />
+      <span className="min-w-0 flex-1">
+        {text}
+        {it.detail && <ActivityDetail text={it.detail} />}
+      </span>
+      {!settled && <GoTo it={it} links={links} />}
+      {it.took != null && <span className="flex-none text-[12px] text-faint tabular-nums" data-testid="activity-took">took {duration(it.took)}</span>}
+      <When at={it.at} now={now} widest={widest} />
+    </div>
+  )
+}
+
+/** The way to where a row's thing lives ("in Evidence ›"), when the card has that place. */
+function GoTo({ it, links }: { it: ActivityItem; links?: ActivityLinks }) {
+  const to = it.decides ? 'decisions' : it.link
+  const place = to && links?.[to]
+  if (!place) return null
+  return (
+    <button type="button" onClick={place.open} data-testid="activity-link" data-to={to}
+      className="flex flex-none cursor-pointer items-center gap-0.5 text-[12px] text-muted hover:text-text">
+      {place.label} <ChevronRight className="size-3" />
+    </button>
   )
 }
 
@@ -585,48 +604,45 @@ function ActivityDetail({ text }: { text: string }) {
   )
 }
 
-/** A round of reviews as one row that opens to each review. */
-function ReviewRun({ it, now, widest }: { it: ActivityItem; now: number; widest: string }) {
+/** A row that opens in place to the rows it stands for: a round of reviews (a chevron), or the group's background work
+ * (a quiet "Flow kept Behaviour up to date 3 times · Show"). */
+function Opens({ it, now, widest, links }: RowProps) {
   const [open, setOpen] = useState(false)
+  const toggle = { onClick: () => setOpen((v) => !v), 'aria-expanded': open }
   return (
-    <div data-testid="activity-item" data-reviews={it.children!.length}>
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
-        className="flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-2.5 px-4 py-1.5 text-left text-[13px] hover:bg-hover">
-        <Dot tone={TONE[it.tone]} />
-        <span className="min-w-0 flex-1">{it.text}</span>
-        <ChevronRight className={cn('size-3.5 flex-none text-faint transition-transform duration-150', open && 'rotate-90')} />
-        <When at={it.at} now={now} widest={widest} />
-      </button>
+    <div data-testid="activity-item" data-reviews={it.folded ? undefined : it.children!.length} data-folded={it.folded ? it.children!.length : undefined}>
+      {it.folded ? (
+        <div className="flex min-h-8 min-w-0 items-center gap-2.5 px-4 py-1.5 text-[13px] text-muted">
+          <Dot tone="neutral" />
+          <span className="min-w-0 flex-1">
+            {it.text} ·{' '}
+            <button type="button" {...toggle} data-testid="activity-show"
+              className="cursor-pointer rounded px-0.5 underline decoration-border-strong underline-offset-2 outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+              {open ? 'Hide' : 'Show'}
+            </button>
+          </span>
+          <When at={it.at} now={now} widest={widest} />
+        </div>
+      ) : (
+        <div className="flex min-h-8 min-w-0 items-center gap-2.5 pr-4 text-[13px] hover:bg-hover">
+          <button type="button" {...toggle} className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-1.5 pl-4 text-left">
+            <Dot tone={TONE[it.tone]} />
+            <span className="min-w-0 flex-1">
+              {it.text}
+              <ChevronRight className={cn('ml-1 inline size-3.5 align-[-2px] text-faint transition-transform duration-150', open && 'rotate-90')} />
+            </span>
+          </button>
+          <GoTo it={it} links={links} />
+          <When at={it.at} now={now} widest={widest} />
+        </div>
+      )}
       {open && (
-        <div className="pb-1.5" data-testid="activity-reviews">
-          {[...it.children!].reverse().map((c) => (
-            <div key={c.seq} className="flex min-h-7 min-w-0 items-center gap-2.5 py-1 pr-4 pl-10 text-[12px] text-muted">
-              <Dot tone={TONE[c.tone]} />
-              <span className="min-w-0 flex-1">{c.text}</span>
-              <When at={c.at} now={now} widest={widest} />
-            </div>
-          ))}
+        <div className="pb-1.5" data-testid={it.folded ? 'activity-folded' : 'activity-reviews'}>
+          {[...it.children!].reverse().map((c) => <Row key={c.seq} it={c} now={now} widest={widest} links={links} inner />)}
         </div>
       )}
     </div>
   )
-}
-
-/** Items in stage groups (activityStage), newest group first; an item without a stage joins the stage it happened in. */
-function activityGroups(all: ActivityItem[], kind: 'build' | 'review', rounds?: RunView['loop']['history']): { label: string; at: string; items: ActivityItem[] }[] {
-  // A stage that has ended shows once, as its end; only one still running shows its start.
-  const ended = new Set(all.filter((i) => i.stage && i.tone !== 'info').map((i) => i.stage))
-  const items = groupReviews(all.filter((i) => !(i.stage && i.tone === 'info' && ended.has(i.stage))), rounds)
-  const groups: { label: string; at: string; items: ActivityItem[] }[] = []
-  let label = kind === 'review' ? 'Reviewing' : 'Planning'
-  for (const it of items) {
-    label = (it.stage && activityStage(it.stage, kind, label)) || label
-    const g = groups[groups.length - 1]
-    if (g && g.label === label) g.items.push(it)
-    else groups.push({ label, at: it.at, items: [it] })
-  }
-  for (const g of groups) g.items.reverse()
-  return groups.reverse()
 }
 
 // ------------------------------------------------------------------------------------------------ changes

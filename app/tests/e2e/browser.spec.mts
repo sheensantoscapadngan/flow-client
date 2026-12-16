@@ -135,7 +135,7 @@ test('Try it (⌘B too) opens the pane beside the card, starts the app with its 
     watch.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['data-status'] })
     ;(globalThis as { __currentSteps?: { seen: string[]; watch: MutationObserver } }).__currentSteps = { seen, watch }
   })
-  await page.keyboard.press('Meta+b')
+  await page.keyboard.press('ControlOrMeta+b')
   await expect(page.getByTestId('browser-split')).toHaveAttribute('data-layout', 'split')
   await expect(toggle).toHaveAttribute('aria-pressed', 'true')
   await expect(pane().getByTestId('app-starting')).toBeVisible()
@@ -286,11 +286,11 @@ test('Try it closes it, the pane\'s own button fills the window, and the card re
   // Closed, its state word says the app runs (the Browser button's dot, before).
   await expect(page.getByTestId('try-it-state')).toContainText('Running')
   await shot('browser-closed-running')
-  await page.keyboard.press('Meta+b')
+  await page.keyboard.press('ControlOrMeta+b')
   await expect(page.getByTestId('browser-split')).toHaveAttribute('data-layout', 'split')
-  await page.keyboard.press('Meta+b')
+  await page.keyboard.press('ControlOrMeta+b')
   await expect(page.getByTestId('browser-split')).toHaveCount(0)
-  await page.keyboard.press('Meta+t')
+  await page.keyboard.press('ControlOrMeta+t')
   await page.getByTestId('back').click()
   await openCard('Export members as CSV')
   await expect(page.getByTestId('browser-split')).toHaveAttribute('data-layout', 'split')
@@ -309,7 +309,7 @@ test('below 1200 px the pane is a sheet over the card; its handle and Esc close 
   await shot('browser-sheet')
   await page.getByTestId('sheet-handle').click()
   await expect(split).toHaveCount(0)
-  await page.keyboard.press('Meta+b')
+  await page.keyboard.press('ControlOrMeta+b')
   await expect(split).toHaveAttribute('data-layout', 'sheet')
   // The page in the pane takes focus as it loads, and keeps its own Esc then: wait for it, then focus the card.
   await expect.poll(async () => inPage('document.readyState')).toBe('complete')

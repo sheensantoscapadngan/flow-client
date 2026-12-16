@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { cannotRun, drafts, failedIds, mockLine, msLabel, testedLine, testedSeqs, testRows, testsLine, withTested } from '../../src/shared/tests'
-import type { FlowEvent, TaskStatus } from '../../src/shared/types'
+import { cannotRun, drafts, failedIds, mockLine, msLabel, testedLine, testRows, testsLine } from '../../src/shared/tests'
+import type { TaskStatus } from '../../src/shared/types'
 
 type TestView = NonNullable<TaskStatus['test']>
 
@@ -86,16 +86,3 @@ describe('lines', () => {
   })
 })
 
-describe('Activity', () => {
-  const events = [
-    { seq: 4, at: '', type: 'stage', stage: 'test', status: 'done', was: 'running', tested: { cases: 8, pass: 7, fail: 0, untestable: 1, needs_you: 0 } },
-    { seq: 5, at: '', type: 'stage', stage: 'test', status: 'done', was: 'running' },
-    { seq: 6, at: '', type: 'stage', stage: 'build', status: 'done', was: 'running' }
-  ] as FlowEvent[]
-
-  it("says what each pass ran instead of 'End-to-end test done', and those rows open the list", () => {
-    const items = [{ seq: 4, text: 'End-to-end test done' }, { seq: 5, text: 'End-to-end test done' }, { seq: 6, text: 'Built' }]
-    expect(withTested(items, events).map((i) => i.text)).toEqual(["Tested 8 cases: 7 passed, 1 couldn't be tested", 'End-to-end test done', 'Built'])
-    expect([...testedSeqs(events)]).toEqual([4])
-  })
-})

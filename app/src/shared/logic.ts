@@ -16,8 +16,9 @@ import { toCardRepos } from './multi'
 import { isDone, toDone } from './done'
 import { prRef, reviewProgress, reviewView } from './review'
 import { runs } from './running'
-import { commandWords, toWorking } from './progress'
+import { commandWords, stepLabel, toWorking } from './progress'
 import { cardRecord, recordNeeds } from './record'
+import { testedLine } from './tests'
 export { runs }
 
 // ------------------------------------------------------------------------------------------------ board
@@ -351,7 +352,21 @@ export interface ActivityItem {
   took?: number
   /** More about it, shown only when the row is opened: which tool a step ran on (design.md section 33). */
   detail?: string
+  /** Where the thing it is about lives on the card; the row links there. */
+  link?: ActivityLink
+  /** A stage's start: shown only while the stage runs. */
+  started?: boolean
+  /** Work Flow does by itself that changes nothing to read here: folded into one quiet line per stage group. */
+  background?: 'writeup' | 'noop'
+  /** That quiet line; `children` are the rows it folds. */
+  folded?: boolean
+  /** What it came from (`stage:implement`, `notice:replan_kept`), so a command's row can merge into its results. */
+  origin?: string
 }
+
+/** The places Activity's rows link to: the plan, Decisions, the tests in Evidence, the write-up (Behaviour), and the
+ * findings (Decisions on a change, Findings on a review). */
+export type ActivityLink = 'plan' | 'decisions' | 'tests' | 'writeup' | 'findings'
 
 /**
  * Each run of review rows as one row, "Reviews · 11 done, 7 fixed, 1 for you" ("Reviews · round 2 · …" for the next),
@@ -378,7 +393,7 @@ export function groupReviews(items: ActivityItem[], rounds: RunView['loop']['his
     const parts = [count('good') && `${count('good')} done`, running && `${running} running`, count('bad') && `${count('bad')} stopped`,
       loop?.applied && `${loop.applied} fixed`, loop?.deferred && `${loop.deferred} for you`].filter(Boolean)
     const last = run[run.length - 1]
-    out.push({ seq: last.seq, at: last.at, tone: count('bad') ? 'bad' : running ? 'info' : 'good', stage: last.stage, children: run,
+    out.push({ seq: last.seq, at: last.at, tone: count('bad') ? 'bad' : running ? 'info' : 'good', stage: last.stage, children: run, link: 'findings',
       text: ['Reviews', round > 1 ? `round ${round}` : '', parts.join(', ')].filter(Boolean).join(' · ') })
   }
   return out
@@ -409,21 +424,38 @@ const STAGE_NAMES: Record<string, string> = {
   test: 'End-to-end test',
   discuss: 'Discussion',
   finish: 'Final checks',
-  pr: 'Pull request'
+  pr: 'Pull request',
+  'stack-init': 'Setting up how it runs',
+  walk: 'Walk-through',
+  ui: 'Screen review',
+  address: 'Review comments',
+  'address-findings': 'Findings'
 }
 
-// A step's end in plain words where "<name> done" reads oddly (QA L4: "Approval done"), or names Flow's own step
-// instead of what happened (QA fresh P7: "Simplicity check done", "End-to-end test done").
+// A step's end as what happened, never "<name> done" (QA L4: "Approval done"; QA fresh P7: "Simplicity check done").
+// What the person did themselves starts with "You". A discussion's end is worded from what came of it (activity).
 const DONE_WORDS: Record<string, string> = {
   plan: 'Plan written',
   'plan-review': 'Plan reviewed',
-  approve: 'Plan approved',
+  approve: 'You approved the plan',
   implement: 'Built',
   gate: 'Checked it is as simple as it can be',
   test: 'Tried it end to end',
   autofix: 'Review fixes made',
   finish: 'Final checks passed',
-  pr: 'Pull request opened'
+  pr: 'Pull request opened',
+  triage: 'You went through the findings',
+  'stack-init': 'Set up how the app runs',
+  walk: 'You walked through the change',
+  ui: 'You went through the screens',
+  address: 'You went through the review comments',
+  'address-findings': 'You went through the findings'
+}
+
+/** Where a stage's row links to. */
+const STAGE_LINKS: Record<string, ActivityLink> = {
+  plan: 'plan', 'plan-review': 'decisions', approve: 'plan', test: 'tests', autofix: 'findings', triage: 'findings',
+  'address-findings': 'findings'
 }
 
 /** What a review stage looks at, in words: "security" for review-security, "rate limits" for a lane of the person's
@@ -479,20 +511,85 @@ export function nowDoing(name: string): string {
   return words === name ? name.replace(/[-_]/g, ' ') : words.charAt(0).toLowerCase() + words.slice(1)
 }
 
-/** Events as a feed a person can follow: stage changes in words, stops and readiness highlighted, noise dropped. */
+/** A command that stopped, in words: "Finish stopped: …". */
 const COMMAND_WORDS: Record<string, string> = {
   plan: 'Planning', approve: 'Approving the plan', run: 'The build', next: 'The build', test: 'The test', discuss: 'The discussion',
-  finish: 'Finish', pr: 'Opening the PR', 'merge-check': 'The merge check', 'update-base': 'The update from the base branch', review: 'The review', triage: 'Going through findings', comments: 'Drafting comments', followup: 'The follow-up'
+  finish: 'Finish', pr: 'Opening the PR', 'merge-check': 'The merge check', 'update-base': 'The update from the base branch', review: 'The review', triage: 'Going through findings', comments: 'Drafting comments', followup: 'The follow-up',
+  doc: 'Updating Behaviour and How it’s built', 'stack-init': 'Setting up how it runs', walk: 'The walk-through', ui: 'Going through the screens', address: 'Going through review comments', replies: 'Drafting replies'
 }
 
+// The rows a long command's results come as, by their origin: once it ends, its own row merges into them, as they
+// already say how it went ("Tested 1 case again: 1 passed", not "Testing · 2 steps" beside it).
+const COMMAND_RESULTS: Record<string, RegExp> = {
+  plan: /^(stage:(plan|plan-review|approve)$|notice:replan_|ready:plan_ready|needs_you:(open_decisions|plan_revise))/,
+  run: /^(stage:(implement|gate|autofix|test|review-)|ready:ready_to_test|needs_you:)/,
+  test: /^(stage:test$|needs_you:test_needs_you)/,
+  finish: /^(stage:(finish|pr|test|gate|autofix|review-)|ready:ready_to_commit|needs_you:)/,
+  review: /^(stage:(review-|gate|test$)|ready:review_done)/,
+  'update-base': /^(stage:review-merge|notice:(base_update_|merge_check_)|needs_you:(base_update_waiting|merge_check))/,
+  'stack-init': /^stage:stack-init$/,
+  'draft-comments': /^ready:comments_drafted/
+}
+
+// What a command that ended with no result rows of its own did.
+const DID: Record<string, string> = {
+  plan: 'Worked on the plan', run: 'Worked on the build', test: 'Ran the tests', finish: 'Ran the final checks',
+  review: 'Reviewed the pull request', 'stack-init': 'Worked out how the app runs', 'update-base': 'Brought in the base branch',
+  'draft-comments': 'Drafted a comment for each finding raised'
+}
+
+/** The checks a discussion's edits go through before what came of them is known. */
+const CHECKS = /^(gate|autofix|review-)/
+
+/** A notice as a row: what the person did starts with "You", a test case is named by its title. Null: nothing to say. */
+function noticeRow(e: FlowEvent): Pick<ActivityItem, 'tone' | 'text' | 'link' | 'background'> | null {
+  const message = e.message ?? ''
+  switch (e.code) {
+    case 'replan_opened': return { tone: 'info', text: 'You reopened the plan to change it', link: 'plan' }
+    // Opened and kept as it was: nothing changed, so it folds with the other quiet rows.
+    case 'replan_kept': return { tone: 'info', text: 'You kept the plan as it was', link: 'plan', background: 'noop' }
+    case 'replan_approved': return { tone: 'good', text: 'You approved the new plan', link: 'plan' }
+    case 'draft_edited': return { tone: 'info', text: 'You edited a comment draft' }
+    case 'pr_addition':
+      return { tone: 'info', text: e.where === 'description' ? 'You added a line to the pull request’s description' : 'You added a comment for the pull request' }
+    case 'base_update_undone':
+      return { tone: 'info', text: `You undid the update from ${/^Undid the update from (.+?)\. /.exec(message)?.[1] ?? 'the base branch'}; the branch is back as it was` }
+    case 'merge_check_clean': return { tone: 'good', text: 'Checked the merge from the base branch: nothing broken or left stale' }
+    case 'merge_check_failed': return { tone: 'bad', text: `The merge check stopped${message ? `: ${lowerFirst(plainMessage(message))}` : ''}` }
+    case 'base_update_failed': return { tone: 'bad', text: plainMessage(message) }
+  }
+  // The person's word on a test case (flow test --step): the case by its title, which Evidence lists.
+  const said = /^You said \S+ \((.+)\) can't be proven right now\.?$/.exec(message)
+  if (said) return { tone: 'info', text: `You said “${said[1]}” can't be proven right now`, link: 'tests' }
+  const did = /^You did the step \S+ \((.+)\) was waiting on: it (worked|didn't work)\.?$/.exec(message)
+  if (did) return { tone: did[2] === 'worked' ? 'good' : 'bad', text: `You did the step “${did[1]}” was waiting on: it ${did[2]}`, link: 'tests' }
+  const text = plainMessage(message)
+  return text ? { tone: 'info', text } : null
+}
+
+const lowerFirst = (s: string) => s.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())
+
+/**
+ * Events as a history a person can follow: one row per thing that happened, said as how it went; stops and readiness
+ * highlighted, noise dropped. A long command shows how far along it is while it runs, then merges into the rows that
+ * say how it went; work that changed nothing to read here is marked `background` (activityGroups folds it).
+ */
 export function activity(events: FlowEvent[]): ActivityItem[] {
   const out: ActivityItem[] = []
+  const drop = (it: ActivityItem) => {
+    const i = out.indexOf(it)
+    if (i >= 0) out.splice(i, 1)
+  }
   // The review rows since the last other stage: a review group's two halves are one row (P2-7). It starts when the
   // first half starts and is done when the last half is.
   let reviews = new Map<string, ActivityItem>()
-  // When each stage last started, for its length; each command's progress row, kept up to date in place.
+  // When each stage last started, for its length, and its "started" row: a stage that ends shows once, as its end.
   const began = new Map<string, number>()
-  const commands = new Map<string, ActivityItem>()
+  const starts = new Map<string, ActivityItem>()
+  // Each running command's row, and where it started: its results are the rows after that.
+  const commands = new Map<string, { item: ActivityItem; from: number; command: string }>()
+  // Discussions that ended, until what came of their edits is known.
+  const discussions = new Set<ActivityItem>()
   for (const e of events) {
     const base = { seq: e.seq, at: e.at }
     if (e.type === 'progress') {
@@ -500,58 +597,149 @@ export function activity(events: FlowEvent[]): ActivityItem[] {
       if (!w) continue
       const key = `${w.command}\u0000${w.commandStarted}`
       const seen = commands.get(key)
-      // A command that failed says so in its exit row; its progress row goes.
-      if (w.state === 'failed' || w.state === 'stopped') {
-        if (seen) out.splice(out.indexOf(seen), 1)
-        commands.delete(key)
+      if (seen) drop(seen.item)
+      commands.delete(key)
+      // A command that failed says so in its exit row.
+      if (w.state === 'failed' || w.state === 'stopped') continue
+      const from = seen?.from ?? e.seq
+      if (w.state !== 'done') {
+        // While it runs, one row says where it is (the newest row: see the end).
+        const count = w.count ? ` (${w.count.done} of ${w.count.of} ${w.count.unit})` : ''
+        const item: ActivityItem = { seq: e.seq, at: w.commandStarted ?? e.at, tone: 'info',
+          text: `${commandWords(w.command)} · ${w.of > 1 ? `${w.step} of ${w.of}: ` : ''}${stepLabel(w.label).replace(/^./, (c) => c.toLowerCase())}${count}` }
+        out.push(item)
+        commands.set(key, { item, from, command: w.command })
         continue
       }
-      const count = w.count ? ` (${w.count.done} of ${w.count.of} ${w.count.unit})` : ''
       const took = (Date.parse(e.at) - Date.parse(w.commandStarted ?? '')) / 1000
-      const item: ActivityItem = w.state === 'done'
-        ? { ...(seen ?? base), tone: 'good', text: `${commandWords(w.command)} · ${plural(w.of, 'step')}`, ...(Number.isFinite(took) ? { took } : {}) }
-        : { ...(seen ?? base), tone: 'info', text: `${commandWords(w.command)} · ${w.of > 1 ? `${w.step} of ${w.of}: ` : ''}${w.label.replace(/^./, (c) => c.toLowerCase())}${count}` }
-      if (seen) out.splice(out.indexOf(seen), 1, item)
-      else out.push(item)
-      commands.set(key, item)
+      const results = out.filter((r) => r.seq > from && COMMAND_RESULTS[w.command]?.test(r.origin ?? ''))
+      if (results.length) {
+        // One result says how the whole command went, so it takes the command's time (a test pass with its app start).
+        if (results.length === 1 && Number.isFinite(took)) results[0].took = Math.max(took, results[0].took ?? 0)
+        continue
+      }
+      // The walkthrough is what Behaviour and How it's built show; a run under a second that left no result did nothing.
+      const writeup = w.command === 'doc'
+      const noop = !writeup && Number.isFinite(took) && took < 1
+      out.push({ ...base, tone: 'good', origin: `command:${w.command}`,
+        text: writeup ? 'Updated Behaviour and How it’s built' : noop ? `${commandWords(w.command)}: nothing to do` : DID[w.command] ?? commandWords(w.command),
+        ...(Number.isFinite(took) ? { took } : {}),
+        ...(writeup ? { background: 'writeup' as const, link: 'writeup' as const } : noop ? { background: 'noop' as const } : {}) })
       continue
     }
     if (e.type === 'stage') {
-      const name = stageName(e.stage ?? '')
-      if (e.status === 'running') began.set(e.stage ?? '', Date.parse(e.at))
-      const took = e.status !== 'running' && began.has(e.stage ?? '') ? (Date.parse(e.at) - began.get(e.stage ?? '')!) / 1000 : NaN
+      const stage = e.stage ?? ''
+      const name = stageName(stage)
+      if (e.status === 'running') began.set(stage, Date.parse(e.at))
+      const took = e.status !== 'running' && began.has(stage) ? (Date.parse(e.at) - began.get(stage)!) / 1000 : NaN
+      const row = { ...base, stage, origin: `stage:${stage}`, ...(Number.isFinite(took) ? { took } : {}) }
+      const link = STAGE_LINKS[stage] ? { link: STAGE_LINKS[stage] } : {}
       const item: ActivityItem | null =
-        e.status === 'running' ? { ...base, tone: 'info', text: `${name} started`, stage: e.stage }
-        : e.status === 'done' ? { ...base, tone: 'good', text: DONE_WORDS[e.stage ?? ''] ?? `${name} done`, stage: e.stage, ...(Number.isFinite(took) ? { took } : {}) }
-        : e.status === 'failed' || e.status === 'blocked' ? { ...base, tone: 'bad', text: `${name} ${e.status}`, stage: e.stage, ...(Number.isFinite(took) ? { took } : {}) }
+        e.status === 'running' ? { ...base, stage, origin: row.origin, tone: 'info', text: `${name} started`, started: true }
+        : e.status === 'done' ? { ...row, ...link, tone: 'good',
+          // A test pass says what it ran (tests.ts); a discussion's end waits for what came of it.
+          text: stage === 'test' && e.tested ? testedLine(e.tested) : stage === 'discuss' ? 'The chat changed no code' : DONE_WORDS[stage] ?? `${name} done` }
+        : e.status === 'failed' || e.status === 'blocked' ? { ...row, ...link, tone: 'bad', text: `${name} ${e.status}` }
         : null
       if (!item) continue
+      if (item.started) starts.set(stage, item)
+      else if (starts.has(stage)) {
+        drop(starts.get(stage)!)
+        starts.delete(stage)
+      }
+      if (stage === 'discuss' && e.status === 'done') discussions.add(item)
       // Once the plan is approved, "The plan is ready to approve" is no longer true: it goes (QA fresh P7).
-      if (e.stage === 'approve' && e.status === 'done')
+      if (stage === 'approve' && e.status === 'done')
         for (let k = out.length - 1; k >= 0; k--) if (out[k].ready === 'plan_ready') out.splice(k, 1)
-      if (!REVIEW.test(e.stage ?? '')) reviews = new Map()
+      if (!REVIEW.test(stage)) reviews = new Map()
       else {
         const seen = reviews.get(item.text)
         if (seen && e.status !== 'done') continue
-        if (seen) out.splice(out.indexOf(seen), 1)
+        if (seen) drop(seen)
         reviews.set(item.text, item)
       }
       out.push(item)
     } else if (e.type === 'needs_you') {
-      out.push({ ...base, tone: 'attention', text: needsYouText(e), decides: DECISION_STOPS.has(String(e.code ?? '')) })
+      out.push({ ...base, tone: 'attention', text: needsYouText(e), decides: DECISION_STOPS.has(String(e.code ?? '')), origin: `needs_you:${e.code ?? ''}` })
     } else if (e.type === 'ready') {
-      out.push({ ...base, tone: 'good', text: readyText(e), ...(e.code === 'plan_ready' ? { ready: 'plan_ready' } : {}) })
+      const code = String(e.code ?? '')
+      out.push({ ...base, tone: 'good', text: readyText(e), origin: `ready:${code}`, ...(code === 'plan_ready' ? { ready: 'plan_ready', link: 'plan' as const } : {}),
+        ...(code === 'review_done' ? { link: 'findings' as const } : {}) })
     } else if (e.type === 'notice') {
-      const text = plainMessage(e.message ?? '')
+      // The check of a discussion's edits says what came of the discussion, on its row.
+      if (e.code === 'fix_check_clean' || e.code === 'fix_check_findings') {
+        const clean = e.code === 'fix_check_clean'
+        const result = clean ? 'nothing to fix' : `${plural(Number(e.count) || 0, 'thing')} to read`
+        const said: Partial<ActivityItem> = { tone: clean ? 'good' : 'info', ...(clean ? {} : { link: 'findings' as const }) }
+        const ended = [...discussions].pop()
+        if (ended) {
+          discussions.delete(ended)
+          Object.assign(ended, said, { text: `Checked what the chat changed: ${result}` })
+        } else out.push({ ...base, tone: 'good', ...said, text: `Checked the fixes: ${result}`, origin: `notice:${e.code}` })
+        continue
+      }
+      const row = noticeRow(e)
       const detail = typeof e.detail === 'string' && e.detail ? e.detail : undefined
-      if (text) out.push({ ...base, tone: 'info', text, ...(detail ? { detail } : {}) })
+      if (row) out.push({ ...base, ...row, origin: `notice:${e.code ?? ''}`, ...(detail ? { detail } : {}) })
     } else if (e.type === 'command') {
       // A command starting says nothing a stage does not; one that fails is shown.
       if (e.code && e.code !== 0)
-        out.push({ ...base, tone: 'bad', text: `${COMMAND_WORDS[e.command ?? ''] ?? 'A step'} stopped${e.error ? `: ${plainMessage(e.error).replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}` : ''}` })
+        out.push({ ...base, tone: 'bad', text: `${COMMAND_WORDS[e.command ?? ''] ?? 'A step'} stopped${e.error ? `: ${lowerFirst(plainMessage(e.error))}` : ''}` })
     }
   }
+  // A discussion whose edits are still being checked says so; one nothing was checked after changed no code.
+  for (const d of discussions)
+    if (out.some((r) => r.seq > d.seq) && out.every((r) => r.seq <= d.seq || CHECKS.test(r.stage ?? '')))
+      Object.assign(d, { tone: 'info', text: 'Checking what the chat changed' })
+  // A running command's row says where it is: its stages' "started" rows say it again (a round of reviews still shows).
+  // It takes its newest stage instead, and is the newest row, so it leads the stage the work is in.
+  for (const { item, from, command } of commands.values()) {
+    const own = out.filter((x) => x.seq > from && x.stage && !REVIEW.test(x.stage) && COMMAND_RESULTS[command]?.test(x.origin ?? ''))
+    if (own.length) item.stage = own[own.length - 1].stage
+    for (const r of own.filter((x) => x.started)) drop(r)
+    drop(item)
+    out.push(item)
+  }
   return out
+}
+
+export interface ActivityGroup {
+  label: string
+  at: string
+  items: ActivityItem[]
+}
+
+/**
+ * Activity's rows in stage groups (activityStage), newest group first and newest first within one; a row without a
+ * stage joins the stage it happened in. Each round of reviews is one row (groupReviews), and each group's background
+ * work one quiet line (foldBackground).
+ */
+export function activityGroups(all: ActivityItem[], kind: 'build' | 'review', rounds?: RunView['loop']['history']): ActivityGroup[] {
+  const items = groupReviews(all, rounds)
+  const groups: ActivityGroup[] = []
+  let label = kind === 'review' ? 'Reviewing' : 'Planning'
+  for (const it of items) {
+    label = (it.stage && activityStage(it.stage, kind, label)) || label
+    const g = groups[groups.length - 1]
+    if (g && g.label === label) g.items.push(it)
+    else groups.push({ label, at: it.at, items: [it] })
+  }
+  for (const g of groups) g.items = foldBackground(g.items).reverse()
+  return groups.reverse()
+}
+
+/** A group's background rows (oldest first) as one quiet line where the newest of them was, "Flow kept Behaviour up to
+ * date 3 times", that opens to them. Failures and stops are never background. */
+export function foldBackground(items: ActivityItem[]): ActivityItem[] {
+  const quiet = items.filter((i) => i.background)
+  if (!quiet.length) return items
+  const newest = quiet[quiet.length - 1]
+  const writeups = quiet.filter((i) => i.background === 'writeup').length
+  const noops = quiet.length - writeups
+  const times = (n: number) => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`)
+  const text = [writeups && `Flow kept Behaviour up to date ${times(writeups)}`, noops && `${plural(noops, 'step')} changed nothing`].filter(Boolean).join('; ')
+  const line: ActivityItem = { seq: newest.seq, at: newest.at, tone: 'info', text, children: quiet, folded: true }
+  return items.flatMap((i) => (i === newest ? [line] : i.background ? [] : [i]))
 }
 
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
@@ -614,6 +802,9 @@ export function needsYouText(e: FlowEvent): string {
       return decisions.length ? `Needs you: ${plural(decisions.length, 'open question')} in the plan` : 'Needs you: open questions in the plan'
     case 'high_findings':
       return keys.length ? `Needs you: ${plural(keys.length, 'serious finding')} to decide` : 'Needs you: serious findings to decide'
+    // The plan review's model is not news to the person (design.md section 33): what it asked is.
+    case 'plan_revise':
+      return 'Needs you: the plan review asked for changes to the plan'
     default: {
       const text = plainMessage(e.message ?? '')
       return `Needs you${text ? `: ${text}` : ''}`

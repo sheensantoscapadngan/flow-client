@@ -38,6 +38,8 @@ async function polled<T>(channel: string, ...args: unknown[]): Promise<T> {
 }
 
 const api = {
+  /** Node's name for the system the app runs on ('darwin', 'linux'): the words and shortcut keys follow it. */
+  platform: process.platform as string,
   /** The app was replaced on disk while running (true once, then for good), and a restart into the new one. */
   updated: {
     state: (): Promise<boolean> => ipcRenderer.invoke('app-updated'),

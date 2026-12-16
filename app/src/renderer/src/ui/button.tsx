@@ -4,6 +4,7 @@ import { LoaderCircle } from 'lucide-react'
 import { cva, type VariantProps } from 'class-variance-authority'
 import type { ButtonHTMLAttributes } from 'react'
 import { cn } from './cn'
+import { keys } from '../os'
 
 export const buttonVariants = cva(
   'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors duration-150 ease-out outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-1 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0',
@@ -30,7 +31,7 @@ export function Button({ className, variant, size, asChild, loading, kbd, childr
     <button className={cn(buttonVariants({ variant, size }), className)} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
       {loading && <LoaderCircle className="animate-spin" aria-hidden />}
       {children}
-      {kbd && <kbd className="ml-0.5 font-sans text-[11px] font-medium opacity-60">{kbd}</kbd>}
+      {kbd && <kbd className="ml-0.5 font-sans text-[11px] font-medium opacity-60">{keys(kbd)}</kbd>}
     </button>
   )
 }

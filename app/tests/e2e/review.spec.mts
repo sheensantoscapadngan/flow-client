@@ -198,7 +198,7 @@ test('a finding of your own: from the box on Findings, from ⌘K, from a highlig
 
   // ⌘K from another tab: the Findings tab, the cursor in the box.
   await page.getByTestId('tab-read').click()
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await page.getByTestId('palette-item').filter({ hasText: 'Add a finding' }).click()
   await expect(page.locator('.tabs .tab.active')).toHaveText(/^Findings/)
   await expect(box).toBeFocused()

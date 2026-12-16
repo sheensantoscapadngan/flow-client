@@ -20,6 +20,7 @@ import { Button } from '../ui/button'
 import { Checkbox } from '../ui/checkbox'
 import { cn } from '../ui/cn'
 import { Page, PageHeader } from '../ui/page'
+import { THIS_MACHINE } from '../os'
 
 const FIELD = 'rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60'
 
@@ -95,9 +96,9 @@ export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
     setRetrying(false)
   }
   // "This Mac and mini", "This Mac, mini and build-box", or a count past three.
-  const names = ['This Mac', ...others.map((m) => m.name)]
-  const where = names.length > 4 ? `This Mac and ${others.length} other machines`
-    : names.length === 1 ? 'This Mac' : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+  const names = [THIS_MACHINE, ...others.map((m) => m.name)]
+  const where = names.length > 4 ? `${THIS_MACHINE} and ${others.length} other machines`
+    : names.length === 1 ? THIS_MACHINE : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
   return (
     <Page narrow data-testid="settings">
       <PageHeader title="Settings" />
@@ -113,7 +114,7 @@ export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
           <Button size="sm" loading={retrying} onClick={() => void retry()} data-testid="settings-retry">Try again</Button>
         </div>
       )}
-      <ModelsSection machine={null} where="This Mac" onSaved={(models) => void give({ models })} />
+      <ModelsSection machine={null} where={THIS_MACHINE} onSaved={(models) => void give({ models })} />
       <LanesSection tasks={tasks} onSaved={(lanes) => void give({ lanes })} />
       <Troubleshooting />
       <AboutFlow />

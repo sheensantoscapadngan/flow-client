@@ -21,6 +21,7 @@ import { BrowserToggle, openInPane, type useAppState } from './BrowserPane'
 import { ButtonProgress } from './Progress'
 import { NoStack } from './StackSetup'
 import { mockTitle, countText } from '../../../shared/mocks'
+import { mod, otherMod } from '../os'
 
 /** Try it: the pane opens beside the page, and the software starts when it should (not a CLI's: its terminal runs it).
  * No path: the pane shows the app from its start. */
@@ -59,7 +60,7 @@ export function TryItButton({ task, app, status, pane, offered }: {
     if (!control) return
     const key = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase()
-      if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && (k === 't' || k === 'b')) {
+      if (mod(e) && !e.shiftKey && !e.altKey && !otherMod(e) && (k === 't' || k === 'b')) {
         e.preventDefault()
         latest.current()
       }

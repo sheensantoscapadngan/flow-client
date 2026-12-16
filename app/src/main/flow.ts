@@ -55,6 +55,13 @@ export interface RunResult {
   stderr: string
 }
 
+/** Where setup installs tools that a login shell may not have on PATH yet, added after the login PATH: Homebrew's
+ * folders on a Mac; on Linux ~/.local/bin (Claude Code's installer) and /usr/local/bin. ~/bin (flow) on both. */
+export function installedBins(home: string, platform: string = process.platform): string[] {
+  if (process.env.FLOW_APP_INHERIT_ENV === '1') return [join(home, 'bin')]
+  return platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin', join(home, 'bin')] : ['/usr/local/bin', join(home, '.local', 'bin'), join(home, 'bin')]
+}
+
 /** For `flow doctor`: the PATH a person runs flow from, with ~/bin first. install.sh links flow there, and the app
  * runs flow by its path, so a linked Flow counts as installed even before a shell has ~/bin on its PATH. */
 export async function doctorEnv(): Promise<NodeJS.ProcessEnv> {

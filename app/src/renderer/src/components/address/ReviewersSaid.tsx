@@ -27,6 +27,7 @@ import { refreshInbox, useMinePr } from './mine'
 import { addressConversation, reviewerRound } from '../../../../shared/rounds'
 import { toPrDetails } from '../../../../shared/github'
 import { ThreadStateBadge, Turns } from '../Conversation'
+import { A_TERMINAL } from '../../os'
 
 /** Threads decided in a row before the batch's summary: make its fixes, post its replies. */
 const BATCH = 5
@@ -476,7 +477,7 @@ function PostSheet({ view, task, onCancel, onPosted, onError }: {
           )}
           {needs.map((n) => (
             <div key={n.problem} className="flex flex-col items-start gap-1.5" data-testid="post-needs">
-              <span className="text-text">{n.problem} Run this in Terminal, then try again:</span>
+              <span className="text-text">{n.problem} Run this in {A_TERMINAL}, then try again:</span>
               <CopyCommand command={n.fix} />
             </div>
           ))}

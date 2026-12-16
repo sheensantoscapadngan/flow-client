@@ -33,6 +33,7 @@ import type { ReactNode } from 'react'
 import { Button } from './ui/button'
 import { cn } from './ui/cn'
 import { Page, PageHeader, TopBarSlot } from './ui/page'
+import { mod, OS, otherMod, THIS_MACHINE, thisMachine } from './os'
 
 type Nav =
   | { view: 'board'; kind: BoardKind }
@@ -211,7 +212,7 @@ export function App() {
   keys.current = { nav, creating, chats: chatsOffered }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (!e.metaKey || e.altKey || e.ctrlKey || keys.current.creating) return
+      if (!mod(e) || e.altKey || otherMod(e) || keys.current.creating) return
       const n = keys.current.nav
       if (['n', '1', '2', '3', ','].includes(e.key)) setPalette(false)
       if (e.key === 'k') {
@@ -238,7 +239,7 @@ export function App() {
   // The same shortcuts, and the pane's ⌘T and ⌘B, while the page in the pane has the keyboard: main hands them over
   // (shared/shortcuts.ts) and they are pressed here, so every listener above and in the cards gets them as usual.
   useEffect(() => flow().app.onShortcut?.((k) =>
-    void window.dispatchEvent(new KeyboardEvent('keydown', { key: k, metaKey: true, bubbles: true, cancelable: true }))), [])
+    void window.dispatchEvent(new KeyboardEvent('keydown', { key: k, metaKey: OS === 'mac', ctrlKey: OS !== 'mac', bubbles: true, cancelable: true }))), [])
 
   return (
     <div className="shell flex h-full">
@@ -288,8 +289,8 @@ export function App() {
             <Page narrow>
               <PageHeader title={nav.kind === 'build' ? 'Build' : 'Review'} />
               <div className="flex flex-col items-start gap-3 rounded-lg border border-border bg-surface p-4" data-testid="board-not-set-up">
-                <div className="text-[13px] font-medium">This Mac isn't set up yet</div>
-                <Button variant="default" onClick={() => setNav({ view: 'machine', id: 'local' })}>Set up this Mac</Button>
+                <div className="text-[13px] font-medium">{THIS_MACHINE} isn't set up yet</div>
+                <Button variant="default" onClick={() => setNav({ view: 'machine', id: 'local' })}>Set up {thisMachine}</Button>
               </div>
             </Page>
           )}

@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { THIS_MACHINE } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -63,7 +64,7 @@ test('Check the merge: the Next panel has the button, ⌘K has it too, and what 
   await expect(page.getByTestId('primary')).toHaveText('Open the pull request')
   await shot('merge-stop')
   // ⌘K offers what the page offers now; Enter starts it.
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   const offer = page.getByTestId('palette-item').filter({ hasText: 'Check the merge' })
   await expect(offer).toHaveCount(1)
   await page.getByTestId('palette-input').fill('merge')
@@ -86,7 +87,7 @@ test('Check the merge: the Next panel has the button, ⌘K has it too, and what 
   await finding.scrollIntoViewIfNeeded()
   await shot('merge-finding')
   // Checked: nothing more to check, so the button is gone from ⌘K too.
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await expect(page.getByTestId('palette-item').filter({ hasText: 'Check the merge' })).toHaveCount(0)
   await page.keyboard.press('Escape')
 })
@@ -99,13 +100,13 @@ test('Repair on This Mac: from the checks, backed up first, a sign-in named not 
   await expect(local.getByTestId('machine-status')).toHaveText('3 to fix')
   await expect(local.getByTestId('repair')).toBeVisible()
   await local.getByTestId('machine-name').click()
-  await expect(page.getByTestId('page-header')).toContainText('This Mac')
+  await expect(page.getByTestId('page-header')).toContainText(THIS_MACHINE)
   const mine = page.getByTestId('machine')
   await expect(mine.getByTestId('machine-summary')).toHaveText('3 to fix before Flow can work here')
   const repair = page.getByTestId('page-header').getByTestId('repair')
   await expect(repair).toHaveText('Repair')
   await repair.click()
-  await expect(thread()).toHaveAttribute('aria-label', 'Repair This Mac')
+  await expect(thread()).toHaveAttribute('aria-label', `Repair ${THIS_MACHINE}`)
   await expect(thread().getByTestId('inline-quote')).toHaveText('To fix: Codex account, Settings, App ports')
   // It starts at once: the click is the request, and the settings are backed up before Claude changes anything.
   await expect(thread()).toContainText('Fix what the checks found.')
@@ -135,9 +136,9 @@ test('Repair on another machine runs there, from its own checks, and the row is 
   await expect(mini.getByTestId('machine-status')).toHaveText('2 to fix')
   await expect(mini.getByTestId('machine-status')).toHaveAttribute('title', 'Docker isn’t running\nCodex isn’t signed in')
   // ⌘K offers each machine's repair by name.
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await expect(page.getByTestId('palette-item').filter({ hasText: 'Repair mini' })).toHaveCount(1)
-  await expect(page.getByTestId('palette-item').filter({ hasText: 'Repair This Mac' })).toHaveCount(1)
+  await expect(page.getByTestId('palette-item').filter({ hasText: `Repair ${THIS_MACHINE}` })).toHaveCount(1)
   await page.getByTestId('palette-item').filter({ hasText: 'Repair mini' }).click()
   await expect(thread()).toHaveAttribute('aria-label', 'Repair mini')
   await expect(thread().getByTestId('inline-quote')).toHaveText('To fix on mini: Docker isn’t running; Codex isn’t signed in')

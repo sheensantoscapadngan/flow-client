@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { K } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots'), 'ux2')
@@ -50,7 +51,7 @@ const openCard = async (board: 'build' | 'review', title: string) => {
 
 test('New card shows ⌘N, and a PR chip has one glyph for its state', async () => {
   await page.getByTestId('nav-build').click()
-  await expect(page.getByTestId('new').locator('kbd')).toHaveText('⌘N')
+  await expect(page.getByTestId('new').locator('kbd')).toHaveText(K('⌘N'))
   // Approved and passing: the state's glyph and the number, nothing else.
   const done = page.getByTestId('tile').filter({ hasText: 'timezone' }).getByTestId('pr-chip')
   await expect(done.locator('svg')).toHaveCount(1)
@@ -75,19 +76,23 @@ test('Activity: a round of reviews is one row that opens, and the plan review is
   // The plan's question was answered long ago: a quiet past line, with no way to Decisions as if it still needed you.
   const asked = page.locator('[data-testid=activity-item][data-settled]').filter({ hasText: 'open question in the plan' })
   await expect(asked).toHaveText(/^Asked you: 1 open question in the plan/)
-  await expect(asked.getByTestId('activity-decisions')).toHaveCount(0)
+  await expect(asked.getByTestId('activity-link')).toHaveCount(0)
   const reviews = page.locator('[data-testid=activity-item][data-reviews]').first()
   await expect(reviews).toContainText(/^Reviews · /)
   await expect(page.getByTestId('activity')).not.toContainText('Codex')
   // The first round says what the review-fix loop made of it.
   await expect(page.locator('[data-testid=activity-item][data-reviews]').filter({ hasText: /^Reviews · \d+ done.*, 7 fixed, 1 for you/ })).toHaveCount(1)
-  await reviews.getByRole('button').click()
+  await reviews.getByRole('button', { name: /^Reviews/ }).click()
   await expect(reviews.getByTestId('activity-reviews')).toBeVisible()
   // What happened, not Flow's step names; no "running" in a stage that ended, and no "ready to approve" after the
   // plan was approved.
   const said = page.getByTestId('activity')
   await expect(said).toContainText('Flow reviewed the plan and changed one thing')
-  await expect(said).not.toContainText(/Simplicity check done|End-to-end test done|Plan review ·|\d+ running|ready to approve/)
+  await expect(said).not.toContainText(/Simplicity check done|End-to-end test done|Discussion done|Plan review ·|\d+ running|ready to approve|· \d+ steps?\b/)
+  // What the person did says "You", and each row links to where its thing lives (2026-12-16).
+  await expect(said).toContainText('You approved the plan')
+  await expect(page.getByTestId('activity-item').filter({ hasText: 'Flow reviewed the plan' }).getByTestId('activity-link')).toHaveText(/in Decisions/)
+  await expect(reviews.locator('[data-testid=activity-link][data-to=findings]')).toHaveText(/in Decisions/)
   // When each thing happened, in the person's locale: these were days ago, so every time says its date, and the
   // heading says when the stage began, how long ago only in its tooltip (2026-12-14).
   const times = page.getByTestId('activity-when')

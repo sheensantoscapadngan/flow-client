@@ -65,10 +65,14 @@ export interface ModelsPatch {
 
 export const ready = (t: ModelsTool | undefined) => Boolean(t?.installed && t?.signed_in)
 
-/** The tool picker's options: Flow's choice first, then each tool, those not set up on the machine not choosable. */
-export function toolOptions(view: ModelsView): { value: string; label: string; disabled: boolean }[] {
+/** The tool picker's value for Code review's mix: each review on the tool it was made for. */
+export const MIX = 'mix'
+
+/** The tool picker's options: Code review's mix first where the row has one, then each tool, those not set up on the
+ * machine not choosable. */
+export function toolOptions(view: ModelsView, row?: Pick<RoleRow, 'mix'>): { value: string; label: string; disabled: boolean }[] {
   return [
-    { value: '', label: 'Same as default', disabled: false },
+    ...(row?.mix ? [{ value: MIX, label: row.mix, disabled: false }] : []),
     ...view.tools.map((t) => ({ value: t.id, label: ready(t) ? t.title : `${t.title} (not set up)`, disabled: !ready(t) }))
   ]
 }
@@ -87,16 +91,19 @@ export interface RoleRow {
   id: string
   label: string
   hint: string
-  /** The picker's value: '' while unset. */
-  tool: ToolId | ''
+  /** What runs, as the three fields show it: the tool (MIX for Code review's mix), its model and effort ('' where
+   * the tool's own default runs). Set or not, the fields always say what runs. */
+  tool: ToolId | typeof MIX
   model: string
   effort: string
+  /** The tool chosen for this row, or null while Flow chooses (Reset puts it back). */
+  chosen: ToolId | null
+  /** Code review's mix in words ("Claude Code and Codex"), when the row can take it; null otherwise. */
+  mix: string | null
   /** The efforts the chosen tool takes (none: no effort picker). */
   efforts: string[]
   /** Model ids to suggest for the chosen tool. */
   suggestions: string[]
-  /** What runs while it is unset, in words: "Claude Code · fable". */
-  today: string
   /** The recommendation, when it differs from what is set. */
   recommend: { words: string; tip: string; spec: ModelSpec } | null
   /** What the chosen tool can't do for these steps. */
@@ -107,21 +114,23 @@ export interface RoleRow {
 
 /** One role's row: what it is set to, what runs today, the recommendation and what to warn about. */
 export function roleRow(r: ModelsRole, view: ModelsView): RoleRow {
-  const runs = r.set?.runner ?? (r.mixed && r.mixed.length > 1 ? null : r.effective.runner)
-  const tool = view.tools.find((t) => t.id === (r.set?.runner ?? r.effective.runner))
-  const today = r.mixed && r.mixed.length > 1
-    ? `${r.mixed.map((id) => view.tools.find((t) => t.id === id)?.title ?? id).join(' and ')}, each review on the tool it was made for`
-    : specWords(r.effective, view)
+  const mixing = !r.set && Boolean(r.mixed && r.mixed.length > 1)
+  const runs = r.set?.runner ?? (mixing ? null : r.effective.runner)
+  // What runs: what is set, else what Flow runs today (from Default, or the settings Flow had before roles).
+  const shown = r.set ?? r.effective
+  const tool = view.tools.find((t) => t.id === shown.runner)
+  const pair = r.mixed && r.mixed.length > 1 ? r.mixed : view.used.length > 1 ? view.used : null
   return {
     id: r.id,
     label: r.label,
     hint: r.hint,
-    tool: r.set?.runner ?? '',
-    model: r.set?.model ?? '',
-    effort: r.set?.effort ?? '',
-    efforts: r.set ? tool?.efforts ?? [] : [],
-    suggestions: r.set ? tool?.models ?? [] : [],
-    today,
+    tool: mixing ? MIX : shown.runner,
+    model: mixing ? '' : shown.model ?? '',
+    effort: mixing ? '' : shown.effort ?? '',
+    chosen: r.set?.runner ?? null,
+    mix: r.mix && pair ? pair.map((id) => view.tools.find((t) => t.id === id)?.title ?? id).join(' and ') : null,
+    efforts: mixing ? [] : tool?.efforts ?? [],
+    suggestions: mixing ? [] : tool?.models ?? [],
     // Nothing to recommend when it is already that: set so, or unset and running so today.
     recommend: r.recommended && !same(r.recommended, r.set ?? (r.mixed && r.mixed.length > 1 ? null : r.effective))
       ? { words: specWords(r.recommended, view), tip: r.tip, spec: r.recommended } : null,
@@ -139,13 +148,15 @@ export function patchFor(view: ModelsView, role: string, spec: ModelSpec | null)
   return patch
 }
 
-/** A row's new setting after one of its fields changed: another tool keeps no model or effort of the old one's. */
+/** A row's new setting after one of its fields changed, from what its fields show: a row Flow chose becomes chosen
+ * as it runs, with the one change. Another tool keeps no model or effort of the old one's; Code review's mix is Flow's
+ * own choice (null). */
 export function changed(row: RoleRow, field: 'tool' | 'model' | 'effort', value: string, view: ModelsView): ModelSpec | null {
   if (field === 'tool') {
-    if (!value) return null
+    if (!value || value === MIX) return null
     return { runner: value as ToolId, model: null, effort: null }
   }
-  if (!row.tool) return null
+  if (row.tool === MIX) return null
   const tool = view.tools.find((t) => t.id === row.tool)
   const effort = field === 'effort' ? value : row.effort
   return {

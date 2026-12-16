@@ -37,18 +37,21 @@ Flow never commits, pushes or writes to GitHub or Linear without your confirmati
 
 ### The app
 
-You need macOS (Apple silicon or Intel) and Node.js 22 or newer to build it.
+It runs on macOS (Apple silicon or Intel) and on Linux (x64 or arm64: Debian, Ubuntu and their derivatives,
+Fedora, RHEL and its rebuilds). Build it on the system it is for, with Node.js 22 or newer.
 
 ```sh
 cd app
 npm install
-npm run package                  # release/mac-arm64/Flow.app (Apple silicon), release/mac/Flow.app (Intel)
+npm run package                  # macOS: release/mac-arm64/Flow.app (Apple silicon), release/mac/Flow.app (Intel)
 open release/mac-arm64/Flow.app
+npm run package:linux            # Linux: release/Flow-<version>-<arch>.AppImage, and a .deb and an .rpm
+./release/Flow-*-x86_64.AppImage
 ```
 
-The app carries its own copy of the engine. On first launch, **Set up this Mac** installs what is missing
-(command line tools, Node, the GitHub CLI, Claude Code, Codex, a container runtime) and walks you through each
-sign-in inside the app. See [app/README.md](app/README.md) for development builds, signing and tests.
+The app carries its own copy of the engine. On first launch, **Set up this Mac** (**Set up this computer** on Linux)
+installs what is missing (the command line tools or the system's own packages, Node, the GitHub CLI, Claude Code,
+Codex, a container runtime) and walks you through each sign-in inside the app. See [app/README.md](app/README.md) for development builds, signing and tests.
 
 ### The command line
 

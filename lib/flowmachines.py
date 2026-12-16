@@ -24,6 +24,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -46,6 +47,9 @@ REMOTE_PATH = 'PATH="$HOME/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin
 # line would stop it trying.
 FLOW_KEY = "flow_ed25519"
 DEFAULT_KEYS = ("id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_xmss", "id_dsa")
+
+# This machine in what Flow says: "this Mac", or "this computer" where Flow runs on Linux.
+HERE = "this Mac" if sys.platform == "darwin" else "this computer"
 
 
 def identity_options(ssh_dir):
@@ -238,7 +242,7 @@ def judge(machine, names, present_anywhere, local_only=None, here=(), api=0, dat
     out = {"id": machine["id"], "name": machine.get("name"), "this": machine.get("this", False), "eligible": False,
            "room": False, "score": 0, "reason": None, "why_not": None, "warm": False, "slots": [],
            "latency_ms": machine.get("latency_ms"), "headroom": cap.get("headroom"), "follow": {"clone": [], "data": []}}
-    label = "this Mac" if machine.get("this") else machine.get("name") or machine["id"]
+    label = HERE if machine.get("this") else machine.get("name") or machine["id"]
     if local_only and not machine.get("this"):
         out["why_not"] = local_only
         return out
@@ -317,14 +321,14 @@ def place(machines, repos, local_only=None, local_repos=()):
     best = order[0] if order and order[0]["room"] else None
     eligible = [j for j in order if j["eligible"]]
     if best:
-        label = "this Mac" if best["this"] else best["name"]
+        label = HERE if best["this"] else best["name"]
         reason = "%s, %s" % (label, best["reason"])
     elif eligible:
         reason = "No machine has room: %s" % "; ".join(
-            "%s (%s)" % ("this Mac" if j["this"] else j["name"], j["reason"]) for j in eligible)
+            "%s (%s)" % (HERE if j["this"] else j["name"], j["reason"]) for j in eligible)
     else:
         reason = "No machine can run it: %s" % "; ".join(
-            "%s (%s)" % ("this Mac" if j["this"] else j["name"], j["why_not"]) for j in order)
+            "%s (%s)" % (HERE if j["this"] else j["name"], j["why_not"]) for j in order)
     return {"repos": names, "choice": best["id"] if best else None, "queued": bool(eligible) and not best,
             "reason": reason, "machines": order}
 
@@ -347,9 +351,9 @@ def card_repos(body, github_of):
             repos.append(gh or item["repo"])
             local.append(gh or item["repo"])
             if not gh:
-                local_only = "%s is a checkout with no GitHub origin, so only this Mac has it" % item["repo"]
+                local_only = "%s is a checkout with no GitHub origin, so only %s has it" % (item["repo"], HERE)
     if body.get("attachments"):
-        local_only = "the card's attachments are on this Mac"
+        local_only = "the card's attachments are on %s" % HERE
     return repos, local_only, local
 
 
@@ -364,7 +368,7 @@ def for_remote(body, github_of):
         if isinstance(item, dict) and item.get("repo"):
             gh = github_of(item["repo"])
             if not gh:
-                raise PlaceError("%s has no GitHub origin, so it can only run on this Mac" % item["repo"], 409,
+                raise PlaceError("%s has no GitHub origin, so it can only run on %s" % (item["repo"], HERE), 409,
                                  "local_only")
             item = dict({k: v for k, v in item.items() if k != "repo"}, github=gh)
         return item
@@ -373,7 +377,7 @@ def for_remote(body, github_of):
     elif out.get("repo"):
         out.update(remote_item({"repo": out.pop("repo")}))
     if out.get("attachments"):
-        raise PlaceError("the card's attachments are on this Mac, so it runs here", 409, "local_only")
+        raise PlaceError("the card's attachments are on %s, so it runs here" % HERE, 409, "local_only")
     return out
 
 

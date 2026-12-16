@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { thisMachine } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots'), 'tickets')
@@ -84,8 +85,8 @@ test('New card: repositories on this Mac and on GitHub, a pasted link, branches,
   await page.getByTestId('new').click()
   await page.getByTestId('repo-button').click()
   const list = page.getByTestId('repo-list')
-  await expect(list.getByTestId('repo-section')).toHaveText([/^Recent/, /^On this Mac/, /^GitHub/])
-  await expect(list.locator('[data-title="On this Mac"]')).toContainText('older')
+  await expect(list.getByTestId('repo-section')).toHaveText([/^Recent/, new RegExp(`^On ${thisMachine}`), /^GitHub/])
+  await expect(list.locator(`[data-title="On ${thisMachine}"]`)).toContainText('older')
   await expect(list.locator('[data-title="GitHub"]')).toContainText('acme/web')
   await expect(list.locator('[data-title="GitHub"]')).toContainText('Clones to ~/src/web')
   // Each list shows 8, then all of it when asked.
@@ -116,7 +117,7 @@ test('New card: repositories on this Mac and on GitHub, a pasted link, branches,
   await expect(page.getByTestId('repo-value')).toHaveText('someone/public-thing')
   await page.getByTestId('repo-button').click()
   await page.getByTestId('repo-search').fill('someone/missing-repo')
-  await expect(list).toContainText('GitHub has no repository someone/missing-repo that this Mac can see')
+  await expect(list).toContainText(`GitHub has no repository someone/missing-repo that ${thisMachine} can see`)
   await page.getByTestId('repo-search').press('Escape')
   // The branch name is the description's, and can be changed in the summary.
   await page.getByTestId('new-card').locator('textarea').fill('Add dark mode')

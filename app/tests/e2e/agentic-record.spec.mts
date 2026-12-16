@@ -111,7 +111,7 @@ test('a one-line change drafts the proposal again', async () => {
 test('Record a decision with nothing settled takes it in the person\'s own words', async () => {
   // No standing button under the chat: on demand, Record a decision is in ⌘K.
   await expect(page.getByTestId('record-decision-open')).toBeHidden()
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await page.getByTestId('palette-item').filter({ hasText: 'Record a decision' }).click()
   const sayBox = page.getByTestId('record-say')
   await expect(sayBox).toBeVisible({ timeout: 10_000 })

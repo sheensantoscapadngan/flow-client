@@ -13,6 +13,7 @@ import { useEscape } from '../ui/escape'
 import { Shimmer } from '../ai-elements/shimmer'
 import { Picker, type PickerSection } from './Picker'
 import { RepoList, repoSections, RepoValue } from './RepoList'
+import { mod } from '../os'
 
 /** ⌘↵ anywhere in a dialog runs its action. */
 function useCmdEnter(run: () => void) {
@@ -20,7 +21,7 @@ function useCmdEnter(run: () => void) {
   ref.current = run
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && e.metaKey) (e.preventDefault(), ref.current())
+      if (e.key === 'Enter' && mod(e)) (e.preventDefault(), ref.current())
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)

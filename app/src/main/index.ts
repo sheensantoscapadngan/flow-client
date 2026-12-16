@@ -31,6 +31,7 @@ import { behaviourDoc, commentDraft, fileAt, ownFinding, readBehaviour } from '.
 import type { CommentAbout } from '../shared/behaviour'
 import { askpassPath, SetupRunner, type SetupInput } from './setup'
 import { registerRemoteSetupIpc } from './setup-remote'
+import { LinuxSetupRunner } from './setup-linux'
 import { forTerminalCheckout, type SetupLine, type SetupStepId } from '../shared/setup'
 import type { DecisionRequest, EvidenceRequest } from '../shared/record'
 import type { DraftAsk } from '../shared/draft'
@@ -110,12 +111,16 @@ function getEngine(): Engine | null {
   return engine
 }
 
-/** python3 is a stub that pops up Apple's installer until the Command Line Tools are here, so nothing runs flow before. */
+/** python3 is a stub that pops up Apple's installer until the Command Line Tools are here, so nothing runs flow before.
+ * On Linux there is no such stub: flow can run once python3 is there (setup's system packages bring it). */
 let clt = false
+/** What flow waits on before anything runs it, said when it isn't there yet. */
+const NEEDS_FIRST = process.platform === 'darwin' ? "Flow needs Apple's Command Line Tools first." : 'Flow needs Python 3 first (setup installs it).'
 async function hasCommandLineTools(): Promise<boolean> {
   if (clt) return true
   const env = await loginEnv()
-  return (clt = await new Promise((done) => execFile('xcode-select', ['-p'], { env }, (err) => done(!err))))
+  const [cmd, args] = process.platform === 'darwin' ? ['xcode-select', ['-p']] : ['python3', ['--version']]
+  return (clt = await new Promise((done) => execFile(cmd as string, args as string[], { env }, (err) => done(!err))))
 }
 
 async function connect(): Promise<DataSource> {
@@ -128,7 +133,7 @@ async function connect(): Promise<DataSource> {
   }
   const e = getEngine()
   if (!e) return (source = offlineSource(engineError || 'This copy of the app has no Flow in it.'))
-  if (!(await hasCommandLineTools())) return (source = offlineSource("Flow needs Apple's Command Line Tools first."))
+  if (!(await hasCommandLineTools())) return (source = offlineSource(NEEDS_FIRST))
   const svc = new ServiceSource(e.flow)
   try {
     await svc.connect()
@@ -202,9 +207,18 @@ function createWindow() {
     minHeight: 640,
     title: 'Flow',
     backgroundColor: windowColor(),
-    titleBarStyle: 'hiddenInset',
-    // Centred in the sidebar's 40px top strip.
-    trafficLightPosition: { x: 14, y: 13 },
+    ...(process.platform === 'darwin'
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          // Centred in the sidebar's 40px top strip.
+          trafficLightPosition: { x: 14, y: 13 }
+        }
+      : {
+          // Linux: the desktop's own title bar and window buttons; the menu bar shows with Alt (its shortcuts work
+          // without it), and the window has Flow's icon.
+          autoHideMenuBar: true,
+          icon: app.isPackaged ? join(process.resourcesPath, 'icon.png') : join(app.getAppPath(), 'resources', 'icon.png')
+        }),
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -218,6 +232,9 @@ function createWindow() {
     }
   })
   if (process.env.FLOW_APP_HIDDEN !== '1') win.once('ready-to-show', () => win.show())
+  // On Linux a window never shown gets about one frame a second (X11 draws no unmapped window), so a test's every
+  // click waits on it: the hidden window is shown there off the screen and without the keyboard.
+  else if (process.platform !== 'darwin') win.once('ready-to-show', () => (win.setPosition(-10_000, -10_000), win.showInactive()))
   // The window's own errors, in the same log as the main process's.
   win.webContents.on('console-message', (e) => {
     if (e.level === 'error') logError(logFile(), 'renderer', `${e.message} (${e.sourceId}:${e.lineNumber})`)
@@ -345,7 +362,7 @@ app.whenReady().then(() => {
       if (/^https:\/\//.test(url)) void shell.openExternal(url)
     }
   }
-  const setup = new SetupRunner(setupOpts)
+  const setup = process.platform === 'darwin' ? new SetupRunner(setupOpts) : new LinuxSetupRunner(setupOpts)
   // Another machine's setup (section 13): the same checklist, its commands over SSH. A machine it puts Flow on joins
   // this Mac's list (its own source: the merged one passes on only the list's calls).
   const machineSetup = registerRemoteSetupIpc(streamed, { ...setupOpts, engineCommit: () => getEngine()?.commit ?? null, demo,
@@ -815,7 +832,7 @@ app.whenReady().then(() => {
   const supportEngine = async () => {
     const e = getEngine()
     if (!e) throw new Error(engineError || 'This copy of the app has no Flow in it.')
-    if (!(await hasCommandLineTools())) throw new Error("Flow needs Apple's Command Line Tools first.")
+    if (!(await hasCommandLineTools())) throw new Error(NEEDS_FIRST)
     return e
   }
   const supportFailed = (r: RunResult) =>
@@ -956,8 +973,10 @@ async function startUpdates(): Promise<AutoUpdate> {
   const fake = process.env.FLOW_APP_UPDATE_FAKE
   // The .app folder: Contents/MacOS/Flow is the executable.
   const bundle = join(app.getPath('exe'), '..', '..', '..')
-  const signed = app.isPackaged && !fake && !feed ? await developerIdSigned(bundle) : false
-  const off = updatesOff({ packaged: app.isPackaged, signed, feed, fake, env: process.env })
+  // On Linux only an AppImage updates itself (electron-updater replaces the file APPIMAGE names).
+  const mac = process.platform === 'darwin'
+  const signed = app.isPackaged && !fake && !feed ? (mac ? await developerIdSigned(bundle) : Boolean(process.env.APPIMAGE)) : false
+  const off = updatesOff({ packaged: app.isPackaged, signed, feed, fake, env: process.env, os: mac ? 'mac' : 'linux' })
   const updater: Updater | null = off ? null
     : fake && !app.isPackaged ? new FakeUpdater(fake, () => (app.relaunch(), app.exit(0)), Number(process.env.FLOW_APP_UPDATE_FAKE_MS || 300))
     : releases(log, feed)

@@ -1,11 +1,11 @@
 // Models (design.md section 33): which AI runs what. On Settings, the whole choice: the tools, then one row per role
-// from the engine's own table (shared/models.ts): what runs today, the tool, model and effort to use instead, the
-// recommendation with Use recommended, and what a tool can't do for those steps. Each change saves at once, on This
+// from the engine's own table (shared/models.ts): its tool, model and effort, always what runs (Reset hands a chosen
+// row back to Flow), Use recommended (what it sets on hover), and what a tool can't do for those steps. Each change saves at once, on This
 // Mac, and Settings gives every other machine the same. On a machine's page, only what that machine has: its tools,
 // and a step set to one it doesn't have yet, with Set up.
 import { ChevronDown } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { changed, patchFor, roleRow, toolLine, toolOptions, type ModelSpec, type ModelsPatch, type ModelsView, type RoleRow, type ToolId } from '../../../shared/models'
+import { changed, MIX, patchFor, roleRow, toolLine, toolOptions, type ModelSpec, type ModelsPatch, type ModelsView, type RoleRow, type ToolId } from '../../../shared/models'
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -140,26 +140,38 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onSetUp }: 
   }
   const list = `models-${row.id}`
   const title = (id: ToolId) => view.tools.find((t) => t.id === id)?.title ?? id
+  // A model or effort left out is the tool's own: said as the tool deciding, never "default" (the Default row is another).
+  const decides = row.tool === MIX ? '' : `${title(row.tool)} decides`
   return (
-    <li className="flex min-w-0 flex-col gap-1.5 px-4 py-3 text-[13px]" data-testid="models-role" data-role={row.id} data-set={row.tool || undefined}>
+    <li className="flex min-w-0 flex-col gap-1.5 px-4 py-3 text-[13px]" data-testid="models-role" data-role={row.id} data-set={row.chosen ?? undefined}>
       <div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2">
         <div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
-          <span className="font-medium">{row.label}</span>
+          <span className="flex min-w-0 items-baseline gap-2">
+            <span className="font-medium">{row.label}</span>
+            {row.chosen && (
+              <Button variant="link" className="h-auto p-0 text-[12px] text-muted" disabled={busy} onClick={() => onChange(null)}
+                title="Hand this back to Flow's choice" data-testid="models-reset">Reset</Button>
+            )}
+            {row.recommend && (
+              <Button variant="link" className="h-auto p-0 text-[12px] text-muted" disabled={busy} onClick={() => onChange(row.recommend!.spec)}
+                title={`Sets ${row.recommend.words}`} data-testid="models-use-recommended">Use recommended</Button>
+            )}
+          </span>
           <span className="text-[12px] text-muted">{row.hint}</span>
         </div>
-        <div className="flex flex-none flex-wrap items-center gap-2">
+        <div className="flex w-[33rem] max-w-full flex-none flex-wrap items-center gap-2">
           <select className={cn(FIELD, 'w-44')} value={row.tool} disabled={busy} aria-label={`${row.label}: tool`}
             onChange={(e) => onChange(changed(row, 'tool', e.target.value, view))} data-testid="models-tool-select">
-            {toolOptions(view).map((o) => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}
+            {toolOptions(view, row).map((o) => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}
           </select>
-          {row.tool && (
+          {row.tool !== MIX && (
             <>
-              <ModelField id={list} label={`${row.label}: model`} value={model} suggestions={row.suggestions} disabled={busy}
+              <ModelField id={list} label={`${row.label}: model`} value={model} placeholder={decides} suggestions={row.suggestions} disabled={busy}
                 onChange={setModel} onCommit={commitModel} />
               {row.efforts.length > 0 && (
-                <select className={cn(FIELD, 'w-24')} value={row.effort} disabled={busy} aria-label={`${row.label}: effort`}
+                <select className={cn(FIELD, 'w-40')} value={row.effort} disabled={busy} aria-label={`${row.label}: effort`}
                   onChange={(e) => onChange(changed(row, 'effort', e.target.value, view))} data-testid="models-effort">
-                  <option value="">Effort</option>
+                  <option value="">{decides}</option>
                   {row.efforts.map((x) => <option key={x} value={x}>{x}</option>)}
                 </select>
               )}
@@ -167,16 +179,7 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onSetUp }: 
           )}
         </div>
       </div>
-      {!row.tool && <span className="text-[12px] text-muted" data-testid="models-today">Now: {row.today}</span>}
-      {row.recommend && (
-        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] text-muted" data-testid="models-recommend">
-          <span>Recommended: <span className="text-text">{row.recommend.words}</span>.</span>
-          <span>{row.recommend.tip}</span>
-          <Button variant="link" className="h-auto p-0 text-[12px]" disabled={busy} onClick={() => onChange(row.recommend!.spec)} data-testid="models-use-recommended">
-            Use recommended
-          </Button>
-        </span>
-      )}
+      {row.tool === MIX && <span className="text-[12px] text-muted" data-testid="models-mix">Each review runs on the tool it was made for.</span>}
       {row.notSetUp && (
         <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] text-needs" data-testid="models-not-set-up">
           <span>{title(row.notSetUp)} · Not set up on {where}</span>
@@ -199,8 +202,8 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onSetUp }: 
  * The model: typed, or picked from the tool's suggestions in the app's own list (the browser's datalist draws its
  * suggestions bold). Focus or ↓ opens it; typing narrows it; ↓ ↑ Enter pick; Esc closes it; leaving the field saves.
  */
-function ModelField({ id, label, value, suggestions, disabled, onChange, onCommit }: {
-  id: string; label: string; value: string; suggestions: string[]; disabled: boolean
+function ModelField({ id, label, value, placeholder, suggestions, disabled, onChange, onCommit }: {
+  id: string; label: string; value: string; placeholder: string; suggestions: string[]; disabled: boolean
   onChange: (v: string) => void; onCommit: (v?: string) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -218,7 +221,7 @@ function ModelField({ id, label, value, suggestions, disabled, onChange, onCommi
   }
   return (
     <div className="relative">
-      <input ref={input} className={cn(FIELD, 'w-44 pr-6')} value={value} placeholder="Its default model" disabled={disabled} spellCheck={false} autoComplete="off"
+      <input ref={input} className={cn(FIELD, 'w-44 pr-6')} value={value} placeholder={placeholder} disabled={disabled} spellCheck={false} autoComplete="off"
         role="combobox" aria-expanded={open && shown.length > 0} aria-controls={id} aria-autocomplete="list" aria-label={label}
         onFocus={() => (setOpen(true), setActive(-1))}
         onChange={(e) => (onChange(e.target.value), setTyped(true), setOpen(true), setActive(-1))}

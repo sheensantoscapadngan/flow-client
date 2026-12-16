@@ -577,12 +577,22 @@ def check_exposure(report, ctx):
                             id="security.ssh")
 
 
+# Google Chrome and Chromium on Linux, by the names their packages put on PATH.
+LINUX_CHROMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
+
+
+def linux_desktop():
+    """Linux with a desktop in front of it (a display, not an SSH session): Chrome runs there as on a Mac."""
+    return sys.platform.startswith("linux") and not os.environ.get("SSH_CONNECTION") \
+        and bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
 def check_browser(report, ctx):
     mode = ctx["config"].get("browser", "chrome-extension")
     remote = bool(os.environ.get("SSH_CONNECTION"))
     mac = sys.platform == "darwin"
     if mode == "chrome-extension":
-        if remote or not mac:
+        if remote or not (mac or linux_desktop()):
             report.warn("browser", "browser is chrome-extension, but this %s; Claude in Chrome needs a desktop Chrome here"
                         % ("is an SSH session" if remote else "machine is not a Mac"),
                         'set "browser": "%s" in machine.json' % ("cdp-local" if mac else "cdp-container"), id="browser.mode")
@@ -625,8 +635,9 @@ def check_test_video(report, ctx):
                     action=setup_action(ctx, "playwright-ffmpeg"))
     # Outside the cdp modes the test pass launches Google Chrome itself, headless.
     mode = ctx["config"].get("browser", "chrome-extension")
-    if mode == "chrome-extension" and sys.platform == "darwin" and not any(
-            (base / "Google Chrome.app").is_dir() for base in (Path("/Applications"), Path.home() / "Applications")):
+    if mode == "chrome-extension" and (sys.platform == "darwin" and not any(
+            (base / "Google Chrome.app").is_dir() for base in (Path("/Applications"), Path.home() / "Applications"))
+            or linux_desktop() and not any(shutil.which(n) for n in LINUX_CHROMES)):
         report.warn("test video", "Google Chrome is not installed, so `flow test` has no browser to drive",
                     "npx -y %s install-browser chrome" % package, id="testvideo.chrome",
                     action={"kind": "command", "argv": ["npx", "-y", package, "install-browser", "chrome"]})

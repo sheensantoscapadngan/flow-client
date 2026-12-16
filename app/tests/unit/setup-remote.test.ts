@@ -2,13 +2,14 @@
 // password, which never lands anywhere), the probe read back into facts, the checklist from the shared definition,
 // and a whole setup of a bare stand-in Ubuntu server through tests/helpers/fake-ssh. No real host is reached.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, lstatSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { setupState, type RemoteFacts, type SetupLine, type SetupProbe } from '@shared/setup'
 import type { DoctorItem } from '@shared/types'
 import { LoginNeeded, readProbe, remoteCommand, RemoteSetup } from '../../src/main/setup-remote'
+import { systemPath } from '../helpers/fake-remote.mts'
 
 const standins = join(import.meta.dirname, '..', 'e2e', 'remote-standins')
 const fakeBin = join(import.meta.dirname, '..', 'helpers', 'fake-ssh')
@@ -151,7 +152,7 @@ describe('a bare Ubuntu server, set up from the checklist over the stand-in ssh'
     for (const d of [box, join(box, '.local', 'bin'), state, sshDir, join(dir, 'mac', '.config', 'flow')]) mkdirSync(d, { recursive: true })
     chmodSync(join(fakeBin, 'ssh'), 0o755)
     writeFileSync(join(state, 'sudo-password'), 'hunter2')
-    writeFileSync(join(sshDir, 'env-box'), [`HOME=${box}`, `PATH=${join(standins, 'bin')}:/usr/bin:/bin:/usr/sbin:/sbin`, `FLOW_SETUP_STATE=${state}`,
+    writeFileSync(join(sshDir, 'env-box'), [`HOME=${box}`, `PATH=${join(standins, 'bin')}:${systemPath(dir)}`, `FLOW_SETUP_STATE=${state}`,
       `FLOW_SETUP_LATER=${join(standins, 'later')}`, `FLOW_SETUP_BIN=${join(box, '.local', 'bin')}`, 'GIT_CONFIG_NOSYSTEM=1'].join('\n'))
     // This Mac: its own identity and private folder, which the machine gets.
     writeFileSync(join(dir, 'mac', '.gitconfig'), '[user]\n\tname = Tess Tester\n\temail = tess@example.com\n')
@@ -238,7 +239,7 @@ describe('a bare Ubuntu server, set up from the checklist over the stand-in ssh'
     const walk = (d: string) => {
       for (const f of readdirSync(d)) {
         const p = join(d, f)
-        const st = statSync(p, { throwIfNoEntry: false })
+        const st = lstatSync(p, { throwIfNoEntry: false }) // not followed: the stand-in system-bin links into /usr/bin, X11 into itself
         if (!st) continue
         if (st.isDirectory()) walk(p)
         else if (st.isFile() && p !== join(state, 'sudo-password') && readFileSync(p).includes('hunter2')) found.push(p)

@@ -7,6 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { OS, thisMachine } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const standins = join(import.meta.dirname, 'setup-standins')
@@ -29,6 +30,8 @@ async function bareMac() {
 
 for (const theme of ['light', 'dark'] as const) {
   test(`${theme}: a bare Mac set up step by step, from the Command Line Tools to ready`, async () => {
+    // The Mac's own checklist (Command Line Tools, Homebrew); this computer's on Linux is linux.test.ts's.
+    test.skip(OS !== 'mac', 'a Mac\'s own setup')
     test.setTimeout(120_000)
     const { S, env } = await bareMac()
     const app: ElectronApplication = await electron.launch({ args: [process.env.FLOW_APP_E2E_APP || root], cwd: root, env })
@@ -65,7 +68,7 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(page.getByTestId('nav-setup')).toHaveCount(0)
       await expect(page.getByTestId('source-note')).toHaveCount(0)
       await expect(page.locator('.sidebar .count')).toHaveCount(0)
-      await expect(page.getByRole('heading', { name: 'Set up this Mac' })).toBeVisible()
+      await expect(page.getByRole('heading', { name: `Set up ${thisMachine}` })).toBeVisible()
       await expect(page.getByTestId('setup-progress')).toHaveText('0 of 9')
       await expect(page.locator('.summary-strip')).toHaveCount(0)
       await shot('00-this-mac')
@@ -74,7 +77,7 @@ for (const theme of ['light', 'dark'] as const) {
         await expect(page.getByTestId('board-not-set-up')).toBeVisible()
         await expect(page.getByTestId('tile')).toHaveCount(0)
       }
-      await page.getByTestId('board-not-set-up').getByRole('button', { name: 'Set up this Mac' }).click()
+      await page.getByTestId('board-not-set-up').getByRole('button', { name: `Set up ${thisMachine}` }).click()
       await expect(page.getByTestId('setup')).toBeVisible()
       await expect(step('clt')).toHaveClass(/expanded/)
       await expect(page.getByTestId('setup-advanced')).toHaveCount(0)

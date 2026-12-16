@@ -9,6 +9,7 @@ import { createServer } from 'node:net'
 import { arch, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { thisMachine } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const release = process.env.FLOW_APP_PACKAGED || join(root, 'release')
@@ -199,7 +200,7 @@ test('Add and Update a machine in the packaged app: the copy of Flow it carries 
     // The note and Update are on the machine's own page (design.md section 13).
     await row.getByTestId('machine-name').click()
     const detail = page.getByTestId('machine-detail')
-    await expect(detail.getByTestId('machine-older')).toHaveText('Flow · Not the same version as on this Mac.', { timeout: 60_000 })
+    await expect(detail.getByTestId('machine-older')).toHaveText(`Flow · Not the same version as on ${thisMachine}.`, { timeout: 60_000 })
     const sleeper = spawn('sleep', ['120'])
     try {
       mkdirSync(join(box, 'work', 'card-a'), { recursive: true })

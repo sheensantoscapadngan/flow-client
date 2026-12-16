@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { fakeRemote, standins, SUDO_PASSWORD } from '../helpers/fake-remote.mts'
+import { THIS_MACHINE, thisMachine } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -105,7 +106,7 @@ test.describe('machines', () => {
     await expect(page.getByTestId('machines').locator('h2')).toHaveCount(0)
     const rows = page.getByTestId('machine-row')
     await expect(rows).toHaveCount(4)
-    await expect(rows.first()).toContainText('This Mac')
+    await expect(rows.first()).toContainText(THIS_MACHINE)
     const row = (id: string) => page.locator(`[data-testid="machine-row"][data-machine="${id}"]`)
     await expect(row('local').getByTestId('machine-status')).toHaveText('Ready')
     await expect(row('inference-2').getByTestId('machine-status')).toHaveText('Ready')
@@ -132,7 +133,7 @@ test.describe('machines', () => {
     await expect(detail.getByTestId('running-card')).toHaveCount(2)
     await expect(detail.getByTestId('running-card').first()).toContainText('Rate limit the login endpoint')
     // inference-2 runs an older Flow than this app: its page says so, with Update; ready, so nothing to set up.
-    await expect(detail.getByTestId('machine-older')).toHaveText('Flow · Not the same version as on this Mac.')
+    await expect(detail.getByTestId('machine-older')).toHaveText(`Flow · Not the same version as on ${thisMachine}.`)
     await expect(page.getByTestId('machine-setup-open')).toHaveCount(0)
     await shot(app, page, 'detail')
     await page.getByTestId('back').click()
@@ -154,7 +155,7 @@ test.describe('machines', () => {
     await page.getByTestId('back').click()
     // This Mac opens on its own checks, and what it runs.
     await row('local').getByTestId('machine-name').click()
-    await expect(page.getByTestId('page-header')).toContainText('This Mac')
+    await expect(page.getByTestId('page-header')).toContainText(THIS_MACHINE)
     await expect(page.getByTestId('machine-summary')).toHaveText('Demo data. Nothing here is checked.')
     await expect(page.getByTestId('running-here').getByTestId('running-card').first()).toBeVisible()
     await shot(app, page, 'this-mac')
@@ -175,7 +176,7 @@ test.describe('machines', () => {
     await expect(group.getByTestId('connection-row').locator('> span')).toHaveText(['GitHub', 'Claude', 'Codex', 'Linear'])
     const row = (id: string) => group.locator(`[data-testid="connection-row"][data-source="${id}"]`)
     await expect(row('gh').getByTestId('connection-line')).toHaveText([
-      'Signed in on This Mac, inference-2 and mini',
+      `Signed in on ${THIS_MACHINE}, inference-2 and mini`,
       'Can’t tell on build-box: not reachable'
     ])
     // mini's doctor fails signin.codex: Sign in, which opens mini's Set up at that sign-in; no command to copy.
@@ -186,13 +187,13 @@ test.describe('machines', () => {
     await expect(group.locator('code')).toHaveCount(0)
     // Linear: connected or not on this Mac; Flow doesn't report it for the other machines, and says so.
     const linear = row('linear').getByTestId('connection-line')
-    await expect(linear).toHaveText(['Not connected on This MacConnect', 'Can’t tell on inference-2, mini and build-box: update Flow there to see Linear'])
+    await expect(linear).toHaveText([`Not connected on ${THIS_MACHINE}Connect`, 'Can’t tell on inference-2, mini and build-box: update Flow there to see Linear'])
     expect(await overflowing(page, '[data-testid="connections-group"]')).toEqual([])
     await shot(app, page, 'connections')
     await row('linear').getByTestId('connection-connect').click()
     await row('linear').getByTestId('connection-key').fill('stand-in-key-0123456789')
     await row('linear').getByTestId('connection-save').click()
-    await expect(linear.first()).toHaveText('Connected on This Mac as Demo Person')
+    await expect(linear.first()).toHaveText(`Connected on ${THIS_MACHINE} as Demo Person`)
     await page.getByTestId('machines').scrollIntoViewIfNeeded()
   })
 
@@ -251,7 +252,7 @@ test.describe('machines', () => {
     // Flow: this app's own, sent there, with This Mac's settings; the machine joins the list.
     await expect(step('flow')).toHaveClass(/expanded/)
     // What goes there is said once, plainly: the settings, with their keys and the apps' env files.
-    await expect(step('flow').getByTestId('step-note')).toHaveText("Puts this app's version of Flow there, and copies your settings from This Mac, keys and each app's env file included.")
+    await expect(step('flow').getByTestId('step-note')).toHaveText(`Puts this app's version of Flow there, and copies your settings from ${THIS_MACHINE}, keys and each app's env file included.`)
     await expect(step('flow').locator('.setup-why')).toHaveText('What runs your changes there.')
     await shot(app, page, 'setup-flow')
     await step('flow').getByTestId('setup-go').click()
@@ -387,11 +388,11 @@ test.describe('machines', () => {
     await expect(menu.locator('[data-machine="mini"]')).toBeDisabled()
     await expect(menu.locator('[data-machine="mini"]')).toContainText('Needs fixing: Docker isn’t running, Codex isn’t signed in')
     await expect(menu.locator('[data-machine="build-box"]')).toContainText("Can't reach it")
-    await expect(menu.locator('[data-machine="local"]')).toContainText('This MacHas room')
+    await expect(menu.locator('[data-machine="local"]')).toContainText(`${THIS_MACHINE}Has room`)
     expect(await menu.innerText()).not.toMatch(/flow doctor|docker\.running|not reachable|slot|card/)
     await shot(app, page, 'runs-on')
     await menu.locator('[data-machine="local"]').click()
-    await expect(dialog.getByTestId('runs-on-value')).toHaveText('Runs on This Mac')
+    await expect(dialog.getByTestId('runs-on-value')).toHaveText(`Runs on ${THIS_MACHINE}`)
     await dialog.getByTestId('runs-on-button').click()
     await dialog.getByTestId('runs-on-menu').locator('[data-machine="inference-2"]').click()
     await expect(dialog.getByTestId('runs-on-value')).toHaveText('Runs on inference-2')
@@ -409,7 +410,7 @@ test.describe('machines', () => {
     // The card the test before made: on the board once it is made, which takes as long there as its head does.
     await expect(tile).toHaveCount(1, { timeout: 40_000 })
     await expect(tile.getByTestId('tile-machine')).toHaveText('inference-2', { timeout: 10_000 })
-    await expect(page.getByTestId('tile').filter({ hasText: 'Show an empty state on the invoices page' }).getByTestId('tile-machine')).toHaveText('This Mac')
+    await expect(page.getByTestId('tile').filter({ hasText: 'Show an empty state on the invoices page' }).getByTestId('tile-machine')).toHaveText(THIS_MACHINE)
     expect(await overflowing(page, '[data-testid="tile"]')).toEqual([])
     await shot(app, page, 'board')
     // Narrowed to inference-2: its change and the one just made there, and nothing waiting for room.
@@ -521,7 +522,7 @@ test.describe('the queue', () => {
 
   test('nothing has room: the card waits, says why, and Cancel takes it out', async () => {
     await newCard('Archive old projects')
-    await expect(page.getByTestId('queued')).toContainText('Waiting for room. It starts by itself when a change on inference-2 or this Mac finishes.')
+    await expect(page.getByTestId('queued')).toContainText(`Waiting for room. It starts by itself when a change on inference-2 or ${thisMachine} finishes.`)
     // It reads like the change it becomes: Planning, and the Next panel saying it waits (design.md section 24).
     await expect(page.getByTestId('stepper').locator('[data-step=planning]')).toHaveAttribute('data-status', 'now')
     await expect(page.getByTestId('queued').getByTestId('next')).toHaveAttribute('data-state', 'running')
@@ -529,8 +530,8 @@ test.describe('the queue', () => {
     await page.getByRole('button', { name: 'Back to Build' }).click()
     const first = page.getByTestId('queued-tile').filter({ hasText: 'Archive old projects' })
     await expect(first).toBeVisible()
-    await expect(first.getByTestId('queued-reason')).toHaveText('Next in line · starts when a change on inference-2 or this Mac finishes')
-    await expect(first.getByTestId('queued-reason')).toHaveAttribute('title', 'inference-2: all 6 app slots in use; this Mac: all 3 app slots in use')
+    await expect(first.getByTestId('queued-reason')).toHaveText(`Next in line · starts when a change on inference-2 or ${thisMachine} finishes`)
+    await expect(first.getByTestId('queued-reason')).toHaveAttribute('title', `inference-2: all 6 app slots in use; ${thisMachine}: all 3 app slots in use`)
     await newCard('Rename teams')
     await page.getByRole('button', { name: 'Back to Build' }).click()
     const second = page.getByTestId('queued-tile').filter({ hasText: 'Rename teams' })

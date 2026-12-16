@@ -22,6 +22,7 @@ import { Chat, useChatSession } from './Chat'
 import { CommentSheet } from './behaviour/Side'
 import { useBehaviourSlots } from './behaviour/slots'
 import type { Quote } from './behaviour/context'
+import { keys } from '../os'
 
 /** One thread to open: its key (a record uid, a finding's key, `ask:<hash>`), the card it belongs to, what it quotes. */
 export interface InlineTarget {
@@ -440,7 +441,7 @@ function Dock({ dock, entries, onOpen, onClose }: { dock: string[]; entries: Rec
   return (
     <div {...m.menu} className="relative flex-none [-webkit-app-region:no-drag]" data-testid="ask-dock" data-inline-ask="">
       <Button variant="ghost" size="sm" aria-expanded={m.open} aria-haspopup="menu" onClick={m.toggle} data-testid="ask-dock-button"
-        title={`${shown.length} minimized ${shown.length === 1 ? 'conversation' : 'conversations'} (⌘. reopens the last)`}>
+        title={`${shown.length} minimized ${shown.length === 1 ? 'conversation' : 'conversations'} (${keys('⌘.')} reopens the last)`}>
         <MessageSquare />
         <span className="tabular-nums">{shown.length}</span>
         {unread.size > 0 && <span className="size-2 flex-none rounded-full bg-[var(--running)]" aria-label="New reply" data-testid="ask-dock-unread" />}

@@ -4,7 +4,7 @@
 // the person added in plain words (status test.added, lib/flowscenarios.py) sit among them, marked "Added by you",
 // and a case not run yet says so. Activity's line for a pass ("Tested 8 cases: 7 passed, 1 couldn't be tested")
 // comes from here too.
-import type { FlowEvent, Scenario, TaskStatus } from './types'
+import type { Scenario, TaskStatus } from './types'
 
 export interface ScenarioCheck {
   what: string
@@ -222,18 +222,3 @@ export function cannotRun(test: TestView | null | undefined, kind: 'build' | 're
       : "This can't run here yet: its repository has no stack set up, so its cases wait until it has one."
   return null
 }
-
-/** The end of each test pass that says what it ran (its stage event's `tested`). */
-function testedEvents(events: FlowEvent[]): Map<number, TestedCounts> {
-  return new Map(events.filter((e) => e.type === 'stage' && e.stage === 'test' && e.status === 'done' && e.tested)
-    .map((e) => [e.seq, e.tested as TestedCounts]))
-}
-
-/** Activity's rows with each test pass's end said as what it ran, not "End-to-end test done". */
-export function withTested<T extends { seq: number; text: string }>(items: T[], events: FlowEvent[]): T[] {
-  const tested = testedEvents(events)
-  return items.map((it) => (tested.has(it.seq) ? { ...it, text: testedLine(tested.get(it.seq)!) } : it))
-}
-
-/** The rows that are a test pass's end: they open the list of tests. */
-export const testedSeqs = (events: FlowEvent[]): Set<number> => new Set(testedEvents(events).keys())

@@ -5,6 +5,7 @@
 import { describe, runtimeOf } from './checks'
 import type { DoctorItem } from './types'
 import { onlyEnded } from './signins'
+import { THIS_MACHINE } from './platform'
 
 export type SetupStepId = 'clt' | 'flow' | 'agents' | 'tools' | 'link' | 'containers' | 'github' | 'codex' | 'claude' | 'gemini' | 'identity' | 'rest'
 
@@ -52,6 +53,15 @@ export interface SetupProbe {
   home?: string
   /** Set when this is another machine: `clt` then means its system packages (or a Mac's Command Line Tools). */
   remote?: RemoteFacts | null
+  /** The system the app itself runs on; absent on a Mac. On Linux `clt` means its system packages, as on another
+   * Linux machine, and `system`, `packages` and `unsupported` say what setup-machine.sh found. */
+  os?: 'mac' | 'linux'
+  /** Linux: what it is ("Ubuntu 24.04.1 LTS · x86_64"). */
+  system?: string | null
+  /** Linux: the system packages Flow needs that are missing (git, python3, curl…), or null when they are all there. */
+  packages?: string | null
+  /** Linux: why Flow cannot set this system up (its distribution or processor), naming what is supported. */
+  unsupported?: string | null
 }
 
 export type StepStatus = 'done' | 'todo' | 'blocked' | 'optional'
@@ -116,6 +126,15 @@ export const itemLabel = (d: DoctorItem) => describe(d).title
 export function homePath(path: string, home?: string): string {
   if (home && (path === home || path.startsWith(home + '/'))) return '~' + path.slice(home.length)
   return path.replace(/^\/Users\/[^/]+/, '~')
+}
+
+/** Each step's words on this machine when it runs Linux: the system's own packages instead of the Command Line Tools,
+ * no Homebrew, a terminal rather than Terminal. */
+function linuxInfo(id: SetupStepId, p: SetupProbe): { title: string; why: string } {
+  if (id === 'clt') return { title: 'System packages', why: `git, Python and curl, from ${p.system?.split(' · ')[0] || 'your system'}'s own packages.` }
+  if (id === 'tools') return { ...STEP_INFO.tools, why: 'Your AI tools and what Flow uses with them.' }
+  if (id === 'link') return { ...STEP_INFO.link, why: "Lets Claude and Codex use Flow's reviews and tests. Also adds flow to your terminal." }
+  return STEP_INFO[id]
 }
 
 const ORDER: SetupStepId[] = ['clt', 'agents', 'tools', 'link', 'containers', 'github', 'codex', 'claude', 'gemini', 'identity', 'rest']
@@ -187,13 +206,16 @@ export function setupState(p: SetupProbe, auto = true): SetupState {
   const by = byStep(items, ORDER)
   const green = (list: DoctorItem[]) => list.every((d) => isGreen(d))
   const tool = (name: string) => items.find((d) => d.id === `tool.${name}`)
+  const linux = p.os === 'linux'
   const steps: SetupStep[] = ORDER.filter((id) => usedStep(id, items)).map((id) => {
     const list = by.get(id)!
-    const base = { id, ...STEP_INFO[id], items: list }
+    const base = { id, ...(linux ? linuxInfo(id, p) : STEP_INFO[id]), items: list }
+    if (linux && p.unsupported) return { ...base, status: 'blocked', note: id === 'clt' ? 'Not supported' : undefined }
+    if (id === 'clt' && linux) return p.clt ? { ...base, status: 'done', note: p.system ?? undefined } : { ...base, status: 'todo', note: `Installs ${p.packages ? packageWords(p.packages) : 'them'}. Your system asks for your password.` }
     if (id === 'clt') return { ...base, status: p.clt ? 'done' : 'todo' }
     if (!p.engine) return { ...base, status: 'blocked', note: p.engineError || 'This copy of the app has no Flow in it.' }
-    if (!p.clt) return { ...base, status: 'blocked', note: 'Needs the Command Line Tools first.' }
-    if (!p.doctor) return { ...base, status: 'blocked', note: p.doctorError ? `Flow could not check this Mac: ${p.doctorError}` : 'Checking…' }
+    if (!p.clt) return { ...base, status: 'blocked', note: linux ? 'Needs the system packages first.' : 'Needs the Command Line Tools first.' }
+    if (!p.doctor) return { ...base, status: 'blocked', note: p.doctorError ? `Flow could not check ${linux ? 'this computer' : 'this Mac'}: ${p.doctorError}` : 'Checking…' }
     if ((id === 'tools' || AI_STEPS.includes(id)) && unanswered(items)) return { ...base, status: 'blocked', note: 'Needs your AI tools first.' }
     if (id === 'github' || AI_STEPS.includes(id)) {
       const name = id === 'github' ? 'gh' : id
@@ -205,7 +227,11 @@ export function setupState(p: SetupProbe, auto = true): SetupState {
         return { ...base, status: t && !isGreen(t) ? 'blocked' : 'todo', note: `Needs ${NEEDS[name]} first (Developer tools).` }
       }
     }
-    if (id === 'tools' && !green(list) && !p.brew) return { ...base, status: 'todo', note: 'Homebrew comes first; macOS asks for your password once.' }
+    if (id === 'tools' && !green(list) && !p.brew && !linux) return { ...base, status: 'todo', note: 'Homebrew comes first; macOS asks for your password once.' }
+    if (id === 'containers' && !green(list) && linux) {
+      const installed = tool('docker') ? isGreen(tool('docker')!) : true
+      return { ...base, status: 'todo', note: installed ? 'Starts Docker.' : 'Installs Docker Engine, then starts it.' }
+    }
     if (id === 'containers' && !green(list)) {
       return { ...base, status: 'todo', note: p.containerApp ? `Starts ${appName(p.containerApp)}.` : 'Installs OrbStack, then starts it.' }
     }
@@ -223,7 +249,7 @@ export function setupState(p: SetupProbe, auto = true): SetupState {
     if (id === 'link' && p.terminalCheckout) return { ...base, status: 'done', note: `Your terminal uses your own copy of Flow at ${homePath(p.terminalCheckout, p.home)}; the app uses the one it came with.` }
     return { ...base, status: green(list) ? 'done' : 'todo' }
   })
-  return finish(steps, p, auto)
+  return finish(steps, p, auto, linux ? p.unsupported ?? null : null)
 }
 
 function finish(all: SetupStep[], p: SetupProbe, auto: boolean, problem: string | null = null): SetupState {
@@ -302,7 +328,7 @@ function remoteState(p: SetupProbe, r: RemoteFacts): SetupState {
     if (id === 'flow') {
       if (r.flow === 'same' && r.settings && green(list)) return { ...base, status: 'done', note: 'On the same version as this app.' }
       const what = r.flow === 'missing' ? "Puts this app's version of Flow there" : r.flow === 'other' ? "Puts this app's version of Flow there (it has another)" : 'Links Flow there'
-      return { ...base, status: 'todo', note: `${what}${r.settings ? '' : ", and copies your settings from This Mac, keys and each app's env file included"}.` }
+      return { ...base, status: 'todo', note: `${what}${r.settings ? '' : `, and copies your settings from ${THIS_MACHINE}, keys and each app's env file included`}.` }
     }
     if (r.flow === 'missing') return { ...base, status: 'blocked', note: 'Needs Flow there first.' }
     if (!p.doctor) return { ...base, status: 'blocked', note: p.doctorError ? `Flow could not check ${r.host}: ${p.doctorError}` : 'Checking…' }

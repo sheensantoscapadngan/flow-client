@@ -24,6 +24,7 @@ import { TestLogins, useTestAccess } from './TestLogins'
 import { fillScript } from '../../../shared/test-logins'
 import { ownPane, startsOnTry, TryPane } from './TryIt'
 import { active, whenWords, type Working } from '../../../shared/progress'
+import { keys, mod, thisMachine } from '../os'
 
 // ------------------------------------------------------------------------------------------------ layout and ⌘B
 
@@ -152,7 +153,7 @@ export function usePaneLayout(task: string) {
 export function BrowserToggle({ layout, onClick, dot }: { layout: PaneLayout; onClick: () => void; dot: ReturnType<typeof toggleDot> }) {
   const open = layout !== 'closed'
   return (
-    <button type="button" onClick={onClick} title="Browser ⌘B" aria-pressed={open} data-testid="browser-toggle"
+    <button type="button" onClick={onClick} title={`Browser ${keys('⌘B')}`} aria-pressed={open} data-testid="browser-toggle"
       className={cn('relative inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px] text-muted outline-none transition-colors duration-150 ease-out hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-4',
         open && 'bg-hover text-text')}>
       <PanelRight strokeWidth={1.75} />
@@ -968,7 +969,7 @@ function AppEmpty({ task, app, kind, busy, act, onStop, onLog, onOpenCard }: {
     default:
       return (
         <Centered>
-          <Empty title="Not running" line={kind === 'review' ? "Starts this pull request on this Mac." : "Starts this change on this Mac."} testid="app-none">
+          <Empty title="Not running" line={kind === 'review' ? `Starts this pull request on ${thisMachine}.` : `Starts this change on ${thisMachine}.`} testid="app-none">
             <Button variant="outline" size="sm" onClick={() => void act(startAction)} data-testid="start-app">
               <Play strokeWidth={1.75} />{kind === 'review' ? 'Run this PR' : 'Start it'}
             </Button>
@@ -1068,7 +1069,7 @@ export function LiveView({ task, taken, onTaken, onPath, base }: { task: string;
         onWheel: (e: React.WheelEvent) => send({ kind: 'wheel', ...at(e), deltaX: e.deltaX, deltaY: e.deltaY, modifiers: modifiers(e) }),
         onKeyDown: (e: React.KeyboardEvent) => {
           if (e.key === 'Escape' && e.shiftKey) return void flow().live.takeOver(false).then(onTaken) // a way out that never reaches the page
-          if (e.metaKey && e.key.toLowerCase() === 'b') return
+          if (mod(e) && e.key.toLowerCase() === 'b') return
           e.preventDefault()
           send({ kind: 'key', type: 'down', key: e.key, code: e.code, keyCode: e.keyCode, modifiers: modifiers(e) })
         },

@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { THIS_MACHINE } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -69,8 +70,8 @@ test('a healthy Mac: what it is, everything fine in one line that opens to the a
     await openThisMac(page)
     const head = page.getByTestId('machine-head')
     // The top bar says where you are; the page's own heading says what this is and how it is.
-    await expect(page.getByTestId('page-header')).toContainText('MachinesThis Mac')
-    await expect(head.getByTestId('machine-title')).toHaveText('This Mac')
+    await expect(page.getByTestId('page-header')).toContainText(`Machines${THIS_MACHINE}`)
+    await expect(head.getByTestId('machine-title')).toHaveText(THIS_MACHINE)
     await expect(page.getByTestId('machine-summary')).toHaveText('Ready')
     await expect(head.getByTestId('machine-facts')).toHaveText(/^tess-mbp·16 cores·64 GB memory/)
     // Nothing needs a look: no rows of their own, one quiet line naming the areas.

@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { K } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots'), 'keys')
@@ -47,21 +48,21 @@ const blur = () => page.evaluate(() => (document.activeElement as HTMLElement | 
 
 test('⌘1, ⌘2 and ⌘, reach every page; there is no Record page', async () => {
   await expect(page.getByTestId('nav-build')).toBeVisible()
-  await page.keyboard.press('Meta+2')
+  await page.keyboard.press('ControlOrMeta+2')
   await expect(page.getByTestId('nav-review')).toHaveAttribute('aria-current', 'page')
   await expect(page.getByTestId('nav-record')).toHaveCount(0)
-  await page.keyboard.press('Meta+,')
+  await page.keyboard.press('ControlOrMeta+,')
   await expect(page.getByTestId('nav-settings')).toHaveAttribute('aria-current', 'page')
-  await page.keyboard.press('Meta+1')
+  await page.keyboard.press('ControlOrMeta+1')
   await expect(page.getByTestId('nav-build')).toHaveAttribute('aria-current', 'page')
 })
 
 test('⌘K goes to a page or a card; arrows move, Enter goes, Esc closes', async () => {
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await expect(palette()).toBeVisible()
   await expect(page.getByTestId('palette-input')).toBeFocused()
   // Pages first, then the cards with their state.
-  await expect(palette().getByTestId('palette-item').first()).toHaveText(/Build.*⌘1/)
+  await expect(palette().getByTestId('palette-item').first()).toHaveText(new RegExp(`Build.*${K('⌘1').replace('+', '\\+')}`))
   await expect(palette().getByTestId('palette-item').filter({ hasText: 'Export members as CSV' })).toHaveCount(1)
   await shot('palette')
 
@@ -72,14 +73,14 @@ test('⌘K goes to a page or a card; arrows move, Enter goes, Esc closes', async
   await expect(page.getByTestId('nav-review')).toHaveAttribute('aria-current', 'page')
 
   // A card by words from its title, in any order.
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await page.keyboard.type('csv export')
   await expect(palette().getByTestId('palette-item')).toHaveCount(1)
   await page.keyboard.press('Enter')
   await expect(cardTitle()).toBeVisible()
 
   // Down moves the choice; nothing matching says so.
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   const first = await palette().locator('[aria-selected=true]').innerText()
   await page.keyboard.press('ArrowDown')
   await expect(palette().locator('[aria-selected=true]')).not.toHaveText(first)
@@ -91,16 +92,16 @@ test('⌘K goes to a page or a card; arrows move, Enter goes, Esc closes', async
   await expect(cardTitle()).toBeVisible()
 
   // ⌘K again closes it, and a click outside does too.
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await expect(palette()).toBeVisible()
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await expect(palette()).toHaveCount(0)
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await page.mouse.click(10, 850)
   await expect(palette()).toHaveCount(0)
 
   // New change from the palette.
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await page.keyboard.type('new change')
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog', { name: /New change/ })).toBeVisible()
@@ -110,14 +111,14 @@ test('⌘K goes to a page or a card; arrows move, Enter goes, Esc closes', async
 })
 
 test('⌘K lists every keyboard shortcut, from one row or by typing "keys"', async () => {
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await palette().getByTestId('palette-item').filter({ hasText: 'Keyboard shortcuts' }).click()
   await expect(page.getByTestId('palette-input')).toHaveValue('keys')
   const keys = palette().getByTestId('palette-item')
   for (const [words, key] of [['Open this list', '⌘K'], ['New change', '⌘N'], ['Go to Build, Review or Chat', '⌘1 ⌘2 ⌘3'],
     ['Approve the plan', '⌘↵'], ['Try it beside the change or review, or close it', '⌘T'], ['Ask about the highlight', 'A'],
     ['Next or previous decision', 'J'], ['Minimize the thread', 'Esc'], ['Open the last minimized thread', '⌘.']])
-    await expect(keys.filter({ hasText: words })).toContainText(key)
+    await expect(keys.filter({ hasText: words })).toContainText(K(key))
   await page.keyboard.press('Escape')
   await expect(palette()).toHaveCount(0)
 })
@@ -132,7 +133,7 @@ test('Esc closes only the topmost thing: a menu, then a sheet over the pane, the
   await expect(cardTitle()).toBeVisible()
 
   // The plan sheet over the browser pane: Esc closes the sheet, the pane stays.
-  if ((await page.getByTestId('try-it-header').getAttribute('aria-pressed')) !== 'true') await page.keyboard.press('Meta+b')
+  if ((await page.getByTestId('try-it-header').getAttribute('aria-pressed')) !== 'true') await page.keyboard.press('ControlOrMeta+b')
   const split = page.getByTestId('browser-split')
   await expect(split).toHaveAttribute('data-layout', 'split')
   await page.getByTestId('more').click()
@@ -147,7 +148,7 @@ test('Esc closes only the topmost thing: a menu, then a sheet over the pane, the
   await page.getByTestId('pane-expand').click()
   await expect(split).toHaveAttribute('data-layout', 'full')
   await blur()
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await expect(palette()).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(palette()).toHaveCount(0)
@@ -170,7 +171,7 @@ test('Esc closes only the topmost thing: a menu, then a sheet over the pane, the
     await page.keyboard.press('Escape')
     await expect(split).toHaveAttribute('data-layout', 'full')
   }
-  await page.keyboard.press('Meta+b')
+  await page.keyboard.press('ControlOrMeta+b')
   await expect(split).toHaveCount(0)
 })
 

@@ -9,6 +9,7 @@ import { githubName, matches, whereRepo, type Branches, type Repo, type RepoSear
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { Picker, type PickerItem, type PickerSection } from './Picker'
+import { thisMachine } from '../os'
 
 /** A card spans at most this many repositories (lib/flowmulti.py MAX_REPOS). */
 export const MAX_REPOS = 5
@@ -27,7 +28,7 @@ export function repoSections(search: RepoSearch | null, q: string, home: string,
     sections.push({ title: 'From the link', items: search.resolved ? fresh([search.resolved]).map(row) : [], note: search.resolveError ?? undefined })
   }
   if (!query) sections.push({ title: 'Recent', items: fresh(search.recent).map(row) })
-  sections.push({ title: 'On this Mac', items: fresh(search.local.filter((r) => named || matches(r, query))).map(row) })
+  sections.push({ title: `On ${thisMachine}`, items: fresh(search.local.filter((r) => named || matches(r, query))).map(row) })
   sections.push({ title: 'GitHub', items: fresh(search.remote).map(row), note: search.error ? `GitHub's list isn't available: ${search.error}` : undefined })
   return sections
 }

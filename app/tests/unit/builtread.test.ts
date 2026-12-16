@@ -1,0 +1,119 @@
+import { describe, expect, it } from 'vitest'
+import {
+  alsoReadItem, builtReadItems, choiceReadItem, databaseReadItem, inventoryReadItem, routeReadItem, underneathTextReadItem, type BuiltParts
+} from '@shared/builtread'
+import type { BuildChoice } from '@shared/built'
+import type { ContractCard, OtherChange, RouteChange, Underneath } from '@shared/behaviour'
+import { decisionReadItems, readProgress, readState, whatChanged } from '@shared/readmarks'
+import { cardRecord, type CardRecord, type RecDecision } from '@shared/record'
+import type { TaskStatus } from '@shared/types'
+
+const record = (over: Partial<CardRecord> = {}): CardRecord => ({ ...cardRecord({} as TaskStatus), ...over }) as CardRecord
+const decision = (over: Partial<RecDecision> = {}): RecDecision => ({
+  id: 'D1', title: 'Where are orders cached?', question: 'rules', options: ['In memory', 'In the shop table'], chosen: 'In memory', recommended: null,
+  why: 'Fewer writes', who: 'user', at: '2026-12-10T10:00:00Z', from: null, about: [], supersedes: null, superseded_by: null, conflicts: [], conflictsWith: [],
+  source: 'discuss', card: null, ...over
+}) as RecDecision
+
+const contract = (over: Partial<ContractCard> = {}): ContractCard => ({
+  title: 'GET /api/orders/{id}', kind: 'new', method: 'GET', path: '/api/orders/{id}', parts: [{ label: 'Response', code: '{ "id": 42 }' }],
+  before: null, after: null, who: null, errors: [], byRole: [], sibling: null, ...over
+}) as ContractCard
+const route = (over: Partial<RouteChange> = {}): RouteChange => ({
+  id: 'P1', method: 'GET', path: '/api/orders/{id}', kind: 'new', what: 'Returns one order', contract: null, sibling: null, ...over
+})
+const also = (over: Partial<OtherChange> = {}): OtherChange => ({ id: 'X1', area: 'config', name: 'ORDERS_CACHE_TTL', kind: 'new', what: 'How long an order is cached', ...over })
+const underneath = (over: Partial<Underneath> = {}): Underneath => ({
+  summary: null, schema: [], migrations: [], backfills: [], jsonKeys: [], routes: [route()], also: [also()], md: null, ...over
+})
+const choice = (over: Partial<BuildChoice> = {}): BuildChoice => ({
+  id: 'F1', ref: 'F1', choice: 'Cache orders in memory', instead: 'a cache table', why: 'Fewer writes', precedent: null, decision: null,
+  code: ['shop/orders.js:83-89'], precedentCode: [], ...over
+})
+
+describe('How it’s built read marks', () => {
+  it('reads the database as one row, changed when one of its changes is', () => {
+    const none = databaseReadItem(underneath())
+    expect(none).toMatchObject({ key: 'h:db', tab: 'built', title: 'No database change' })
+    const one = underneath({ schema: [{ id: 'D1', kind: 'new', object: 'table', name: 'order_cache', before: null, after: 'id, order_id' } as never] })
+    const item = databaseReadItem(one)
+    expect(item.title).toBe('Database: 1 change')
+    const marks = { [item.key]: item.hash }
+    expect(readState(marks, item)).toBe('read')
+    const now = databaseReadItem(underneath({ schema: [{ id: 'D1', kind: 'new', object: 'table', name: 'order_cache', before: null, after: 'id, order_id, at' } as never] }))
+    expect(readState(marks, now, { [item.key]: item.seen! })).toBe('changed')
+    expect(whatChanged(item.seen, now.seen)).toEqual(['Now: new table order_cache: none → id, order_id, at', 'No longer: new table order_cache: none → id, order_id'])
+  })
+
+  it('keys a route by its id, else by its method and path, and says what changed on it', () => {
+    expect(routeReadItem(route(), null).key).toBe('h:route:P1')
+    expect(routeReadItem(route({ id: null }), null).key).toBe('h:route:GET /api/orders/{id}')
+    const was = routeReadItem(route({ contract: contract() }), null)
+    const marks = { [was.key]: was.hash }
+    const seen = { [was.key]: was.seen! }
+    // The same route, read again from a new object, still holds.
+    expect(readState(marks, routeReadItem(route({ contract: contract() }), null), seen)).toBe('read')
+    const does = routeReadItem(route({ contract: contract(), what: 'Returns one order and its lines' }), null)
+    expect(readState(marks, does, seen)).toBe('changed')
+    expect(whatChanged(was.seen, does.seen)).toEqual(['What it does was “Returns one order”'])
+    const shape = routeReadItem(route({ contract: contract({ parts: [{ label: 'Response', code: '{ "id": 42, "lines": [] }' }] as never }) }), null)
+    expect(whatChanged(was.seen, shape.seen)).toEqual(['Its request or response changed'])
+  })
+
+  it('keeps a route’s status as its row shows it, from the record', () => {
+    const r = record({
+      behaviours: [{ id: 'P1', statement: 'GET /api/orders/{id}', refs: [], evidence: ['E1'], decisions: [], scenarios: [], before: null, after: null } as never],
+      evidence: [{ id: 'E1', kind: 'scenario', title: 'T1', proves: ['P1'], result: 'holds', fresh: true } as never]
+    })
+    const proven = routeReadItem(route(), r)
+    expect(proven.seen?.status).toBeTruthy()
+    const failing = routeReadItem(route(), record({ ...r, evidence: [{ ...r.evidence[0], result: 'fails' }] }))
+    expect(failing.hash).not.toBe(proven.hash)
+    expect(whatChanged(proven.seen, failing.seen)).toEqual([`${proven.seen!.status} then, ${failing.seen!.status!.toLowerCase()} now`])
+  })
+
+  it('reads each other change underneath and everything people and clients touch', () => {
+    const x = alsoReadItem(also())
+    expect(x).toMatchObject({ key: 'h:also:X1', title: 'Config: ORDERS_CACHE_TTL' })
+    expect(alsoReadItem(also({ id: null })).key).toBe('h:also:config:ORDERS_CACHE_TTL')
+    expect(whatChanged(x.seen, alsoReadItem(also({ kind: 'changed' })).seen)).toEqual(['New then, changed now'])
+    expect(inventoryReadItem(null, '', [])).toBeNull()
+    const rows = [{ surface: 'GET /api/orders/{id}', change: 'New', kind: 'new', why: 'Shop pages', who: 'Clients', public: true }] as never
+    const inv = inventoryReadItem(rows, '', [])!
+    expect(inv).toMatchObject({ key: 'h:inventory', title: 'Everything people and clients touch' })
+    expect(inv.hash).not.toBe(inventoryReadItem(rows, 'One new endpoint.', [])!.hash)
+    expect(underneathTextReadItem('- New route').key).toBe('h:underneath')
+  })
+
+  it('reads a choice by its decision where the record holds one, and says where its code moved', () => {
+    expect(choiceReadItem(choice(), null).key).toBe('h:choice:F1')
+    const d = decision({ kind: 'build' } as Partial<RecDecision>)
+    expect(choiceReadItem(choice({ decision: d }), record({ decisions: [d] })).key).toBe('d:D1')
+    const was = choiceReadItem(choice(), null)
+    const marks = { [was.key]: was.hash }
+    const moved = choiceReadItem(choice({ code: ['shop/cache.js:12-30'] }), null)
+    expect(readState(marks, moved, { [was.key]: was.seen! })).toBe('changed')
+    expect(whatChanged(was.seen, moved.seen)).toEqual(['The code moved: shop/orders.js:83-89 → shop/cache.js:12-30'])
+    const reworded = choiceReadItem(choice({ instead: 'a Redis cache', why: 'Nothing new to run' }), null)
+    expect(whatChanged(was.seen, reworded.seen)).toEqual(['Why was “Fewer writes”', 'Rather than “a cache table” then'])
+    // A mark kept before the code was kept with it has nothing to compare.
+    expect(whatChanged({ ...was.seen, code: undefined }, moved.seen)).toEqual([])
+  })
+
+  it('lists the tab’s items in page order, each key once', () => {
+    const parts: BuiltParts = { u: underneath({ routes: [route(), route({ id: null, method: 'POST', path: '/api/orders' })] }), inventory: null, intro: 'One new endpoint.', other: [] }
+    const items = builtReadItems(parts, [choice(), choice({ id: 'F2', ref: 'F2', choice: 'Expire after a minute' })], null)
+    expect(items.map((i) => i.key)).toEqual(['h:db', 'h:route:P1', 'h:route:POST /api/orders', 'h:also:X1', 'h:inventory', 'h:choice:F1', 'h:choice:F2'])
+    expect(items.every((i) => i.tab === 'built')).toBe(true)
+    // Written as Markdown, What it touches is one row.
+    expect(builtReadItems({ ...parts, u: underneath({ md: '- New route' }) }, [], null).map((i) => i.key)).toEqual(['h:underneath', 'h:inventory'])
+    expect(builtReadItems(null, [], null)).toEqual([])
+    const p = readProgress(items, { 'h:db': items[0].hash, 'h:choice:F1': items[5].hash })
+    expect(p).toMatchObject({ total: 7, read: 2 })
+  })
+
+  it('leaves decisions about the code out of what Decisions counts: they are read on How it’s built', () => {
+    const r = record({ decisions: [decision(), decision({ id: 'D2', kind: 'build' } as Partial<RecDecision>), decision({ id: 'D3', kind: 'process' } as Partial<RecDecision>)] })
+    expect(decisionReadItems(r).map((i) => i.id).sort()).toEqual(['D1', 'D3'])
+  })
+})

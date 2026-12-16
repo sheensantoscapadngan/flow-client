@@ -109,7 +109,7 @@ test('Reopen the plan: the chat sends to the plan, the banner says so on every t
 
 test('Change the plan is in the chat and in ⌘K, from any tab', async () => {
   await page.getByTestId('tab-activity').click()
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await expect(page.getByTestId('palette')).toContainText('Change the plan')
   await page.keyboard.press('Escape')
   await page.getByTestId('tab-conversation').click()

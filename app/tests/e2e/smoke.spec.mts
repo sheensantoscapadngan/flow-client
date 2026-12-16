@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findChrome, launchChrome, serveTestPage, type TestChrome } from '../helpers/chrome.mts'
 import { closeApp } from '../helpers/close-app.mts'
+import { THIS_MACHINE } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots')
@@ -155,7 +156,7 @@ test('a new card streams its first planning turn, then opens', async () => {
 test('browser pane: Try it (⌘B) beside the card starts it, never a port', async () => {
   await page.getByTestId('nav-build').click()
   await page.getByText('Export members as CSV').click()
-  await page.keyboard.press('Meta+b')
+  await page.keyboard.press('ControlOrMeta+b')
   const pane = page.getByTestId('browser-pane')
   await expect(pane).toHaveAttribute('data-state', 'running', { timeout: 15_000 })
   await expect(pane.getByTestId('browser-view')).toHaveAttribute('partition', 'persist:slot-demo-1')
@@ -213,7 +214,7 @@ test('live pane: while Claude tests, frames stream, take over drives the agent p
   expect(await title()).toBe('typed:hi')
   // Flow is testing in it: Try it says so; ⌘B closes the pane.
   await expect(page.getByTestId('try-it-state')).toHaveText(/Flow is testing/)
-  await page.keyboard.press('Meta+b')
+  await page.keyboard.press('ControlOrMeta+b')
   await expect(pane).toHaveCount(0)
 })
 
@@ -221,6 +222,6 @@ test('machine screen lists flow doctor results', async () => {
   await page.getByTestId('nav-machine').click()
   await expect(page.getByRole('heading', { name: 'Machines' })).toBeVisible()
   await page.locator('[data-testid=machine-row][data-machine=local]').getByTestId('machine-name').click()
-  await expect(page.getByTestId('page-header')).toContainText('This Mac')
+  await expect(page.getByTestId('page-header')).toContainText(THIS_MACHINE)
   await page.screenshot({ path: join(shots, '13-machine.png') })
 })

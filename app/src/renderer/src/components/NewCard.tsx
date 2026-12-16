@@ -31,6 +31,7 @@ import { followingLine, placementRepos, waitsFor } from '../../../shared/machine
 import { FromRecord } from './record/Earlier'
 import { useEscape } from '../ui/escape'
 import { cardTitle } from '../../../shared/display'
+import { mod, thisMachine } from '../os'
 
 type File_ = ComposerFile & { id?: string; size?: number }
 
@@ -137,7 +138,7 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
       sections.push({ title: 'From the link', items: search.resolved ? fresh([search.resolved]).map(row) : [], note: search.resolveError ?? undefined })
     }
     if (!q) sections.push(capped('Recent', fresh(search.recent).map(row)))
-    sections.push(capped('On this Mac', fresh(search.local.filter((r) => named || matches(r, q))).map(row)))
+    sections.push(capped(`On ${thisMachine}`, fresh(search.local.filter((r) => named || matches(r, q))).map(row)))
     sections.push(capped('GitHub', fresh(search.remote).map(row), search.error ? `GitHub's list isn't available: ${search.error}` : undefined))
     return sections
   }, [search, repoQuery, home, allOf])
@@ -294,7 +295,7 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
   useEscape(() => keys.current.onClose())
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && e.metaKey) {
+      if (e.key === 'Enter' && mod(e)) {
         e.preventDefault()
         keys.current.create()
       }

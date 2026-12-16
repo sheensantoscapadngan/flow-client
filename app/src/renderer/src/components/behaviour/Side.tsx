@@ -14,6 +14,7 @@ import { Chat, type Pending } from '../Chat'
 import type { AskKind, Quote } from './context'
 import { useBehaviourSlots } from './slots'
 import { useEscape } from '../../ui/escape'
+import { mod } from '../../os'
 
 const windowWidth = () => window.innerWidth
 const onResize = (l: () => void) => (window.addEventListener('resize', l), () => window.removeEventListener('resize', l))
@@ -256,7 +257,7 @@ export function CommentSheet({ task, quote, onClose }: { task: string; quote: Qu
             <label className="flex flex-col gap-1.5 text-[12px] font-medium text-muted">
               What is wrong?
               <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} disabled={busy} data-testid="comment-text"
-                onKeyDown={(e) => e.key === 'Enter' && e.metaKey && (e.preventDefault(), void send())}
+                onKeyDown={(e) => e.key === 'Enter' && mod(e) && (e.preventDefault(), void send())}
                 placeholder="In your words. Leave it empty and Flow writes it from the passage."
                 className="resize-none rounded-[10px] border border-border bg-surface px-3 py-2 text-[13px] font-normal text-text outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60" />
             </label>

@@ -18,6 +18,7 @@ import { Confirm } from '../ui/confirm'
 import { EmptyState, Skeleton } from '../ui/feedback'
 import { MoreMenu } from '../ui/menu'
 import { PageHeader } from '../ui/page'
+import { keys } from '../os'
 
 export type BuildBody = { title: string; notes: string; base?: string }
 
@@ -39,7 +40,7 @@ export function Chats({ chats, refresh, openId, onOpen, onNew, onOpenCard, onBui
 
   const header = (
     <PageHeader title="Chat">
-      <Button variant="default" size="sm" onClick={onNew} title="New chat (⌘N)" kbd="⌘N" data-testid="repo-chat-new"><Plus />New chat</Button>
+      <Button variant="default" size="sm" onClick={onNew} title={`New chat (${keys('⌘N')})`} kbd="⌘N" data-testid="repo-chat-new"><Plus />New chat</Button>
     </PageHeader>
   )
   if (!chats) return (

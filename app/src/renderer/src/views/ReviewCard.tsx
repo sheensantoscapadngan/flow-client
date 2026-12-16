@@ -8,7 +8,7 @@ import { endOffer } from '../../../shared/done'
 import type { ActionName, ActionOptions } from '../../../shared/types'
 import { flow, useLastKnown, usePoll, usePrRefresh } from '../api'
 import { Banner } from '../ui/feedback'
-import { Activity, Changes } from '../components/panels'
+import { Activity, Changes, type ActivityLinks } from '../components/panels'
 import { PrChip } from '../components/PrChip'
 import { PrHeaderLine, PrPanel } from '../components/PrDetails'
 import { Avatar } from '../components/TicketCard'
@@ -238,6 +238,14 @@ export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () =
   const multi = spansRepos(repos)
   const visible = visibleTabs(v, { decisions: record?.decisions.length ?? 0, evidence: (record?.evidence.length ?? 0) + (record?.behaviours.length ?? 0), built: howBuilt, findings: findings?.tally.total ?? 0, notRun: Boolean(notRun) })
   const current = tab && visible.has(tab) ? tab : 'read'
+  // Where Activity's rows go: the findings, the tests in Evidence, and the write-up in Behaviour.
+  const inTab = (t: ReviewTab, label: string) => (visible.has(t) ? { label, open: () => setTab(t) } : undefined)
+  const activityLinks: ActivityLinks = {
+    decisions: inTab('decisions', 'in Findings'),
+    findings: inTab('decisions', 'in Findings'),
+    tests: visible.has('evidence') ? { label: 'in Evidence', open: () => openView('evidence', 'tests') } : undefined,
+    writeup: inTab('read', 'in Behaviour')
+  }
   // The chat takes the window below the tabs, its box pinned to the bottom, as a change's does.
   const chat = current === 'conversation'
   // An open decision answered on the Findings tab that is not a finding's: recorded as chosen.
@@ -393,7 +401,8 @@ export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () =
           // Distinct problems still to decide; nothing once the review is posted.
           count: t.id === 'decisions' && !ended && ['ready_to_read', 'triage', 'comments'].includes(v.stage) ? findings?.tally.left ?? 0 : 0,
           // What is not read yet, quietly (design.md section 28); Evidence's is its own, not part of what stands before posting.
-          unread: t.id === 'read' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length : t.id === 'evidence' ? reading?.evidence.unread.length : 0
+          unread: t.id === 'read' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length : t.id === 'evidence' ? reading?.evidence.unread.length
+            : t.id === 'built' ? reading?.built.unread.length : 0
         }))}
         current={current}
         onPick={setTab}
@@ -466,7 +475,7 @@ export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () =
         <FollowupPanel s={s} v={v} toast={toast} onChanged={refresh} postAsked={repliesAsked} unread={reading?.unread ?? 0}
           onPostComments={() => act('post').then(() => {})} onViewChanges={() => setChanges('since')} />
       )}
-      {current === 'activity' && <Activity task={name} kind="review" />}
+      {current === 'activity' && <Activity task={name} kind="review" links={activityLinks} />}
       </InlineAsk>
       )}
     </Page>

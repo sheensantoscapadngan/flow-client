@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { closeApp } from '../helpers/close-app.mts'
+import { THIS_MACHINE } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 // The renderer's own helper, through require: Playwright compiles TypeScript it requires, not what an .mts imports.
@@ -76,7 +77,7 @@ test('the boards and This Mac', async () => {
   await page.getByTestId('nav-machine').click()
   await clean('Machines')
   await page.locator('[data-testid=machine-row][data-machine=local]').getByTestId('machine-name').click()
-  await clean('This Mac')
+  await clean(THIS_MACHINE)
 })
 
 test('every build card: its head, stop cards, Chat and Activity', async () => {

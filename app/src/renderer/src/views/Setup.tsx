@@ -16,6 +16,7 @@ import { Dot } from '../ui/badge'
 import { Banner } from '../ui/feedback'
 import { plainError } from '../../../shared/errors'
 import { AI_TOOLS, preChecked, type ToolId } from '../../../shared/models'
+import { OS, THIS_MACHINE } from '../os'
 
 const BUTTON: Partial<Record<SetupStepId, string>> = {
   clt: 'Install the Command Line Tools',
@@ -114,7 +115,7 @@ export function SetupChecklist({ state, refresh, onDone, onFailed, api, where }:
         <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-surface px-6 py-8 text-center" data-testid="setup-ready">
           <span className="grid size-8 place-items-center rounded-full bg-surface-2 text-ready"><Check className="size-4" strokeWidth={2.5} /></span>
           <div>
-            <h2 className="m-0 text-[15px] font-semibold">{where ?? 'This Mac'} is ready</h2>
+            <h2 className="m-0 text-[15px] font-semibold">{where ?? THIS_MACHINE} is ready</h2>
             <p className="m-0 mt-1 text-[13px] text-muted">{where ? 'Flow can build, test and review there. New changes can run on it.' : 'Flow can plan, build, test and review here.'}</p>
           </div>
           <Button variant="default" onClick={onDone} data-testid="setup-finish">{where ? 'Done' : 'Open Build'}</Button>
@@ -280,7 +281,7 @@ function StepBody({ step, state, run, busy, onGo, onStartOver }: { step: SetupSt
       return (
         <>
           <p className="m-0 text-[12px] text-muted" data-testid="gemini-how">
-            In Terminal{state.probe.remote ? ` on ${state.probe.remote.host}` : ''}, run <code className="rounded bg-surface-2 px-1 py-0.5 text-[11px] select-all">gemini</code> and choose Sign in with Google. Come back here when it says you are signed in.
+            In {OS === 'mac' ? 'Terminal' : 'a terminal'}{state.probe.remote ? ` on ${state.probe.remote.host}` : ''}, run <code className="rounded bg-surface-2 px-1 py-0.5 text-[11px] select-all">gemini</code> and choose Sign in with Google. Come back here when it says you are signed in.
           </p>
           {step.status !== 'blocked' && <GoButton disabled={busy} onClick={() => onGo()}>{BUTTON.gemini}</GoButton>}
         </>
@@ -319,11 +320,12 @@ function buttonLabel(step: SetupStep, state: SetupState, open: number): string {
   const r = p.remote
   switch (step.id) {
     case 'clt':
-      return r ? 'Install the system packages' : BUTTON.clt!
+      return r || p.os === 'linux' ? 'Install the system packages' : BUTTON.clt!
     case 'tools':
       return p.brew ? `Install ${open === 1 ? 'it' : `these ${open}`}` : 'Install Homebrew and these tools'
     case 'containers':
       if (r) return r.os === 'mac' ? 'Start it' : step.items.some((d) => d.id === 'tool.docker' && !isGreen(d)) ? 'Install Docker' : 'Start Docker'
+      if (p.os === 'linux') return step.items.some((d) => d.id === 'tool.docker' && !isGreen(d)) ? 'Install Docker' : 'Start Docker'
       return p.containerApp ? `Start ${appName(p.containerApp)}` : 'Install OrbStack'
     default:
       return BUTTON[step.id] ?? 'Do it'

@@ -1,26 +1,6 @@
-// Logs for support (design.md section 34, Troubleshooting): what Settings says a saved bundle holds and never holds,
-// the name it is saved under, and the engine's answer once it is saved (`flow support-bundle --json`). The engine
-// builds the bundle (lib/flowsupport.py); these words must say the same as its README.txt.
-
-/** What the zip holds: Flow's own records only. */
-export const SUPPORT_INCLUDED = [
-  'Versions of the app, Flow, macOS and the tools Flow uses',
-  "Flow's checks of this Mac and their results",
-  'When each Flow step ran, how long it took and how it ended',
-  "Flow's own error messages, and errors the app and Flow's service logged"
-]
-
-/** What it never holds, whatever went wrong. */
-export const SUPPORT_NEVER = [
-  'Your code, diffs and plans',
-  'Findings, decisions, notes and chats',
-  'What Claude, Codex or another agent wrote',
-  'Pull requests, issues and their comments',
-  'Test reports, screenshots and videos',
-  'Card titles, branch, repository and file names',
-  'User names, emails, accounts and machine names',
-  'Tokens, keys, passwords and saved test logins'
-]
+// Logs for support (design.md section 34, Troubleshooting): the name a saved bundle is saved under, and the engine's
+// answer once it is saved (`flow support-bundle --json`). The engine builds the bundle (lib/flowsupport.py); its
+// README.txt says what the zip holds.
 
 /** The name the save dialog offers: flow-logs-2026-12-16.zip, by the local date. */
 export function supportFileName(d: Date): string {

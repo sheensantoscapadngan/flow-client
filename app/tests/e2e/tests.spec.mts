@@ -164,10 +164,11 @@ test('a check added to a scenario runs with it, marked as yours', async () => {
 
 test("Activity says what each pass ran, and opens the list", async () => {
   await page.getByTestId('tab-activity').click()
-  const line = page.getByTestId('activity-tests').first()
+  // One row per pass: what it ran, never the command's steps beside it.
+  const line = page.getByTestId('activity-item').filter({ hasText: 'Tested 1 case again: 1 failed' }).first()
   await expect(line).toBeVisible()
-  await expect(page.getByTestId('activity-tests').filter({ hasText: 'Tested 1 case again: 1 failed' }).first()).toBeVisible()
-  await line.click()
+  await expect(page.getByTestId('activity')).not.toContainText(/Testing · \d+ steps?/)
+  await line.locator('[data-testid=activity-link][data-to=tests]').click()
   await expect(page.getByTestId('evidence-view')).toHaveAttribute('data-view', 'test')
 })
 

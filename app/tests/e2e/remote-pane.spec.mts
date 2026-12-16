@@ -50,7 +50,8 @@ test('a remote card’s app loads under its own hostname, through the forward an
   const remoteApi = 47301
   const electron = join(root, 'node_modules', '.bin', 'electron')
   const out = await new Promise<string>((ok, fail) => {
-    const p = spawn(electron, [main], {
+    // Linux: a development Electron has no setuid sandbox helper; Playwright's own launches pass the same flag.
+    const p = spawn(electron, process.platform === 'linux' ? [main, '--no-sandbox'] : [main], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '', FAKE_SSH_BIN: fakeBin, FAKE_SSH_DIR: dir,
         FAKE_SSH_PORTMAP: `${remoteWeb}=${web},${remoteApi}=${api}`, REMOTE_CONTROL_PATH: join(dir, '%h'),
         REMOTE_WEB: String(remoteWeb), REMOTE_API: String(remoteApi) }

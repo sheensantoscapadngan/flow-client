@@ -7,6 +7,7 @@ import type { MachinesApi } from './machines'
 import type { MachineEntry, Placement, PlacedMachine, QueuedCard } from '../shared/machines'
 import type { CardRequest, StreamLine } from '../shared/types'
 import { placementRepos } from '../shared/machines'
+import { thisMachine } from '../shared/platform'
 
 const GB = 2 ** 30
 /** The Flow this demo app carries, and the older one inference-2 runs until it is updated. */
@@ -128,7 +129,7 @@ export class DemoMachines implements MachinesApi {
   }
 
   private placed(m: MachineEntry): PlacedMachine {
-    const name = m.this ? 'this Mac' : m.name
+    const name = m.this ? thisMachine : m.name
     if (!m.reachable || !m.capacity) return { id: m.id, name: m.name, this: m.this, eligible: false, room: false, reason: null, why_not: `not reachable: ${m.error}` }
     if (m.doctor && !m.doctor.ok) return { id: m.id, name: m.name, this: m.this, eligible: false, room: false, reason: null, why_not: `flow doctor fails on ${name}: ${m.doctor.failing.join(', ')}` }
     const s = m.capacity.slots![0]
@@ -142,8 +143,8 @@ export class DemoMachines implements MachinesApi {
     const ranked = [...all].sort((a, b) => score(a) - score(b))
     const best = ranked[0]?.room ? ranked[0] : null
     const eligible = ranked.filter((p) => p.eligible)
-    const reason = best ? `${best.this ? 'this Mac' : best.name}, ${best.reason}`
-      : `No machine has room: ${eligible.map((p) => `${p.this ? 'this Mac' : p.name} (${p.reason})`).join('; ')}`
+    const reason = best ? `${best.this ? thisMachine : best.name}, ${best.reason}`
+      : `No machine has room: ${eligible.map((p) => `${p.this ? thisMachine : p.name} (${p.reason})`).join('; ')}`
     return { repos: repos.map((r) => r.split('/').pop()!.toLowerCase()), choice: best?.id ?? null, queued: !best && eligible.length > 0, reason, machines: ranked }
   }
 

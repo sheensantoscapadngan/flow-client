@@ -357,6 +357,11 @@ def notify(message, t=None, kind="notice", code=None, logged=None, **data):
         subprocess.run(["osascript", "-e", "display notification %s with title \"flow\"" % json.dumps(message)],
                        capture_output=True)
         return
+    # A Linux desktop: its own notifications (notify-send, from libnotify), when there is a display to show them on.
+    if sys.platform.startswith("linux") and not over_ssh() and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) \
+            and shutil.which("notify-send"):
+        subprocess.run(["notify-send", "flow", message], capture_output=True)
+        return
     sys.stdout.write("\a")
     sys.stdout.flush()
     if CONFIG.get("ntfy_url") and shutil.which("curl"):
@@ -11726,7 +11731,7 @@ def no_stack_stop(t=None):
     suite = t is not None and (t.state["stages"].get("test") or {}).get("suite_only")
     return {"code": "no_stack", "title": "Tested with the project's own tests; Flow can't run it in a browser yet"
             if suite else "Flow can't run this yet, so nothing was tested in a browser",
-            "detail": "This repository has no stack: how to start its app in a slot on this Mac.",
+            "detail": "This repository has no stack: how to start its app in a slot on this %s." % ("Mac" if sys.platform == "darwin" else "computer"),
             "action": "stack_init", "action_label": "Set up how it runs", "blocks": False}
 
 

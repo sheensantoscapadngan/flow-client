@@ -1,20 +1,23 @@
 // Read marks (design.md section 28): the person goes through a change piece by piece, marking each behaviour and each
 // decision read, as GitHub marks a file Viewed. A mark holds a short hash of what was read; when the behaviour's words,
 // its status or its proof change, or the decision's answer does, the mark no longer matches and the item is unread
-// again ("changed since you read it"). Raising the PR (or posting a review) with items unread asks once first.
-import { behaviourFor, decisionsModel, followedOf, proofFor, type CardRecord, type RecDecision } from './record'
+// again ("changed since you read it"). Raising the PR (or posting a review) with items unread asks once first. How
+// it's built's rows are read the same way (shared/builtread.ts), for progress only: they never hold anything up.
+import { aboutCode } from './built'
+import { behaviourFor, decisionsModel, followedOf, isProcess, proofFor, type CardRecord, type RecDecision } from './record'
 import type { Criterion } from './behaviour'
 import { outcomeOf } from './decided'
 
 /** The person's marks on one card: item key to the hash of what they read. */
 export type ReadMarks = Record<string, string>
 
-/** Where an item is read: the Behaviour tab's rows, the Decisions tab's decided ones, or the Evidence tab's rows
- * (shared/evidence.ts). */
-export type ReadTab = 'behaviour' | 'decisions' | 'evidence'
+/** Where an item is read: the Behaviour tab's rows, the Decisions tab's decided ones, the Evidence tab's rows
+ * (shared/evidence.ts), or How it's built's rows and choices (shared/builtread.ts). */
+export type ReadTab = 'behaviour' | 'decisions' | 'evidence' | 'built'
 
 export interface ReadItem {
-  /** `b:<behaviour id>`, `d:<decision id>` or `e:<behaviour id>` (`e:checks`): what the mark is kept under. */
+  /** `b:<behaviour id>`, `d:<decision id>`, `e:<behaviour id>` (`e:checks`) or `h:<part>` (How it's built: `h:db`,
+   * `h:route:<id>` …): what the mark is kept under. */
   key: string
   tab: ReadTab
   /** The row's own id on the page (its data-entity or data-behaviour-id). */
@@ -43,8 +46,17 @@ export interface ReadSeen {
   proof?: { title: string; result: string; stale?: boolean }[]
   /** What is folded into the row (its facets), by what each says. */
   folded?: string[]
-  /** The walkthrough's share of the row (its rules, contracts and cases for existing users), by what each says now. */
+  /** The walkthrough's share of the row (its rules, contracts and cases for existing users), by what each says now.
+   * How it's built's lists (the database's changes, everything people and clients touch) keep their lines here too. */
   rules?: string[]
+  /** What a route or another change underneath does, in its line (How it's built). */
+  does?: string | null
+  /** A short hash of a route's request and response, before and after: that it changed is all a line can say. */
+  contract?: string | null
+  /** What else was weighed, for a choice made while building ("Rather than …"). */
+  instead?: string | null
+  /** Where a choice made while building is in the code (`path:line`). */
+  code?: string[]
 }
 
 /** The engine keeps a mark's words within a few kilobytes: long text is cut. */
@@ -115,9 +127,10 @@ export function decisionReadItem(d: RecDecision, record: Pick<CardRecord, 'evide
 }
 
 /** The decided decisions the Decisions tab lists, as read items; `hide` leaves out what the page shows elsewhere (a
- * review's triaged findings). Open ones are not read but answered: their count is the tab's own. */
+ * review's triaged findings). Open ones are not read but answered: their count is the tab's own. Decisions about the
+ * code are How it's built's (its choices made while building), read there for progress only, so they are not here. */
 export function decisionReadItems(record: CardRecord, hide?: (d: RecDecision) => boolean): ReadItem[] {
-  return decisionsModel(record).current.filter((e) => !hide?.(e.d)).map((e) => decisionReadItem(e.d, record))
+  return decisionsModel(record).current.filter((e) => !hide?.(e.d) && (isProcess(e.d) || !aboutCode(e.d))).map((e) => decisionReadItem(e.d, record))
 }
 
 /** The marks' words, by item key (GET /api/tasks/<id>/read's `seen`); a mark made before they were kept has none. */
@@ -157,6 +170,12 @@ export function whatChanged(was: ReadSeen | undefined, now: ReadSeen | undefined
   if (!same(was.answer, now.answer)) out.push(was.answer ? `The answer was ${quote(was.answer)}` : 'Answered since')
   if (!same(was.why, now.why) && was.why) out.push(`Why was ${quote(was.why)}`)
   if (!same(was.followed, now.followed) && now.followed) out.push(`Now ${now.followed === 'followed' ? 'followed in the code' : now.followed === 'broken' ? 'not followed in the code' : now.followed}`)
+  if (!same(was.does, now.does) && (was.does || now.does)) out.push(was.does ? `What it does was ${quote(was.does)}` : 'Says what it does now')
+  if (was.contract && now.contract && was.contract !== now.contract) out.push('Its request or response changed')
+  if (!same(was.instead, now.instead) && was.instead) out.push(`Rather than ${quote(was.instead)} then`)
+  // Where a choice is in the code: a mark kept before Flow kept it has nothing to compare, so it says nothing.
+  if (was.code && now.code && was.code.join(', ') !== now.code.join(', '))
+    out.push(`The code moved: ${was.code.join(', ') || 'nowhere'} → ${now.code.join(', ') || 'nowhere'}`)
   const then = new Map((was.proof ?? []).map((p) => [p.title, p]))
   const nowProof = new Map((now.proof ?? []).map((p) => [p.title, p]))
   for (const [title, p] of nowProof) {

@@ -8,9 +8,14 @@ import {
   touchesDatabase,
   underneathFiles,
   type BehaviourRef,
+  type OtherChange,
+  type RouteChange,
   type Underneath,
   type UnderneathArea
 } from '../../../../shared/behaviour'
+import { alsoKey, DB_KEY, routeKey, UNDERNEATH_KEY } from '../../../../shared/builtread'
+import type { ReadRow } from '../record/ReadMark'
+import { builtRowAttrs, useBuiltRow } from './BuiltRead'
 import { Badge } from '../../ui/badge'
 import { Askable, rowAttrs } from './context'
 import { ShowRow, ShowRows } from './More'
@@ -29,13 +34,16 @@ function Rows({ children, testid }: { children: ReactNode; testid: string }) {
   return <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid={testid}>{children}</div>
 }
 
-/** One row: what it is on the left, then what changed; Ask on hover, the record's chips at its end. */
-function Row({ b, quote, where, children, testid }: { b: BehaviourRef; quote: string; where: string; children: ReactNode; testid: string }) {
+/** One row: what it is on the left, then what changed; Ask on hover, the record's chips at its end, and its read mark
+ * where it has one (`read`: folded to its line once read, with what changed under it). */
+function Row({ b, quote, where, children, testid, read }: { b: BehaviourRef; quote: string; where: string; children: ReactNode; testid: string; read?: ReadRow }) {
   return (
-    <Askable about={b} quote={() => ({ text: quote, where })} attrs={{ 'data-testid': testid }}
+    <Askable about={b} quote={() => ({ text: quote, where })} attrs={{ 'data-testid': testid, ...(read ? builtRowAttrs(read, 'row') : {}) }}
       className="flex flex-wrap items-start gap-x-2.5 gap-y-1 px-4 py-2.5 pr-20 text-[13px]">
       {children}
       <Trailing b={b} className="ml-auto" />
+      {read?.mark}
+      {read?.changes && <div className="basis-full" data-read-changes="">{read.changes}</div>}
       <RowFacets b={b} className="basis-full" />
     </Askable>
   )
@@ -70,6 +78,17 @@ function Before({ before, after }: { before: string | null; after: string | null
       {before && after && <span className="text-faint" aria-label="then">→</span>}
       {after ? <span><Inline text={after} /></span> : <span className="text-muted">gone</span>}
     </span>
+  )
+}
+
+/** The database, read as one: its mark beside the part's label, and folded to that label once read. */
+function DatabasePart({ u, files }: { u: Underneath; files: string[] }) {
+  const r = useBuiltRow(DB_KEY)
+  return (
+    <Part label="Database" testid="underneath-database" right={r.mark} attrs={builtRowAttrs(r, 'part')}>
+      {r.changes}
+      <Database u={u} files={files} />
+    </Part>
   )
 }
 
@@ -134,29 +153,35 @@ function Routes({ u, files }: { u: Underneath; files: string[] }) {
   if (!u.routes.length) return <None testid="underneath-none-routes" files={files}>No API route changed</None>
   return (
     <ShowRows testid="underneath-routes">
-      {u.routes.map((r, i) => {
-        const title = [r.method, r.path].filter(Boolean).join(' ')
-        const b = ref(title, r.id)
-        const label = (
-          <span className="inline-flex min-w-0 items-center gap-2">
-            <KindBadge kind={r.kind} />
-            <span className="truncate font-mono text-[12px]">{title}</span>
-          </span>
-        )
-        const detail = [r.what, r.kind === 'new' && r.sibling ? `nearest: ${r.sibling}` : null].filter(Boolean).join(' · ')
-        return (
-          <ShowRow key={r.id ?? i} label={label} detail={detail || undefined} verb={r.contract ? 'Show request and response' : 'Show'}
-            right={<Trailing b={b} />} attrs={{ 'data-testid': 'underneath-route', ...rowAttrs(b), ...(r.contract ? { 'data-entity': `touch:${r.contract.id ?? r.contract.title}` } : {}) }}>
-            {r.contract ? <ContractView c={r.contract} /> : (
-              <Askable about={b} quote={() => ({ text: `${title}: ${r.what}`, where: 'API routes' })} className="pr-20 text-[13px]">
-                <Inline text={r.what} />
-                {r.sibling && <p className="m-0 mt-1 text-[12px] text-muted">Nearest existing route: <Mono>{r.sibling}</Mono></p>}
-              </Askable>
-            )}
-          </ShowRow>
-        )
-      })}
+      {u.routes.map((r, i) => <Route key={r.id ?? i} r={r} />)}
     </ShowRows>
+  )
+}
+
+/** One API route: its method and path, what it does, its request and response on opening; its read mark at its end. */
+function Route({ r }: { r: RouteChange }) {
+  const read = useBuiltRow(routeKey(r))
+  const title = [r.method, r.path].filter(Boolean).join(' ')
+  const b = ref(title, r.id)
+  const label = (
+    <span className="inline-flex min-w-0 items-center gap-2">
+      <KindBadge kind={r.kind} />
+      <span className="truncate font-mono text-[12px]">{title}</span>
+    </span>
+  )
+  const detail = [r.what, r.kind === 'new' && r.sibling ? `nearest: ${r.sibling}` : null].filter(Boolean).join(' · ')
+  return (
+    <ShowRow label={label} detail={detail || undefined} verb={r.contract ? 'Show request and response' : 'Show'}
+      right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
+      fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())}
+      attrs={{ 'data-testid': 'underneath-route', ...rowAttrs(b), ...(r.contract ? { 'data-entity': `touch:${r.contract.id ?? r.contract.title}` } : {}), ...builtRowAttrs(read, 'show') }}>
+      {r.contract ? <ContractView c={r.contract} /> : (
+        <Askable about={b} quote={() => ({ text: `${title}: ${r.what}`, where: 'API routes' })} className="pr-20 text-[13px]">
+          <Inline text={r.what} />
+          {r.sibling && <p className="m-0 mt-1 text-[12px] text-muted">Nearest existing route: <Mono>{r.sibling}</Mono></p>}
+        </Askable>
+      )}
+    </ShowRow>
   )
 }
 
@@ -164,15 +189,31 @@ function Also({ u }: { u: Underneath }) {
   if (!u.also.length) return <None testid="underneath-none-also">No config, permission, job, outside service or dependency change</None>
   return (
     <Rows testid="underneath-also">
-      {u.also.map((x, i) => (
-        <Row key={x.id ?? i} b={ref(`${AREA[x.area]}: ${x.name}`, x.id)} where="Also underneath" testid="underneath-other" quote={`${AREA[x.area]}: ${x.name} (${x.kind}): ${x.what}`}>
-          <span className="w-28 flex-none text-[12px] text-muted">{AREA[x.area]}</span>
-          <Mono>{x.name}</Mono>
-          <KindBadge kind={x.kind} />
-          {x.what && <span className="basis-full text-[12px] text-muted"><Inline text={x.what} /></span>}
-        </Row>
-      ))}
+      {u.also.map((x, i) => <AlsoRow key={x.id ?? i} x={x} />)}
     </Rows>
+  )
+}
+
+function AlsoRow({ x }: { x: OtherChange }) {
+  const read = useBuiltRow(alsoKey(x))
+  return (
+    <Row b={ref(`${AREA[x.area]}: ${x.name}`, x.id)} where="Also underneath" testid="underneath-other" quote={`${AREA[x.area]}: ${x.name} (${x.kind}): ${x.what}`} read={read}>
+      <span className="w-28 flex-none text-[12px] text-muted">{AREA[x.area]}</span>
+      <Mono>{x.name}</Mono>
+      <KindBadge kind={x.kind} />
+      {x.what && <span className="basis-full text-[12px] text-muted"><Inline text={x.what} /></span>}
+    </Row>
+  )
+}
+
+/** What it touches as the walkthrough wrote it before the part had its block: read as a whole. */
+function AsWritten({ md }: { md: string }) {
+  const r = useBuiltRow(UNDERNEATH_KEY)
+  return (
+    <Part label={r.mark ? 'As written' : undefined} right={r.mark} testid="underneath-md" attrs={builtRowAttrs(r, 'part')}>
+      {r.changes}
+      <Md text={md} where="What changed underneath" />
+    </Part>
   )
 }
 
@@ -187,10 +228,10 @@ export function UnderneathView({ u, files }: { u: Underneath | null; files: stri
       </div>
     ) : <p className="m-0 text-[12px] text-muted" data-testid="underneath-missing">No changed file looks like a migration or an API route.</p>
   }
-  if (u.md) return <Md text={u.md} where="What changed underneath" />
+  if (u.md) return <AsWritten md={u.md} />
   return (
     <div data-testid="underneath">
-      <Part label="Database" testid="underneath-database"><Database u={u} files={hint.database} /></Part>
+      <DatabasePart u={u} files={hint.database} />
       <Part label="API routes" testid="underneath-api"><Routes u={u} files={hint.routes} /></Part>
       <Part label="Also underneath" testid="underneath-also-part"><Also u={u} /></Part>
     </div>

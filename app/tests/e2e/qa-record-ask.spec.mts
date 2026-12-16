@@ -152,12 +152,12 @@ test('Recording from a conversation: the proposal after a turn, and ⌘K Record 
   await scene('palette-card', async () => {
     await openCard('Export members as CSV')
     await page.getByTestId('tab-conversation').click()
-    await page.keyboard.press('Meta+k')
+    await page.keyboard.press('ControlOrMeta+k')
     await expect(page.getByTestId('palette')).toBeVisible()
   }, async () => void (await page.keyboard.press('Escape')))
   await scene('palette-keys', async () => {
     await openCard('Export members as CSV')
-    await page.keyboard.press('Meta+k')
+    await page.keyboard.press('ControlOrMeta+k')
     await page.getByTestId('palette').locator('input').fill('keys')
   }, async () => void (await page.keyboard.press('Escape')))
 })

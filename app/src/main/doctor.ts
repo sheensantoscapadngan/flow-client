@@ -4,7 +4,7 @@
 // per ask, they piled up (the 2026-12-14 load incident: 53 doctor runs at once).
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { doctorEnv, flowRun, loginEnv, type RunResult } from './flow'
+import { doctorEnv, flowRun, installedBins, loginEnv, type RunResult } from './flow'
 
 /** How long an answer is kept: a Docker started elsewhere or a sign-in done in Terminal shows within this. */
 export const DOCTOR_MAX_AGE = 30_000
@@ -46,7 +46,7 @@ export function localDoctor(root: string, fresh = false): Promise<RunResult> {
   return doctor.get(root, async () => {
     const env = await loginEnv()
     const home = process.env.HOME || homedir()
-    const more = process.env.FLOW_APP_INHERIT_ENV === '1' ? [join(home, 'bin')] : ['/opt/homebrew/bin', '/usr/local/bin', join(home, 'bin')]
+    const more = installedBins(home)
     return flowRun(join(root, 'bin', 'flow'), ['doctor', '--json', '--offline'], undefined,
       { PATH: [env.PATH, ...more].filter(Boolean).join(':'), ...(await doctorEnv()) })
   }, fresh)

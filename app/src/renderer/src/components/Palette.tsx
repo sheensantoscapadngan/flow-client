@@ -11,6 +11,7 @@ import type { TaskSummary } from '../../../shared/types'
 import { repoLabel, type RepoChat } from '../../../shared/chats'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
+import { keys, OS } from '../os'
 
 export type PaletteGo = 'build' | 'review' | 'chat' | 'machine' | 'settings' | 'new-card' | 'new-review' | 'new-chat'
 
@@ -131,8 +132,10 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose }: {
             aria-label="Go to" role="combobox" aria-expanded aria-controls="palette-list" aria-activedescendant={flat[at] ? `palette-${at}` : undefined}
             className="h-full min-w-0 flex-1 bg-transparent text-[14px] text-text outline-none placeholder:text-faint focus:shadow-none" data-testid="palette-input"
             onKeyDown={(e) => {
-              if (e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) (e.preventDefault(), setActive((a) => Math.min(a + 1, flat.length - 1)))
-              else if (e.key === 'ArrowUp' || (e.key === 'p' && e.ctrlKey)) (e.preventDefault(), setActive((a) => Math.max(a - 1, 0)))
+              // Ctrl+N and Ctrl+P move too on a Mac; on Linux Ctrl+N is Flow's New change.
+              const emacs = OS === 'mac' && e.ctrlKey
+              if (e.key === 'ArrowDown' || (e.key === 'n' && emacs)) (e.preventDefault(), setActive((a) => Math.min(a + 1, flat.length - 1)))
+              else if (e.key === 'ArrowUp' || (e.key === 'p' && emacs)) (e.preventDefault(), setActive((a) => Math.max(a - 1, 0)))
               else if (e.key === 'Enter' && flat[at]) (e.preventDefault(), flat[at].run())
             }} />
         </div>
@@ -151,7 +154,7 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose }: {
                     {it.icon}
                     <span className="min-w-0 flex-1 truncate">{it.label}</span>
                     {it.detail && <span className="max-w-[45%] flex-none truncate text-[12px] text-muted">{it.detail}</span>}
-                    {it.kbd && <kbd className="flex-none font-sans text-[11px] text-muted">{it.kbd}</kbd>}
+                    {it.kbd && <kbd className="flex-none font-sans text-[11px] text-muted">{keys(it.kbd)}</kbd>}
                   </div>
                 )
               })}

@@ -159,7 +159,7 @@ test('with no approval yet there is no strip; Mark done in ⋯ says why it stays
 })
 
 const paletteOffers = async (text: string) => {
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await expect(page.getByTestId('palette')).toBeVisible()
   const n = await page.getByTestId('palette-item').filter({ hasText: text }).count()
   await page.keyboard.press('Escape')

@@ -47,7 +47,7 @@ function entry(task: string): Entry {
 /** Reads the card's marks: the first time they are wanted, and again when the card opens (`fresh`), so a mark made in
  * another window shows. */
 function load(task: string, fresh: boolean) {
-  if (loading.has(task) || (!fresh && entries.get(task)?.marks)) return
+  if (!task || loading.has(task) || (!fresh && entries.get(task)?.marks)) return
   const p = flow().readMarks(task).then((r) => {
     const e = entry(task)
     if (r.ok && r.value) {

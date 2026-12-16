@@ -658,7 +658,7 @@ def setup_script_test():
     # that names the system under test, so the macOS and Debian paths run on any machine.
     base = TMP / "setup-base"
     base.mkdir()
-    for name in ("sh", "sed", "tr", "head", "grep", "ls", "id", "cat"):
+    for name in ("sh", "sed", "tr", "head", "grep", "ls", "id", "cat", "cut", "env"):
         os.symlink(shutil.which(name), str(base / name))
     log = TMP / "setup.log"
 
@@ -859,6 +859,37 @@ def setup_linux(tools, run, lines, debian_tools, linux_steps):
     r, ran = run(old, "--json", "--only", "system", env=at("ubuntu"))
     check(r.returncode == 1 and lines(r.stdout)[0]["message"].startswith("This machine's processor is armv7l. Flow sets up"),
           "an unsupported processor says so plainly")
+
+    # --user: the desktop app runs a whole step as root (pkexec), one password for all of it, setting up the person
+    # who asked. Stand-ins: an id that says root, getent with their home, and a runuser that logs and runs the rest.
+    r, ran = run(debian_tools, "--json", "--only", "claude", "--user", "tess", env=at("ubuntu"))
+    check(os.getuid() == 0 or (r.returncode == 2 and "--user needs root" in r.stderr and not ran),
+          "--user without root is refused before anything runs")
+    root = tools("as-root", "Linux", extra=["usermod", "setfacl"])
+    root_bin = Path(root.split(":")[0])
+    tess = TMP / "tess-home"
+    tess.mkdir()
+    write(tess / ".bashrc", "# their own\n")
+    write(root_bin / "id", '#!/bin/sh\ncase "$1" in -u) echo 0 ;; -un) echo root ;; -nG) echo "${2:-root}" ;; *) echo 0 ;; esac\n')
+    write(root_bin / "getent", '#!/bin/sh\n[ "$2" = tess ] && echo "tess:x:1000:1000::%s:/bin/sh"\n' % tess)
+    write(root_bin / "runuser", '#!/bin/sh\necho "runuser $*" >> "%s"\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
+          % (TMP / "setup.log"))
+    write(root_bin / "docker", "#!/bin/sh\nexit 0\n")
+    write(root_bin / "bash", "#!/bin/sh\ncat >/dev/null\n")
+    for f in ("id", "getent", "runuser", "docker", "bash"):
+        os.chmod(str(root_bin / f), 0o755)
+    r, ran = run(root, "--json", "--only", "claude", "--only", "codex", "--only", "docker-group", "--only", "path",
+                 "--user", "tess", env=at("ubuntu"))
+    as_tess = "runuser -u tess -- env HOME=%s USER=tess LOGNAME=tess PATH=" % tess
+    check(r.returncode == 0 and [x for x in ran if x.startswith("runuser")] and all(
+              x.startswith(as_tess) for x in ran if x.startswith("runuser"))
+          and any(x.startswith(as_tess) and "curl -fsSL https://claude.ai/install.sh | bash" in x for x in ran)
+          and "npm install -g @openai/codex" in ran and "usermod -aG docker tess" in ran
+          and any(x["step"] == "docker-group" and x["message"].startswith("tess to the docker group") for x in lines(r.stdout) or [])
+          and (tess / ".bashrc").read_text().endswith('export PATH="$HOME/bin:$HOME/.local/bin:$PATH"\n')
+          and not any(x.startswith("sudo") for x in ran),
+          "as root with --user: Claude Code and the PATH line as the person in their home, Codex and the docker "
+          "group as root, no sudo%s" % ("" if r.returncode == 0 else " (%s)" % r.stderr[-300:]))
 
 
 def by_state(items, step):

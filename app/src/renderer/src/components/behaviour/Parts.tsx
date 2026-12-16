@@ -3,7 +3,7 @@
 // worth raising. Visual rules: design.md section 10 (11/12/13/15 type, 4..32
 // spacing, radii 6/10/12, colour only for state).
 import { Check, ChevronRight, CircleDashed, CircleX, ExternalLink, ShieldCheck } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useState, type HTMLAttributes, type ReactNode } from 'react'
 import {
   behaviourRef,
   CRITERION_LABEL,
@@ -59,7 +59,7 @@ export function Question({ id, title, meta, answer, children, testid, className 
 }
 
 /** A labelled part inside a question. */
-export function Part({ label, right, children, className, testid, attrs }: { label?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; testid?: string; attrs?: Record<string, string> }) {
+export function Part({ label, right, children, className, testid, attrs }: { label?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; testid?: string; attrs?: HTMLAttributes<HTMLElement> & Record<`data-${string}`, string | undefined> }) {
   return (
     <div className={cn('mt-6 first:mt-0', className)} data-testid={testid} {...attrs}>
       {(label || right) && (

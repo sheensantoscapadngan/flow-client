@@ -10,6 +10,7 @@ import { barAt, fitView, HIT, nearestBox, partAt, STEP, viewBoxSize, wheelFactor
 import { Button } from '../../ui/button'
 import { passEscape, useEscape } from '../../ui/escape'
 import { AskToolbar } from '../InlineAsk'
+import { keys } from '../../os'
 
 /** How far one arrow key moves the drawing. */
 const NUDGE = 48
@@ -253,7 +254,7 @@ export function DiagramView({ svg, title, where, from, onAsk, onRaise, onClose }
             dangerouslySetInnerHTML={{ __html: svg }} />
           <div className="pointer-events-none absolute bottom-3 left-1/2 max-w-[calc(100%-32px)] -translate-x-1/2 truncate rounded-full border border-border bg-surface-raised px-3 py-1 text-[12px] text-muted shadow-[var(--shadow-raised)]"
             data-testid="diagram-hint">
-            {hot ? <>Click to {verb} <span className="text-text">{hot.label}</span></> : `Drag to move · pinch or ⌘ scroll to zoom · click any part to ${verb} it`}
+            {hot ? <>Click to {verb} <span className="text-text">{hot.label}</span></> : `Drag to move · pinch or ${keys('⌘ ')}scroll to zoom · click any part to ${verb} it`}
           </div>
         </div>
         {/* Outside the canvas, which takes the pointer for a drag, so its buttons get their clicks. */}

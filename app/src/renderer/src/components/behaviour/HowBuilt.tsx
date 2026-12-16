@@ -6,8 +6,11 @@
 // then the choices made while building, each reading as what it is, with chips that open where it is in the code and
 // the existing code it copies in the side sheet (2026-12-15); then the system diagrams of how the parts fit
 // together. A change an outside client would notice is also a row on Behaviour, saying what the client sees.
-import { useMemo } from 'react'
+// Each row of What it touches and each choice can be marked read (design.md section 28), for progress only: the tab's
+// "N of M read" and its quiet count, never part of what is read before opening the PR or posting a review.
+import { useCallback, useMemo } from 'react'
 import { behaviourModel, behaviourRef, freshness, repoRef, underneathAnswer, type BehaviourModel, type ContractCard, type Underneath } from '../../../../shared/behaviour'
+import { builtPartsOf, builtReadItems, choiceKey, INVENTORY_KEY } from '../../../../shared/builtread'
 import { buildChoices, deviationsOf, howItWorksPending, type BuildChoice, type Deviation, type HowItWorksPending } from '../../../../shared/built'
 import { displayText } from '../../../../shared/display'
 import { seamsOf, type Seam } from '../../../../shared/multi'
@@ -18,12 +21,14 @@ import { Banner, Skeleton } from '../../ui/feedback'
 import { Button } from '../../ui/button'
 import { cardEnded } from '../Done'
 import { FollowedChip, FollowedDetail } from '../record/Followed'
+import { ReadBar } from '../record/ReadMark'
 import { useFocus } from '../record/Decisions'
 import { peekFocus } from '../record/store'
 import { Cluster, Shell, unchecked, useUpdate, useWalkthrough } from './Behaviour'
 import { DetailsByArea } from './DetailsByArea'
 import { StaleMark } from './StaleMark'
 import { Askable, rowAttrs, useBehaviour } from './context'
+import { BuiltReads, builtRowAttrs, useBuiltRow, type BuiltReadsValue } from './BuiltRead'
 import { CrossRepoContracts } from './CrossRepo'
 import { Inline, Md, RefChip, refName } from './Md'
 import { ShowRow, ShowRows } from './More'
@@ -94,6 +99,14 @@ export function HowBuilt({ task, kind, s, session, record }: {
   const mark = w && (update.writing || fresh?.stale)
     ? <StaleMark s={s} written={fresh?.written ?? null} ended={ended} writing={update.writing} onUpdate={update.run} />
     : null
+  // What can be marked read, in page order: only once something built is written, and never on a done card.
+  const reads = useMemo(() => (w && !ended ? builtReadItems(touches ? builtPartsOf(touches.m) : null, choices, record) : []), [w, ended, touches, choices, record])
+  const readsValue = useMemo((): BuiltReadsValue => ({ task, byKey: new Map(reads.map((i) => [i.key, i])) }), [task, reads])
+  // Next unread opens What it touches first when a row in it is folded away.
+  const reveal = useCallback(() => {
+    const fold = document.querySelector<HTMLElement>('[data-testid="underneath-fold"]')
+    if (fold && !fold.hasAttribute('data-open')) fold.querySelector<HTMLElement>('[data-testid="show-row"]')?.click()
+  }, [])
   if (error && !read && !choices.length) return <Banner className="mt-2" testid="how-built-error">{error}</Banner>
   if (!read && !choices.length)
     return (
@@ -104,46 +117,49 @@ export function HowBuilt({ task, kind, s, session, record }: {
     )
   return (
     <Shell task={task} kind={kind} session={session} w={w} ended={ended} testid="how-built">
-      <div ref={root}>
-        {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <p className="m-0 max-w-[68ch] text-[13px] text-muted" data-testid="how-built-lead">{HOW_BUILT_LEAD}</p>
-          {mark}
-        </div>
-        {pending && <NotWritten task={task} s={s} state={pending} />}
-        {hasTouches(touches) && <WhatItTouches t={touches!} task={task} />}
-        {/* What it touches stays first (design.md section 19); what the build did differently from the plan comes
-            next, beside the choices made while building. */}
-        {deviations.length > 0 && <FromThePlan deviations={deviations} />}
-        {choices.length > 0 && (
-          <section className="mt-5" data-testid="design-decisions">
-            <h3 className="m-0 mb-2 text-[12px] font-medium text-muted">
-              {choices.length} {choices.length === 1 ? 'choice' : 'choices'} made while building
-            </h3>
-            <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid="build-choices">
-              {choices.map((c) => <Choice key={c.id} c={c} task={task} record={record} />)}
-            </div>
-          </section>
-        )}
-        {(flows?.intro || diagrams.length > 0) && (
-          <Cluster title="How the parts fit together" testid="how-parts-fit">
-            {flows?.intro && (
-              <ShowRow label="How the parts touch" testid="flows-intro" attrs={{ 'data-part': 'How the parts touch' }}>
-                <Md text={flows.intro} where="How the parts touch" />
-              </ShowRow>
-            )}
-            {diagrams.map((f, i) => {
-              const b = behaviourRef('flow', 'behaves', f.title, f.id)
-              return (
-                <ShowRow key={f.id ?? i} label={displayText(f.title)} verb={/```mermaid/.test(f.md) ? 'Show diagram' : 'Show'} right={<Trailing b={b} />} attrs={rowAttrs(b)} testid="flow">
-                  <Md text={f.md} where={f.title} />
+      <BuiltReads.Provider value={readsValue}>
+        <div ref={root}>
+          {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <p className="m-0 max-w-[68ch] text-[13px] text-muted" data-testid="how-built-lead">{HOW_BUILT_LEAD}</p>
+            {mark}
+          </div>
+          {reads.length > 0 && <ReadBar task={task} tab="built" items={reads} reveal={reveal} className="mt-2" />}
+          {pending && <NotWritten task={task} s={s} state={pending} />}
+          {hasTouches(touches) && <WhatItTouches t={touches!} task={task} />}
+          {/* What it touches stays first (design.md section 19); what the build did differently from the plan comes
+              next, beside the choices made while building. */}
+          {deviations.length > 0 && <FromThePlan deviations={deviations} />}
+          {choices.length > 0 && (
+            <section className="mt-5" data-testid="design-decisions">
+              <h3 className="m-0 mb-2 text-[12px] font-medium text-muted">
+                {choices.length} {choices.length === 1 ? 'choice' : 'choices'} made while building
+              </h3>
+              <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid="build-choices">
+                {choices.map((c) => <Choice key={c.id} c={c} task={task} record={record} />)}
+              </div>
+            </section>
+          )}
+          {(flows?.intro || diagrams.length > 0) && (
+            <Cluster title="How the parts fit together" testid="how-parts-fit">
+              {flows?.intro && (
+                <ShowRow label="How the parts touch" testid="flows-intro" attrs={{ 'data-part': 'How the parts touch' }}>
+                  <Md text={flows.intro} where="How the parts touch" />
                 </ShowRow>
-              )
-            })}
-          </Cluster>
-        )}
-        <DetailsByArea task={task} w={w} />
-      </div>
+              )}
+              {diagrams.map((f, i) => {
+                const b = behaviourRef('flow', 'behaves', f.title, f.id)
+                return (
+                  <ShowRow key={f.id ?? i} label={displayText(f.title)} verb={/```mermaid/.test(f.md) ? 'Show diagram' : 'Show'} right={<Trailing b={b} />} attrs={rowAttrs(b)} testid="flow">
+                    <Md text={f.md} where={f.title} />
+                  </ShowRow>
+                )
+              })}
+            </Cluster>
+          )}
+          <DetailsByArea task={task} w={w} />
+        </div>
+      </BuiltReads.Provider>
     </Shell>
   )
 }
@@ -240,18 +256,26 @@ function WhatItTouches({ t, task }: { t: Touches; task: string }) {
             </Part>
           )}
           {seams.seams.length > 0 && <Part label="Where the repositories meet" testid="touches-seams"><CrossRepoContracts {...seams} /></Part>}
-          {(m.rules.inventory?.length || m.surface?.intro || m.surface?.other.length) ? (
-            <ShowRows>
-              <ShowRow label="Everything people and clients touch" detail={m.rules.inventory?.length ? `${m.rules.inventory.length}` : undefined} testid="touches-inventory">
-                {m.surface?.intro && <Md text={m.surface.intro} where="What users and clients touch" />}
-                {m.rules.inventory && <div className={cn(m.surface?.intro && 'mt-2')}><Inventory rows={m.rules.inventory} /></div>}
-                {m.surface?.other.map((o, i) => <Part key={i} label={o.title}><Md text={o.md} where={o.title} /></Part>)}
-              </ShowRow>
-            </ShowRows>
-          ) : null}
+          {(m.rules.inventory?.length || m.surface?.intro || m.surface?.other.length) ? <Touched m={m} /> : null}
         </ShowRow>
       </ShowRows>
     </section>
+  )
+}
+
+/** Everything people and clients touch, one row opening to the list; read as a whole. */
+function Touched({ m }: { m: BehaviourModel }) {
+  const read = useBuiltRow(INVENTORY_KEY)
+  return (
+    <ShowRows>
+      <ShowRow label="Everything people and clients touch" detail={m.rules.inventory?.length ? `${m.rules.inventory.length}` : undefined} testid="touches-inventory"
+        right={read.mark} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
+        fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())} attrs={builtRowAttrs(read, 'show')}>
+        {m.surface?.intro && <Md text={m.surface.intro} where="What users and clients touch" />}
+        {m.rules.inventory && <div className={cn(m.surface?.intro && 'mt-2')}><Inventory rows={m.rules.inventory} /></div>}
+        {m.surface?.other.map((o, i) => <Part key={i} label={o.title}><Md text={o.md} where={o.title} /></Part>)}
+      </ShowRow>
+    </ShowRows>
   )
 }
 
@@ -261,16 +285,19 @@ function WhatItTouches({ t, task }: { t: Touches; task: string }) {
  */
 function Choice({ c, task, record }: { c: BuildChoice; task: string; record: CardRecord | null }) {
   const f = c.decision && record ? followedOf(record, c.decision) : null
+  // Read, it folds to the choice's line (styles.css), its status and its mark still in view.
+  const read = useBuiltRow(choiceKey(c))
   const quote = [c.choice, c.instead && `Rather than ${c.instead}`, c.why && `Why: ${c.why}`, c.precedent?.text].filter(Boolean).join('. ')
-  const attrs: Record<string, string> = { 'data-testid': 'build-choice', 'data-entity': c.id }
-  if (c.ref) attrs['data-decision-id'] = c.ref
+  const attrs = { 'data-testid': 'build-choice', 'data-entity': c.id, ...(c.ref ? { 'data-decision-id': c.ref } : {}), ...builtRowAttrs(read, 'choice') }
   return (
     <Askable attrs={attrs} quote={() => ({ text: quote, where: 'How it’s built', item: c.ref ? `flows:${c.ref}` : null })}
       className="px-4 py-3 outline-none data-[focused=true]:bg-hover">
       <div className="flex min-w-0 items-start gap-2 pr-[var(--ask-gutter,4rem)]">
         <div className="min-w-0 flex-1 text-[13px] font-medium" data-testid="choice-made"><Inline text={c.choice} /></div>
         {f && <FollowedChip f={f} className="mt-px" />}
+        {read.mark}
       </div>
+      {read.changes}
       {c.instead && <div className="mt-0.5 text-[12px] text-muted" data-testid="choice-instead">Rather than <Inline text={c.instead} /></div>}
       {c.why && (
         <div className="mt-1.5 text-[13px]" data-testid="choice-why"><span className="text-muted">Why: </span><Inline text={c.why} /></div>

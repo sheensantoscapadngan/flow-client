@@ -66,7 +66,7 @@ test('Chat sits beside Build and Review, and ⌘3 opens it with the chats there'
   await expect(nav.nth(0)).toHaveAttribute('data-testid', 'nav-build')
   await expect(nav.nth(1)).toHaveAttribute('data-testid', 'nav-review')
   await expect(nav.nth(2)).toHaveAttribute('data-testid', 'nav-chat')
-  await page.keyboard.press('Meta+3')
+  await page.keyboard.press('ControlOrMeta+3')
   await expect(page.getByTestId('chats-page')).toBeVisible()
   await expect(page.getByTestId('nav-chat')).toHaveAttribute('aria-current', 'page')
   // The newest open chat is open: its repositories, the change it is building, and what it proposes.
@@ -209,7 +209,7 @@ test('close, reopen and delete a chat', async () => {
 
 test('⌘K offers New chat and each open chat', async () => {
   await page.getByTestId('nav-build').click()
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await page.getByTestId('palette-input').fill('billing')
   await expect(page.getByTestId('palette-item').filter({ hasText: 'Empty states across the billing pages' })).toBeVisible()
   await page.getByTestId('palette-input').fill('new chat')

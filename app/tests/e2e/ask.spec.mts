@@ -136,7 +136,7 @@ test('a decision row: Ask opens a panel over the page; it answers, minimizes to 
   await chip.locator('button').first().click()
   await expect(thread()).toContainText('Why CSV and not XLSX?')
   await page.keyboard.press('Escape')
-  await page.keyboard.press('Meta+.')
+  await page.keyboard.press('ControlOrMeta+.')
   await expect(thread()).toContainText('Why CSV and not XLSX?')
   // Close takes it off the dock; the thread is kept, so the row still says so.
   await thread().getByTestId('inline-close').click()
@@ -151,7 +151,7 @@ test('a decision row: Ask opens a panel over the page; it answers, minimizes to 
     const now = (document.activeElement as HTMLElement | null)?.dataset.askRow
     return now !== undefined && now !== was
   }, id)).toBe(true)
-  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await page.getByTestId('palette-item').filter({ hasText: 'Ask about this' }).click()
   await expect(thread()).toBeVisible()
   await thread().getByTestId('inline-close').click()

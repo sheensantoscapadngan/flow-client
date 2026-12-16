@@ -13,7 +13,7 @@ import { Banner } from '../ui/feedback'
 import { Chat, sendTurn, type Pending } from '../components/Chat'
 import { ChatStrip, useCardChats } from '../components/CardChats'
 import { cardChatEmpty, chatSession as chatSessionOf, MAIN_CHAT } from '../../../shared/chats'
-import { Activity, Changes, Findings, hasTests, PlanPanel } from '../components/panels'
+import { Activity, Changes, Findings, hasTests, PlanPanel, type ActivityLinks } from '../components/panels'
 import { openStackSetup, SetupLeft, useStackSetupUnderway } from '../components/StackSetup'
 import { BrowserPane, BrowserSplit, useAppState, usePaneLayout } from '../components/BrowserPane'
 import { offerToComposer } from '../composer'
@@ -72,6 +72,7 @@ import { runGate } from '../../../shared/rungate'
 import { reviewerSince } from '../../../shared/rounds'
 import { baseLine, baseName, toBase } from '../../../shared/base'
 import { BaseLineView, BaseNote, UpdateSheet } from '../components/BaseUpdate'
+import { mod } from '../os'
 
 export interface CardNav {
   name: string
@@ -235,7 +236,7 @@ export function Card({ nav, onBack, onMerged, toast }: {
     if (!primary || primary.kind !== 'action' || primary.action !== 'approve') return
     const key = (e: KeyboardEvent) => {
       const typing = e.target instanceof HTMLElement && e.target.closest('input, textarea, [contenteditable="true"]')
-      if (e.key === 'Enter' && e.metaKey && !typing) {
+      if (e.key === 'Enter' && mod(e) && !typing) {
         e.preventDefault()
         document.querySelector<HTMLButtonElement>('[data-testid="primary"]')?.click()
       }
@@ -284,6 +285,16 @@ export function Card({ nav, onBack, onMerged, toast }: {
     setPicked({ tab: t, phase: key })
   }
   openRef.current = (v, id) => (focusEntity(name, id), pick(v))
+  // Where Activity's rows go: the plan to read, Decisions (its questions, the plan review's points and the findings),
+  // the tests in Evidence, and the write-up in Behaviour.
+  const inTab = (t: TabId, label: string) => (visible.has(t) ? { label, open: () => pick(t) } : undefined)
+  const activityLinks: ActivityLinks = {
+    plan: s.plan?.exists ? { label: 'Read the plan', open: () => setReadPlan(true) } : undefined,
+    decisions: inTab('decisions', 'in Decisions'),
+    findings: inTab('decisions', 'in Decisions'),
+    tests: visible.has('evidence') ? { label: 'in Evidence', open: () => openView('evidence', 'tests') } : undefined,
+    writeup: inTab('behaviour', 'in Behaviour')
+  }
 
   const go = (p: Primary) => {
     if (p.kind === 'action') void act(p.action)
@@ -529,7 +540,8 @@ export function Card({ nav, onBack, onMerged, toast }: {
         // The comments waiting on the PR are the Next panel's count alone: the tab does not repeat it (QA fresh P6).
         tabs={TABS.filter((t) => visible.has(t.id)).map((t) => ({ ...t, testid: `tab-${t.id}`, count: t.id === 'decisions' && !ended ? blocking + (record?.summary.open ?? 0) + choicesLeft : 0,
           // What is not read yet, quietly (design.md section 28).
-          unread: t.id === 'behaviour' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length : t.id === 'evidence' ? reading?.evidence.unread.length : 0 }))}
+          unread: t.id === 'behaviour' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length : t.id === 'evidence' ? reading?.evidence.unread.length
+            : t.id === 'built' ? reading?.built.unread.length : 0 }))}
         current={tab}
         onPick={pick}
         className={chat ? 'mb-0' : undefined}
@@ -632,7 +644,7 @@ export function Card({ nav, onBack, onMerged, toast }: {
           onCheck={() => flow().behaviourDoc(name).catch((e) => toast(couldnt('check the code again', e)))} checking={docRuns(s)} />
       )}
       {tab === 'built' && <HowBuilt task={name} kind="build" s={s} session={sess} record={record} />}
-      {tab === 'activity' && <Activity task={name} planReview={planReviewLine(s.plan)} rounds={s.run?.loop?.history} onDecisions={visible.has('decisions') ? () => pick('decisions') : undefined} />}
+      {tab === 'activity' && <Activity task={name} planReview={planReviewLine(s.plan)} rounds={s.run?.loop?.history} links={activityLinks} />}
       </InlineAsk>
       )}
     </Page>

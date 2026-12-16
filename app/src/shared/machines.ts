@@ -1,6 +1,7 @@
 // Other machines (design.md section 13): the registry, adding one, placement and the queue, as the engine gives them
 // (docs/shapes-machines.md), and the plain words the app shows for them. No Node, no DOM: unit-tested.
 import { lineWords, type SignInEnd } from './signins'
+import { HERE, THIS_MACHINE, thisMachine } from './platform'
 
 export interface Capacity {
   host?: string
@@ -124,7 +125,7 @@ export function repairStage(lines: readonly { type?: unknown; event?: unknown; b
 }
 
 export function machineName(m: Pick<MachineEntry, 'this' | 'name' | 'host' | 'id'>): string {
-  return m.this ? 'This Mac' : m.name || m.host || m.id
+  return m.this ? THIS_MACHINE : m.name || m.host || m.id
 }
 
 export const gb = (b: number) => `${(b / 2 ** 30).toFixed(b >= 10 * 2 ** 30 ? 0 : 1)} GB`
@@ -160,7 +161,7 @@ const CHECKS: Record<string, string> = {
   'tool.codex': 'Codex isn’t installed',
   'tool.gh': 'The GitHub CLI isn’t installed',
   'tool.npx': 'Node.js isn’t installed',
-  'install.link': 'Flow isn’t in Terminal',
+  'install.link': HERE === 'mac' ? 'Flow isn’t in Terminal' : 'Flow isn’t in your terminal',
   'install.skills.claude': 'Flow’s skills aren’t installed for Claude',
   'install.skills.codex': 'Flow’s skills aren’t installed for Codex'
 }
@@ -183,7 +184,7 @@ const SSH_ERRORS: [RegExp, (name: string) => string][] = [
   [/timed out/i, (n) => `Can't reach ${n}. Is it on and on this network?`],
   [/could not resolve hostname|nodename nor servname|name or service not known/i, (n) => `Can't find ${n}. Check its name or address.`],
   [/connection refused/i, (n) => `${n} is on but isn't letting Flow in. Check that remote login is turned on there.`],
-  [/permission denied/i, (n) => `${n} doesn't know this Mac yet. Set up signs in to it once.`],
+  [/permission denied/i, (n) => `${n} doesn't know ${thisMachine} yet. Set up signs in to it once.`],
   [/host key verification failed|remote host identification has changed/i,
     (n) => `${n} isn't the machine Flow connected to before. If it was rebuilt, forget it and add it again.`],
   [/no route to host|network is unreachable/i, (n) => `Can't reach ${n} from this network. Check you're on the right network or VPN.`],
@@ -303,8 +304,8 @@ export function plainWhyNot(text: string): string {
   if (/^flow on .+ is too old for this app/i.test(t)) return 'Its Flow is too old for this app: update it'
   if ((m = t.match(/^flow doctor fails on [^:]+: (.+)$/))) return `Needs fixing: ${m[1].split(/,\s*/).map(checkWords).join(', ')}`
   if (/^flow (is not installed|capacity|did not answer)/i.test(t)) return "Flow isn't answering there"
-  if (/attachments are on this Mac/.test(t)) return 'Its files are on this Mac'
-  if ((m = t.match(/^(.+?) is a checkout with no GitHub origin/))) return `Only this Mac has ${m[1].split('/').pop()}`
+  if (/attachments are on this (Mac|computer)/.test(t)) return `Its files are on ${thisMachine}`
+  if ((m = t.match(/^(.+?) is a checkout with no GitHub origin/))) return `Only ${thisMachine} has ${m[1].split('/').pop()}`
   if ((m = t.match(/^No machine can run it/))) return 'No machine can run it'
   return t.replace(/^\w/, (c) => c.toUpperCase())
 }
@@ -316,7 +317,7 @@ export function plainWhyNot(text: string): string {
 export function runsOnLabel(p: Placement | null, picked: string): string | null {
   const named = (id: string) => {
     const m = p?.machines.find((x) => x.id === id)
-    return m ? (m.this ? 'This Mac' : m.name) : id === 'local' ? 'This Mac' : id
+    return m ? (m.this ? THIS_MACHINE : m.name) : id === 'local' ? THIS_MACHINE : id
   }
   if (picked !== 'auto') return `Runs on ${named(picked)}`
   if (!p) return null

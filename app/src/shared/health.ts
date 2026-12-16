@@ -6,6 +6,7 @@ import { describe } from './checks'
 import { checkWords, gb, type MachineEntry } from './machines'
 import { dayWords, endOf } from './signins'
 import type { DoctorItem } from './types'
+import { THIS_MACHINE } from './platform'
 
 export type Need = 'fix' | 'look'
 export type HealthTone = 'ready' | 'needs' | 'failed'
@@ -116,7 +117,7 @@ export function summary(doctor: readonly DoctorItem[]): AreaStatus {
  */
 export function machineFacts(m: Pick<MachineEntry, 'this' | 'name' | 'host' | 'capacity'> | undefined): string[] {
   if (!m) return []
-  const own = m.this ? (m.name && m.name !== 'This Mac' ? m.name : null) : m.host && m.host !== m.name ? m.host : null
+  const own = m.this ? (m.name && m.name !== THIS_MACHINE ? m.name : null) : m.host && m.host !== m.name ? m.host : null
   const c = m.capacity
   return [
     own,

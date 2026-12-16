@@ -1,11 +1,12 @@
 // Settings' Troubleshooting (design.md section 34): when something goes wrong, Flow's own logs saved as a zip to send
 // to Flow's developer, the diagnostics copied as text, and the app's logs folder. The main process asks the engine for
-// them (`flow support-bundle`), which keeps only Flow's own records; the list here says what is and isn't in it.
+// them (`flow support-bundle`), which keeps only Flow's own records.
 import { useState, type ReactNode } from 'react'
-import { SUPPORT_INCLUDED, SUPPORT_NEVER, type SupportSaved } from '../../../shared/support'
+import type { SupportSaved } from '../../../shared/support'
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { PANEL, Section } from './MachinePage'
+import { OS, thisMachine } from '../os'
 
 const ROW = 'flex min-h-11 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-[13px]'
 
@@ -22,7 +23,6 @@ function Row({ title, says, testid, children }: { title: string; says: string; t
 }
 
 export function Troubleshooting() {
-  const [asking, setAsking] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState<SupportSaved | null>(null)
   const [copying, setCopying] = useState(false)
@@ -35,8 +35,8 @@ export function Troubleshooting() {
     const r = await flow().support.save()
     setSaving(false)
     if (!r.ok) return setError(r.error ?? 'The logs were not saved.')
-    // Closing the save dialog keeps the list open, to save again.
-    if (r.value) (setSaved(r.value), setAsking(false))
+    // Closing the save dialog saves nothing and leaves the row as it was.
+    if (r.value) setSaved(r.value)
   }
   const copy = async () => {
     setCopying(true)
@@ -57,37 +57,12 @@ export function Troubleshooting() {
           says={saved ? `Saved ${name}. Send it to Flow's developer.` : "A zip of Flow's own logs to send to Flow's developer."}>
           {saved && (
             <Button variant="link" className="text-[12px] text-muted" onClick={() => void flow().support.show()} data-testid="support-show">
-              Show in Finder
+              {OS === 'mac' ? 'Show in Finder' : 'Show in folder'}
             </Button>
           )}
-          {!asking && (
-            <Button size="sm" onClick={() => (setAsking(true), setError(null))} data-testid="support-save">Save logs…</Button>
-          )}
+          <Button size="sm" loading={saving} onClick={() => void save()} data-testid="support-save">Save logs…</Button>
         </Row>
-        {asking && (
-          <li className="flex min-w-0 flex-col gap-3 px-4 py-3 text-[13px]" data-testid="support-what">
-            <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-              <div className="min-w-0">
-                <p className="m-0 mb-1 text-[12px] font-medium">What's in it</p>
-                <ul className="m-0 list-disc pl-4 text-[12px] text-muted" data-testid="support-included">
-                  {SUPPORT_INCLUDED.map((l) => <li key={l}>{l}</li>)}
-                </ul>
-              </div>
-              <div className="min-w-0">
-                <p className="m-0 mb-1 text-[12px] font-medium">Never in it</p>
-                <ul className="m-0 list-disc pl-4 text-[12px] text-muted" data-testid="support-never">
-                  {SUPPORT_NEVER.map((l) => <li key={l}>{l}</li>)}
-                </ul>
-              </div>
-            </div>
-            <p className="m-0 text-[12px] text-muted">Cards, repositories and machines show as card-1, repo-1 and machine-1. You can open the zip to check it first.</p>
-            <div className="flex items-center gap-2">
-              <Button variant="default" size="sm" loading={saving} onClick={() => void save()} data-testid="support-save-go">Save…</Button>
-              <Button variant="ghost" size="sm" disabled={saving} onClick={() => setAsking(false)}>Cancel</Button>
-            </div>
-          </li>
-        )}
-        <Row title="Copy diagnostics" testid="support-copy-row" says="Versions and Flow's checks of this Mac, as text to paste in a message.">
+        <Row title="Copy diagnostics" testid="support-copy-row" says={`Versions and Flow's checks of ${thisMachine}, as text to paste in a message.`}>
           <Button size="sm" loading={copying} onClick={() => void copy()} data-testid="support-copy">{copied ? 'Copied' : 'Copy'}</Button>
         </Row>
         <Row title="Logs folder" testid="support-logs-row" says="Where the app keeps its own log.">

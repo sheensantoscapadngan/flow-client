@@ -20,6 +20,9 @@
 # CLI, only when named (for someone who chose it in the app's "Which AI tools do you use?"). `system` (only when named, everywhere)
 # says which system this is, or fails naming what is supported. Homebrew's installer runs with NONINTERACTIVE=1, and
 # sudo asks through SUDO_ASKPASS (sudo -A) when it is set. FLOW_OS_RELEASE names another os-release file (tests).
+# --user NAME (Linux, run as root): the desktop app runs a whole step as root with pkexec (or sudo), so one password
+# covers it, and sets up NAME: what is theirs (Claude Code in ~/.local/bin, Playwright's cache, the PATH lines, the
+# docker group) is still installed as them, in their home.
 set -eu
 
 MAC_STEPS="system homebrew orbstack git python node gh tmux rsync ffmpeg ngrok claude codex gemini playwright-ffmpeg path"
@@ -27,12 +30,13 @@ LINUX_STEPS="system packages docker docker-start gh node ngrok docker-group clau
 OS_RELEASE="${FLOW_OS_RELEASE:-/etc/os-release}"
 SUPPORTED="Debian, Ubuntu, Fedora, RHEL (or Rocky, AlmaLinux, CentOS Stream) and Amazon Linux 2023, on x86_64 or arm64"
 
-usage() { echo "usage: $0 [--dry-run] [--with-ngrok] [--only STEP]... [--json]" >&2; exit 2; }
+usage() { echo "usage: $0 [--dry-run] [--with-ngrok] [--only STEP]... [--json] [--user NAME]" >&2; exit 2; }
 
 DRY=0
 NGROK=0
 JSON=0
 ONLY=""
+FOR_USER=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
@@ -42,6 +46,10 @@ while [ $# -gt 0 ]; do
       [ $# -gt 1 ] || usage
       case " $MAC_STEPS $LINUX_STEPS " in *" $2 "*) ;; *) echo "unknown step: $2" >&2; usage ;; esac
       ONLY="$ONLY $2 "
+      shift ;;
+    --user)
+      [ $# -gt 1 ] || usage
+      FOR_USER="$2"
       shift ;;
     *) usage ;;
   esac
@@ -53,6 +61,23 @@ want() { [ -z "$ONLY" ] && return 0; named "$1"; }
 named() { case "$ONLY" in *" $1 "*) return 0 ;; esac; return 1; }
 
 if [ -n "${SUDO_ASKPASS:-}" ]; then SUDO_CMD="sudo -A"; else SUDO_CMD="sudo"; fi
+
+# The home of the person being set up: their own, or with --user (root only) NAME's.
+USER_HOME="$HOME"
+if [ -n "$FOR_USER" ]; then
+  [ "$(id -u)" = 0 ] || { echo "--user needs root (pkexec or sudo)" >&2; exit 2; }
+  entry="$(getent passwd "$FOR_USER")" || { echo "no such user: $FOR_USER" >&2; exit 2; }
+  USER_HOME="$(printf '%s' "$entry" | cut -d: -f6)"
+  cd "$USER_HOME" 2>/dev/null || cd /
+fi
+# Who is being set up, and their groups (with --user, as the system has them now, a join included).
+me() { if [ -n "$FOR_USER" ]; then printf '%s' "$FOR_USER"; else id -un; fi; }
+my_groups() { if [ -n "$FOR_USER" ]; then id -nG "$FOR_USER"; else id -nG; fi; }
+# A command as the person being set up: as is, or with --user as NAME, in their home.
+as_user() {
+  if [ -z "$FOR_USER" ]; then "$@"; return; fi
+  runuser -u "$FOR_USER" -- env HOME="$USER_HOME" USER="$FOR_USER" LOGNAME="$FOR_USER" PATH="$PATH" "$@"
+}
 
 say() { printf '%s\n' "$*"; }
 # What would have gone to the terminal goes to stderr under --json, so stdout holds only the step lines.
@@ -89,22 +114,27 @@ run_sh() {
   else sh -c "$1"; fi
 }
 have() { command -v "$1" >/dev/null 2>&1; }
+# run and run_sh, as the person being set up.
+run_mine() { if [ -n "$FOR_USER" ]; then run as_user "$@"; else run "$@"; fi; }
+run_sh_mine() { if [ -n "$FOR_USER" ]; then run as_user sh -c "$1"; else run_sh "$1"; fi; }
 
-PATH="$HOME/.local/bin:$HOME/bin:$PATH"
+PATH="$USER_HOME/.local/bin:$USER_HOME/bin:$PATH"
+# pkexec's PATH leaves out /usr/local.
+[ -z "$FOR_USER" ] || PATH="$PATH:/usr/local/sbin:/usr/local/bin"
 export PATH
 
 node_major() { node --version 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/'; }
 
 install_claude() {
   want claude || return 0
-  if have claude; then ok claude "claude $(claude --version 2>/dev/null | head -1)"; return; fi
+  if have claude; then ok claude "claude $(as_user claude --version 2>/dev/null | head -1)"; return; fi
   add claude "Claude Code (native installer, into ~/.local/bin)"
-  run_sh "curl -fsSL https://claude.ai/install.sh | bash"
+  run_sh_mine "curl -fsSL https://claude.ai/install.sh | bash"
 }
 
 install_codex() {
   want codex || return 0
-  if have codex; then ok codex "codex $(codex --version 2>/dev/null | head -1)"; return; fi
+  if have codex; then ok codex "codex $(as_user codex --version 2>/dev/null | head -1)"; return; fi
   add codex "Codex CLI (npm package @openai/codex)"
   if [ "$(uname -s)" = Darwin ] || [ "$(id -u)" = 0 ]; then
     run npm install -g @openai/codex
@@ -116,7 +146,7 @@ install_codex() {
 # Only when named: Flow's own setup never adds a third AI tool nobody chose.
 install_gemini() {
   named gemini || return 0
-  if have gemini; then ok gemini "gemini $(gemini --version 2>/dev/null | head -1)"; return; fi
+  if have gemini; then ok gemini "gemini $(as_user gemini --version 2>/dev/null | head -1)"; return; fi
   add gemini "Gemini CLI (npm package @google/gemini-cli)"
   if [ "$(uname -s)" = Darwin ] || [ "$(id -u)" = 0 ]; then
     run npm install -g @google/gemini-cli
@@ -134,11 +164,11 @@ install_playwright_ffmpeg() {
   want playwright-ffmpeg || return 0
   cache="${PLAYWRIGHT_BROWSERS_PATH:-}"
   if [ -z "$cache" ] || [ "$cache" = 0 ]; then
-    if [ "$(uname -s)" = Darwin ]; then cache="$HOME/Library/Caches/ms-playwright"; else cache="$HOME/.cache/ms-playwright"; fi
+    if [ "$(uname -s)" = Darwin ]; then cache="$HOME/Library/Caches/ms-playwright"; else cache="$USER_HOME/.cache/ms-playwright"; fi
   fi
   if ls -d "$cache"/ffmpeg-* >/dev/null 2>&1; then ok playwright-ffmpeg "Playwright's ffmpeg"; return; fi
   add playwright-ffmpeg "Playwright's ffmpeg ($PLAYWRIGHT_MCP), for flow test videos"
-  run npx -y "$PLAYWRIGHT_MCP" install-browser ffmpeg
+  run_mine npx -y "$PLAYWRIGHT_MCP" install-browser ffmpeg
 }
 
 # Puts ~/bin (where install.sh links `flow`) and ~/.local/bin (Claude Code) on PATH for login shells.
@@ -151,7 +181,7 @@ add_path_line() {
     return
   fi
   add path "~/bin and ~/.local/bin to PATH in $file"
-  run_sh "printf '\n%s\n' '$line' >> '$file'"
+  run_sh_mine "printf '\n%s\n' '$line' >> '$file'"
 }
 
 BREW_STEPS="orbstack git python node gh tmux rsync ffmpeg ngrok"
@@ -301,17 +331,18 @@ setup_debian() {
     run $SUDO apt-get update -qq
     run $SUDO apt-get install -y -qq $docker_pkgs $gh_pkg $node_pkg $ngrok_pkg
   fi
-  if want docker-group && [ -n "$SUDO" ] && have docker && ! id -nG | grep -qw docker; then
-    add docker-group "$(id -un) to the docker group (takes effect at your next login)"
-    run $SUDO usermod -aG docker "$(id -un)"
+  if want docker-group && { [ -n "$SUDO" ] || [ -n "$FOR_USER" ]; } && have docker && ! my_groups | grep -qw docker; then
+    add docker-group "$(me) to the docker group (takes effect at your next login)"
+    run $SUDO usermod -aG docker "$(me)"
   fi
   start_docker
+  docker_socket_access
   install_claude
   install_codex
   install_gemini
   install_playwright_ffmpeg
-  add_path_line "$HOME/.bashrc"
-  add_path_line "$HOME/.profile"
+  add_path_line "$USER_HOME/.bashrc"
+  add_path_line "$USER_HOME/.profile"
 }
 
 # Starts Docker and keeps it starting at boot, when named: what `flow doctor` offers when Docker is installed but not
@@ -334,6 +365,23 @@ start_docker() {
     add docker-start "Start Docker (service docker start)"
     run $SUDO service docker start
   fi
+}
+
+# Joining the docker group takes effect at the next login, so until then docker refuses this user: when docker-group
+# is named and that is so, the socket's access list lets this user in now (the desktop app's setup, with no new login
+# coming). It lasts until Docker restarts, by which time the group holds.
+docker_socket_access() {
+  named docker-group || return 0
+  { [ -n "$SUDO" ] || [ -n "$FOR_USER" ]; } && have docker && have setfacl && [ -S /var/run/docker.sock ] || return 0
+  if [ -n "$FOR_USER" ]; then
+    # Their session started before any join (a new login would have the group), so only the list tells.
+    getfacl -p /var/run/docker.sock 2>/dev/null | grep -q "^user:$FOR_USER:rw" && return 0
+  else
+    id -nG | grep -qw docker && return 0
+    docker info >/dev/null 2>&1 && return 0
+  fi
+  add docker-group "Let $(me) use Docker now, before the next login (setfacl on /var/run/docker.sock)"
+  run $SUDO setfacl -m "u:$(me):rw" /var/run/docker.sock
 }
 
 # Fedora, RHEL and its rebuilds, Amazon Linux 2023: dnf (yum where there is no dnf), Docker's own repository, or
@@ -385,6 +433,7 @@ setup_dnf() {
     fi
   fi
   start_docker
+  docker_socket_access
   if want gh; then
     if have gh; then
       ok gh "gh"
@@ -413,16 +462,16 @@ setup_dnf() {
       run_sh "curl -fsSL https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-$NGROK_ARCH.tgz | $SUDO tar -xz -C /usr/local/bin ngrok"
     fi
   fi
-  if want docker-group && [ -n "$SUDO" ] && have docker && ! id -nG | grep -qw docker; then
-    add docker-group "$(id -un) to the docker group (takes effect at your next login)"
-    run $SUDO usermod -aG docker "$(id -un)"
+  if want docker-group && { [ -n "$SUDO" ] || [ -n "$FOR_USER" ]; } && have docker && ! my_groups | grep -qw docker; then
+    add docker-group "$(me) to the docker group (takes effect at your next login)"
+    run $SUDO usermod -aG docker "$(me)"
   fi
   install_claude
   install_codex
   install_gemini
   install_playwright_ffmpeg
-  add_path_line "$HOME/.bashrc"
-  add_path_line "$HOME/.bash_profile"
+  add_path_line "$USER_HOME/.bashrc"
+  add_path_line "$USER_HOME/.bash_profile"
 }
 
 # Which kind of Linux this is, from os-release: debian (apt), rhel (dnf), or nothing (not supported).

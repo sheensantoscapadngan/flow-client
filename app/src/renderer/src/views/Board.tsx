@@ -28,6 +28,7 @@ import { cn } from '../ui/cn'
 import { Page, PageHeader } from '../ui/page'
 import { TileProgress } from '../components/Progress'
 import { active } from '../../../shared/progress'
+import { keys } from '../os'
 
 export type BoardKind = 'build' | 'review'
 /** The machine each board is narrowed to, kept while the app runs (null: all of them). */
@@ -102,7 +103,7 @@ export function Board({ kind, tasks, offline, onRetry, onOpen, onNew, inbox, rev
         {finished.length > 0 && (
           <Button variant="ghost" size="sm" className="text-muted" onClick={() => setShowDone(true)} data-testid="done-link">Done · {finished.length}</Button>
         )}
-        <Button variant="default" size="sm" onClick={() => onNew()} title={`${text.button} (⌘N)`} kbd="⌘N" data-testid="new"><Plus />{text.button}</Button>
+        <Button variant="default" size="sm" onClick={() => onNew()} title={`${text.button} (${keys('⌘N')})`} kbd="⌘N" data-testid="new"><Plus />{text.button}</Button>
       </PageHeader>
       {offline && (
         <Banner busy={offline.state === 'reconnecting'} className="mb-3" testid="board-offline"

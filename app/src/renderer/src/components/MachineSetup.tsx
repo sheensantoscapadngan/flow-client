@@ -12,6 +12,7 @@ import { Button } from '../ui/button'
 import { useEscape } from '../ui/escape'
 import { Banner, Skeleton } from '../ui/feedback'
 import { SetupChecklist, SetupProgress } from '../views/Setup'
+import { mod, thisMachine } from '../os'
 
 /** Another machine's setup calls, as the checklist takes them. */
 function remoteApi(host: string): SetupApi {
@@ -108,7 +109,7 @@ export function MachineSetup({ host: given, onClose }: {
   useEscape(() => keys.current.close())
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && e.metaKey && !on && !login) (e.preventDefault(), void keys.current.connect(keys.current.host.trim()))
+      if (e.key === 'Enter' && mod(e) && !on && !login) (e.preventDefault(), void keys.current.connect(keys.current.host.trim()))
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -130,7 +131,7 @@ export function MachineSetup({ host: given, onClose }: {
             <label htmlFor="machine-host" className="mb-1.5 block text-[12px] font-medium">Address</label>
             <input id="machine-host" ref={input} type="text" className="h-8 w-full px-2.5 text-[13px]" value={host} onChange={(e) => setHost(e.target.value)}
               placeholder="inference-2, 10.0.0.5 or root@10.0.0.5" spellCheck={false} autoCapitalize="off" data-testid="machine-host"
-              onKeyDown={(e) => e.key === 'Enter' && !e.metaKey && void connect(host.trim())} />
+              onKeyDown={(e) => e.key === 'Enter' && !mod(e) && void connect(host.trim())} />
             <p className="mt-1.5 mb-0 text-xs text-muted">Its name or IP address. Flow checks what it has, then sets up what's missing, step by step.</p>
           </div>
         )}
@@ -199,7 +200,7 @@ function SignInThere({ login, busy, onSignIn, onCheck }: {
   if (login.how.kind === 'key') {
     return (
       <div className="flex flex-col gap-2" data-testid="machine-key">
-        <p className="m-0 text-[13px]">{login.host} takes only keys, and doesn't have this Mac's yet. Add Flow's key where the machine was made (its provider's SSH keys, or whoever runs it), then check again.</p>
+        <p className="m-0 text-[13px]">{login.host} takes only keys, and doesn't have {thisMachine}'s yet. Add Flow's key where the machine was made (its provider's SSH keys, or whoever runs it), then check again.</p>
         {login.how.key && <code className="block rounded bg-surface-2 px-2 py-1.5 font-mono text-[11px] break-all select-all" data-testid="machine-key-text">{login.how.key}</code>}
         <div className="flex gap-2">
           {login.how.key && (

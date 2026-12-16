@@ -4,6 +4,7 @@
 import { ChevronsUpDown, LoaderCircle, Search } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { cn } from '../ui/cn'
+import { mod } from '../os'
 
 export interface PickerItem {
   key: string
@@ -77,7 +78,7 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       setActive((a) => Math.max(0, a - 1))
-    } else if (e.key === 'Enter' && !e.metaKey && items[active]) {
+    } else if (e.key === 'Enter' && !mod(e) && items[active]) {
       e.preventDefault()
       pick(items[active].key)
     } else if (e.key === 'Escape') {

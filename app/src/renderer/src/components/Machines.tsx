@@ -34,6 +34,7 @@ import { toWorking, type Working } from '../../../shared/progress'
 import { RepairButton } from './Repair'
 import { CheckWords } from './CheckWords'
 import { FineRow, MachineHead, PANEL, ProblemRow, RunningHere, Section } from './MachinePage'
+import { THIS_MACHINE, thisMachine } from '../os'
 
 // ---------------------------------------------------------------------------------------------- the list
 
@@ -76,7 +77,7 @@ const STATE_TONE: Record<StatusTone, Tone> = { ready: 'ready', needs: 'needs', f
 
 /** This Mac when the registry lists nothing (a Flow without the machine routes, or only this Mac). */
 export const THIS_MAC: MachineEntry = {
-  id: LOCAL, host: null, name: 'This Mac', this: true, source: 'this', reachable: true, latency_ms: 0, error: null, doctor: null, capacity: null
+  id: LOCAL, host: null, name: THIS_MACHINE, this: true, source: 'this', reachable: true, latency_ms: 0, error: null, doctor: null, capacity: null
 }
 
 /**
@@ -286,7 +287,7 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
               }>
               <span className="min-w-0 flex-1" data-testid="machine-older">
                 <span className="font-medium">Flow</span>
-                <span className="text-muted"><span aria-hidden className="text-faint"> · </span>Not the same version as on this Mac.</span>
+                <span className="text-muted"><span aria-hidden className="text-faint"> · </span>Not the same version as on {thisMachine}.</span>
                 {updateError && <span className="block text-[12px] text-failed" data-testid="machine-update-error">{updateError}</span>}
               </span>
             </ProblemRow>
@@ -383,7 +384,7 @@ export function ConnectionsGroup({ list, onSetUp, signInHere = false }: {
                     {/* A sign-in that ends soon or ended (shared/signins.ts) says so, with the same Sign in. */}
                     <span>{l.state === 'ending' ? `Signed in on ${names(l.machines)}, ${l.why}` : l.why === 'expired' ? `Sign-in expired on ${names(l.machines)}` : `Not signed in on ${names(l.machines)}`}</span>
                     {l.thisMac && signInHere && signInStep(s.tool) && (
-                      <SignIn step={signInStep(s.tool)!} label={l.machines.length > 1 ? 'Sign in on This Mac' : 'Sign in'}
+                      <SignIn step={signInStep(s.tool)!} label={l.machines.length > 1 ? `Sign in on ${THIS_MACHINE}` : 'Sign in'}
                         onDone={() => void reloadMachines(true)} />
                     )}
                     {onSetUp && l.hosts.map((h) => (
@@ -408,7 +409,7 @@ export function ConnectionsGroup({ list, onSetUp, signInHere = false }: {
                     onConnected={async () => { setConnecting(null); await refresh() }} />
                 ) : (
                   <Line tone={c.connected ? 'ready' : 'neutral'} state={c.connected ? 'in' : 'out'}>
-                    <span>{c.connected ? `Connected on This Mac${c.account ? ` as ${c.account}` : ''}` : 'Not connected on This Mac'}</span>
+                    <span>{c.connected ? `Connected on ${THIS_MACHINE}${c.account ? ` as ${c.account}` : ''}` : `Not connected on ${THIS_MACHINE}`}</span>
                     {!c.connected && (
                       <Button variant="ghost" size="sm" className="h-6 px-1.5" onClick={() => setConnecting(c.source)} data-testid="connection-connect">Connect</Button>
                     )}
@@ -446,7 +447,7 @@ function Line({ tone, state, children }: { tone: Tone; state: string; children: 
 export function NoOtherMachines({ onAdd }: { onAdd: () => void }) {
   return (
     <p className="-mt-3 mb-6 px-1 text-xs text-muted" data-testid="machines-none">
-      Only this Mac so far.{' '}
+      Only {thisMachine} so far.{' '}
       <button type="button" onClick={onAdd} data-testid="machines-none-add"
         className="cursor-pointer rounded-sm font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
         Add a machine
@@ -492,13 +493,13 @@ export function MachineChip({ machine, onOpen, testid = 'machine-label' }: { mac
   const body = (
     <>
       <MachineIcon local={!machine} />
-      <span className="truncate">{machine ?? 'This Mac'}</span>
+      <span className="truncate">{machine ?? THIS_MACHINE}</span>
     </>
   )
   const look = 'inline-flex min-w-0 flex-none items-center gap-1 text-muted [&_svg]:flex-none'
   if (!onOpen) return <span className={cn(look, 'max-w-[60%] [&_svg]:size-3')} data-testid={testid}>{body}</span>
   return (
-    <button type="button" onClick={onOpen} title={`Open ${machine ?? 'This Mac'}`} data-testid={testid}
+    <button type="button" onClick={onOpen} title={`Open ${machine ?? THIS_MACHINE}`} data-testid={testid}
       className={cn(look, 'cursor-pointer rounded px-1 py-0.5 text-[12px] outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3.5')}>
       {body}
     </button>

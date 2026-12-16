@@ -75,6 +75,7 @@ import { DemoRetest, retestDemo } from './fixtures-retest'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
 import { DemoChats } from './fixtures-chats'
 import type { ChatRepo } from '../shared/chats'
+import { thisMachine } from '../shared/platform'
 
 const SNAPSHOTS = ['1-planning-open-decision', '2-plan-ready', '3-approved', '4-building', '5-needs-you',
   '6-ready-to-test', '7-finished'] as const
@@ -422,7 +423,7 @@ export class FixtureSource implements DataSource {
       s.slot = null
       if (c.dismissed?.has('no_stack')) s.dismissed_stops = ['no_stack']
       else s.needs_you = [...(s.needs_you ?? []), { code: 'no_stack', title: "Flow can't run this yet, so nothing was tested in a browser",
-        detail: 'This repository has no stack: how to start its app in a slot on this Mac.', action: 'stack_init',
+        detail: `This repository has no stack: how to start its app in a slot on ${thisMachine}.`, action: 'stack_init',
         action_label: 'Set up how it runs', blocks: false }]
     }
     // A merge from the base branch: a stop with Check the merge until it is checked, then what the check found.
@@ -1257,7 +1258,7 @@ export class FixtureSource implements DataSource {
     return toRepoSearch({
       recent: local.slice(0, 1), local, remote: named ? [] : remote, sso_required: SSO,
       resolved: resolved && { ...resolved, clone_to: `~/src/${resolved.full_name.split('/')[1]}` },
-      resolve_error: named && !resolved ? { reason: 'not_found', message: `GitHub has no repository ${named} that this Mac can see` } : null
+      resolve_error: named && !resolved ? { reason: 'not_found', message: `GitHub has no repository ${named} that ${thisMachine} can see` } : null
     })
   }
 

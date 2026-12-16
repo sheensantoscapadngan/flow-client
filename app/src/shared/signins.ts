@@ -3,6 +3,7 @@
 // one banner, the words on a machine's account rows, and the card's stop when a run was refused. No I/O: unit tested.
 import type { DoctorItem } from './types'
 import type { MachineEntry } from './machines'
+import { THIS_MACHINE } from './platform'
 
 /** What doctor knows about how long a sign-in still holds (absent while it holds for longer than Claude warns about). */
 export interface SignInEnd {
@@ -72,7 +73,7 @@ export function endingSignIns(thisMac: DoctorItem[] | undefined, machines: Machi
   const local = thisMac?.length ? thisMac : null
   for (const tool of TOOLS) {
     const end = local ? endOf(local.find((d) => d.id === `signin.${tool}`)) : endOf({ signin: machines?.find((m) => m.this)?.doctor?.signins?.[tool] })
-    if (urgent(end, now)) out.push({ tool, machine: 'This Mac', host: null, end: end! })
+    if (urgent(end, now)) out.push({ tool, machine: THIS_MACHINE, host: null, end: end! })
   }
   for (const m of machines ?? []) {
     if (m.this) continue
@@ -127,7 +128,7 @@ export function stopText(tool: string | null | undefined, where: string | null, 
 
 /** A turn or run refused because a tool isn't signed in on the card's machine: "Claude isn't signed in on mini." */
 export function signedOutText(tool: string | null | undefined, where: string | null): string {
-  return `${TOOL[tool as SignInTool] ?? 'The AI tool'} isn't signed in on ${where ?? 'This Mac'}.`
+  return `${TOOL[tool as SignInTool] ?? 'The AI tool'} isn't signed in on ${where ?? THIS_MACHINE}.`
 }
 
 /** Whether a setup step's items are only sign-ins that ended (signed in before): the machine is still set up. */

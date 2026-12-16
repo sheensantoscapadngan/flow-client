@@ -72,12 +72,12 @@ test('while the review runs, its record tabs say what Flow is doing, and Chat an
   await openReview('Add filters to search')
   // The Next panel's line, and the same step and time left on the tab.
   const line = page.getByTestId('next').getByTestId('progress-line')
-  await expect(line).toContainText('3 of 3: write the walkthrough (4 of 12 parts)')
+  await expect(line).toContainText('3 of 3: write it up (4 of 12 parts)')
   // It opens on the pull request (design.md section 32); Behaviour waits for the review.
   await expect(tab('pr')).toHaveAttribute('aria-current', 'page')
   await tab('read').click()
   await expect(gate()).toContainText('Flow is reviewing the change')
-  await expect(gate().getByTestId('run-gate-progress')).toHaveText(/^3 of 3: write the walkthrough \(4 of 12 parts\) · (about \d+ min|less than a minute) left$/)
+  await expect(gate().getByTestId('run-gate-progress')).toHaveText(/^3 of 3: write it up \(4 of 12 parts\) · (about \d+ min|less than a minute) left$/)
   await expect(gate()).toContainText('This fills in when the review is done. Nothing needed from you.')
   // Behaviour: the PR in its author's words meanwhile; no walkthrough or reading banner half made.
   await expect(page.getByTestId('author-words')).toBeVisible()

@@ -21,8 +21,23 @@ FILE = "scenarios.added.json"
 VIA = ("ui", "api", "cli", "suite")
 SCENARIO_ID = re.compile(r"^H\d+$")
 CHECK_ID = re.compile(r"^[THX]\d+\+\d+$")
-# A line of the test pass's progress file that records a scenario's result ("- H1: fail, the name was refused").
-PROGRESS_LINE = re.compile(r"^\s*(?:[-*]\s*)?\**([THX]\d+)\**\b[^\n]*?\b(pass|fail|needs-you|untestable)\b", re.M | re.I)
+# A line of the test pass's progress file that records a scenario's result. The skill asks for "- H1: fail, the name
+# was refused", but a pass writes it in many shapes, and a line missed is a scenario that looks still running (the
+# progress line stuck at "9 of 12"). What may come before the id: indentation, a heading's #, a list's bullet or
+# number ("10."), a checkbox, a table's |, a mark (✓ ✅ ❌), emphasis (** __ `) and a word naming it ("Scenario T3").
+PROGRESS_LEAD = re.compile(r"^(?:\s+|#+|>|\||\d{1,3}[.)](?=\s)|\[[ xX✓✔-]?\]|(?:scenario|case|check|test)\b|[^\w\s])*", re.I)
+# The id: a scenario's (T3, H1, X2), or one of its checks' (T3+1), which counts for the scenario.
+PROGRESS_ID = re.compile(r"([THX]\d+)(\+\d+)?(?![\w+])", re.I)
+# A result as a pass writes it: the four words (in any case, with their -ed and -s forms) and the marks for them.
+PROGRESS_RESULT = re.compile(
+    r"(?<![\w-])(?:(pass(?:ed|es)?|✅|✓|✔️?|☑️?)|(fail(?:ed|s|ure)?|❌|✗|✘)|(needs?[- _]you)|(untestable|not testable))(?![\w-])",
+    re.I)
+RESULT_WORDS = ("pass", "fail", "needs-you", "untestable")
+# Between the id and a result that follows it at once ("T3: pass", "| T3 | pass", "**T3** — pass").
+PROGRESS_SEP = re.compile(r"[\s:*_`|.,()\[\]>=~\-–—]*")
+# A line under a heading that names the scenario above it, giving its result ("Result: pass", "**Status:** failed").
+PROGRESS_LABEL = re.compile(r"(?:result|status|outcome|verdict)\b[\s:*_`|=\-–—]*", re.I)
+ANSI_CODE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # A step a test pass left for the person (`needs-you`) that is Flow's own to do with its copy of the app: its note
 # names something the change's own stack does (reset its slot, seed data, make an account, start on a fresh instance)
 # and nothing only a person can (a code on their phone, a hardware key, their own account or inbox, a judgement).
@@ -413,7 +428,48 @@ def progress(path):
         text = Path(path).read_text(errors="replace")
     except OSError:
         return {}
-    found = {}
-    for m in PROGRESS_LINE.finditer(text):
-        found[m.group(1).upper()] = m.group(2).lower()
-    return found
+    return progress_of(text)
+
+
+def _result(m):
+    """pass, fail, needs-you or untestable, from a PROGRESS_RESULT match."""
+    return next(RESULT_WORDS[i] for i in range(4) if m.group(i + 1))
+
+
+def progress_of(text):
+    """{scenario id: result} from a progress file's text: each line that starts with an id and gives its result, or a
+    line starting with an id alone (a heading) followed by a line that gives it ("Result: pass"). A scenario's own
+    line wins over its checks' (T3+1); a later line wins over an earlier one."""
+    own, checks = {}, {}
+    waiting = None  # an id whose line gave no result yet: the lines under it may
+    for line in ANSI_CODE.sub("", text).splitlines():
+        lead = PROGRESS_LEAD.match(line).group(0)
+        rest = line[len(lead):]
+        m = PROGRESS_ID.match(rest)
+        if m:
+            sid, into = m.group(1).upper(), (checks if m.group(2) else own)
+            after = rest[m.end():]
+            # The result right after the id is the one meant ("T3: fail, it passes nothing"); else the line's last
+            # ("T10 invalid email fails validation → pass"); else a mark before the id ("- ✅ T3 Export").
+            first = PROGRESS_RESULT.match(after, PROGRESS_SEP.match(after).end())
+            found = first or (list(PROGRESS_RESULT.finditer(after)) or [None])[-1] or PROGRESS_RESULT.search(lead)
+            if found:
+                into[sid] = _result(found)
+                waiting = None
+            else:
+                waiting = (sid, into)
+            continue
+        if waiting is None:
+            continue
+        if lead.lstrip().startswith("#"):  # another heading: the scenario above said nothing
+            waiting = None
+            continue
+        # "Result: pass", or a line that is the result ("**PASS**", "✅ Passed", "✅"); never a mention in a sentence.
+        label = PROGRESS_LABEL.match(rest)
+        found = PROGRESS_RESULT.match(rest, label.end()) if label else (
+            PROGRESS_RESULT.match(rest) or (PROGRESS_RESULT.search(lead) if not rest.strip() else None))
+        if found:
+            sid, into = waiting
+            into[sid] = _result(found)
+            waiting = None
+    return dict(checks, **own)

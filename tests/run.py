@@ -6108,6 +6108,11 @@ def read_marks_test():
     check(code_e == 200 and out_e["marks"].get("e:A1") == "1a2b3c4d" + "1" * 24,
           "an Evidence row is marked read under its own e: key, with a hash of up to 32 hex digits")
     api.route("POST", "/api/tasks/TEST-70/read", {}, {"key": "e:A1", "hash": None})
+    built = {"words": "GET /api/orders/42", "does": "Returns the order", "contract": "0a1b2c3d"}
+    code_h, out_h = api.route("POST", "/api/tasks/TEST-70/read", {}, {"key": "h:route:GET /api/orders/{id}", "hash": "0a1b2c3d", "seen": built})
+    check(code_h == 200 and out_h["marks"].get("h:route:GET /api/orders/{id}") == "0a1b2c3d" and out_h["seen"].get("h:route:GET /api/orders/{id}") == built,
+          "a row of How it's built is marked read under its own h: key, with what was seen on it")
+    api.route("POST", "/api/tasks/TEST-70/read", {}, {"key": "h:route:GET /api/orders/{id}", "hash": None})
     check(code == 200 and out == {"marks": {"b:A1": "1a2b3c4d"}, "seen": {}}
           and json.load(open(os.path.join(folder, "marks", "read.json"))) == {"marks": {"b:A1": "1a2b3c4d", "d:plan:Q1": "00ff00ff"}},
           "POST .../read {key, hash} keeps the mark in the task's own folder and answers every mark")
@@ -6135,7 +6140,7 @@ def read_marks_test():
             api.route("POST", "/api/tasks/TEST-70/read", {}, body)
         except flowapi.ApiError as err:
             refused.append(err.code)
-    check(refused == [400] * 6, "a key that is not a behaviour's, a decision's or an Evidence row's, a hash that is not hex, "
+    check(refused == [400] * 6, "a key that is not a behaviour's, a decision's, an Evidence row's or How it's built's, a hash that is not hex, "
           "no body, or words that are not an object or too long, is a 400")
     try:
         api.route("GET", "/api/tasks/..%2Fetc/read", {}, None)

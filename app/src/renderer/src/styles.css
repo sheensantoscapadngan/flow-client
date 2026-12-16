@@ -307,5 +307,17 @@ input[type='email'], input[type='password'] { border: 1px solid var(--border-str
 [data-testid='decision'][data-read-collapsed] > :not(:first-child) { display: none; }
 [data-testid='decision'][data-read-collapsed] > :first-child > :first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
 [data-testid='decision'][data-read-collapsed] [data-testid='decision-chosen'] { display: inline; margin-left: 0.4em; color: var(--muted); }
+/* How it's built's rows marked read (behaviour/BuiltRead.tsx): each folds to its line, dimmed, its chips and its mark still
+   in view; a click opens it again. A part keeps its label, a row its first line, a choice what was chosen. */
+[data-built-read][data-read-collapsed] { cursor: pointer; }
+[data-built-read='part'][data-read-collapsed] > :not(:first-child) { display: none; }
+[data-built-read='part'][data-read-collapsed] > :first-child { margin-bottom: 0; }
+[data-built-read='row'][data-read-collapsed] { color: var(--muted); }
+[data-built-read='row'][data-read-collapsed] > .basis-full { display: none; }
+[data-built-read='show'][data-read-collapsed] > :first-child [data-testid='show-row'],
+[data-built-read='show'][data-read-collapsed] > :first-child [data-testid='show-row'] .font-mono { color: var(--muted); }
+[data-built-read='choice'][data-read-collapsed] { padding-block: 8px; }
+[data-built-read='choice'][data-read-collapsed] > :not(:first-child) { display: none; }
+[data-built-read='choice'][data-read-collapsed] [data-testid='choice-made'] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 400; color: var(--muted); }
 /* Next unread's row, for a moment. */
 [data-read-key][data-focused='true'] { background: var(--hover); }

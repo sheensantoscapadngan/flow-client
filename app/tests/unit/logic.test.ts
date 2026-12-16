@@ -174,7 +174,9 @@ describe('stage strip', () => {
 describe('activity', () => {
   it('turns the real event log into readable lines with stops highlighted', () => {
     const items = activity(jsonl<FlowEvent>('task/events.jsonl'))
-    expect(items.some((i) => i.text === 'Build started')).toBe(true)
+    // A stage that ended shows once, as its end.
+    expect(items.some((i) => i.text === 'Built')).toBe(true)
+    expect(items.some((i) => i.text === 'Build started')).toBe(false)
     expect(items.some((i) => i.text === 'Security review done')).toBe(true)
     expect(items.some((i) => i.tone === 'attention' && i.text.startsWith('Needs you'))).toBe(true)
     expect(items.every((i) => i.text)).toBe(true)
@@ -209,7 +211,7 @@ describe('activity', () => {
     const st = (seq: number, stage: string, status: string) => ({ seq, at: '', type: 'stage', stage, status }) as FlowEvent
     const items = activity([st(1, 'review-bugs', 'running'), st(2, 'review-bugs-codex', 'running'), st(3, 'review-bugs', 'done'),
       st(4, 'review-bugs-codex', 'done'), st(5, 'autofix', 'running'), st(6, 'review-bugs', 'running')])
-    expect(items.map((i) => [i.seq, i.text])).toEqual([[1, 'Bugs review started'], [4, 'Bugs review done'], [5, 'Review fixes started'], [6, 'Bugs review started']])
+    expect(items.map((i) => [i.seq, i.text])).toEqual([[4, 'Bugs review done'], [5, 'Review fixes started'], [6, 'Bugs review started']])
   })
   it('reports a failed command with its error', () => {
     const items = activity([{ seq: 1, at: '', type: 'command', command: 'finish', status: 'exit', code: 1, error: 'settle them' }])
@@ -240,7 +242,7 @@ describe('ready and needs-you wording', () => {
     // Approved, it is no longer ready to approve: the row goes (QA fresh P7).
     const plan = [{ seq: 1, at: '', type: 'ready', code: 'plan_ready', message: '' }, { seq: 2, at: '', type: 'stage', stage: 'approve', status: 'done' }] as FlowEvent[]
     expect(activity(plan.slice(0, 1)).map((i) => i.text)).toEqual(['The plan is ready to approve'])
-    expect(activity(plan).map((i) => i.text)).toEqual(['Plan approved'])
+    expect(activity(plan).map((i) => i.text)).toEqual(['You approved the plan'])
     expect(readyText({ seq: 1, at: '', type: 'ready', code: 'something_new', message: 'x ready. Then `flow finish` opens it.' })).toBe('X ready.')
     expect(readyText({ seq: 1, at: '', type: 'ready', code: 'ready_to_test', summary: '2 scenarios passed' })).toBe('Built and tested: 2 scenarios passed')
   })

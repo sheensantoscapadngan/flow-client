@@ -91,19 +91,21 @@ describe('the line and the bar', () => {
 })
 
 describe('activity', () => {
-  it('a command is one row with its step count and how long it took, kept up to date', () => {
+  it('a running command is one row with where it is, kept up to date; ended, it says what it did and how long it took', () => {
     const ev = (seq: number, over: Record<string, unknown>) => ({ seq, at: ago(100 - seq), type: 'progress', ...raw(over) }) as unknown as FlowEvent
     const running = activity([ev(1, { step: 1, label: 'Run the tests again', command_started: ago(400) }), ev(2, { command_started: ago(400) })])
     expect(running.map((i) => [i.tone, i.text])).toEqual([['info', 'Final checks · 2 of 3: check what changed']])
     const done = activity([ev(1, { step: 1, command_started: ago(400) }), ev(3, { step: 3, state: 'done', command_started: ago(400) })])
-    expect(done).toEqual([expect.objectContaining({ seq: 1, tone: 'good', text: 'Final checks · 3 steps', took: 400 - 97 })])
+    // With no rows of its own to merge into, it says what it did, where it ended, and no step count.
+    expect(done).toEqual([expect.objectContaining({ seq: 3, tone: 'good', text: 'Ran the final checks', took: 400 - 97 })])
     // A command that failed says so in its own exit row; its progress row goes.
     expect(activity([ev(1, { step: 1 }), ev(2, { state: 'failed' })])).toEqual([])
   })
-  it('a stage that ended says how long it ran', () => {
+  it('a stage that ended shows once, with how long it ran', () => {
     const st = (seq: number, stage: string, status: string, at: string) => ({ seq, at, type: 'stage', stage, status }) as FlowEvent
     const items = activity([st(1, 'implement', 'running', ago(600)), st(2, 'implement', 'done', ago(240))])
-    expect(items[1]).toMatchObject({ text: 'Built', took: 360 })
+    // Once, as its end.
+    expect(items).toEqual([expect.objectContaining({ text: 'Built', took: 360 })])
   })
 })
 

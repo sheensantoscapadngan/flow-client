@@ -9,6 +9,7 @@ import { flow } from '../api'
 import { Button } from '../ui/button'
 import { SignIn } from '../views/Setup'
 import { reloadMachines, useMachines } from './Machines'
+import { A_TERMINAL, THIS_MACHINE } from '../os'
 
 /**
  * One line over the boards while any machine's AI tool sign-in ends within three days or has ended: the most
@@ -34,7 +35,7 @@ export function SignInBanner({ thisMac, here, onMachines, onSignedIn }: {
         <span className={`size-1.5 flex-none rounded-full ${ended ? 'bg-failed' : 'bg-needs'}`} aria-hidden />
         <span className="min-w-0 flex-1" data-testid="signin-banner-text">{bannerText(list)}</span>
         {first.host === null && (!here || first.tool === 'gemini') ? (
-          <span className="text-[12px] text-muted" data-testid="signin-banner-terminal">In Terminal: {TERMINAL_SIGN_IN[first.tool]}</span>
+          <span className="text-[12px] text-muted" data-testid="signin-banner-terminal">In {A_TERMINAL}: {TERMINAL_SIGN_IN[first.tool]}</span>
         ) : first.host === null ? (
           <SignIn step={first.tool as 'claude' | 'codex'} label="Sign in again" onDone={() => {
             void reloadMachines(true)
@@ -64,12 +65,12 @@ export function SignInAgain({ tool, onDone }: { tool: SignInTool; onDone: () => 
   if (!here || tool === 'gemini')
     return (
       <p className="m-0 border-t border-border pt-2.5 text-[12px] text-muted" data-testid="signin-again">
-        Sign in to {toolName(tool)} in Terminal ({TERMINAL_SIGN_IN[tool]}), then carry on.
+        Sign in to {toolName(tool)} in {A_TERMINAL} ({TERMINAL_SIGN_IN[tool]}), then carry on.
       </p>
     )
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-2.5 text-[12px] text-muted" data-testid="signin-again">
-      <span className="min-w-0 flex-1">{done ? 'Signed in. Carrying on…' : `Signing in to ${toolName(tool)} on This Mac, in your browser.`}</span>
+      <span className="min-w-0 flex-1">{done ? 'Signed in. Carrying on…' : `Signing in to ${toolName(tool)} on ${THIS_MACHINE}, in your browser.`}</span>
       {!done && (
         <SignIn step={tool} label="Sign in again" autoStart onDone={() => {
           setDone(true)

@@ -82,7 +82,7 @@ TOOL_HOSTS = {"github.com", "api.github.com", "raw.githubusercontent.com", "obje
               "localhost", "127.0.0.1", "0.0.0.0", "generativelanguage.googleapis.com"}
 # Programs whose path may keep its last part when it is in a bin folder: which tool ran, not whose.
 TOOL_NAMES = {"python", "python3", "git", "node", "npm", "npx", "gh", "claude", "codex", "gemini", "docker", "ssh",
-              "rsync", "sh", "bash", "zsh", "brew", "ffmpeg", "flow", "electron", "Flow", "xcode-select", "security",
+              "rsync", "sh", "bash", "zsh", "brew", "ffmpeg", "flow", "Flow", "flow-desktop", "xcode-select", "security",
               "osascript", "launchctl", "curl", "orb", "orbctl", "colima", "chrome", "Chrome"}
 # Values too common to stand for a card or a repository: replacing them would only garble Flow's own words.
 COMMON = {"flow", "main", "master", "develop", "dev", "app", "api", "web", "server", "client", "home", "test",

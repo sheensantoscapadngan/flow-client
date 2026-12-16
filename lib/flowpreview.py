@@ -26,6 +26,7 @@ import queue
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -103,7 +104,7 @@ def reason(output, code=None):
     if "cannot connect to the docker daemon" in low or "is the docker daemon running" in low:
         return "Docker isn't running. Start Docker, then try again."
     if "docker: command not found" in low or "no such file or directory: 'docker'" in low:
-        return "Docker isn't installed on this Mac."
+        return "Docker isn't installed on this %s." % ("Mac" if sys.platform == "darwin" else "computer")
     if "not answering" in low:
         return "It didn't answer in time."
     if "port is already allocated" in low or "address already in use" in low:

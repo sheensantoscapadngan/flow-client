@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { THIS_MACHINE } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -50,25 +51,38 @@ test("Settings' Models: five roles as Flow runs them today, a tool per role, Use
   try {
     // ⌘, opens Settings, as in any Mac app; it says the setup is every machine's.
     await expect(page.getByTestId('nav-build')).toBeVisible()
-    await page.keyboard.press('Meta+,')
+    await page.keyboard.press('ControlOrMeta+,')
     await expect(page.getByTestId('settings')).toBeVisible()
     await expect(page.getByTestId('nav-settings')).toHaveAttribute('aria-current', 'page')
-    await expect(page.getByTestId('settings-where')).toHaveText('The same on every machine. Changes save at once and apply to This Mac, inference-2 and mini.')
+    await expect(page.getByTestId('settings-where')).toHaveText(`The same on every machine. Changes save at once and apply to ${THIS_MACHINE}, inference-2 and mini.`)
     const models = page.getByTestId('models')
     await expect(models).toBeVisible()
-    // The tools here, then the engine's roles in its order, each saying what runs today.
+    // The tools here, then the engine's roles in its order, each row's fields showing what runs, chosen or not.
     await expect(models.getByTestId('models-tool')).toHaveText(['Claude Code', 'Codex'])
     const role = (id: string) => models.locator(`[data-testid=models-role][data-role=${id}]`)
     await expect(models.getByTestId('models-role').locator('span.font-medium')).toHaveText(['Default', 'Building', 'Plan review', 'Code review', 'Write-ups'])
-    await expect(role('code_review').getByTestId('models-today')).toHaveText('Now: Claude Code and Codex, each review on the tool it was made for')
-    await expect(role('plan_review').getByTestId('models-today')).toHaveText('Now: Claude Code · fable')
-    // Nothing to recommend where it already runs so.
-    await expect(role('default').getByTestId('models-recommend')).toHaveCount(0)
-    await expect(role('build').getByTestId('models-recommend')).toContainText('Recommended: Claude Code · claude-opus-5-5 · high.')
+    await expect(models.getByTestId('models-today')).toHaveCount(0)
+    await expect(role('plan_review').getByTestId('models-tool-select')).toHaveValue('claude')
+    await expect(role('plan_review').getByTestId('models-model')).toHaveValue('fable')
+    await expect(role('writeups').getByTestId('models-model')).toHaveValue('sonnet')
+    await expect(role('writeups').getByTestId('models-effort')).toHaveValue('xhigh')
+    await expect(role('build').getByTestId('models-model')).toHaveAttribute('placeholder', 'Claude Code decides')
+    // Code review's mix is a choice in the tool field: no model or effort, a line saying what it does.
+    await expect(role('code_review').getByTestId('models-tool-select')).toHaveValue('mix')
+    await expect(role('code_review').getByTestId('models-mix')).toHaveText('Each review runs on the tool it was made for.')
+    await expect(role('code_review').getByTestId('models-model')).toHaveCount(0)
+    // Nobody chose these: nothing to reset.
+    await expect(models.getByTestId('models-reset')).toHaveCount(0)
+    // Use recommended is a quiet link by the title, saying what it sets only on hover; none where it already runs so.
+    await expect(models.getByTestId('models-recommend')).toHaveCount(0)
+    await expect(role('default').getByTestId('models-use-recommended')).toHaveCount(0)
+    await expect(role('build').getByTestId('models-use-recommended')).toHaveAttribute('title', 'Sets Claude Code · claude-opus-5-5 · high')
+    await expect(role('build').getByTestId('models-effort').locator('option').first()).toHaveText('Claude Code decides')
     // Only tools set up here can be chosen.
     const options = role('build').getByTestId('models-tool-select').locator('option')
-    await expect(options).toHaveText(['Same as default', 'Claude Code', 'Codex', 'Gemini CLI (not set up)'])
-    await expect(options.nth(3)).toBeDisabled()
+    await expect(options).toHaveText(['Claude Code', 'Codex', 'Gemini CLI (not set up)'])
+    await expect(options.nth(2)).toBeDisabled()
+    await expect(role('code_review').getByTestId('models-tool-select').locator('option')).toHaveText(['Claude Code and Codex', 'Claude Code', 'Codex', 'Gemini CLI (not set up)'])
     await shot(app, page, 'this-mac')
 
     // Use recommended sets the role, at once: the tool, its model and effort show as chosen.
@@ -76,7 +90,8 @@ test("Settings' Models: five roles as Flow runs them today, a tool per role, Use
     await expect(role('build')).toHaveAttribute('data-set', 'claude')
     await expect(role('build').getByTestId('models-model')).toHaveValue('claude-opus-5-5')
     await expect(role('build').getByTestId('models-effort')).toHaveValue('high')
-    await expect(role('build').getByTestId('models-recommend')).toHaveCount(0)
+    await expect(role('build').getByTestId('models-use-recommended')).toHaveCount(0)
+    await expect(role('build').getByTestId('models-reset')).toHaveText('Reset')
     // The model's suggestions are the app's own list, in its normal weight (the browser's datalist drew them bold),
     // and picking one saves it.
     await role('build').getByTestId('models-model').click()
@@ -93,7 +108,7 @@ test("Settings' Models: five roles as Flow runs them today, a tool per role, Use
     // Another tool for Code review: Codex, its model typed freely and its own efforts.
     await role('code_review').getByTestId('models-tool-select').selectOption('codex')
     await expect(role('code_review')).toHaveAttribute('data-set', 'codex')
-    await expect(role('code_review').getByTestId('models-effort').locator('option')).toHaveText(['Effort', 'low', 'medium', 'high', 'xhigh'])
+    await expect(role('code_review').getByTestId('models-effort').locator('option')).toHaveText(['Codex decides', 'low', 'medium', 'high', 'xhigh'])
     await role('code_review').getByTestId('models-model').fill('gpt-5.5')
     await role('code_review').getByTestId('models-model').press('Enter')
     await expect(role('code_review').getByTestId('models-model')).toHaveValue('gpt-5.5')
@@ -102,9 +117,19 @@ test("Settings' Models: five roles as Flow runs them today, a tool per role, Use
     await role('writeups').getByTestId('models-tool-select').selectOption('codex')
     await expect(role('writeups').getByTestId('models-warning')).toHaveText([/^Flow's command checks .* apply only to Claude Code; its sandbox keeps its edits inside the change's folders\.$/])
     await shot(app, page, 'this-mac-set')
-    // Same as default puts a role back to Flow's own choice.
-    await role('code_review').getByTestId('models-tool-select').selectOption('')
-    await expect(role('code_review').getByTestId('models-today')).toContainText('each review on the tool it was made for')
+    // The mix puts Code review back to Flow's own choice.
+    await role('code_review').getByTestId('models-tool-select').selectOption('mix')
+    await expect(role('code_review')).not.toHaveAttribute('data-set')
+    await expect(role('code_review').getByTestId('models-mix')).toBeVisible()
+    await expect(role('code_review').getByTestId('models-reset')).toHaveCount(0)
+    // Reset hands a chosen row back to Flow: its fields show what Flow runs again, and Reset goes.
+    await role('build').getByTestId('models-reset').click()
+    await expect(role('build')).not.toHaveAttribute('data-set')
+    await expect(role('build').getByTestId('models-tool-select')).toHaveValue('claude')
+    await expect(role('build').getByTestId('models-model')).toHaveValue('')
+    await expect(role('build').getByTestId('models-effort')).toHaveValue('')
+    await expect(role('build').getByTestId('models-reset')).toHaveCount(0)
+    await expect(role('build').getByTestId('models-use-recommended')).toBeVisible()
 
     await expect(page.getByTestId('settings-not-everywhere')).toHaveCount(0)
 

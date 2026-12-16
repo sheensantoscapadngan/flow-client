@@ -8,6 +8,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, write
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { A_TERMINAL, DISPLAY_ENV, THIS_MACHINE } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const standins = join(import.meta.dirname, 'setup-standins')
@@ -31,7 +32,7 @@ function setUpMac() {
     HOME: join(S, 'home'), PATH: `${join(S, 'bin')}:/usr/bin:/bin:/usr/sbin:/sbin`, GIT_CONFIG_NOSYSTEM: '1', TMPDIR: tmpdir(),
     FLOW_SETUP_STATE: join(S, 'state'), FLOW_SETUP_BIN: join(S, 'bin'), FLOW_SETUP_LATER: join(standins, 'later'),
     FLOW_APP_APPLICATIONS: join(S, 'Applications'), FLOW_APP_INHERIT_ENV: '1', FLOW_APP_BUNDLE: join(S, 'bundle'),
-    FLOW_APP_SETUP_POLL_MS: '300', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: join(S, 'user-data')
+    FLOW_APP_SETUP_POLL_MS: '300', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: join(S, 'user-data'), ...DISPLAY_ENV
   }
   return { S, env }
 }
@@ -67,7 +68,7 @@ for (const theme of ['light', 'dark'] as const) {
       // Set up already: the app opens on the Build board, with one line over it for Claude's sign-in.
       await expect(page.getByRole('heading', { name: 'Build' })).toBeVisible({ timeout: 30_000 })
       await expect(page.getByTestId('board-not-set-up')).toHaveCount(0)
-      await expect(page.getByTestId('signin-banner-text')).toHaveText(`Claude's sign-in on This Mac ends by ${soon.words}.`, { timeout: 20_000 })
+      await expect(page.getByTestId('signin-banner-text')).toHaveText(`Claude's sign-in on ${THIS_MACHINE} ends by ${soon.words}.`, { timeout: 20_000 })
       await expect(banner.getByTestId('sign-in')).toHaveText('Sign in again')
       // The same line on the Review board, once (not per card).
       await page.getByTestId('nav-review').click()
@@ -89,7 +90,7 @@ for (const theme of ['light', 'dark'] as const) {
       // Asked again on each visit to a board.
       await page.getByTestId('nav-machine').click()
       await page.getByTestId('nav-build').click()
-      await expect(page.getByTestId('signin-banner-text')).toHaveText("Codex's sign-in on This Mac has ended. One more sign-in ends soon too.", { timeout: 20_000 })
+      await expect(page.getByTestId('signin-banner-text')).toHaveText(`Codex's sign-in on ${THIS_MACHINE} has ended. One more sign-in ends soon too.`, { timeout: 20_000 })
       await expect(page.getByTestId('signin-banner')).toHaveAttribute('data-state', 'expired')
       await expect(page.getByTestId('board-not-set-up')).toHaveCount(0)
       await shot('03-banner-ended')
@@ -163,7 +164,7 @@ test("a run refused because Claude's sign-in ended stops the card with Sign in a
     }
     // Demo data is not this Mac: the card says where to sign in rather than starting a sign-in.
     await next.getByTestId('primary').click()
-    await expect(next.getByTestId('signin-again')).toHaveText('Sign in to Claude in Terminal (claude auth login), then carry on.')
+    await expect(next.getByTestId('signin-again')).toHaveText(`Sign in to Claude in ${A_TERMINAL} (claude auth login), then carry on.`)
   } finally {
     await closeApp(app)
     rmSync(userData, { recursive: true, force: true })

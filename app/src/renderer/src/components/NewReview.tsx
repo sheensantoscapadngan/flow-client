@@ -14,6 +14,7 @@ import { RelatedPrList } from './RelatedPr'
 import { RunsOn } from './RunsOn'
 import { useHasOtherMachines } from './Machines'
 import { useEscape } from '../ui/escape'
+import { mod } from '../os'
 
 const PR_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)\/?(?:[#?].*)?$/
 
@@ -156,7 +157,7 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
   useEscape(() => keys.current.onClose())
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && e.metaKey) {
+      if (e.key === 'Enter' && mod(e)) {
         e.preventDefault()
         void keys.current.start()
       }

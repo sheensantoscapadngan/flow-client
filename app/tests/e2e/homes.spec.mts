@@ -11,6 +11,7 @@ import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { THIS_MACHINE } from '../helpers/os.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const fakeSsh = join(root, 'tests', 'helpers', 'fake-ssh')
@@ -91,7 +92,7 @@ test('the Build board holds this Mac’s cards and the machine’s, each tile sa
   await page.getByTestId('nav-build').click()
   const remote = page.getByTestId('tile').filter({ hasText: 'Search the GPU logs' })
   await expect(remote.getByTestId('tile-meta')).toContainText(HOST, { timeout: 20_000 })
-  await expect(page.getByTestId('tile').filter({ hasNotText: 'Search the GPU logs' }).first().getByTestId('tile-meta')).toContainText('This Mac')
+  await expect(page.getByTestId('tile').filter({ hasNotText: 'Search the GPU logs' }).first().getByTestId('tile-meta')).toContainText(THIS_MACHINE)
   // It came through the SSH connection: the stand-in ssh made the forward to the machine's home port.
   const log = readFileSync(join(dir, 'ssh', 'calls.log'), 'utf8')
   expect(log).toMatch(new RegExp(`-O forward -L 127\\.0\\.0\\.1:\\d+:127\\.0\\.0\\.1:${REMOTE_PORT}`))

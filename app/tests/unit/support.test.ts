@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseSupportSaved, SUPPORT_NEVER, supportFileName } from '../../src/shared/support'
+import { parseSupportSaved, supportFileName } from '../../src/shared/support'
 import { setupLine } from '../../src/main/crash'
 
 describe('supportFileName', () => {
@@ -19,14 +19,6 @@ describe('parseSupportSaved', () => {
   it('refuses an answer that does not say where', () => {
     expect(() => parseSupportSaved('{"files": []}')).toThrow('Flow did not say where it saved the logs.')
     expect(() => parseSupportSaved('flow: boom')).toThrow()
-  })
-})
-
-describe('SUPPORT_NEVER', () => {
-  it("names each kind of the person's data the bundle leaves out", () => {
-    const words = SUPPORT_NEVER.join(' ').toLowerCase()
-    for (const w of ['code', 'plans', 'chats', 'agent', 'pull requests', 'screenshots', 'titles', 'emails', 'tokens', 'passwords', 'test logins'])
-      expect(words).toContain(w)
   })
 })
 

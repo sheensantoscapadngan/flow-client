@@ -1,7 +1,7 @@
 // What every part of the Behaviour view can do without being handed it: open a reference's code, ask about a part
 // (or, on a review, make it a comment), zoom a screenshot, and resolve the walkthrough's file references.
 import { MessageSquare, MessageSquarePlus } from 'lucide-react'
-import { createContext, useContext, type ReactNode } from 'react'
+import { createContext, useContext, type HTMLAttributes, type ReactNode } from 'react'
 import { rowItemKey, type BehaviourRef, type CodeRef, type ItemKey, type ItemKeys, type Walkthrough } from '../../../../shared/behaviour'
 import { cn } from '../../ui/cn'
 import type { Media } from '../Media'
@@ -64,7 +64,7 @@ export const rowAttrs = (b: BehaviourRef) => ({ 'data-behaviour-id': b.id, 'data
  * A diagram, contract, screen or table that can be asked about: "Ask" (and on a review "Comment") in its top right
  * corner, in words, quiet until hovered or focused but always there (QA fresh P5: an icon alone said nothing).
  */
-export function Askable({ quote, about, attrs, children, className }: { quote: () => Quote; about?: BehaviourRef; attrs?: Record<string, string>; children: ReactNode; className?: string }) {
+export function Askable({ quote, about, attrs, children, className }: { quote: () => Quote; about?: BehaviourRef; attrs?: HTMLAttributes<HTMLElement> & Record<`data-${string}`, string | undefined>; children: ReactNode; className?: string }) {
   const c = useBehaviour()
   const q = (): Quote => ({ about: about ?? null, item: rowItemKey(about), ...quote() })
   return (

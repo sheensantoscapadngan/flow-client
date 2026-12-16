@@ -197,7 +197,7 @@ test('a CLI on another machine: its terminal runs each command there, and stream
 })
 
 test('a service on another machine: its run log is followed there', async () => {
-  if ((await page.getByTestId('try-pane').count()) > 0) await page.keyboard.press('Meta+b')
+  if ((await page.getByTestId('try-pane').count()) > 0) await page.keyboard.press('ControlOrMeta+b')
   await open('Retry failed GPU jobs')
   await page.getByTestId('try-it-header').click()
   const pane = page.getByTestId('try-pane')
