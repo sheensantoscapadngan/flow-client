@@ -82,13 +82,29 @@ export const CHAT_FILE_PREFIX = 'https://chat-file.invalid/'
  * likely a file of the repository). Code is left as it is.
  */
 export function chatMarkdown(text: string, chat: string | null): string {
-  if (!chat || !text.includes('](')) return text
+  if (!chat) return text
+  const address = (path: string) => CHAT_FILE_PREFIX + path.split('/').map(encodeURIComponent).join('/')
+  /** A path of the chat's folder named on its own reads as a short link with the file's name, as its chip does. */
+  const short = (path: string) => `[${(path.split('/').pop() ?? path).replace(/[[\]\\]/g, '\\$&')}](${address(path)})`
   return text
     .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/)
-    .map((part, i) => (i % 2 ? part : part.replace(/(!?)(\[[^\]\n]*\])\(\s*<?([^)\s>]+)>?((?:\s+"[^"\n]*")?)\s*\)/g, (all, bang: string, label: string, dest: string, title: string) => {
-      const path = /^https?:/i.test(dest) ? null : inChatFolder(chat, dest, Boolean(bang))
-      return path ? `${bang}${label}(${CHAT_FILE_PREFIX}${path.split('/').map(encodeURIComponent).join('/')}${title})` : all
-    })))
+    .map((part, i) => {
+      if (i % 2) {
+        // Inline code that is nothing but a path of the chat's folder; fenced code stays as it is.
+        const path = !part.startsWith('```') ? inChatFolder(chat, part.slice(1, -1)) : null
+        return path && part.slice(1, -1).trim().startsWith('/') ? short(path) : part
+      }
+      return part
+        .replace(/(!?)(\[[^\]\n]*\])\(\s*<?([^)\s>]+)>?((?:\s+"[^"\n]*")?)\s*\)/g, (all, bang: string, label: string, dest: string, title: string) => {
+          const path = /^https?:/i.test(dest) ? null : inChatFolder(chat, dest, Boolean(bang))
+          return path ? `${bang}${label}(${address(path)}${title})` : all
+        })
+        // A bare absolute path in the prose (not a link's target or label), less any sentence punctuation after it.
+        .replace(/(^|[\s>])(\/[^\s()[\]<>`'"]+?)([.,;:!?]*)(?=$|[\s)])/gm, (all, lead: string, raw: string, tail: string) => {
+          const path = inChatFolder(chat, raw)
+          return path ? `${lead}${short(path)}${tail}` : all
+        })
+    })
     .join('')
 }
 

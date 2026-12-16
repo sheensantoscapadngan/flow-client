@@ -3015,6 +3015,9 @@ sandbox, and is not told. In the reply:
 - **The files under a reply.** The files the turn wrote, or named by their path, in the folder and of a kind that
   opens (HTML, SVG, PDF, Markdown, PNG, JPEG, GIF, WebP) are chips under the reply, each with its name and an icon
   for its kind: a picture opens the media viewer, paging through the turn's pictures; anything else opens a file tab.
+- **A path in the reply's words.** A path into the chat's folder written out in the reply (bare, or as inline code)
+  reads as a link with the file's name alone ("demo.html"), opening what its chip opens. Paths anywhere else stay as
+  written.
 - **A repository chat's pane.** The Chat page has no card pane, so the open chat gets its own: the same resizable
   split as a card's, which appears the first time the chat opens something, and a **Browser** toggle in the chat's
   header from then on to hide and show it.

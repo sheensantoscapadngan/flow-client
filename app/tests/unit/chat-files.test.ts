@@ -84,6 +84,24 @@ describe("paths in a chat's folder", () => {
     expect(chatFileOf('https://example.com/x')).toBeNull()
   })
 
+  it("names a path of the chat's folder written out in a reply by its file name, as a link that opens it", () => {
+    const text = [
+      `I made a page: ${FOLDER}/demo.html. Open it.`,
+      `The chart is \`${FOLDER}/img/chart.png\`, and (${FOLDER}/notes.md) too`,
+      `Not these: /srv/acme/app.ts, \`src/app.ts\`, [the page](${FOLDER}/demo.html)`,
+      '```',
+      `${FOLDER}/demo.html`,
+      '```'
+    ].join('\n')
+    const out = chatMarkdown(text, chat)
+    expect(out).toContain(`I made a page: [demo.html](${CHAT_FILE_PREFIX}demo.html). Open it.`)
+    expect(out).toContain(`The chart is [chart.png](${CHAT_FILE_PREFIX}img/chart.png), and`)
+    expect(out).toContain('/srv/acme/app.ts, `src/app.ts`')
+    expect(out).toContain(`[the page](${CHAT_FILE_PREFIX}demo.html)`)
+    expect(out).toContain(`\`\`\`\n${FOLDER}/demo.html\n\`\`\``)
+    expect(chatFileOf(`${CHAT_FILE_PREFIX}img/chart.png`)).toBe('img/chart.png')
+  })
+
   it("resolves an image: the chat's file through its address, the web's waiting to be asked for, anything else nothing", () => {
     expect(imageSource(chat, `${CHAT_FILE_PREFIX}chart.png`)).toEqual({ kind: 'file', url: fileUrl(chat, 'chart.png'), path: 'chart.png' })
     expect(imageSource(chat, `${FOLDER}/img/chart.png`)).toEqual({ kind: 'file', url: fileUrl(chat, 'img/chart.png'), path: 'img/chart.png' })
