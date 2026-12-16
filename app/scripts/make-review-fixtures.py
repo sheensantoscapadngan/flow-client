@@ -44,7 +44,7 @@ for name in ("claude", "codex", "gh", "flow-stack", "curl", "pbcopy", "chrome"):
 threads_file = os.path.join(tmp, "threads.json")
 env = dict(os.environ, HOME=home, GIT_CONFIG_NOSYSTEM="1", FLOW_NO_MERGE_HOOK="1", FLOW_CLAUDE_BIN=bins + "/claude",
            FLOW_CODEX_BIN=bins + "/codex", FLOW_WORK_DIR=work, FLOW_STACK_BIN=bins + "/flow-stack",
-           FAKE_COUNTER_DIR=count, FLOW_NO_NOTIFY="1", FLOW_SETUP="0", PATH=bins + ":" + os.environ["PATH"],
+           FAKE_COUNTER_DIR=count, FLOW_SETUP="0", PATH=bins + ":" + os.environ["PATH"],
            FAKE_PR_BRANCH="feature", FAKE_PR_AUTHOR="teammate", FLOW_APP_FAKE_AGENT=FAKE, FAKE_THREADS=threads_file,
            FAKE_REAL_MEDIA="1",
            # How the confirmation labels each finding: what triage groups them by.

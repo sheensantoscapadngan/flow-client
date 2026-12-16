@@ -700,8 +700,9 @@ def bundled(root):
 # when there are other machines. 9: a step only the person could do, marked done (/api/tasks/<task>/scenarios/<id>/mark).
 # 10: what blocked such a step removed, so Flow does it (/api/tasks/<task>/scenarios/<id>/unblock). 11: Test again
 # and Test everything again, queued while the card is busy (/api/tasks/<task>/retest, and .../retest/cancel). 12: chats
-# (/api/tasks/<task>/chats, and /api/chats about repositories before there is a card).
-API_LEVEL = 12
+# (/api/tasks/<task>/chats, and /api/chats about repositories before there is a card). 13: Let Flow set it up, a blocked
+# test's own chat (the thread step:<id>) and keeping its setup for the repository (.../scenarios/<id>/remember).
+API_LEVEL = 13
 
 
 def version(root):

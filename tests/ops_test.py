@@ -13,7 +13,7 @@ TMP = Path(tempfile.mkdtemp(prefix="flow-ops-tests-"))
 HOME = TMP / "home"
 HOME.mkdir()
 os.environ.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"), XDG_CACHE_HOME=str(HOME / ".cache"),
-                  GIT_CONFIG_NOSYSTEM="1", FLOW_NO_UPDATE_NOTICE="1", FLOW_NO_NOTIFY="1")
+                  GIT_CONFIG_NOSYSTEM="1", FLOW_NO_UPDATE_NOTICE="1")
 (HOME / ".gitconfig").write_text("[user]\n\temail = t@t\n\tname = t\n[init]\n\tdefaultBranch = main\n")
 
 import json  # noqa: E402

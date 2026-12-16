@@ -56,6 +56,7 @@ import { DemoTests } from './fixtures-tests'
 import { DemoTrust } from './fixtures-trust'
 import { autoProveDemo } from './fixtures-autoprove'
 import { DemoSteps } from './fixtures-step'
+import { goAhead } from '../shared/unblock'
 import type { StepMark, StepUnblock } from '../shared/step'
 import type { CaseOp } from '../shared/tests'
 import { prRef } from '../shared/review'
@@ -379,7 +380,11 @@ export class FixtureSource implements DataSource {
       () => !this.busy(c), (ids) => void this.action(c.name, 'test', ids ? { only: ids } : {}).catch(() => {}))
     // A running command's progress (FLOW_APP_DEMO_PROGRESS, src/main/fixtures-progress.ts).
     const working = this.demoProgress.working(c.name)
-    return this.chatsDemo.status(c.name, this.baseDemo.status(c.name, this.chatDemo.status(c.name, working ? { ...out, working } : out)))
+    // Drafting the comments has its own line (`drafting`), as the engine keeps it: beside a test pass, the card's
+    // `working` stays the test pass's.
+    const drafts = working?.command === 'draft-comments'
+    const shown = working ? { ...out, ...(drafts ? { drafting: working } : {}), ...(drafts && this.tests.running(c.name) ? {} : { working }) } : out
+    return this.chatsDemo.status(c.name, this.baseDemo.status(c.name, this.chatDemo.status(c.name, shown)))
   }
 
   private records = new Map<string, Record<string, unknown> | null>()
@@ -745,6 +750,7 @@ export class FixtureSource implements DataSource {
       }
       return true
     }
+    if (session.startsWith('thread:step:')) return this.setupTurn(c, session.slice('thread:step:'.length), message, lines.length, push, play, end)
     if (session.startsWith('thread:')) {
       if (await play(this.threadReply(c, session.slice('thread:'.length), message), 12)) end()
       return
@@ -766,6 +772,57 @@ export class FixtureSource implements DataSource {
       c.at = AT['2-plan-ready']
     }
     end()
+  }
+
+  /**
+   * A turn of a blocked test's own chat (Let Flow set it up, fixtures-step.ts): Flow's plan; or, on the go ahead, what
+   * it set up, then that one test again (as `flow test --only`), each step a note in the chat.
+   */
+  private async setupTurn(c: Card, id: string, message: string, before: number, push: (l: StreamLine) => void,
+    play: (turn: StreamLine[], pause: number) => Promise<boolean>, end: () => void) {
+    const key = `step:${id}`
+    const s = await this.task(c.name)
+    const setup = this.steps.setup(c.name, s, id)
+    // The go ahead counts once Flow has said its plan (the turn before this one), as the engine's does.
+    const go = before > 1 && goAhead(message)
+    const say = (text: string, n: string): StreamLine[] => [{ type: 'stream_event', event: { type: 'message_start', message: { id: n } } },
+      { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: text.slice(0, 24) } } },
+      { type: 'assistant', message: { id: n, content: [{ type: 'text', text }] } }, { type: 'result', subtype: 'success', duration_ms: 1500 }]
+    const note = (state: string, text: string, more: Record<string, unknown> = {}) =>
+      push({ type: 'flow', event: 'step_setup', state, scenario: id, message: text, at: new Date().toISOString(), ...more })
+    const result = (step: Record<string, unknown>) => push({ type: 'flow', event: 'result', thread: key, step: { scenario: id, ...step }, at: new Date().toISOString() })
+    if (!go) {
+      if (!(await play(say(setup.plan, `msg_setup_${id}_${before}`), 12))) return
+      end()
+      return result({ phase: 'planned', waiting: true, plan: { feasible: setup.feasible, summary: setup.summary, missing: null, steps: [], needs: [] }, remember: null })
+    }
+    // As the engine: refused before anything runs while something else works on the card.
+    if (c.busy || this.tests.running(c.name)) {
+      end()
+      const why = 'Flow is busy with this change, and setting up now could disturb it. Say go ahead again once it finishes.'
+      note('refused', why)
+      return result({ phase: 'refused', why })
+    }
+    note('setting-up', 'Setting it up for this change only…')
+    await sleep(400 / this.speed)
+    if (!(await play(say(setup.did, `msg_setup_${id}_${before}`), 12))) return
+    end()
+    if (!this.startTest(c, [id])) {
+      const why = 'Flow is busy with this change, and setting up now could disturb it. Say go ahead again once it finishes.'
+      note('refused', why)
+      return result({ phase: 'refused', why })
+    }
+    note('testing', `Set up: ${setup.summary}. Testing it again…`)
+    for (let waited = 0; waited < 30_000 && (this.tests.running(c.name) || !this.tests.ran(c.name, id)); waited += 100) await sleep(100)
+    const sc = (await this.task(c.name)).test?.scenarios?.find((x) => x.id === id)
+    const said = sc?.result === 'pass' ? 'it passed' : sc?.result === 'fail' ? 'it failed; Evidence has what it saw' : 'see Evidence'
+    note('tested', `Tested it again: ${said}.`, sc?.result ? { result: sc.result } : {})
+    result({ phase: 'tested', result: sc?.result ?? null, summary: setup.summary, remember: null })
+  }
+
+  /** As POST /api/tasks/<id>/scenarios/<id>/remember: the demo's setups propose nothing to keep. */
+  async rememberSetup(_name: string, id: string): Promise<boolean> {
+    throw new Error(`Flow proposed no change to the stack profile for ${id}`)
   }
 
   /** A record thread's reply (Ask about this on a decision or evidence): what the entity rests on, from the record. */

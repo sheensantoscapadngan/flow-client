@@ -9,7 +9,7 @@ import { unreadNote } from './readmarks'
 import { besideDocRun, onlyDocRuns } from './autodoc'
 import { commandWords, toWorking, type Working } from './progress'
 import type { Primary, TabId } from './logic'
-import { autoReviewSoon, draftsDueKey, reviewPrimary, triageCounts, triageLeft, type ReviewPhase, type ReviewPrimary, type ReviewView } from './review'
+import { autoReviewSoon, drafting, draftsDueKey, reviewPrimary, triageCounts, triageLeft, type ReviewPhase, type ReviewPrimary, type ReviewView } from './review'
 import { currentRound, reviewConversations, sinceLine, stateCounts } from './rounds'
 import { changingView } from './replan'
 import { stopText } from './signins'
@@ -523,10 +523,20 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
   const author = v.pr?.author ?? 'the author'
 
   if (state === 'running') {
-    const what = runs(s)[0]?.command ?? working?.command ?? 'review'
-    const doing = what === 'followup' ? 'Checking the new commits' : what === 'comments' ? 'Drafting your comments' : commandWords(what)
-    return { ...base, state, working: working && working.state !== 'done' && working.state !== 'failed' ? working : null,
-      says: `${doing}. Nothing needed from you.`, secondary: ctx.canStop && what !== 'followup' ? { kind: 'stop', label: 'Stop' } : null }
+    // Drafting the comments beside a test pass: the test pass is what runs, with the drafting said beside it.
+    const what = (runs(s).find((r) => r.command !== 'comments') ?? runs(s)[0])?.command ?? working?.command ?? 'review'
+    const besides = what !== 'comments' && drafting(s, v) ? ', and drafting your comments' : ''
+    const doing = (what === 'followup' ? 'Checking the new commits' : what === 'comments' ? 'Drafting your comments' : commandWords(what)) + besides
+    const stop: ReviewAct | null = ctx.canStop && what !== 'followup' ? { kind: 'stop', label: 'Stop' } : null
+    const shown = working && working.state !== 'done' && working.state !== 'failed' ? working : null
+    // The comments are text only: drafted and posted while a test pass runs. Their Post review, or Draft again, stays
+    // the next thing to do; the post's one question still says what is not read yet.
+    if (primary?.kind === 'action' && (primary.action === 'post' || primary.action === 'draft')) {
+      const n = v.drafts.filter((d) => !d.posted).length
+      const then = primary.action === 'post' ? `${plural(n, 'comment')} drafted. Read them, then post your review.` : "Flow didn't finish drafting your comments."
+      return { ...base, state, working: shown, says: `${doing}. ${then}`, primary, secondary: stop }
+    }
+    return { ...base, state, working: shown, says: `${doing}. Nothing needed from you.`, secondary: stop }
   }
   if (state === 'stopped') {
     const st = stoppedOf(s)

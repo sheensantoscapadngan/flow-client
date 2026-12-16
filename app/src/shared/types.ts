@@ -151,6 +151,8 @@ export interface Finding {
   unsure?: boolean
   link?: string | null // the PR's code at file:line
   also_found_by?: string[]
+  /** The repeats merged under this finding (bin/flow fold_findings): each one's review and where it was found. */
+  merged?: { id: string; key: string; review?: string | null; title?: string | null; file?: string | null; line?: number | null }[]
   /** On a review, the failing end-to-end scenarios that show this finding's problem (bin/flow attach_scenarios): its
    * proof, never findings of their own. */
   scenarios?: FindingScenario[]
@@ -344,6 +346,9 @@ export interface TaskStatus {
   base?: unknown
   /** What a running command is doing now, as the engine keeps it (read with toWorking, shared/progress.ts). */
   working?: unknown
+  /** A review's comments being drafted (`flow comments --draft-only`), on their own: drafting runs beside a test pass,
+   * whose progress `working` then shows (read with toWorking; absent from an older engine). */
+  drafting?: unknown
   /** The approved plan, open to change (`flow plan --reopen`, design.md section 25): the change is back in Planning and
    * nothing builds until the new plan is approved or the old one kept. Absent, or null, otherwise. `changed`: plan.md
    * differs from the approved plan (absent from an older engine). */

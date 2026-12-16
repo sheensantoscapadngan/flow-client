@@ -755,6 +755,10 @@ app.whenReady().then(() => {
     const source = await ds()
     return source.unblockStep ? source.unblockStep(name, id, unblock) : false
   }))
+  ipcMain.handle('remember-setup', async (_e, name: string, id: string) => result(async () => {
+    const source = await ds()
+    return source.rememberSetup ? source.rememberSetup(name, id) : false
+  }))
   // Test again (design.md section 19): these tests, or every one, now or once the card is free. An engine without the
   // route answers null, and the app starts the run as it did before.
   const scenarioIds = (x: unknown): string[] | null => (Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : null)

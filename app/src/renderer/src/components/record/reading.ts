@@ -6,9 +6,9 @@ import { useMemo } from 'react'
 import { behaviourModel } from '../../../../shared/behaviour'
 import { buildChoices } from '../../../../shared/built'
 import { builtPartsOf, builtReadItems } from '../../../../shared/builtread'
-import { behaviourRows, foldPrint, foldWords, rowKey } from '../../../../shared/fold'
-import { evidenceReadItems, looseProof } from '../../../../shared/evidence'
-import { behaviourReadItem, decisionReadItems, readProgress, type ReadItem, type ReadProgress } from '../../../../shared/readmarks'
+import { behaviourRows } from '../../../../shared/fold'
+import { behaviourReadItems, evidenceReadItems, looseProof, readWith } from '../../../../shared/evidence'
+import { decisionReadItems, readProgress, type ReadItem, type ReadProgress } from '../../../../shared/readmarks'
 import type { CardRecord, RecDecision } from '../../../../shared/record'
 import type { TaskStatus } from '../../../../shared/types'
 import { useWalkthrough } from '../behaviour/Behaviour'
@@ -38,7 +38,7 @@ export function useCardReading(task: string, kind: 'build' | 'review', s: TaskSt
   const behaviours = useMemo(() => {
     if (!w || !record) return []
     const { items, folded } = behaviourRows(plan, record, behaviourModel(w, null), w.tests)
-    return items.map((c) => behaviourReadItem(c, record, foldPrint(folded.rows.get(rowKey(c))), foldWords(folded.rows.get(rowKey(c)))))
+    return behaviourReadItems(items, folded, record)
   }, [w, plan, record])
   const built = useMemo(() => {
     if (!w) return []
@@ -57,7 +57,12 @@ export function useCardReading(task: string, kind: 'build' | 'review', s: TaskSt
     const b = readProgress(behaviours, marks, seen)
     const d = readProgress(decisions, marks, seen)
     const e = readProgress(evidence, marks, seen)
-    return { behaviours: b, decisions: d, evidence: e, built: readProgress(built, marks, seen), unread: b.unread.length + d.unread.length + (gated ? e.unread.length : 0),
-      first: b.unread[0] ?? d.unread[0] ?? (gated ? e.unread[0] : null) ?? null }
+    // A behaviour's proof is read in its row (marking the row marks it), so what is left counts it once, with the row:
+    // only the Evidence rows no behaviour row shows (the code checks, a behaviour with no row) count on their own.
+    const shown = readWith(behaviours)
+    const own = gated ? e.unread.filter((i) => !shown.has(i.key)) : []
+    return { behaviours: b, decisions: d, evidence: e, built: readProgress(built, marks, seen), unread: b.unread.length + d.unread.length + own.length,
+      first: b.unread[0] ?? d.unread[0] ?? own[0] ?? null }
   }, [active, marks, seen, behaviours, decisions, evidence, built, gated])
 }
+

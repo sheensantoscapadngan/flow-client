@@ -59,6 +59,7 @@ import { MediaViewer, VideoTile, type Media, type Zoomed } from '../Media'
 import { Captured } from '../behaviour/Captured'
 import { Exchanges } from '../Exchange'
 import { ReadBar, useReadMarks, useReadRow } from './ReadMark'
+import { BackTo } from './BackTo'
 import { autoProveOf, autoSoonTitle, proofRun, rowRun, rowSlot, runLine, type RowRun, type RowSlot } from '../../../../shared/autoprove'
 import { testRows } from '../../../../shared/tests'
 import { capturing, gathers, offersShow, PROOF_LABEL, proofKind, saysCodeCheck, type ProofKind } from '../../../../shared/showit'
@@ -154,7 +155,7 @@ function StateMark({ state, items, untested, soon, yours }: { state: EvidenceSta
 }
 
 /** Ask about this on a piece of evidence: whether its thread is open, its replies, and what opens it. */
-const AskCtx = createContext<(e: RecEvidence) => { open: boolean; replies: number | undefined; onAsk: () => void }>(() => ({ open: false, replies: undefined, onAsk: () => {} }))
+const AskCtx = createContext<((e: RecEvidence) => { open: boolean; replies: number | undefined; onAsk: () => void }) | null>(null)
 
 /** The finding that says why a failing test failed, where one does, and what opens it in Decisions. */
 const FindingCtx = createContext<(e: RecEvidence) => { f: Finding; open: () => void } | null>(() => null)
@@ -285,6 +286,7 @@ export function Evidence({ task, record, onProve, proving = null, onStep, onPane
   if (tests && view === 'test')
     return (
       <div ref={root} className="flex flex-col gap-4" data-testid="evidence-view" data-view="test">
+        <BackTo task={task} here="evidence" />
         <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
           {switcher}
           <span className="flex-1" />
@@ -303,6 +305,7 @@ export function Evidence({ task, record, onProve, proving = null, onStep, onPane
     <FindingCtx.Provider value={findingOf}>
     <ScenariosCtx.Provider value={checksOf}>
     <div ref={root} className="flex flex-col gap-6" data-testid="evidence-view" data-view="behaviour">
+      <BackTo task={task} here="evidence" />
       <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
         {switcher}
         {/* No count of what is proven here: the header says it, and each behaviour its own (QA, 2026-12-13). What is
@@ -344,7 +347,7 @@ export function Evidence({ task, record, onProve, proving = null, onStep, onPane
             <span className="h-px flex-1 bg-border" aria-hidden />
           </div>
           <div className="divide-y divide-border rounded-[10px] border border-border bg-surface">
-            {alsoTested.map((e) => <Item key={e.id} task={task} e={e} onZoom={setZoom} />)}
+            {alsoTested.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={setZoom} />)}
           </div>
         </section>
       )}
@@ -359,13 +362,13 @@ export function Evidence({ task, record, onProve, proving = null, onStep, onPane
             <div key={f.facet.id} className="rounded-[10px] border border-border bg-surface" data-testid="evidence-facet-group" data-entity={f.facet.id}>
               <div className="px-4 pt-2.5 text-[12px] text-muted">{behaviourTitle(f.facet)}</div>
               <div className="divide-y divide-border">
-                {f.items.map((e) => <Item key={e.id} task={task} e={e} onZoom={setZoom} />)}
+                {f.items.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={setZoom} />)}
               </div>
             </div>
           ))}
           {untied.length > 0 && (
             <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid="evidence-loose">
-              {untied.map((e) => <Item key={e.id} task={task} e={e} onZoom={setZoom} />)}
+              {untied.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={setZoom} />)}
             </div>
           )}
         </section>
@@ -554,12 +557,12 @@ function Behaviour({ task, g, home, facetProof, onProve, run, busy, slot, onStep
       {!folded && (own.length + also.length + facetProof.length > 0 || codeOnly) && (
         <div className={cn('divide-y divide-border', nested ? 'mr-4 mb-2 ml-[30px] rounded-md border border-border' : 'border-t border-border')}>
           {codeOnly && <CodeProof task={task} b={g.b} record={record} onOpen={onCode} onZoom={(src, items) => onZoom({ ...(items.find((m) => m.src === src) ?? { src }), items })} />}
-          {own.map((e) => <Item key={e.id} task={task} e={e} onZoom={onZoom} soon={selfTested} />)}
+          {own.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={onZoom} soon={selfTested} />)}
           {also.length > 0 && <AlsoShownBy task={task} items={also} onZoom={onZoom} />}
           {facetProof.map((f) => (
             <div key={f.facet.id} data-testid="evidence-facet-proof" data-entity={f.facet.id}>
               <div className="px-4 pt-2.5 text-[12px] text-muted">{behaviourTitle(f.facet)}</div>
-              {f.items.map((e) => <Item key={e.id} task={task} e={e} onZoom={onZoom} />)}
+              {f.items.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={onZoom} />)}
             </div>
           ))}
         </div>
@@ -639,7 +642,7 @@ function CodeChecks({ task, checks, kind, read, onZoom }: { task: string; checks
       {changed && <div className="-mt-1 px-4 pb-2 pl-9 text-[12px] text-needs" data-testid="code-checks-changed">{changed}</div>}
       {open && (
         <div className="divide-y divide-border border-t border-border">
-          {checks.map((e) => <Item key={e.id} task={task} e={e} onZoom={onZoom} printed />)}
+          {checks.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={onZoom} printed />)}
         </div>
       )}
     </div>
@@ -674,7 +677,7 @@ function AlsoShownBy({ task, items, onZoom }: { task: string; items: RecEvidence
       </div>
       {items.filter((e) => open.includes(e.id)).map((e) => (
         <div key={e.id} className="border-t border-border bg-surface-2/40" data-testid="evidence-also-peek" data-id={e.id}>
-          <Item task={task} e={e} onZoom={onZoom} />
+          <ProofItem task={task} e={e} onZoom={onZoom} />
         </div>
       ))}
     </div>
@@ -685,15 +688,17 @@ function AlsoShownBy({ task, items, onZoom }: { task: string; items: RecEvidence
 export { MediaViewer as Zoom, VideoTile, posterOf, type Zoomed } from '../Media'
 
 /** `soon`: Flow tests its behaviour again by itself, so out of date is quiet here, not amber (design.md section 30).
- * `printed`: one of the project's own checks, opened from their line: what it printed is the point, shown as is. */
-function Item({ task, e, onZoom, soon = false, printed }: { task: string; e: RecEvidence; onZoom: (z: Zoomed) => void; soon?: boolean; printed?: boolean }) {
+ * `printed`: one of the project's own checks, opened from their line: what it printed is the point, shown as is.
+ * Shown in a Behaviour row (behaviour/Layers.tsx), it says its result even when it holds (`result`), with what it
+ * checked under what it saw (`below`); there the row's own Ask is the one, so it has none (no AskCtx). */
+export function ProofItem({ task, e, onZoom, soon = false, printed, result = false, below }: { task: string; e: RecEvidence; onZoom: (z: Zoomed) => void; soon?: boolean; printed?: boolean; result?: boolean; below?: ReactNode }) {
   const images = e.media.filter((m) => m.kind === 'image')
   const video = e.media.find((m) => m.kind === 'video')
   // ←/→ in the viewer go through this piece of proof's own media: its recording, then its screenshots.
   const items: Media[] = [...(video ? [{ src: fileUrl(task, video.path), video: true }] : []), ...images.map((m) => ({ src: fileUrl(task, m.path) }))]
   const open = (src: string) => onZoom({ ...items.find((m) => m.src === src)!, items })
   const link = e.url ?? e.media.find((m) => m.kind === 'link')?.path ?? null
-  const ask = useContext(AskCtx)(e)
+  const ask = useContext(AskCtx)?.(e) ?? null
   const retest = useContext(RetestCtx)
   const failed = !printed && e.kind === 'scenario' && e.result === 'fails' && e.fresh
   return (
@@ -706,14 +711,15 @@ function Item({ task, e, onZoom, soon = false, printed }: { task: string; e: Rec
           <RanAgainst apps={e.apps} />
           {/* What it is, and its result only when that is news: the behaviour's chip already says it is proven, and
               "You saw" already says who. */}
-          {(e.kind !== 'observation' || (e.fresh && e.result !== 'holds')) && (
+          {(e.kind !== 'observation' || result || (e.fresh && e.result !== 'holds')) && (
             <span className="text-[12px] text-muted" data-testid="evidence-meta">
               {e.kind !== 'observation' && KIND_LABEL[e.kind]}
-              {e.fresh && e.result !== 'holds' && <>{e.kind !== 'observation' && ' · '}<span className={cn(e.result === 'fails' && 'text-failed', e.result === 'unsure' && 'text-needs')}>{RESULT[e.result]}</span></>}
+              {(result || (e.fresh && e.result !== 'holds')) && <>{e.kind !== 'observation' && ' · '}<span className={cn(e.result === 'fails' && 'text-failed', e.result === 'unsure' && 'text-needs')} data-testid="evidence-result">{RESULT[e.result]}</span></>}
             </span>
           )}
         </div>
         {failed ? <Failed e={e} /> : <Seen e={e} printed={printed} />}
+        {below}
         {(video || images.length > 0) && (
           <div className="mt-2 flex flex-wrap gap-2">
             {video && <VideoTile src={fileUrl(task, video.path)} onOpen={() => open(fileUrl(task, video.path))} />}
@@ -730,8 +736,8 @@ function Item({ task, e, onZoom, soon = false, printed }: { task: string; e: Rec
         <div className="flex items-center gap-1">
           {/* A test, run again on the code as it is: this one alone. */}
           {retest && e.kind === 'scenario' && e.scenario && !printed && <RetestLink retest={retest} ids={[e.scenario]} className="h-6" />}
-          <Replies n={ask.replies} onClick={ask.onAsk} />
-          <AskButton onClick={ask.onAsk} open={ask.open} />
+          {ask && <Replies n={ask.replies} onClick={ask.onAsk} />}
+          {ask && <AskButton onClick={ask.onAsk} open={ask.open} />}
         </div>
         {e.fresh
           ? e.at && <span className="text-muted" title={new Date(e.at).toLocaleString()}>{timeAgo(e.at)}</span>

@@ -345,28 +345,11 @@ def emit(t, kind, **fields):
 
 
 def notify(message, t=None, kind="notice", code=None, logged=None, **data):
-    """macOS notification at a Mac you sit at; elsewhere a terminal bell, plus ntfy when machine.json names a
-    topic (`ntfy_url`). With a task, the message also goes to its event log as a `kind` event (needs_you, ready,
-    done, notice) with a machine-readable `code` and `data`; `logged` words it for the log instead, where it is read
-    later as history."""
+    """Says what a command reached: printed as `>> message`, and with a task, an event in its log as a `kind` event
+    (needs_you, ready, done, notice) with a machine-readable `code` and `data`, which the app shows; `logged` words it
+    for the log instead, where it is read later as history. Flow posts no desktop notification of its own."""
     emit(t, kind, code=code, message=logged or message, **data)
     print("\n>> " + message)
-    if os.environ.get("FLOW_NO_NOTIFY"):
-        return
-    if sys.platform == "darwin" and not over_ssh() and shutil.which("osascript"):
-        subprocess.run(["osascript", "-e", "display notification %s with title \"flow\"" % json.dumps(message)],
-                       capture_output=True)
-        return
-    # A Linux desktop: its own notifications (notify-send, from libnotify), when there is a display to show them on.
-    if sys.platform.startswith("linux") and not over_ssh() and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) \
-            and shutil.which("notify-send"):
-        subprocess.run(["notify-send", "flow", message], capture_output=True)
-        return
-    sys.stdout.write("\a")
-    sys.stdout.flush()
-    if CONFIG.get("ntfy_url") and shutil.which("curl"):
-        subprocess.run(["curl", "-s", "-m", "10", "-H", "Title: flow", "-d", message, CONFIG["ntfy_url"]],
-                       capture_output=True)
 
 
 def copy_text(text):
@@ -617,16 +600,30 @@ class Task:
             self.save()
 
     def save(self):
-        # flow walk can run while flow review/run is still saving its stages, so each save merges: it keeps
-        # what this process changed since it last loaded and takes everything else from disk.
+        # flow walk can run while flow review/run is still saving its stages, and a review's comments are drafted and
+        # posted while its test pass or a follow-up round runs, so each save merges: it keeps what this process
+        # changed since it last loaded and takes everything else from disk.
         with open(str(self.dir / ".state.lock"), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             disk = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
             was = {name: (value or {}).get("status") for name, value in disk.get("stages", {}).items()}
             loaded_stages = self._loaded.get("stages", {})
             for key, value in disk.items():
-                if key != "stages" and self.state.get(key) == self._loaded.get(key):
+                if key == "stages":
+                    continue
+                mine, loaded = self.state.get(key), self._loaded.get(key)
+                if mine == loaded:
                     self.state[key] = value
+                elif isinstance(mine, dict) and isinstance(loaded, dict) and isinstance(value, dict):
+                    # A section both processes changed (`review`: posting records what went up while a round saves
+                    # its own part): field by field, what this process changed over what is on disk.
+                    gone = object()
+                    for field in set(value) | set(loaded):
+                        if mine.get(field, gone) == loaded.get(field, gone):
+                            if field in value:
+                                mine[field] = value[field]
+                            else:
+                                mine.pop(field, None)
             stages = self.state.setdefault("stages", {})
             for name, value in disk.get("stages", {}).items():
                 mine = stages.get(name)
@@ -2174,7 +2171,7 @@ def similar_finding(a, b):
     never hides a new problem in code a fix changed."""
     if (a.get("file") or "") != (b.get("file") or ""):
         return False
-    words = lambda f: " ".join(re.findall(r"[a-z0-9]+", (f.get("title") or "").lower()))
+    words = lambda f: " ".join(re.findall(r"[a-z0-9]+", (f.get("review_title") or f.get("title") or "").lower()))
     ratio = difflib.SequenceMatcher(None, words(a), words(b)).ratio()
     near = a.get("line") and b.get("line") and abs(int(a["line"]) - int(b["line"])) <= 3
     return ratio >= 0.7 or bool(near and ratio >= 0.45)
@@ -4430,6 +4427,11 @@ def comment_key(d):
 def to_post(t):
     """Comment and ask decisions from triage and from `flow discuss` (IDs D1, D2, ...), for `flow comments`."""
     triage = notes_json(t.p("triage-notes.md"), "decisions") if fresh(t, "triage") else []
+    if triage:
+        try:
+            triage = carry_decisions(triage, cached_findings(t))
+        except FlowError:
+            pass
     return [d for d in triage + notes_json(t.p("discuss-notes.md"), "points") if d.get("decision") in ("comment", "ask")]
 
 
@@ -7416,8 +7418,9 @@ def triage_decide(t, items):
     recorded = []
     for item in items:
         f = by_key[item["key"]]
+        # A decision on a finding replaces, and Undo takes back, those made on the repeats merged under it.
         if item["decision"] == TRIAGE_UNDO:
-            decisions = [x for x in decisions if x.get("id") != f["id"]]
+            decisions = [x for x in decisions if x.get("id") not in merged_ids(f)]
             recorded.append({"id": f["id"], "key": f["key"], "decision": TRIAGE_UNDO})
             continue
         text = (item.get("note") or "").strip()
@@ -7429,9 +7432,9 @@ def triage_decide(t, items):
         else:
             d["note"] = text or f.get("title") or f["id"]
         d = {k: v for k, v in d.items() if v not in (None, "")}
-        decisions = [x for x in decisions if x.get("id") != f["id"]] + [d]
+        decisions = [x for x in decisions if x.get("id") not in merged_ids(f)] + [d]
         recorded.append(dict(d, key=f["key"]))
-    decided = {d.get("id") for d in decisions if d.get("decision") in TRIAGE_DECISIONS}
+    decided = {d.get("id") for d in carry_decisions(decisions, findings) if d.get("decision") in TRIAGE_DECISIONS}
     complete = all(f["id"] in decided for f in findings)
     lines = ["# Triage notes", ""]
     for d in decisions:
@@ -7645,8 +7648,295 @@ def stage_done(t, name):
     return (t.state.get("stages", {}).get(name) or {}).get("status") in ("done", "stale")
 
 
+# Every thread's last instruction: the app's "Can you explain it simply?" (shared/record.ts EXPLAIN_SIMPLY), or the user
+# saying in their own words that they do not follow.
+PLAIN_WORDS = (
+    "If the user does not follow (they ask you to explain it simply, or say they don't get it), say it again for "
+    "someone who has not read the code, in a few short lines and no jargon (name a code term only to say what it is): "
+    "what happens, and to whom; a concrete example of how it shows up, with made-up but realistic values; why it "
+    "matters; and what the fix (or the other choice) changes for them. Lead with the example if that is clearer.")
+
+
+# ------------------------------------------------------------------------------------ let Flow set it up
+# A test the pass could not finish by itself (Your step) has a chat of its own, the thread `step:<scenario id>`
+# (lib/flowunblock.py, app/docs/design.md section 19): its turns make Flow's plan for setting up what the test lacks,
+# reading only and writing only the plan; the person's go ahead sets it up for this card (its slot, and containers and
+# clusters named after the card) and runs that one test again (`flow test --only`). A thread, not a chat on the card:
+# it is about one test, keyed to it as a finding's thread is to the finding, never edits the change's code, and holds
+# its own lock (and `unblock` while it sets up), so a running test pass or review is never disturbed.
+
+def unblock_lib():
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowunblock
+    return flowunblock
+
+
+def step_scenario(t, sid):
+    """Scenario `sid` of the card's last test pass, as test-report.md has it."""
+    report = t.p("test-report.md")
+    if not report.exists():
+        raise FlowError("this change has no test pass yet")
+    sc = next((x for x in last_json(report).get("scenarios") or [] if isinstance(x, dict) and str(x.get("id")) == sid),
+              None)
+    if sc is None:
+        raise FlowError("the last test pass has no scenario %s" % sid)
+    return sc
+
+
+def step_where(t):
+    """How this change runs, for a setup: its stack profile and its slot, or that it has none."""
+    worktree = slot_worktree(t)
+    if not worktree:
+        return ("This change has no stack profile, so Flow has no copy of its app to set anything up beside; say what "
+                "a profile would need (skills/stack-init/SKILL.md sets one up) and what Flow can do without one.")
+    stack_dir, _ = stack_location(worktree)
+    view = slot_view(t) or {}
+    return ("This change runs in a slot of the repository's stack (`flow stack`, STACK.md): its profile is %s, and its "
+            "slot is %s%s. Run `flow stack` commands from %s." % (
+                stack_dir, "running at %s" % view["url"] if view.get("running") and view.get("url") else "not running now",
+                "" if not view.get("number") else " (number %s)" % view["number"], worktree))
+
+
+def step_thread_prompt(t, sid, sc, folder):
+    """The opening of a blocked test's own chat: the test, where the change stands and runs, and how to plan."""
+    keep = {k: sc.get(k) for k in ("id", "name", "result", "note", "did", "expected", "actual", "start", "via",
+                                   "steps", "checks", "proves") if sc.get(k) not in (None, "", [])}
+    stack_dir = stack_location(slot_worktree(t) or t.worktree)[0]
+    trust = code_trust(t)
+    return "\n\n".join(x for x in [
+        "Step thread: a test of the user's change that Flow's test pass could not finish by itself waits on them, in "
+        "the Flow desktop app's Your step. They opened its chat with Let Flow set it up: rather than doing the test by "
+        "hand or giving Flow exactly what it asked for, they want Flow to set up what the test lacks and test it "
+        "itself. Each of your replies ends the turn; they answer in the app.",
+        "The test, as the pass reported it:\n```json\n%s\n```" % json.dumps(keep, indent=1),
+        thread_where(t),
+        step_where(t),
+        "Context:\n" + context_lines(t, intent_lines(t) + ["- The last test report: %s" % t.p("test-report.md")]),
+        ("Flow has not run this PR's code: %s Setting the test up would run it, so say so in your plan, and that Run "
+         "their code on the card allows it; until then the plan can only say what it would take." % trust["why"])
+        if not trust["allowed"] else "",
+        "First work out why the test could not finish and what would let Flow run it for real, by itself, here: read "
+        "the test's note, the code it exercises, the repository's dev setup and its stack profile%s (STACK.md says "
+        "what a profile holds; %s how one is written, and recipes.md beside it which stand-in fits which dependency), "
+        "and look at what runs now (`flow stack status`, `docker ps`). Do not set anything up yet: no container, no "
+        "cluster, no change to the slot, and no edit to any file but the plan below." % (
+            " (%s)" % stack_dir if stack_dir else "", SKILLS / "stack-init" / "SKILL.md"),
+        "Then reply with Flow's plan, short and in plain words for someone who knows the app but not how Flow tests it: "
+        "what is missing (a service the stack does not run, a cluster, a login, data, a switched-off feature); what "
+        "Flow would add or run for this change only (a container for the missing service beside this change's copy of "
+        "the app, a local Kubernetes cluster in Docker with kind or k3d, a stand-in for an outside service, seed "
+        "data, a feature flag switched on in the running app, a test account it makes itself in the running app); "
+        "what it needs from the user, if anything; and whether it can be done here at all. When what is missing is "
+        "another repository's service that cannot run here, or something only a real provider does, say so plainly "
+        "and offer what is possible (a stand-in that covers part of it, and what that leaves unchecked). End by "
+        "saying they can talk it through, or say go ahead and Flow sets it up and runs the test again.",
+        "Every turn, write the plan as it stands then to %s: {\"feasible\": \"yes\" | \"partly\" | \"no\", "
+        "\"summary\": \"<one line: what Flow would set up>\", \"missing\": \"<one line>\", \"steps\": [\"<each thing "
+        "Flow would do>\"], \"needs\": [\"<what it needs from the user>\"]}. It is the only file you may write. You "
+        "are Flow: never name the AI underneath." % (folder / "plan.json")] if x)
+
+
+def step_go_rules(t, sid, folder):
+    """What a setup for one blocked test may do, once the person said go ahead."""
+    fu = unblock_lib()
+    mine, label = fu.prefix(t.dir.name), "%s=%s" % (fu.LABEL, t.dir.name)
+    stack_dir = stack_location(slot_worktree(t) or t.worktree)[0]
+    project = t.env().get("FLOW_SLOT_PROJECT")
+    return "\n\n".join([
+        "The user said go ahead: set up what the test %s lacks now, by yourself, then stop. Flow runs the test again "
+        "when you finish. These limits are hard:" % sid,
+        "\n".join([
+            "- This change only. Work against this change's own copy of the app%s and what you start yourself. Name "
+            "every container you start %s-<what it is> and label it %s (`docker run -d --name %s-payments-worker "
+            "--label %s ...`); to reach the app's services, connect it to the slot's network. A local Kubernetes "
+            "cluster is kind or k3d in Docker, named %s or %s-<what>, with its kubeconfig at %s (`kind create cluster "
+            "--name %s --kubeconfig %s`; k3d with --kubeconfig-update-default=false), and every kubectl or helm call "
+            "names it (--kubeconfig %s)." % (
+                " (its slot, compose project %s)" % project if project else "", mine, label, mine, label, mine, mine,
+                folder / "kubeconfig", mine, folder / "kubeconfig", folder / "kubeconfig"),
+            "- Never change the user's own machine beyond those containers and clusters: not ~/.kube/config, no global "
+            "install, no shell profile, no system service. Never touch production or anything shared: a real cloud "
+            "account, a shared database, another slot, the repository's main stack.",
+            "- Never read, look for or ask for a secret Flow does not already have. A key only the user has stays "
+            "theirs to give (Give Flow a login, on the test).",
+            "- Never edit the change's code or commit anything, and never change the repository's stack profile%s: "
+            "`flow stack env set NAME=value` and `flow stack restart` (from the worktree) change this slot only, and "
+            "are how the app learns where what you started is." % (" (%s)" % stack_dir if stack_dir else ""),
+            "- Write files only in %s: compose files, configs, seed scripts and notes for this setup." % folder,
+            "- Say each step in a short line of plain words as you start it (\"Starting a payments-worker container "
+            "beside the app\"), so the user sees it happen."]),
+        "When you finish, write %s: {\"ready\": true | false, \"summary\": \"<one line: what is set up now>\", "
+        "\"why\": \"<one line, when not ready: what stopped it>\", \"undo\": \"<one line: what removes it>\", "
+        "\"remember\": \"<one line>\" or null}. `ready` is true only when what the test lacked is there now and "
+        "answers. When it could not be done, say what happened plainly; the user's other ways (giving Flow what it "
+        "asked for, checking it by hand) stay." % (folder / "setup.json"),
+        "When the repository needs this every time (a service its app always talks to, not something only this test "
+        "needs), propose keeping it: write the repository's stack profile as it would be with it, only the files that "
+        "change, under %s (the same paths as in the profile's folder; stack.json in full), and say what in "
+        "`remember`. The user confirms it in the app; never write the profile's folder yourself." % (folder / "profile"),
+        "Then reply in a few short lines: what you set up and that Flow is testing it again now, or what stopped it."])
+
+
+def step_note(stream, t, key, sid, state, message, **step):
+    """One of a setup's lines in its chat (a `step_setup` note), and the turn's result with its state."""
+    stream.flow("step_setup", state=state, scenario=sid, message=message,
+                **({"result": step["result"]} if step.get("result") else {}))
+    stream.flow("result", thread=key, step=dict({"phase": state, "scenario": sid}, **step))
+
+
+SETUP_RESULT = {"pass": "it passed", "fail": "it failed; Evidence has what it saw",
+                "needs-you": "it still couldn't finish by itself", "untestable": "it still couldn't run"}
+
+
+def step_go(t, key, sid, sc, info, first, words, attached, stream, folder):
+    """The person's go ahead: refused plainly when Flow may not run the code, the test no longer waits, or something
+    else is working on the change; else the setup turn, then that one test again."""
+    fu, fs = unblock_lib(), scenarios_lib()
+    trust = code_trust(t)
+    holder = lock_holder(t)
+    setting = lock_holder(t, "unblock")
+    why = ("%s Run their code on the card to allow it; until then Flow sets nothing up for it." % trust["why"]
+           if not trust["allowed"] else
+           "%s isn't waiting on you any more, so there is nothing to set up." % sid if not your_step(sc) else
+           "Flow is busy with this change (`flow %s`), and setting up now could disturb it. Say go ahead again once it "
+           "finishes." % holder["command"] if holder and holder["pid"] != str(os.getpid()) else
+           "Flow is already setting up another test on this change. Say go ahead again once it finishes."
+           if setting and setting["pid"] != str(os.getpid()) else None)
+    if why:
+        stream.flow("turn_start", first=first, text=words)
+        stream.flow("turn_end", code=0)
+        step_note(stream, t, key, sid, "refused", why, why=why)
+        return 0
+    acquire_lock(t, "unblock")
+    for name in ("setup.json",):
+        if (folder / name).exists():
+            (folder / name).unlink()
+    stream.flow("step_setup", state="setting-up", scenario=sid,
+                message="Setting it up for this change only…")
+    try:
+        if slot_worktree(t):
+            with contextlib.redirect_stdout(sys.stderr):
+                ensure_slot(t, reset=False, start=True)
+    except FlowError as e:
+        why = "this change's app didn't start (%s)" % str(e).strip().splitlines()[0]
+        step_note(stream, t, key, sid, "failed", "Flow couldn't set it up: %s. You can still give Flow what it asks "
+                  "for, or check it yourself." % why, why=why)
+        return 1
+    opening = step_thread_prompt(t, sid, sc, folder) + "\n\n" + PLAIN_WORDS if first else ""
+    prompt = "\n\n".join(x for x in [opening, step_go_rules(t, sid, folder), "The user: " + (words or ATTACHED_ONLY)] if x)
+    env = dict(t.env(), FLOW_EDIT_ONLY=str(folder), FLOW_UNBLOCK=fu.prefix(t.dir.name))
+    before = t.diff_hash(fresh=True)
+    code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
+                    label="thread-step-%s" % sid, attachments=attached, env=env)
+    setup = fu.read_setup(t.dir, sid)
+    why = ("the setup stopped before it finished" if code != 0 else
+           "it changed the change's own code, which a setup may not do, so nothing was tested"
+           if t.diff_hash(fresh=True) != before else
+           "it didn't say what it set up" if not setup else
+           (setup["why"] or "what the test lacked still isn't there") if not setup["ready"] else None)
+    if why:
+        emit(t, "notice", message="Flow couldn't set up what %s (%s) needed: %s." % (sid, sc.get("name") or sid, why))
+        step_note(stream, t, key, sid, "failed", "Flow couldn't set it up: %s. You can still give Flow what it asks "
+                  "for, or check it yourself." % why.rstrip("."), why=why, summary=(setup or {}).get("summary"))
+        return 0 if code == 0 else 1
+    summary = setup["summary"] or "what the test lacked"
+    fs.unblock(t.dir, sid, fs.SETUP, summary=summary)
+    stream.flow("step_setup", state="testing", scenario=sid, message="Set up: %s. Testing it again…" % summary.rstrip("."))
+    # The rerun is the card's own (`flow test --only`), under its own lock, its output in a log of its own.
+    log = log_path(t, "thread-step-%s-test" % sid)
+    with open(str(log), "w") as out:
+        r = subprocess.run([sys.executable, str(ROOT / "bin" / "flow"), "test", "--only", sid], cwd=str(t.worktree),
+                           stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+    remember = fu.proposal(t.dir, sid)
+    if r.returncode != 0:
+        tail = [l for l in log.read_text(errors="replace").splitlines() if l.strip()]
+        why = (tail[-1] if tail else "the test run stopped").replace("flow: ", "", 1)[:300]
+        emit(t, "notice", message="Flow set up what %s needed, but couldn't test it again: %s" % (sid, why))
+        step_note(stream, t, key, sid, "set-up", "Set up, but Flow couldn't test it again: %s Try again on the test "
+                  "runs it." % why, why=why, summary=summary, remember=remember)
+        return 0
+    try:
+        result = step_scenario(t, sid).get("result")
+    except FlowError:
+        result = None
+    said = SETUP_RESULT.get(result, "see Evidence")
+    emit(t, "notice", message="Flow set up what %s (%s) needed and tested it again: %s." % (sid, sc.get("name") or sid,
+                                                                                         said))
+    step_note(stream, t, key, sid, "tested", "Tested it again: %s." % said, result=result, summary=summary,
+              remember=remember)
+    return 0
+
+
+def step_thread(t, args):
+    """`flow thread step:<id> [--turn --message ... [--go]]`: a blocked test's own chat (see above)."""
+    fu = unblock_lib()
+    sid = fu.scenario_of(args.key)
+    path = thread_file(t, args.key)
+    info = json.loads(path.read_text()) if path.exists() else None
+    if not args.turn:
+        print(json.dumps({"key": args.key, "thread": info, "transcript": str(t.p(CONVERSATIONS) / (
+            "thread-%s.jsonl" % info["session_id"])) if info else None, "plan": fu.read_plan(t.dir, sid),
+            "setup": fu.read_setup(t.dir, sid), "remember": fu.proposal(t.dir, sid)}))
+        return 0
+    global HEADLESS_SESSIONS
+    HEADLESS_SESSIONS = True
+    words = app_message(args)
+    attached = turn_attachments(t, args)
+    if not words and not attached:
+        raise FlowError("a thread turn needs a message (--message)")
+    sc = step_scenario(t, sid)
+    acquire_lock(t, "thread-" + path.stem)
+    first = not info or args.new
+    go = bool(getattr(args, "go", False)) or (not first and fu.go_ahead(words))
+    if first:
+        info = {"key": args.key, "session_id": str(uuid.uuid4()), "created": now()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(info, indent=1) + "\n")
+    folder = fu.folder(t.dir, sid)
+    folder.mkdir(parents=True, exist_ok=True)
+    stream = TurnStream(t, "thread", info["session_id"])
+    if go:
+        code = step_go(t, args.key, sid, sc, info, first, words, attached, stream, folder)
+    else:
+        prompt = step_thread_prompt(t, sid, sc, folder) + "\n\n" + PLAIN_WORDS + "\n\nThe user: " + (
+            words or ATTACHED_ONLY) if first else (words or ATTACHED_ONLY)
+        code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
+                        label="thread-step-%s" % sid, extra=CHAT_FILES_ONLY, attachments=attached,
+                        env=dict(t.env(), FLOW_EDIT_ONLY=str(folder)))
+        code = 0 if code == 0 else 1
+        stream.flow("result", thread=args.key, step={"phase": "planned", "scenario": sid, "waiting": your_step(sc),
+                                                     "plan": fu.read_plan(t.dir, sid),
+                                                     "remember": fu.proposal(t.dir, sid)})
+    info.update({"updated": now(), "turns": info.get("turns", 0) + 1})
+    path.write_text(json.dumps(info, indent=1) + "\n")
+    return code
+
+
+def remember_setup_cmd(t, args):
+    """`flow test --remember ID`: keeps for the repository what Flow set up by itself so ID could run (its proposed
+    stack profile change, lib/flowunblock.py remember), as the person confirmed in the test's chat."""
+    if not (t and t.state):
+        raise FlowError("there is no task on this branch")
+    fu = unblock_lib()
+    stack_dir = stack_location(slot_worktree(t) or t.worktree)[0]
+    try:
+        out = fu.remember(t.dir, args.remember, stack_dir)
+    except fu.UnblockError as e:
+        raise FlowError(str(e))
+    out["stack"] = str(stack_dir)
+    emit(t, "notice", message="Kept what Flow set up for %s in the repository's stack profile (%s)." % (
+        args.remember, ", ".join(out["files"])))
+    if args.json:
+        print(json.dumps({"remembered": out}))
+    else:
+        print("Kept in %s: %s. The files it replaced are in %s." % (stack_dir, ", ".join(out["files"]), out["backup"]))
+    return 0
+
+
 def cmd_thread(t, args):
     t.require()
+    if unblock_lib().scenario_of(args.key):
+        return step_thread(t, args)
     item = walkthrough_item(t, args.key) if items().is_item_key(args.key) else None
     entity = None if item else record_entity(t, args.key)
     passage = not item and not entity and bool(PASSAGE_KEY.match(args.key))
@@ -7677,6 +7967,7 @@ def cmd_thread(t, args):
     before = t.diff_hash(fresh=True)
     opening = item_thread_prompt(t, item) if item else record_thread_prompt(t, *entity) if entity \
         else passage_thread_prompt(t) if passage else review_thread_prompt(t, *review) if review else thread_prompt(t, f)
+    opening += "\n\n" + PLAIN_WORDS
     prompt = opening + "\n\nThe user: " + (words or ATTACHED_ONLY) if first else (words or ATTACHED_ONLY)
     code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
                     label="thread-%s" % path.stem, extra=["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit"],
@@ -11603,6 +11894,14 @@ def run_test(t, hand_off=False, only=None, anew=False):
         since = None if same_code else time.time()
         PROGRESS.count_from = lambda step: (scenarios_lib().counted(progress, expected, since)
                                             if step == "test" else None)
+        # And what it is doing: each scenario by name with its result so far, and the one it is trying now.
+        try:
+            named = test_expected_named(t, expected)
+        except Exception:  # noqa: BLE001 - as above
+            named = [(i, None) for i in expected]
+        PROGRESS.detail_from = lambda step: (scenarios_lib().tried(progress, named, since,
+                                                                   running=t.stage("test").get("status") == "running")
+                                             if step == "test" else None)
     extra = ["- Mode: test", intent, regression, resume, "- Write test-report.md to: %s" % out]
     if suites:
         extra += suite_lines(t, suites)
@@ -12166,8 +12465,11 @@ def finding_kind(f):
 
 
 def finding_key(f):
-    """Names one finding across review rounds, which reuse IDs: a decision on IMP-1 must not settle a later IMP-1."""
-    return "%s@%s" % (f["id"], short_hash(json.dumps([f.get("review"), f.get("file"), f.get("title")]).encode())[:6])
+    """Names one finding across review rounds, which reuse IDs: a decision on IMP-1 must not settle a later IMP-1.
+    Made from the title the review wrote (`review_title`, once the confirmation gave it a new one, headline_fields),
+    so a decision stays on its finding whatever title it shows."""
+    title = f.get("review_title") or f.get("title")
+    return "%s@%s" % (f["id"], short_hash(json.dumps([f.get("review"), f.get("file"), title]).encode())[:6])
 
 
 def report_findings(t, current=True):
@@ -12355,6 +12657,38 @@ def behaviour_fields(f, check):
     return {"question": question, "failure_scenario": scenario}
 
 
+QUESTION_START = re.compile(r"^(?:is|are|was|were|does|do|did|should|shall|can|could|will|would|may|might|must|has|"
+                            r"have|had|why|how|what|which|who|when|where)\b", re.I)
+# "Is it intended that X?": the question a behaviour change to confirm used to be titled with, put as "X: intended?".
+INTENDED_QUESTION = re.compile(r"^(?:is|was)\s+(?:it|this)\s+(?:intended|expected|deliberate|on purpose|ok|okay|fine|"
+                               r"acceptable)\s+(?:that\s+)?(.+?)[\s?.]*$", re.I)
+
+
+def asks(text):
+    """Whether a finding's title or line is put as a question ("Is it intended that ...?", "Should the list ...?")
+    rather than a statement. A statement ending in a short check ("...: intended?") is a statement."""
+    text = (text or "").strip()
+    return bool(QUESTION_START.match(text)) or (text.endswith("?") and not re.search(r":\s*[\w ]{1,24}\?$", text))
+
+
+def headline_fields(f, check):
+    """The title a person reads: the short form of the line they read first when they open the finding (its failure
+    scenario), so the two make one point in one shape. The confirmation's `title` when it gave one, else the review's;
+    either only when it does not ask a question the line states. Failing both, a review's "Is it intended that X?"
+    becomes "X: intended?", and anything else the line's first sentence. The review's own title stays in
+    `review_title`, which the finding's key is made from (finding_key). Empty when the review's title stands."""
+    review = (f.get("title") or "").strip()
+    given = check.get("title").strip() if isinstance(check.get("title"), str) else ""
+    scenario = behaviour_fields(f, check)["failure_scenario"]
+    fits = lambda title: bool(title) and not (scenario and asks(title) and not asks(scenario))
+    title = next((x for x in (given, review) if fits(x)), None)
+    if title is None:
+        m = INTENDED_QUESTION.match(review)
+        title = m.group(1)[:1].upper() + m.group(1)[1:] + ": intended?" if m else \
+            re.split(r"(?<=[.!?])\s+", scenario)[0].rstrip(".") if scenario else review
+    return {} if title == review else {"title": title, "review_title": f.get("review_title") or review}
+
+
 def confirmation_checks(path, candidates):
     checks = last_json(path).get("checks")
     if not isinstance(checks, list):
@@ -12407,6 +12741,43 @@ def collect_findings(t):
     return review_findings(t, confirmed_findings(t))
 
 
+REPEAT_STOP = {"that", "this", "with", "from", "when", "what", "which", "their", "there", "they", "them", "have",
+               "into", "than", "then", "only", "also", "does", "each", "every", "more", "some", "same", "will",
+               "would", "could", "should", "your", "about", "after", "before", "while", "where", "other", "still",
+               "even", "just", "like", "user", "users", "code", "change", "changes", "instead", "because", "being"}
+
+
+def possible_repeats(candidates):
+    """Groups of candidate IDs that may state one problem, for the confirmation to settle (the skill's "Folding
+    repeats"): ones in the same file a few lines apart, or anywhere with titles or fixes that share most of their
+    words. Only a hint for the agent, which decides; it never merges anything by itself."""
+    def words(text):
+        found = {re.sub(r"(?:ing|ed|es|s)$", "", w) or w for w in re.findall(r"[a-z][a-z0-9]+", (text or "").lower())
+                 if len(w) >= 4 and w not in REPEAT_STOP}
+        return found
+    close = lambda a, b: len(a) >= 3 and len(b) >= 3 and len(a & b) / len(a | b) >= 0.45
+    near = lambda a, b: a.get("file") and a.get("file") == b.get("file") and isinstance(a.get("line"), int) \
+        and isinstance(b.get("line"), int) and abs(a["line"] - b["line"]) <= 5
+    group = {f["id"]: {f["id"]} for f in candidates}
+    for i, a in enumerate(candidates):
+        for b in candidates[i + 1:]:
+            if group[a["id"]] is group[b["id"]]:
+                continue
+            if near(a, b) or close(words(a.get("title")), words(b.get("title"))) \
+                    or close(words(a.get("fix")), words(b.get("fix"))):
+                joined = group[a["id"]] | group[b["id"]]
+                for fid in joined:
+                    group[fid] = joined
+    order = {f["id"]: n for n, f in enumerate(candidates)}
+    seen, out = set(), []
+    for f in candidates:
+        members = group[f["id"]]
+        if len(members) > 1 and f["id"] not in seen:
+            seen |= members
+            out.append(sorted(members, key=order.get))
+    return out
+
+
 def confirmed_findings(t):
     candidates = collect_candidates(t)
     if not candidates:
@@ -12457,6 +12828,11 @@ def confirmed_findings(t):
             body += ("\n\nThe candidates come from a review of fixes to the user's own change, so the skill's "
                      "\"Findings about fixes\" section applies: give a `raise_on_fix` to each `valid` candidate that "
                      "shows one of its three cases. flow lists every other candidate for the user instead of fixing it.")
+        repeats = possible_repeats(candidates)
+        if repeats:
+            body += ("\n\nThese candidates sit close together or share most of their words, so settle each group "
+                     "under \"Folding repeats\" (a group may hold one problem, several, or none): %s."
+                     % "; ".join(", ".join(g) for g in repeats))
         retry_source = t.pending / ("confirmation-%s-retry.json" % token)
         retry_out = t.pending / ("confirmation-%s-retry.md" % token)
         try:
@@ -12473,8 +12849,8 @@ def confirmed_findings(t):
                       % (len(missing), len(candidates), ", ".join(f["id"] for f in missing)))
                 retry_source.write_text(json.dumps(missing))
                 retry_body = body.replace(str(source), str(retry_source), 1) + (
-                    "\n\nAn earlier check already covered every other candidate; check only the ones in %s."
-                    % retry_source)
+                    "\n\nAn earlier check already covered every other candidate; check only the ones in %s. A "
+                    "`same_as` may still name one of the others, in %s." % (retry_source, source))
                 proc, log = claude_exec(t, "confirm-findings-retry",
                                         unattended_prompt(t, "confirm-findings", retry_body), retry_out,
                                         reads_only=True)
@@ -12499,7 +12875,8 @@ def confirmed_findings(t):
     checks = confirmation_checks(cache, candidates)
     shown = [dict(f, confirmation_verdict=checks[f["id"]]["verdict"], confirmation_evidence=checks[f["id"]]["evidence"],
                   confirmation_kind=checks[f["id"]].get("kind"), confirmation_origin=checks[f["id"]].get("origin"),
-                  **likelihood_fields(checks[f["id"]]), **behaviour_fields(f, checks[f["id"]]))
+                  **likelihood_fields(checks[f["id"]]), **behaviour_fields(f, checks[f["id"]]),
+                  **headline_fields(f, checks[f["id"]]))
              for f in candidates if checks[f["id"]]["verdict"] != "not valid"]
     if checked_now:
         findings_writing_pass(t, cache, shown)
@@ -12574,7 +12951,11 @@ def fold_findings(findings, checks, fixes=False):
     naming one of RAISE_ON_FIX: a missing answer folds rather than raises, since that bar is what lets the loop end. An
     `unsure` one stays raised. Returns (shown, folded); each folded finding says why in `folded`. A `same_as` that
     points at a finding that is itself folded, disproved, or missing is ignored, so a bad pointer only shows a
-    duplicate, never hides a finding."""
+    duplicate, never hides a finding. Repeats go under the end of their chain of `same_as` (one that points at another
+    repeat still joins the group), and a loop of them under its most severe member. The finding a group goes under
+    takes the highest severity and the kind that asks the most of the user, lists each repeat with its review and,
+    when elsewhere, its place in `also_found_by`, and keeps them in `merged` ({id, key, review, title, file, line}),
+    so decisions made on a repeat carry over to it (carry_decisions)."""
     def note(fid, field):
         value = (checks.get(fid) or {}).get(field)
         return value.strip() if isinstance(value, str) and value.strip() else None
@@ -12587,10 +12968,21 @@ def fold_findings(findings, checks, fixes=False):
     raised = {fid for fid in ids if fid not in not_worth and note(fid, "already_raised")}
     decided = {fid for fid in ids if fid not in not_worth | raised and note(fid, "already_decided")}
     set_aside = raised | not_worth | decided
-    roots = {fid for fid in ids if fid not in set_aside and note(fid, "same_as") not in ids - set_aside - {fid}}
+    live = ids - set_aside
+    order = {f["id"]: (not valid(f["id"]), SEVERITY_ORDER.get(f.get("severity"), 3), n) for n, f in enumerate(findings)}
+
+    def lead(fid):
+        path = [fid]
+        while note(path[-1], "same_as") in live - {path[-1]}:
+            nxt = note(path[-1], "same_as")
+            if nxt in path:
+                return min(path[path.index(nxt):], key=order.get)
+            path.append(nxt)
+        return path[-1]
+    roots = {fid: lead(fid) for fid in live}
     shown, folded, merged = [], [], {}
     for f in findings:
-        target = note(f["id"], "same_as")
+        target = roots.get(f["id"])
         if f["id"] in not_worth:
             folded.append(dict(f, folded="not worth raising: %s" % (
                 note(f["id"], "not_worth_raising") or "the fixes work, break nothing that worked, and harm no "
@@ -12599,7 +12991,7 @@ def fold_findings(findings, checks, fixes=False):
             folded.append(dict(f, folded="already raised in the PR: %s" % note(f["id"], "already_raised")))
         elif f["id"] in decided:
             folded.append(dict(f, folded="decided in an earlier round: %s" % note(f["id"], "already_decided")))
-        elif f["id"] not in roots and target in roots:
+        elif target != f["id"]:
             folded.append(dict(f, folded="same problem as %s" % target))
             merged.setdefault(target, []).append(f)
         else:
@@ -12609,9 +13001,38 @@ def fold_findings(findings, checks, fixes=False):
         dups = merged.get(f["id"])
         if dups:
             worst = min([f] + dups, key=lambda x: SEVERITY_ORDER.get(x["severity"], 3))["severity"]
-            f = dict(f, severity=worst, also_found_by=["%s (%s)" % (d["id"], d["review"]) for d in dups])
+            kinds = [x.get("confirmation_kind") for x in [f] + dups if x.get("confirmation_kind") in FINDING_KINDS]
+            at = lambda x: "%s:%s" % (x["file"], x["line"]) if x.get("line") else x.get("file")
+            elsewhere = lambda x: x.get("file") and (x.get("file"), x.get("line")) != (f.get("file"), f.get("line"))
+            f = dict(f, severity=worst, also_found_by=["%s (%s%s)" % (d["id"], d["review"], ", " + at(d) if elsewhere(d)
+                                                                      else "") for d in dups],
+                     merged=[{"id": d["id"], "key": finding_key(d), "review": d.get("review"), "title": d.get("title"),
+                              "file": d.get("file"), "line": d.get("line")} for d in dups],
+                     **({"confirmation_kind": min(kinds, key=FINDING_KINDS.index)} if kinds else {}))
         out.append(f)
     return out, folded
+
+
+def carry_decisions(decisions, findings):
+    """Triage decisions (by finding ID) with each one made on a finding a later confirmation merged under another
+    (fold_findings `merged`) moved onto that one, so no decision is lost when repeats are merged. The finding's own
+    decision wins; of several made on its repeats, the last recorded. A moved one names where it was made in
+    `carried_from`."""
+    lead = {m["id"]: f["id"] for f in findings for m in f.get("merged") or []}
+    own = {d.get("id") for d in decisions if isinstance(d, dict) and d.get("id") not in lead}
+    kept, carried = [], {}
+    for d in decisions:
+        to = lead.get(d.get("id")) if isinstance(d, dict) else None
+        if to is None:
+            kept.append(d)
+        elif to not in own:
+            carried[to] = dict(d, id=to, carried_from=d["id"])
+    return kept + list(carried.values())
+
+
+def merged_ids(f):
+    """A finding's ID and those of the repeats merged under it."""
+    return {f["id"]} | {m["id"] for m in f.get("merged") or []}
 
 
 def folded_findings(t):
@@ -12858,7 +13279,8 @@ def cached_findings(t):
                         confirmation_evidence=check["evidence"] if check else "Not checked against the code yet.",
                         confirmation_kind=check.get("kind") if check else None,
                         confirmation_origin=check.get("origin") if check else None,
-                        **(likelihood_fields(check) if check else {}), **behaviour_fields(f, check or {})))
+                        **(likelihood_fields(check) if check else {}), **behaviour_fields(f, check or {}),
+                        **headline_fields(f, check or {})))
     if checks:
         out = with_wording(out, cache)
     return review_findings(t, fold_findings(out, checks)[0])
@@ -12889,22 +13311,25 @@ def open_findings(t, include_decided=False):
     """Findings on the user's own change that nothing has settled: current ones the review-fix loop did not decide,
     ones from reviews of older code, the same from a `flow review` of this branch, and what `flow merge-check` found
     in merges from the base branch. A finding is settled by a
-    `flow discuss` point naming its key or, for the current reviews, a decision in a current walk."""
+    `flow discuss` point naming its key or, for the current reviews, a decision in a current walk; a merged
+    finding also by one made on any of its repeats (fold_findings `merged`), before they were merged."""
     decided = {p.get("finding") for p in notes_json(t.p("discuss-notes.md"), "points") if p.get("finding")
                and not pending_change(p)}
     walked = {d.get("id") for d in notes_json(t.p("walkthrough-notes.md"), "decisions")} if fresh(t, "walk") else set()
     settled = autofix_settled(t)
     review = own_review_task(t)
-    out = []
+    out, repeats = [], {}
     for prefix, task in [("", t)] + ([("review:", review)] if review else []):
         for f in cached_findings(task):
-            if prefix or (f["id"] not in walked and f["id"] not in settled):
+            if prefix or not merged_ids(f) & (walked | settled):
                 out.append(dict(f, key=prefix + finding_key(f)))
+                repeats[out[-1]["key"]] = {prefix + m["key"] for m in f.get("merged") or []}
         out += [dict(f, key=prefix + finding_key(f)) for f in stale_findings(task)]
     out += [dict(f, key=finding_key(f)) for f in loop_deferred(t)
             if "R%d-%s" % (f["round"], f["id"]) not in walked and finding_key(f) not in walked]
     out += [dict(f, key="merge:" + finding_key(f)) for f in merge_findings(t)]
-    return out if include_decided else [f for f in out if f["key"] not in decided]
+    return out if include_decided else [f for f in out if f["key"] not in decided
+                                        and not repeats.get(f["key"], set()) & decided]
 
 
 def pending_change(point):
@@ -13439,6 +13864,15 @@ def test_expected(t, only):
         s["id"] for s in scenarios_lib().kept(t.dir)[0]]
 
 
+def test_expected_named(t, expected):
+    """[(id, name)] for a test pass's scenarios to report (test_expected): the plan's and the person's cases' names."""
+    names = {str(s.get("id")): s.get("name") for s in scenarios_lib().kept(t.dir)[0]}
+    if t.kind != "review" and t.p("plan.md").exists():
+        names.update({str(s.get("id")): s.get("name") for s in validate_plan(t.p("plan.md"))["test_scenarios"]
+                      if isinstance(s, dict)})
+    return [(i, names.get(str(i))) for i in expected]
+
+
 def added_test_lines(t, only, suites):
     """The test pass's lines for the cases the person added and kept (lib/flowscenarios.py)."""
     return scenarios_lib().prompt_lines(t.dir, only=only, suite=bool(suites))
@@ -13481,6 +13915,8 @@ def cmd_test(t, args):
         return added_cases_cmd(t, args)
     if getattr(args, "mark", None):
         return mark_step_cmd(t if t and t.state and t.kind == "build" else Task(kind="review"), args)
+    if getattr(args, "remember", None):
+        return remember_setup_cmd(t if t and t.state and t.kind == "build" else Task(kind="review"), args)
     if not (t and t.state and t.kind == "build"):
         t = Task(kind="review")
         t.init_review()
@@ -14160,8 +14596,10 @@ def status_snapshot(t):
            "walkthrough": walkthrough_view(t), "threads": thread_counts(t), "passages": thread_passages(t),
            # The card's other chats, open and closed (lib/flowchats.py), so the app needs no poll of its own.
            "chats": chats_lib().card_list(t.dir),
-           # What a running command is doing now, how far along and how long is left (lib/flowprogress.py).
-           "working": progress_lib().read(t.dir)}
+           # What a running command is doing now, how far along and how long is left (lib/flowprogress.py), and the
+           # comments' drafting on its own, as it runs beside the others.
+           "working": progress_lib().current(t.dir),
+           "drafting": progress_lib().read(t.dir, name=progress_lib().DRAFTING_FILE)}
     if review:
         return with_record(t, review_status(t, out, locks))
     plan = plan_view(t)
@@ -14931,7 +15369,7 @@ def review_status(t, out, locks):
     for f in findings:
         item = dict(compact_finding(f), key=finding_key(f), unsure=f.get("confirmation_verdict") == "unsure",
                     link=link(f.get("file"), f.get("line")))
-        for k in ("also_found_by", "scenarios", "scenario"):
+        for k in ("also_found_by", "merged", "scenarios", "scenario"):
             if f.get(k):
                 item[k] = f[k]
         shown.append(item)
@@ -14961,7 +15399,8 @@ def review_status(t, out, locks):
     except FlowError:
         tdata = {}
     tdecisions = [dict({k: d.get(k) for k in ("id", "decision", "note", "reason", "file", "line", "verdict")},
-                       key=keys.get(d.get("id"))) for d in tdata.get("decisions") or [] if isinstance(d, dict)]
+                       key=keys.get(d.get("id")))
+                  for d in carry_decisions([d for d in tdata.get("decisions") or [] if isinstance(d, dict)], findings)]
     decided = {d["id"] for d in tdecisions if d["decision"] in ("comment", "drop", "ask")}
     triage = {"groups": groups, "decisions": tdecisions, "started": notes.exists(),
               "complete": t.state["stages"].get("triage", {}).get("status") == "done" and fresh(t, "triage"),
@@ -15311,7 +15750,7 @@ def ops():
     return flowops
 
 
-KNOWN_SETTINGS = ("browser", "browser_ports", "browser_no_sandbox", "cdp_endpoint", "home_port", "ntfy_url",
+KNOWN_SETTINGS = ("browser", "browser_ports", "browser_no_sandbox", "cdp_endpoint", "home_port",
                   "stack_state_dir", "stack_cache_dir", "stack_port_offset", "cache_dir", "codex_model", "codex_effort",
                   "agents", "agent_tools", "gemini_model",
                   "fix_check_sessions", "fix_check_reviews", "doc_parallel", "sync_hosts")
@@ -16255,8 +16694,11 @@ def start_progress(t, command):
     def procs():
         return [{"label": i.get("label"), "start": i.get("start"), "end": i.get("end")} for i in list(PROC_INFO.values())]
 
+    # Drafting the comments runs beside the card's other commands (a test pass): its own file, so neither hides the other.
     PROGRESS = fp.Ticker(command, t.dir, t.logs, t.pending, stages, procs,
-                         emit=lambda ev: emit(t, "progress", **ev), repo=(t.state or {}).get("repo"))
+                         emit=lambda ev: emit(t, "progress", **ev), repo=(t.state or {}).get("repo"),
+                         name=fp.DRAFTING_FILE if command == "draft-comments" else fp.FILE,
+                         names={stage: spec["lane"]["name"] for stage, spec in CUSTOM_LANES.items()})
     return PROGRESS
 
 
@@ -18679,6 +19121,8 @@ def main():
     p.add_argument("key")
     p.add_argument("--turn", action="store_true")
     p.add_argument("--new", action="store_true")
+    # A blocked test's own chat (`step:<id>`, Let Flow set it up): this turn is the person's go ahead, whatever it says.
+    p.add_argument("--go", action="store_true")
     p.add_argument("--message")
     p.add_argument("--message-file")
     p.add_argument("--attach", action="append", metavar="FILE")
@@ -18822,6 +19266,9 @@ def main():
                                                                       "RESULT is pass (it worked) or fail (it didn't), "
                                                                       "or skip: it can't be proven right now")
     p.add_argument("--saw", metavar="TEXT", help="with --mark: what you saw, in a line")
+    p.add_argument("--remember", metavar="ID", help="keep for the repository what Flow set up by itself so scenario ID "
+                                                    "could run (Let Flow set it up): its proposed change to the stack "
+                                                    "profile, so the next card's tests do not block on the same thing")
     p.add_argument("--add-file", help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("status", help="show stage status and the next step")

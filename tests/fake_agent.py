@@ -4,7 +4,7 @@ Each fake writes valid output files where flow's prompt says to, and counts its 
 $FAKE_COUNTER_DIR. FAKE_SLEEP delays each agent; FAKE_GATE_FAILS fails the gate N times; FAKE_T2=fail
 fails a test scenario; FAKE_FINISH_EDITS=1 makes the finish agent edit code; FAKE_WALK_PARTIAL=1 leaves a walk unfinished;
 FAKE_WALK_SLEEP keeps the walk open (with FAKE_WALK_UNTIL_BRIEFS=<n>, until flow has kept n prepared chapters, at most that long); FAKE_UI_PARTIAL=1 leaves one UI shot unjudged; FAKE_GAP=<skill> makes one skill review leave the last
-manifest file out of files_reviewed on its first run (on every run with FAKE_GAP_STICKY=1); FAKE_SLOW=<skill> with FAKE_SLOW_SECS makes one skill review slow (with FAKE_SLOW_UNTIL=<file>, until that file exists); FAKE_BARRIER=<n> holds each skill review until n are running and counts barrier-met or barrier-missed; FAKE_PR_BRANCH names the branch
+manifest file out of files_reviewed on its first run (on every run with FAKE_GAP_STICKY=1); FAKE_SLOW=<skill> with FAKE_SLOW_SECS makes one skill review slow (with FAKE_SLOW_UNTIL=<file>, until that file exists; FAKE_SLOW=test holds the test pass so); FAKE_BARRIER=<n> holds each skill review until n are running and counts barrier-met or barrier-missed; FAKE_PR_BRANCH names the branch
 that has a PR, FAKE_PR_AUTHOR its author, and FAKE_THREADS a JSON file of review threads for `gh api graphql`;
 FAKE_ADDRESS_PARTIAL=1 decides only the first thread in an address session (=check: only in a fixes check's session); FAKE_AUTOFIX=none makes the
 review-fix agent reject every finding without changing code, FAKE_AUTOFIX=bad leaves one finding undecided, and
@@ -528,7 +528,7 @@ def fake_turn():
         kind = ("chat" if opening.startswith("Another chat on this change")
                 else "repochat" if opening.startswith(("Repository chat:", "Chat: the user opened a chat"))
                 else "plan" if "plan-task/SKILL.md" in prompt
-                else "thread" if "Finding thread" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt
+                else "thread" if "Finding thread" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt or "Step thread" in prompt
                 else "discuss" if "discuss-change/SKILL.md" in prompt or opening.startswith("The review's main chat")
                 else "stack" if "stack-init/SKILL.md" in prompt
                 else "other")
@@ -596,6 +596,33 @@ def fake_turn():
             progress("Where is the env file?", "--ask")
     if kind == "thread" and os.environ.get("FAKE_THREAD_EDIT"):
         open("calc.js", "a").write("thread edit\n")
+    # A blocked test's own chat (Let Flow set it up): a turn writes Flow's plan; the go ahead "sets it up" (a marker in
+    # its folder) and says how it went (FAKE_SETUP=fail: not ready; =edit: it edits the change's code too), and may
+    # propose keeping it for the repository (FAKE_SETUP_REMEMBER=1).
+    plan_at = re.search(r"write the plan as it stands then to (\S+?/plan\.json)", prompt)
+    if kind == "thread" and plan_at:
+        json.dump({"feasible": "yes", "summary": "A payments-worker container beside the app", "missing":
+                   "The stack runs no payments-worker", "steps": ["Start payments-worker", "Point the app at it"],
+                   "needs": []}, open(plan_at.group(1), "w"))
+    setup_at = re.search(r"When you finish, write (\S+?/setup\.json)", prompt)
+    if kind == "thread" and setup_at:
+        folder = os.path.dirname(setup_at.group(1))
+        open(os.path.join(C, "setup-turn-env"), "w").write(json.dumps(
+            {k: os.environ.get(k) for k in ("FLOW_UNBLOCK", "FLOW_EDIT_ONLY", "FLOW_TASK_DIR")}))
+        open(os.path.join(folder, "payments-worker.started"), "w").write("set up\n")
+        how = os.environ.get("FAKE_SETUP", "ready")
+        if how == "edit":
+            open("calc.js", "a").write("setup edit\n")
+        if os.environ.get("FAKE_SETUP_REMEMBER"):
+            os.makedirs(os.path.join(folder, "profile"), exist_ok=True)
+            json.dump({"web_port_base": 8100, "services_added": ["payments-worker"]},
+                      open(os.path.join(folder, "profile", "stack.json"), "w"))
+        json.dump({"ready": how != "fail", "summary": "payments-worker runs beside the app",
+                   "why": "the payments-worker image would not start" if how == "fail" else None,
+                   "undo": "docker rm -f the payments-worker container",
+                   "remember": "Run payments-worker in every slot" if os.environ.get("FAKE_SETUP_REMEMBER") else None},
+                  open(setup_at.group(1), "w"))
+        reply += " Set up payments-worker."
     if kind in ("chat", "repochat"):
         open(os.path.join(C, "%s-turn-cwd" % kind), "w").write(json.dumps(
             dict({k: os.environ.get(k) for k in ("FLOW_WORKTREE", "FLOW_TASK_DIR", "FLOW_EDIT_ONLY")}, cwd=os.getcwd())))
@@ -987,6 +1014,11 @@ def fake_claude():
         return
     if "- Mode: test" in prompt:
         bump("test")
+        if os.environ.get("FAKE_SLOW") == "test" and os.environ.get("FAKE_SLOW_UNTIL"):
+            # The test pass held running until the test says so, FAKE_SLOW_SECS at most.
+            deadline = time.time() + float(os.environ.get("FAKE_SLOW_SECS", "120"))
+            while not os.path.exists(os.environ["FAKE_SLOW_UNTIL"]) and time.time() < deadline:
+                time.sleep(0.1)
         open(os.path.join(C, "test-last-prompt"), "w").write(prompt)
         open(os.path.join(C, "test-last-args"), "w").write(" ".join(args[:-1]))
         suite = re.search(r"flow copied the worktree as it is now \(without \.git\) to (\S+): install", prompt)

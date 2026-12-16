@@ -1,13 +1,13 @@
 // The first screen's top half and its second layer (design.md section 18): what the change is in one sentence and
 // where it reaches, then what it does, one line per behaviour with one status, each opening in place to everything
-// about it: its before and now, who it affects, what proves it, and its facets under small tags (Screens, States,
-// Wording …). The walkthrough's rules, contracts and cases for existing users are folded into the rows they belong to
+// about it: its before and now, what proves it (the Evidence tab's proof, in place: its status chip opens it there),
+// who it affects, and its facets under small tags (Screens, States, Wording …). The walkthrough's rules, contracts and cases for existing users are folded into the rows they belong to
 // (shared/fold.ts); none is a section of its own (2026-12-14).
 import { ArrowUpRight, ChevronRight } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { behaviourRef, type BehaviourModel, type BehaviourRef, type ContractCard, type Criterion, type Facet } from '../../../../shared/behaviour'
 import { displayText, plainText } from '../../../../shared/display'
-import { foldPrint, foldWords, rowKey, UNCONFIRMED_NOTE, type Folded, type RowFold } from '../../../../shared/fold'
+import { rowKey, UNCONFIRMED_NOTE, type Folded, type RowFold } from '../../../../shared/fold'
 import { behaviourFor, evidenceFor, evidenceState, type CardRecord, type EvidenceKind, type RecBehaviour, type RecEvidence } from '../../../../shared/record'
 import { Badge, type Tone } from '../../ui/badge'
 import { cn } from '../../ui/cn'
@@ -18,13 +18,15 @@ import { Inline, Md } from './Md'
 import { Mermaid } from './Mermaid'
 import { KindBadge, Outputs, PermissionTable, Proof, ScreenStrip, TestMedia } from './Parts'
 import { Exchanges } from '../Exchange'
-import { setFocus, usePublished } from '../record/store'
+import { jumpTo, peekJump, useJumpReturn, usePublished } from '../record/store'
+import { InlineEvidence, inlineProof } from '../record/InlineEvidence'
+import { behaviourReadItems, rowEvidence } from '../../../../shared/evidence'
 import { VideoTile } from '../Media'
 import { fileUrl } from '../../api'
 import { Trailing } from './slots'
 import { WhyNot } from './WhyNot'
 import { ReadBar, useReadRow } from '../record/ReadMark'
-import { behaviourReadItem, type ReadItem } from '../../../../shared/readmarks'
+import type { ReadItem } from '../../../../shared/readmarks'
 import { proofKind } from '../../../../shared/showit'
 import { CodeProof } from '../record/CodeProof'
 
@@ -61,12 +63,18 @@ const FIRST = 6
 /** What it does: one row per behaviour, then the rows around the change in one quiet line. */
 export function WhatItDoes({ items, folded, record, m, around }: { items: Criterion[]; folded: Folded; record: CardRecord; m: BehaviourModel; around: RecBehaviour[] }) {
   const { task } = useBehaviour()
-  const [all, setAll] = useState(false)
+  // Back from another tab a row sent the person to (store.ts jumpTo): the rows they had open are open again, even
+  // under +N more, and the row they left is at the height it was.
+  const [all, setAll] = useState(() => {
+    const j = peekJump(task, 'behaviour')
+    return Boolean(j) && items.slice(FIRST).some((c) => j!.open.includes(refOf(c).id) || j!.anchor === `[data-row-id="${CSS.escape(refOf(c).id)}"]`)
+  })
+  useJumpReturn(task, 'behaviour', items.length > 0)
   const [aroundOpen, setAroundOpen] = useState(false)
   const shown = all || items.length <= FIRST + 1 ? items : items.slice(0, FIRST)
   // Each row as it is read (design.md section 28): its mark, the tab's progress and Next unread. What is folded into a
-  // row is part of what is read on it.
-  const reads = useMemo(() => items.map((c) => behaviourReadItem(c, record, foldPrint(folded.rows.get(rowKey(c))), foldWords(folded.rows.get(rowKey(c))))), [items, record, folded])
+  // row is part of what is read on it, and so is its proof: marking it read marks the Evidence tab's row for it too.
+  const reads = useMemo(() => behaviourReadItems(items, folded, record), [items, record, folded])
   const aroundCount = around.length + folded.around.length
   return (
     <section className="mt-5" data-testid="what-it-does" data-part="What it does">
@@ -100,20 +108,40 @@ export function WhatItDoes({ items, folded, record, m, around }: { items: Criter
 
 const QUIET = 'mt-1 inline-flex cursor-pointer items-center gap-1 rounded-md py-1 text-[12px] text-muted outline-none transition-colors duration-150 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60'
 
+/** How a row names itself on the page and to the record's chips. */
+const refOf = (c: Criterion) => behaviourRef(c.row ?? 'criterion', c.question ?? 'behaves', c.text, c.id)
+
 const STATUS_ICON: Record<Criterion['status'], string> = { proven: 'text-ready', partly: 'text-needs', stale: 'text-needs', failed: 'text-failed', untested: 'text-faint', planned: 'text-faint' }
 
 /** A behaviour's row: the sentence, its one status (the record's chip) and, when it is not proven, why. It opens in
  * place; several can be open. */
 function BehaviourItem({ c, fold, record, m, read }: { c: Criterion; fold?: RowFold; record: CardRecord; m: BehaviourModel; read: ReadItem }) {
   const { task } = useBehaviour()
-  const [opened, setOpen] = useState(false)
+  const b = refOf(c)
+  const [opened, setOpen] = useState(() => Boolean(peekJump(task, 'behaviour')?.open.includes(b.id)))
   // Marked read, it folds to its one line, dimmed, its status still in view; a click opens it again, still read.
   const r = useReadRow(task, read)
   const open = opened && !r.collapsed
-  const b = behaviourRef(c.row ?? 'criterion', c.question ?? 'behaves', c.text, c.id)
+  const ref = useRef<HTMLDivElement>(null)
+  // Its status chip opens it at what proves it, in place: never another tab (issue 29).
+  const toProof = () => {
+    if (r.collapsed) r.expand()
+    setOpen(true)
+    const look = (tries: number) => {
+      const el = ref.current?.querySelector('[data-testid="behaviour-proof"]') ?? ref.current?.querySelector('[data-testid="behaviour-detail"]')
+      if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      else if (tries > 0) requestAnimationFrame(() => look(tries - 1))
+    }
+    requestAnimationFrame(() => look(10))
+  }
+  // The row's one Ask and Raise (none inside it when open) quote its before and now too, so either is about all of it.
+  const quote = () => {
+    const { before, after } = beforeNow(c, b, fold, record)
+    return { text: before || after ? `${c.text} Before: ${before ?? '—'}. Now: ${after ?? '—'}` : c.text, where: 'What it does' }
+  }
   return (
-    <div className="border-b border-border" data-testid="behaviour-item" data-open={open ? '' : undefined} data-from={c.walkthrough ? 'walkthrough' : undefined} {...r.props}>
-      <Askable about={b} quote={() => ({ text: c.text, where: 'What it does' })} attrs={{ 'data-testid': 'criterion', 'data-status': c.status }}
+    <div ref={ref} className="border-b border-border" data-testid="behaviour-item" data-row-id={b.id} data-open={open ? '' : undefined} data-from={c.walkthrough ? 'walkthrough' : undefined} {...r.props}>
+      <Askable about={b} quote={quote} attrs={{ 'data-testid': 'criterion', 'data-status': c.status }}
         className="flex min-h-9 flex-wrap items-start gap-x-2 pr-[var(--ask-gutter,4rem)] [&>div.absolute]:top-1">
         {/* The words keep 256 px at least: the chips go under them when the row is narrower. */}
         <button type="button" aria-expanded={open} onClick={() => (r.collapsed ? (r.expand(), setOpen(true)) : open && r.state === 'read' ? (r.fold(), setOpen(false)) : setOpen((v) => !v))} data-testid="behaviour-open"
@@ -123,7 +151,7 @@ function BehaviourItem({ c, fold, record, m, read }: { c: Criterion; fold?: RowF
           {/* Two lines before it is cut, one once read, and whole once open (QA 2026-12-13). */}
           <span className={cn('min-w-0 flex-1', r.collapsed ? 'line-clamp-1' : !open && 'line-clamp-2')} data-statement title={open || r.collapsed ? undefined : plainText(c.text)}><Inline text={c.text} /></span>
         </button>
-        <Trailing b={b} className="mt-2 ml-auto mb-1" />
+        <Trailing b={b} onOpen={toProof} className="mt-2 ml-auto mb-1" />
         {r.mark && <span className="mt-1.5 flex-none">{r.mark}</span>}
       </Askable>
       {r.changes && <div className="-mt-1 mb-2 pl-5">{r.changes}</div>}
@@ -152,24 +180,22 @@ const Tag = ({ children }: { children: ReactNode }) => (
 )
 
 /**
- * Layer 2, everything about one behaviour: its before and now (its own, else the one rule it changes), its screenshots,
- * who it affects (the cases for existing users and the clients of its contracts), what proves it (tests, checks and the
- * code that enforces its rules), then the rules it changes or keeps and its other facets under small tags.
+ * A behaviour's before and now: the row's own, else the one rule it changes (said once, not again under it; `promoted`
+ * is that rule, `promotedRef` its ref). With the rules it changes (`changedRules`), those folded in that the record
+ * does not hold under it (`loose`), and which of its facets are rules it keeps (`kept`).
  */
-function BehaviourDetail({ c, b, fold, record, m }: { c: Criterion; b: BehaviourRef; fold?: RowFold; record: CardRecord; m: BehaviourModel }) {
-  const ctx = useBehaviour()
-  const rec = useMemo(() => behaviourFor(record, { id: b.id, kind: b.kind, statement: b.statement }), [record, b])
+function beforeNow(c: Criterion, b: BehaviourRef, fold: RowFold | undefined, record: CardRecord) {
+  const rec = behaviourFor(record, { id: b.id, kind: b.kind, statement: b.statement })
   const all = c.facets ?? []
   const byId = (id: string) => record.behaviours.find((x) => x.id === id) ?? null
   // The walkthrough's rules folded in, by id: the record's facet of the same id reads with the rule's words and proof.
   const rules = fold?.rules ?? []
   const ruleOf = (id: string) => rules.find((r) => r.id === id) ?? null
   const ownRule = c.id ? ruleOf(c.id) : null
-  const keptFacet = (f: Facet) => f.kind === 'rules' && (byId(f.ref.id)?.change === 'kept' || ruleOf(f.ref.id)?.kind === 'same')
-  // Before and now: the row's own, else the one rule it changes (said once, not again under it).
+  const kept = (f: Facet) => f.kind === 'rules' && (byId(f.ref.id)?.change === 'kept' || ruleOf(f.ref.id)?.kind === 'same')
   let before = rec?.before || ownRule?.before || null
   let after = rec?.after || ownRule?.after || null
-  const changedRules = all.filter((f) => f.kind === 'rules' && !keptFacet(f))
+  const changedRules = all.filter((f) => f.kind === 'rules' && !kept(f))
   // Rules folded in that the record does not hold under this row (a walkthrough without a record of them).
   const loose = rules.filter((r) => r.kind !== 'same' && r.id !== c.id && !all.some((f) => f.ref.id === r.id))
   let promoted: string | null = null
@@ -182,10 +208,25 @@ function BehaviourDetail({ c, b, fold, record, m }: { c: Criterion; b: Behaviour
     after = x?.after || r?.after || null
     if (before || after) {
       promoted = f ? f.ref.id : (r?.id ?? r?.rule ?? null)
-      // Its before and now are that rule's words: they carry its id, so it is found and asked about as itself.
+      // Its before and now are that rule's words: they carry its id, so the record finds it on the page.
       promotedRef = f ? f.ref : r ? behaviourRef('rule', 'rules', clean(r.rule), r.id) : undefined
     }
   }
+  return { rec, before, after, promoted, promotedRef, changedRules, loose, kept }
+}
+
+/**
+ * Layer 2, everything about one behaviour: its before and now (its own, else the one rule it changes), its screens,
+ * what proves it right under them (each test with its result, checks and media, as Evidence shows it; code checks and
+ * the code that enforces its rules), who it affects (the cases for existing users and the clients of its contracts),
+ * then the rules it changes or keeps and its other facets under small tags.
+ */
+function BehaviourDetail({ c, b, fold, record, m }: { c: Criterion; b: BehaviourRef; fold?: RowFold; record: CardRecord; m: BehaviourModel }) {
+  const ctx = useBehaviour()
+  const { rec, before, after, promoted, promotedRef, changedRules, loose, kept: keptFacet } = useMemo(() => beforeNow(c, b, fold, record), [c, b, fold, record])
+  const all = c.facets ?? []
+  const byId = (id: string) => record.behaviours.find((x) => x.id === id) ?? null
+  const rules = fold?.rules ?? []
   // Who it affects: the cases for existing users folded in (the record's, with the walkthrough's it does not hold), and
   // whoever calls its contracts.
   const affects = all.filter((f) => f.kind === 'existing_users')
@@ -204,7 +245,14 @@ function BehaviourDetail({ c, b, fold, record, m }: { c: Criterion; b: Behaviour
   // An API or command-line behaviour has no picture: the first test's request and response stand in for one.
   const sentFrom = shotFrom ? undefined : tests.find((t) => t.exchanges?.length)
   const recEvidence = rec ? evidenceFor(record, rec) : []
-  const checks = recEvidence.filter((e) => e.kind !== 'scenario')
+  // Its proof as the Evidence tab shows it on its row, in place (issue 29): each test and what the person saw in full,
+  // with its checks and media; code checks, contracts and CI a line each. The walkthrough's own tests stand in only
+  // where the record has no proof of it.
+  const proofOf = useMemo(() => rowEvidence(record, { id: b.id, kind: b.kind, statement: b.statement }), [record, b])
+  const inline = (proofOf?.items ?? []).filter(inlineProof)
+  const checks = (proofOf?.items ?? []).filter((e) => !inlineProof(e))
+  const pub = usePublished(ctx.task)
+  const evidenceAt = proofOf && proofOf.items.length > 0 && pub?.open ? (proofOf.key ? proofOf.b.id : proofOf.items[0].id) : null
   // Found only in the code: the line that says it, and a screenshot of its screen, under its check (CodeProof.tsx).
   const codeOnly = rec && proofKind(evidenceState(recEvidence), recEvidence) === 'code' ? rec : null
   // Its journeys' recordings and what it sends, in full: their facet rows below only name them.
@@ -221,20 +269,63 @@ function BehaviourDetail({ c, b, fold, record, m }: { c: Criterion; b: Behaviour
     const x = byId(f.ref.id)
     return Boolean(x?.before || x?.after) && norm(x?.before) === norm(before) && norm(x?.after) === norm(after)
   }).map((f) => f.ref.id)].filter(Boolean) as string[])
-  const proof = tests.length > 0 || checks.length > 0 || code.length > 0 || unconfirmed
+  const listed = inline.length ? [] : tests
+  const proof = inline.length > 0 || listed.length > 0 || checks.length > 0 || code.length > 0 || unconfirmed
   const empty = !before && !after && !screens.length && !shotFrom && !sentFrom && !proof && !all.length && !looseExisting.length && !contracts.length &&
     !changes.length && !fold?.states.length && !fold?.permissions
   return (
     <div className="flex flex-col gap-3 pb-4 pl-5" data-testid="behaviour-detail">
+      {/* Asked about, or raised, with the row's own Ask and Raise just above it: their quote carries it. */}
       {(before || after) && (
-        <Askable about={promotedRef} quote={() => ({ text: `${c.text} Before: ${before ?? '—'}. Now: ${after ?? '—'}`, where: 'Before and now' })}
-          attrs={{ 'data-testid': 'before-after' }} className="grid grid-cols-1 gap-3 pr-[var(--ask-gutter,4rem)] text-[13px] sm:grid-cols-2">
+        <div {...(promotedRef ? rowAttrs(promotedRef) : {})} data-testid="before-after" className="grid grid-cols-1 gap-3 pr-[var(--ask-gutter,4rem)] text-[13px] sm:grid-cols-2">
           <div><Label>Before</Label><Inline text={clean(before ?? 'Nothing')} /></div>
           <div><Label>Now</Label><Inline text={clean(after ?? 'Nothing')} /></div>
-        </Askable>
+        </div>
       )}
-      {screens.length > 0 ? <ScreenStrip screens={screens} small /> : shotFrom ? <TestMedia t={shotFrom} max={2} />
+      {/* Its screens, else the first test's pictures or what it sent: just under it, where its proof is not. */}
+      {screens.length > 0 ? <ScreenStrip screens={screens} small /> : inline.length > 0 ? null : shotFrom ? <TestMedia t={shotFrom} max={2} />
         : sentFrom ? <Exchanges items={sentFrom.exchanges!} max={2} /> : null}
+      {proof && (
+        <div data-testid="behaviour-proof">
+          <div className="mb-1 flex flex-wrap items-baseline gap-x-3">
+            <span className="text-[11px] font-medium text-muted">What proves it</span>
+            {/* The full view, one link away, with the way back (store.ts jumpTo). */}
+            {evidenceAt && (
+              <button type="button" data-testid="open-in-evidence" onClick={(ev) => jumpTo(ctx.task, 'evidence', evidenceAt, ev.currentTarget)}
+                className="inline-flex cursor-pointer items-center gap-0.5 rounded-md text-[11px] text-muted outline-none transition-colors duration-150 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+                Open in Evidence<ArrowUpRight className="size-3" aria-hidden />
+              </button>
+            )}
+          </div>
+          <InlineEvidence task={ctx.task} items={inline} onZoom={(z) => ctx.zoom(z.src, z.caption ?? '', z.items)} />
+          {listed.length > 0 && <Proof tests={listed} />}
+          {checks.length > 0 && (
+            <div className={cn('flex flex-col', (inline.length > 0 || listed.length > 0) && 'mt-1')}>
+              {checks.map((e) => {
+                const state = evidenceState([e])
+                const r = state === 'stale' ? { label: 'Out of date', tone: 'needs' as Tone } : RESULT[e.result]
+                return (
+                  <Askable key={e.id} quote={() => ({ text: `${KIND[e.kind]}: ${e.title}. ${e.observed}`, where: 'What proves it' })}
+                    attrs={{ 'data-testid': 'behaviour-check', 'data-result': e.result }} className="flex min-h-8 items-start gap-2 py-1 pr-[var(--ask-gutter,4rem)] text-[12px] [&>div.absolute]:top-0">
+                    <span className="w-20 flex-none text-muted">{KIND[e.kind]}</span>
+                    <span className="min-w-0 flex-1"><span className="text-text">{displayText(e.title)}</span>{e.observed && <span className="text-muted"> · {displayText(e.observed)}</span>}</span>
+                    <Badge tone={r.tone} className="flex-none">{r.label}</Badge>
+                  </Askable>
+                )
+              })}
+            </div>
+          )}
+          {codeOnly && <CodeProof task={ctx.task} b={codeOnly} record={record} onOpen={ctx.openRef} onZoom={(src, items) => ctx.zoom(src, items.find((m) => m.src === src)?.caption ?? '', items)}
+            className="px-0 pr-[var(--ask-gutter,4rem)]" />}
+          {(code.length > 0 || unconfirmed) && (
+            <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]', (inline.length > 0 || listed.length > 0 || checks.length > 0) && 'mt-1')} data-testid="behaviour-code">
+              <span className="w-20 flex-none text-muted">Code</span>
+              {code.map((r) => <Inline key={r} text={'`' + r + '`'} />)}
+              {unconfirmed && <span className="rounded-full bg-needs-soft px-1.5 text-[11px] font-medium text-needs">not confirmed in the code</span>}
+            </div>
+          )}
+        </div>
+      )}
       {journeys.length > 0 && (
         <div className="flex flex-wrap gap-3" data-testid="behaviour-journeys">
           {journeys.map((j) => (
@@ -265,37 +356,6 @@ function BehaviourDetail({ c, b, fold, record, m }: { c: Criterion; b: Behaviour
           {callers.map((w) => (
             <div key={w} className="py-1 text-[12px]" data-testid="affects-callers"><Inline text={w.replace(/^who can call it:\s*/i, '')} /></div>
           ))}
-        </div>
-      )}
-      {proof && (
-        <div data-testid="behaviour-proof">
-          <Label>What proves it</Label>
-          {tests.length > 0 && <Proof tests={tests} />}
-          {checks.length > 0 && (
-            <div className={cn('flex flex-col', tests.length > 0 && 'mt-1')}>
-              {checks.map((e) => {
-                const state = evidenceState([e])
-                const r = state === 'stale' ? { label: 'Out of date', tone: 'needs' as Tone } : RESULT[e.result]
-                return (
-                  <Askable key={e.id} quote={() => ({ text: `${KIND[e.kind]}: ${e.title}. ${e.observed}`, where: 'What proves it' })}
-                    attrs={{ 'data-testid': 'behaviour-check', 'data-result': e.result }} className="flex min-h-8 items-start gap-2 py-1 pr-[var(--ask-gutter,4rem)] text-[12px] [&>div.absolute]:top-0">
-                    <span className="w-20 flex-none text-muted">{KIND[e.kind]}</span>
-                    <span className="min-w-0 flex-1"><span className="text-text">{displayText(e.title)}</span>{e.observed && <span className="text-muted"> · {displayText(e.observed)}</span>}</span>
-                    <Badge tone={r.tone} className="flex-none">{r.label}</Badge>
-                  </Askable>
-                )
-              })}
-            </div>
-          )}
-          {codeOnly && <CodeProof task={ctx.task} b={codeOnly} record={record} onOpen={ctx.openRef} onZoom={(src, items) => ctx.zoom(src, items.find((m) => m.src === src)?.caption ?? '', items)}
-            className="px-0 pr-[var(--ask-gutter,4rem)]" />}
-          {(code.length > 0 || unconfirmed) && (
-            <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]', (tests.length > 0 || checks.length > 0) && 'mt-1')} data-testid="behaviour-code">
-              <span className="w-20 flex-none text-muted">Code</span>
-              {code.map((r) => <Inline key={r} text={'`' + r + '`'} />)}
-              {unconfirmed && <span className="rounded-full bg-needs-soft px-1.5 text-[11px] font-medium text-needs">not confirmed in the code</span>}
-            </div>
-          )}
         </div>
       )}
       {changes.length > 0 && (
@@ -351,7 +411,7 @@ function Touches({ contracts }: { contracts: ContractCard[] }) {
             <KindBadge kind={x.kind} />
             <span className="min-w-0 break-all font-mono">{x.title.replace(/`/g, '')}</span>
             {open && (
-              <button type="button" data-testid="open-touches" onClick={() => (setFocus(task, at), open('built', at))}
+              <button type="button" data-testid="open-touches" onClick={(ev) => jumpTo(task, 'built', at, ev.currentTarget)}
                 className="inline-flex cursor-pointer items-center gap-0.5 rounded-md text-muted outline-none transition-colors duration-150 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
                 Request and response<ArrowUpRight className="size-3" aria-hidden />
               </button>

@@ -565,7 +565,9 @@ plan (the user's own build) or `pr-context.md` (a PR or branch under review).
      shows `note` to the person as it is, so write it for someone who knows the app but not how
      flow tests it: first why Flow can't do it, in one short sentence ("Flow can't reach a real
      inbox to read the sign-up email.", "This needs a code from your phone.", "Flow has no login
-     for Stripe's test mode.", "This page only opens once v2 sign-up is switched on."), then the
+     for Stripe's test mode.", "This page only opens once v2 sign-up is switched on.", "Flow has no
+     running payments-worker to check the refund through."; name the missing piece, so the app's
+     Let Flow set it up can plan from it), then the
      step in plain words: where to go (the page, or the address of the place it does run), what to
      do, and what to check. Never name the
      slot, a pass, a command, a request you intercepted, a flag you overrode, or a scenario id

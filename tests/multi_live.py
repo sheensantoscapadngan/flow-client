@@ -99,7 +99,7 @@ os.chmod(str(BIN / "flow-stack"), 0o755)
 
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(("FLOW_", "FAKE_", "GIT_"))}
 ENV.update(HOME=str(HOME), PATH="%s:%s" % (BIN, os.environ["PATH"]), GIT_CONFIG_NOSYSTEM="1", FLOW_NO_MERGE_HOOK="1",
-           FLOW_NO_NOTIFY="1", FLOW_SETUP="0", FLOW_WORK_DIR=str(WORK), FAKE_COUNTER_DIR=str(COUNT),
+           FLOW_SETUP="0", FLOW_WORK_DIR=str(WORK), FAKE_COUNTER_DIR=str(COUNT),
            FLOW_CLAUDE_BIN=str(BIN / "claude"), FLOW_CODEX_BIN=str(BIN / "codex"), FLOW_STACK_BIN=str(BIN / "flow-stack"),
            FAKE_STACK_DIR=str(STACK), FAKE_STACK_PORT=str(free_base(10)), FAKE_PLAN_ANSWER="yes", FAKE_REAL_MEDIA="1",
            FAKE_THREADS=str(S / "threads.json"),

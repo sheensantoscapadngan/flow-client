@@ -66,6 +66,22 @@ const TRIED: Record<string, Record<string, Partial<Scenario>>> = {
   }
 }
 
+// Let Flow set it up (shared/unblock.ts) on the demo's steps: Flow's plan for each, and what it set up on the go ahead.
+// A step without its own words here gets a plan made from its note.
+const SETUPS: Record<string, Record<string, { plan: string; feasible: 'yes' | 'partly' | 'no'; summary: string; did: string }>> = {
+  'members-csv': {
+    T1: {
+      feasible: 'yes',
+      summary: 'A stand-in inbox beside this change’s copy of the app',
+      plan: '**What’s missing:** the export email goes to a real inbox, which Flow can’t open.\n\n' +
+        '**What Flow would do, for this change only:** start a stand-in inbox (a mail catcher) beside this change’s copy of the app, ' +
+        'point the app’s email at it, then export from /members as Ada and open the email there.\n\n' +
+        '**What it needs from you:** nothing.\n\nIt can be done here. Talk it through, or say go ahead and Flow sets it up and runs the test again. (Demo data.)',
+      did: 'Started a stand-in inbox beside the app and pointed the app’s email at it; it answers. Testing it again now. (Demo data.)'
+    }
+  }
+}
+
 type Rec = { behaviours?: { id: string; evidence?: string[] }[]; evidence?: Record<string, unknown>[]; summary?: unknown }
 
 export class DemoSteps {
@@ -168,6 +184,21 @@ export class DemoSteps {
     if (u.kind === 'login' && !u.value?.trim()) throw new Error('give the key or login Flow should use')
     if (!start([id])) throw new Error('flow test is already running for this card.')
     this.unblocked.set(`${name}/${id}`, u)
+  }
+
+  /** Flow's plan for setting up a step (`go` false), or what it set up on the go ahead, with the plan's shape. */
+  setup(name: string, s: TaskStatus, id: string): { plan: string; feasible: 'yes' | 'partly' | 'no'; summary: string; did: string } {
+    const own = SETUPS[name]?.[id]
+    if (own) return own
+    const note = s.test?.scenarios?.find((x) => x.id === id)?.note ?? ''
+    return {
+      feasible: 'partly',
+      summary: 'Seeded data and a stand-in for what the test reached outside',
+      plan: `**What’s missing:** ${note || 'what the test reached outside this change.'}\n\n**What Flow would do, for this change only:** ` +
+        'seed the same shape of data in this change’s copy of the app and stand in for what it can’t reach, then run the test again. ' +
+        'That checks the page, not the real numbers.\n\nTalk it through, or say go ahead. (Demo data.)',
+      did: 'Seeded the data and started the stand-in; it answers. Testing it again now. (Demo data.)'
+    }
   }
 
   private waiting(s: TaskStatus, id: string): Scenario {

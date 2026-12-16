@@ -281,8 +281,113 @@ def review_span_test():
     t.end("stopped")
 
 
+def detail_test():
+    print("== inside a step: each review with its state and time, and what a test pass is doing")
+    fp.TICK_S = 3600  # poked by hand
+    history()
+    d = TMP / "detail-card"
+    shutil.rmtree(str(d), ignore_errors=True)
+    for sub in ("logs", "pending"):
+        (d / sub).mkdir(parents=True)
+    clock, events = Clock(), []
+    at = lambda s: fp.stamp(clock.t + s)
+    stages, procs = {}, []
+    t = fp.Ticker("review", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append,
+                  repo="acme/shop", clock=clock, names={"review-lane-rate-limits": "Rate limits"})
+    check(events[-1]["detail"] is None, "before any review starts there is nothing inside to say")
+    clock.t += 5
+    stages.update({"review-cross-repo": {"status": "done", "skipped": "not linked", "finished": at(0)},
+                   "review-security": {"status": "running", "started": at(0)},
+                   "review-bugs": {"status": "done", "started": at(0), "finished": at(0)},
+                   "gate": {"status": "running", "started": at(0)},
+                   "review-impact": {"status": "pending"},
+                   "review-lane-rate-limits": {"status": "running", "started": at(0)},
+                   "review-bugs@api": {"status": "running", "started": at(0)},
+                   "review-old": {"status": "done", "started": at(-9000), "finished": at(-8000)}})
+    stages["review-bugs"]["finished"] = at(240)
+    clock.t += 300
+    t.poke()
+    detail = events[-1]["detail"]
+    rows = [(i["name"], i["state"], i["took"]) for i in detail["items"]]
+    check(detail["unit"] == "reviews" and rows == [
+        ("Bugs", "done", 240), ("Bugs (api)", "running", None), ("Simplicity", "running", None),
+        ("Security", "running", None), ("Impact", "waiting", None), ("Rate limits", "running", None)],
+        "each review of this run by its plain name, in the order the lanes run: the gate in a review, a person's own "
+        "lane by its name, a linked repository's named; one not needed, or from an earlier run, left out (%r)" % rows)
+    running = [i for i in detail["items"] if i["state"] == "running"]
+    check(all(i["started"] == fp.stamp(clock.t - 300) for i in running), "a running review says when it started")
+    check(events[-1]["count"] == {"done": 1, "of": 6, "unit": "reviews"}, "and the count is of the same reviews")
+    check(json.loads((d / fp.FILE).read_text())["detail"] == detail, "progress.json keeps it too")
+    n = len(events)
+    clock.t += 30
+    t.poke()
+    check(len(events) == n, "time passing alone adds no event: a running review's time counts up in the app")
+    stages["review-security"] = dict(stages["review-security"], status="done", finished=at(0))
+    t.poke()
+    security = next(i for i in events[-1]["detail"]["items"] if i["id"] == "review-security")
+    check(len(events) == n + 1 and security["state"] == "done" and security["took"] == 330,
+          "a review done is an event, with how long it took (%r)" % security)
+    for name in ("gate", "review-impact", "review-lane-rate-limits", "review-bugs@api"):
+        stages[name] = {"status": "done", "started": at(0), "finished": at(10)}
+    clock.t += 20
+    stages["test"] = {"status": "running", "started": at(0)}
+    t.detail_from = lambda phase: {"unit": "scenarios", "now": "setup", "items": []} if phase == "test" else None
+    t.poke()
+    check(events[-1]["phase"] == "test" and events[-1]["detail"] == {"unit": "scenarios", "now": "setup", "items": []},
+          "the next step drops the reviews and says what the test pass is doing, from the command")
+    t.end("stopped")
+
+    # Run again later with the reviews current: only the test pass runs, then the walkthrough is written. That is
+    # the walkthrough step, not still "Try it end to end".
+    history()
+    stages["test"] = {"status": "done", "started": at(0), "finished": at(60)}
+    clock.t += 3600
+    events.clear()
+    procs = [{"label": "doc-outline", "start": 1, "end": 2}]
+    t = fp.Ticker("review", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append,
+                  clock=clock)
+    clock.t += 5
+    t.poke()
+    check(events[-1]["step"] == 1, "the page's agents alone, before the test pass runs again, move nothing")
+    stages["test"] = {"status": "running", "started": at(0)}
+    t.poke()
+    check(events[-1]["step"] == 2, "the test pass running again: trying it end to end")
+    clock.t += 600
+    stages["test"] = {"status": "done", "started": at(-600), "finished": at(0)}
+    procs = [{"label": "doc-outline", "start": 1, "end": 2}, {"label": "doc-feel", "start": 3, "end": None}]
+    t.poke()
+    check(events[-1]["step"] == 3 and events[-1]["phase"] == "doc",
+          "its test pass done and the page being written: the walkthrough step (%s)" % events[-1]["phase"])
+    t.end("done")
+
+
+def drafting_beside_test():
+    print("== drafting the comments beside a test pass: its own file, and the card's command is the one that runs")
+    d = TMP / "beside"
+    d.mkdir()
+    now = time.time()
+
+    def keep(name, command, state, ago):
+        (d / name).write_text(json.dumps({"command": command, "state": state, "pid": os.getpid(), "step": 1, "of": 1,
+                                          "started": fp.stamp(now - 5), "last_output": fp.stamp(now)}))
+        os.utime(str(d / name), (now - ago, now - ago))
+    keep(fp.FILE, "test", "running", 20)
+    keep(fp.DRAFTING_FILE, "draft-comments", "running", 10)
+    check(fp.current(d)["command"] == "test" and fp.read(d, name=fp.DRAFTING_FILE)["command"] == "draft-comments",
+          "both running: the card shows the test pass, and the drafting is read on its own")
+    keep(fp.FILE, "test", "done", 5)
+    check(fp.current(d)["command"] == "draft-comments", "the test pass done and the drafting still going: the drafting")
+    keep(fp.DRAFTING_FILE, "draft-comments", "failed", 30)
+    check(fp.current(d)["command"] == "test", "both ended: the one that ended last")
+    keep(fp.DRAFTING_FILE, "draft-comments", "failed", 1)
+    check(fp.current(d)["command"] == "draft-comments" and fp.current(d)["state"] == "failed",
+          "drafting that failed after the test pass ended is what the card says last")
+    (d / fp.FILE).unlink()
+    check(fp.current(d)["command"] == "draft-comments", "only the drafting kept one: the drafting")
+
+
 try:
-    for suite in (estimate_test, progress_test, judge_test, ticker_test, review_span_test):
+    for suite in (estimate_test, progress_test, judge_test, ticker_test, review_span_test, detail_test, drafting_beside_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

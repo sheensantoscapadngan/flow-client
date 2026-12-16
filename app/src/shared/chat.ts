@@ -197,6 +197,9 @@ function flowNote(line: Raw): { text: string; tone: 'info' | 'good' | 'bad' } | 
     }
     case 'card_created':
       return { text: `Card created on branch ${String(line.branch ?? '')}`, tone: 'good' }
+    // Let Flow set it up (shared/unblock.ts): each step of a setup for a blocked test, as the engine words it.
+    case 'step_setup':
+      return message ? { text: message, tone: line.state === 'tested' && line.result === 'pass' ? 'good' : line.state === 'failed' || line.state === 'refused' ? 'bad' : 'info' } : null
     default:
       return null
   }

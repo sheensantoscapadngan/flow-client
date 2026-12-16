@@ -60,7 +60,7 @@ class Env:
         for d in (self.repo, self.count):
             os.makedirs(d)
         self.env = dict(os.environ, FLOW_CLAUDE_BIN=BIN + "/claude", FLOW_CODEX_BIN=BIN + "/codex", FLOW_WORK_DIR=self.work,
-                        FLOW_STACK_BIN=BIN + "/flow-stack", FAKE_COUNTER_DIR=self.count, FLOW_NO_NOTIFY="1",
+                        FLOW_STACK_BIN=BIN + "/flow-stack", FAKE_COUNTER_DIR=self.count,
                         FLOW_SETUP="0", PATH=BIN + ":" + os.environ["PATH"])
         self.bin = FLOW
 
@@ -595,7 +595,8 @@ def items_api_test():
         prompt = json.loads(open(e.count + "/thread-turn-prompts").read().splitlines()[-1])["prompt"]
         result = [x for x in lines if isinstance(x, dict) and x.get("event") == "result"]
         check(code == 200 and "Record thread" in prompt and ent[0]["id"] in prompt and "someone else's PR" in prompt
-              and "Nothing goes to GitHub" in prompt and result and result[-1]["entity"]["id"] == ent[0]["id"],
+              and "Nothing goes to GitHub" in prompt and "explain it simply, or say they don't get it" in prompt
+              and result and result[-1]["entity"]["id"] == ent[0]["id"],
               "a decision or piece of evidence has its own thread under its uid, which knows it and posts nothing")
         threads = json.loads(e.flow("status", "--json"))["threads"]
         check(threads.get(uid) == 1 and threads.get("raise:1") == 1 and threads.get("disputed:rules:1") == 1,

@@ -251,14 +251,14 @@ for (const theme of ['light', 'dark'] as const) {
     const a7 = view.getByTestId('behaviour-item').filter({ has: page.locator('[data-testid="criterion"][data-behaviour-id="A7"]') })
     await a7.getByTestId('behaviour-open').click()
     const detail = a7.getByTestId('behaviour-detail')
-    // Up front, where a UI behaviour shows its screenshots: the first two.
-    const upFront = detail.locator(':scope > [data-testid="exchanges"]')
-    await expect(upFront.getByTestId('exchange-status')).toHaveText(['202', '409'])
-    await expect(upFront).toContainText('An export is already running for this organisation')
-    await expect(upFront.getByTestId('exchanges-more')).toHaveText('Show 1 more request')
-    // And in full in its test row, opened.
-    const row = detail.getByTestId('behaviour-proof').locator('.scenario').filter({ hasText: 'A second export while one runs is refused' })
-    await row.getByTestId('show-row').click()
+    // Its proof right under its before and now, as Evidence shows it (issue 29): the test, its result, and what it
+    // sent, the first two, then the rest; nothing said twice up front.
+    await expect(detail.locator(':scope > [data-testid="exchanges"]')).toHaveCount(0)
+    const row = detail.getByTestId('inline-evidence').getByTestId('evidence-item').filter({ hasText: 'A second export while one runs is refused' })
+    await expect(row.getByTestId('evidence-result')).toBeVisible()
+    await expect(row.getByTestId('exchange-status')).toHaveText(['202', '409'])
+    await expect(row).toContainText('An export is already running for this organisation')
+    await row.getByTestId('exchanges-more').click()
     await expect(row.getByTestId('exchange-status')).toHaveText(['202', '409', '200'])
     await expect(row.getByTestId('exchange').nth(2)).toContainText('"status": "ready"')
     await size(1100, 2400)
@@ -295,10 +295,13 @@ for (const theme of ['light', 'dark'] as const) {
     await page.waitForTimeout(300)
     expect(await overflow(page)).toEqual([])
     await rules.screenshot({ path: join(shots, `record-chips-${theme}.png`), animations: 'disabled' })
-    // A chip opens its view at that behaviour.
-    const row = view.locator('[data-state="unproven"]').first()
-    await row.getByTestId('evidence-chip').click()
-    await expect(page.getByTestId('tab-evidence')).toHaveAttribute('aria-current', 'page')
+    // A chip opens its row at what proves it, in place: never another tab (issue 29).
+    const item = view.getByTestId('behaviour-item').filter({ has: page.locator('[data-testid="row-chips"][data-state="unproven"]') }).first()
+    await item.getByTestId('evidence-chip').first().click()
+    await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
+    await expect(item).toHaveAttribute('data-open', '')
+    await expect(item.getByTestId('behaviour-detail')).toBeVisible()
+    await item.getByTestId('behaviour-open').click()
   })
 
 
@@ -441,9 +444,13 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.getByTestId('next-says')).toHaveText(/^Your review so far: 1 comment · \d+ to go\.$/)
     await tab('decisions').click()
     const view = page.getByTestId('decisions-view')
-    // One list, never headed by the question a finding threatens (QA 2026-12-13); the tidy-ups are a fold at the end.
+    // Never headed by the question a finding threatens (QA 2026-12-13): what needs you first, then what you decided,
+    // folded; the tidy-ups are a fold at the end.
     await expect(view.getByTestId('findings-list')).toBeVisible()
     await expect(view.locator('h2')).toHaveCount(0)
+    await expect(view.getByTestId('findings-needs-label')).toHaveText(/^Needs you · \d+$/)
+    await expect(view.getByTestId('findings-comments-toggle')).toHaveText('Your comments · 1')
+    await expect(view.getByTestId('findings-comments').getByTestId('finding-row')).toHaveCount(0)
     await expect(view.getByTestId('tidy-toggle')).toContainText('Tidy-ups · 2')
     await page.waitForTimeout(300)
     expect(await overflow(page)).toEqual([])
@@ -464,21 +471,27 @@ test('a finding’s thread opens from Ask; Comment on it records its one decisio
   const thread = row.getByTestId('thread')
   await thread.getByRole('button', { name: 'Is this real?' }).click()
   await expect(thread.getByTestId('answer').last()).not.toBeEmpty({ timeout: 10_000 })
-  // Its one decision is the row's: Comment on it, at once, with Flow's suggested words to edit.
+  // Its one decision is the row's: Comment on it, at once; the row moves to Your comments, where it opens with Flow's
+  // suggested words to edit.
   await row.getByTestId('finding-comment').click()
+  await expect(page.getByTestId('findings-comments-toggle')).toHaveText(/^Your comments · \d+$/)
+  await page.getByTestId('findings-comments-toggle').click()
   await expect(row).toHaveAttribute('data-state', 'comment')
+  await row.getByTestId('finding-open').click()
   await row.getByTestId('finding-edit').click()
   await row.locator('[data-testid=finding-decided] textarea').fill('Worth asking whether empty lists ever reach it')
   await row.getByTestId('finding-keep').click()
   await expect(row.getByTestId('finding-your-comment')).toHaveText('Worth asking whether empty lists ever reach it')
   await page.waitForTimeout(200)
   await page.screenshot({ path: join(shots, 'record-thread-decide-light.png'), animations: 'disabled' })
-  // Undo, then Drop it: still one decision for the finding.
+  // Undo puts it back in Needs you; then Drop it: still one decision for the finding, folded away under Dropped.
   await row.getByTestId('finding-undo').click()
   await expect(row).toHaveAttribute('data-state', 'open')
+  await expect(page.getByTestId('findings-needs').locator(`[data-entity="${key}"]`)).toHaveCount(1)
   await row.getByTestId('finding-drop').click()
+  await expect(page.getByTestId('findings-dropped-toggle')).toHaveText('Dropped · 1')
+  await page.getByTestId('findings-dropped-toggle').click()
   await expect(row).toHaveAttribute('data-state', 'drop')
-  await expect(row.getByTestId('finding-state')).toHaveText('Dropped')
 })
 
 test('Record a decision closes the chat and keeps the quote; it shows in Decisions', async () => {

@@ -5,7 +5,9 @@
 //   "stalled"  the building card has written nothing for 6 minutes while it runs (stalled), and the card ready to
 //              test lost its `flow finish` partway (stopped).
 //   "review"   the reviewing card's `flow review` is writing the walkthrough (step 3 of 3, 4 of 12 parts) and stays
-//              there until a test moves it on.
+//              there until a test moves it on;
+//   "testing"  the building card's `flow run` is trying it end to end (step 5 of 5), one scenario passed, one failed
+//              and the third being tried, and stays there.
 // FLOW_APP_DEMO_STEP_MS: how long each demo step takes (default 4000).
 
 type Step = [phase: string, label: string, estimate: number]
@@ -18,6 +20,29 @@ const REVIEW: Step[] = [['reviews', 'Review it', 600], ['test', 'Try it end to e
 const STEPS: Record<DemoCommand, Step[]> = { run: RUN, finish: FINISH, 'draft-comments': DRAFT, review: REVIEW }
 type DemoCommand = 'run' | 'finish' | 'draft-comments' | 'review'
 
+// The reviews and the scenarios inside the demo's steps (the engine's `detail`).
+const LANES = ['Bugs', 'Second look at bugs', 'Simplicity', 'Security', 'Impact', 'Robustness', 'Conventions', 'Maintainability', 'Usability', 'Integrations']
+const SCENARIOS = [['T1', 'Five wrong passwords lock the login for a minute'], ['T2', 'A right password after the lock still waits'],
+  ['T3', 'Another account is not locked'], ['T4', 'The lock message says how long to wait']]
+
+/** What is going on inside a demo step, `within` (0..1) of the way through it. */
+function detail(phase: string, within: number, stepBegan: number): Record<string, unknown> | null {
+  if (phase === 'reviews') {
+    const done = Math.min(LANES.length, Math.floor(within * LANES.length))
+    return { unit: 'reviews', items: LANES.map((name, i) => ({
+      id: `review-${i}`, name, state: i < done ? 'done' : i < done + 2 ? 'running' : 'waiting',
+      started: i >= done && i < done + 2 ? local(stepBegan) : null, took: i < done ? 140 + i * 25 : null })) }
+  }
+  if (phase === 'test') {
+    const at = within * (SCENARIOS.length + 1) - 1
+    if (at < 0) return { unit: 'scenarios', now: 'setup', listed: true, items: SCENARIOS.map(([id, name]) => ({ id, name, state: 'waiting' })) }
+    const trying = Math.floor(at)
+    return { unit: 'scenarios', now: 'trying', listed: true, items: SCENARIOS.map(([id, name], i) => ({
+      id, name, state: i < trying ? (i === 1 ? 'fail' : 'pass') : i === trying ? 'trying' : 'waiting' })) }
+  }
+  return null
+}
+
 const local = (ms: number) => {
   const d = new Date(ms)
   const p = (n: number) => String(n).padStart(2, '0')
@@ -29,7 +54,7 @@ interface Run {
   steps: Step[]
   began: number
   /** Stalled: frozen at this step, its last output long ago. Stopped: its process gone. */
-  frozen?: { step: number; idle: number; state: 'running' | 'stopped' }
+  frozen?: { step: number; idle: number; state: 'running' | 'stopped'; within?: number }
   done?: () => void
   /** How long each step takes, when not FLOW_APP_DEMO_STEP_MS. */
   stepMs?: number
@@ -47,6 +72,7 @@ export class DemoProgress {
       this.runs.set('login-rate-limit', { command: 'run', steps: RUN, began: now - 20 * 60_000, frozen: { step: 3, idle: 6 * 60, state: 'running' } })
       this.runs.set('members-csv', { command: 'finish', steps: FINISH, began: now - 9 * 60_000, frozen: { step: 2, idle: 4 * 60, state: 'stopped' } })
     }
+    if (this.mode === 'testing') this.runs.set('login-rate-limit', { command: 'run', steps: RUN, began: now - 40 * 60_000, frozen: { step: 5, idle: 5, state: 'running', within: 0.6 } })
     if (this.mode === 'review') this.runs.set('review-search-filters', { command: 'review', steps: REVIEW, began: now - 12 * 60_000, frozen: { step: 3, idle: 5, state: 'running' } })
   }
 
@@ -71,7 +97,7 @@ export class DemoProgress {
     const of = r.steps.length
     const ms = r.stepMs ?? this.stepMs
     const f = r.frozen
-    const at = f ? f.step - 1 + 0.4 : (now - r.began) / ms
+    const at = f ? f.step - 1 + (f.within ?? 0.4) : (now - r.began) / ms
     const finished = !f && at >= of
     if (finished && r.done) {
       const done = r.done
@@ -81,13 +107,13 @@ export class DemoProgress {
     const i = Math.min(Math.floor(at), of - 1)
     const stepBegan = f ? now - 7 * 60_000 : r.began + i * ms
     const [phase, label, estimate] = r.steps[i]
-    const within = f ? 0.4 : at - i
+    const within = f ? (f.within ?? 0.4) : at - i
     const count = phase === 'reviews' ? { done: Math.min(10, Math.floor(within * 10)), of: 10, unit: 'reviews' }
       : phase === 'doc' ? { done: Math.floor(within * 12), of: 12, unit: 'parts' } : null
     // The estimate scaled so the bar and the time left move as the demo does.
     const est = f ? estimate : Math.round(ms / 1000 * (estimate / 300))
     return {
-      command: r.command, phase, step: i + 1, of, label, steps: r.steps.map((s) => s[1]), count,
+      command: r.command, phase, step: i + 1, of, label, steps: r.steps.map((s) => s[1]), count, detail: detail(phase, within, stepBegan),
       started: local(stepBegan), command_started: local(r.began), estimate_s: est,
       later_s: r.steps.slice(i + 1).reduce((n, s) => n + (f ? s[2] : Math.round(ms / 1000 * (s[2] / 300))), 0),
       took: r.steps.slice(0, i).map((s) => (f ? Math.round(s[2] * 0.8) : Math.round(ms / 1000))),

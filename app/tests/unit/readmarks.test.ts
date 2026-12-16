@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourReadItem, contentHash, decisionReadItem, decisionReadItems, nextUnread, progressLine, readProgress, readState, toMarkSet, unreadAsk, unreadNote, whatChanged, type ReadItem } from '@shared/readmarks'
+import { behaviourReadItem, contentHash, decisionReadItem, decisionReadItems, linkedMarks, nextUnread, progressLine, readProgress, readState, toMarkSet, unreadAsk, unreadNote, whatChanged, type ReadItem } from '@shared/readmarks'
 import { cardRecord, type CardRecord, type RecDecision } from '@shared/record'
 import { nextView, reviewNextView } from '@shared/stages'
 import { reviewView } from '@shared/review'
@@ -193,5 +193,41 @@ describe('what changed since it was read', () => {
     expect(toMarkSet({ marks: { 'b:A1': 'aa', bad: 3 }, seen: { 'b:A1': { words: 'x' }, odd: 'no' } }))
       .toEqual({ marks: { 'b:A1': 'aa' }, seen: { 'b:A1': { words: 'x' } } })
     expect(toMarkSet({ marks: { 'b:A1': 'aa' } })).toEqual({ marks: { 'b:A1': 'aa' }, seen: {} })
+  })
+})
+
+// Issue 29: a Behaviour row's proof is read with it (shared/evidence.ts withEvidenceReads).
+describe('what is read with an item', () => {
+  const proofRow = { key: 'e:A1', hash: 'bbbb0001', seen: { words: 'A member creates an order', proof: [{ title: 'Create an order', result: 'passed' }] } }
+  const row: ReadItem = { key: 'b:A1', tab: 'behaviour', id: 'A1', title: 'A member creates an order', hash: 'aaaa0001', seen: { words: 'A member creates an order' }, also: [proofRow] }
+
+  it('marks it read with the item, saying by what', () => {
+    expect(linkedMarks(row, true, {}, {})).toEqual([
+      { key: 'b:A1', hash: 'aaaa0001', seen: { words: 'A member creates an order' } },
+      { key: 'e:A1', hash: 'bbbb0001', seen: { ...proofRow.seen, by: 'b:A1' } }
+    ])
+  })
+
+  it('leaves proof the person already read as they left it', () => {
+    expect(linkedMarks(row, true, { 'e:A1': 'bbbb0001' }, { 'e:A1': proofRow.seen }).map((c) => c.key)).toEqual(['b:A1'])
+    // Changed since it was read: read again with the row.
+    expect(linkedMarks(row, true, { 'e:A1': 'bbbb0000' }, null).map((c) => c.key)).toEqual(['b:A1', 'e:A1'])
+  })
+
+  it('takes off, with the item’s mark, only the marks it put there', () => {
+    const by = { 'e:A1': { ...proofRow.seen, by: 'b:A1' } }
+    expect(linkedMarks(row, false, { 'b:A1': 'aaaa0001', 'e:A1': 'bbbb0001' }, by)).toEqual([
+      { key: 'b:A1', hash: null, seen: null },
+      { key: 'e:A1', hash: null, seen: null }
+    ])
+    // Marked read on the Evidence tab by the person: it stays read.
+    expect(linkedMarks(row, false, { 'b:A1': 'aaaa0001', 'e:A1': 'bbbb0001' }, { 'e:A1': proofRow.seen }).map((c) => c.key)).toEqual(['b:A1'])
+    // With nothing read with it, an item's mark is its own.
+    expect(linkedMarks({ ...row, also: undefined }, true, {}, {})).toHaveLength(1)
+  })
+
+  it('is still read when its mark was put there with another item', () => {
+    const marks = { 'e:A1': 'bbbb0001' }
+    expect(readState(marks, proofRow, { 'e:A1': { ...proofRow.seen, by: 'b:A1' } })).toBe('read')
   })
 })

@@ -56,9 +56,12 @@ PERSON_STEP = re.compile(
 # file?}}. `stand-in`: Flow may use a mock for what the step needed (an inbox, a third-party service); `login`: the
 # person gave a key or login, kept in given/<id> (owner only). The agent never sees it: `flow stack env set <NAME>
 # --given <id>` puts it in the slot's environment, hidden, and the prompt names neither the value nor the file. `flow
-# pr` refuses to push a change that carries one (given_in); Done removes given/ and these entries.
+# pr` refuses to push a change that carries one (given_in); Done removes given/ and these entries. `setup`: Flow set up
+# what the scenario lacked by itself, in the scenario's own chat (lib/flowunblock.py, Let Flow set it up), with
+# `summary` saying what; never through the unblock route, and gone on Done with what it set up.
 UNBLOCKED = "unblocked.json"
 UNBLOCK_KINDS = ("stand-in", "login")
+SETUP = "setup"
 
 
 class ScenarioError(Exception):
@@ -139,12 +142,15 @@ def unblocked(task_dir):
         return {}
 
 
-def unblock(task_dir, sid, kind, value=None):
+def unblock(task_dir, sid, kind, value=None, summary=None):
     """Records what the person did so scenario `sid` can run (a stand-in allowed, or a key or login given), for the
-    next test pass that runs it (step_lines). A given value goes to given/<sid>, readable by the owner only."""
-    if kind not in UNBLOCK_KINDS:
+    next test pass that runs it (step_lines). A given value goes to given/<sid>, readable by the owner only. `setup`
+    with `summary` is Flow's own setup for it (lib/flowunblock.py); it is never one of the kinds a person sends."""
+    if kind not in UNBLOCK_KINDS and not (kind == SETUP and str(summary or "").strip()):
         raise ScenarioError("kind is one of %s" % ", ".join(UNBLOCK_KINDS))
     entry = {"kind": kind, "at": now()}
+    if kind == SETUP:
+        entry["summary"] = " ".join(str(summary).split())[:600]
     if kind == "login":
         value = str(value or "").strip()
         if not value or len(value) > 4000:
@@ -211,6 +217,11 @@ def step_lines(task_dir, last, only):
                         "slot's environment under the variable the app reads with `flow stack env set <NAME> --given "
                         "%s` from the worktree (a value of several lines sets <NAME>_1, <NAME>_2, ...; run it again "
                         "after a `flow stack reset`). Never look for, print or copy the value itself" % i)
+            elif g.get("kind") == SETUP:
+                what = ("Flow set up what it lacked, for this change only, in the scenario's own chat: %s. Use what "
+                        "it set up (its notes are in %s), do not set it up again, and say in its note what stood in "
+                        "for what" % (g.get("summary") or "see its notes",
+                                      Path(task_dir) / "unblock" / i / "setup.json"))
             else:
                 what = ("use a stand-in for what it needed: the stack's own mock (`flow stack mocks --json`) or one "
                         "you add (`flow stack mocks add`), and say in its note what the stand-in replaced")
@@ -420,6 +431,82 @@ def counted(path, expected, since=None):
         return 0, len(expected), "scenarios"
     done = progress(path)
     return sum(1 for i in expected if str(i).upper() in done), len(expected), "scenarios"
+
+
+def tried(path, expected, since=None, running=True):
+    """What a running pass is doing, for its progress panel: {unit: "scenarios", now, listed, items: [{id, name,
+    state}]}, `listed` when the pass has a list of scenarios to work through (`expected`).
+    `expected` is [(id, name)], the scenarios it has to report (the plan's and the person's cases; none on a PR under
+    review, whose pass picks its own); the progress file adds the others it names, with the name it gives them. A
+    scenario's state is its result so far (pass, fail, needs-you, untestable), `trying` for the one being tried, else
+    `waiting`. `now` is setup (no scenario started yet: the pass is setting up the app and its data), trying, report
+    (every scenario it has to report has a result: it writes the report), or done (`running` false: the pass ended).
+    A file last written before `since` (the pass's start) counts as none yet."""
+    text = ""
+    try:
+        if not since or Path(path).stat().st_mtime >= since:
+            text = Path(path).read_text(errors="replace")
+    except OSError:
+        pass
+    results = progress_of(text)
+    named, last = _outline(text)
+    order = list(dict.fromkeys(str(i).upper() for i, _ in expected))
+    names = {str(i).upper(): _plain(n) for i, n in expected if n}
+    for sid in list(named) + list(results):
+        if sid not in order:
+            order.append(sid)
+        if not names.get(sid) and named.get(sid):
+            names[sid] = named[sid]
+    left = [i for i in order if i not in results]
+    if not running:
+        now = "done"
+    elif not named and not results:
+        now = "setup"
+    elif expected and not left:
+        now = "report"
+    else:
+        now = "trying"
+    current = None
+    if now == "trying":
+        current = last if last and last not in results else (left[0] if expected and left else None)
+    items = [{"id": i, "name": names.get(i), "state": results.get(i) or ("trying" if i == current else "waiting")}
+             for i in order[:60]]
+    return {"unit": "scenarios", "now": now, "listed": bool(expected), "items": items}
+
+
+# What ends a name a progress file gives after a scenario's id: a colon, a table's next cell, an arrow, a dash
+# between spaces, a bracket.
+NAME_END = re.compile(r"\s*(?:[:|→\[(]|=>|\s[-–—]\s)")
+# A path on this machine, which a name the agent wrote may hold and the app never shows.
+LOCAL_PATH = re.compile(r"(?:~|/(?:Users|home|private|tmp|var|opt|Volumes|root))/\S*")
+
+
+def _plain(name):
+    name = LOCAL_PATH.sub("", ANSI_CODE.sub("", str(name or ""))).strip(" \t*_`#.,;:-–—")
+    return re.sub(r"\s+", " ", name)[:80] or None
+
+
+def _outline(text):
+    """The scenarios a progress file names, in the order it first names them, each with the name its line gives
+    ("## T3 Sign up with an email", "| T3 | Sign up |"), or None ("- T3: pass, ..."), and the last one it named."""
+    named, last = {}, None
+    for line in ANSI_CODE.sub("", text).splitlines():
+        lead = PROGRESS_LEAD.match(line).group(0)
+        rest = line[len(lead):]
+        m = PROGRESS_ID.match(rest)
+        if not m or m.group(2):
+            continue
+        sid, after = m.group(1).upper(), rest[m.end():]
+        last = sid
+        start = PROGRESS_SEP.match(after).end()
+        name = None
+        if not PROGRESS_RESULT.match(after, start):
+            words = after[start:]
+            end = NAME_END.search(words)
+            name = _plain(words[:end.start()] if end else words)
+        if not named.get(sid):
+            named[sid] = name
+    return named, last
 
 
 def progress(path):

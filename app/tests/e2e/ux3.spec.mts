@@ -59,6 +59,8 @@ test('the serious finding is said once in the Next panel and decided in Decision
   await expect(row.getByRole('button', { expanded: true })).toContainText('Off by one in average()')
   await expect(row).toContainText('What goes wrong')
   await expect(row.getByTestId('finding-thread').getByTestId('chat-suggestions')).toContainText('Is this real?')
+  // And one for "I don't get it" (issue 24): Flow says it again in plain words.
+  await expect(row.getByTestId('finding-thread').getByTestId('chat-suggestions')).toContainText('Can you explain it simply?')
   await expect(row.getByTestId('decide-fix')).toBeVisible()
   await shot('needs-you-decisions')
   // Closed and opened by a click, the box takes the cursor at once, so the first key types (design.md section 19).
@@ -142,6 +144,8 @@ test('a finding shows Comment on it and Drop it, with no note box or thread unti
   // Ask opens the row's thread, with questions to start it.
   await row.getByTestId('finding-ask').click()
   await expect(row.getByTestId('thread').getByRole('button', { name: 'Is it worth a comment?' })).toBeVisible()
+  // "I don't get it", built in: the finding again in plain words.
+  await expect(row.getByTestId('thread').getByRole('button', { name: 'Can you explain it simply?' })).toBeVisible()
   await shot('review-triage-note')
   await row.getByTestId('finding-ask').click()
   await expect(row.getByTestId('thread')).toHaveCount(0)

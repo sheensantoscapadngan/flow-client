@@ -5,6 +5,7 @@
 // own findings (Add a finding, a highlight, the pane) join the list as Yours. Each row ends as your comment on the PR
 // or dropped; nothing is decided by default.
 import type { ChangeChoice } from './behaviour'
+import { displayText } from './display'
 import { LIKELIHOOD_LABEL, type ReviewView } from './review'
 import type { DiscussPoint, Finding, FindingScenario, OwnFinding } from './types'
 
@@ -226,6 +227,40 @@ export function tallyLine(t: Tally): string | null {
   return `Your review so far: ${parts.filter(Boolean).join(' · ')}`
 }
 
+/** The parts of the tab a row is in: what still needs you, what you said, what you dropped, and the tidy-ups. */
+export type FindingSection = 'needs' | 'comments' | 'dropped' | 'tidy'
+
+export interface FindingSections {
+  /** Not decided yet, in the order they are read: always open, first. */
+  needs: FindingRow[]
+  /** Your comments (yours newest first, then the rest in order): a fold. */
+  comments: FindingRow[]
+  /** A fold. */
+  dropped: FindingRow[]
+}
+
+/** The list split by where each row stands, so what still needs you is not lost among what is already decided. The
+ * tidy-ups keep their own fold, decided or not. */
+export function findingSections(m: Pick<FindingsModel, 'rows'>): FindingSections {
+  return { needs: m.rows.filter((r) => r.state === 'open'), comments: m.rows.filter((r) => r.state === 'comment'), dropped: m.rows.filter((r) => r.state === 'drop') }
+}
+
+/** The part of the tab a row is in; null when no row has the key. */
+export function sectionOf(m: Pick<FindingsModel, 'rows' | 'tidy'>, key: string | null | undefined): FindingSection | null {
+  if (!key) return null
+  if (m.tidy.some((r) => r.key === key)) return 'tidy'
+  const r = m.rows.find((x) => x.key === key)
+  return !r ? null : r.state === 'open' ? 'needs' : r.state === 'comment' ? 'comments' : 'dropped'
+}
+
+/** The row to go on to once `key` is decided: the next one not decided after it (Needs you, then the tidy-ups), else
+ * the first one not decided before it; null when nothing else is left. */
+export function nextOpen(m: Pick<FindingsModel, 'rows' | 'tidy'>, key: string): FindingRow | null {
+  const order = [...m.rows, ...m.tidy]
+  const at = order.findIndex((r) => r.key === key)
+  return order.slice(at + 1).find((r) => r.state === 'open') ?? order.find((r) => r.state === 'open' && r.key !== key) ?? null
+}
+
 /** The clear defects not decided yet: what "Comment on all N clear defects" comments on. */
 export function clearDefects(m: Pick<FindingsModel, 'rows'>): FindingRow[] {
   return m.rows.filter((r) => r.clear && r.state === 'open')
@@ -235,4 +270,25 @@ export function clearDefects(m: Pick<FindingsModel, 'rows'>): FindingRow[] {
 export function ownFindingOf(text: string): OwnFinding {
   const m = /(?:^|\s)`?([\w./-]+\.[a-z]\w*):(\d+)`?/i.exec(text)
   return { text: text.trim(), ...(m ? { file: m[1], line: Number(m[2]) } : {}) }
+}
+
+/** Whether a finding's first line says no more than its title (the same sentence, give or take case, the end's
+ * punctuation and a closing ": intended?"), so it is shown once. */
+export function sameAsTitle(title: string, what: string | null | undefined): boolean {
+  const norm = (t: string) => displayText(t).toLowerCase().replace(/:\s*intended\?$/, '').replace(/[\s.!?:;,]+$/, '').replace(/\s+/g, ' ').trim()
+  return Boolean(what) && norm(what ?? '') === norm(title)
+}
+
+/** The other places a merged finding was found (its repeats', bin/flow fold_findings), each once and none where the
+ * finding itself is. */
+export function otherPlaces(f: Pick<Finding, 'file' | 'line' | 'merged'>): { file: string; line: number | null }[] {
+  const seen = new Set([`${f.file ?? ''}:${f.line ?? ''}`])
+  const out: { file: string; line: number | null }[] = []
+  for (const m of f.merged ?? []) {
+    const at = `${m.file ?? ''}:${m.line ?? ''}`
+    if (!m.file || seen.has(at)) continue
+    seen.add(at)
+    out.push({ file: m.file, line: m.line ?? null })
+  }
+  return out
 }

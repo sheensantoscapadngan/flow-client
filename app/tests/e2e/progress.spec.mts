@@ -84,7 +84,8 @@ test.describe('progress that moves', () => {
     // It moves on by itself with the stand-in, a step every few seconds.
     await expect.poll(async () => Number(await p.getAttribute('data-step')), { timeout: 15_000 }).toBeGreaterThan(first)
     await expect.poll(async () => Number(await p.getAttribute('data-step')), { timeout: 15_000 }).toBeGreaterThanOrEqual(3)
-    await expect(line).toHaveText(/^[345] of 5: (review it \(\d+ of 10 reviews\)|fix what the reviews found|try it end to end) · /)
+    // Inside the reviews and the test pass, what is happening in plain words, in place of a bare count.
+    await expect(line).toHaveText(/^[345] of 5: (review it · (\d+ of 10 reviews done · .+ still running|all 10 reviews done)|fix what the reviews found|try it end to end · (setting up the app and its data|trying “.+” \(\d of 4\).*)) · /)
     const bar = p.getByTestId('progress-bar')
     expect(Number(await bar.getAttribute('aria-valuenow'))).toBeGreaterThanOrEqual(40)
     await shot(app, page, 'header')
@@ -138,13 +139,19 @@ test.describe('progress that went quiet', () => {
     await tile(page, 'Rate limit the login endpoint').click()
     const p = page.getByTestId('progress')
     await expect(p).toHaveAttribute('data-state', 'stalled')
-    await expect(p.getByTestId('progress-line')).toHaveText('3 of 5: review it (4 of 10 reviews) · No output for 6 min, still running')
+    await expect(p.getByTestId('progress-line')).toHaveText('3 of 5: review it · 4 of 10 reviews done · impact and robustness still running · No output for 6 min, still running')
     // One Stop, the Next panel's (QA L7): none on the line beside it.
     const stop = page.getByTestId('next').getByTestId('stop-run')
     await expect(stop).toHaveCount(1)
     await expect(page.getByTestId('progress-stop')).toHaveCount(0)
     await p.getByTestId('progress-line').click()
     await expect(p.getByTestId('progress-why')).toContainText('still running')
+    // The reviews step lists each review with how it stands.
+    const lanes = p.getByTestId('progress-inside-item')
+    await expect(lanes).toHaveCount(10)
+    await expect(lanes.first()).toHaveText(/^Bugs\s*done in \d+ min$/)
+    await expect(lanes.nth(4)).toHaveText(/^Impact\s*running, \d+ min so far$/)
+    await expect(lanes.nth(9)).toHaveText(/^Integrations\s*waiting$/)
     await shot(app, page, 'stalled')
     await stop.click()
     await expect(page.getByTestId('confirm-stop').or(page.getByRole('dialog'))).toBeVisible()
@@ -160,6 +167,37 @@ test.describe('progress that went quiet', () => {
     await expect(next.getByTestId('primary')).toHaveText('Try again')
     await expect(page.getByTestId('stop-run')).toHaveCount(0)
     await shot(app, page, 'stopped')
+  })
+})
+
+test.describe('progress inside a test pass', () => {
+  let app: ElectronApplication
+  let page: Page
+  let userData: string
+  test.beforeAll(async () => {
+    ({ app, page, userData } = await launch({ FLOW_APP_DEMO_PROGRESS: 'testing' }))
+  })
+  test.afterAll(async () => {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  })
+
+  test('trying it end to end says which scenario it is trying, by name, and how the others went; the output stays folded', async () => {
+    await tile(page, 'Rate limit the login endpoint').click()
+    const p = page.getByTestId('progress')
+    const line = p.getByTestId('progress-line')
+    await expect(line).toHaveText(/^5 of 5: try it end to end · trying “Another account is not locked” \(3 of 4\) · 1 passed, 1 failed · (about \d+ min left|longer than usual)$/)
+    await line.click()
+    await expect(p.getByTestId('progress-inside')).toHaveText('Trying “Another account is not locked” (3 of 4) · 1 passed, 1 failed')
+    const items = p.getByTestId('progress-inside-item')
+    await expect(items).toHaveCount(4)
+    await expect(items.nth(0)).toHaveText(/^T1 Five wrong passwords lock the login for a minute\s*passed$/)
+    await expect(items.nth(1)).toHaveAttribute('data-state', 'fail')
+    await expect(items.nth(2)).toHaveText(/trying now$/)
+    await expect(items.nth(3)).toHaveText(/waiting$/)
+    await expect(p.getByTestId('progress-output')).toHaveCount(0)
+    await expect(p.getByTestId('progress-output-toggle')).toBeVisible()
+    await shot(app, page, 'testing')
   })
 })
 

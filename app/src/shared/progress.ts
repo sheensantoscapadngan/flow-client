@@ -10,6 +10,8 @@ export interface Working {
   label: string
   steps: string[]
   count: { done: number; of: number; unit: string } | null
+  /** What is going on inside the step, when the engine knows: each review, or each scenario of a test pass. */
+  detail: Detail | null
   /** When this step started, and the command. */
   started: string | null
   commandStarted: string | null
@@ -26,6 +28,26 @@ export interface Working {
   at: string | null
   /** How long each step before this one took, in seconds. */
   took: number[]
+}
+
+/** One review or one scenario inside a step. A review is running, done, failed or waiting; a scenario has its result
+ * so far (pass, fail, needs-you, untestable), or is being tried, or waits. */
+export interface DetailItem {
+  id: string
+  name: string | null
+  state: string
+  /** A running review's start, and a finished one's length in seconds. */
+  started: string | null
+  took: number | null
+}
+
+export interface Detail {
+  unit: 'reviews' | 'scenarios'
+  /** A test pass: setting up the app (setup), trying scenarios (trying), writing its report (report), or over (done). */
+  now: 'setup' | 'trying' | 'report' | 'done' | null
+  /** A test pass with a list of scenarios to work through (a PR's pass picks its own as it goes). */
+  listed: boolean
+  items: DetailItem[]
 }
 
 type Raw = Record<string, unknown>
@@ -45,6 +67,7 @@ export function toWorking(v: unknown): Working | null {
     command: String(x.command), phase: String(x.phase ?? ''), step, of, label: String(x.label ?? ''),
     steps: Array.isArray(x.steps) ? x.steps.map(String) : [],
     count: c && num(c.of) ? { done: num(c.done) ?? 0, of: num(c.of)!, unit: String(c.unit ?? '') } : null,
+    detail: toDetail(x.detail),
     started: str(x.started), commandStarted: str(x.command_started), estimate: num(x.estimate_s), later: num(x.later_s) ?? 0,
     lastOutput: str(x.last_output), pid: num(x.pid),
     state: (STATES as readonly string[]).includes(String(x.state)) ? (x.state as Working['state']) : 'running',
@@ -53,6 +76,20 @@ export function toWorking(v: unknown): Working | null {
     took: Array.isArray(x.took) ? x.took.map((t) => Number(t) || 0) : []
   }
 }
+
+const NOW = ['setup', 'trying', 'report', 'done'] as const
+
+function toDetail(v: unknown): Detail | null {
+  if (!v || typeof v !== 'object') return null
+  const x = v as Raw
+  if (x.unit !== 'reviews' && x.unit !== 'scenarios') return null
+  const items = (Array.isArray(x.items) ? x.items : []).filter((i): i is Raw => Boolean(i && typeof i === 'object') && Boolean(str((i as Raw).id)))
+    .slice(0, 60).map((i) => ({ id: String(i.id), name: str(i.name) ? noPaths(String(i.name)) || null : null, state: String(i.state ?? 'waiting'), started: str(i.started), took: num(i.took) }))
+  return { unit: x.unit, now: (NOW as readonly string[]).includes(String(x.now)) ? (x.now as Detail['now']) : null, listed: x.listed === true, items }
+}
+
+/** A name with any path on this machine taken out: the summary never shows one. */
+export const noPaths = (s: string) => s.replace(/(?:~|\/(?:Users|home|private|tmp|var|opt|Volumes|root))\/\S*/g, '').replace(/\s+/g, ' ').trim()
 
 /** Whether it is still going (or should be): what the bars and lines show. */
 export const active = (w: Working | null | undefined): w is Working => Boolean(w && ['running', 'stalled', 'stopped'].includes(w.state))
@@ -129,12 +166,89 @@ export function whenWords(w: Working, now = Date.now()): string {
 /** A step's inner count: "6 of 10 reviews", or a clone's "42%". */
 export const countWords = (c: NonNullable<Working['count']>) => (c.unit === 'percent' ? `${c.done}%` : `${c.done} of ${c.of} ${c.unit}`)
 
-/** One line: "Final checks · 2 of 3: checking what changed (6 of 10 reviews) · about 4 min left". */
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+/** Lower-cased inside a sentence, unless it starts with an acronym ("GDPR checks"). */
+const soft = (s: string) => (/^[A-Z][a-z]/.test(s) ? lower(s) : s)
+
+/** "security, impact and usability", "security, impact and 3 more". */
+function names(list: string[], most = 3): string {
+  const shown = list.slice(0, list.length > most ? most - 1 : most).map(soft)
+  const rest = list.length - shown.length
+  if (rest > 0) return `${shown.join(', ')} and ${rest} more`
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : (shown[0] ?? '')
+}
+
+const SCENARIO_WORDS: Record<string, string> = { pass: 'passed', fail: 'failed', 'needs-you': 'need you', untestable: 'skipped' }
+
+/** How the scenarios with a result so far went: "2 passed, 1 failed". */
+function results(items: DetailItem[]): string {
+  return Object.entries(SCENARIO_WORDS).map(([state, word]) => {
+    const n = items.filter((i) => i.state === state).length
+    return n ? `${n} ${state === 'needs-you' && n === 1 ? 'needs you' : word}` : ''
+  }).filter(Boolean).join(', ')
+}
+
+/** A scenario as the summary names it: its name in quotes, or its id. */
+export const scenarioName = (i: DetailItem) => (i.name ? `“${i.name}”` : i.id)
+
+/**
+ * What is going on inside the step, in plain words: "5 of 10 reviews done · security and impact still running", or
+ * "Trying “Export members as CSV” (3 of 9) · 2 passed". Null when the engine says nothing about it.
+ */
+export function insideWords(w: Working): string | null {
+  const d = w.detail
+  if (!d) return null
+  if (d.unit === 'reviews') {
+    if (!d.items.length) return null
+    const done = d.items.filter((i) => i.state === 'done' || i.state === 'failed').length
+    const running = d.items.filter((i) => i.state === 'running').map((i) => i.name ?? i.id)
+    if (done === d.items.length) return `All ${plural(done, 'review')} done`
+    const head = `${done} of ${plural(d.items.length, 'review')} done`
+    if (running.length) return `${head} · ${names(running)} still running`
+    return `${head} · ${d.items.length - done} waiting to start`
+  }
+  const said = results(d.items)
+  const tried = d.items.filter((i) => SCENARIO_WORDS[i.state]).length
+  const known = d.items.length
+  if (d.now === 'setup') return 'Setting up the app and its data'
+  if (d.now === 'report') return [`Writing up what it found`, said].filter(Boolean).join(' · ')
+  if (d.now === 'done') return [`Tried ${plural(tried, 'scenario')}`, said].filter(Boolean).join(' · ')
+  const trying = d.items.findIndex((i) => i.state === 'trying')
+  if (trying >= 0) {
+    // N of M only when the pass has a list to work through; a PR's pass picks its scenarios as it goes.
+    const of = d.listed ? ` (${trying + 1} of ${known})` : ''
+    return [`Trying ${scenarioName(d.items[trying])}${of}`, said].filter(Boolean).join(' · ')
+  }
+  return tried ? [`${plural(tried, 'scenario')} tried so far`, said].join(' · ') : null
+}
+
+/** One line: "Final checks · 2 of 3: checking what changed (6 of 10 reviews) · about 4 min left"; with what is going on
+ * inside the step in place of its count: "2 of 3: try it end to end · trying “Export members as CSV” (3 of 9) · …". */
 export function progressLine(w: Working, now = Date.now(), named = true): string {
-  const count = w.count ? ` (${countWords(w.count)})` : ''
+  const inside = insideWords(w)
+  const count = !inside && w.count ? ` (${countWords(w.count)})` : ''
   const step = w.of > 1 ? `${w.step} of ${w.of}: ${lower(stepLabel(w.label))}` : lower(stepLabel(w.label))
   // `named`: false under a sentence that already says what is running ("Building. Nothing needed from you.").
-  return [named ? commandWords(w.command) : '', `${named ? step : step.replace(/^./, (c) => c.toUpperCase())}${count}`, whenWords(w, now)].filter(Boolean).join(' · ')
+  return [named ? commandWords(w.command) : '', `${named ? step : step.replace(/^./, (c) => c.toUpperCase())}${count}`,
+    inside ? soft(inside) : '', whenWords(w, now)].filter(Boolean).join(' · ')
+}
+
+/** The reviews or scenarios inside the current step, each with how it stands in words: "done in 4 min", "running,
+ * 2 min so far", "waiting"; "passed", "trying now". */
+export function insideList(w: Working, now = Date.now()): { id: string; name: string; state: string; words: string }[] {
+  const d = w.detail
+  if (!d) return []
+  return d.items.map((i) => {
+    if (d.unit === 'scenarios') {
+      const words = i.state === 'trying' ? 'trying now' : i.state === 'waiting' ? 'waiting' : SCENARIO_WORDS[i.state] ?? i.state
+      return { id: i.id, name: i.name ? `${i.id} ${i.name}` : i.id, state: i.state, words: words === 'need you' ? 'needs you' : words }
+    }
+    const began = at(i.started)
+    const words = i.state === 'running' ? (Number.isFinite(began) ? `running, ${duration(Math.max(0, (now - began) / 1000))} so far` : 'running')
+      : i.state === 'done' ? (i.took != null ? `done in ${duration(i.took)}` : 'done')
+        : i.state === 'failed' ? 'did not finish' : 'waiting'
+    return { id: i.id, name: i.name ?? i.id, state: i.state, words }
+  })
 }
 
 /** The steps with their state and how long each took: a done one in full, the current one so far. */

@@ -1,0 +1,188 @@
+"""Let Flow set it up (app/docs/design.md section 19): a test the pass could not finish by itself (Your step) gets
+a chat of its own, the thread `step:<scenario id>` (bin/flow cmd_thread), where Flow says what is missing and what it
+would add or run to test it itself, and the person talks it through. When they say go ahead, Flow sets it up for this
+card only and tests that one scenario again (`flow test --only <id>`); the result lands on Evidence as any rerun's.
+
+What a turn leaves, in the task folder's unblock/<id>/ (the only folder the chat's agent may write):
+
+  plan.json         Flow's plan, as its last reply gave it: {feasible: yes|partly|no, summary, missing, steps, needs}
+  setup.json        what the setup did once the person said go ahead: {ready, summary, why?, undo?, remember?}
+  profile/          a change to the repository's stack profile that would make the next card's tests not block on
+                    the same thing, file for file as in its stack folder; kept only when the person confirms it
+                    (`flow test --remember <id>`), never written there by the agent
+  profile-before/   the files --remember replaced, as they were
+
+Everything the setup starts outside the slot is named after the card (prefix: `flow-unblock-<card>`, so the guard
+lets the agent stop and remove only its own) and labelled `flow.unblock=<card>`, so Done removes exactly it
+(cleanup). It never touches the person's own machine config beyond those containers and clusters, never production
+or shared resources, and never reads a secret it was not given.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+KEY = re.compile(r"^step:([A-Z]+\d+)$")
+FOLDER = "unblock"
+LABEL = "flow.unblock"
+FEASIBLE = ("yes", "partly", "no")
+SUMMARY_MAX = 600
+# The person saying go ahead, in their own words or the app's button ("Go ahead."): an agreement at the start of a
+# short message that asks nothing. "Go ahead, but use k3d" is a go ahead with a condition, which the setup follows.
+GO = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|yep|yeah|sure|great|sounds good|perfect|please|alright|right)\b[\s,.!:-]*)*"
+                r"(?:go ahead|go for it|do it|set it up|let'?s do it|let'?s go|proceed|go)\b", re.I)
+
+
+class UnblockError(Exception):
+    pass
+
+
+def now():
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def scenario_of(key):
+    """The scenario id a thread key names (`step:T2` -> T2), else None."""
+    m = KEY.match(key or "")
+    return m.group(1) if m else None
+
+
+def folder(task_dir, sid):
+    return Path(task_dir) / FOLDER / sid
+
+
+def slug(text):
+    s = re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")[:24].rstrip("-")
+    return s or "card"
+
+
+def prefix(task_name):
+    """What every container or cluster the setup starts is named with: lowercase, short enough for a kind cluster."""
+    return "flow-unblock-%s" % slug(task_name)
+
+
+def go_ahead(words):
+    """Whether the person's message says go ahead (and asks nothing)."""
+    text = " ".join(str(words or "").split())
+    return bool(text) and len(text) <= 300 and "?" not in text and bool(GO.match(text))
+
+
+def read_json(path):
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def line(value, most=SUMMARY_MAX):
+    text = " ".join(str(value or "").split())
+    return text if len(text) <= most else text[:most - 1].rstrip() + "…"
+
+
+def lines(values, most=12):
+    return [line(v, 300) for v in (values if isinstance(values, list) else []) if line(v, 300)][:most]
+
+
+def read_plan(task_dir, sid):
+    """Flow's plan as its last reply wrote it, cleaned: {feasible, summary, missing, steps, needs}; None without one."""
+    data = read_json(folder(task_dir, sid) / "plan.json")
+    if not data:
+        return None
+    feasible = str(data.get("feasible") or "").lower()
+    return {"feasible": feasible if feasible in FEASIBLE else None, "summary": line(data.get("summary")) or None,
+            "missing": line(data.get("missing")) or None, "steps": lines(data.get("steps")),
+            "needs": lines(data.get("needs"))}
+
+
+def read_setup(task_dir, sid):
+    """What the setup did: {ready, summary, why, undo, remember}; None when it wrote nothing."""
+    data = read_json(folder(task_dir, sid) / "setup.json")
+    if not data:
+        return None
+    return {"ready": data.get("ready") is True, "summary": line(data.get("summary")) or None,
+            "why": line(data.get("why")) or None, "undo": line(data.get("undo")) or None,
+            "remember": line(data.get("remember")) or None}
+
+
+def proposal_files(task_dir, sid):
+    """The files of the proposed stack profile change, relative to the stack folder, sorted."""
+    root = folder(task_dir, sid) / "profile"
+    if not root.is_dir():
+        return []
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and not p.is_symlink())
+
+
+def proposal(task_dir, sid):
+    """{summary, files} when the setup proposes keeping it for the repository; else None."""
+    setup = read_setup(task_dir, sid)
+    files = proposal_files(task_dir, sid)
+    if not setup or not setup.get("ready") or not setup.get("remember") or not files:
+        return None
+    return {"summary": setup["remember"], "files": files}
+
+
+def remember(task_dir, sid, stack_dir):
+    """Keeps the proposed profile change: each proposed file goes into the repository's stack folder, the one it
+    replaces kept in profile-before/ first. A stack.json that is not JSON, a path out of the folder, or no proposal is
+    refused, and nothing is written. Returns {files, backup}."""
+    if not stack_dir or not Path(stack_dir).is_dir():
+        raise UnblockError("this repository has no stack profile to add it to; set one up first")
+    prop = proposal(task_dir, sid)
+    if not prop:
+        raise UnblockError("Flow proposed no change to the stack profile for %s" % sid)
+    src, before = folder(task_dir, sid) / "profile", folder(task_dir, sid) / "profile-before"
+    dest = Path(stack_dir).resolve()
+    for rel in prop["files"]:
+        target = (dest / rel).resolve()
+        if dest not in target.parents:
+            raise UnblockError("%s is outside the stack folder" % rel)
+        if Path(rel).name == "stack.json":
+            try:
+                json.loads((src / rel).read_text())
+            except ValueError as e:
+                raise UnblockError("the proposed %s is not valid JSON (%s)" % (rel, e))
+    for rel in prop["files"]:
+        target = dest / rel
+        if target.is_file():
+            keep = before / rel
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(str(target), str(keep))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(str(src / rel), str(target))
+    data = read_json(folder(task_dir, sid) / "setup.json") or {}
+    data["remembered"] = now()
+    (folder(task_dir, sid) / "setup.json").write_text(json.dumps(data, indent=1) + "\n")
+    return {"files": prop["files"], "backup": str(before)}
+
+
+def cleanup(task_name, run=None, which=shutil.which):
+    """Removes what a card's setups started outside its slot: the containers labelled with the card, and the kind
+    or k3d clusters named with its prefix. Best effort, by exact name; returns {containers, clusters}."""
+    run = run or (lambda args: subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL))
+    gone = {"containers": [], "clusters": []}
+
+    def out(args):
+        try:
+            r = run(args)
+        except OSError:
+            return None
+        return r.stdout if r.returncode == 0 else None
+    names = out(["docker", "ps", "-a", "--filter", "label=%s=%s" % (LABEL, task_name), "--format", "{{.Names}}"])
+    for name in (names or "").split():
+        if out(["docker", "rm", "-f", name]) is not None:
+            gone["containers"].append(name)
+    mine = prefix(task_name)
+    for tool, listing, delete in (("kind", ["kind", "get", "clusters"], lambda n: ["kind", "delete", "cluster", "--name", n]),
+                                  ("k3d", ["k3d", "cluster", "list", "--no-headers"],
+                                   lambda n: ["k3d", "cluster", "delete", n])):
+        if not which(tool):
+            continue
+        for row in (out(listing) or "").splitlines():
+            name = row.split()[0] if row.split() else ""
+            if name.startswith(mine) and out(delete(name)) is not None:
+                gone["clusters"].append(name)
+    return gone

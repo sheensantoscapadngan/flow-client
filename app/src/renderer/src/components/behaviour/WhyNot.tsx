@@ -4,8 +4,18 @@ import type { BehaviourRef } from '../../../../shared/behaviour'
 import { plainText } from '../../../../shared/display'
 import { rowChips } from '../../../../shared/record'
 import { cn } from '../../ui/cn'
-import { setFocus, usePublished } from '../record/store'
+import { jumpTo, usePublished } from '../record/store'
 import { useBehaviour } from './context'
+
+/** A piece of proof the row shows in place (its inline evidence) is brought into view there; any other opens in
+ * Evidence, with the way back. */
+function openProof(task: string, id: string, from: HTMLElement) {
+  const here = from.closest('[data-testid="behaviour-item"]')?.querySelector<HTMLElement>(`[data-testid="inline-evidence"] [data-entity="${CSS.escape(id)}"]`)
+  if (!here) return jumpTo(task, 'evidence', id, from)
+  here.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  here.dataset.focused = 'true'
+  setTimeout(() => delete here.dataset.focused, 1600)
+}
 
 /** `refs`: the evidence chips too (an opened row); the first screen keeps to the reason. */
 export function WhyNot({ b, className, refs: withRefs = true }: { b: BehaviourRef; className?: string; refs?: boolean }) {
@@ -20,7 +30,7 @@ export function WhyNot({ b, className, refs: withRefs = true }: { b: BehaviourRe
       <span>{plainText(why.text)}</span>
       {refs.map((e) => (
         <button key={e.id} type="button" data-testid="why-not-ref" title="Open this evidence"
-          onClick={() => (setFocus(task, e.id), pub.open?.('evidence', e.id))}
+          onClick={(ev) => openProof(task, e.id, ev.currentTarget)}
           className="inline-flex h-5 max-w-60 cursor-pointer items-center truncate rounded-full bg-surface-2 px-2 text-[11px] text-muted outline-none transition-colors duration-150 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
           {plainText(e.title) || e.id}
         </button>

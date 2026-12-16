@@ -2,7 +2,7 @@
 // (PR, repo, author), the labelled stepper and the Next panel, then the tabs that have something in them.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { codeNotRun, runs, summarize, untestedNoStack } from '../../../shared/logic'
-import { defaultReviewTab, draftsDueKey, prRef, reviewSecondary, reviewView, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
+import { commentsFree, defaultReviewTab, draftsDueKey, prRef, reviewSecondary, reviewView, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
 import { REVIEW_STAGES, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
 import { endOffer } from '../../../shared/done'
 import type { ActionName, ActionOptions } from '../../../shared/types'
@@ -144,9 +144,10 @@ export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () =
   // A later round: a read row that changed, changed in the author's new commits (design.md section 31).
   useReadRounds(name, Boolean(v?.followup.rounds.length))
   // Every finding decided: Flow drafts the comments by itself, and later only the drafts a changed decision touched. Once
-  // per set of drafts due, so one that fails waits for Draft again instead of starting over and over.
+  // per set of drafts due, so one that fails waits for Draft again instead of starting over and over. Drafting is text
+  // only: it starts at once, also while a test pass runs (commentsFree).
   const drafts = v && (v.stage === 'comments' || (v.stage === 'round' && !v.followup.author_pushed))
-  const due = s && v && drafts && !v.running && !cardEnded(s) ? draftsDueKey(v) : ''
+  const due = s && v && drafts && commentsFree(s) && !cardEnded(s) ? draftsDueKey(v) : ''
   const drafted = useRef(new Set<string>())
   useEffect(() => {
     if (!due || drafted.current.has(due)) return
@@ -192,7 +193,7 @@ export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () =
     setSeenStage(stage)
   }, [stage, seenStage, v])
 
-  openRef.current = (view, id) => (focusEntity(name, id), setTab(view))
+  openRef.current = (view, id) => (focusEntity(name, id), setTab(view === 'behaviour' ? 'read' : view))
   // No way to run the app is not a question for every review (a library, a PR read for its code): Not needed sets the
   // stop aside in the engine's state.json. An engine older than that route: this app keeps it.
   const [notNeeded, setNotNeeded] = useNotNeeded(name)
@@ -445,7 +446,7 @@ export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () =
         {/* One row per problem (design.md section 32): the findings' own decisions, and the walkthrough's risks and
             points they restate, show there and nowhere else: decided items show once. */}
         <Decisions task={name} record={record} threads={s.threads} onChoose={choose} hideOpen={onFindings} hideCurrent={onFindings} change={{ s, kind: 'review' }}
-          deciding={findings ? <Findings s={s} v={v} model={findings} record={record} toast={toast} onChanged={refresh} /> : undefined}
+          deciding={findings ? <Findings s={s} v={v} model={findings} record={record} toast={toast} onChanged={refresh} onComments={inTab('comments', '')?.open} /> : undefined}
           onBehaviour={(id) => openView('evidence', id)}
           footer={<RecordDecision task={name} session="discuss" onRecorded={refresh} />}
           session="discuss" onRecorded={refresh} />
@@ -471,7 +472,7 @@ export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () =
       {current === 'built' && <RunGate s={s} kind="review" tab="built"><HowBuilt task={name} kind="review" s={s} session="discuss" record={record} /></RunGate>}
       {current === 'comments' && (
         <CommentsPanel s={s} v={v} toast={toast} onChanged={refresh} acting={acting} canHold={canHold} postAsked={postAsked} unread={reading?.unread ?? 0} held={held} onHeld={setHeld}
-          onPost={(hold) => act('post', { hold }).then(() => {})} />
+          onPost={(hold) => act('post', { hold }).then(() => {})} onDraft={() => void act('draft')} />
       )}
       {current === 'followup' && (
         <FollowupPanel s={s} v={v} toast={toast} onChanged={refresh} postAsked={repliesAsked} unread={reading?.unread ?? 0}

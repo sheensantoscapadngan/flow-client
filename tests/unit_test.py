@@ -18,7 +18,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = Path(tempfile.mkdtemp(prefix="flow-unit-"))
-os.environ.update(HOME=str(TMP / "home"), FLOW_CONFIG_DIR=str(TMP / "config"), FLOW_NO_NOTIFY="")
+os.environ.update(HOME=str(TMP / "home"), FLOW_CONFIG_DIR=str(TMP / "config"))
 (TMP / "config").mkdir(parents=True)
 failures = []
 # clipboard_and_notify_test replaces subprocess.run for good; tests that need git use this.
@@ -94,7 +94,7 @@ def browser_test():
 
 def clipboard_and_notify_test():
     print("== clipboard and notifications away from the desk")
-    flow = load_flow({"ntfy_url": "https://ntfy.example/topic"})
+    flow = load_flow()
     calls = []
     flow.subprocess.run = lambda args, **k: calls.append(args)
     os.environ["SSH_CONNECTION"] = "1.2.3.4 5 6.7.8.9 22"
@@ -118,16 +118,31 @@ def clipboard_and_notify_test():
     flow.copy_text("hi")
     check(written.getvalue().startswith("\033Ptmux;\033\033]52;c;"), "inside tmux the sequence is wrapped to pass through")
     del os.environ["TMUX"]
+    del os.environ["SSH_CONNECTION"]
+    # What a command reached is printed and goes to the card's event log, which the app shows: flow posts no desktop
+    # notification (osascript, notify-send), rings no bell and posts nowhere, at a Mac, on a Linux desktop or over SSH,
+    # even with the old ntfy setting still in machine.json.
+    flow.CONFIG["ntfy_url"] = "https://ntfy.example/topic"
+    real_platform, display = flow.sys.platform, os.environ.get("DISPLAY")
+    os.environ["DISPLAY"] = ":0"
     out = io.StringIO()
     sys.stdout, real = out, sys.stdout
     try:
-        flow.notify("done")
+        for platform, ssh in (("darwin", None), ("linux", None), ("linux", "1.2.3.4 5 6.7.8.9 22")):
+            flow.sys.platform = platform
+            if ssh:
+                os.environ["SSH_CONNECTION"] = ssh
+            flow.notify("PR #7 review done: 1 high, 2 medium.")
     finally:
         sys.stdout = real
-    check("\a" in out.getvalue() and not any(c[0] == "osascript" for c in calls)
-          and any(c[0] == "curl" and "https://ntfy.example/topic" in c for c in calls),
-          "over SSH, notifications ring the terminal bell and post to the ntfy topic, never osascript")
-    del os.environ["SSH_CONNECTION"]
+        flow.sys.platform = real_platform
+        os.environ.pop("SSH_CONNECTION", None)
+        if display is None:
+            del os.environ["DISPLAY"]
+        else:
+            os.environ["DISPLAY"] = display
+    check(not calls and "\a" not in out.getvalue() and out.getvalue().count(">> PR #7 review done") == 3,
+          "a review done is printed, never a desktop notification, a bell or a post (%r)" % calls)
 
 
 def guard_settings_test():
@@ -1204,6 +1219,101 @@ def attach_scenarios_test():
           "a scenario at a line two findings share, named by neither, stays a finding of its own")
 
 
+def fold_repeats_test():
+    print("== repeats go under one finding, however the confirmation chained them, and keep their decisions")
+    flow = load_flow()
+    mk = lambda fid, review, sev, file, line, kind="defect": {
+        "id": fid, "review": review, "severity": sev, "title": "t " + fid, "file": file, "line": line,
+        "confirmation_kind": kind}
+    found = [mk("BUG-1", "review-bugs", "medium", "src/coupon-v1.tsx", 40),
+             mk("SEC-1", "review-security", "high", "src/coupon-v2.tsx", 12, "judgment"),
+             mk("UX-1", "review-usability", "low", "src/coupon-v2.tsx", 12, "cleanup"),
+             mk("ROB-1", "review-robustness", "medium", "src/coupon-v1.tsx", 44),
+             mk("QUA-1", "review-maintainability", "low", "src/other.ts", 3, "cleanup")]
+    valid = lambda **kw: dict({"verdict": "valid", "evidence": "e"}, **kw)
+    # A chain (UX-1 -> ROB-1 -> SEC-1) and a pointer straight at the lead (BUG-1 -> SEC-1).
+    checks = {"BUG-1": valid(same_as="SEC-1"), "SEC-1": valid(), "UX-1": valid(same_as="ROB-1"),
+              "ROB-1": valid(same_as="SEC-1"), "QUA-1": valid()}
+    shown, folded = flow.fold_findings(found, checks)
+    by = {f["id"]: f for f in shown}
+    check(sorted(by) == ["QUA-1", "SEC-1"] and sorted(f["folded"] for f in folded) == ["same problem as SEC-1"] * 3,
+          "a repeat that points at another repeat still goes under the group's lead")
+    lead = by["SEC-1"]
+    check([m["id"] for m in lead["merged"]] == ["BUG-1", "UX-1", "ROB-1"]
+          and lead["merged"][0]["key"] == flow.finding_key(found[0])
+          and "BUG-1 (review-bugs, src/coupon-v1.tsx:40)" in lead["also_found_by"]
+          and "UX-1 (review-usability)" in lead["also_found_by"],
+          "the lead keeps every repeat with its review and key, and where it was found when that is elsewhere")
+    check(lead["severity"] == "high" and lead["confirmation_kind"] == "judgment",
+          "the lead takes the group's highest severity and the kind that asks the most")
+    loop = {"BUG-1": valid(same_as="ROB-1"), "ROB-1": valid(same_as="BUG-1"), "SEC-1": valid(), "UX-1": valid(),
+            "QUA-1": valid()}
+    found[0]["severity"] = "high"
+    shown, _ = flow.fold_findings(found, loop)
+    check(sorted(f["id"] for f in shown) == ["BUG-1", "QUA-1", "SEC-1", "UX-1"],
+          "a loop of repeats goes under its most severe member")
+    aside = {"BUG-1": valid(not_worth_raising="nobody realistically hits it"), "ROB-1": valid(same_as="BUG-1"),
+             "SEC-1": valid(), "UX-1": valid(same_as="ROB-1"), "QUA-1": valid()}
+    shown, _ = flow.fold_findings(found, aside)
+    check(sorted(f["id"] for f in shown) == ["QUA-1", "ROB-1", "SEC-1"] and
+          [m["id"] for m in {f["id"]: f for f in shown}["ROB-1"]["merged"]] == ["UX-1"],
+          "a chain ending at a finding set aside stops before it, so nothing is hidden behind it")
+
+    shown = [dict(lead, key=flow.finding_key(lead))]
+    decisions = [{"id": "BUG-1", "decision": "drop", "reason": "rare"}, {"id": "UX-1", "decision": "comment",
+                                                                          "note": "n"}, {"id": "QUA-1", "decision": "drop"}]
+    carried = flow.carry_decisions(decisions, shown)
+    check([(d["id"], d["decision"], d.get("carried_from")) for d in carried]
+          == [("QUA-1", "drop", None), ("SEC-1", "comment", "UX-1")],
+          "a decision made on a repeat moves to the finding it went under, the last recorded winning")
+    carried = flow.carry_decisions(decisions + [{"id": "SEC-1", "decision": "drop"}], shown)
+    check([(d["id"], d["decision"]) for d in carried] == [("QUA-1", "drop"), ("SEC-1", "drop")],
+          "the finding's own decision wins over its repeats'")
+
+
+def headline_test():
+    print("== a finding's title is the short form of the line it opens with")
+    flow = load_flow()
+    f = {"id": "IMP-1", "review": "review-impact", "file": "src/roles.ts", "severity": "medium",
+         "title": "Is it intended that guests can no longer archive shared boards?"}
+    scenario = "A guest who archives a shared board now sees an error and the board stays."
+    key = flow.finding_key(f)
+    h = flow.headline_fields(f, {"failure_scenario": scenario})
+    check(h == {"title": "Guests can no longer archive shared boards: intended?", "review_title": f["title"]},
+          "a review's \"Is it intended that X?\" becomes \"X: intended?\" beside a line that states it (%r)" % h)
+    check(flow.finding_key(dict(f, **h)) == key, "the key stays the review's title's, so decisions keep their finding")
+    h = flow.headline_fields(f, {"failure_scenario": scenario, "title": "Guests lose archive on shared boards"})
+    check(h["title"] == "Guests lose archive on shared boards", "the confirmation's title is used when it gave one")
+    h = flow.headline_fields(f, {"failure_scenario": scenario, "title": "Should guests keep archive?"})
+    check(h["title"] == "Guests can no longer archive shared boards: intended?",
+          "a confirmation title that asks what the line states is not used")
+    odd = dict(f, title="Why can guests not archive boards?")
+    check(flow.headline_fields(odd, {"failure_scenario": scenario})["title"]
+          == "A guest who archives a shared board now sees an error and the board stays",
+          "any other question gives way to the line's first sentence")
+    plain = dict(f, title="Guests lose archive on shared boards")
+    check(flow.headline_fields(plain, {"failure_scenario": scenario}) == {}
+          and flow.headline_fields(f, {}) == {}, "a statement title stands, and so does any title with no line")
+    check(flow.asks("Is it fine?") and flow.asks("Totals drop a row?") and not flow.asks("Totals drop a row: intended?")
+          and not flow.asks("Totals drop a row"), "a question is told from a statement with a closing check")
+
+
+def possible_repeats_test():
+    print("== candidates close in place or wording are listed for the confirmation to settle")
+    flow = load_flow()
+    c = lambda fid, file, line, title, fix="": {"id": fid, "file": file, "line": line, "title": title, "fix": fix}
+    groups = flow.possible_repeats([
+        c("BUG-1", "src/coupon-v1.tsx", 40, "The coupon form drops the code when the cart total is zero"),
+        c("SEC-1", "src/coupon-v2.tsx", 90, "The coupon form loses the code on a zero cart total"),
+        c("UX-1", "src/cart.ts", 10, "Coupon field has no label"),
+        c("ROB-1", "src/cart.ts", 13, "Cart retries forever on a timeout"),
+        c("QUA-1", "src/orders.ts", 200, "Order export duplicates the date helper"),
+        c("IMP-1", "docs/api.md", 5, "Docs say the export returns a list", "Round the total once, after tax"),
+        c("WRT-1", "src/list.ts", 50, "Empty state copy", "round the total once after tax in the copy")])
+    check(groups == [["BUG-1", "SEC-1"], ["UX-1", "ROB-1"], ["IMP-1", "WRT-1"]],
+          "close titles in other files, nearby lines, and overlapping fixes are hinted; the rest are not (%r)" % groups)
+
+
 def flow_update_keeps_work_test():
     print("== updating Flow never makes a review, a confirmation or a prepared proposal stale")
     flow = load_flow()
@@ -1292,6 +1402,35 @@ def confirmation_due_test():
     check(said() == [], "no findings: nothing to say")
 
 
+def state_merge_test():
+    print("== two flows saving one card's state keep each other's changes, inside the review's section too")
+    flow = load_flow()
+    folder = TMP / "merge-task"
+    folder.mkdir()
+    (folder / "state.json").write_text(json.dumps({"kind": "review", "stages": {"test": {"status": "running"}},
+                                                    "review": {"pr": {"number": 42}, "followup": {"round": 1}}}))
+
+    def card():
+        t = flow.Task.__new__(flow.Task)
+        t.dir, t.state_path = folder, folder / "state.json"
+        t.state = json.loads(t.state_path.read_text())
+        t._loaded = json.loads(t.state_path.read_text())
+        return t
+    posting, round_, testing = card(), card(), card()
+    posting.state["review"]["posted_comments"] = ["k1", "k2"]
+    posting.save()
+    round_.state["review"]["followup"] = {"round": 2}
+    round_.state["review"].pop("pr")
+    round_.save()
+    testing.state["signin_stop"] = None
+    testing.save()
+    saved = json.loads((folder / "state.json").read_text())
+    check(saved["review"] == {"posted_comments": ["k1", "k2"], "followup": {"round": 2}}
+          and saved["stages"]["test"]["status"] == "running" and "signin_stop" in saved,
+          "what each one changed in the review's section stays, a field one removed stays removed, and the rest "
+          "comes from disk (%r)" % saved.get("review"))
+
+
 def run_out(fn):
     out = io.StringIO()
     real, sys.stdout = sys.stdout, out
@@ -1303,8 +1442,8 @@ def run_out(fn):
 
 
 try:
-    for t in (attach_scenarios_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
-              project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, trust_test, confirmation_due_test):
+    for t in (attach_scenarios_test, fold_repeats_test, headline_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
+              project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, trust_test, confirmation_due_test, state_merge_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

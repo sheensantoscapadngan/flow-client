@@ -213,6 +213,9 @@ const api = {
   markStep: (name: string, id: string, mark: StepMark): Promise<Result & { value?: boolean }> => ipcRenderer.invoke('mark-step', name, id, mark),
   /** What blocked such a step, removed (a stand-in allowed, a key given): Flow runs that test again; `value` false: this flow cannot yet. */
   unblockStep: (name: string, id: string, unblock: StepUnblock): Promise<Result & { value?: boolean }> => ipcRenderer.invoke('unblock-step', name, id, unblock),
+  /** Let Flow set it up: keep for the repository what Flow set up so this test could run (its proposed stack profile
+   * change); `value` false: this flow cannot yet. */
+  rememberSetup: (name: string, id: string): Promise<Result & { value?: boolean }> => ipcRenderer.invoke('remember-setup', name, id),
   /** Test again: these tests (null: every one) on the code as it is, now or once the card is free; `value` null: this
    * flow has no such route, so the app starts the run itself. */
   retest: (name: string, scenarios: string[] | null): Promise<Result & { value?: RetestAnswer | null }> => ipcRenderer.invoke('retest', name, scenarios),

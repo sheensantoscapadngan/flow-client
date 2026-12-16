@@ -117,7 +117,7 @@ class Env:
         self.env = dict(os.environ, FLOW_CLAUDE_BIN=BIN + "/claude", FLOW_CODEX_BIN=BIN + "/codex",
                         FLOW_GEMINI_BIN=GEMINI, FLOW_WORK_DIR=self.work,
                         FLOW_STACK_BIN=BIN + "/flow-stack",
-                        FAKE_COUNTER_DIR=self.count, FLOW_NO_NOTIFY="1", FLOW_SETUP="0",
+                        FAKE_COUNTER_DIR=self.count, FLOW_SETUP="0",
                         PATH=BIN + ":" + os.environ["PATH"])
 
     def git(self, *a):
@@ -467,9 +467,19 @@ def review_tests():
     open(e.repo + "/calc.js", "w").write("a\nB\nc\nd\n")
     e.commit("fix average")
     e.git("checkout", "-q", "main")
+    # A desktop notification tool that records being run: a review done posts none (the app says it on the card).
+    notifiers = os.path.join(e.count, "notifiers")
+    os.makedirs(notifiers, exist_ok=True)
+    for tool in ("osascript", "notify-send", "terminal-notifier"):
+        with open(os.path.join(notifiers, tool), "w") as f:
+            f.write("#!/bin/sh\necho %s \"$@\" >> %s\n" % (tool, os.path.join(e.count, "notified")))
+        os.chmod(os.path.join(notifiers, tool), 0o755)
     # The gate and the nine reviews below (review-bugs twice, Claude's and Codex's) each wait until all ten are running.
-    out = e.flow("review", "https://github.com/acme/app/pull/7", env={"FAKE_BARRIER": "10"})
+    out = e.flow("review", "https://github.com/acme/app/pull/7",
+                 env={"FAKE_BARRIER": "10", "DISPLAY": ":0", "PATH": notifiers + ":" + e.env["PATH"]})
     check(e.git("rev-parse", "--abbrev-ref", "HEAD") == "feature", "a PR URL checks out the PR's branch")
+    check(">> PR #7 review done" in out and not os.path.exists(os.path.join(e.count, "notified")),
+          "a review done is said in its output and its event, never as a desktop notification")
     check("Can we keep the old export?" in open(e.work + "/review-feature/pr-context.md").read(), "pr-context.md has the discussion")
     check(all(e.n(n) == 1 for n in ("simplicity-gate", "review-bugs", "review-security", "review-conventions", "review-impact", "review-usability",
                                     "review-robustness", "review-maintainability")),
@@ -766,8 +776,11 @@ def fold_test():
     e.env["FAKE_CONFIRM_FOLD"] = json.dumps({"SEC-1": {"same_as": "BUG-1"}})
     out = e.flow("review", "--only", "bugs,security", "--no-triage")
     findings = open(task + "/findings.md").read()
-    check("1 duplicate merged" in out and "found by SEC-1 (review-security)" in out,
-          "a repeat is merged into the finding it repeats, which names it")
+    check("1 duplicate merged" in out and "found by SEC-1 (review-security, calc.js:1)" in out,
+          "a repeat is merged into the finding it repeats, which names it and where it was found")
+    confirm = open(e.count + "/confirm-findings-last-prompt").read()
+    check("under \"Folding repeats\"" in confirm and re.search(r"BUG-1, SEC-1|SEC-1, BUG-1", confirm),
+          "the confirmation is told which candidates sit close together, to settle as repeats or not")
     check("## Folded" in findings and "same problem as BUG-1" in findings and "### SEC-1" not in findings,
           "findings.md lists the repeat under Folded, not as a finding to decide")
     e.env["FAKE_CONFIRM_FOLD"] = json.dumps({"SEC-1": {"same_as": "BUG-1"}, "BUG-1": {"already_raised": "@bob asked"}})
@@ -780,7 +793,8 @@ def fold_test():
     e.env["FAKE_CONFIRM_FOLD"] = json.dumps({"SEC-1": {"same_as": "BUG-1"}, "BUG-1": {"same_as": "SEC-1"}})
     open(task + "/pr-context.md", "a").write("\nmore\n")
     out = e.flow("findings")
-    check("BUG-1" in out and "SEC-1" in out and "merged" not in out, "a loop of repeats shows both findings")
+    check("1 duplicate merged" in out and "found by SEC-1 (review-security" in out and "same problem as BUG-1"
+          in open(task + "/findings.md").read(), "a loop of repeats merges under its most severe member")
     e.env["FAKE_CONFIRM_FOLD"] = json.dumps({"BUG-1": {"not_worth_raising": "nobody realistically hits it"},
                                              "SEC-1": {"same_as": "BUG-1"}})
     open(task + "/pr-context.md", "a").write("\nagain\n")
@@ -793,6 +807,28 @@ def fold_test():
     open(task + "/pr-context.md", "a").write("\nonce more\n")
     out = e.flow("findings")
     check("not worth raising" not in out and "BUG-1" in out, "an unsure finding is never set aside as not worth raising")
+    # A decision made while two findings were apart carries over when a later confirmation merges them.
+    e.env["FAKE_CONFIRM_FOLD"] = json.dumps({})
+    open(task + "/pr-context.md", "a").write("\napart\n")
+    e.flow("findings")
+    keys = {f["id"]: f["key"] for f in json.loads(e.flow("status", "--json"))["findings"]["open"]}
+    e.flow("decide", keys["SEC-1"], "drop", "--note", "rare")
+    e.env["FAKE_CONFIRM_FOLD"] = json.dumps({"SEC-1": {"same_as": "BUG-1"}, "BUG-1": {
+        "title": "Totals skip the last row", "failure_scenario": "A shopper's cart total leaves out the last item."}})
+    open(task + "/pr-context.md", "a").write("\nmerged later\n")
+    e.flow("findings")
+    d = json.loads(e.flow("status", "--json"))
+    bug = [f for f in d["findings"]["open"] if f["id"] == "BUG-1"]
+    carried = [x for x in d["triage"]["decisions"] if x["key"] == keys["BUG-1"]]
+    check(len(d["findings"]["open"]) == 1 and bug and bug[0]["key"] == keys["BUG-1"]
+          and bug[0]["merged"][0]["key"] == keys["SEC-1"] and carried and carried[0]["decision"] == "drop"
+          and keys["BUG-1"] not in d["triage"]["undecided"],
+          "a decision on a finding later merged as a repeat carries over to the finding it went under")
+    check(bug and bug[0]["title"] == "Totals skip the last row" and "### BUG-1 (high): Totals skip the last row"
+          in open(task + "/findings.md").read(), "the confirmation's title is shown, and the key stays the review's")
+    e.flow("decide", keys["BUG-1"], "undecided")
+    d = json.loads(e.flow("status", "--json"))
+    check(keys["BUG-1"] in d["triage"]["undecided"], "Undo on the merged finding takes back its repeats' decisions too")
 
 
 def earlier_rounds_test():
@@ -2631,6 +2667,81 @@ def comments_redraft_test():
           "--redraft still writes every draft again")
 
 
+def comments_while_testing_test():
+    print("== comments: drafted, edited and posted while the review's test pass runs, which then finishes as usual")
+    e = Env("comments-testing")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 31)))
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    lines = open(e.repo + "/calc.js").read().splitlines()
+    lines[1], lines[24] = "two", "twenty-five"
+    open(e.repo + "/calc.js", "w").write("\n".join(lines) + "\n")
+    e.commit("change")
+    e.flow("review", "--no-triage", "--no-test", "--no-doc")
+    e.flow("triage", env={"FAKE_TRIAGE_RAISE": "2,12,0"})
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test",
+                      env={k: v for k, v in e.env.items() if os.environ.get(k) != v})
+
+    def call(method, path, body=None):
+        try:
+            return api.route(method, "/api/tasks/review-feature/" + path, {}, body or {})
+        except flowapi.ApiError as x:
+            return x.code, {"error": str(x)}
+
+    def finished(out):
+        for _ in range(600):
+            try:
+                os.kill(out["pid"], 0)
+            except (OSError, KeyError):
+                return
+            time.sleep(0.2)
+
+    release = os.path.join(TMP, "comments-testing-release")
+    tp = subprocess.Popen([FLOW, "test"], cwd=e.repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          env=dict(e.env, FAKE_SLOW="test", FAKE_SLOW_UNTIL=release, FAKE_SLOW_SECS="300"))
+    try:
+        deadline = time.time() + 120
+        while time.time() < deadline and not e.n("test"):
+            time.sleep(0.2)
+        check(e.n("test") == 1 and tp.poll() is None, "the review's test pass is running")
+        code, out = call("POST", "actions/draft-comments")
+        finished(out)
+        st = json.loads(e.flow("status", "--json"))
+        check(code == 202 and len(st["comments"]["drafts"]) == 3 and st["phase"] == "comments"
+              and [r["command"] for r in st["running"]] == ["test"],
+              "the app's Draft starts while the test pass runs, and the drafts are written before it ends (%r)"
+              % (out.get("error"),))
+        check((st.get("working") or {}).get("command") == "test" and (st.get("drafting") or {}).get("command")
+              == "draft-comments" and st["drafting"]["state"] == "done",
+              "the card still shows the test pass as what runs; the drafting's own progress says it is done")
+        code, c = call("PUT", "comments/1", {"body": "Edited while the tests run."})
+        check(code == 200 and c.get("body") == "Edited while the tests run.", "a draft is edited while the tests run")
+        code, out = call("POST", "actions/post-comments")
+        finished(out)
+        posted = open(e.count + "/posted-reviews").read().splitlines() if os.path.exists(e.count + "/posted-reviews") else []
+        st = json.loads(e.flow("status", "--json"))
+        check(code == 202 and len(posted) == 1 and "Edited while the tests run." in posted[0]
+              and st["phase"] == "waiting_on_author" and tp.poll() is None,
+              "Post review posts the drafts, the edit included, while the test pass is still running (%r)"
+              % (out.get("error"),))
+    finally:
+        open(release, "w").close()
+        tp.wait(timeout=300)
+    state = e.state("review-feature")
+    st = json.loads(e.flow("status", "--json"))
+    check(tp.returncode == 0 and state["stages"]["test"]["status"] == "done"
+          and len(state["review"].get("posted_comments") or []) == 3 and len(state["review"].get("posted") or []) == 3,
+          "the test pass then finishes as usual, and its save keeps what was posted while it ran")
+    check(st["phase"] == "waiting_on_author" and st["working"]["command"] == "test" and st["working"]["state"] == "done",
+          "afterwards the card waits on the author, and its last command is the test pass")
+
+
 def rounds_checks(e, task):
     """A review's rounds as one conversation per thread (design.md section 29): what the author said and which commits
     touched each comment, Claude's reply to confirm, posting it, keeping a new finding as a comment, and the diff since
@@ -3403,7 +3514,7 @@ def merge_check_test():
     e.commit("main again")
     e.git("checkout", "-q", "TEST-9")
     env = dict(os.environ, FAKE_COUNTER_DIR=e.count, FLOW_WORK_DIR=e.work, FLOW_CLAUDE_BIN=BIN + "/claude",
-               FLOW_CODEX_BIN=BIN + "/codex", FLOW_NO_NOTIFY="1", FAKE_MERGE_FINDINGS="0",
+               FLOW_CODEX_BIN=BIN + "/codex", FAKE_MERGE_FINDINGS="0",
                PATH=BIN + ":" + os.environ["PATH"])
     env.pop("FLOW_NO_MERGE_HOOK")
     subprocess.run(["git", "merge", "-q", "--no-edit", "main"], cwd=e.repo, env=env, check=True, capture_output=True)
@@ -5036,8 +5147,9 @@ def thread_decide_test():
     check(r.returncode == 0 and flow_events(lines, "turn_start")[0]["text"] == "does this hold?"
           and any(x.get("type") == "assistant" for x in lines), "a thread turn streams its conversation")
     check("Finding thread" in prompts[0]["prompt"] and title in prompts[0]["prompt"]
-          and prompts[0]["prompt"].rstrip().endswith("does this hold?") and "Do not edit any file" in prompts[0]["prompt"],
-          "the first turn carries the finding, the no-edit rule and the user's question")
+          and prompts[0]["prompt"].rstrip().endswith("does this hold?") and "Do not edit any file" in prompts[0]["prompt"]
+          and "explain it simply, or say they don't get it" in prompts[0]["prompt"],
+          "the first turn carries the finding, the no-edit rule, how to say it in plain words, and the user's question")
     check("--disallowedTools Edit,Write" in open(e.count + "/thread-turn-args").read(),
           "a thread's Claude cannot use the editing tools")
     info = json.load(open(os.path.join(folder, "threads", re.sub(r"[^A-Za-z0-9._-]", "_", key) + ".json")))
@@ -6640,7 +6752,7 @@ def update_base_multi_test():
 
 suites = (agents_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, e2e_test, show_test)
+          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_while_testing_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, e2e_test, show_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

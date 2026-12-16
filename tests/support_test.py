@@ -15,7 +15,7 @@ TMP = Path(tempfile.mkdtemp(prefix="flow-support-tests-"))
 HOME = TMP / "zelda"
 HOME.mkdir()
 os.environ.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"), XDG_CACHE_HOME=str(HOME / ".cache"),
-                  GIT_CONFIG_NOSYSTEM="1", FLOW_NO_UPDATE_NOTICE="1", FLOW_NO_NOTIFY="1")
+                  GIT_CONFIG_NOSYSTEM="1", FLOW_NO_UPDATE_NOTICE="1")
 for k in ("FLOW_CONFIG_DIR", "FLOW_WORK_DIR", "FLOW_STATE_DIR", "FLOW_APP_TASK"):
     os.environ.pop(k, None)
 (HOME / ".gitconfig").write_text("[user]\n\temail = zelda.q@privatecorp.example\n\tname = Zelda Quartermaine\n"
@@ -118,7 +118,7 @@ def seed():
     (card / "screenshots" / "nightingale.png").write_bytes(b"\x89PNG REPORT-MARKER")
 
     config = HOME / ".config" / "flow"
-    write(config / "config.json", json.dumps({"ntfy_url": "https://ntfy.sh/zelda-secret-topic", "autopilot": False}))
+    write(config / "config.json", json.dumps({"cdp_endpoint": "http://zelda-secret-topic.example:9222", "autopilot": False}))
     write(config / "machine.json", json.dumps({"browser": "chrome-extension"}))
     write(config / "repos" / "nightingale-app" / "repo.json", json.dumps({"github": "zelda-corp/nightingale-app"}))
     write(config / "repos" / "nightingale-app" / "logins.json", json.dumps([
@@ -191,7 +191,7 @@ def bundle_test():
     check(isinstance(summary["tools"], dict) and "git" in summary["tools"], "summary: the tools' versions")
     check(summary["doctor"]["items"] and all({"id", "level", "message"} <= set(i) for i in summary["doctor"]["items"]),
           "summary: flow doctor's checks with their ids, levels and messages")
-    check(summary["settings"]["config.json"] == {"autopilot": False, "ntfy_url": "set"},
+    check(summary["settings"]["config.json"] == {"autopilot": False, "cdp_endpoint": "set"},
           "summary: which settings are set, with values only for on/off ones")
     check(summary["cards"] == {"total": 1, "by_kind": {"build": 1}}, "summary: how many cards")
 

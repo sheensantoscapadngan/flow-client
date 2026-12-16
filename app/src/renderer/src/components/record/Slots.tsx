@@ -9,8 +9,8 @@ import { RowChipsFor } from './Chips'
 import { RecordDecision } from './RecordDecision'
 import { usePublished } from './store'
 
-function RowChips({ b, task }: { b: BehaviourRef; task: string }) {
-  return <RowChipsFor task={task} row={{ id: b.id, kind: b.kind, statement: b.statement, under: b.under, ownResult: b.ownResult }} />
+function RowChips({ b, task, open }: { b: BehaviourRef; task: string; open?: () => void }) {
+  return <RowChipsFor task={task} row={{ id: b.id, kind: b.kind, statement: b.statement, under: b.under, ownResult: b.ownResult }} onEvidence={open} />
 }
 
 function ConversationRecord({ c }: { c: ConversationEnd }) {
@@ -26,6 +26,6 @@ function ConversationRecord({ c }: { c: ConversationEnd }) {
 }
 
 registerBehaviourSlots({
-  trailing: (b, task) => <RowChips b={b} task={task} />,
+  trailing: (b, task, open) => <RowChips b={b} task={task} open={open} />,
   conversationEnd: (c) => <ConversationRecord c={c} />
 })

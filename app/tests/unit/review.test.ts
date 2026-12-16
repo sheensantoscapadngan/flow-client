@@ -13,6 +13,7 @@ import {
   isGithubUrl,
   prRef,
   reviewColumnOf,
+  commentsFree,
   drafting,
   draftsDueKey,
   reviewPrimary,
@@ -108,7 +109,42 @@ describe('review board and card', () => {
     expect(drafting(running, reviewView(running))).toBe(true)
     const posting = { ...snap('5-comments'), running: [{ lock: 'run', command: 'comments', pid: 1 }] }
     expect(drafting(posting, reviewView(posting))).toBe(false)
-    expect(drafting({ ...posting, working: { command: 'draft-comments' } }, reviewView(posting))).toBe(true)
+    const draftWorking = { command: 'draft-comments', phase: 'draft', step: 1, of: 1, label: 'Write a comment for each finding raised', state: 'running' }
+    expect(drafting({ ...posting, working: draftWorking }, reviewView(posting))).toBe(true)
+    // Its own line, beside a test pass's: running says drafting; how the last drafting ended does not.
+    expect(drafting({ ...posting, drafting: draftWorking }, reviewView(posting))).toBe(true)
+    expect(drafting({ ...posting, drafting: { ...draftWorking, state: 'done' } }, reviewView(posting))).toBe(false)
+  })
+  it('drafts and posts the comments while a test pass runs: they are text only (issue: Comments empty during testing)', () => {
+    const testing = (s: TaskStatus, ...more: string[]): TaskStatus => ({
+      ...s, next: { ...(s.next as object), state: 'running' } as TaskStatus['next'],
+      running: [{ lock: '.lock', command: 'test', pid: 1 }, ...more.map((command, i) => ({ lock: `.lock-${command}`, command, pid: i + 2 }))],
+      working: { command: 'test', phase: 'test', step: 2, of: 2, label: 'Try each scenario', state: 'running' }
+    })
+    // Every finding decided while the tests run: the drafts are due at once, and Draft again stays offered if they stop.
+    const due = testing(snap('4-to-draft'))
+    expect(commentsFree(due)).toBe(true)
+    expect(reviewView(due).stage).toBe('comments')
+    expect(reviewPrimary(due, reviewView(due)).label).toBe('Draft again')
+    // Drafting beside the tests: nothing to click, and the panel says both are going.
+    const writing = testing(snap('4-to-draft'), 'comments')
+    expect(commentsFree(writing)).toBe(false)
+    expect(drafting(writing, reviewView(writing))).toBe(true)
+    expect(reviewNextView(writing, reviewView(writing), { canStop: true })).toMatchObject({
+      state: 'running', says: 'Testing, and drafting your comments. Nothing needed from you.', primary: null })
+    // Drafted: Post review, the same one confirmation, while the tests still run; Stop stays beside it.
+    const drafted = testing(snap('5-comments'))
+    const v = reviewView(drafted)
+    expect(reviewPrimary(drafted, v).label).toBe('Post review (3)')
+    expect(reviewNextView(drafted, v, { canStop: true })).toMatchObject({
+      state: 'running', says: 'Testing. 3 comments drafted. Read them, then post your review.',
+      primary: { kind: 'action', action: 'post', label: 'Post review (3)' }, secondary: { kind: 'stop' } })
+    expect(reviewNextView(drafted, v, { canStop: true }).working).toMatchObject({ command: 'test' })
+    // The review itself or a follow-up round running changes what there is to draft: the comments wait for those.
+    for (const command of ['review', 'followup']) {
+      const busy = { ...drafted, running: [{ lock: '.lock', command, pid: 1 }] }
+      expect(commentsFree(busy)).toBe(false)
+    }
   })
   it('stays where it is, on the same tab, while one of the card\'s chats answers', () => {
     for (const n of ['2-ready-to-read', '3-triage', '5-comments', '6-waiting', '7-author-pushed', '8-followup']) {

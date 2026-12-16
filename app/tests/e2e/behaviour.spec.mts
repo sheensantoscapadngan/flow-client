@@ -279,9 +279,9 @@ test('a behaviour opens to its before and now, who it affects and its proof, and
   await expect(detail.getByTestId('behaviour-affects')).toContainText('Organisations with deactivated members')
   await expect(detail.getByTestId('behaviour-proof')).toBeVisible()
   await expect(detail.getByTestId('behaviour-code').getByTestId('code-ref')).toHaveText(['code'])
-  // In the order a reader takes them in: before and now, who, then the proof.
+  // In the order a reader takes them in: before and now, its proof right under it (issue 29), then who.
   const order = await detail.evaluate((el) => [...el.children].map((c) => c.getAttribute('data-testid')).filter((t) => ['before-after', 'behaviour-affects', 'behaviour-proof'].includes(t ?? '')))
-  expect(order).toEqual(['before-after', 'behaviour-affects', 'behaviour-proof'])
+  expect(order).toEqual(['before-after', 'behaviour-proof', 'behaviour-affects'])
   // A8: the rule that restates it (R4, a link that lasts 24 hours) is not said again under it; its proof is the row's.
   const a8 = view.getByTestId('behaviour-item').filter({ has: page.locator('[data-testid="criterion"][data-behaviour-id="A8"]') })
   await a8.getByTestId('behaviour-open').click()
@@ -294,6 +294,15 @@ test('a behaviour opens to its before and now, who it affects and its proof, and
     await item.screenshot({ path: join(shots, `behaviour-opened-${theme}.png`), animations: 'disabled' })
   }
   await setTheme('light')
+  // One Ask for the row, opened or not: none on its before and now, which the row's Ask quotes instead.
+  await expect(detail.getByTestId('before-after').getByTestId('ask-this')).toHaveCount(0)
+  const own = item.getByTestId('criterion')
+  await expect(own.getByTestId('ask-this')).toHaveCount(1)
+  await own.hover()
+  await own.getByTestId('ask-this').click()
+  await expect(page.getByTestId('inline-ask').getByTestId('inline-quote')).toContainText('Before:')
+  await expect(page.getByTestId('inline-ask').getByTestId('inline-quote')).toContainText('Included only when the admin ticks the box.')
+  await page.keyboard.press('Escape')
 })
 
 // Nothing is only in Evidence: every facet in the record is under its behaviour within two clicks, and a rule that
@@ -475,6 +484,8 @@ test('asking about a part opens a conversation with it quoted; a reference opens
   // (design.md section 19).
   await view.getByTestId('open-touches').first().click()
   await expect(page.locator('.tabs .tab.active')).toHaveText(/^How it’s built/)
+  // Sent from a row, the tab offers the way back to it (issue 29).
+  await expect(page.getByTestId('jump-back')).toHaveText('Back to Behaviour')
   const touches = page.getByTestId('how-built').getByTestId('what-it-touches')
   await openAll(touches)
   const contract = touches.getByTestId('contract').first().locator('..')
@@ -538,9 +549,10 @@ test('Comment on it, on Findings, keeps a walkthrough point as your comment; a p
   await expect(point.getByTestId('finding-drop')).toHaveText('Drop it')
   const title = await point.getByTestId('finding-title').innerText()
   await point.getByTestId('finding-comment').click()
-  const kept = page.getByTestId('finding-row').filter({ hasText: title }).first()
+  // It moves to Your comments, a fold below what still needs you.
+  await page.getByTestId('findings-comments-toggle').click()
+  const kept = page.getByTestId('findings-comments').getByTestId('finding-row').filter({ hasText: title }).first()
   await expect(kept).toHaveAttribute('data-state', 'comment')
-  await expect(kept.getByTestId('finding-state')).toHaveText('Your comment')
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await page.screenshot({ path: join(shots, `behaviour-comment-${theme}.png`) })

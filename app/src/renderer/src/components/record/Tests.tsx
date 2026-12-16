@@ -387,17 +387,7 @@ function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh,
       )}
       <Section title="What it checks" testid="test-checks">
         <ul className="m-0 flex list-none flex-col gap-1 p-0">
-          {r.checks.map((c, i) => (
-            <li key={i} className="flex min-w-0 items-start gap-2" data-testid="test-check" data-result={c.result}>
-              <span className="mt-[3px]"><Mark result={c.result} small /></span>
-              <span className="min-w-0 flex-1">
-                <RowText text={c.what} />
-                {c.added && <span className="ml-1.5 text-[11px] text-faint">added by you</span>}
-                {c.actual && c.result !== 'pass' && <span className="block text-[12px] text-muted">Saw: <RowText text={c.actual} /></span>}
-              </span>
-              <span className={cn('flex-none text-[12px] text-muted', c.result === 'fail' && 'text-failed')}>{RESULT_LABEL[c.result]}</span>
-            </li>
-          ))}
+          {r.checks.map((c, i) => <CheckLine key={i} c={c} />)}
           {checkDrafts.map((d) => <CheckDraft key={d.id} task={task} d={d} onError={onError} onRefresh={onRefresh} />)}
         </ul>
         {adding ? <AddCheck task={task} of={r.id} onDone={() => (setAdding(false), onRefresh())} onCancel={() => setAdding(false)} onError={onError} />
@@ -438,6 +428,22 @@ function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh,
         {r.added && <Button variant="ghost" size="sm" loading={removing} onClick={() => void remove()} data-testid="test-remove"><X />Remove</Button>}
       </div>
     </div>
+  )
+}
+
+/** One of a test's checks with its own result (and what it saw, when it did not pass): here, and under the test in a
+ * Behaviour row (record/InlineEvidence.tsx). */
+export function CheckLine({ c }: { c: TestRow['checks'][number] }) {
+  return (
+    <li className="flex min-w-0 items-start gap-2" data-testid="test-check" data-result={c.result}>
+      <span className="mt-[3px]"><Mark result={c.result} small /></span>
+      <span className="min-w-0 flex-1">
+        <RowText text={c.what} />
+        {c.added && <span className="ml-1.5 text-[11px] text-faint">added by you</span>}
+        {c.actual && c.result !== 'pass' && <span className="block text-[12px] text-muted">Saw: <RowText text={c.actual} /></span>}
+      </span>
+      <span className={cn('flex-none text-[12px] text-muted', c.result === 'fail' && 'text-failed')}>{RESULT_LABEL[c.result]}</span>
+    </li>
   )
 }
 

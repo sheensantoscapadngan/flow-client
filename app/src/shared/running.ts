@@ -16,5 +16,7 @@ export const runs = (s: Pick<TaskStatus, 'running'>) => (s.running ?? []).filter
 export function arrived(action: string, where: string, s: Pick<TaskStatus, 'running'>, now: string): boolean {
   const holders = runs(s)
   if (action === 'stop') return holders.length === 0
+  // Drafting and posting the comments run beside a test pass: only their own run (`flow comments`) says they started.
+  if (action === 'draft' || action === 'post') return holders.some((r) => r.command === 'comments') || now !== where
   return holders.length > 0 || now !== where
 }

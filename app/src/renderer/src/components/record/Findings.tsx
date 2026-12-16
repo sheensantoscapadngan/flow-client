@@ -3,14 +3,16 @@
 // that show it in plain words and the walkthrough's reasoning, with the raw test lines and the code behind Details.
 // Comment on it takes effect at once with Flow's suggested words (Edit changes them, Undo takes it back); Drop it the
 // same. Nothing is decided by default; "Comment on all N clear defects" is one explicit click, with Undo. Add a finding
-// takes your own, in a line, and Flow drafts the comment with the others.
+// takes your own, in a line, and Flow drafts the comment with the others. The list is in parts (shared/findings.ts
+// findingSections): Needs you first and open; Your comments, Dropped and the tidy-ups each a fold, so a decided row
+// leaves the list you are going through.
 import { ChevronRight, MessageSquarePlus, Plus, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { behaviourModel, changeChoices, type ChangeChoice } from '../../../../shared/behaviour'
 import { displayText, displayTitle } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
-import { clearDefects, findingsModel, likelihoodWord, ownFindingOf, scenarioParts, tallyLine, type FindingRow, type FindingsModel } from '../../../../shared/findings'
-import { decisionRequest, repliesLine, type CardRecord } from '../../../../shared/record'
+import { clearDefects, findingSections, findingsModel, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, sameAsTitle, scenarioParts, sectionOf, tallyLine, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
+import { decisionRequest, EXPLAIN_SIMPLY, repliesLine, type CardRecord } from '../../../../shared/record'
 import { codeLink, type ReviewView } from '../../../../shared/review'
 import type { FindingScenario, TaskStatus } from '../../../../shared/types'
 import { fileUrl, flow } from '../../api'
@@ -25,7 +27,7 @@ import { cardEnded } from '../Done'
 import { FileChip, Fold, Severity } from '../panels'
 import { openGithub } from '../PrChip'
 import { useRowKeys } from './Ask'
-import { peekFocus, watchFocus } from './store'
+import { peekFocus, setFocus as focusEntity, watchFocus } from './store'
 
 /** The answer the record holds for a walkthrough choice, as its question names it. */
 const answerOf = (record: CardRecord | null, c: ChangeChoice) =>
@@ -43,13 +45,15 @@ export function useFindings(task: string, s: TaskStatus | null | undefined, v: R
 /** The first row still to decide: where Go through findings goes. */
 export const firstOpen = (m: FindingsModel | null) => [...(m?.rows ?? []), ...(m?.tidy ?? [])].find((r) => r.state === 'open')?.key ?? null
 
-export function Findings({ s, v, model, record, toast, onChanged }: {
+export function Findings({ s, v, model, record, toast, onChanged, onComments }: {
   s: TaskStatus
   v: ReviewView
   model: FindingsModel
   record: CardRecord | null
   toast: Toast
   onChanged: () => void
+  /** Opens the Comments tab, when the card has it: where your comments are once nothing needs you. */
+  onComments?: () => void
 }) {
   const task = s.task!.name
   const editable = !cardEnded(s) && ['ready_to_read', 'triage', 'comments'].includes(v.stage)
@@ -57,13 +61,23 @@ export function Findings({ s, v, model, record, toast, onChanged }: {
   // it to the first one again).
   const [open, setOpen] = useState<string | null>(() => peekFocus(task) ?? firstOpen(model))
   const [asking, setAsking] = useState<string | null>(null)
-  const [tidyOpen, setTidyOpen] = useState(() => model.tidy.some((r) => r.key === peekFocus(task)))
-  // Opened at a row (a banner's link, Go through findings): it opens here first, then useFocus scrolls to it and marks
-  // it, as Decisions' rows are.
+  // What is decided is folded away (your comments, what you dropped, as the tidy-ups are), so what still needs you is
+  // the list; a part opens for a row a link goes to.
+  const [folds, setFolds] = useState<Set<FindingSection>>(() => new Set(foldFor(sectionOf(model, peekFocus(task)))))
+  const unfold = (sec: FindingSection | null) => sec && sec !== 'needs' && setFolds((x) => (x.has(sec) ? x : new Set([...x, sec])))
+  const toggleFold = (sec: FindingSection) => setFolds((x) => {
+    const next = new Set(x)
+    if (!next.delete(sec)) next.add(sec)
+    return next
+  })
+  // Opened at a row (a banner's link, Go through findings, Undo): it opens here first, in the part it is in, then
+  // useFocus scrolls to it and marks it, as Decisions' rows are.
+  const modelRef = useRef(model)
+  modelRef.current = model
   useEffect(() => watchFocus((t) => {
     const id = t === task ? peekFocus(task) : null
-    if (id) (setOpen(id), model.tidy.some((r) => r.key === id) && setTidyOpen(true))
-  }), [task, model.tidy])
+    if (id) (setOpen(id), unfold(sectionOf(modelRef.current, id)))
+  }), [task])
   const root = useFocus(task)
   useRowKeys(root, (id) => setAsking((a) => (a === id ? a : id)))
 
@@ -92,12 +106,22 @@ export function Findings({ s, v, model, record, toast, onChanged }: {
     onChanged()
   }, [task, toast, onChanged])
 
-  // After deciding, the next one opens: going through the list is one click per row.
-  const after = (r: FindingRow) => {
-    const order = [...model.rows, ...model.tidy]
-    const next = order.slice(order.indexOf(r) + 1).find((x) => x.state === 'open') ?? order.find((x) => x.state === 'open' && x.key !== r.key)
-    setOpen(next?.key ?? null)
-  }
+  // Where to land once a decision shows: a row decided leaves Needs you, and the next one not decided opens in its
+  // place and takes the keyboard (going through the list is one click per row, the page left where it is); a row
+  // undone is back in Needs you, opened and marked there. Waits for the row to move, so nothing shifts twice.
+  const landing = useRef<{ key: string; until: 'decided' | 'open'; go: string | null } | null>(null)
+  useLayoutEffect(() => {
+    const l = landing.current
+    const r = l && [...model.rows, ...model.tidy].find((x) => x.key === l.key)
+    if (!l || !r || (l.until === 'open') !== (r.state === 'open')) return
+    landing.current = null
+    if (l.until === 'open') return focusEntity(task, r.key)
+    setOpen(l.go)
+    const el = l.go ? root.current?.querySelector<HTMLElement>(`[data-entity="${CSS.escape(l.go)}"]`) : null
+    if (!el) return
+    el.focus({ preventScroll: true })
+    el.firstElementChild?.scrollIntoView({ block: 'nearest' })
+  }, [model, task, root])
 
   const clear = clearDefects(model)
   const [bulk, setBulk] = useState<{ keys: string[]; busy: boolean } | null>(null)
@@ -119,17 +143,21 @@ export function Findings({ s, v, model, record, toast, onChanged }: {
   }
 
   const tally = tallyLine(model.tally)
-  const row = (r: FindingRow) => (
-    <Row key={r.key} task={task} r={r} v={v} editable={editable} open={open === r.key} asking={asking === r.key} replies={s.threads?.[threadKey(r)]}
+  const sections = findingSections(model)
+  const tidyLeft = model.tidy.filter((r) => r.state === 'open').length
+  const row = (mixed: boolean) => (r: FindingRow) => (
+    <Row key={r.key} task={task} r={r} v={v} editable={editable} mixed={mixed} open={open === r.key} asking={asking === r.key} replies={s.threads?.[threadKey(r)]}
       onToggle={() => setOpen((o) => (o === r.key ? null : r.key))} onAsk={() => setAsking((a) => (a === r.key ? null : r.key))}
       onDecide={async (c, note) => {
+        landing.current = c === 'undecided' ? { key: r.key, until: 'open', go: null } : r.state === 'open' ? { key: r.key, until: 'decided', go: nextOpen(model, r.key)?.key ?? null } : null
         await decide(r, c, note)
-        if (c !== 'undecided') after(r)
       }} toast={toast} onChanged={onChanged} />
   )
+  const box = 'divide-y divide-border rounded-[10px] border border-border bg-surface'
   return (
     <div ref={root} className="flex flex-col gap-4" data-testid="findings">
-      {editable && <AddFinding task={task} toast={toast} onAdded={onChanged} />}
+      {/* A finding of your own is your comment already: Your comments opens, so it is seen landing. */}
+      {editable && <AddFinding task={task} toast={toast} onAdded={() => (unfold('comments'), onChanged())} />}
       {(tally || (editable && clear.length > 1) || bulk) && (
         <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-2">
           {tally && <span className="min-w-0 flex-1 text-[13px] text-muted" data-testid="findings-tally">{tally}</span>}
@@ -147,19 +175,69 @@ export function Findings({ s, v, model, record, toast, onChanged }: {
           )}
         </div>
       )}
-      {model.rows.length > 0 && <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid="findings-list">{model.rows.map(row)}</div>}
+      {model.rows.length > 0 && (
+        <div className="flex flex-col gap-4" data-testid="findings-list">
+          <section className="flex flex-col gap-2" data-testid="findings-needs">
+            {sections.needs.length > 0 ? (
+              <>
+                <h3 className="m-0 text-[12px] font-medium text-muted" data-testid="findings-needs-label">Needs you · {sections.needs.length}</h3>
+                <div className={box}>{sections.needs.map(row(false))}</div>
+              </>
+            ) : (
+              <p className="m-0 text-[13px] text-muted" data-testid="findings-needs-none">
+                {tidyLeft ? 'Only the tidy-ups below are left.' : 'All decided.'}
+                {!tidyLeft && model.tally.comments > 0 && onComments && (
+                  <>
+                    {' '}
+                    <Button variant="link" size="sm" className="text-[13px]" onClick={onComments} data-testid="findings-to-comments">
+                      Your {model.tally.comments === 1 ? 'comment is' : `${model.tally.comments} comments are`} on the Comments tab
+                    </Button>
+                  </>
+                )}
+              </p>
+            )}
+          </section>
+          {sections.comments.length > 0 && (
+            <FoldedRows sec="comments" label={`Your comments · ${sections.comments.length}`} open={folds.has('comments')} onToggle={toggleFold}>
+              <div className={box}>{sections.comments.map(row(false))}</div>
+            </FoldedRows>
+          )}
+          {sections.dropped.length > 0 && (
+            <FoldedRows sec="dropped" label={`Dropped · ${sections.dropped.length}`} open={folds.has('dropped')} onToggle={toggleFold}>
+              <div className={box}>{sections.dropped.map(row(false))}</div>
+            </FoldedRows>
+          )}
+        </div>
+      )}
       {!model.rows.length && !model.tidy.length && (
         <p className="m-0 text-[13px] text-muted" data-testid="findings-none">{v.stage === 'reviewing' ? 'The reviews are still running. What they find lands here.' : 'Flow found nothing worth a comment. Anything you notice, add above.'}</p>
       )}
       {model.tidy.length > 0 && (
-        <section className="flex flex-col gap-2" data-testid="tidy">
-          <Fold open={tidyOpen} onToggle={() => setTidyOpen((x) => !x)} testid="tidy-toggle">
-            Tidy-ups · {model.tidy.length}{model.tidy.some((r) => r.state === 'open') ? ` · ${model.tidy.filter((r) => r.state === 'open').length} to go` : ''}
-          </Fold>
-          {tidyOpen && <div className="divide-y divide-border rounded-[10px] border border-border bg-surface">{model.tidy.map(row)}</div>}
-        </section>
+        <FoldedRows sec="tidy" label={`Tidy-ups · ${model.tidy.length}${tidyLeft ? ` · ${tidyLeft} to go` : ''}`} open={folds.has('tidy')} onToggle={toggleFold}>
+          <div className={box}>{model.tidy.map(row(true))}</div>
+        </FoldedRows>
       )}
     </div>
+  )
+}
+
+/** The fold a row a link goes to is in; none for Needs you, which is always open. */
+const foldFor = (sec: FindingSection | null): FindingSection[] => (sec && sec !== 'needs' ? [sec] : [])
+
+/** Testids the e2e specs have long used for the tidy-ups' fold; the others are named after their part. */
+const FOLD_TESTID: Record<Exclude<FindingSection, 'needs'>, { section: string; toggle: string }> = {
+  comments: { section: 'findings-comments', toggle: 'findings-comments-toggle' },
+  dropped: { section: 'findings-dropped', toggle: 'findings-dropped-toggle' },
+  tidy: { section: 'tidy', toggle: 'tidy-toggle' }
+}
+
+/** A part of the list that is one line until opened. */
+function FoldedRows({ sec, label, open, onToggle, children }: { sec: Exclude<FindingSection, 'needs'>; label: string; open: boolean; onToggle: (sec: FindingSection) => void; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-2" data-testid={FOLD_TESTID[sec].section}>
+      <Fold open={open} onToggle={() => onToggle(sec)} testid={FOLD_TESTID[sec].toggle}>{label}</Fold>
+      {open && children}
+    </section>
   )
 }
 
@@ -168,11 +246,14 @@ const threadKey = (r: FindingRow) => r.key
 
 const STATE_LABEL: Record<FindingRow['state'], string> = { open: '', comment: 'Your comment', drop: 'Dropped' }
 
-function Row({ task, r, v, editable, open, asking, replies, onToggle, onAsk, onDecide, toast, onChanged }: {
+/** A row: open, what goes wrong and Comment on it or Drop it; decided, one line with Undo, and opened, the comment
+ * that goes up with Edit. `mixed`: decided and undecided rows share its list (the tidy-ups), so a decided one says how. */
+function Row({ task, r, v, editable, mixed, open, asking, replies, onToggle, onAsk, onDecide, toast, onChanged }: {
   task: string
   r: FindingRow
   v: ReviewView
   editable: boolean
+  mixed: boolean
   open: boolean
   asking: boolean
   replies?: number
@@ -203,13 +284,21 @@ function Row({ task, r, v, editable, open, asking, replies, onToggle, onAsk, onD
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none focus-visible:underline">
           <ChevronRight className={cn('size-3.5 flex-none text-faint transition-transform duration-150', open && 'rotate-90')} aria-hidden />
           {r.source === 'own' ? <Badge className="flex-none" data-testid="finding-yours">Yours</Badge> : <Severity s={r.severity ?? undefined} />}
-          <span className={cn('min-w-0 flex-1 truncate', r.state !== 'open' && 'text-muted')} data-testid="finding-title">{displayTitle(r.title)}</span>
+          <span className={cn('min-w-0 flex-1', open ? '[overflow-wrap:anywhere]' : 'truncate', r.state !== 'open' && 'text-muted')} data-testid="finding-title">{displayTitle(r.title)}</span>
         </button>
         {likely && <span className="flex-none text-[12px] text-muted" data-testid="finding-likely">{likely}</span>}
         {r.unsure && <span className="flex-none text-[12px] text-muted" title="The check could not confirm it">Not confirmed</span>}
         {replies ? <span className="flex-none rounded-full bg-surface-2 px-2 text-[11px] font-medium leading-5 text-muted" data-testid="ask-replies">{repliesLine(replies)}</span> : null}
         {r.state !== 'open' ? (
-          <Badge tone={r.state === 'comment' ? 'running' : 'neutral'} className="flex-none" data-testid="finding-state">{r.comment?.posted ? 'Posted' : STATE_LABEL[r.state]}</Badge>
+          <>
+            {(mixed || r.comment?.posted) && (
+              <Badge tone={r.state === 'comment' ? 'running' : 'neutral'} className="flex-none" data-testid="finding-state">{r.comment?.posted ? 'Posted' : STATE_LABEL[r.state]}</Badge>
+            )}
+            {editable && undoable && !r.comment?.posted && (
+              <Button variant="ghost" size="sm" className="flex-none text-muted" disabled={busy !== null} loading={busy === 'undecided'} onClick={() => void go('undecided')}
+                title="Back to Needs you" data-testid="finding-undo">Undo</Button>
+            )}
+          </>
         ) : editable && (
           <div className="flex flex-none items-center gap-1" data-testid="finding-act">
             <Button variant="outline" size="sm" loading={busy === 'comment'} disabled={busy !== null} onClick={() => void go('comment', r.suggested)} data-testid="finding-comment">Comment on it</Button>
@@ -219,9 +308,9 @@ function Row({ task, r, v, editable, open, asking, replies, onToggle, onAsk, onD
         <Button variant="ghost" size="sm" onClick={onAsk} title="Ask about this (a)" data-testid="finding-ask"
           className={cn('flex-none', !asking && 'text-muted')}>{asking ? 'Close' : 'Ask'}</Button>
       </div>
-      {r.state !== 'open' && (
+      {r.state === 'comment' && open && (
         <div className="flex min-w-0 flex-col gap-1.5 px-4 pb-3 pl-10" data-testid="finding-decided">
-          {r.state === 'comment' && r.comment && !editing && (
+          {r.comment && !editing && (
             <blockquote className="m-0 border-l-2 border-border pl-2.5 text-[13px] whitespace-pre-wrap text-text" data-testid="finding-your-comment">
               {displayText(r.comment.text)}
             </blockquote>
@@ -236,13 +325,10 @@ function Row({ task, r, v, editable, open, asking, replies, onToggle, onAsk, onD
               setEditing(false)
             }} />
           )}
-          {!editing && (
+          {!editing && (!r.comment?.posted || canEdit) && (
             <div className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted">
-              {r.state === 'comment' && !r.comment?.posted && <span>{r.comment?.drafted ? 'Drafted. It goes up when you post your review.' : r.source === 'found' ? 'Flow drafts it with your other comments.' : 'Flow drafts it with your other comments; you read them all before anything goes up.'}</span>}
-              {canEdit && r.state === 'comment' && <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setEditing(true)} data-testid="finding-edit">Edit</Button>}
-              {editable && undoable && !r.comment?.posted && (
-                <Button variant="link" size="sm" className="text-[12px] text-muted" disabled={busy !== null} onClick={() => void go('undecided')} data-testid="finding-undo">Undo</Button>
-              )}
+              {!r.comment?.posted && <span>{r.comment?.drafted ? 'Drafted. It goes up when you post your review.' : r.source === 'found' ? 'Flow drafts it with your other comments.' : 'Flow drafts it with your other comments; you read them all before anything goes up.'}</span>}
+              {canEdit && <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setEditing(true)} data-testid="finding-edit">Edit</Button>}
             </div>
           )}
         </div>
@@ -252,7 +338,7 @@ function Row({ task, r, v, editable, open, asking, replies, onToggle, onAsk, onD
         <div className="px-4 pb-4 pl-10">
           <div className="overflow-hidden rounded-lg border border-border [&_.convo]:h-auto [&_.convo]:min-h-0 [&_.convo:has([data-testid=turn])]:h-[300px]" data-testid="thread">
             <Chat task={task} session={`thread:${threadKey(r)}`} empty="" className="rounded-none border-0" compact autoFocus
-              suggestions={['Is this real?', 'Is it worth a comment?', 'What would you ask the author?']} />
+              suggestions={['Is this real?', 'Is it worth a comment?', 'What would you ask the author?', EXPLAIN_SIMPLY]} />
           </div>
         </div>
       )}
@@ -269,10 +355,12 @@ function RowDetail({ task, r, v }: { task: string; r: FindingRow; v: ReviewView 
   const reasons = r.points.map((p) => [p.title, p.body || p.detail].filter(Boolean).join('. ')).filter(Boolean)
   const url = f ? f.link ?? codeLink(v.pr, f.file, f.line) : null
   const raw = Boolean(f?.file || f?.confirmation_evidence || r.scenarios.some((x) => x.did) || r.point?.page)
+  // A merged finding's other places: where the other reviews found the same problem.
+  const also = f ? otherPlaces(f) : []
   const parts = Boolean(r.who || r.scenarios.length || reasons.length || f?.fix)
   return (
     <div className="flex min-w-0 flex-col gap-3.5 px-4 pb-4 pl-10 text-[13px]" data-testid="finding-detail">
-      {r.what && displayText(r.what) !== displayTitle(r.title) && <p className="m-0 leading-relaxed" data-testid="finding-what">{displayText(r.what)}</p>}
+      {r.what && !sameAsTitle(r.title, r.what) && <p className="m-0 leading-relaxed" data-testid="finding-what">{displayText(r.what)}</p>}
       {parts && (
         <dl className="m-0 grid min-w-0 grid-cols-[96px_minmax(0,1fr)] gap-x-5 gap-y-3.5 border-t border-border pt-3.5 max-[640px]:grid-cols-1 max-[640px]:gap-y-1">
           {r.who && <Line label="Who it hits" testid="finding-who">{displayText(r.who)}</Line>}
@@ -303,6 +391,12 @@ function RowDetail({ task, r, v }: { task: string; r: FindingRow; v: ReviewView 
                   <FileChip file={f.file} line={f.line} />
                 </button>
               ) : <FileChip file={f.file} line={f.line} />)}
+              {also.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5" data-testid="finding-also">
+                  <span>Also found at</span>
+                  {also.map((p) => <FileChip key={`${p.file}:${p.line}`} file={p.file} line={p.line ?? undefined} />)}
+                </div>
+              )}
               {r.scenarios.filter((x) => x.did).map((x) => <code key={x.key} className="font-mono text-[11px] [overflow-wrap:anywhere]">{x.id}: {x.did}</code>)}
               {f?.confirmation_evidence && <p className="m-0">{displayText(f.confirmation_evidence)}</p>}
               {r.point?.page && <p className="m-0">On {r.point.page}</p>}

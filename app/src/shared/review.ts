@@ -1,5 +1,6 @@
 // Review cards: the one adapter from what flow says about a review task (`flow status --json`, design.md section 8
 // "as built") to what the app shows, and the review board's logic.
+import { active, toWorking, type Working } from './progress'
 import { runs } from './running'
 import type {
   Draft,
@@ -267,17 +268,41 @@ export function draftsDueKey(v: ReviewView): string {
   return due.ids.length || due.stale.length ? [...due.ids, ...due.stale.map((n) => `#${n}`)].join(' ') : ''
 }
 
+/** The progress of drafting the comments, running or how it last ended: the engine's own line for it (`drafting`),
+ * or the card's `working` when that is the drafting (an older engine, the demo). */
+export function draftWork(s: TaskStatus): Working | null {
+  const own = toWorking(s.drafting)
+  if (own) return own
+  const w = toWorking(s.working)
+  return w?.command === 'draft-comments' ? w : null
+}
+
 /** Whether Claude is drafting the comments now (`flow comments --draft-only`), as against posting them. */
 export function drafting(s: TaskStatus, v: ReviewView): boolean {
   if (!runs(s).some((r) => r.command === 'comments')) return false
-  const w = s.working as { command?: string } | null | undefined
-  return w?.command === 'draft-comments' || Boolean(draftsDueKey(v))
+  return active(draftWork(s)) || Boolean(draftsDueKey(v))
+}
+
+/**
+ * Whether the comments can be drafted or posted now. They are text only, so they go beside a test pass or anything
+ * else running on the card (each `flow comments` holds a lock of its own); they wait only for another `flow comments`,
+ * and for the review or a follow-up round, which change what there is to draft.
+ */
+export function commentsFree(s: TaskStatus): boolean {
+  return !runs(s).some((r) => ['comments', 'review', 'followup'].includes(r.command))
 }
 
 /** `held`: drafts the person holds back; they are not counted in Post review (N). */
 export function reviewPrimary(s: TaskStatus, v: ReviewView, held: number[] = []): ReviewPrimary {
   const none: ReviewPrimary = { kind: 'wait', label: '' }
-  if (v.running) return runs(s)[0]?.command === 'followup' ? { kind: 'wait', label: 'Review what changed' } : none
+  if (v.running) {
+    if (runs(s)[0]?.command === 'followup') return { kind: 'wait', label: 'Review what changed' }
+    // A test pass running: the comments still go up (commentsFree), only Flow's own next steps wait.
+    if (!commentsFree(s)) return none
+    if (v.stage === 'comments') return commentsPrimary(v, held)
+    if (v.stage === 'round' && !v.followup.author_pushed && draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
+    return none
+  }
   switch (v.stage) {
     case 'reviewing':
       return { kind: 'action', label: 'Review again', action: 'review' }
@@ -285,14 +310,8 @@ export function reviewPrimary(s: TaskStatus, v: ReviewView, held: number[] = [])
       return v.triage.complete ? none : { kind: 'tab', label: 'Go through findings', tab: 'decisions' }
     case 'triage':
       return none
-    case 'comments': {
-      // Claude drafts by itself once triage is applied; this is for when that did not finish. Posting waits for it.
-      if (draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
-      const unposted = v.drafts.filter((d) => !d.posted)
-      const n = unposted.filter((d) => !held.includes(d.n)).length
-      if (unposted.length && !n) return none
-      return n ? { kind: 'action', label: `Post review (${n})`, action: 'post' } : none
-    }
+    case 'comments':
+      return commentsPrimary(v, held)
     case 'waiting_on_author':
       return none
     case 'round':
@@ -301,6 +320,15 @@ export function reviewPrimary(s: TaskStatus, v: ReviewView, held: number[] = [])
       if (draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
       return { kind: 'action', label: 'Post your replies', action: 'replies' }
   }
+}
+
+/** Post review (N), or Draft again when the drafts did not finish. */
+function commentsPrimary(v: ReviewView, held: number[]): ReviewPrimary {
+  const none: ReviewPrimary = { kind: 'wait', label: '' }
+  // Claude drafts by itself once triage is applied; this is for when that did not finish. Posting waits for it.
+  if (draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
+  const n = v.drafts.filter((d) => !d.posted && !held.includes(d.n)).length
+  return n ? { kind: 'action', label: `Post review (${n})`, action: 'post' } : none
 }
 
 /** Stop, beside the primary while flow reviews (an outline button that asks first). */

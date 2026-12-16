@@ -1,10 +1,11 @@
 // How far along a long command is, and roughly how long is left (shared/progress.ts): a thin bar and one line under
 // a card's stage dots, the same bar at a board tile's bottom edge, and a bar inside the button that started it. The
-// line opens to the steps with their times and the agent's latest output, folded. Stalled or stopped, it says so
-// plainly, with Stop or Retry.
+// line says what is going on inside the step in plain words (the reviews running, the scenario being tried), and
+// opens to the steps with their times, the current one's reviews or scenarios each with how it stands, and the
+// agent's latest output, folded. Stalled or stopped, it says so plainly, with Stop or Retry.
 import { Check, ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { active, countWords, duration, fraction, progressLine, stepList, timing, whenWords, type Working } from '../../../shared/progress'
+import { active, countWords, duration, fraction, insideList, insideWords, progressLine, stepList, timing, whenWords, type Working } from '../../../shared/progress'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 
@@ -70,13 +71,30 @@ export function ProgressLine({ w, onStop, onRetry, className, named = true }: {
           <ol className="m-0 flex list-none flex-col gap-0.5 p-0">
             {stepList(w, now).map((s, i) => {
               const took = s.took
+              const current = s.state === 'current'
+              const inside = current ? insideList(w, now) : []
+              const summary = current ? insideWords(w) : null
               return (
-                <li key={i} className="flex min-h-6 items-center gap-2 text-[12px]" data-testid="progress-step" data-state={s.state}>
-                  <StepMark state={s.state} tone={w.state} />
-                  <span className={cn('min-w-0 flex-1 truncate', s.state === 'next' && 'text-muted')}>
-                    {s.label}{s.state === 'current' && w.count ? ` (${countWords(w.count)})` : ''}
-                  </span>
-                  {took != null && <span className="flex-none text-muted tabular-nums">{duration(took)}{s.state === 'current' ? ' so far' : ''}</span>}
+                <li key={i} className="flex flex-col" data-testid="progress-step" data-state={s.state}>
+                  <div className="flex min-h-6 items-center gap-2 text-[12px]">
+                    <StepMark state={s.state} tone={w.state} />
+                    <span className={cn('min-w-0 flex-1 truncate', s.state === 'next' && 'text-muted')}>
+                      {s.label}{current && w.count && !summary ? ` (${countWords(w.count)})` : ''}
+                    </span>
+                    {took != null && <span className="flex-none text-muted tabular-nums">{duration(took)}{current ? ' so far' : ''}</span>}
+                  </div>
+                  {summary && <p className="m-0 mb-0.5 ml-[22px] text-[12px] text-muted" data-testid="progress-inside">{summary}</p>}
+                  {inside.length > 0 && (
+                    <ul className="m-0 mb-1 ml-[22px] flex list-none flex-col p-0" data-testid="progress-inside-list">
+                      {inside.map((x) => (
+                        <li key={x.id} className="flex min-h-5 items-center gap-2 text-[12px]" data-testid="progress-inside-item" data-state={x.state}>
+                          <InsideMark state={x.state} />
+                          <span className={cn('min-w-0 flex-1 truncate', x.state === 'waiting' && 'text-muted')}>{x.name}</span>
+                          <span className="flex-none text-muted tabular-nums">{x.words}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </li>
               )
             })}
@@ -113,6 +131,13 @@ function StepMark({ state, tone }: { state: 'done' | 'current' | 'next'; tone: W
   if (state === 'current')
     return <span className={cn('size-3.5 flex-none rounded-full border-2', tone === 'stalled' ? 'border-needs' : tone === 'stopped' ? 'border-failed' : 'border-running')} aria-label="Now" />
   return <span className="size-3.5 flex-none rounded-full border border-border-strong" aria-hidden />
+}
+
+/** A review or scenario inside the current step: done or passed, failed, going now, or waiting. */
+function InsideMark({ state }: { state: string }) {
+  const tone = state === 'done' || state === 'pass' ? 'bg-ready' : state === 'fail' || state === 'failed' ? 'bg-failed'
+    : state === 'needs-you' ? 'bg-needs' : state === 'running' || state === 'trying' ? 'bg-running animate-pulse' : 'border border-border-strong'
+  return <span className={cn('size-2 flex-none rounded-full', tone)} aria-hidden />
 }
 
 /** A board tile's bottom edge: the same bar, with the time left on hover. */

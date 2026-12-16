@@ -164,7 +164,7 @@ test('Add and Update a machine in the packaged app: the copy of Flow it carries 
     { match: 'git clone', err: "fatal: could not read Username for 'https://github.com'\n", code: 128 }
   ]))
   const env = { ...process.env, HOME: home, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, FAKE_SSH_HOSTS: hosts, GIT_CONFIG_NOSYSTEM: '1',
-    FLOW_NO_UPDATE_NOTICE: '1', FLOW_NO_NOTIFY: '1', FLOW_WORK_DIR: join(dir, 'work') } as Record<string, string>
+    FLOW_NO_UPDATE_NOTICE: '1', FLOW_WORK_DIR: join(dir, 'work') } as Record<string, string>
   const app = await electron.launch({ executablePath: exe,
     env: { ...env, FLOW_APP_INHERIT_ENV: '1', FLOW_APP_SETUP: '0', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: join(dir, 'user-data') } })
   try {

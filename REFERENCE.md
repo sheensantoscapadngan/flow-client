@@ -66,7 +66,7 @@ Shared (`config.json`) or per repository (`repo.json`):
 | `walk_lookahead`, `address_batch_size`, `address_lint_every` | Pacing of the interactive sessions. |
 | `address_auto` | When the inbox sees new review comments on your PR, Flow handles the ones that need no judgment from you (`flow address --auto`). On by default. |
 | `formatters` | `[{"dir", "package", "files", "args"}]`: an npm formatter flow runs on changed files under `dir` (matching `files`) after implementing and after each fix round, at the version in that folder's `package-lock.json`. |
-| `doc_verify`, `test_interactive` | Whether the walkthrough is checked by Codex, and whether the test pass runs as an interactive session in the terminal (default `false`: it runs unattended and notifies you of steps only you can do). |
+| `doc_verify`, `test_interactive` | Whether the walkthrough is checked by Codex, and whether the test pass runs as an interactive session in the terminal (default `false`: it runs unattended and leaves the steps only you can do for `flow test`). |
 | `stack` | In `repo.json` only: `{"use": "<other repo>"}` borrows another repository's stack. |
 
 Machine-only (`machine.json`):
@@ -82,7 +82,6 @@ Machine-only (`machine.json`):
 | `cdp_endpoint`, `playwright_mcp` | The debugging endpoint, and the pinned Playwright MCP package that the test pass and the cdp modes use (keep `PLAYWRIGHT_MCP` in `scripts/setup-machine.sh` in step). |
 | `home_port` | The loopback port `flow home` serves the page `flow connect` opens on (8090). |
 | `flow_origin` | The repository `flow machine add` clones flow from when this copy does not say: a checkout with no origin remote, or a Flow app copy packaged without one. |
-| `ntfy_url` | An ntfy topic URL for notifications when no desktop is there to show them. |
 | `stack_state_dir`, `stack_cache_dir`, `cache_dir` | Override the state and cache folders. |
 | `stack_port_offset` | Added to every stack's `web_port_base` and `db_port_base` on this machine (for example 100: slot 1 serves on 8301 instead of 8201). Use it when another machine runs the same stacks and an editor forwards that machine's slot ports to this one, which would otherwise take the same local ports. |
 | `tunnel_host_name` | The host name `flow doctor --tunnel` uses in the SSH config it prints. |

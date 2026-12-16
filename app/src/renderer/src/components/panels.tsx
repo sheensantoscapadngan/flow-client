@@ -8,7 +8,7 @@ import { plainError } from '../../../shared/errors'
 import { duration } from '../../../shared/progress'
 import { clockTime, fullTime } from '../../../shared/when'
 import { displayText, displayTitle } from '../../../shared/display'
-import { repliesLine } from '../../../shared/record'
+import { EXPLAIN_SIMPLY, repliesLine } from '../../../shared/record'
 import { fileUrl, flow, timeAgo } from '../api'
 import { startPoll, windowShown } from '../../../shared/poll'
 import { Badge, Dot, type Tone } from '../ui/badge'
@@ -392,7 +392,7 @@ function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies,
           <ShowCode f={f} />
           <div className="thread [&_.convo]:h-auto [&_.convo]:min-h-0 [&_.convo:has([data-testid=turn])]:h-[360px]" data-testid="finding-thread">
             <Chat key={String(typing)} task={task} session={`thread:${f.key}`} empty="" compact chipsFirst autoFocus={typing} className="border-0 bg-transparent"
-              suggestions={['Is this real?', 'How would you fix it?', 'What breaks if we leave it?']} />
+              suggestions={['Is this real?', 'How would you fix it?', 'What breaks if we leave it?', EXPLAIN_SIMPLY]} />
           </div>
           {!f.pending_fix && !above && <DecideRow onDecide={(c, r) => onDecide(f.key, c, r)} onFix={() => onFix(f.key)} />}
         </div>

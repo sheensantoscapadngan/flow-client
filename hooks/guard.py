@@ -163,9 +163,18 @@ def setup_projects():
     return {s for s in slugs if s}
 
 
+def unblock_prefix():
+    """In a setup for one blocked test (Let Flow set it up, lib/flowunblock.py), what every container and cluster it
+    starts is named with: those are its own to stop, remove and use, as the slot's are."""
+    return os.environ.get("FLOW_UNBLOCK") or None
+
+
 def own_container(name):
     prefix = own_container_prefix()
     if prefix and name.startswith(prefix):
+        return True
+    mine = unblock_prefix()
+    if mine and name.startswith(mine + "-"):
         return True
     return any(re.match(r"flow-%s-slot\d+-" % re.escape(p), name) for p in setup_projects())
 
@@ -191,6 +200,21 @@ def check_docker(rest, cwd):
     if sub == "rmi":
         return "removing images can break the main stack"
     prefix = own_container_prefix() or "<no slot>-"
+    mine = unblock_prefix()
+    if mine and sub in ("run", "create"):
+        # A setup's containers carry its name, so Done finds and removes exactly them.
+        j, name = 0, None
+        while j < len(args):
+            if args[j] == "--name" and j + 1 < len(args):
+                name = args[j + 1]
+                break
+            if args[j].startswith("--name="):
+                name = args[j][len("--name="):]
+                break
+            j += 1
+        if not name or not name.startswith(mine + "-"):
+            return "a container this setup starts is named %s-<what it is>, so it can be removed with the card" % mine
+        return None
     if sub in ("rm", "stop", "kill", "restart", "start", "pause", "unpause", "update", "rename"):
         targets = [a for a in args if not a.startswith("-")]
         if any(not own_container(t) for t in targets):
@@ -245,6 +269,56 @@ def own_slot_reset(rest, cwd):
     return any(here == r or here.startswith(r + os.sep) for r in (os.path.realpath(w) for w in own if w))
 
 
+def cluster_flag(rest, flags):
+    """The value of the first of `flags` in `rest` (`--context x` or `--context=x`), else None."""
+    for j, a in enumerate(rest):
+        for f in flags:
+            if a == f and j + 1 < len(rest):
+                return rest[j + 1]
+            if a.startswith(f + "="):
+                return a[len(f) + 1:]
+    return None
+
+
+def own_cluster(rest, cwd):
+    """In a setup for one blocked test: kubectl or helm aimed at the cluster it made (a kind or k3d context named with
+    its prefix, or a kubeconfig in the card's folder), never the person's own clusters."""
+    mine = unblock_prefix()
+    if not mine:
+        return False
+    context = cluster_flag(rest, ("--context", "--kube-context"))
+    if context and re.match(r"^(kind|k3d)-%s(-|$)" % re.escape(mine), context):
+        return True
+    config = cluster_flag(rest, ("--kubeconfig",))
+    task_dir = os.environ.get("FLOW_TASK_DIR")
+    return bool(config and task_dir and under(config, cwd, [os.path.realpath(task_dir)]))
+
+
+def check_cluster_tool(cmd, rest, cwd):
+    """kind and k3d in a setup for one blocked test: it makes and removes only clusters named with its prefix, and
+    one it makes writes its kubeconfig in the card's folder, never into the person's own (~/.kube/config)."""
+    mine = unblock_prefix()
+    if not mine:
+        return None
+    if cmd == "kind" and rest[:1] in (["create"], ["delete"]) and rest[1:2] == ["cluster"]:
+        name = cluster_flag(rest, ("--name", "-n")) or "kind"
+        config = cluster_flag(rest, ("--kubeconfig",))
+        task_dir = os.environ.get("FLOW_TASK_DIR")
+        own_config = bool(config and task_dir and under(config, cwd, [os.path.realpath(task_dir)]))
+    elif cmd == "k3d" and rest[:1] == ["cluster"] and rest[1:2] and rest[1] in ("create", "delete", "start", "stop"):
+        name = next((a for a in rest[2:] if not a.startswith("-")), "k3s-default")
+        own_config = rest[1] != "create" or "--kubeconfig-update-default=false" in rest
+    else:
+        return None
+    if not name.startswith(mine):
+        return "a cluster this setup makes is named %s-<what it is>, so it can be removed with the card" % mine
+    if rest[:1] == ["create"] or rest[1:2] == ["create"]:
+        if not own_config:
+            return ("a cluster this setup makes keeps its kubeconfig in the card's folder (kind --kubeconfig <file "
+                    "there>, k3d --kubeconfig-update-default=false), never in the person's own")
+    return None
+
+
 def check_stack(rest, tool="flow stack", cwd=None):
     # A setup session loads the baseline the user points it to, and resets or stops the throwaway slot it started
     # while it fixes the profile.
@@ -253,6 +327,9 @@ def check_stack(rest, tool="flow stack", cwd=None):
         return "%s %s changes data shared by every slot" % (tool, rest[0])
     if rest[:1] and rest[0] in ("reset", "down") and not setup and not own_slot_reset(rest, cwd):
         return "%s %s would wipe or stop the slot the user may be testing in by hand" % (tool, rest[0])
+    if unblock_prefix() and rest[:2] == ["mocks", "add"]:
+        return ("%s mocks add changes the repository's stack profile; a setup for one test starts what it needs for "
+                "this card, and proposes a profile change for the person to keep" % tool)
     for flag in ("--slot", "--path", "--https", "--no-https"):
         if any(a == flag or a.startswith(flag + "=") for a in rest):
             return "%s %s affects other slots or the shared https domain; flow manages the slot" % (tool, flag)
@@ -299,10 +376,14 @@ def check_args(args, cwd):
         return check_rm(cmd, rest, cwd)
     if cmd in ("npm", "pnpm", "yarn") and rest[:1] and rest[0] in ("publish", "unpublish", "deprecate"):
         return "%s %s publishes packages" % (cmd, rest[0])
-    if cmd == "kubectl" and not (rest[:1] and rest[0] in ("get", "describe", "logs", "explain", "version", "config")):
+    if cmd == "kubectl" and not (rest[:1] and rest[0] in ("get", "describe", "logs", "explain", "version", "config")) \
+            and not own_cluster(rest, cwd):
         return "kubectl changes are outside the workflow"
-    if cmd == "helm" and not (rest[:1] and rest[0] in ("list", "status", "get", "template", "show", "version", "lint")):
+    if cmd == "helm" and not (rest[:1] and rest[0] in ("list", "status", "get", "template", "show", "version", "lint")) \
+            and not own_cluster(rest, cwd):
         return "helm changes are outside the workflow"
+    if cmd in ("kind", "k3d"):
+        return check_cluster_tool(cmd, rest, cwd)
     return None
 
 

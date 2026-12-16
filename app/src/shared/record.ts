@@ -2358,9 +2358,18 @@ export function citedAnswer(x: DecidedBefore): string {
 
 export type AskEntity = 'decision' | 'evidence'
 
+/**
+ * The suggestion for "I don't get it": Flow says it again in plain words, short and without jargon (what happens, to
+ * whom, an example, why it matters, what the fix or the other choice changes). The words are sent as they are; every
+ * thread's opening tells Flow how to answer them, and a message typed to the same effect (bin/flow PLAIN_WORDS).
+ * On the threads whose subject can be technical: a finding and a decision. A passage's own "What does this mean?" and
+ * a piece of evidence's "What exactly does this show?" already ask it.
+ */
+export const EXPLAIN_SIMPLY = 'Can you explain it simply?'
+
 /** The suggested questions for a thread about a decision or a piece of evidence. */
 export const ASK_SUGGESTIONS: Record<AskEntity, string[]> = {
-  decision: ['Why this over the alternatives?', 'What would change if we chose differently?', 'Where does the code do this?'],
+  decision: ['Why this over the alternatives?', 'What would change if we chose differently?', 'Where does the code do this?', EXPLAIN_SIMPLY],
   evidence: ['What exactly does this show?', 'What doesn’t it cover?', 'Is it still current?']
 }
 

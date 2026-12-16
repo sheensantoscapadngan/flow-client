@@ -36,6 +36,7 @@ import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { Banner, EmptyState, Skeleton } from '../../ui/feedback'
 import { usePublished } from '../record/store'
+import { InlineEvidenceProvider } from '../record/InlineEvidence'
 import { StaleMark } from './StaleMark'
 import { Askable, BehaviourProvider, type AskKind, type BehaviourCtx, type Quote } from './context'
 import { MediaViewer, type Zoomed } from '../Media'
@@ -287,7 +288,10 @@ function Reading({ task, kind, s, session, w, plan }: BehaviourProps & { w: Walk
       {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
       <div className="pt-4" data-testid="first-screen">
         <Lead m={m} mark={mark} written={m.inputs || m.story || m.overview.rest || m.overview.glance.length ? <AsWritten m={m} /> : null} />
-        <WhatItDoes items={items} folded={folded} record={record} m={m} around={around} />
+        {/* Each row's proof, in place: its tests' checks come from the card's test pass. */}
+        <InlineEvidenceProvider s={s}>
+          <WhatItDoes items={items} folded={folded} record={record} m={m} around={around} />
+        </InlineEvidenceProvider>
       </div>
 
     </Shell>

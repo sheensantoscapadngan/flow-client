@@ -4,9 +4,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ChangeChoice } from '../../src/shared/behaviour'
-import { clearDefects, findingsModel, likelihoodWord, matchChoice, ownFindingOf, rowOrder, scenarioParts, suggestComment, tallyLine } from '../../src/shared/findings'
+import { clearDefects, findingSections, findingsModel, likelihoodWord, matchChoice, nextOpen, ownFindingOf, rowOrder, scenarioParts, sectionOf, suggestComment, tallyLine } from '../../src/shared/findings'
 import { reviewView } from '../../src/shared/review'
-import type { DiscussPoint, Finding, TaskStatus } from '../../src/shared/types'
+import type { DiscussPoint, Finding, TaskStatus, TriageDecision } from '../../src/shared/types'
 
 const snap = (n: string): TaskStatus =>
   JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'review', 'status', `${n}.json`), 'utf8'))
@@ -91,6 +91,53 @@ describe('the Findings list', () => {
     const r = (severity: string | null, likelihood: string | null, impact?: string) => ({ severity, likelihood, finding: impact ? { impact } as Finding : null })
     const rows = [r('low', 'everyday'), r('high', 'contrived'), r('high', 'everyday', 'minor'), r('high', 'everyday', 'serious'), r(null, null)]
     expect(rows.sort(rowOrder)).toEqual([r('high', 'everyday', 'serious'), r('high', 'everyday', 'minor'), r('high', 'contrived'), r('low', 'everyday'), r(null, null)])
+  })
+})
+
+describe('the Findings sections', () => {
+  const v = reviewView(snap('3-triage'))
+  const ids = (rows: { key: string }[]) => rows.map((r) => r.key.split('@')[0])
+  const keyOf = (id: string) => [...v.findings.keys()].find((k) => k.startsWith(`${id}@`))!
+  const decided = (more: Record<string, TriageDecision['decision']>) => ({
+    ...v, decisions: new Map([...v.decisions, ...Object.entries(more).map(([id, decision]) => [keyOf(id), { id, key: keyOf(id), decision } as TriageDecision] as const)])
+  })
+  const own = (id: string, note: string): DiscussPoint => ({ id, decision: 'comment', status: 'recorded', note, summary: note, source: 'own' } as DiscussPoint)
+
+  it('puts what still needs you first, in the order it is read, apart from what you commented on and what you dropped', () => {
+    const m = findingsModel({ v: decided({ 'IMP-1': 'drop', 'ROB-1': 'drop' }), points: [own('D1', 'The total has no currency')] })
+    const s = findingSections(m)
+    expect(ids(s.needs)).toEqual(['CDX-1', 'SEC-1', 'UX-1'])
+    expect(ids(s.comments)).toEqual(['own:D1', 'BUG-1'])
+    expect(ids(s.dropped)).toEqual(['IMP-1', 'ROB-1'])
+    // Every row is in one part; the tidy-ups are their own.
+    expect(s.needs.length + s.comments.length + s.dropped.length).toBe(m.rows.length)
+    expect(ids(m.tidy)).toEqual(['CON-1', 'QUA-1'])
+  })
+
+  it('a decision moves its row out of Needs you, and Undo moves it back', () => {
+    expect(ids(findingSections(findingsModel({ v: decided({ 'CDX-1': 'comment' }) })).needs)).not.toContain('CDX-1')
+    expect(ids(findingSections(findingsModel({ v: decided({ 'CDX-1': 'comment' }) })).comments)).toEqual(['BUG-1', 'CDX-1'])
+    expect(ids(findingSections(findingsModel({ v })).needs)).toContain('CDX-1')
+  })
+
+  it('says which part a row is in, for a link that opens the row', () => {
+    const m = findingsModel({ v: decided({ 'IMP-1': 'drop' }) })
+    expect(sectionOf(m, keyOf('BUG-1'))).toBe('comments')
+    expect(sectionOf(m, keyOf('IMP-1'))).toBe('dropped')
+    expect(sectionOf(m, keyOf('CDX-1'))).toBe('needs')
+    expect(sectionOf(m, keyOf('CON-1'))).toBe('tidy')
+    expect(sectionOf(m, 'nothing@x')).toBeNull()
+    expect(sectionOf(m, null)).toBeNull()
+  })
+
+  it('goes on to the next one not decided once a row is decided, then the tidy-ups, then back to the top', () => {
+    const m = findingsModel({ v })
+    expect(nextOpen(m, keyOf('CDX-1'))?.key).toBe(keyOf('IMP-1'))
+    expect(nextOpen(m, keyOf('UX-1'))?.key).toBe(keyOf('CON-1'))
+    expect(nextOpen(m, keyOf('QUA-1'))?.key).toBe(keyOf('CDX-1'))
+    const last = findingsModel({ v: decided({ 'CDX-1': 'comment', 'IMP-1': 'drop', 'SEC-1': 'comment', 'ROB-1': 'drop', 'UX-1': 'drop', 'CON-1': 'drop' }) })
+    expect(nextOpen(last, keyOf('CON-1'))?.key).toBe(keyOf('QUA-1'))
+    expect(nextOpen(last, keyOf('QUA-1'))).toBeNull()
   })
 })
 

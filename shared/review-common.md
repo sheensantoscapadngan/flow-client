@@ -112,8 +112,9 @@ Clean code and clear wording are not on this list: keep reporting them.
   is always reported, even when it is the PR's stated intent and even when the new behavior is more
   correct: input that is now rejected, a limit or rule now enforced on renewal, upgrade, or the next
   save, a changed default, a removed capability, a different outcome for a record that already
-  exists. "The PR means to do this" is never the reason to leave it out. Title it as a question
-  ("Saving an existing webhook now rejects the http:// URL it uses today: intended?") and say what
+  exists. "The PR means to do this" is never the reason to leave it out. Title it as a statement of
+  the change ending in a check ("Saving an existing webhook now rejects the http:// URL it uses today:
+  intended?"), never as an "Is it intended that ...?" question, and say what
   happens now, what will happen, and who is affected. Severity follows the impact on those users; it
   is a decision for the user, not a claim that the change is wrong.
 - No style nits a formatter or linter catches. No "consider adding" without a defect behind it. No
@@ -248,6 +249,9 @@ Your whole output is one markdown document:
   - `failure_scenario`: one sentence, in product terms with no file, function, or field names: what
     goes wrong, for whom, and when ("An admin who renames a project while a sync runs loses the new
     name."). With `question` null, what the next change to this area will trip over.
+  - `title`: the short form of `failure_scenario`, the same point as a statement ("Renaming a project
+    during a sync loses the new name"), since the user reads the title in the list and the failure
+    scenario first when they open it.
 - `line` is the line in the new version of the file. Use `null` for a deleted file or a finding
   about the change as a whole, with `file` set to the most relevant file.
 - Never use em dashes.

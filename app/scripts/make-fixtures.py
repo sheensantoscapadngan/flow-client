@@ -37,7 +37,7 @@ for name in ("claude", "codex", "gh", "flow-stack", "curl", "pbcopy"):
     os.chmod(path, 0o755)
 env = dict(os.environ, HOME=home, GIT_CONFIG_NOSYSTEM="1", FLOW_NO_MERGE_HOOK="1", FLOW_CLAUDE_BIN=bins + "/claude",
            FLOW_CODEX_BIN=bins + "/codex", FLOW_WORK_DIR=work, FLOW_STACK_BIN=bins + "/flow-stack",
-           FAKE_COUNTER_DIR=count, FLOW_NO_NOTIFY="1", FLOW_SETUP="0", PATH=bins + ":" + os.environ["PATH"],
+           FAKE_COUNTER_DIR=count, FLOW_SETUP="0", PATH=bins + ":" + os.environ["PATH"],
            FAKE_REAL_MEDIA="1")
 env.pop("XDG_CONFIG_HOME", None)
 

@@ -101,9 +101,13 @@ test('Behaviour: Mark read folds a row to its line, and the progress, the tab co
   await expect(note).toContainText(/Read through \d+ more before opening the pull request/)
   const left = Number(/Read through (\d+)/.exec((await note.textContent()) ?? '')?.[1])
 
-  // Open, then mark read: it folds to one line, its status chip still there.
+  // Open, then mark read: it folds to one line, its status chip still there. Opened, it shows its proof in place, as
+  // Evidence does (issue 29): the test, its result, its checks and its screenshots.
   await behaviour('A1').getByTestId('behaviour-open').click()
   await expect(behaviour('A1').getByTestId('behaviour-detail')).toBeVisible()
+  const proof = behaviour('A1').getByTestId('inline-evidence').getByTestId('evidence-item')
+  await expect(proof.first()).toBeVisible()
+  await expect(proof.first().getByTestId('evidence-result')).toBeVisible()
   const mark = behaviour('A1').getByTestId('read-mark')
   await expect(mark).toHaveText('Mark read')
   await mark.getByRole('checkbox').check()
@@ -171,20 +175,23 @@ test('Evidence reads the same way: each behaviour and the code checks, with the 
   // The code checks' line is the first row, read like the others.
   const first = await page.locator('[data-read-key^="e:"]').first().getAttribute('data-read-key')
   expect(first).toBe('e:checks')
+  // A1 and A2, read on Behaviour with their proof shown in their rows, are read here too (issue 29).
+  for (const id of ['A1', 'A2']) {
+    await expect(proofRow(id)).toHaveAttribute('data-read', 'read')
+    await expect(proofRow(id)).toHaveAttribute('data-read-collapsed', '')
+  }
   const before = await counts('evidence')
-  expect(before.read).toBe(0)
-  await expect(unreadOn('evidence')).toHaveText(String(before.total))
+  expect(before.read).toBe(2)
+  await expect(unreadOn('evidence')).toHaveText(String(before.total - 2))
   // Marked read, a behaviour folds to its title, its status still in view, and its proof hides.
-  await proofRow('A1').getByTestId('read-mark').getByRole('checkbox').check()
-  await expect(proofRow('A1')).toHaveAttribute('data-read', 'read')
-  await expect(proofRow('A1')).toHaveAttribute('data-read-collapsed', '')
-  await expect(proofRow('A1').getByTestId('evidence-state')).toBeVisible()
-  await expect(proofRow('A1').getByTestId('evidence-item')).toHaveCount(0)
-  await expect(proofRow('A1').getByTestId('read-mark')).toHaveText('Read')
-  await expect(progress('evidence')).toHaveText(`1 of ${before.total} read`)
-  await expect(unreadOn('evidence')).toHaveText(String(before.total - 1))
-  await proofRow('A2').getByTestId('read-mark').getByRole('checkbox').check()
-  await expect(proofRow('A2')).toHaveAttribute('data-read', 'read')
+  await proofRow('A4').getByTestId('read-mark').getByRole('checkbox').check()
+  await expect(proofRow('A4')).toHaveAttribute('data-read', 'read')
+  await expect(proofRow('A4')).toHaveAttribute('data-read-collapsed', '')
+  await expect(proofRow('A4').getByTestId('evidence-state')).toBeVisible()
+  await expect(proofRow('A4').getByTestId('evidence-item')).toHaveCount(0)
+  await expect(proofRow('A4').getByTestId('read-mark')).toHaveText('Read')
+  await expect(progress('evidence')).toHaveText(`3 of ${before.total} read`)
+  await expect(unreadOn('evidence')).toHaveText(String(before.total - 3))
   await proofRow('checks').getByTestId('read-mark').getByRole('checkbox').check()
   await expect(proofRow('checks')).toHaveAttribute('data-read-collapsed', '')
   // A click on a folded row opens it again, still read.

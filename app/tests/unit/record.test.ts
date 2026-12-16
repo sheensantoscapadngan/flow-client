@@ -892,7 +892,7 @@ describe('ask about this', () => {
     expect(askTask('t1/D2')).toBe('t1')
   })
   it('suggests questions that suit the kind', () => {
-    expect(ASK_SUGGESTIONS.decision).toEqual(['Why this over the alternatives?', 'What would change if we chose differently?', 'Where does the code do this?'])
+    expect(ASK_SUGGESTIONS.decision).toEqual(['Why this over the alternatives?', 'What would change if we chose differently?', 'Where does the code do this?', 'Can you explain it simply?'])
     expect(ASK_SUGGESTIONS.evidence).toEqual(['What exactly does this show?', 'What doesn’t it cover?', 'Is it still current?'])
   })
   it('quotes a decision by its choice, and evidence by what it saw', () => {

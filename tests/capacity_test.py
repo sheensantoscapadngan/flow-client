@@ -13,7 +13,7 @@ TMP = Path(tempfile.mkdtemp(prefix="flow-capacity-tests-"))
 HOME = TMP / "home"
 HOME.mkdir()
 os.environ.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"), XDG_CACHE_HOME=str(HOME / ".cache"),
-                  GIT_CONFIG_NOSYSTEM="1", FLOW_NO_UPDATE_NOTICE="1", FLOW_NO_NOTIFY="1")
+                  GIT_CONFIG_NOSYSTEM="1", FLOW_NO_UPDATE_NOTICE="1")
 
 import json  # noqa: E402
 import shutil  # noqa: E402

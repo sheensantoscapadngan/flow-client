@@ -392,10 +392,51 @@ def exchanges_test():
     check(kept["request"] == "GET /a\nAuthorization: <token>", "a placeholder the pass wrote stays as written: %r" % kept)
 
 
+def tried_test():
+    print("== what a running pass is doing, for its progress panel: each scenario by name, and the one it tries now")
+    d = os.path.join(rt.TMP, "scenarios-tried")
+    os.makedirs(d, exist_ok=True)
+    progress = os.path.join(d, "test-progress.md")
+    plan = [("T1", "Export members as CSV"), ("T2", "Export with no members"), ("T3", "Large export for acme")]
+    states = lambda r: [(i["id"], i["state"]) for i in r["items"]]
+    r = fs.tried(progress, plan)
+    check(r["unit"] == "scenarios" and r["now"] == "setup" and states(r) == [("T1", "waiting"), ("T2", "waiting"),
+                                                                             ("T3", "waiting")]
+          and r["items"][0]["name"] == "Export members as CSV",
+          "no progress file yet: setting up, every scenario waiting, by its plan's name (%r)" % r)
+    open(progress, "w").write("Set up acme: tester@example.com, slot 2.\n")
+    check(fs.tried(progress, plan)["now"] == "setup", "a setup note names no scenario: still setting up")
+    open(progress, "w").write("Set up acme.\n- T1: pass, the CSV downloads\n## T2 Export with no members\n")
+    r = fs.tried(progress, plan)
+    check(r["now"] == "trying" and states(r) == [("T1", "pass"), ("T2", "trying"), ("T3", "waiting")],
+          "a result so far, and the scenario whose heading is written without one is the one being tried (%r)" % r)
+    open(progress, "w").write("- T1: pass, the CSV downloads\n- T2: fail, the file is empty\n")
+    check(states(fs.tried(progress, plan)) == [("T1", "pass"), ("T2", "fail"), ("T3", "trying")],
+          "every one named has a result: the next one it has to report is being tried")
+    open(progress, "w").write("- T1: pass\n- T2: fail\n- T3: needs you, a code on their phone\n")
+    check(fs.tried(progress, plan)["now"] == "report" and fs.tried(progress, plan, running=False)["now"] == "done",
+          "every one has a result: the pass writes its report; the pass over: done")
+    check(fs.tried(progress, plan, since=time.time() + 60)["now"] == "setup",
+          "a file from an earlier pass counts as nothing yet")
+    # A PR under review: the pass picks its own scenarios, named only in its progress file; a path on this machine
+    # never makes it into a name.
+    open(progress, "w").write("### T1 Sign in as tester@example.com\nResult: pass\n"
+                              "| T2 | Upload /Users/tester/shop/a.csv | ❌ |\n### X1 — Rate limit on /orders/42\n")
+    r = fs.tried(progress, [])
+    check(states(r) == [("T1", "pass"), ("T2", "fail"), ("X1", "trying")]
+          and [i["name"] for i in r["items"]] == ["Sign in as tester@example.com", "Upload", "Rate limit on /orders/42"],
+          "with no list to report, the scenarios its file names, with the names it gives them, no local path (%r)" % r)
+    open(progress, "w").write("- T1: pass\n")
+    r = fs.tried(progress, [])
+    check(r["now"] == "trying" and states(r) == [("T1", "pass")] and not r["listed"] and fs.tried(progress, plan)["listed"],
+          "and none known to be tried when all it named are done; only a pass with a list says it has one")
+
+
 def main():
     try:
         exchanges_test()
         unit_test()
+        tried_test()
         rt.setup_home()
         cli_test()
         mark_test()

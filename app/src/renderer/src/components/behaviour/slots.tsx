@@ -40,8 +40,9 @@ export interface BehaviourSlots {
   /** Something to decide at the top of the Decisions tab (the comments on the person's own pull request); render
    * nothing when there is nothing to decide. Return an element, so its hooks are its own. */
   toDecide?: (p: ToDecideProps) => ReactNode
-  /** Chips at the end of a behaviour's row: what decided it, what proves it. Keep them small (20 px high). */
-  trailing?: (b: BehaviourRef, task: string) => ReactNode
+  /** Chips at the end of a behaviour's row: what decided it, what proves it. Keep them small (20 px high). `open`: the
+   * row shows its proof in place; what proves it opens it there rather than another tab. */
+  trailing?: (b: BehaviourRef, task: string, open?: () => void) => ReactNode
   /** Under a conversation about a part: what it settled, proposed for the record, and Record a decision. */
   conversationEnd?: (c: ConversationEnd) => ReactNode
 }
@@ -70,10 +71,10 @@ export function useBehaviourSlots(): BehaviourSlots {
 }
 
 /** A behaviour row's trailing chips; nothing until the record registers them. */
-export function Trailing({ b, className }: { b: BehaviourRef; className?: string }) {
+export function Trailing({ b, className, onOpen }: { b: BehaviourRef; className?: string; onOpen?: () => void }) {
   const c = useBehaviour()
   const s = useBehaviourSlots()
-  const chips = s.trailing?.(b, c.task)
+  const chips = s.trailing?.(b, c.task, onOpen)
   if (chips == null || chips === false) return null
   return <span className={cn('inline-flex flex-none items-center gap-1', className)} data-slot="trailing" data-behaviour={b.id}>{chips}</span>
 }

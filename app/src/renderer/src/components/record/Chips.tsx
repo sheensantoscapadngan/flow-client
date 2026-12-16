@@ -1,5 +1,6 @@
 // The chips on every behaviour row (design.md section 19): what proves it (proven, out of date, or not proven), and,
-// when it carries on one from an earlier change, a way to its history. Each opens its view at that entity. Decisions
+// when it carries on one from an earlier change, a way to its history. On a row that shows its proof in place (What it
+// does), the status chip opens the row there; elsewhere it opens Evidence at that behaviour, with the way back. Decisions
 // live on Decisions alone (QA fresh P4): a row carries no decision chip. They hook into the Behaviour view through its
 // slots, so the view never needs to know about the record.
 import { Check, CircleDashed, CircleX, Clock, FlaskConical } from 'lucide-react'
@@ -8,7 +9,7 @@ import { rowChips, type EvidenceState, type RowChips, type RowRef } from '../../
 import { autoPending, autoSoonTitle, type AutoProve } from '../../../../shared/autoprove'
 import { cn } from '../../ui/cn'
 import { LineageChip } from './History'
-import { setFocus, usePublished } from './store'
+import { jumpTo, usePublished } from './store'
 
 const STATE: Record<EvidenceState, { icon: ReactNode; className: string; title: string }> = {
   proven: { icon: <Check aria-hidden />, className: 'text-muted [&_svg]:text-ready', title: 'Proven by evidence taken on the current code' },
@@ -17,9 +18,9 @@ const STATE: Record<EvidenceState, { icon: ReactNode; className: string; title: 
   unproven: { icon: <CircleDashed aria-hidden />, className: 'text-muted [&_svg]:text-faint', title: 'Nothing proves this yet' }
 }
 
-function Chip({ children, className, title, onClick, testid }: { children: ReactNode; className?: string; title?: string; onClick?: () => void; testid: string }) {
+function Chip({ children, className, title, onClick, testid }: { children: ReactNode; className?: string; title?: string; onClick?: (at: HTMLElement) => void; testid: string }) {
   return (
-    <button type="button" onClick={(e) => (e.stopPropagation(), onClick?.())} title={title} data-testid={testid}
+    <button type="button" onClick={(e) => (e.stopPropagation(), onClick?.(e.currentTarget))} title={title} data-testid={testid}
       className={cn('inline-flex h-5 max-w-[220px] flex-none cursor-pointer items-center gap-1 rounded-full bg-surface-2 px-2 text-[11px] font-medium tabular-nums outline-none transition-colors duration-150 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3 [&_svg]:flex-none', className)}>
       {children}
     </button>
@@ -27,7 +28,7 @@ function Chip({ children, className, title, onClick, testid }: { children: React
 }
 
 /** Where the behaviour stands, one word: "Proven", "Out of date", "Not proven" (what proves it opens in the row). */
-export function EvidenceChip({ chips, onOpen, auto = null }: { chips: RowChips; onOpen: () => void; auto?: AutoProve | null }) {
+export function EvidenceChip({ chips, onOpen, auto = null }: { chips: RowChips; onOpen: (at: HTMLElement) => void; auto?: AutoProve | null }) {
   const s = STATE[chips.state]
   // Flow tests it by itself (shared/autoprove.ts): "Testing" while its own run goes on; before, the chip is quiet (no
   // amber: nothing is asked of the person), with that in its tooltip alone.
@@ -47,16 +48,14 @@ export function EvidenceChip({ chips, onOpen, auto = null }: { chips: RowChips; 
   )
 }
 
-/** Both chips for a row of a card, from the record the card published; nothing when the record has no such row. */
-export function RowChipsFor({ task, row }: { task: string; row: RowRef }) {
+/** Both chips for a row of a card, from the record the card published; nothing when the record has no such row.
+ * `onEvidence`: the row shows its proof in place, and the status chip opens it there instead of leaving the tab. */
+export function RowChipsFor({ task, row, onEvidence }: { task: string; row: RowRef; onEvidence?: () => void }) {
   const pub = usePublished(task)
   if (!pub) return null
   const chips = rowChips(pub.record, row)
   if (!chips || (!chips.b && !chips.evidence.length)) return null
-  const go = (view: 'decisions' | 'evidence', id: string | null) => {
-    setFocus(task, id)
-    pub.open?.(view, id)
-  }
+  const go = (view: 'decisions' | 'evidence', id: string | null, at: HTMLElement) => jumpTo(task, view, id, at)
   return (
     // The history, then the one status chip, last so the right edge lines up.
     <span className="inline-flex flex-none items-center gap-1" data-testid="row-chips" data-state={chips.state}>
@@ -67,7 +66,7 @@ export function RowChipsFor({ task, row }: { task: string; row: RowRef }) {
         </span>
       ) : null}
       {/* A test's row says its own result (Passed): not "Proven" beside it (QA 2026-12-13). */}
-      {!row.ownResult && (!row.under || chips.evidence.length > 0) && <EvidenceChip chips={chips} auto={pub.auto} onOpen={() => go('evidence', chips.b?.id ?? null)} />}
+      {!row.ownResult && (!row.under || chips.evidence.length > 0) && <EvidenceChip chips={chips} auto={pub.auto} onOpen={(at) => (onEvidence ? onEvidence() : go('evidence', chips.b?.id ?? null, at))} />}
     </span>
   )
 }

@@ -1186,7 +1186,7 @@ class Env:
             os.makedirs(d)
         self.env = dict(os.environ, FLOW_CLAUDE_BIN=BIN + "/claude", FLOW_CODEX_BIN=BIN + "/codex",
                         FLOW_WORK_DIR=self.work, FLOW_STACK_BIN=BIN + "/flow-stack", FAKE_COUNTER_DIR=self.count,
-                        FLOW_NO_NOTIFY="1", FLOW_SETUP="0", FAKE_AUTOFIX="none", PATH=BIN + ":" + os.environ["PATH"])
+                        FLOW_SETUP="0", FAKE_AUTOFIX="none", PATH=BIN + ":" + os.environ["PATH"])
 
     def git(self, *a):
         return subprocess.run(["git"] + list(a), cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()

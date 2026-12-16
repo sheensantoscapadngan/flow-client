@@ -76,7 +76,7 @@ test.beforeAll(async () => {
     ...(process.env as Record<string, string>),
     HOME: join(S, 'home'), GIT_CONFIG_NOSYSTEM: '1', FLOW_NO_MERGE_HOOK: '1', FLOW_CLAUDE_BIN: join(S, 'bin/claude'),
     FLOW_CODEX_BIN: join(S, 'bin/codex'), FLOW_WORK_DIR: join(S, 'work'), FLOW_STACK_BIN: join(S, 'bin/flow-stack'),
-    FAKE_COUNTER_DIR: join(S, 'count'), FLOW_NO_NOTIFY: '1', FLOW_SETUP: '0', PATH: `${join(S, 'bin')}:${process.env.PATH}`,
+    FAKE_COUNTER_DIR: join(S, 'count'), FLOW_SETUP: '0', PATH: `${join(S, 'bin')}:${process.env.PATH}`,
     FAKE_PR_BRANCH: 'feature', FAKE_PR_AUTHOR: 'priya', FAKE_THREADS: join(S, 'threads.json'), FLOW_LINEAR_API: await startLinear()
   }
   writeFileSync(join(S, 'threads.json'), '[]')

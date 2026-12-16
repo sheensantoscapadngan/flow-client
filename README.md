@@ -71,7 +71,7 @@ The engine runs on macOS and Linux. See [Setup](#setup) below, then start a chan
 
 A workflow for taking a change from a ticket or an idea to a PR with Claude Code and Codex, and for
 reviewing other people's PRs. Building, you approve the plan, test the change and say what you'd
-change, then run `flow finish`. Everything else runs unattended: flow notifies you when the change is
+change, then run `flow finish`. Everything else runs unattended: flow tells you when the change is
 ready for you to test, or earlier only if something needs a decision of yours, and `flow finish`
 ends with the PR open.
 
@@ -84,18 +84,18 @@ AUTO  flow run             Claude implements (quick checks only) -> Codex simpli
                            (up to 2 automatic retries, then let through) -> 10 reviews in
                            parallel -> confirmation -> Claude fixes what holds -> gate +
                            reviews again -> one end-to-end test pass in a slot (test-report.html)
-                           -> notification: ready to test, with deviations and open findings
+                           -> ready to test: flow says so, with deviations and open findings
 YOU   test it in the app
       flow discuss         Claude, interactive: your thoughts made concrete, recorded, and changed
 AUTO  flow finish          Claude retests and runs final verification (never edits code), drafts
                            the PR, then flow commits, pushes, and opens it
 ```
 
-The run stops early, with a notification saying what to decide, only when implementation is blocked
+The run stops early, saying what to decide, only when implementation is blocked
 (the plan cannot be built as approved), when a high-severity finding or a failing end-to-end
 scenario is still open after the review-fix loop, or when the test pass needs a step only you can do
 (signing in to a slot). Medium and low findings the loop left open never stop it: they are listed in
-the notification and in `findings.md`. `flow finish` stops before committing when final verification
+its last message and in `findings.md`. `flow finish` stops before committing when final verification
 fails on this change. It commits everything uncommitted (outside `exclude`) as one commit titled from
 the PR draft, and opens a ready PR without asking; on a branch that already has an open PR it only
 pushes. `"autopilot": false` in the settings goes back to separate steps (`flow approve` only
@@ -319,7 +319,7 @@ findings (`MRG-n`) go to `merge-check/<merge>/report.md`.
 
 It runs by itself. The first flow command in a task installs a `post-merge` and a `post-commit` git
 hook in the repository, which start `flow merge-check` in the background after a merge (a clean one,
-or one you finished with `git commit` after resolving conflicts) and notify you when it is done. A
+or one you finished with `git commit` after resolving conflicts) and tell you on the card when it is done. A
 repository whose hooks belong to another tool (`core.hooksPath`, or a hook flow did not write) is left
 alone; `flow status` says whether the hook is on, and `"merge_check_hook": false` turns it off. Without
 the hook, `flow` and `flow next` make it the next step, `flow finish` runs it first, and `flow pr`
@@ -443,7 +443,7 @@ That recreates the backend and interrupts your manual testing, so Claude does it
 needs it and says so in the report. Reports say which scenarios ran against a fake. When the pass needs
 you, for a step only you can do (approving on a real provider account, a hardware key) or a blocker you
 could fix quickly (Chrome not connected, a failed sign-in), the pass runs every other scenario, marks
-that one `needs-you`, and flow notifies you. `flow run`, `flow review`, and `flow followup` never wait
+that one `needs-you`, and flow tells you. `flow run`, `flow review`, and `flow followup` never wait
 for you there: run `flow test` when you are ready, and it hands you the session for just those steps
 (`flow test --again` reruns everything instead). `"test_interactive": true` runs the whole pass as an
 interactive Claude session in your terminal instead, which asks right away and which you exit with
@@ -547,9 +547,14 @@ separately from confirmed defects. The same code, reports, and PR context reuse 
 changed inputs require confirmation again. A failed or incomplete confirmation does not fall back
 to showing raw candidates.
 
-The same pass folds repeats, so you read each problem once. A candidate that states the same problem
-as another one (`same_as` in the confirmation report) goes under it: the finding you see names the
-other reviews that found it ("Also found by") and takes the highest severity in the group. A
+The same pass folds repeats, so you read each problem once. Candidates with one root cause, which one
+change or one decision settles, are repeats even when different reviews word them differently or
+anchor them at different lines or files; ones that only share a file or a theme stay apart. flow lists
+the candidates that sit close together or share most of their words in the prompt, as a hint, and the
+pass decides. Each repeat points at its group's lead (`same_as` in the confirmation report) and goes
+under it, a chain or loop of pointers included: the finding you see names the other reviews that
+found it and where ("Also found by"), takes the highest severity in the group, and keeps any decision
+already made on one of its repeats. A
 candidate a comment in the PR discussion already makes (`already_raised`) is set aside. On someone
 else's PR, a `valid` candidate in one of a few narrow categories (nobody realistically hits it,
 deployment window only, unrealistic attacker, retryable transient failure, hypothetical caller, pure
@@ -1069,8 +1074,7 @@ tmux new -A -s flow
   you have set up. Every flow command says when one is behind.
 - Fresh app data: `flow stack baseline refresh`, then `flow sync push --data`.
 
-Notifications fall back to a terminal bell (and an ntfy topic, `ntfy_url`) when no desktop is there, and
-`flow replies` copies through the terminal (OSC 52) over SSH.
+Over SSH, `flow replies` copies through the terminal (OSC 52).
 
 ## Keeping a machine healthy
 
@@ -1080,7 +1084,7 @@ Notifications fall back to a terminal bell (and an ntfy topic, `ntfy_url`) when 
   behind.
 - `flow autoupdate on [--every MINUTES]`: a systemd timer (Linux) that runs `flow update --auto` every few
   minutes (default 5), so new commits on flow's branch reach the machine without you. It skips while a task
-  runs and while a version is pinned with `--rollback` or `--to`, and notifies you when it updates. `off`
+  runs and while a version is pinned with `--rollback` or `--to`, and logs when it updates. `off`
   removes the timer; `status` shows its next run and last log lines.
 - `flow sync push|pull <host>`: copies the private folder; shows what changes and asks first, and stops
   when the other side changed a file since the last sync. `machine.json` never syncs; `--no-secrets`
@@ -1115,7 +1119,7 @@ Notifications fall back to a terminal bell (and an ntfy topic, `ntfy_url`) when 
 python3 tests/run.py        # the stages, resume and staleness rules, reviews, UI, address, with stand-in agents
 python3 tests/stack_test.py # flow stack, with a stand-in for Docker
 python3 tests/ops_test.py   # doctor, update, sync, fix backups
-python3 tests/unit_test.py  # browser modes, clipboard, notifications, the guard settings
+python3 tests/unit_test.py  # browser modes, clipboard, no desktop notifications, the guard settings
 ```
 
 None of them call real agents, GitHub, or Docker, and each runs with a throwaway home folder.

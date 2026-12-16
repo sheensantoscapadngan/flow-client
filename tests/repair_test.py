@@ -32,7 +32,7 @@ for name in ("claude", "codex", "gh"):
 os.environ.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"), XDG_CACHE_HOME=str(HOME / ".cache"),
                   GIT_CONFIG_NOSYSTEM="1")
 ENV = {"FLOW_CONFIG_DIR": str(CONFIG), "FLOW_WORK_DIR": str(WORK), "FLOW_CLAUDE_BIN": str(BIN / "claude"),
-       "FLOW_CODEX_BIN": str(BIN / "codex"), "FAKE_COUNTER_DIR": str(COUNT), "FLOW_NO_NOTIFY": "1", "FLOW_SETUP": "0",
+       "FLOW_CODEX_BIN": str(BIN / "codex"), "FAKE_COUNTER_DIR": str(COUNT), "FLOW_SETUP": "0",
        "PATH": "%s:%s" % (BIN, os.environ["PATH"])}
 sys.path.insert(0, str(ROOT / "lib"))
 import flowapi  # noqa: E402

@@ -49,6 +49,8 @@ ACTIONS = {"approve": ["approve"], "run": ["run"], "test": ["test"], "finish": [
            "update-base-undo": ["update-base", "--undo"],
            # Changing an approved plan (design.md section 25): open it to change, or keep the one approved before.
            "reopen-plan": ["plan", "--reopen", "--open-only"], "keep-plan": ["plan", "--keep"]}
+# Drafting and posting a review's comments, which run beside whatever else runs on the card.
+COMMENT_ACTIONS = ("draft-comments", "post-comments")
 ACTION_ARGS = ("--skip-plan-review", "--again", "--accept-findings", "--no-run", "--light", "--no-test", "--force",
                "--redraft", "--on-triaged-commit")
 # The flags an action takes when it takes fewer than ACTION_ARGS: the rest are dropped, as unknown ones are.
@@ -462,7 +464,7 @@ class Api:
         for e in entries:
             try:
                 # progress.json changes every few seconds while a command runs; status() reads it fresh instead.
-                if e.is_file() and e.name != "progress.json":
+                if e.is_file() and e.name not in (flowprogress.FILE, flowprogress.DRAFTING_FILE):
                     st = e.stat()
                     parts.append((e.name, st.st_mtime_ns, st.st_size))
             except OSError:
@@ -1131,7 +1133,7 @@ class Api:
             self.base_fetch_later(name, d, s)
         if isinstance(s, dict) and "task" in s:
             # How far along a running command is, read now: it moves between cached builds.
-            s = dict(s, working=flowprogress.read(d))
+            s = dict(s, working=flowprogress.current(d), drafting=flowprogress.read(d, name=flowprogress.DRAFTING_FILE))
             # Show it working and Test again clicked while something held the card: started here once nothing does,
             # before anything Flow would start by itself.
             waiting, started = self.queue_next(name, d)
@@ -1737,8 +1739,11 @@ class Api:
         if action == "run-code" and (self.task_state(d).get("kind") or "build") != "review":
             raise ApiError(400, "Run their code is for a review of someone else's PR")
         # A merge check waits for the command holding the card, and runs one at a time. Bringing in the base branch
-        # waits for everything, a chat turn included: either could be changing the code it merges into.
-        locks = (".lock", ".lock-merge-check") if action == "merge-check" else (".lock",)
+        # waits for everything, a chat turn included: either could be changing the code it merges into. A review's
+        # comments are text only: drafting and posting them wait only for each other (`flow comments` holds a lock of
+        # its own), never for a test pass or anything else running on the card.
+        locks = (".lock", ".lock-merge-check") if action == "merge-check" else (
+            (".lock-comments",) if action in COMMENT_ACTIONS else (".lock",))
         busy = [h for h in self.lock_holders(d) if h["lock"] in locks or action.startswith("update-base")]
         if busy and action.startswith("update-base"):
             raise ApiError(409, "Flow is busy with this change (flow %s). Update it once that is done."
@@ -3900,6 +3905,24 @@ class Api:
         self.forget_status(name)
         return {"unblocked": {k: v for k, v in entry.items() if k != "file"}, "started": started}
 
+    def scenario_remember(self, name, case):
+        """POST /api/tasks/<task>/scenarios/<id>/remember: keeps for the repository what Flow set up by itself so a
+        blocked test could run (Let Flow set it up, lib/flowunblock.py): its proposed change to the stack profile, as
+        the person confirmed in the test's chat (`flow test --remember`). Answers {remembered: {files, backup,
+        stack}}."""
+        d = self.task_dir(name)
+        if not re.match(r"^[A-Z]+\d+$", case or ""):
+            raise ApiError(400, "%r is not a scenario id" % case)
+        r = self.flow(["test", "--remember", case, "--json"], self.worktree(d), name, timeout=60)
+        if r.returncode != 0:
+            why = (r.stderr or r.stdout).strip().splitlines()
+            raise ApiError(400, (why[-1] if why else "flow test --remember failed").replace("flow: ", "", 1)[-500:])
+        self.forget_status(name)
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow test printed no JSON: %s" % r.stdout[-300:])
+
     # ---------------------------------------------------------------------------------------- reviewers said
 
     def address_run(self, name, args, timeout=180):
@@ -4155,6 +4178,8 @@ class Api:
                 return 200, self.scenario_mark(name, unquote(rest[1]), body)
             if len(rest) == 3 and rest[0] == "scenarios" and rest[2] == "unblock" and method == "POST":
                 return 200, self.scenario_unblock(name, unquote(rest[1]), body)
+            if len(rest) == 3 and rest[0] == "scenarios" and rest[2] == "remember" and method == "POST":
+                return 200, self.scenario_remember(name, unquote(rest[1]))
             if rest == ["address"] and method == "GET":
                 return 200, self.address(name)
             if rest == ["address", "post"] and method == "POST":

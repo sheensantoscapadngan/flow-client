@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { changedLine, checkName, checksChanged, checksHash, checksLine, evidenceReadItems, isCodeCheck, looseProof } from '@shared/evidence'
-import { readProgress, readState } from '@shared/readmarks'
-import { deriveRecord, evidenceModel, toRecord, type CardRecord, type RecEvidence } from '@shared/record'
+import { changedLine, checkName, checksChanged, checksHash, checksLine, evidenceReadItems, isCodeCheck, looseProof, readWith, rowEvidence, withEvidenceReads } from '@shared/evidence'
+import { linkedMarks, readProgress, readState, type ReadItem, type ReadMarks, type ReadSeenMap } from '@shared/readmarks'
+import { deriveRecord, evidenceModel, toRecord, type CardRecord, type RecEvidence, type RowRef } from '@shared/record'
 import type { Scenario, TaskStatus } from '@shared/types'
 
 const FIX = join(__dirname, '..', '..', 'fixtures')
@@ -112,5 +112,58 @@ describe('the Evidence list', () => {
     const derived = deriveRecord({ ...s, plan: { ...s.plan, criteria: [], acceptance_criteria: [] }, phase: 'discussing' } as TaskStatus)
     expect(derived.behaviours.map((b) => b.id)).not.toContain('X2')
     expect(looseProof(derived, scenarios).checks.map((e) => e.id)).toEqual(['test:X2', 'test:X3', 'test:X4'])
+  })
+})
+
+// Issue 29: a Behaviour row shows its proof in place, and marking the row read reads that proof too.
+describe('a behaviour’s proof in its row', () => {
+  const row = (id: string): RowRef => ({ id, kind: 'criterion' })
+
+  it('is the proof the Evidence tab shows on the same behaviour’s row, each once, under that row’s read mark', () => {
+    const groups = evidenceModel(proof).flatMap((g) => g.groups)
+    const g = groups.find((x) => x.items.length > 0)!
+    const shown = rowEvidence(proof, row(g.b.id))!
+    expect(shown.key).toBe(`e:${g.b.id}`)
+    expect(shown.b.id).toBe(g.b.id)
+    // Everything the Evidence row counts in its mark, and nothing twice.
+    for (const e of [...g.items, ...g.parts.flatMap((p) => p.items)]) expect(shown.items.map((x) => x.id)).toContain(e.id)
+    expect(new Set(shown.items.map((e) => e.id)).size).toBe(shown.items.length)
+    // A facet (a journey) is no row of its own on Evidence: its proof is shown, with no mark to read with it.
+    expect(rowEvidence(proof, row('J1'))?.key).toBeNull()
+    // A row the record does not hold has none.
+    expect(rowEvidence(proof, { id: 'X99', kind: 'criterion', statement: 'Nothing like this is recorded' })).toBeNull()
+  })
+
+  it('links each Behaviour row’s read item to its Evidence row, by the same hash the Evidence tab keeps', () => {
+    const evidence = evidenceReadItems(proof, [])
+    const items: ReadItem[] = [
+      { key: 'b:A1', tab: 'behaviour', id: 'A1', title: 'A1', hash: 'aaaa0001' },
+      { key: 'b:J1', tab: 'behaviour', id: 'J1', title: 'J1', hash: 'aaaa0002' },
+      { key: 'b:X99', tab: 'behaviour', id: 'X99', title: 'Nothing like this is recorded', hash: 'aaaa0003' }
+    ]
+    const linked = withEvidenceReads(items, [row('A1'), row('J1'), { id: 'X99', statement: 'Nothing like this is recorded' }], proof)
+    const a1 = evidence.find((i) => i.key === 'e:A1')!
+    expect(linked[0].also).toEqual([{ key: 'e:A1', hash: a1.hash, seen: a1.seen }])
+    expect(linked[1].also).toBeUndefined()
+    expect(linked[2].also).toBeUndefined()
+    expect(readWith(linked)).toEqual(new Set(['e:A1']))
+  })
+
+  it('marks the row’s proof read with it, and counts what is left once', () => {
+    const evidence = evidenceReadItems(proof, [])
+    const a1 = evidence.find((i) => i.key === 'e:A1')!
+    const b1: ReadItem = { key: 'b:A1', tab: 'behaviour', id: 'A1', title: 'A1', hash: 'aaaa0001', also: [{ key: a1.key, hash: a1.hash, seen: a1.seen }] }
+    const marks: ReadMarks = {}
+    const seen: ReadSeenMap = {}
+    for (const c of linkedMarks(b1, true, marks, seen)) {
+      marks[c.key] = c.hash!
+      if (c.seen) seen[c.key] = c.seen
+    }
+    expect(readState(marks, a1, seen)).toBe('read')
+    expect(seen['e:A1'].by).toBe('b:A1')
+    // Unread on Evidence, it is still counted there; read with its row, both tabs say so and the row counts once.
+    expect(readProgress(evidence, marks, seen).read).toBe(1)
+    const left = readProgress(evidence, {}, null).unread.filter((i) => !readWith([b1]).has(i.key))
+    expect(left.map((i) => i.key)).not.toContain('e:A1')
   })
 })

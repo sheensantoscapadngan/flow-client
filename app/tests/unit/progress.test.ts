@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { active, duration, fraction, furthest, progressLine, stepList, timeLeft, timing, toWorking, whenWords } from '../../src/shared/progress'
+import { active, duration, fraction, furthest, insideList, insideWords, progressLine, stepList, timeLeft, timing, toWorking, whenWords } from '../../src/shared/progress'
 import { activity, primaryAction } from '../../src/shared/logic'
 import { toGlance, toInboxPr } from '../../src/shared/inbox'
 import { toAppLine } from '../../src/main/preview'
@@ -87,6 +87,50 @@ describe('the line and the bar', () => {
   it('the Dock shows the furthest along of the running ones, and nothing when none runs', () => {
     expect(furthest([w(), w({ step: 3 }), w({ step: 3, state: 'stopped' }), null], NOW)).toBeCloseTo((2 + 60 / 300) / 3)
     expect(furthest([w({ state: 'done' }), undefined], NOW)).toBeNull()
+  })
+})
+
+describe('inside a step', () => {
+  const lane = (name: string, state: string, more: Record<string, unknown> = {}) => ({ id: `review-${name.toLowerCase()}`, name, state, ...more })
+  const reviews = (items: Record<string, unknown>[]) => w({ command: 'review', phase: 'reviews', step: 1, of: 3, label: 'Review it',
+    steps: ['Review it', 'Try it end to end', 'Write the walkthrough'], count: { done: 1, of: 4, unit: 'reviews' }, detail: { unit: 'reviews', items } })
+  const scenario = (id: string, name: string | null, state: string) => ({ id, name, state })
+  const testing = (now: string, items: Record<string, unknown>[]) => w({ command: 'review', phase: 'test', step: 2, of: 3, label: 'Try it end to end',
+    steps: ['Review it', 'Try it end to end', 'Write the walkthrough'], detail: { unit: 'scenarios', now, listed: items.length === 3, items } })
+
+  it('the reviews: how many are done and which are still running, in place of a bare count', () => {
+    const r = reviews([lane('Bugs', 'done', { took: 240 }), lane('Security', 'running', { started: ago(150) }), lane('Impact', 'running', { started: ago(30) }), lane('Writing', 'waiting')])
+    expect(insideWords(r)).toBe('1 of 4 reviews done · security and impact still running')
+    expect(progressLine(r, NOW, false)).toBe('1 of 3: review it · 1 of 4 reviews done · security and impact still running · about 7 min left')
+    expect(insideList(r, NOW).map((i) => `${i.name}: ${i.words}`)).toEqual(['Bugs: done in 4 min', 'Security: running, 3 min so far', 'Impact: running, 30 s so far', 'Writing: waiting'])
+    const many = reviews(['Security', 'Impact', 'Usability', 'Robustness', 'Conventions'].map((n) => lane(n, 'running')))
+    expect(insideWords(many)).toBe('0 of 5 reviews done · security, impact and 3 more still running')
+    expect(insideWords(reviews([lane('GDPR checks', 'running'), lane('Security', 'running')]))).toBe('0 of 2 reviews done · GDPR checks and security still running')
+    expect(insideWords(reviews([lane('Bugs', 'done'), lane('Security', 'waiting')]))).toBe('1 of 2 reviews done · 1 waiting to start')
+    expect(insideWords(reviews([lane('Bugs', 'done'), lane('Security', 'failed')]))).toBe('All 2 reviews done')
+  })
+
+  it('a test pass: setting up, then the scenario being tried by name (N of M) and how the others went', () => {
+    const plan = (states: string[]) => states.map((s, i) => scenario(`T${i + 1}`, ['Export members as CSV', 'Export with no members', 'Large export for acme'][i], s))
+    expect(insideWords(testing('setup', plan(['waiting', 'waiting', 'waiting'])))).toBe('Setting up the app and its data')
+    const going = testing('trying', plan(['pass', 'fail', 'trying']))
+    expect(insideWords(going)).toBe('Trying “Large export for acme” (3 of 3) · 1 passed, 1 failed')
+    expect(progressLine(going, NOW, false)).toBe('2 of 3: try it end to end · trying “Large export for acme” (3 of 3) · 1 passed, 1 failed · about 7 min left')
+    expect(insideList(going).map((i) => `${i.name}: ${i.words}`)).toEqual(['T1 Export members as CSV: passed', 'T2 Export with no members: failed', 'T3 Large export for acme: trying now'])
+    expect(insideWords(testing('report', plan(['pass', 'needs-you', 'pass'])))).toBe('Writing up what it found · 2 passed, 1 needs you')
+    expect(insideWords(testing('done', plan(['pass', 'pass', 'untestable'])))).toBe('Tried 3 scenarios · 2 passed, 1 skipped')
+    // A PR's pass picks its scenarios as it goes: no "of", and one with no name goes by its id.
+    expect(insideWords(testing('trying', [scenario('T1', 'Sign in', 'pass'), scenario('X1', null, 'trying')]))).toBe('Trying X1 · 1 passed')
+    expect(insideWords(testing('trying', [scenario('T1', 'Sign in', 'pass')]))).toBe('1 scenario tried so far · 1 passed')
+  })
+
+  it('never shows a path on this machine, and reads nothing it does not know', () => {
+    const named = toWorking(raw({ detail: { unit: 'scenarios', now: 'trying', items: [{ id: 'T1', name: 'Upload /Users/tester/shop/a.csv as acme', state: 'trying' }, { name: 'no id' }] } }))!
+    expect(named.detail!.items).toEqual([{ id: 'T1', name: 'Upload as acme', state: 'trying', started: null, took: null }])
+    expect(toWorking(raw({ detail: { unit: 'other', items: [] } }))!.detail).toBeNull()
+    expect(w().detail).toBeNull()
+    expect(insideWords(w())).toBeNull()
+    expect(progressLine(w({ count: { done: 2, of: 8, unit: 'scenarios' } }), NOW)).toBe('Final checks · 2 of 3: check what changed (2 of 8 scenarios) · about 7 min left')
   })
 })
 

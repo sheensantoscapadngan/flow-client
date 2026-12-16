@@ -23,7 +23,8 @@ import { cardEnded } from '../Done'
 import { FollowedChip, FollowedDetail } from '../record/Followed'
 import { ReadBar } from '../record/ReadMark'
 import { useFocus } from '../record/Decisions'
-import { peekFocus } from '../record/store'
+import { peekFocus, useJumpReturn } from '../record/store'
+import { BackTo } from '../record/BackTo'
 import { Cluster, Shell, unchecked, useUpdate, useWalkthrough } from './Behaviour'
 import { DetailsByArea } from './DetailsByArea'
 import { StaleMark } from './StaleMark'
@@ -107,6 +108,8 @@ export function HowBuilt({ task, kind, s, session, record }: {
     const fold = document.querySelector<HTMLElement>('[data-testid="underneath-fold"]')
     if (fold && !fold.hasAttribute('data-open')) fold.querySelector<HTMLElement>('[data-testid="show-row"]')?.click()
   }, [])
+  // Back from Evidence, after a row's chip sent the person there: the row at the height it was (store.ts jumpTo).
+  useJumpReturn(task, 'built', Boolean(read))
   if (error && !read && !choices.length) return <Banner className="mt-2" testid="how-built-error">{error}</Banner>
   if (!read && !choices.length)
     return (
@@ -119,6 +122,8 @@ export function HowBuilt({ task, kind, s, session, record }: {
     <Shell task={task} kind={kind} session={session} w={w} ended={ended} testid="how-built">
       <BuiltReads.Provider value={readsValue}>
         <div ref={root}>
+          {/* Sent here from a Behaviour row (Request and response): the way back to it. */}
+          <BackTo task={task} here="built" />
           {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
             <p className="m-0 max-w-[68ch] text-[13px] text-muted" data-testid="how-built-lead">{HOW_BUILT_LEAD}</p>

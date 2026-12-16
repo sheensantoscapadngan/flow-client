@@ -437,6 +437,7 @@ test('a review card runs the PR; Raise a finding makes a finding of your own wit
   await expect(page.getByTestId('toast')).toContainText('Added to your findings, with the screenshot.')
   // It joins Findings as yours, already your comment, with its screenshot and the page it was raised on.
   await page.getByTestId('tab-decisions').click()
+  await page.getByTestId('findings-comments-toggle').click()
   const mine = page.getByTestId('finding-row').filter({ hasText: 'the export button has no label' })
   await expect(mine).toHaveAttribute('data-source', 'own')
   await expect(mine).toHaveAttribute('data-state', 'comment')

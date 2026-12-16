@@ -226,7 +226,12 @@ test('Evidence: "Also shown by" opens the proof right there, and read rows open 
   await page.getByTestId('tab-behaviour').click()
   const chip = page.locator(`[data-behaviour-id="${entity}"]`).getByTestId('evidence-chip').first()
   if (!(await chip.isVisible())) await page.getByTestId('show-more').first().click().catch(() => {})
+  // The chip opens the row at its proof, in place (issue 29); Open in Evidence is the full view, with the way back.
   await chip.click()
+  await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
+  const item = page.getByTestId('behaviour-item').filter({ has: page.locator(`[data-testid=criterion][data-behaviour-id="${entity}"]`) })
+  await expect(item).toHaveAttribute('data-open', '')
+  await item.getByTestId('open-in-evidence').click()
   await expect(page.getByTestId('tab-evidence')).toHaveAttribute('aria-current', 'page')
   await expect(home).not.toHaveAttribute('data-read-collapsed', '')
   await expect(home).toHaveAttribute('data-read', 'read')
@@ -234,6 +239,12 @@ test('Evidence: "Also shown by" opens the proof right there, and read rows open 
   // Leave it as it was.
   await home.getByTestId('read-mark').locator('input').uncheck()
   await expect(home).toHaveAttribute('data-read', 'unread')
+  // And back to Behaviour, to the row as it was: still open.
+  await page.getByTestId('jump-back').click()
+  await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
+  await expect(item).toHaveAttribute('data-open', '')
+  await expect(item).toBeInViewport()
+  await expect(page.getByTestId('jump-back')).toHaveCount(0)
 })
 
 test('Decisions: the choice about behaviour leads, the code choices are a line pointing to How it’s built, the run’s own under About the work, and chips never collide', async () => {
@@ -398,11 +409,14 @@ test('Behaviour: what it is, what it does and whether it can be approved fit the
     await expect(view.getByText(/^(How it works|The rules|What changes for existing users|What changed underneath)$/)).toHaveCount(0)
     await shoot(`record-proof-behaviour-${theme}`)
     await size(1440, 900)
-    // Opened, A1's why names the evidence it rests on, and its chips open the evidence.
+    // Opened, A1's why names the evidence it rests on, and its chips bring that proof into view, in the row (issue 29).
     const a1 = rows.filter({ has: page.locator('[data-behaviour-id="A1"]') }).first()
     await a1.getByTestId('behaviour-open').click()
-    await a1.getByTestId('why-not-ref').first().click()
-    await expect(page.getByTestId('evidence-view')).toBeVisible()
+    const ref = a1.getByTestId('why-not-ref').first()
+    await ref.click()
+    await expect(page.getByTestId('evidence-view')).toHaveCount(0)
+    await expect(a1.getByTestId('inline-evidence').getByTestId('evidence-item').first()).toBeInViewport()
+    await a1.getByTestId('behaviour-open').click()
   }
   await size(1100, 860)
 })

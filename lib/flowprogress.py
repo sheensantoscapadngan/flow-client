@@ -1,17 +1,22 @@
 """How far along a long command is, and roughly how long is left: one shape for every one (app/docs/shapes-progress.md).
 
 A `progress` event (in a task's events.jsonl, or a line of a streamed route) is
-  {command, phase, step, of, label, steps, count, started, command_started, estimate_s, eta_s, later_s, took,
+  {command, phase, step, of, label, steps, count, detail, started, command_started, estimate_s, eta_s, later_s, took,
    last_output, pid, state}
 `step` is 1-based and the steps are fixed per command (STEPS); `count` is a step's inner count ({done, of, unit}) when
-it has one. `estimate_s` is the step's usual length, `later_s` the steps after it, `eta_s` what is left of the whole
-command when it was written, `took` how long each step before this one took (seconds). `state` is running, done, failed or stopped.
+it has one, and `detail` what is going on inside the step, when the command knows: each review with its state and how
+long it took (review_detail), or each scenario of a test pass with its result so far and the one being tried
+(lib/flowscenarios.py tried). `estimate_s` is the step's usual length, `later_s` the steps after it, `eta_s` what is
+left of the whole command when it was written, `took` how long each step before this one took (seconds). `state` is
+running, done, failed or stopped.
 
 For a task, the running command keeps `progress.json` in the task folder current: a Ticker reads what the command is
 doing (its stages in state.json, the agents it started and the files they wrote) every few seconds and at once on
 every stage change, and appends a progress event whenever the step or a count changes. `last_output` is the last time
 the command's agents wrote anything (its logs), kept in progress.json only. judge() turns that file into what status
 shows: still running, stalled (nothing written for STALL_S while the process lives), or stopped (the process is gone).
+Drafting a review's comments (`flow comments --draft-only`) runs beside the card's other commands, a test pass among
+them, so it keeps its own file, DRAFTING_FILE; status reads both (current()).
 
 Estimates are medians of earlier runs of the same step (durations.jsonl in flow's state folder): this repository's,
 otherwise every repository's, otherwise the step's default."""
@@ -24,7 +29,17 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import flowlanes
+
+# The review lanes in plain words, and the order they run and show in (lib/flowlanes.py).
+LANE_NAMES = dict({x["id"]: x["name"] for x in flowlanes.BUILTIN},
+                  # In a list of the reviews running ("Bugs, second look, security"), its comma would split it.
+                  **{"review-bugs-codex": "Second look at bugs"})
+LANE_ORDER = flowlanes.BUILTIN_IDS
+
 FILE = "progress.json"
+# The progress of drafting a review's comments, which runs beside whatever else runs on the card.
+DRAFTING_FILE = "progress-drafting.json"
 STALL_S = 300
 TICK_S = 5
 # How many of the latest runs of a step its estimate is the median of.
@@ -100,6 +115,7 @@ class Progress:
         self.lock = threading.RLock()
         self.n = 0
         self.counted = None
+        self.inside = None  # the step's detail
         self.began = self.clock()
         self.step_began = self.began
         self.last_output = self.began
@@ -116,7 +132,8 @@ class Progress:
         later = sum(self.estimates[self.n:])
         left = max(est - (now - self.step_began), 0) + later
         return {"command": self.command, "phase": phase, "step": self.n, "of": len(self.steps), "label": label,
-                "steps": [s[1] for s in self.steps], "count": self.counted, "started": stamp(self.step_began),
+                "steps": [s[1] for s in self.steps], "count": self.counted, "detail": self.inside,
+                "started": stamp(self.step_began),
                 "command_started": stamp(self.began), "estimate_s": est, "later_s": later,
                 "eta_s": int(left) if self.state == "running" else 0, "took": list(self.took),
                 "last_output": stamp(self.last_output),
@@ -153,7 +170,7 @@ class Progress:
                 self._close(now, spans or {})
                 # Steps passed over without being seen count as taking no time, unless their work says otherwise.
                 self.took += [int((spans or {}).get(i, (0,))[0]) for i in range(self.n + 1, n)]
-            self.n, self.counted, self.step_began = n, None, now
+            self.n, self.counted, self.inside, self.step_began = n, None, None, now
             self._changed()
 
     def _close(self, now, spans):
@@ -185,6 +202,16 @@ class Progress:
                 self.counted = counted
                 self._changed()
 
+    def detail(self, inside, counted=None):
+        """What is going on inside the step now ({unit, now?, items}), or None, with its count (done, of, unit) when
+        it has a new one: one event when either changes."""
+        with self.lock:
+            done, of, unit = counted or (None, None, None)
+            counted = {"done": int(done), "of": int(of), "unit": unit} if of else self.counted
+            if (inside != self.inside or counted != self.counted) and self.state == "running":
+                self.inside, self.counted = inside, counted
+                self._changed()
+
     def output(self, at=None, tail=None):
         """The command wrote something (at `at`, epoch seconds; `tail`, its last lines): kept in progress.json, not as
         an event."""
@@ -212,9 +239,11 @@ class Snap:
     """What a task's command is doing now, for STEPS' rules: its stages (state.json), the agents it started
     ([{label, start, end}]), the task folder's pending files, and when the command started."""
 
-    def __init__(self, stages, procs, pending, began, now=None):
+    def __init__(self, stages, procs, pending, began, now=None, names=None):
         self.stages, self.procs, self.pending, self.began = stages or {}, procs or [], pending, began
         self.now = time.time() if now is None else now
+        # Each stage's name in plain words, where it is not a built-in lane (a person's own lanes: bin/flow).
+        self.names = names or {}
 
     def running(self, *names):
         return any(_named(n, names) and (s or {}).get("status") == "running" for n, s in self.stages.items())
@@ -279,13 +308,54 @@ def _named(name, names):
     return any(base.startswith(p) if p.endswith("-") else base == p for p in names)
 
 
-def _reviews(s):
-    ran = s.this_run("review-")
-    waiting = [x for n, x in s.stages.items() if _named(n, ("review-",)) and (x or {}).get("status") == "pending"]
-    if not ran:
+def lane_name(stage, names=None):
+    """A review stage in plain words: "Security", "Bugs, second look", "Simplicity", a person's own lane's name, with
+    the linked repository it ran on ("Security (api)")."""
+    base, _, repo = stage.partition("@")
+    name = (names or {}).get(base) or LANE_NAMES.get(base) or re.sub(r"^review-(lane-)?", "", base).replace("-", " ")
+    name = name[:1].upper() + name[1:]
+    return "%s (%s)" % (name, repo) if repo else name
+
+
+def review_detail(s, names):
+    """Each review of this run (the stages `names`, a review not needed for the change left out), in the order the
+    lanes run: {unit: "reviews", items: [{id, name, state: running|done|failed|waiting, started, took}]}, or None
+    before any has run. `took` is a finished one's length in seconds; `started`, when a running one began."""
+    items = []
+    started_any = False
+    for n, x in s.stages.items():
+        x = x or {}
+        if not _named(n, names) or x.get("skipped"):
+            continue
+        status, finished, began = x.get("status"), seconds(x.get("finished")), seconds(x.get("started"))
+        if status == "pending":
+            state = "waiting"
+        elif status == "running":
+            state = "running"
+        elif finished and finished >= s.began - 1:
+            state = "failed" if status == "failed" else "done"
+        else:
+            continue
+        started_any = started_any or state != "waiting"
+        items.append({"id": n, "name": lane_name(n, s.names), "state": state,
+                      "started": x.get("started") if state == "running" and began else None,
+                      "took": int(finished - began) if state in ("done", "failed") and began and finished
+                      and finished >= began else None})
+    if not started_any:
         return None
-    done = sum(1 for x in ran if x.get("status") != "running")
-    return done, len(ran) + len(waiting), "reviews"
+    order = {k: i for i, k in enumerate(LANE_ORDER)}
+    items.sort(key=lambda i: (order.get(i["id"].split("@", 1)[0], len(order)), i["id"]))
+    return {"unit": "reviews", "items": items}
+
+
+def _reviews(*names):
+    """The reviews step's count: how many of this run's reviews are done (review_detail's)."""
+    def count(s):
+        d = review_detail(s, names)
+        if not d:
+            return None
+        return sum(1 for i in d["items"] if i["state"] in ("done", "failed")), len(d["items"]), "reviews"
+    return count
 
 
 def _parts(s):
@@ -304,7 +374,7 @@ STEPS = {
               None)],
     "run": [("implement", "Build it", 1200, None, None),
             ("simplicity", "Check it is as simple as it can be", 300, lambda s: s.reached("gate"), None, ("gate",)),
-            ("reviews", "Review it", 600, lambda s: s.reached("review-"), _reviews, ("review-",)),
+            ("reviews", "Review it", 600, lambda s: s.reached("review-"), _reviews("review-"), ("review-",)),
             ("autofix", "Fix what the reviews found", 900, lambda s: s.reached("autofix"), None),
             ("test", "Try it end to end", 900, lambda s: s.reached("test"), None)],
     "test": [("app", "Start the app", 180, None, None),
@@ -320,10 +390,13 @@ STEPS = {
     # The walkthrough is written beside the reviews and the test pass; it is the step only once they are done.
     # The reviews include the gate (the simplicity review), which runs beside them. A review marked skipped before the
     # others start is not one that ran.
-    "review": [("reviews", "Review it", 600, None, _reviews, ("review-", "gate")),
+    # A review run again whose reviews were current (only its test pass, or nothing but the page, runs again) is past
+    # them once its test pass ran: it writes the walkthrough after that, never still "trying it end to end".
+    "review": [("reviews", "Review it", 600, None, _reviews("review-", "gate"), ("review-", "gate")),
                ("test", "Try it end to end", 900, lambda s: s.reached("test"), None),
                ("doc", "Write the walkthrough", 600,
-                lambda s: bool(s.agents("doc-")) and not s.running("review-", "gate", "test") and bool(s.ran("review-")),
+                lambda s: bool(s.agents("doc-")) and not s.running("review-", "gate", "test")
+                and bool(s.ran("review-") or s.this_run("test")),
                 _parts)],
     # Started by `flow comments --draft-only` itself (not by its name): posting is not drafting.
     "draft-comments": [("draft", "Write a comment for each finding raised", 90, None, None)],
@@ -357,21 +430,26 @@ class Ticker:
     `stages()` reads the task's stages, `procs()` the agents the command started; `logs` and `pending` are the task's
     folders, whose newest file is the last output."""
 
-    def __init__(self, command, task_dir, logs, pending, stages, procs, emit, repo=None, clock=time.time):
+    def __init__(self, command, task_dir, logs, pending, stages, procs, emit, repo=None, clock=time.time, name=FILE,
+                 names=None):
         self.rules = steps_for(command)
         self.task_dir, self.logs, self.pending = Path(task_dir), logs, pending
-        self.stages, self.procs = stages, procs
+        self.stages, self.procs, self.names = stages, procs, names
         self.progress = Progress(command, self.rules, emit=emit, repo=repo,
-                                 path=self.task_dir / FILE, clock=clock)
+                                 path=self.task_dir / name, clock=clock)
         # A count the command knows itself, by step (flow test: the scenarios its progress file has results for):
         # count_from(phase) -> (done, of, unit) | None, for a step whose rule has no count of its own.
         self.count_from = None
+        # What is going on inside a step the command knows itself (flow test: each scenario and the one being tried):
+        # detail_from(phase) -> {unit, now?, items} | None, for a step whose work is not a set of reviews.
+        self.detail_from = None
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
     def snap(self):
-        return Snap(self.stages(), self.procs(), self.pending, self.progress.began, now=self.progress.clock())
+        return Snap(self.stages(), self.procs(), self.pending, self.progress.began, now=self.progress.clock(),
+                    names=self.names)
 
     def spans(self, snap):
         """{step: (seconds, ran)} for the steps whose work is a set of stages that have run (STEPS)."""
@@ -393,8 +471,11 @@ class Ticker:
             counted = rule[4](snap) if rule[4] else None
             if not counted and self.count_from:
                 counted = self.count_from(rule[0])
-            if counted:
-                self.progress.count(*counted)
+            if rule[0] == "reviews" and len(rule) > 5:
+                inside = review_detail(snap, rule[5])
+            else:
+                inside = self.detail_from(rule[0]) if self.detail_from else None
+            self.progress.detail(inside, counted)
             newest, path = latest_file([self.logs, self.pending])
             if newest:
                 self.progress.output(newest, tail(path))
@@ -508,9 +589,31 @@ def text_of(line):
     return []
 
 
-def read(task_dir, now=None, is_alive=alive):
-    """The task's current progress as judge() says it, or None when no command has kept one."""
+def read(task_dir, now=None, is_alive=alive, name=FILE):
+    """The task's current progress as judge() says it, or None when no command has kept one. `name`: DRAFTING_FILE
+    for the comments' drafting."""
     try:
-        return judge(json.loads((Path(task_dir) / FILE).read_text()), now=now, is_alive=is_alive)
+        return judge(json.loads((Path(task_dir) / name).read_text()), now=now, is_alive=is_alive)
     except (OSError, ValueError):
         return None
+
+
+def current(task_dir, now=None, is_alive=alive):
+    """What status shows as the card's running command: the card's command while it runs, else the comments' drafting
+    while that runs, else whichever of the two was written last (how the last one ended)."""
+    main = read(task_dir, now, is_alive)
+    side = read(task_dir, now, is_alive, DRAFTING_FILE)
+    if not side:
+        return main
+    on = ("running", "stalled")
+    if not main or (side["state"] in on and main["state"] not in on):
+        return side
+    if main["state"] in on or side["state"] in on:
+        return main
+
+    def written(name):
+        try:
+            return os.stat(str(Path(task_dir) / name)).st_mtime
+        except OSError:
+            return 0
+    return side if written(DRAFTING_FILE) > written(FILE) else main

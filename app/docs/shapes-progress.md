@@ -13,12 +13,26 @@ its end. A streamed route (`flow machine add|update --json`) sends the same obje
 
 ```
 {type: "progress", command, phase, step, of, label, steps: [label], count: {done, of, unit}|null,
- started (this step), command_started, estimate_s|null, later_s, eta_s|null, took: [seconds per step done],
- last_output, pid, state: running|done|failed|stopped}
+ detail: {unit, now?, listed?, items}|null, started (this step), command_started, estimate_s|null, later_s,
+ eta_s|null, took: [seconds per step done], last_output, pid, state: running|done|failed|stopped}
 ```
 
 - `step` is 1-based. The steps are fixed per command, and a command never goes back a step.
-- `count` is a step's inner count: reviews (6 of 10) and the walkthrough's parts.
+- `count` is a step's inner count: reviews (6 of 10), a test pass's scenarios, and the walkthrough's parts.
+- `detail` is what is going on inside the step, when the command knows (null otherwise); a change to it is an event,
+  in the same one as its count:
+  - The reviews (`unit: "reviews"`, the "Review it" step; with the gate in a review): each review of this run, in the
+    order the lanes run, as `{id, name, state: running|done|failed|waiting, started, took}`. `name` is the lane's
+    plain name (lib/flowlanes.py, a person's own lane's name, "Security (api)" on a linked repository); `started` is
+    when a running one began (the app counts its time up), `took` a finished one's seconds. A review not needed for
+    the change (skipped) and one from an earlier run are left out, and `count` counts the same reviews.
+  - A test pass (`unit: "scenarios"`, the "Try it end to end" and "Try each scenario" steps): `now` is setup (no
+    scenario started: setting up the app and its data), trying, report (every scenario it has to report has a
+    result) or done; `listed` says it has a list to work through (the plan's and the person's cases; a PR's pass
+    picks its own); `items` are `{id, name, state}`, state being the result so far (pass, fail, needs-you,
+    untestable), trying, or waiting. They come from the pass's progress file (lib/flowscenarios.py `tried`): the
+    scenario whose line is written without a result yet is the one being tried, and a name the file gives comes
+    without any local path.
 - `estimate_s` is the step's usual length and `later_s` the steps after it, so `eta_s` is what is left of the whole
   command when the event was written.
 - `took` is how long each step took. A step whose work is a set of stages (the reviews, with the gate in a review;
@@ -85,7 +99,11 @@ otherwise on every repository, otherwise the step's default. A step that failed 
 ## The app
 
 - **Card header:** a thin bar and one line under the stage dots, e.g. "Final checks · 2 of 3: check what changed ·
-  about 4 min left". The line opens to the steps with their times, and the latest output, folded.
+  about 4 min left". With a `detail`, the line says what is happening inside the step in place of its count:
+  "1 of 3: review it · 5 of 10 reviews done · security and impact still running · about 4 min left", "2 of 3: try
+  it end to end · trying “Export members as CSV” (3 of 9) · 1 passed, 1 failed · about 20 min left". The line opens
+  to the steps with their times, the current step's reviews or scenarios each with how it stands ("done in 4 min",
+  "running, 2 min so far", "waiting"; "passed", "failed", "trying now"), and the latest output, folded.
 - **Board tile:** the same bar along its bottom edge, with the line on hover.
 - **Buttons:** a button that started long work (Finish, Run tests, Start review, Update) shows its step and time
   inside it, with a bar along its bottom edge, instead of a spinner. Make the fixes shows the line under it.
@@ -99,6 +117,10 @@ otherwise on every repository, otherwise the step's default. A step that failed 
 - **Stalled or stopped:** the line says "No output for 6 min, still running" with Stop, or "Stopped before it
   finished" with Retry.
 
-Demo data: FLOW_APP_DEMO_PROGRESS=1 makes the building card run through its steps and Finish take its three steps,
+A review run again whose reviews were current runs only its test pass and the walkthrough: once its test pass has
+run, writing the walkthrough is its third step, not still "Try it end to end".
+
+Demo data: FLOW_APP_DEMO_PROGRESS=1 makes the building card run through its steps (its reviews and scenarios
+inside them) and Finish take its three steps,
 and inbox starts and glances take a few seconds (with FLOW_APP_DEMO_INBOX=1); "stalled" shows a stalled card and a
-stopped one. The demo app start streams the same progress lines.
+stopped one; "testing" holds the building card trying its third scenario of four (docs/ux/progress-testing-*.png). The demo app start streams the same progress lines.

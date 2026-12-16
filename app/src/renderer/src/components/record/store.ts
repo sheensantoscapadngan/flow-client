@@ -6,7 +6,7 @@ import { cardRecord, type CardRecord } from '../../../../shared/record'
 import { autoProveOf, type AutoProve } from '../../../../shared/autoprove'
 import type { TaskStatus } from '../../../../shared/types'
 
-export type RecordView = 'decisions' | 'evidence' | 'built'
+export type RecordView = 'decisions' | 'evidence' | 'built' | 'behaviour'
 /** Opens a view of the card, scrolled to an entity (a decision or behaviour id) when given. */
 export type OpenView = (view: RecordView, id?: string | null) => void
 
@@ -66,6 +66,98 @@ export function takeFocus(task: string): string | null {
   const f = focus
   focus = null
   return f && f.task === task && Date.now() - f.at < 5000 ? f.id : null
+}
+
+// ------------------------------------------------------------------------------------------------ back to where you were
+
+/** The tabs a row can send the person from to another (each a Shell, behaviour/Behaviour.tsx), by the Shell's testid. */
+const FROM: Record<string, { view: RecordView; label: string }> = {
+  behaviour: { view: 'behaviour', label: 'Back to Behaviour' },
+  'how-built': { view: 'built', label: 'Back to How it’s built' }
+}
+
+/** Where the person was when a row sent them to another tab: that tab, the row (a selector), how far down the page it
+ * sat, and the Behaviour rows they had open. */
+export interface Jump {
+  from: RecordView
+  label: string
+  to: RecordView
+  anchor: string | null
+  /** The row's top, from the top of the page's scrolling area. */
+  offset: number
+  open: string[]
+}
+
+const jumps = new Map<string, Jump>()
+const jumpListeners = new Set<() => void>()
+const jumped = () => jumpListeners.forEach((l) => l())
+
+/** The page's scrolling area around an element. */
+function scroller(el: Element): HTMLElement {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p).overflowY
+    if ((o === 'auto' || o === 'scroll') && p.scrollHeight > p.clientHeight) return p
+  }
+  return (document.scrollingElement as HTMLElement | null) ?? document.documentElement
+}
+
+/**
+ * Opens another tab of the card at an entity from a row (`from`, the element clicked), remembering where the person
+ * was, so the tab it opens offers the way back (BackTo) to the same row, as it was, at the same height on the page.
+ */
+export function jumpTo(task: string, view: RecordView, id: string | null, from?: Element | null) {
+  const shell = from?.closest<HTMLElement>('[data-testid="behaviour"], [data-testid="how-built"]')
+  const at = shell && FROM[shell.dataset.testid ?? '']
+  if (from && at && at.view !== view) {
+    const row = from.closest<HTMLElement>('[data-row-id]') ?? from.closest<HTMLElement>('[data-behaviour-id]')
+    const anchor = row?.dataset.rowId ? `[data-row-id="${CSS.escape(row.dataset.rowId)}"]`
+      : row?.dataset.behaviourId ? `[data-behaviour-id="${CSS.escape(row.dataset.behaviourId)}"]` : null
+    const offset = row ? row.getBoundingClientRect().top - scroller(row).getBoundingClientRect().top : 0
+    const open = [...shell.querySelectorAll<HTMLElement>('[data-testid="behaviour-item"][data-open]')].map((el) => el.dataset.rowId ?? '').filter(Boolean)
+    jumps.set(task, { from: at.view, label: at.label, to: view, anchor, offset, open })
+  } else jumps.delete(task)
+  jumped()
+  setFocus(task, id)
+  cards.get(task)?.open?.(view, id)
+}
+
+/** The way back from a jump, on the tab it opened (`here`); null when the person did not come here from a row. */
+export function useJumpBack(task: string, here: RecordView): { label: string; back: () => void } | null {
+  const j = useSyncExternalStore((l) => (jumpListeners.add(l), () => void jumpListeners.delete(l)), () => jumps.get(task) ?? null)
+  if (!j || j.to !== here) return null
+  return { label: j.label, back: () => cards.get(task)?.open?.(j.from) }
+}
+
+/** The jump back to this tab, if any, while it draws (its rows open as they were). */
+export const peekJump = (task: string, view: RecordView): Jump | null => {
+  const j = jumps.get(task)
+  return j && j.from === view ? j : null
+}
+
+/**
+ * On the tab a jump left (`view`), once it shows: the row back at the height it was, and the jump done with. Comes back
+ * by the tab, too: the way back and the tab's own button both return the person to where they were. Tries for a
+ * second while the tab draws.
+ */
+export function useJumpReturn(task: string, view: RecordView, ready: boolean) {
+  useEffect(() => {
+    const j = peekJump(task, view)
+    if (!j || !ready) return
+    let tries = 60
+    let frame = 0
+    const look = () => {
+      const el = j.anchor ? document.querySelector<HTMLElement>(j.anchor) : null
+      if (!el && j.anchor && tries-- > 0) return void (frame = requestAnimationFrame(look))
+      if (el) {
+        const box = scroller(el)
+        box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - j.offset
+      }
+      if (jumps.get(task) === j) jumps.delete(task)
+      jumped()
+    }
+    frame = requestAnimationFrame(look)
+    return () => cancelAnimationFrame(frame)
+  }, [task, view, ready])
 }
 
 // ------------------------------------------------------------------------------------------------ a screenshot for "Add what you saw"

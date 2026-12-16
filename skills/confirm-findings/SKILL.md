@@ -58,6 +58,13 @@ the failure you traced differs from the one it described (who hits it, when, and
 user reads the failure scenario first, before any code, so it states what you confirmed, not what the
 review guessed.
 
+Give each of them a `title` too: the short form of its failure scenario, at most about 80 characters,
+making the same point about the same people and the same action, so the title a person scans and the
+line they read when they open it never differ. Both are statements; neither is a question. For a
+behavior change to confirm, the title may end in ": intended?" ("Guests can no longer archive shared
+boards: intended?"), never "Is it intended that ...?". When the review's title already is that short
+form, repeat it. No IDs, file names, or code in it.
+
 Do not introduce new findings or change candidate IDs. Related candidates may share evidence, but
 each needs its own entry so flow can account for all of them. Whether a valid issue is worth raising
 is the user's decision, except for the narrow categories in "Worth raising" below, and for findings
@@ -228,18 +235,35 @@ is `serious`; it never folds it. Such a candidate never gets "Nobody realistical
 
 ## Folding repeats
 
-Several reviews often report the same problem, and the user should read it once. After the verdicts,
-for every `valid` or `unsure` candidate, add one of these to its check when it applies:
+Several reviews often report the same problem, each in its own words and often at a different line or
+file, and the user should read it once. After the verdicts, group the `valid` and `unsure` candidates
+by root cause before adding anything else:
 
-- `"same_as": "<ID>"`: it describes the same underlying problem as another retained candidate, so
-  one fix settles both (the same missing check reported by security and robustness, or the same
-  behavior reported on the route and on the docs page that describes it). Findings reported from
-  different angles are still repeats when one fix settles both: a test that would cover the missing
-  check, a docs line that only matters until the check exists, or a cleanup of the code another
-  finding already rewrites. Point every repeat at one
-  candidate: the most severe, `valid` over `unsure`, and the clearest of the group. That one has no
-  `same_as`. Candidates that only share a file, a line, or a theme are not repeats; when in doubt,
-  leave them separate.
+1. For each one, name in a few words the faulty logic behind it and the fix that settles it ("the
+   discount is applied after rounding instead of before; round once, at the end").
+2. Compare every pair whose root cause or fix overlaps, across all reviews and kinds, a cleanup
+   included. Your prompt may list groups of candidates that sit close together or share most of their
+   words: settle each of those groups, and look past them too, since a repeat in other words or
+   another file is what such a list misses.
+3. Candidates are repeats when they come from the same faulty logic and one change, or one decision
+   by the author, settles all of them. That holds when they are anchored at different lines or files
+   (the same mistake in two copies or versions of a component, a route and the docs page that
+   describes it, a caller and the helper it misuses), describe different symptoms of that one cause
+   (an error page in one place, a misleading message in another), or come at it from different angles
+   (a test that would cover the missing check, a docs line that only matters until the check exists,
+   a cleanup of the code another finding already rewrites). A useful test: one review comment on the
+   PR would answer all of them.
+4. They are not repeats when they only share a file, a line, a component, or a theme: different
+   faulty logic, a fix for one that leaves the other broken, or one symptom from two separate causes
+   stay apart.
+
+Then add one of these to the check of each `valid` or `unsure` candidate when it applies:
+
+- `"same_as": "<ID>"`: it is a repeat, by the rules above. Point every repeat of a group straight at
+  the group's lead, never at another repeat: the most severe, `valid` over `unsure`, and the clearest
+  of the group. The lead has no `same_as`, and its evidence and fix cover every place the group
+  found, so the user can settle it in one comment. flow keeps each repeat's review and place under the
+  lead, and carries over any decision already made on one of them.
 - `"already_raised": "<who and what, in a few words>"`: a comment in the PR discussion in
   `pr-context.md` already makes this point, whether or not the code has changed since (for example
   `"@reviewer asked for the region header"`). Leave it out when the discussion only touches the
@@ -257,12 +281,12 @@ for every `valid` or `unsure` candidate, add one of these to its check when it a
   is reachable, and the user should weigh the repeat.
 
 flow presents only the remaining candidates, lists the folded ones apart for the user to audit, and
-gives a merged candidate the highest severity in its group.
+gives a merged candidate the highest severity and the kind that asks the most of the user in its group.
 
 Return a short Markdown report with the following JSON block last. Include evidence for every ID,
 including rejected candidates. Flow retains this report and filters `not valid` entries before
 rendering or counting findings. It reuses results only for the same code, reports, and context.
 
 ```json
-{"confirmation":"findings","checks":[{"id":"BUG-1","verdict":"not valid","evidence":"The route at path/to/router.ts:42 rejects the claimed input before the service is called."},{"id":"SEC-1","verdict":"valid","evidence":"...","kind":"defect","reach":"everyday","reach_why":"any member opening the project's settings","impact":"serious","impact_why":"members see another project's secrets","question":"rules","failure_scenario":"Any member who opens another project's settings sees its secrets."},{"id":"ROB-2","verdict":"valid","evidence":"...","kind":"defect","same_as":"SEC-1"},{"id":"IMP-1","verdict":"valid","evidence":"...","kind":"judgment","origin":"pre_existing"},{"id":"UX-1","verdict":"valid","evidence":"...","kind":"cleanup","already_raised":"@reviewer asked for inline account creation"},{"id":"ROB-5","verdict":"valid","evidence":"...","kind":"defect","not_worth_raising":"nobody realistically hits it: needs an input within one entry of the 4,096-character limit"},{"id":"BUG-3","verdict":"valid","evidence":"...","kind":"defect","raise_on_fix":"breaks_working: the renamed flag no longer reaches the existing export command"}]}
+{"confirmation":"findings","checks":[{"id":"BUG-1","verdict":"not valid","evidence":"The route at path/to/router.ts:42 rejects the claimed input before the service is called."},{"id":"SEC-1","verdict":"valid","evidence":"...","kind":"defect","reach":"everyday","reach_why":"any member opening the project's settings","impact":"serious","impact_why":"members see another project's secrets","question":"rules","failure_scenario":"Any member who opens another project's settings sees its secrets.","title":"Members see other projects' secrets in settings"},{"id":"ROB-2","verdict":"valid","evidence":"...","kind":"defect","same_as":"SEC-1"},{"id":"IMP-1","verdict":"valid","evidence":"...","kind":"judgment","origin":"pre_existing"},{"id":"UX-1","verdict":"valid","evidence":"...","kind":"cleanup","already_raised":"@reviewer asked for inline account creation"},{"id":"ROB-5","verdict":"valid","evidence":"...","kind":"defect","not_worth_raising":"nobody realistically hits it: needs an input within one entry of the 4,096-character limit"},{"id":"BUG-3","verdict":"valid","evidence":"...","kind":"defect","raise_on_fix":"breaks_working: the renamed flag no longer reaches the existing export command"}]}
 ```

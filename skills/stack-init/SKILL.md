@@ -235,3 +235,23 @@ turn and then wire them together (STACK.md, "Several repositories"):
   `FLOW_STACK_USES='{"<other>": {"url": ..., "api": ..., "web_port": ..., "slot": ...}}' flow stack up --no-wait`,
   with the values from `flow stack --stack <other> ls --json`.
 - Report steps per repository ("Reading acme-cli"), and ask your one question for all of them together.
+
+## Setting up what one blocked test lacks (Let Flow set it up)
+
+A test the pass could not finish (Your step) has its own chat in the app, and Flow is asked there to set up what the
+test lacks by itself. Your prompt then says which mode you are in, the test, this change's slot, and the one folder
+you may write (`unblock/<id>/` in the task folder). The profile rules above still say what a good setup is; what
+changes is where it goes:
+- **Planning** (every turn until the user says go ahead): read and look, start nothing. Say what is missing, what
+  you would add or run for this change only, what you need from the user, and whether it can be done here at all.
+  Another repository's service that cannot run here, or something only a real provider does, is said plainly, with
+  what is possible instead (a stand-in from `recipes.md` that covers part of it, and what that leaves unchecked).
+  Write the plan to `plan.json` there, as the prompt says.
+- **Go ahead**: start what the test lacks beside this change's slot, never in the profile. Each container is named
+  `flow-unblock-<card>-<what>` and labelled `flow.unblock=<card>`, so it is removed with the card; a cluster is kind
+  or k3d named the same way, its kubeconfig in the folder; the app learns where things are through `flow stack env
+  set` and `flow stack restart`. Never the user's own machine config, production, anything shared, or a secret you
+  were not given. Write `setup.json` when you finish.
+- **Keeping it for the repository**: when every change's tests would need it, write the profile as it would be with
+  it under `unblock/<id>/profile/` (the stack folder's own paths, `stack.json` in full), and say so in `remember`. The
+  user confirms it in the app; you never write the stack folder in this mode.

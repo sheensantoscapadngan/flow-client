@@ -9,7 +9,7 @@ as it finishes, so a run that stops halfway (a crash, a closed laptop) picks up 
   2. app        the app's slot is given back (`flow stack teardown`, per repository): its containers, networks,
                 named volumes and images by exact name, its seeded data, mocks' state, router entries, https domain
                 and holder line, what it removes counted inside this step; the browser pane's profile for that slot is the app's
-                to clear (`browser`)
+                to clear (`browser`); and what Let Flow set it up started for the card (lib/flowunblock.py cleanup)
   3. scratch    test-run leftovers in the task folder: logs, the browser's output, traces, raw recordings, each
                 video once it has a still beside it, the keys and logins the person gave a test pass (given/,
                 and their unblocked.json entries), and the card's other chats (their transcripts stay); never the
@@ -52,8 +52,9 @@ VIDEO = (".webm", ".mp4", ".mov")
 
 
 def forget_logins(d):
-    """Takes the logins the person gave out of the task's unblocked.json once given/ is gone: a reopened card's test
-    pass then waits on the person again instead of looking for a key that is not there."""
+    """Takes the logins the person gave out of the task's unblocked.json once given/ is gone, and what Flow set up by
+    itself (lib/flowunblock.py) once it is removed: a reopened card's test pass then waits on the person again instead
+    of looking for a key or a setup that is not there."""
     path = d / "unblocked.json"
     try:
         data = json.loads(path.read_text())
@@ -61,7 +62,7 @@ def forget_logins(d):
         return
     if not isinstance(data, dict):
         return
-    kept = {k: v for k, v in data.items() if not (isinstance(v, dict) and v.get("kind") == "login")}
+    kept = {k: v for k, v in data.items() if not (isinstance(v, dict) and v.get("kind") in ("login", "setup"))}
     if kept != data:
         path.write_text(json.dumps(kept, indent=2) + "\n")
 
@@ -496,6 +497,14 @@ class Cleanup:
                 self.rec.setdefault("browser", []).append({"stack": item["stack"], "slot": item["slot"],
                                                            "cleared": None})
             self.save()
+        # What Let Flow set it up started outside the slot (lib/flowunblock.py): its containers and clusters, by the
+        # card's label and name. Best effort; a run that stops halfway removes the rest on its next go.
+        if (self.d / "unblock").is_dir():
+            import flowunblock
+            gone = flowunblock.cleanup(self.d.name)
+            if gone["containers"] or gone["clusters"]:
+                self.rec["unblock"] = gone
+                self.save()
 
     # -- 3: test-run leftovers in the task folder
     def step_scratch(self, state):

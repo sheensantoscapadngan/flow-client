@@ -115,14 +115,26 @@ test('Findings: Go through findings opens the first one; Comment on it and Drop 
   await expect(page.locator('.tabs .tab.active')).toHaveText(/^Findings/)
   const list = page.getByTestId('findings-list')
   const rows = list.getByTestId('finding-row')
-  // The first one not decided is open; the one decided before shows your comment.
+  const needs = page.getByTestId('findings-needs').getByTestId('finding-row')
+  // What still needs you is the list, first; the first one not decided is open.
   const first = rows.filter({ has: page.locator('[data-testid=finding-detail]') })
   await expect(first).toHaveCount(1)
   await expect(first).toHaveAttribute('data-state', 'open')
+  const left = await needs.count()
+  await expect(page.getByTestId('findings-needs-label')).toHaveText(`Needs you · ${left}`)
+  await expect(needs.and(page.locator('[data-state=open]'))).toHaveCount(left)
+  // The one decided before is folded away under Your comments: one line, its comment when opened.
+  const comments = page.getByTestId('findings-comments-toggle')
+  await expect(comments).toHaveText('Your comments · 1')
+  await expect(comments).toHaveAttribute('aria-expanded', 'false')
   const bug = rows.filter({ hasText: 'average() returns NaN for an empty list' })
+  await expect(bug).toHaveCount(0)
+  await comments.click()
   await expect(bug).toHaveAttribute('data-state', 'comment')
-  await expect(bug.getByTestId('finding-state')).toHaveText('Your comment')
+  await expect(bug.getByTestId('finding-your-comment')).toHaveCount(0)
+  await bug.getByTestId('finding-open').click()
   await expect(bug.getByTestId('finding-your-comment')).toHaveText('Raise it: the dashboard is the first page new accounts see.')
+  await bug.getByTestId('finding-open').click()
   // No sections by likelihood, no checkboxes: the likelihood is a small word on the row.
   await expect(page.getByTestId('findings').locator('input[type=checkbox]')).toHaveCount(0)
   await expect(rows.filter({ hasText: 'Rounding moved from half up to half even' }).getByTestId('finding-likely')).toHaveText('Likely')
@@ -138,11 +150,18 @@ test('Findings: Go through findings opens the first one; Comment on it and Drop 
   await expect(sec.getByTestId('finding-raw')).toContainText('TEST-3: opened /report?name=')
   await sec.getByTestId('finding-open').click()
 
-  // Comment on it: the row says so at once, with the comment and Edit and Undo; the tally moves where you look.
+  // Comment on it: the row moves to Your comments at once, with the comment and Edit and Undo; the next one that needs
+  // you opens in its place and takes the keyboard; the tally moves where you look.
   const cdx = rows.filter({ hasText: 'Rounding moved from half up to half even' })
   await cdx.getByTestId('finding-comment').click()
   await expect(cdx).toHaveAttribute('data-state', 'comment')
-  await expect(cdx.getByTestId('finding-state')).toHaveText('Your comment')
+  await expect(page.getByTestId('findings-comments').getByTestId('finding-row').filter({ hasText: 'Rounding moved from half up to half even' })).toHaveCount(1)
+  await expect(page.getByTestId('findings-needs-label')).toHaveText(`Needs you · ${left - 1}`)
+  const opened = needs.filter({ has: page.locator('[data-testid=finding-detail]') })
+  await expect(opened).toHaveCount(1)
+  await expect(opened).toBeFocused()
+  await expect(cdx.getByTestId('finding-undo')).toBeVisible()
+  await cdx.getByTestId('finding-open').click()
   await expect(cdx.getByTestId('finding-your-comment')).not.toBeEmpty()
   await expect(cdx.getByTestId('finding-edit')).toBeVisible()
   await expect(page.getByTestId('findings-tally')).toHaveText(/^Your review so far: 2 comments · \d+ to go$/)
@@ -153,11 +172,13 @@ test('Findings: Go through findings opens the first one; Comment on it and Drop 
   await cdx.getByTestId('finding-keep').click()
   await expect(cdx.getByTestId('finding-your-comment')).toHaveText('Is half even on purpose? Reports change by a cent.')
 
-  // Drop it: Dropped, with Undo; Undo puts it back to decide.
+  // Drop it: folded away under Dropped, with Undo; Undo puts it back in Needs you to decide.
   const imp = rows.filter({ hasText: 'Two callers still pass the old precision argument' })
   await imp.getByTestId('finding-drop').click()
+  await expect(page.getByTestId('findings-dropped-toggle')).toHaveText('Dropped · 1')
+  await expect(imp).toHaveCount(0)
+  await page.getByTestId('findings-dropped-toggle').click()
   await expect(imp).toHaveAttribute('data-state', 'drop')
-  await expect(imp.getByTestId('finding-state')).toHaveText('Dropped')
   await expect(page.getByTestId('findings-tally')).toHaveText(/^Your review so far: 2 comments · 1 dropped · \d+ to go$/)
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
@@ -166,6 +187,8 @@ test('Findings: Go through findings opens the first one; Comment on it and Drop 
   await theme('light')
   await imp.getByTestId('finding-undo').click()
   await expect(imp).toHaveAttribute('data-state', 'open')
+  await expect(needs.filter({ hasText: 'Two callers still pass the old precision argument' })).toHaveCount(1)
+  await expect(page.getByTestId('findings-dropped')).toHaveCount(0)
   await expect(page.getByTestId('findings-tally')).toHaveText(/^Your review so far: 2 comments · \d+ to go$/)
 
   // Comment on all the clear defects is one explicit click, with Undo.
@@ -192,7 +215,8 @@ test('a finding of your own: from the box on Findings, from ⌘K, from a highlig
   await expect(mine).toHaveAttribute('data-source', 'own')
   await expect(mine.getByTestId('finding-yours')).toHaveText('Yours')
   await expect(mine).toHaveAttribute('data-state', 'comment')
-  await expect(rows.first()).toHaveAttribute('data-source', 'own')
+  // It lands at the top of Your comments, which opens for it.
+  await expect(page.getByTestId('findings-comments').getByTestId('finding-row').first()).toHaveAttribute('data-source', 'own')
   await expect(box).toHaveValue('')
   await page.screenshot({ path: join(shots, 'r3b-findings-yours.png') })
 
@@ -219,6 +243,7 @@ test('a finding of your own: from the box on Findings, from ⌘K, from a highlig
   await expect(sheet.getByTestId('comment-done')).toContainText(/Added to your findings as D\d+/)
   await page.keyboard.press('Escape')
   await page.getByTestId('tab-decisions').click()
+  await page.getByTestId('findings-comments-toggle').click()
   await expect(rows.filter({ hasText: 'The empty case needs a dash, not 0.' })).toHaveAttribute('data-source', 'own')
 
   // And on the diff: View changes takes a highlight the same way.
@@ -237,6 +262,7 @@ test('a finding of your own: from the box on Findings, from ⌘K, from a highlig
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('changes')).toHaveCount(0)
   await page.getByTestId('tab-decisions').click()
+  await page.getByTestId('findings-comments-toggle').click()
   await expect(rows.filter({ hasText: 'This line rounds before it sums.' })).toHaveAttribute('data-source', 'own')
 })
 
@@ -248,8 +274,10 @@ test('every finding decided: Flow drafts the comments by itself, where they will
     const open = rows.filter({ has: page.locator('[data-testid=finding-act]') }).first()
     const title = await open.getByTestId('finding-title').innerText()
     await open.getByTestId(/Long|Unlikely|Not confirmed/.test(await open.innerText()) ? 'finding-drop' : 'finding-comment').click()
-    await expect(rows.filter({ hasText: title }).first()).not.toHaveAttribute('data-state', 'open')
+    await expect(page.getByTestId('findings-needs').getByTestId('finding-row').filter({ hasText: title })).toHaveCount(0)
   }
+  // Nothing left that needs you: one quiet line, the tidy-ups still to go.
+  await expect(page.getByTestId('findings-needs-none')).toHaveText('Only the tidy-ups below are left.')
   await page.getByTestId('tidy-toggle').click()
   // The last one decided moves the review on (to the Comments tab), so each click waits for the one before.
   const tidy = page.getByTestId('tidy').getByTestId('finding-row').filter({ has: page.locator('[data-testid=finding-act]') })
@@ -277,8 +305,10 @@ test('every finding decided: Flow drafts the comments by itself, where they will
   while (await closed.count()) await closed.first().click()
   await expect(overview).toContainText('average')
   await page.screenshot({ path: join(shots, 'r5-read-walkthrough.png') })
-  await page.getByTestId('read').locator('.scenario').first().scrollIntoViewIfNeeded()
-  await expect(page.getByTestId('read').locator('.scenario').first()).toBeVisible()
+  // Each test shows in its behaviour's row as Evidence shows it, with its result and checks (issue 29).
+  const proof = page.getByTestId('read').getByTestId('inline-evidence').getByTestId('evidence-item').first()
+  await proof.scrollIntoViewIfNeeded()
+  await expect(proof).toBeVisible()
   await page.screenshot({ path: join(shots, 'r6-read-test-report.png') })
 })
 
@@ -295,6 +325,12 @@ test("a review's tabs are named as a change's, and it has the one Chat", async (
 })
 
 test('comments: edit a draft, hold one back, confirm, post', async () => {
+  // Nothing needs you on Findings now: one quiet line, and a link to where your comments are.
+  await page.getByTestId('tab-decisions').click()
+  await expect(page.getByTestId('findings-needs-none')).toHaveText(/^All decided\. Your \d+ comments are on the Comments tab$/)
+  await expect(page.getByTestId('findings-needs-label')).toHaveCount(0)
+  await page.getByTestId('findings-to-comments').click()
+  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Comments/)
   await page.getByTestId('tab-comments').click()
   // Nothing read yet: Read the rest is the next action, and Post review sits beside it (design.md section 32).
   await expect(page.getByTestId('primary')).toHaveText('Read the rest', { timeout: 10_000 })

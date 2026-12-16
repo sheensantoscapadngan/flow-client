@@ -29,7 +29,7 @@ for d in (HOME, HOSTS, WORK, TMP / "bin"):
     d.mkdir(parents=True)
 (HOME / ".gitconfig").write_text("[user]\n\temail = t@t\n\tname = t\n[init]\n\tdefaultBranch = main\n")
 os.environ.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"), XDG_CACHE_HOME=str(HOME / ".cache"),
-                  GIT_CONFIG_NOSYSTEM="1", FLOW_NO_UPDATE_NOTICE="1", FLOW_NO_NOTIFY="1", FLOW_WORK_DIR=str(WORK),
+                  GIT_CONFIG_NOSYSTEM="1", FLOW_NO_UPDATE_NOTICE="1", FLOW_WORK_DIR=str(WORK),
                   FAKE_SSH_HOSTS=str(HOSTS))
 for k in ("FLOW_CONFIG_DIR", "FLOW_CACHE_DIR"):
     os.environ.pop(k, None)

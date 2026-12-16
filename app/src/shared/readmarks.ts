@@ -4,7 +4,7 @@
 // again ("changed since you read it"). Raising the PR (or posting a review) with items unread asks once first. How
 // it's built's rows are read the same way (shared/builtread.ts), for progress only: they never hold anything up.
 import { aboutCode } from './built'
-import { behaviourFor, decisionsModel, followedOf, isProcess, proofFor, type CardRecord, type RecDecision } from './record'
+import { behaviourFor, decisionsModel, followedOf, isProcess, proofFor, type CardRecord, type RecDecision, type RowRef } from './record'
 import type { Criterion } from './behaviour'
 import { outcomeOf } from './decided'
 
@@ -28,6 +28,9 @@ export interface ReadItem {
   hash: string
   /** What it says, kept with the mark, so a changed item can say what changed (whatChanged). */
   seen?: ReadSeen
+  /** What is read with it: a Behaviour row's proof, shown in the row, is the Evidence tab's row for the same behaviour
+   * (shared/evidence.ts withEvidenceReads). Marking it read marks those read too (linkedMarks). */
+  also?: Pick<ReadItem, 'key' | 'hash' | 'seen'>[]
 }
 
 /**
@@ -59,6 +62,9 @@ export interface ReadSeen {
   code?: string[]
   /** A short hash of the diagrams in a part of How the parts fit together: that one changed is all a line can say. */
   diagram?: string | null
+  /** Marked read with another item, by its key (a Behaviour row whose proof it is): taking that one's mark off takes
+   * this one's off too. Absent on a mark the person made on the item itself. */
+  by?: string
 }
 
 /** The engine keeps a mark's words within a few kilobytes: long text is cut. */
@@ -82,6 +88,9 @@ export function contentHash(parts: (string | number | boolean | null | undefined
   return (h >>> 0).toString(16).padStart(8, '0')
 }
 
+/** How a Behaviour row names itself to the record: its id, else its words. */
+export const criterionRow = (c: Pick<Criterion, 'id' | 'row' | 'text'>): RowRef => ({ id: c.id ?? '', kind: c.row ?? 'criterion', statement: c.text })
+
 /**
  * A behaviour row as it is read: its words, its status, its before and after, each piece of proof with its result, and
  * what is folded into it (design.md section 18): its facets by their stable ids with what each says, and `fold`, the
@@ -89,7 +98,7 @@ export function contentHash(parts: (string | number | boolean | null | undefined
  * renumbered on the page does not. A row with nothing folded into it hashes as it always did.
  */
 export function behaviourReadItem(c: Criterion, record: Pick<CardRecord, 'behaviours' | 'evidence'> | null, fold: string[] = [], foldWords: string[] = []): ReadItem {
-  const rec = record ? behaviourFor(record, { id: c.id ?? '', kind: c.row ?? 'criterion', statement: c.text }) : null
+  const rec = record ? behaviourFor(record, criterionRow(c)) : null
   // A screen's words, states and waits are inside its row: their results are its too (proofFor).
   const shown = rec && record ? proofFor(record, rec) : []
   const proof = shown.map((e) => `${e.id}:${e.result}:${e.fresh ? 1 : 0}`).sort()
@@ -222,6 +231,24 @@ export function readState(marks: ReadMarks | null | undefined, item: Pick<ReadIt
   const was = seen[item.key]
   if (!was) return 'unread'
   return whatChanged(was, item.seen).length ? 'changed' : 'read'
+}
+
+/** One mark to set (`hash`) or take off (null), with what was seen (ReadItem.seen). */
+export interface MarkChange {
+  key: string
+  hash: string | null
+  seen: ReadSeen | null
+}
+
+/**
+ * The marks a click on an item's Mark read changes: its own, and those of what is read with it (`also`). Marked read,
+ * each of those not read yet is marked too, saying by what (`seen.by`); one already read stays as the person left it.
+ * Unmarked, only those its own mark put there come off: proof the person marked read on its own stays read.
+ */
+export function linkedMarks(item: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'also'>, read: boolean, marks: ReadMarks, seen?: ReadSeenMap | null): MarkChange[] {
+  const own: MarkChange = { key: item.key, hash: read ? item.hash : null, seen: read ? item.seen ?? null : null }
+  const also = (item.also ?? []).filter((x) => x.key !== item.key && (read ? readState(marks, x, seen) !== 'read' : seen?.[x.key]?.by === item.key))
+  return [own, ...also.map((x) => ({ key: x.key, hash: read ? x.hash : null, seen: read ? { ...(x.seen ?? {}), by: item.key } : null }))]
 }
 
 export interface ReadProgress {

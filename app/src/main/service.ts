@@ -690,6 +690,18 @@ export class ServiceSource implements DataSource {
     throw new Error(apiError(r.status, why))
   }
 
+  async rememberSetup(name: string, id: string): Promise<boolean> {
+    const r = await this.request(`${this.t(name)}/scenarios/${encodeURIComponent(id)}/remember`, { method: 'POST', body: '{}' })
+    if (r.ok) {
+      drop(r)
+      return true
+    }
+    const why = await r.text()
+    // An engine older than the route (API level 13) answers "no such endpoint".
+    if (r.status === 404 && /no such endpoint/.test(why)) return false
+    throw new Error(apiError(r.status, why))
+  }
+
   async retest(name: string, scenarios: string[] | null): Promise<RetestAnswer | null> {
     const r = await this.request(`${this.t(name)}/retest`, { method: 'POST', body: JSON.stringify(scenarios ? { scenarios } : {}) })
     if (r.ok) return (await r.json()) as RetestAnswer

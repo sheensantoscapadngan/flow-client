@@ -8,6 +8,7 @@ import {
   codeLink,
   drafting,
   draftsDue,
+  draftWork,
   type ReviewView
 } from '../../../shared/review'
 import { currentRound, repliesToPost, repliesUndecided, reviewConversations, reviewSince, roundLine, type Conversation, type ReplyChoice } from '../../../shared/rounds'
@@ -26,7 +27,7 @@ import { couldnt } from '../../../shared/errors'
 import { displayText, displayTitle } from '../../../shared/display'
 import { openGithub } from './PrChip'
 import { ProgressBar, useNow } from './Progress'
-import { active, toWorking, whenWords } from '../../../shared/progress'
+import { active, whenWords } from '../../../shared/progress'
 
 import type { Toast } from '../starting'
 
@@ -46,7 +47,7 @@ export function OverviewPanel({ s }: { s: TaskStatus; v?: ReviewView }) {
 
 // ------------------------------------------------------------------------------------------------ comments
 
-export function CommentsPanel({ s, v, toast, onChanged, onPost, acting, canHold, postAsked, held, onHeld, unread = 0 }: { s: TaskStatus; v: ReviewView; toast: Toast; onChanged: () => void; onPost: (hold: number[]) => Promise<void>; acting: boolean; canHold: boolean; /** Bumped by the top bar's Post review: ask first. */ postAsked: number; held: number[]; onHeld: (held: number[]) => void; /** Behaviours and decisions not read yet (design.md section 28): the Post question says so. */ unread?: number }) {
+export function CommentsPanel({ s, v, toast, onChanged, onPost, onDraft, acting, canHold, postAsked, held, onHeld, unread = 0 }: { s: TaskStatus; v: ReviewView; toast: Toast; onChanged: () => void; onPost: (hold: number[]) => Promise<void>; /** Draft again. */ onDraft?: () => void; acting: boolean; canHold: boolean; /** Bumped by the top bar's Post review: ask first. */ postAsked: number; held: number[]; onHeld: (held: number[]) => void; /** Behaviours and decisions not read yet (design.md section 28): the Post question says so. */ unread?: number }) {
   const setHeld = onHeld
   const task = s.task!.name
   // What Save sent, shown until flow's status has caught up: `base` is the body flow had before, so once flow says
@@ -62,14 +63,17 @@ export function CommentsPanel({ s, v, toast, onChanged, onPost, acting, canHold,
     if (postAsked) ask.current?.()
   }, [postAsked])
   // Claude drafts by itself once triage is applied, and again for the drafts a change to triage touched (only those).
+  // While a test pass runs too: drafting is text only (design.md section 6). Starting it counts as drafting, so the
+  // tab never shows the raised findings with nothing said about them.
   const due = draftsDue(v)
-  const writing = drafting(s, v)
+  const owed = due.ids.length + due.stale.length > 0
+  const writing = drafting(s, v) || (acting && owed)
   const note = writing ? <DraftingNote s={s} count={due.ids.length + due.stale.length} again={due.stale.length > 0} />
-    : due.ids.length || due.stale.length ? <DraftFailed s={s} /> : null
+    : owed ? <DraftFailed s={s} onDraft={onDraft} /> : null
   if (!drafts.length)
     return v.toDraft.length && v.stage === 'comments' ? (
       <div className="flex flex-col gap-3" data-testid="comments">
-        {note}
+        {writing ? note : <DraftFailed s={s} onDraft={onDraft} always />}
         {!writing && (
           <EmptyState title={`You raised ${v.toDraft.length} finding${v.toDraft.length === 1 ? '' : 's'}`}
             line="Flow writes a comment for each; you edit them before anything goes up." />
@@ -128,7 +132,7 @@ export function CommentsPanel({ s, v, toast, onChanged, onPost, acting, canHold,
           onCancel={() => setConfirm(null)}
           onConfirm={() => void onPost(unposted.filter((d) => held.includes(d.n)).map((d) => d.n)).then(() => setConfirm(null))}>
           <p className="m-0">They go up as one review from you{v.pr?.author ? `; ${v.pr.author} is notified` : ''}.</p>
-          <div className="mt-3 flex max-h-[50vh] flex-col gap-2 overflow-y-auto">
+          <div className="mt-3 flex max-h-[50vh] min-w-0 flex-col gap-2 overflow-y-auto overflow-x-hidden">
             {confirm.map((d) => <ConfirmItem key={d.n} d={d} />)}
           </div>
           {held.length > 0 && <p className="m-0 mt-2 text-[12px]">Held back, not posted: {unposted.filter((d) => held.includes(d.n)).map((d) => `#${d.n}`).join(', ')}</p>}
@@ -145,9 +149,10 @@ function ConfirmItem({ d }: { d: Draft }) {
   const [all, setAll] = useState(false)
   const long = d.body.split('\n').length > 3 || d.body.length > 240
   return (
-    <div className="rounded-md border border-border bg-surface px-3 py-2 text-text" data-testid="confirm-item">
-      <div className="mb-1 font-mono text-[11px] text-muted">{d.file ? `${d.file}${d.line ? `:${d.line}` : ''}` : 'General'}</div>
-      <div className={cn('text-[13px] [&_p]:m-0', !all && 'line-clamp-3')}><Markdown text={d.body} /></div>
+    // A long path or unbroken code in a comment wraps inside the dialog instead of pushing it wider (flow#30).
+    <div className="min-w-0 rounded-md border border-border bg-surface px-3 py-2 text-text [overflow-wrap:anywhere]" data-testid="confirm-item">
+      <div className="mb-1 break-all font-mono text-[11px] text-muted">{d.file ? `${d.file}${d.line ? `:${d.line}` : ''}` : 'General'}</div>
+      <div className={cn('min-w-0 text-[13px] [&_code]:break-all [&_p]:m-0 [&_pre]:whitespace-pre-wrap', !all && 'line-clamp-3')}><Markdown text={d.body} /></div>
       {long && <button type="button" className="mt-1 cursor-pointer text-[12px] text-muted hover:text-text" onClick={() => setAll((v) => !v)}>{all ? 'Show less' : 'Show all'}</button>}
     </div>
   )
@@ -159,8 +164,8 @@ function ConfirmItem({ d }: { d: Draft }) {
  * `flow comments --draft-only`'s progress. Nothing goes to GitHub from here.
  */
 function DraftingNote({ s, count, again }: { s: TaskStatus; count: number; again: boolean }) {
-  const w = toWorking(s.working)
-  const on = active(w) && w.command === 'draft-comments' ? w : null
+  const w = draftWork(s)
+  const on = active(w) ? w : null
   const now = useNow(Boolean(on))
   const n = `${count} comment${count === 1 ? '' : 's'}`
   return (
@@ -178,14 +183,19 @@ function DraftingNote({ s, count, again }: { s: TaskStatus; count: number; again
   )
 }
 
-/** Drafting stopped before the drafts were written: what it last said, a click away; Draft again is the top bar's. */
-function DraftFailed({ s }: { s: TaskStatus }) {
-  const w = toWorking(s.working)
-  if (!w || w.command !== 'draft-comments' || w.state !== 'failed') return null
+/** Drafting stopped before the drafts were written: what it last said, a click away, and Draft again. `always`: also
+ * when it stopped before it kept any progress (the comments tab has nothing else to show). */
+function DraftFailed({ s, onDraft, always = false }: { s: TaskStatus; onDraft?: () => void; always?: boolean }) {
+  const w = draftWork(s)
+  const failed = w?.state === 'failed' || w?.state === 'stopped'
+  if (!failed && !always) return null
   return (
     <Banner tone="failed" testid="drafting-failed">
-      Flow didn't finish the drafts. Draft again tries once more.
-      {w.output.length > 0 && (
+      <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="min-w-0 flex-1">Flow didn't finish the drafts. Draft again tries once more.</span>
+        {onDraft && <Button variant="outline" size="sm" onClick={onDraft} data-testid="draft-again">Draft again</Button>}
+      </span>
+      {failed && w.output.length > 0 && (
         <details className="mt-1.5 text-[12px]">
           <summary className="cursor-pointer text-muted">What it last wrote</summary>
           <pre className="m-0 mt-1 whitespace-pre-wrap font-mono text-[11px]">{w.output.slice(-8).join('\n')}</pre>
@@ -436,7 +446,7 @@ export function FollowupPanel({ s, v, toast, onChanged, onPostComments, postAske
           action={postLabel}
           onCancel={() => setConfirm(false)} onConfirm={() => void post()}>
           <p className="m-0">They go up from you{v.pr?.author ? `; ${v.pr.author} is notified` : ''}.</p>
-          <div className="mt-3 flex max-h-[50vh] flex-col gap-2 overflow-y-auto">
+          <div className="mt-3 flex max-h-[50vh] min-w-0 flex-col gap-2 overflow-y-auto overflow-x-hidden">
             {writing.map((r) => {
               const c = list.find((x) => x.id === r.id)
               return (

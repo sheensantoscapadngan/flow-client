@@ -17,6 +17,11 @@ describe('what runs on a card', () => {
     // Done before a poll saw it run: the phase moved.
     expect(arrived('approve', 'planning', holding(), 'approved')).toBe(true)
   })
+  it('drafting or posting the comments has arrived once `flow comments` runs, not because a test pass does', () => {
+    expect(arrived('post', 'comments', holding('test'), 'comments')).toBe(false)
+    expect(arrived('draft', 'comments', holding('test', 'comments'), 'comments')).toBe(true)
+    expect(arrived('post', 'comments', holding('test'), 'waiting')).toBe(true)
+  })
   it('a stop has arrived when no run is left', () => {
     expect(arrived('stop', 'building', holding('run'), 'building')).toBe(false)
     expect(arrived('stop', 'building', holding('plan'), 'building')).toBe(true)

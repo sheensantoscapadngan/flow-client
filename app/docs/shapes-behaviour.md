@@ -62,6 +62,13 @@ feel.data = {part:"feel", summary,                       // written after the te
 - `question`: behaves|looks|feels|rules. It is absent when the finding is about the code alone.
 - `failure_scenario`: one sentence. Where the confirmation and the review differ, the confirmation's values
   win.
+- `title`: the short form of `failure_scenario`, a statement (a behaviour change to confirm may end in
+  ": intended?"): the confirmation's when it gave one, else the review's when it does not ask a question the
+  failure scenario states, else that question put as "<statement>: intended?" or the scenario's first sentence
+  (bin/flow headline_fields). The finding's `key` is made from the review's own title, so decisions keep their
+  finding.
+- `also_found_by` and `merged` (`[{id, key, review, title, file, line}]`): the repeats merged under a finding,
+  with where each was found; a decision made on one of them counts for the finding (bin/flow carry_decisions).
 - A failing test scenario gets `question` "behaves" (or its plan scenario's question) and `failure_scenario`
   "<did>: expected <x>, but <y>."
 

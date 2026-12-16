@@ -133,7 +133,8 @@ contract; the Markdown is for people. Formats that matter to the app:
 7. Final verification failed (`finish-report.md`).
 8. A merge from the base branch not checked / with findings.
 
-Today each is a printed message plus `notify()` (macOS notification or terminal bell). None is data.
+Today each is a printed message plus `notify()`, which also puts it in the event log (it posts no desktop
+notification).
 
 ## How flow runs agents
 
@@ -150,7 +151,7 @@ Today each is a printed message plus `notify()` (macOS notification or terminal 
 - `setup_chat()` (a short question before a run) only runs on a TTY and is skipped with `FLOW_SETUP=0`.
 - Locks: `.lock` (run, plan, finish) and `.lock-<name>` (discuss, ui, merge-check) hold `pid command`;
   `lock_holder` checks the pid is alive. `flow home` shows "running: <command>" from these.
-- `notify()` prints `>> message` and sends a macOS notification. `FLOW_NO_NOTIFY=1` silences it.
+- `notify()` prints `>> message` and, with a task, writes it to the event log. It posts no desktop notification.
 - Model choice per stage: `claude_models` (plan review on Fable by default).
 
 ## Browser and slots

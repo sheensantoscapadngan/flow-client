@@ -223,6 +223,12 @@ export interface DataSource {
    */
   unblockStep?(name: string, id: string, unblock: StepUnblock): Promise<boolean>
   /**
+   * Let Flow set it up (POST /api/tasks/<id>/scenarios/<id>/remember, API level 13): keeps in the repository's stack
+   * profile what Flow set up by itself so a blocked test could run, as the person confirmed. False where flow has no
+   * such route yet.
+   */
+  rememberSetup?(name: string, id: string): Promise<boolean>
+  /**
    * Test again (POST /api/tasks/<id>/retest, API level 11): these tests (null: every one, the person's own cases too)
    * on the code as it is; started now, or waiting until the card is free. Null where flow has no such route yet.
    */

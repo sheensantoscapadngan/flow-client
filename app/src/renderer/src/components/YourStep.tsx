@@ -8,18 +8,25 @@
 // (shared/step.ts). A test Flow ran and couldn't (`untestable`) is a step too, never a dead end: why in one plain
 // line, what the test does and where it starts, It worked / It didn't, and Try again for Flow to have another go; its
 // full note behind Details. The box never names the AI underneath: Flow is the one doing it.
-import { ArrowUpRight, Check, ChevronRight, CircleDashed, CircleX, Hand, MessageSquare, Play } from 'lucide-react'
+// Let Flow set it up (2026-12-16, shared/unblock.ts) sits beside the other ways on every step but a judgement: it opens
+// the test's own chat, where Flow says what is missing and what it would add or run for this change only, the person
+// talks it through, and Go ahead has Flow set it up and test it again by itself.
+import { ArrowUpRight, Check, ChevronRight, CircleDashed, CircleX, Hand, MessageSquare, Play, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { autoProveOf } from '../../../shared/autoprove'
+import { chatBusy, toChat } from '../../../shared/chat'
 import { couldnt } from '../../../shared/errors'
 import { yourSteps, type Unblock, type YourStep } from '../../../shared/step'
 import type { TaskStatus } from '../../../shared/types'
+import { canGoAhead, canSetUp, GO_AHEAD, SETUP_FIRST, SETUP_LABEL, setupLine, setupSession, setupState } from '../../../shared/unblock'
 import { fileUrl, flow } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { RowText } from '../ui/row-text'
 import { Shot } from '../ui/shot'
 import { openInPane } from './BrowserPane'
+import { sendTurn, useChatSession } from './Chat'
+import { useInlineAsk } from './InlineAsk'
 import { MediaViewer, VideoTile, type Media, type Zoomed } from './Media'
 
 interface Pane {
@@ -177,7 +184,14 @@ function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
         <p className="m-0 leading-5" data-testid="your-step-why">{st.blocker.why}</p>
       </Part>
 
-      {unblock && <UnblockRow u={unblock} busy={busy} onGo={(v) => void doUnblock(v)} onWalk={onWalk} />}
+      {unblock && <UnblockRow u={unblock} busy={busy} onGo={(v) => void doUnblock(v)} onWalk={onWalk}
+        setUp={canSetUp(st) ? <SetupButton task={task} st={st} disabled={Boolean(busy)} onDone={onMarked} /> : null} />}
+      {/* With no one thing that unblocks Flow, Let Flow set it up leads, above checking it by hand. */}
+      {!unblock && canSetUp(st) && (
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="your-step-setup-row">
+          <SetupButton task={task} st={st} disabled={Boolean(busy)} onDone={onMarked} primary />
+        </div>
+      )}
 
       <div className="flex flex-col gap-1.5">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -244,7 +258,7 @@ function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
               placeholder="What you saw, or why it can’t be proven, in a line (optional)"
               className="h-8 w-full min-w-0 rounded-md border border-border bg-bg px-2.5 text-[13px] outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60" />
             <div className="flex flex-wrap items-center gap-1.5">
-              <Button variant={unblock ? 'outline' : 'default'} size="sm" loading={busy === 'pass'} disabled={Boolean(busy)} onClick={() => void mark('pass')} data-testid="your-step-worked">
+              <Button variant={unblock || canSetUp(st) ? 'outline' : 'default'} size="sm" loading={busy === 'pass'} disabled={Boolean(busy)} onClick={() => void mark('pass')} data-testid="your-step-worked">
                 <Check />It worked
               </Button>
               <Button variant="outline" size="sm" loading={busy === 'fail'} disabled={Boolean(busy)} onClick={() => void mark('fail')} data-testid="your-step-failed">
@@ -281,8 +295,9 @@ function WalkButton({ onWalk, disabled }: { onWalk: () => void; disabled: boolea
   )
 }
 
-/** The one thing that lets Flow take over, and Walk me through it. A login opens a field to paste it in first. */
-function UnblockRow({ u, busy, onGo, onWalk }: { u: Unblock; busy: Busy; onGo: (value?: string) => void; onWalk: () => void }) {
+/** The one thing that lets Flow take over, Let Flow set it up, and Walk me through it. A login opens a field to paste
+ * it in first. */
+function UnblockRow({ u, busy, onGo, onWalk, setUp }: { u: Unblock; busy: Busy; onGo: (value?: string) => void; onWalk: () => void; setUp: ReactNode }) {
   const [asking, setAsking] = useState(false)
   const [value, setValue] = useState('')
   const field = useRef<HTMLInputElement>(null)
@@ -311,9 +326,76 @@ function UnblockRow({ u, busy, onGo, onWalk }: { u: Unblock; busy: Busy; onGo: (
             </Button>
           </>
         )}
+        {setUp}
         <WalkButton onWalk={onWalk} disabled={Boolean(busy)} />
       </div>
       {u.kind === 'login' && asking && <p className="m-0 text-[12px] text-muted">Kept privately for this change. Flow uses it to run the test again, and never shows it.</p>}
+    </div>
+  )
+}
+
+/**
+ * Let Flow set it up: opens the test's own chat beside the card (InlineAsk's panel), sending the request the first
+ * time so Flow's plan comes at once. While a setup runs, it says so.
+ */
+function SetupButton({ task, st, disabled, onDone, primary }: { task: string; st: YourStep; disabled: boolean; onDone: () => void; primary?: boolean }) {
+  const inline = useInlineAsk()
+  const session = setupSession(st.id)
+  // Read here so the conversation so far is loaded before the click.
+  const snap = useChatSession(task, session)
+  const state = setupState(snap.lines)
+  if (!inline) return null
+  const working = state.phase === 'setting-up' || state.phase === 'testing'
+  const open = (from: Element) => {
+    inline.open(from, {
+      key: `step:${st.id}`, task, quote: { text: st.name, where: 'Your step', about: null, item: null }, suggestions: [],
+      source: SETUP_LABEL,
+      conversation: { session, label: `${SETUP_LABEL}: ${st.name}`, end: <SetupEnd task={task} id={st.id} onDone={onDone} /> }
+    })
+    if (snap.loaded && !snap.lines.length && !snap.running) void sendTurn(task, session, SETUP_FIRST)
+  }
+  return (
+    <Button variant={primary ? 'default' : 'outline'} size="sm" disabled={disabled} onClick={(e) => open(e.currentTarget)} data-testid="your-step-setup"
+      data-phase={state.phase} title="Flow says what it would set up for this change only; you talk it through, and it sets it up and tests it again">
+      <Sparkles />{working ? 'Flow is setting it up…' : SETUP_LABEL}
+    </Button>
+  )
+}
+
+/** Above the chat's box: where the setup stands, Go ahead, and Remember this for the repository. */
+function SetupEnd({ task, id, onDone }: { task: string; id: string; onDone: () => void }) {
+  const session = setupSession(id)
+  const snap = useChatSession(task, session)
+  const state = setupState(snap.lines)
+  const busy = snap.running || chatBusy(toChat(snap.lines))
+  const [kept, setKept] = useState<{ busy: boolean; done: boolean; error: string | null }>({ busy: false, done: false, error: null })
+  // A setup that ended changed the test's result: the card reads it again.
+  const ended = state.phase === 'tested' || state.phase === 'set-up'
+  useEffect(() => {
+    if (ended) onDone()
+  }, [ended]) // eslint-disable-line react-hooks/exhaustive-deps
+  const line = kept.error ? `Couldn’t keep it: ${kept.error}` : kept.done ? 'Kept for the repository: the next change’s tests start with it.' : setupLine(state)
+  if (!line && !canGoAhead(state)) return null
+  return (
+    <div className="flex min-h-8 flex-wrap items-center gap-2 pl-3.5" data-testid="setup-end" data-phase={state.phase}>
+      {line && <span className={cn('min-w-0 flex-1 text-[12px]', kept.error || state.phase === 'failed' || state.phase === 'refused' ? 'text-failed' : 'text-muted')} data-testid="setup-line">{line}</span>}
+      {canGoAhead(state) && (
+        <Button variant="default" size="sm" disabled={busy} data-testid="setup-go" title="Flow sets it up for this change only, then tests it again"
+          onClick={() => void sendTurn(task, session, GO_AHEAD)}>
+          <Play />Go ahead
+        </Button>
+      )}
+      {state.remember && !kept.done && (
+        <Button variant="outline" size="sm" loading={kept.busy} disabled={busy} data-testid="setup-remember"
+          title={`${state.remember.summary} (${state.remember.files.join(', ')} in the repository’s stack profile)`}
+          onClick={async () => {
+            setKept({ busy: true, done: false, error: null })
+            const r = await flow().rememberSetup(task, id)
+            setKept({ busy: false, done: r.ok && r.value !== false, error: !r.ok ? r.error ?? 'it did not finish' : r.value === false ? 'this Flow can’t keep it yet' : null })
+          }}>
+          Remember this for the repository
+        </Button>
+      )}
     </div>
   )
 }

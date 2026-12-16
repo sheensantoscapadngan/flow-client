@@ -5,7 +5,7 @@
 // says so. Each tab has its progress, Next unread (or `n`) and Show unread only; the page counts what is left.
 import { ArrowDown } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type HTMLAttributes, type ReactNode } from 'react'
-import { nextUnread, progressLine, readProgress, readState, whatChanged, type ReadItem, type ReadMarks, type ReadProgress, type ReadSeenMap, type ReadState, type ReadTab } from '../../../../shared/readmarks'
+import { linkedMarks, nextUnread, progressLine, readProgress, readState, whatChanged, type MarkSet, type ReadItem, type ReadMarks, type ReadProgress, type ReadSeenMap, type ReadState, type ReadTab } from '../../../../shared/readmarks'
 import { couldnt } from '../../../../shared/errors'
 import { flow } from '../../api'
 import { peekFocus, setFocus, watchFocus } from './store'
@@ -64,35 +64,49 @@ function load(task: string, fresh: boolean) {
 export function useReadMarks(task: string, fresh = false) {
   useEffect(() => load(task, fresh), [task, fresh])
   const e = useSyncExternalStore(subscribe, () => entries.get(task) ?? null)
-  const set = useCallback((item: Pick<ReadItem, 'key' | 'hash' | 'seen'>, read: boolean) => setMark(task, item, read), [task])
+  const set = useCallback((item: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'also'>, read: boolean) => setMark(task, item, read), [task])
   return { marks: e?.marks ?? null, seen: e?.seen ?? null, error: e?.error ?? null, entry: e, set }
 }
 
-async function setMark(task: string, item: Pick<ReadItem, 'key' | 'hash' | 'seen'>, read: boolean) {
+/** Marks the item read (or not), and with it what is read with it (`also`, readmarks.ts linkedMarks): each mark at
+ * once on the page, then to the engine one after another, so the last answer holds them all. */
+async function setMark(task: string, item: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'also'>, read: boolean) {
   const e = entry(task)
   if (!e.marks) return
   const before = { marks: e.marks, seen: e.seen }
+  const changes = linkedMarks(item, read, before.marks, before.seen)
   const next = { ...before.marks }
   const seen = { ...before.seen }
-  delete seen[item.key]
-  if (read) {
-    next[item.key] = item.hash
-    if (item.seen) seen[item.key] = item.seen
-  } else delete next[item.key]
+  for (const c of changes) {
+    delete seen[c.key]
+    if (c.hash !== null) {
+      next[c.key] = c.hash
+      if (c.seen) seen[c.key] = c.seen
+    } else delete next[c.key]
+    e.peek.delete(c.key)
+  }
   e.marks = next
   e.seen = seen
   e.error = null
-  e.peek.delete(item.key)
   changed(task)
-  const r = await flow().markRead(task, item.key, read ? item.hash : null, read ? item.seen ?? null : null)
+  let last: MarkSet | null = null
+  let failed: string | null = null
+  for (const c of changes) {
+    const r = await flow().markRead(task, c.key, c.hash, c.seen)
+    if (r.ok && r.value) last = r.value
+    else {
+      failed = r.error ?? null
+      break
+    }
+  }
   const now = entry(task)
-  if (r.ok && r.value) {
-    now.marks = r.value.marks
-    now.seen = r.value.seen
+  if (last && failed === null) {
+    now.marks = last.marks
+    now.seen = last.seen
   } else {
     now.marks = before.marks
     now.seen = before.seen
-    now.error = couldnt(read ? 'keep the mark' : 'take the mark off', r.error)
+    now.error = couldnt(read ? 'keep the mark' : 'take the mark off', failed ?? undefined)
   }
   changed(task)
 }
