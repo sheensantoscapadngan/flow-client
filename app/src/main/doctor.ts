@@ -40,16 +40,18 @@ export function cachedFlight<T>(maxAge: number, now: () => number = Date.now) {
 
 const doctor = cachedFlight<RunResult>(DOCTOR_MAX_AGE)
 
-/** Doctor's answer for the engine at `root`, with ~/bin first on the PATH it checks (doctorEnv) and Homebrew's bins
- * on the PATH it runs with (Homebrew may have just been installed by setup). */
+/** What doctor runs with on this Mac: ~/bin first on the PATH it checks (doctorEnv) and Homebrew's bins on the PATH
+ * it runs with (Homebrew may have just been installed by setup). flow home is started with the same, so the doctor
+ * placement reads (flowcapacity.doctor, in the service) sees This Mac as This Mac's page does. */
+export async function checkEnv(): Promise<NodeJS.ProcessEnv> {
+  const env = await loginEnv()
+  const home = process.env.HOME || homedir()
+  return { PATH: [env.PATH, ...installedBins(home)].filter(Boolean).join(':'), ...(await doctorEnv()) }
+}
+
+/** Doctor's answer for the engine at `root`, run with checkEnv. */
 export function localDoctor(root: string, fresh = false): Promise<RunResult> {
-  return doctor.get(root, async () => {
-    const env = await loginEnv()
-    const home = process.env.HOME || homedir()
-    const more = installedBins(home)
-    return flowRun(join(root, 'bin', 'flow'), ['doctor', '--json', '--offline'], undefined,
-      { PATH: [env.PATH, ...more].filter(Boolean).join(':'), ...(await doctorEnv()) })
-  }, fresh)
+  return doctor.get(root, async () => flowRun(join(root, 'bin', 'flow'), ['doctor', '--json', '--offline'], undefined, await checkEnv()), fresh)
 }
 
 /** The next ask runs doctor again: something on the Mac changed (a setup step, a repair, Check again). */

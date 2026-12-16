@@ -138,7 +138,8 @@ def draft_input(task_dir, state, record, session, hint=None, proposal=None, said
         "proposal": proposal if hint else None,
         "item": {"observed": _clean(item.get("observed"), 2000), "source": _clean(item.get("source"), 200) or None}
         if item else None,
-        "behaviours": [{"id": b.get("id"), "question": b.get("question"), "statement": _clean(b.get("statement"))}
+        "behaviours": [dict({"id": b.get("id"), "question": b.get("question"), "statement": _clean(b.get("statement"))},
+                            **({"where": _clean(b["where"])} if b.get("where") else {}))
                        for b in rec.get("behaviours") or [] if b.get("id")],
         "decisions": [{"id": d.get("id"), "question": _clean(d.get("question")), "chosen": _clean(d.get("chosen")),
                        "why": _clean(d.get("why"))} for d in rec.get("decisions") or []

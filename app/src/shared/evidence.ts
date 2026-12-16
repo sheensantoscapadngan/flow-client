@@ -229,13 +229,15 @@ export function screenParts<T extends { b: { kind: string | null } }>(parts: T[]
 
 /**
  * One of a screen's words as its line says it: where it is ("Search button") and the words themselves ("Search"),
- * from the record's "<where>: <words>". Anything else, and words that do not split so, read as their title.
+ * from the record's label (`where`) and words, or, recorded before the label was its own field, its "<where>: <words>".
+ * Anything else, and words that do not split so, read as their title.
  */
-export function partWords(b: { statement: string; kind: string | null; after?: string | null }): { where: string | null; words: string | null; title: string } {
+export function partWords(b: { statement: string; kind: string | null; after?: string | null; where?: string }): { where: string | null; words: string | null; title: string } {
   const title = behaviourTitle(b)
   if (b.kind !== 'copy') return { where: null, words: null, title }
   const t = plainText(b.statement).trim()
   const after = b.after ? plainText(b.after).trim() : ''
+  if (b.where?.trim()) return { where: plainText(b.where.trim()), words: after || t, title }
   if (after && t.endsWith(after) && t.length > after.length) {
     const where = t.slice(0, -after.length).replace(/[\s:]+$/, '')
     if (where) return { where, words: after, title }

@@ -20,13 +20,15 @@ dictionary, which is too narrow for software. The rules cover:
 | `vague` | a word from the rules' list |
 | `leak` | an engine id, or backticks in plain text |
 | `two-names` | a glossary term used together with one of its other words |
+| `label` | a behaviour that is not a sentence: a short label and a colon in front ("Invite dialog v2, member: ..."), or a quoted message alone (2026-12-17) |
 
 The check runs on walkthrough parts, plans, findings and PR drafts. It gives the writer one revision pass with what
 it flags:
 
 - **Walkthrough parts:** the flags ride along with Codex's check, so wording costs no extra pass unless Codex found
   nothing.
-- **Plans:** a pass before Fable's review.
+- **Plans:** a pass before Fable's review. A criterion flagged `label` is reworded in its Markdown line and its JSON
+  `text` alike; the rest of the JSON block stays as it was.
 - **Findings:** a pass after their confirmation.
 - **PR drafts:** a pass after finish.
 

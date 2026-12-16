@@ -2,6 +2,7 @@
 // (docs/shapes-machines.md), and the plain words the app shows for them. No Node, no DOM: unit-tested.
 import { lineWords, type SignInEnd } from './signins'
 import { HERE, THIS_MACHINE, thisMachine } from './platform'
+import { homePath, TERMINAL } from './checks'
 
 export interface Capacity {
   host?: string
@@ -45,6 +46,8 @@ export interface PlacedMachine {
   why_not: string | null
   /** What follows the change there (flowmachines.judge): repositories cloned, stacks whose data is sent first. */
   follow?: { clone: string[]; data: string[] }
+  /** When Flow isn't linked into its terminal: the `flow` the terminal there finds, null for none. */
+  terminal?: string | null
 }
 
 export interface Placement {
@@ -374,13 +377,27 @@ export function signInLines(list: MachineEntry[], tool: string): SignInLine[] {
   return lines.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state))
 }
 
-/** Why a machine cannot run a card, in the app's words rather than the engine's (no commands, no check ids). */
-export function plainWhyNot(text: string): string {
+/** The checks a "flow doctor fails on X: a, b" names; none for any other reason. */
+const failingIn = (text: string | null | undefined): string[] =>
+  text?.trim().match(/^flow doctor fails on [^:]+: (.+)$/)?.[1].split(/,\s*/) ?? []
+
+/**
+ * Why a machine cannot run a card, in the app's words rather than the engine's (no commands, no check ids).
+ * `terminal`: the flow its terminal finds when that is another one than the app's, which is said in place of the
+ * link checks (one fix relinks all of them).
+ */
+export function plainWhyNot(text: string, terminal?: string | null): string {
   const t = text.trim()
   let m: RegExpMatchArray | null
   if (/^not reachable/i.test(t)) return "Can't reach it"
   if (/^flow on .+ is too old for this app/i.test(t)) return 'Its Flow is too old for this app: update it'
-  if ((m = t.match(/^flow doctor fails on [^:]+: (.+)$/))) return `Needs fixing: ${m[1].split(/,\s*/).map(checkWords).join(', ')}`
+  if ((m = t.match(/^flow doctor fails on [^:]+: (.+)$/))) {
+    const ids = m[1].split(/,\s*/)
+    const other = terminal && ids.includes('install.link')
+    const words = other ? [`${TERMINAL} runs another flow (${homePath(terminal)})`, ...ids.filter((id) => !id.startsWith('install.')).map(checkWords)]
+      : ids.map(checkWords)
+    return `Needs fixing: ${words.join(', ')}`
+  }
   if (/^flow is not installed/i.test(t)) return "Flow isn't on it yet"
   if (/^flow (capacity|did not answer)/i.test(t)) return "Flow isn't answering there"
   if (/attachments are on this (Mac|computer)/.test(t)) return `Its files are on ${thisMachine}`
@@ -404,9 +421,19 @@ export function runsOnLabel(p: Placement | null, picked: string): string | null 
   return p.queued ? 'Waits for room on your machines' : 'No machine can run it now'
 }
 
+/**
+ * The check to fix when Flow's links are all that hold This Mac back (its terminal runs another flow, or the skills
+ * aren't linked): its fix, install.sh, puts them right in one go. Null otherwise.
+ */
+export function linkFix(m: Pick<PlacedMachine, 'this' | 'eligible' | 'why_not'>): string | null {
+  const ids = m.this && !m.eligible ? failingIn(m.why_not) : []
+  if (!ids.length || !ids.every((id) => id.startsWith('install.'))) return null
+  return ids.includes('install.link') ? 'install.link' : ids[0]
+}
+
 /** One machine's line in the Runs on menu, in plain words: why it can't, that it is full, or that it has room. */
 export function placeLine(m: PlacedMachine): string {
-  if (!m.eligible) return plainWhyNot(m.why_not ?? '')
+  if (!m.eligible) return plainWhyNot(m.why_not ?? '', m.terminal)
   if (!m.room) return 'No room now'
   const gets = [...new Set([...(m.follow?.clone ?? []), ...(m.follow?.data ?? [])])]
   return gets.length ? `Has room · gets ${names(gets)} first` : 'Has room'

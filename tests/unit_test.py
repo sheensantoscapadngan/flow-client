@@ -1156,6 +1156,77 @@ def writing_pointer_test():
         flow.SKILLS = real
 
 
+def plan_behaviour_wording_test():
+    print("== the plan's writing pass rewords a criterion that is a label, in the Markdown and the JSON alike")
+    flow = load_flow()
+    d = TMP / "plan-wording"
+    shutil.rmtree(str(d), ignore_errors=True)
+    d.mkdir()
+    bad, good = "Invite dialog v2, member: No invites yet", "An admin sends an invite from the Members page"
+    fixed = "A member with no invites sees a line telling them to ask an admin"
+
+    def plan_md(a1, copy=None):
+        c1 = dict({"id": "A1", "text": a1, "short": "Empty invites", "question": "behaves"}, **({"copy": copy} if copy else {}))
+        data = {"plan": "plan", "acceptance_criteria": [c1, {"id": "A2", "text": good, "short": "Admin invites"}],
+                "open_decisions": [], "test_scenarios": [{"id": "T1", "name": "Empty list", "proves": ["A1"]}]}
+        return ("# Plan: Invites\n\n## Acceptance criteria\n- **A1:** %s\n- **A2:** %s\n\n```json\n%s\n```\n"
+                % (a1, good, json.dumps(data)))
+
+    class T:
+        kind, dir, pending = "feature", d, d / "pending"
+
+        def __init__(self):
+            self.state = {"stages": {}}
+
+        def p(self, name):
+            return d / name
+
+        def stage(self, name):
+            return self.state["stages"].setdefault(name, {})
+
+        def plan_hash(self):
+            return flow.file_hash(d / "plan.md")
+
+        def save(self):
+            pass
+    seen = {}
+
+    def fake_pass(t, label, what, flags, keep, accept):
+        seen.update(flags=flags, keep=keep)
+        moved = [{"when": "a member has no invites", "text": "No invites yet"}]
+        bad_json = plan_md(fixed, moved).replace("- **A1:** %s" % fixed, "- **A1:** %s" % bad)
+        seen["refused"] = [accept(plan_md(fixed, moved).replace('"Admin invites"', '"Invites"')), accept(bad_json)]
+        return plan_md(fixed, moved) if accept(plan_md(fixed, moved)) else None
+    real = flow.writing_pass
+    flow.writing_pass = fake_pass
+    try:
+        t = T()
+        (d / "plan.md").write_text(plan_md(bad))
+        run_out(lambda: flow.plan_writing_pass(t))
+        data = flow.last_json(d / "plan.md")
+        check([f["kind"] for f in seen.get("flags", []) if f["kind"] == "label"] == ["label"]
+              and "Acceptance criteria" in seen.get("keep", "") and "`copy`" in seen.get("keep", ""),
+              "a criterion that opens with a label is flagged, and the writer is told to reword both places (%r)"
+              % seen.get("flags"))
+        check(data["acceptance_criteria"][0]["text"] == fixed and data["acceptance_criteria"][0]["copy"][0]["text"]
+              == "No invites yet" and "- **A1:** %s" % fixed in (d / "plan.md").read_text(),
+              "the reworded criterion is kept, with the screen's message moved to its copy")
+        check(seen.get("refused") == [False, False],
+              "a revision that changes another field, or words the criterion differently in the Markdown, is refused")
+        # While the plan is open to change, a criterion the approved plan words the same way is not reworded.
+        (d / "replan").mkdir()
+        (d / "replan" / "plan.md").write_text(plan_md(bad))
+        t = T()
+        t.state["replan"] = {"open": True}
+        check(flow.plan_behaviour_flags(t, json.loads(json.dumps(flow.last_json(d / "replan" / "plan.md")))) == [],
+              "a replan leaves a criterion it kept as the approved plan worded it")
+        check(len(flow.plan_behaviour_flags(t, {"acceptance_criteria": [{"id": "A1", "text": "Invite dialog v3, admin: "
+                                                                          "Send"}]})) == 1,
+              "and still flags one it rewords")
+    finally:
+        flow.writing_pass = real
+
+
 def wait_all_race_test():
     print("== a stage that exits between wait_all's two looks is still recorded")
     flow = load_flow()
@@ -1443,7 +1514,7 @@ def run_out(fn):
 
 try:
     for t in (attach_scenarios_test, fold_repeats_test, headline_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
-              project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, trust_test, confirmation_due_test, state_merge_test):
+              project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, trust_test, confirmation_due_test, state_merge_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

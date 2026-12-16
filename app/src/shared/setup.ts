@@ -2,7 +2,7 @@
 // main process found (Command Line Tools, the engine the app came with; on another machine its system, its Flow and
 // sudo) and what `flow doctor --json --offline` says there. This Mac and every other machine get their checklist from
 // this one definition. Pure, so the steps can be tested on doctor JSON for every state.
-import { describe, runtimeOf } from './checks'
+import { describe, homePath, runtimeOf } from './checks'
 import type { DoctorItem } from './types'
 import { onlyEnded } from './signins'
 import { THIS_MACHINE } from './platform'
@@ -122,11 +122,6 @@ export const STEP_INFO: Record<SetupStepId, { title: string; why: string }> = {
 /** An item in words a person knows (see checks.ts). */
 export const itemLabel = (d: DoctorItem) => describe(d).title
 
-/** A path with the home folder written as ~, the way a person would write it. */
-export function homePath(path: string, home?: string): string {
-  if (home && (path === home || path.startsWith(home + '/'))) return '~' + path.slice(home.length)
-  return path.replace(/^\/Users\/[^/]+/, '~')
-}
 
 /** Each step's words on this machine when it runs Linux: the system's own packages instead of the Command Line Tools,
  * no Homebrew, a terminal rather than Terminal. */
@@ -188,13 +183,14 @@ export function isGreen(d: DoctorItem): boolean {
 
 /**
  * On a developer Mac ~/bin/flow links to their own checkout, which the app leaves alone. Doctor (run from the app's
- * engine) then says the terminal's flow is not its own and the skills point elsewhere; both are as intended, so
- * those items become one green item that says so.
+ * engine) counts that checkout and its skills as fine (flowops.own_copy), so placement, which reads the same doctor,
+ * agrees; those items become one green item that says so. One that is not fine (the checkout's skills not linked)
+ * stays as doctor says it, with its fix: it holds work on This Mac back.
  */
 export function forTerminalCheckout(items: DoctorItem[], checkout: string | null | undefined, home?: string): DoctorItem[] {
   if (!checkout) return items
   const install = items.filter((d) => d.id === 'install.link' || d.id?.startsWith('install.skills.'))
-  if (!install.length) return items
+  if (!install.length || install.some((d) => d.level !== 'ok')) return items
   const own: DoctorItem = { level: 'ok', area: 'install', id: 'install.own', required: true, action: null, fix: null,
     message: `Your terminal uses your own copy of Flow at ${homePath(checkout, home)}; the app uses the one it came with.` }
   return [...items.filter((d) => !install.includes(d)), own]
@@ -246,7 +242,7 @@ export function setupState(p: SetupProbe, auto = true): SetupState {
     // A sign-in that worked and has since ended leaves this Mac set up: the boards' banner signs in again.
     if (id === 'agents') return { ...base, status: green(list) ? 'done' : 'todo', note: green(list) ? usedWords(items) : undefined }
     if (ENDED_STEP.includes(id) && onlyEnded(list)) return { ...base, status: 'optional', note: ENDED_NOTE }
-    if (id === 'link' && p.terminalCheckout) return { ...base, status: 'done', note: `Your terminal uses your own copy of Flow at ${homePath(p.terminalCheckout, p.home)}; the app uses the one it came with.` }
+    if (id === 'link' && p.terminalCheckout && green(list)) return { ...base, status: 'done', note: `Your terminal uses your own copy of Flow at ${homePath(p.terminalCheckout, p.home)}; the app uses the one it came with.` }
     return { ...base, status: green(list) ? 'done' : 'todo' }
   })
   return finish(steps, p, auto, linux ? p.unsupported ?? null : null)

@@ -155,3 +155,47 @@ export function progressOf(line: Raw): { label: string; n: number; of: number; d
   if (line.event === 'merged') return { merged: `${str(line.repo) ?? ''}#${num(line.number) ?? ''}` }
   return null
 }
+
+/** GET /api/tasks/<t>/delete (lib/flowdone.py delete_check): what deleting the card removes, for its confirm. */
+export interface DeleteCheck {
+  kind: 'build' | 'review'
+  /** The worktrees Flow made for it, which go with their local branches. */
+  worktrees: { worktree: string; branch: string | null }[]
+  /** Checkouts Flow didn't make, which stay as they are. */
+  kept: string[]
+  /** Work deleting loses ("2 commits not pushed"), or null; only then is a second confirm asked. */
+  pending: string | null
+  /** Its PRs still open on GitHub, which stay open. */
+  prs: string[]
+  /** The flow commands working on it now, which deleting stops first. */
+  running: string[]
+}
+
+export function toDeleteCheck(raw: unknown): DeleteCheck {
+  const r = obj(raw) ?? {}
+  const strs = (v: unknown) => (Array.isArray(v) ? v.map(str).filter((s): s is string => Boolean(s)) : [])
+  const repos = (Array.isArray(r.repos) ? r.repos : []).map(obj).filter((x): x is Raw => Boolean(x && str(x.worktree)))
+  return {
+    kind: r.kind === 'review' ? 'review' : 'build',
+    worktrees: repos.filter((x) => x.made === true).map((x) => ({ worktree: str(x.worktree)!, branch: str(x.branch) })),
+    kept: strs(r.kept),
+    pending: str(r.pending),
+    prs: strs(r.prs),
+    running: strs(r.running)
+  }
+}
+
+/** The delete confirm's lines: what goes, what is stopped first, what stays (GitHub never changes), and what is lost. */
+export function deleteWords(c: DeleteCheck): { goes: string; running: string | null; stays: string; lost: string | null } {
+  const branches = c.worktrees.map((w) => w.branch).filter((b): b is string => Boolean(b))
+  const tree = !c.worktrees.length ? null
+    : c.worktrees.length > 1 ? `its ${c.worktrees.length} worktrees and their local branches`
+      : branches.length ? `its worktree and the local branch ${branches[0]}` : 'its worktree'
+  const goes = `Deletes the ${c.kind === 'review' ? 'review' : 'card'}, its chats and its record on this machine${tree ? `, ${tree},` : ''} and its app’s stack and data.`
+  const pr = c.prs.length > 1 ? 'its PRs stay open' : c.prs.length ? (c.kind === 'review' ? 'the PR stays open and comes back to Review as waiting' : 'its PR stays open') : null
+  const stays = [`Nothing changes on GitHub${pr ? `: ${pr}` : ''}${c.kind === 'build' && branches.length ? `${pr ? ', and' : ':'} any branch you pushed stays there` : ''}.`,
+    ...(c.kept.length ? [`Your own checkout${c.kept.length > 1 ? 's stay' : ' stays'} as ${c.kept.length > 1 ? 'they are' : 'it is'}: ${c.kept.join(', ')}.`] : [])].join(' ')
+  const running = c.running.length ? `Flow is working on it (${c.running.map((x) => `flow ${x}`).join(', ')}); deleting stops that first.` : null
+  const lost = c.pending ? `Its worktree has ${c.pending}. Deleting loses that work for good.` : null
+  return { goes, running, stays, lost }
+}

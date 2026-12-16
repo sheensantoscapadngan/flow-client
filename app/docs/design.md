@@ -435,7 +435,7 @@ app says "This Mac" it says "This computer", "Terminal" becomes "a terminal", an
 | # | Step | How the app does it |
 |---|---|---|
 | 0 | Command Line Tools (git, python3; on a bare Mac `/usr/bin/python3` is only a stub) | `xcode-select -p`; if missing, `xcode-select --install` (Apple's dialog), poll until present. Runs in the app's main process: flow cannot run yet. |
-| 1 | Flow itself | **Bundled in the app.** Flow is never a separate download, and there is no setup step. Flow.app carries the engine (`bin/`, `lib/`, `skills/`, `scripts/`, `shared/`, `hooks/`, `browser/`, `install.sh`, `config.defaults.json`, `config.example.json`) in `Contents/Resources/flow`, at the commit the app was built from. On launch the app copies it to `~/Library/Application Support/Flow/engine/<commit>` when that copy is missing (the bundle is read-only and may move) and runs that copy. The engine there has a `.bundled` marker: `flow update`/autoupdate say "updated with the app", doctor's update checks pass. The terminal `flow` and skills: "Finish installing Flow" links them to that copy, unless `~/bin/flow` already links to a git checkout (a developer Mac), which it leaves alone and says so. |
+| 1 | Flow itself | **Bundled in the app.** Flow is never a separate download, and there is no setup step. Flow.app carries the engine (`bin/`, `lib/`, `skills/`, `scripts/`, `shared/`, `hooks/`, `browser/`, `install.sh`, `config.defaults.json`, `config.example.json`) in `Contents/Resources/flow`, at the commit the app was built from. On launch the app copies it to `~/Library/Application Support/Flow/engine/<commit>` when that copy is missing (the bundle is read-only and may move) and runs that copy. The engine there has a `.bundled` marker: `flow update`/autoupdate say "updated with the app", doctor's update checks pass. The terminal `flow` and skills: "Finish installing Flow" links them to that copy, unless `~/bin/flow` already links to a git checkout (a developer Mac, or Flow installed from git before the app), which it leaves alone and says so. On launch the app links them again by itself (`install.sh`) when `~/bin/flow` is missing, leads nowhere, or leads into any other copy of Flow that is not a git checkout (an earlier build's copy after an update, one Set up sent from another Mac), or when a skill of its copy is missing or another copy's; a file on `~/bin/flow` that is not a link is left alone. Doctor run from the app's copy counts the person's own checkout, with its skills linked, as fine (`flowops.own_copy`), so This Mac's page and placement read it the same way. flow home is started with the PATH This Mac's doctor checks (`~/bin` first), and keeps its doctor and machines answers only while Flow's links stay the same (`flowapi.install_stamp`), so a relink shows in the Runs on menu at once. |
 | 2 | Tools (Homebrew, Node, gh, ffmpeg, tmux, rsync, Codex CLI, Claude Code, Playwright ffmpeg) | `setup-machine.sh --only <step> --json` per missing item (S2). Homebrew needs an admin password: run with `NONINTERACTIVE=1` and `SUDO_ASKPASS` set to a helper the app ships that shows macOS's own password dialog (`osascript … with hidden answer`); the password never reaches the app's renderer or disk. |
 | 3 | Link flow | `install.sh` (same links as the CLI path; no change to what it links). |
 | 4 | Containers | If Docker Desktop or OrbStack is installed, start it (`open -a …`) and wait for `docker info`. If neither, offer OrbStack (flow's recommendation on a Mac) and install it. Never switch an existing runtime without asking. |
@@ -495,6 +495,10 @@ design language is the common shadcn/Tailwind one.
   to a colleague"), no jokes, no second-person coaching. A placeholder is a hint, never the only label. Everything
   else Flow writes for people follows the same base, `skills/writing-rules.md` (2026-12-13): short sentences with one
   fact each, the active voice, one word per thing from its glossary, and numbers and names as the screen shows them.
+  A behaviour (a row of What it does) is one sentence saying who does what and what happens, never a "Screen v2,
+  role:" label in front of a fragment or a message from the screen alone; the writing check flags both (2026-12-17).
+  A row's label (the record's `where`, or a short "<label>: " lead-in an older record has) shows as a small muted tag
+  before the sentence, in What it does, its facets, the rows around it and Evidence (`shared/rowlabel.ts`).
 - **Motion:** 120–160ms ease-out on hover, expand and panel changes; skeletons, not "Loading…" text; no layout
   jumps when data arrives.
 - **No hover-only controls.** Every icon, row action, copy button and mark is always
@@ -540,7 +544,10 @@ with the raw ID, and the ticket text reaches Claude only if Claude happens to ha
 - **A10 (app).** This Mac gets a **Connections** group listing every source the engine reports (Linear today),
   each with Connect (paste a key) / Disconnect and the connected account. New card has one input: paste a ticket from any
   connected source, or write a description; a recognised ticket shows its title, state and team and the branch
-  Flow will use. Cards show the ticket key as a chip opening the ticket (only that source's https host).
+  Flow will use. Cards show the ticket key as a chip opening the ticket (only that source's https host). A ticket
+  link Flow could not read (its source not connected, or the fetch failed) titles the card from the link's last
+  part until the plan has a title: ".../issue/ABC-123/close-the-remaining-gaps" is "Close the remaining gaps
+  (ABC-123)", never the whole URL (lib/flowtickets.py `link_title`).
   Nothing in the app names Linear outside the list the engine returns, apart from its icon.
 
 ## 12. The chat
@@ -628,7 +635,9 @@ and the app catches up from `events.jsonl` with its cursor. Machines are added i
 - **Quiet.** Another machine should not feel like another computer. Nobody is asked where a change
   runs. New change, New review and an inbox PR's Start review show only a muted line, "Runs on inference-2",
   and nothing while Flow is looking; it opens a small menu (Auto, then each machine with "Has room", "No room
-  now" or why not, in plain words) for the person who wants another. New review then starts through the inbox's
+  now" or why not, in plain words) for the person who wants another. This Mac held back only by Flow's links says
+  which `flow` its Terminal runs ("Needs fixing: Terminal runs another flow (~/…/bin/flow)") and has Fix on its line,
+  which runs doctor's own fix (`install.sh`) and looks again. New review then starts through the inbox's
   start route (`POST /api/reviews/inbox/<owner>/<name>/<n>/start {machine, related}`), so its PR is cloned
   wherever it runs, and it waits on `GET …/start` until it is handed over, showing any error in the dialog. With
   no other machine it runs here as before. A change's head and
@@ -768,7 +777,10 @@ This Mac and every other machine get the same page (components/MachinePage.tsx),
   on This Mac the Flow the app runs ("tess-mbp · 16 cores · 64 GB memory · Flow 0.4.2").
 - **Checks.** One status vocabulary (shared/health.ts), the same on every row: a mark (a check when fine, an amber dot
   to look at, a red dot to fix) and a short sentence-case phrase ("Fine", "Ends Dec 17", "Not running", "Signed out",
-  "1 to look at", "2 to fix · 1 to look at"). Healthy rows never count their checks. Each check that needs the person
+  "1 to look at", "2 to fix · 1 to look at"). Healthy rows never count their checks. Flow's links (Flow in Terminal,
+  in Claude Code, in Codex) are to fix when not right, though doctor only warns: placement holds This Mac back on
+  every required check that is not ok, and the page says what the Runs on menu says; the row names the `flow`
+  Terminal finds, and Fix runs doctor's `install.sh`. Each check that needs the person
   is a row of its own, to fix first, with the one thing that fixes it (Sign in again, Fix, Update). Everything else
   is one quiet line, "Everything else is fine · Developer tools, Flow, …", that opens to every area (the ones with
   something to look at first), and each area to its checks; Accounts holds the connections. An optional tool that
@@ -2284,9 +2296,30 @@ follow-up is a new card. The worktree comes back only when work starts on the ca
 remakes it on its branch at the commit it was at, fetched from the remote when needed. A card reopened while its
 PR is closed isn't cleaned up again by itself until that PR's state changes.
 
-Demo data: `FLOW_APP_DEMO_DONE='{"<card>": "ready|waiting|cannot|merged|unpushed|done"}'`. Tests:
-`tests/done_test.py`, `app/tests/unit/done.test.ts`, `app/tests/e2e/done.spec.mts`. Shots:
-`docs/ux/done-*-{light,dark}.png`.
+**Delete card** (`flow delete`, `GET` and `POST …/delete`, lib/flowdone.py `delete`) takes a card off its machine
+at any stage, a change still planning included, until it has ended. It is in the ⋯ of every change and every review
+("Delete card…"). The confirm asks the engine what goes and says it plainly: the card, its chats and its record on
+this machine, its worktree and local branch, and its app's stack and data. It says that nothing changes on GitHub: no
+PR is closed and no branch there is deleted, and a deleted review's PR shows in the Review inbox as waiting again
+(never as already started). Whatever runs on the card (a run, a review, a chat turn, Try it, its app) is stopped
+first, as Stop does, and the confirm says so. Focus starts on Cancel, since it can't be undone.
+- Work not committed or not pushed in a worktree Flow made needs a second confirm, as Mark done's Delete anyway does:
+  the first button reads "Delete…", then "Delete work not pushed?" says what is lost and offers **Delete anyway**
+  (`--force`). The engine refuses without it, so nothing is lost by a race.
+- The steps are the cleanup's own, with its progress: the stack's teardown, then each worktree Flow made and its local
+  branch (a checkout Flow didn't make stays, and the confirm names it), then the card: its record leaves the
+  repository's store and its task folder goes, with a review's later rounds and a change's address and fixes tasks on
+  the same worktree and branch. A card that holds no slot (one still planning, a review whose app never started)
+  deletes without asking Docker anything. Nothing is removed until a slot it holds is given back: when that fails,
+  the card stays and the confirm says "Flow couldn't remove its app's stack (…). Start Docker, then delete again."
+- Once deleted, the page goes back to its board, which no longer has it, with "Card deleted." The browser pane's
+  profile for the slot it gave back is cleared, as on Done. An engine without the route (API level below 14) gets
+  "Update Flow there first" in the confirm, and nothing is deleted.
+
+Demo data: `FLOW_APP_DEMO_DONE='{"<card>": "ready|waiting|cannot|merged|unpushed|done"}'`; a demo change being built
+with no PR open has 2 commits not pushed when deleted. Tests: `tests/done_test.py`, `app/tests/unit/done.test.ts`,
+`app/tests/e2e/done.spec.mts`, `app/tests/e2e/delete-card.spec.mts`. Shots: `docs/ux/done-*-{light,dark}.png`,
+`docs/ux/delete-card-*-{light,dark}.png`.
 
 ## 24. Where it is, and what to do next
 

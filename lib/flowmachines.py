@@ -256,7 +256,8 @@ def judge(machine, names, present_anywhere, local_only=None, here=(), api=0, dat
     """{id, name, this, eligible, room, score, reason, why_not, warm, slots, latency_ms, follow} for one machine.
     `api` is the route level this machine's flow needs another to have (its own flowops.API_LEVEL); `data_here` the
     repositories whose stack data this machine has to send. `follow` is {clone: [names], data: [names]}: the
-    repositories cloned there when the card is made, and the stacks whose data is sent there first."""
+    repositories cloned there when the card is made, and the stacks whose data is sent there first. `terminal`, on a
+    machine whose doctor fails because Flow isn't linked into its terminal: the `flow` the terminal finds there."""
     cap = machine.get("capacity") or {}
     out = {"id": machine["id"], "name": machine.get("name"), "this": machine.get("this", False), "eligible": False,
            "room": False, "score": 0, "reason": None, "why_not": None, "warm": False, "slots": [],
@@ -277,6 +278,8 @@ def judge(machine, names, present_anywhere, local_only=None, here=(), api=0, dat
     doctor = machine.get("doctor") or cap.get("doctor")
     if doctor is not None and not doctor.get("ok"):
         out["why_not"] = "flow doctor fails on %s: %s" % (label, ", ".join(doctor.get("failing") or ["doctor"]))
+        if "terminal" in doctor:
+            out["terminal"] = doctor["terminal"]
         return out
     rows = {r.get("repo"): r for r in cap.get("repos") or []}
     slots = {r.get("repo"): r for r in cap.get("slots") or []}

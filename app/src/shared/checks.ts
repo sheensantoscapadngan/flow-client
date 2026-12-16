@@ -8,6 +8,14 @@ import { A_TERMINAL, HERE, thisMachine } from './platform'
 
 /** The check that flow is on PATH, by the name of where people type it. */
 const FLOW_IN_TERMINAL = HERE === 'mac' ? 'Flow in Terminal' : 'Flow in your terminal'
+/** Where people type commands, at the start of a sentence. */
+export const TERMINAL = HERE === 'mac' ? 'Terminal' : 'Your terminal'
+
+/** A path with the home folder written as ~, the way a person would write it. */
+export function homePath(path: string, home?: string): string {
+  if (home && (path === home || path.startsWith(home + '/'))) return '~' + path.slice(home.length)
+  return path.replace(/^\/(?:Users|home)\/[^/]+/, '~')
+}
 
 export interface CheckText {
   title: string
@@ -100,6 +108,18 @@ function settingsProblem(d: DoctorItem): { text: string; detail?: string } | nul
   return { text: "Has a mistake, so Flow can't read it.", ...(line ? { detail: `The mistake is on line ${line[1]}.` } : {}) }
 }
 
+/**
+ * Flow's links when they lead to another flow than the app's (flowops.check_install): which one the terminal finds,
+ * rather than "not set up yet". Null for any other check, or when nothing is there at all.
+ */
+function linkProblem(d: DoctorItem): { text: string; detail?: string } | null {
+  if (d.level === 'ok') return null
+  if (d.id === 'install.link' && d.terminal)
+    return { text: `${TERMINAL} runs another flow, not the one the app came with.`, detail: `It finds ${homePath(d.terminal)}.` }
+  if (d.id?.startsWith('install.skills.') && d.elsewhere) return { text: 'Connected to another copy of Flow.' }
+  return null
+}
+
 /** A check as the app says it. */
 export function describe(d: DoctorItem): CheckText {
   const w = d.id ? words(d.id) : null
@@ -110,7 +130,7 @@ export function describe(d: DoctorItem): CheckText {
   const text = ending ?? (runtime ? `Running in ${runtime}.` : d.level === 'ok' ? w?.ok : w?.problem)
   // An app whose setup left the person something to do says so under its row, quietly.
   const detail = ending && d.id === 'signin.claude' ? UNATTENDED : d.level === 'ok' ? leftForYou(d.notes) : w?.detail
-  const settings = w ? settingsProblem(d) : null
+  const settings = w ? settingsProblem(d) ?? linkProblem(d) : null
   if (w && settings) return { title: w.title, text: settings.text, group, own: true, ...(settings.detail ? { detail: settings.detail } : {}) }
   if (w && text) return { title: w.title, text, group, own: true, ...(detail ? { detail } : {}) }
   // An id the app knows, but a problem only doctor can put into words (a file's mistake, a firewall setting).

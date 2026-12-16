@@ -12,12 +12,22 @@ export type Need = 'fix' | 'look'
 export type HealthTone = 'ready' | 'needs' | 'failed'
 
 /**
- * What a check asks of the person: to fix it (it fails), to look at it (a warning, or a sign-in that ends soon), or
- * nothing. An optional tool that isn't installed asks nothing: it is said in its area, not raised.
+ * Whether a check is one of Flow's links (Flow in Terminal, its skills in Claude Code and Codex) that is not right.
+ * Doctor only warns, but placement counts every required check that is not ok (flowcapacity.doctor), so This Mac can't
+ * take work until it is fixed: the page says it as to fix, as the Runs on menu does, with doctor's fix (install.sh).
+ */
+export function linkBroken(d: Pick<DoctorItem, 'level' | 'required' | 'id'>): boolean {
+  return d.level !== 'ok' && d.required === true && Boolean(d.id?.startsWith('install.'))
+}
+
+/**
+ * What a check asks of the person: to fix it (it fails, or it is one of Flow's links), to look at it (a warning, or a
+ * sign-in that ends soon), or nothing. An optional tool that isn't installed asks nothing: it is said in its area, not
+ * raised.
  */
 export function need(d: Pick<DoctorItem, 'level' | 'required' | 'id' | 'signin'>): Need | null {
   // A sign-in that ended is to fix, whatever level the doctor that saw it gave it.
-  if (d.level === 'fail' || endOf(d)?.state === 'expired') return 'fix'
+  if (d.level === 'fail' || endOf(d)?.state === 'expired' || linkBroken(d)) return 'fix'
   if (d.level === 'warn') return d.required === false && d.id?.startsWith('tool.') ? null : 'look'
   return endOf(d) ? 'look' : null
 }

@@ -62,18 +62,60 @@ describe('the engine the app came with', () => {
     expect(linkedToOldEngine(m.base, m.home, B)).toBe(false)
   })
 
-  it('links Flow into Terminal by itself on a new Mac or from an older copy, and leaves anything else alone', () => {
+  it('links Flow into Terminal by itself when it leads to any other copy, and leaves the person\'s own alone', () => {
     const m = mac()
+    const b = installEngine(m.bundle(B), m.base, m.home).root
     const a = installEngine(m.bundle(A), m.base, m.home).root
+    const relink = (target: string) => {
+      rmSync(join(m.home, 'bin', 'flow'), { force: true })
+      symlinkSync(target, join(m.home, 'bin', 'flow'))
+    }
     // A new Mac: no ~/bin/flow yet (setup may have stopped before its link step).
-    expect(shouldLink(m.base, m.home, A)).toBe(true)
-    symlinkSync(join(a, 'bin', 'flow'), join(m.home, 'bin', 'flow'))
-    expect(shouldLink(m.base, m.home, A)).toBe(false)
-    expect(shouldLink(m.base, m.home, B)).toBe(true)
-    // A developer's own checkout (or any file) on ~/bin/flow stays.
+    expect(shouldLink(m.home, a)).toBe(true)
+    relink(join(a, 'bin', 'flow'))
+    expect(shouldLink(m.home, a)).toBe(false)
+    // An older copy of the app's engine (an update), and the newer one seen from the older.
+    relink(join(b, 'bin', 'flow'))
+    expect(shouldLink(m.home, a)).toBe(true)
+    // Any other copy that is not a checkout: one Set up sent from another Mac, another app's.
+    const sent = join(m.root, 'home', 'flow')
+    mkdirSync(join(sent, 'bin'), { recursive: true })
+    writeFileSync(join(sent, 'bin', 'flow'), '')
+    relink(join(sent, 'bin', 'flow'))
+    expect(shouldLink(m.home, a)).toBe(true)
+    // A link into a copy that is gone.
+    relink(join(m.root, 'gone', 'bin', 'flow'))
+    expect(shouldLink(m.home, a)).toBe(true)
+    // A git checkout is the person's own (a developer Mac, or Flow from git before the app), and a file is theirs.
+    const checkout = join(m.root, 'src', 'flow')
+    mkdirSync(join(checkout, 'bin'), { recursive: true })
+    mkdirSync(join(checkout, '.git'))
+    writeFileSync(join(checkout, 'bin', 'flow'), '')
+    relink(join(checkout, 'bin', 'flow'))
+    expect(shouldLink(m.home, a)).toBe(false)
     rmSync(join(m.home, 'bin', 'flow'))
     writeFileSync(join(m.home, 'bin', 'flow'), '#!/bin/sh\n')
-    expect(shouldLink(m.base, m.home, A)).toBe(false)
+    expect(shouldLink(m.home, a)).toBe(false)
+  })
+
+  it("links again when ~/bin/flow is the app's but a skill is missing or another copy's", () => {
+    const m = mac()
+    const b = installEngine(m.bundle(B), m.base, m.home).root
+    const a = installEngine(m.bundle(A), m.base, m.home).root
+    for (const root of [a, b]) mkdirSync(join(root, 'skills', 'acme-review'), { recursive: true })
+    symlinkSync(join(a, 'bin', 'flow'), join(m.home, 'bin', 'flow'))
+    for (const tool of ['.claude', '.codex']) mkdirSync(join(m.home, tool, 'skills'), { recursive: true })
+    expect(shouldLink(m.home, a)).toBe(true)
+    symlinkSync(join(a, 'skills', 'acme-review'), join(m.home, '.claude', 'skills', 'acme-review'))
+    symlinkSync(join(b, 'skills', 'acme-review'), join(m.home, '.codex', 'skills', 'acme-review'))
+    expect(shouldLink(m.home, a)).toBe(true)
+    rmSync(join(m.home, '.codex', 'skills', 'acme-review'))
+    symlinkSync(join(a, 'skills', 'acme-review'), join(m.home, '.codex', 'skills', 'acme-review'))
+    expect(shouldLink(m.home, a)).toBe(false)
+    // A skill folder of the person's own (not a link) is theirs: install.sh leaves it, and so does this.
+    rmSync(join(m.home, '.codex', 'skills', 'acme-review'))
+    mkdirSync(join(m.home, '.codex', 'skills', 'acme-review'))
+    expect(shouldLink(m.home, a)).toBe(false)
   })
 
   it('never takes a half-made copy for a whole one', () => {

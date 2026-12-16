@@ -91,6 +91,16 @@ rule behind them are a look; how long it takes, a spinner, and whether the answe
 Write each criterion as what a person sees or can do ("A member sees Export disabled, with a tooltip
 naming who can"; "a second export is refused with \"An export is already running\""), never as the status
 code an API answers: the code goes in the scenario's Expected, and the walkthrough's Contract shows it.
+The app lists each criterion as a row of its own, so write each as one sentence by the writing rules'
+Behaviours section: who does what, and what happens, in the product's words. Put no screen, version or
+role and a colon in front, and never write a message from the screen as the whole criterion; the role is
+who acts, the screen is said in the sentence, and the message goes in the criterion's `copy`.
+
+- Not "Invite dialog v2, member: No invites yet. Ask your organization admin to send one." Write "A
+  member with no invites sees a message telling them to ask an admin", with the message in its `copy`.
+- Not "Same screens, admin: the Invite link, no ask-an-admin line". Write "An admin sees the Invite
+  link, not the message about asking an admin".
+
 Give each criterion a `short` name of 2 to 4 words ("Export disabled for members"), different from every
 other criterion's in the change: the app names its rows and chips with it. A limit on an input is one rules
 criterion ("A name is 1 to 64 characters"), not one per message: the messages it shows go in that

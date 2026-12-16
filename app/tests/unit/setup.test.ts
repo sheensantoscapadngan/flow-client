@@ -69,9 +69,10 @@ describe('setting up this Mac', () => {
     expect(setupState(probe({ doctor: null })).steps.find((x) => x.id === 'link')!.title).toBe('Flow skills for Claude and Codex')
   })
   it("leaves a developer's own checkout on ~/bin/flow alone and says so, in ~ terms", () => {
+    // Doctor from the app's copy counts that checkout and its skills as fine (flowops.own_copy), as placement does.
     const doctor = bare.filter((d) => !['install.link', 'install.skills.claude'].includes(d.id!)).concat(
-      S1('warn', 'install', '`flow` on PATH is /Users/x/src/flow/bin/flow, not this checkout', 'install.link', true, link),
-      S1('warn', 'install', '24 skills not linked into /Users/x/.claude/skills', 'install.skills.claude', true, link))
+      S1('ok', 'install', '`flow` on PATH is your own copy of Flow at /Users/x/src/flow; the app uses the one it came with', 'install.link', true, link),
+      S1('ok', 'install', 'skills linked into /Users/x/.claude/skills', 'install.skills.claude', true, link))
     const s = setupState(probe({ doctor, terminalCheckout: '/Users/x/src/flow' }))
     const step = s.steps.find((x) => x.id === 'link')!
     expect(step.status).toBe('done')
@@ -83,6 +84,18 @@ describe('setting up this Mac', () => {
       [['install.own', 'ok', 'Your terminal uses your own copy of Flow at ~/src/flow; the app uses the one it came with.']])
     expect(words(mac.find((d) => d.id === 'install.own')!)).toMatchObject({ title: 'Flow in Terminal', group: 'Flow' })
     expect(forTerminalCheckout(doctor, null)).toBe(doctor)
+  })
+  it("says the developer's checkout's own problem as doctor does, and its link step runs doctor's fix", () => {
+    // The checkout's skills aren't linked: placement holds This Mac back on it, so the checklist and the page show it.
+    const own: DoctorAction = { kind: 'command', argv: ['/Users/x/src/flow/install.sh'] }
+    const doctor = ready.filter((d) => d.id !== 'install.link').concat(
+      S1('ok', 'install', '`flow` on PATH is your own copy of Flow at /Users/x/src/flow', 'install.link', true, link),
+      S1('warn', 'install', '24 skills not linked into /Users/x/.claude/skills', 'install.skills.claude', true, own))
+    const s = setupState(probe({ doctor, terminalCheckout: '/Users/x/src/flow' }))
+    const step = s.steps.find((x) => x.id === 'link')!
+    expect(step.status).toBe('todo')
+    expect(step.items.map((d) => [d.id, d.level])).toEqual([['install.link', 'ok'], ['install.skills.claude', 'warn']])
+    expect(forTerminalCheckout(doctor, '/Users/x/src/flow')).toBe(doctor)
   })
   it('reads doctor: the required tools to install with setup-machine.sh, Homebrew first', () => {
     const s = setupState(probe({ doctor: bare, brew: false }))

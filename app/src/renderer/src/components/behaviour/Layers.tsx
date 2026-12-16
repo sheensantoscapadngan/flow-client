@@ -25,6 +25,7 @@ import { VideoTile } from '../Media'
 import { fileUrl } from '../../api'
 import { Trailing } from './slots'
 import { WhyNot } from './WhyNot'
+import { RowTitle } from './RowTitle'
 import { ReadBar, useReadRow } from '../record/ReadMark'
 import type { ReadItem } from '../../../../shared/readmarks'
 import { proofKind } from '../../../../shared/showit'
@@ -149,7 +150,7 @@ function BehaviourItem({ c, fold, record, m, read }: { c: Criterion; fold?: RowF
           className={cn('flex min-w-0 flex-1 basis-64 cursor-pointer items-start gap-2 rounded-md py-2 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60', r.collapsed && 'text-muted')}>
           <ChevronRight className={cn('mt-[3px] size-3 flex-none text-muted transition-transform duration-150', open && 'rotate-90', STATUS_ICON[c.status])} aria-hidden />
           {/* Two lines before it is cut, one once read, and whole once open (QA 2026-12-13). */}
-          <span className={cn('min-w-0 flex-1', r.collapsed ? 'line-clamp-1' : !open && 'line-clamp-2')} data-statement title={open || r.collapsed ? undefined : plainText(c.text)}><Inline text={c.text} /></span>
+          <span className={cn('min-w-0 flex-1', r.collapsed ? 'line-clamp-1' : !open && 'line-clamp-2')} data-statement title={open || r.collapsed ? undefined : plainText(c.text)}><RowTitle text={c.text} where={c.where} /></span>
         </button>
         <Trailing b={b} onOpen={toProof} className="mt-2 ml-auto mb-1" />
         {r.mark && <span className="mt-1.5 flex-none">{r.mark}</span>}
@@ -364,7 +365,7 @@ function BehaviourDetail({ c, b, fold, record, m }: { c: Criterion; b: Behaviour
           {changes.map((r, i) => (
             <Askable key={r.id ?? i} about={behaviourRef('rule', 'rules', clean(r.rule), r.id)} quote={() => ({ text: `${r.rule}${r.before ? ` Before: ${r.before}` : ''}${r.after ? ` Now: ${r.after}` : ''}`, where: 'Changes' })}
               attrs={{ 'data-testid': 'folded-rule' }} className="py-1 pr-[var(--ask-gutter,4rem)] text-[12px] [&>div.absolute]:top-0">
-              <span data-statement><Inline text={clean(r.rule)} /></span>
+              <span data-statement><RowTitle text={clean(r.rule)} /></span>
               {(r.before || r.after) && <span className="block text-muted">Before: {displayText(clean(r.before ?? 'nothing'))} · Now: {displayText(clean(r.after ?? 'gone'))}</span>}
             </Askable>
           ))}
@@ -384,7 +385,7 @@ function AffectsRow({ refB, who, before, after, same }: { refB: BehaviourRef; wh
       attrs={{ 'data-testid': 'facet', 'data-kind': 'existing_users' }}
       className="flex min-h-7 flex-wrap items-start gap-x-2.5 gap-y-0.5 py-1 pr-[var(--ask-gutter,4rem)] text-[12px] [&>div.absolute]:top-0">
       <span className="min-w-0 flex-1 basis-60" data-statement>
-        <Inline text={who} />
+        <RowTitle text={who} />
         {!same && (before || after) && (
           <span className="block text-muted">
             {before && <><Inline text={before} /> <span className="text-faint" aria-label="then">→</span> </>}

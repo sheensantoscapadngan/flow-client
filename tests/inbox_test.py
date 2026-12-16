@@ -580,6 +580,23 @@ def inbox_test():
         for n, v in saved.items():
             setattr(API, n, v)
 
+    print("== Start review on a machine whose Flow never read its own inbox")
+    fresh = flowapi.Api([sys.executable, str(ROOT / "bin" / "flow")], WORK, "t", "test",
+                        settings=lambda: {"clones_dir": str(CLONES)}, config_dir=CONFIG)
+    asked = []
+    fresh.start_review = lambda body: asked.append(body) or {"worktree": "/x"}
+    code, r = fresh.route("POST", "/api/reviews/inbox/acme/app/11/start", {}, None)
+    deadline = time.time() + 30
+    while time.time() < deadline and (fresh._inbox_starts.get("acme/app#11") or {}).get("running"):
+        time.sleep(0.1)
+    done = fresh._inbox_starts.get("acme/app#11") or {}
+    check(code == 202 and not done.get("error") and asked and asked[-1]["pr"] == "https://github.com/acme/app/pull/11",
+          "a just-started service starts a review asked of it from another machine (%r)" % done)
+    code, state = flowapi.Api([sys.executable, str(ROOT / "bin" / "flow")], WORK, "t", "test").route(
+        "GET", "/api/reviews/inbox/acme/app/12/start", {}, None)
+    check(code == 200 and state["running"] is False and state["error"] is None,
+          "and how a start is going can be asked before anything started (%r)" % state)
+
 
 def unit_test():
     print("== the areas a PR touches")

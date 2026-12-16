@@ -305,6 +305,8 @@ def lineage_unit_test():
     b = by_id(fr.build(d, status)["behaviours"])
     check(b["C1"]["anchor"] == "calc average" and b["S1"]["anchor"] == "Average page" and b["R1"].get("anchor") is None,
           "a built contract or screen keeps what it is about, for matching across cards")
+    check(b["S1"]["statement"] == "shows 0" and b["S1"]["where"] == "Average page" and "where" not in b["C1"],
+          "a screen's row reads as what it shows, with the screen as its label, apart from the sentence")
     a = lineage_card("org-invites", "2026-12-01T10:00:00", [
         ("R1", "rules", "rules", "Invites never expire", None),
         ("C1", "rules", "contracts", "POST /api/invites", "POST /api/invites")],
@@ -669,6 +671,10 @@ def code_refs_unit_test():
     b = by_id(fr.build(d, status, diff_hash="abc", head="h1")["behaviours"])
     check(b["FC1"].get("code") == ["apps/studio/pages/admin/signup.tsx:41"] and b["FC1"].get("screen") == "S1",
           "a copy row's ref and the screen it is on (%r, %r)" % (b["FC1"].get("code"), b["FC1"].get("screen")))
+    check(b["FC1"]["statement"] == 'Shows "Organization name is required"'
+          and b["FC1"]["where"] == "Organization name, empty or spaces only (v1 and v2)"
+          and b["FC1"]["after"] == "Organization name is required",
+          "a copy row reads as what shows, with where it shows as its label (%r)" % b["FC1"]["statement"])
     check(b["FC2"].get("code") == ["apps/studio/lib/schemas.ts:12-14"] and "screen" not in b["FC2"],
           "only path:line references count, in backticks or not; no screen when the row names none")
     check(b["R1"].get("code") == ["apps/studio/pages/admin/signup.tsx:38"], "a rule's evidence refs, routes left out")
@@ -1102,8 +1108,11 @@ def facts_unit_test():
     check(b2["A4"]["short"] == "Name length" and dec2["plan:Q2"]["kind"] == "behaviour",
           "the plan's own short name and kind win")
     check(b2["A4.C1"]["shows"] == ["A4"] and b2["A4.C1"]["kind"] == "copy" and b2["A4.C1"]["statement"] ==
-          "Over 64 characters: Name must be 64 or fewer characters" and "A4.C2" in b2["A4"]["facets"]
+          'Shows "Name must be 64 or fewer characters"' and "A4.C2" in b2["A4"]["facets"]
           and again["summary"]["behaviours"] == 7, "a limit's messages are copy facets of its rule, not behaviours")
+    check(b2["A4.C1"]["where"] == "Over 64 characters" and "where" not in b2["A4.C2"]
+          and b2["A4.C2"]["statement"] == 'Shows "Name can only contain alphanumeric characters"',
+          "a message's sentence says what shows; when it shows is its label, kept apart (none when the plan gives none)")
 
 
 # ---------------------------------------------------------------------------------------------- flow itself

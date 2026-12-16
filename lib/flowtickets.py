@@ -23,6 +23,7 @@ import json
 import os
 import re
 from pathlib import Path
+from urllib.parse import unquote
 
 PROBLEMS = {
     "not_connected": "is not connected",
@@ -230,8 +231,9 @@ CARD_TITLE_MAX = 120  # a title the user gives a card (`flow title`)
 def card_title(state, folder=None):
     """A card's short name: the one it was given (`flow title`); else its ticket's title; else, on a review card, its
     PR's title; else, for a card started from notes, the plan's title once there is
-    one, or the notes' first sentence cut to about TITLE_CHARS characters; else None, and the caller names it by its
-    ticket key or branch. The notes stay whole in the task's `request`."""
+    one, or the notes' first sentence cut to about TITLE_CHARS characters (notes that are only a link, the link's own
+    title); else, for a ticket link that was not read, a title from the link (link_title); else None, and the caller
+    names it by its ticket key or branch. The notes stay whole in the task's `request`."""
     if isinstance(state.get("title"), str) and state["title"].strip():
         return state["title"].strip()
     info = state.get("ticket_info") or {}
@@ -250,7 +252,32 @@ def card_title(state, folder=None):
         if m and not re.fullmatch(r"(the )?plan", m.group(1).strip(), re.I):
             return m.group(1).strip()
     request = (state.get("request") or "").strip()
-    return short_title(request) if request else None
+    if request:
+        # Notes that are only a link read as the link's title, not the whole URL.
+        return (None if re.search(r"\s", request) else link_title(request)) or short_title(request)
+    return link_title(state.get("ticket"))
+
+
+TICKET_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9]+-\d+$")
+
+
+def link_title(ref):
+    """A short title for a ticket link whose ticket was not read (its source not connected, or the fetch failed), from
+    the link itself, never the whole URL: ".../issue/ABC-123/close-the-remaining-gaps" is "Close the remaining gaps
+    (ABC-123)", ".../browse/ABC-123" is "ABC-123". None for anything that is not a link."""
+    m = re.match(r"^https?://[^/\s]+(/[^?#\s]*)", (ref or "").strip())
+    if not m:
+        return None
+    parts = [unquote(p) for p in m.group(1).split("/") if p]
+    key = next((p.upper() for p in reversed(parts) if TICKET_KEY.match(p)), None)
+    last = parts[-1] if parts else ""
+    if last.isdigit() and len(parts) >= 4:
+        return "%s/%s#%s" % (parts[-4], parts[-3], last)  # an issue tracker's own link: acme/app/issues/42
+    if not last or TICKET_KEY.match(last) or last.isdigit():
+        return key or (" ".join(parts[-2:]) if parts else None)
+    words = " ".join(re.split(r"[-_+\s]+", last)).strip()
+    words = words[:1].upper() + words[1:]
+    return "%s (%s)" % (short_title(words), key) if key else short_title(words)
 
 
 def short_title(text, limit=TITLE_CHARS):

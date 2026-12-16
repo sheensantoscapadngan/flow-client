@@ -87,7 +87,11 @@ TOOL_NAMES = {"python", "python3", "git", "node", "npm", "npx", "gh", "claude", 
 # Values too common to stand for a card or a repository: replacing them would only garble Flow's own words.
 COMMON = {"flow", "main", "master", "develop", "dev", "app", "api", "web", "server", "client", "home", "test",
           "tests", "work", "src", "repo", "build", "review", "address", "fixes", "docs", "site", "core", "lib",
-          "none", "null", "true", "false", "done", "plan", "run", "local", "this", "stack", "card"}
+          "none", "null", "true", "false", "done", "plan", "run", "local", "this", "stack", "card",
+          # Flow's own words in its checks' ids and messages (install.skills.claude, "30 skills not linked"): a
+          # repository or branch named one of them must not turn Flow's own lines into placeholders.
+          "skills", "install", "settings", "machine", "machines", "stacks", "browser", "security", "tools", "docker",
+          "signin", "agents", "update", "repos", "config", "tickets", "testing", "apps"}
 
 _SEG = r"[\w.@%+=-]+"
 # An absolute path, or one under ~: segments may hold single spaces ("Application Support") when another follows.

@@ -8,12 +8,13 @@ import { apiError, FLOW_BUSY } from '../shared/errors'
 import { toBranches, toMyTickets, toRepoSearch, type Branches, type MyTickets, type RepoSearch } from '../shared/repos'
 import { toCardRepos } from '../shared/multi'
 import { prRef } from '../shared/review'
-import { toDone, toMerge, type MergeMethod } from '../shared/done'
+import { toDeleteCheck, toDone, toMerge, type MergeMethod } from '../shared/done'
 import { toWorking } from '../shared/progress'
 import { REPAIR_TASK } from '../shared/machines'
 import type { ActionName, ActionOptions, BatchDecision, BrowserInfo, CardRequest, PrAddition, PrInfo, ReviewRequest, WaitingPr, DecisionChoice, FlowEvent, OwnFinding, ScreenComment, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
 import { toConnections, toLookup, type Connection, type TicketLookup } from '../shared/tickets'
 import { flowRun } from './flow'
+import { checkEnv } from './doctor'
 import type { Attachment } from '../shared/chat'
 import type { TryAsk } from '../shared/tryit'
 import type { AppAction, EngineSlot } from '../shared/browser'
@@ -101,7 +102,8 @@ export class ServiceSource implements DataSource {
       if (!probe?.ok) throw new ServiceUnavailable(probe ? `flow's app API answered ${probe.status}` : "Can't reach Flow on that machine.")
       return
     }
-    const r = await flowRun(this.flow, ['home', 'start', '--json'])
+    // Started with what This Mac's doctor runs with (checkEnv), so placement judges This Mac as its page does.
+    const r = await flowRun(this.flow, ['home', 'start', '--json'], undefined, await checkEnv())
     let data: Partial<Endpoint> & { busy?: boolean } = {}
     try {
       data = JSON.parse(r.stdout.trim().split('\n').pop() || '{}')
@@ -459,6 +461,19 @@ export class ServiceSource implements DataSource {
 
   async reopen(name: string) {
     await this.json(`${this.t(name)}/reopen`, { method: 'POST', body: '{}' })
+  }
+
+  async deleteCheck(name: string) {
+    const r = await this.request(`${this.t(name)}/delete`)
+    if (r.ok) return toDeleteCheck(await r.json())
+    const why = await r.text()
+    // An engine older than the route (API level 14) answers "no such endpoint".
+    if (r.status === 404 && /no such endpoint/.test(why)) return null
+    throw new Error(apiError(r.status, why))
+  }
+
+  async deleteCard(name: string, force: boolean, onLine: (l: StreamLine) => void) {
+    await this.stream(`${this.t(name)}/delete`, force ? { force: true } : {}, onLine)
   }
 
   async doneBrowser(name: string, stack: string, slot: number) {

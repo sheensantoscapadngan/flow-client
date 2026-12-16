@@ -7,6 +7,7 @@ import { behaviourTitle, type RecBehaviour } from '../../../../shared/record'
 import { Askable } from './context'
 import { Inline } from './Md'
 import { ShowRow, ShowRows } from './More'
+import { BehaviourTitle } from './RowTitle'
 
 const LABEL: Record<string, string> = { states: 'State', waits: 'Wait', copy: 'Copy', existing_users: 'Existing users', rules: 'Still holds', contracts: 'Contract' }
 
@@ -26,7 +27,7 @@ export function AroundIt({ items, more = [], folded = true }: { items: RecBehavi
               <Askable key={x.id} about={ref} quote={() => ({ text: ref.statement, where: 'Around it, unchanged' })} attrs={{ 'data-testid': 'around-row' }}
                 className="flex min-h-7 items-start gap-2.5 py-1 pr-[var(--ask-gutter,4rem)] text-[12px] [&>div.absolute]:top-0">
                 <span className="w-24 flex-none text-muted">{LABEL[x.kind ?? ''] ?? 'Row'}</span>
-                <span className="min-w-0 flex-1"><Inline text={ref.statement} /></span>
+                <span className="min-w-0 flex-1"><BehaviourTitle b={x} /></span>
               </Askable>
             )
           })}

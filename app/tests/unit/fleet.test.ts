@@ -67,6 +67,9 @@ describe('status', () => {
     expect(localStatus([{ level: 'fail' }, { level: 'warn' }], true)).toEqual({ words: '1 to fix', tone: 'failed', attention: true })
     expect(localStatus([{ level: 'fail', required: false }], true).attention).toBe(false)
     expect(localStatus([{ level: 'warn' }, { level: 'warn' }, { level: 'ok' }], true)).toEqual({ words: '2 to look at', tone: 'needs', attention: false })
+    // Flow linked to another copy holds work here back, as the Runs on menu says: to fix on the list too.
+    expect(localStatus([{ level: 'warn', required: true, id: 'install.link' }, { level: 'ok' }], true))
+      .toEqual({ words: '1 to fix', tone: 'failed', attention: true })
     expect(localStatus([{ level: 'ok' }], true).words).toBe('Ready')
     expect(localStatus([], true)).toMatchObject({ words: 'Not checked', attention: false })
     expect(localStatus([], true, here).words).toBe('Ready')

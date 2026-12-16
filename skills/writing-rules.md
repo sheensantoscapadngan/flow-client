@@ -45,6 +45,33 @@ labels and placeholders.
   `T3`, `FS13`, `DC5`, `Q1:`, `test:T1`) in it. Say what the code does instead. A walkthrough paragraph renders
   code formatting, so a path or a name in backticks is fine there.
 
+## Behaviours
+
+The app lists a change's behaviours one row each, and a reviewer reads each row alone, without the code. A behaviour
+is a plan's acceptance criterion, or a walkthrough's journey, rule or existing-users row (its `statement`, or its
+`situation`). Write each one as one plain sentence.
+
+- **Say who does what, and what happens.** Name the person or caller first, then what they do, then what they see or
+  get. Use the present tense and the words the product and its users use.
+- **Put no label in front.** Do not open with a screen, a version or a role and a colon. The role is the person who
+  acts. The screen goes into the sentence as words ("on the Invite dialog"). When two versions of a screen differ,
+  name the version inside the sentence, as the product names it.
+- **A message is not a behaviour.** Do not make a message from the screen, quoted or not, the whole behaviour. Say
+  who meets it and when. The exact words go where they belong: a criterion's `copy`, a scenario's Expected, or a
+  rule's `after`.
+- **Leave out internal names.** Do not name a component, a flag, a permission or a state from the code, unless the
+  people reading the PR use that name too. Say what a person sees instead.
+- **Say what the product does, not what a test saw.** A test result, a scenario's name or "passes" is evidence. The
+  app shows evidence beside the behaviour, so leave it out of the behaviour's words.
+
+| Not | Write |
+|---|---|
+| Invite dialog v2, member: No invites yet. Ask your organization admin to send one. | A member with no invites sees a message telling them to ask an admin |
+| Same screens, admin: the Invite link, no ask-an-admin line | An admin sees the Invite link, not the message about asking an admin |
+| v2 dialog and list: until roles load, an admin could see the ask-an-admin line | An admin never sees the message about asking an admin while the page loads their role |
+
+The check flags a behaviour that opens with a short label and a colon, or that is mostly a quoted message.
+
 ## Words to leave out
 
 Each of these words hides what happens. Use the plain word after the arrow, or say the specific thing.

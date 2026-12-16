@@ -39,7 +39,7 @@ import type { CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
 import type { RepliesPosted, RoundReply } from '../shared/rounds'
 import type { Glance, Inbox, InboxPreview } from '../shared/inbox'
-import type { MergeMethod, MergeReadiness } from '../shared/done'
+import type { DeleteCheck, MergeMethod, MergeReadiness } from '../shared/done'
 import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
 import type { SavedLogin, SavedLogins } from '../shared/test-logins'
 
@@ -120,6 +120,13 @@ export interface DataSource {
   markDone?(name: string, force: boolean, onLine: (l: StreamLine) => void): Promise<void>
   reopen?(name: string): Promise<void>
   doneBrowser?(name: string, stack: string, slot: number): Promise<void>
+  /**
+   * Deleting a card (design.md section 23, `flow delete`): what it removes and loses, for the confirm (null where the
+   * engine has no such route, flowops.API_LEVEL below 14), then the delete itself, with progress; `force` loses work
+   * not pushed. Its answer names the browser profiles the app still has to clear.
+   */
+  deleteCheck?(name: string): Promise<DeleteCheck | null>
+  deleteCard?(name: string, force: boolean, onLine: (l: StreamLine) => void): Promise<void>
   /** PRs waiting on the person's review, across the repositories the app knows. */
   reviewsWaiting(repos: string[]): Promise<WaitingPr[]>
   /**

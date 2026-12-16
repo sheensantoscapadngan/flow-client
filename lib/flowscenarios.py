@@ -279,8 +279,9 @@ def draft_input(words, check_of=None, correct=None, report=(), added=None, behav
                             if sc.get(k) not in (None, "")} for sc in report if isinstance(sc, dict)]
              + [{"id": s["id"], "name": s.get("name"), "via": s.get("via"), "steps": s.get("steps")}
                 for s in added["scenarios"] if s.get("status") == "kept"],
-             "behaviours": [{"id": b.get("id"), "statement": b.get("statement")} for b in behaviours
-                            if isinstance(b, dict) and b.get("id")],
+             "behaviours": [dict({"id": b.get("id"), "statement": b.get("statement")},
+                                 **({"where": b["where"]} if b.get("where") else {}))
+                            for b in behaviours if isinstance(b, dict) and b.get("id")],
              "criteria": [{"id": c.get("id"), "text": c.get("text")} for c in criteria if isinstance(c, dict) and c.get("id")],
              "decisions": [{"id": d.get("id"), "question": d.get("question"), "chosen": d.get("chosen")}
                            for d in decisions if isinstance(d, dict) and d.get("id")]}

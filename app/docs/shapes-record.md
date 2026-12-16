@@ -21,8 +21,15 @@ record: {behaviours, decisions, evidence, repo,
  origin: intended|built|threatened, kind (criterion|scenario|journeys|screens|outputs|contracts|existing_users|
  rules|states|waits|copy|finding), section, change, criteria:[A ids],
  status: intended|built|proven|threatened|dropped, decisions:[ids], evidence:[ids],
- delivered_by:[built ids] (criteria only), severity/title (findings), how (scenarios)}
+ delivered_by:[built ids] (criteria only), severity/title (findings), how (scenarios), where?}
 ```
+
+`where` is the label of a row Flow names from a label and words: a screen (`S*`, its screen), a line of copy (`FC*`,
+where it shows; a criterion's `A*.C*`, when it shows), a JSON key or another change underneath (its key or name). The
+statement then reads as a sentence on its own ("An Invite button opens a dialog", `Shows "No invites yet"`), and the
+app shows `where` as a small tag before it. Records from before 2026-12-17 have no `where` and say both in the
+statement, "<label>: <sentence>"; the app splits a short label off such a statement when it shows it
+(`app/src/shared/rowlabel.ts`) and never rewrites the stored record.
 
 Ids:
 - Plan criteria are `A*`. A plan scenario `T*` counts as a behaviour only when it proves no criterion (older

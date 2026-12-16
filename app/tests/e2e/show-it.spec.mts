@@ -107,7 +107,9 @@ test('a failing row says what should have happened, what did and why, and names 
   // The sandbox's own failure, never cryptic (2026-12-14): a state is named by where it is and what
   // it shows, never "the empty state"; it leads with Expected, What happened and Why, never a status line or a function.
   const fs1 = row('FS1')
-  await expect(fs1.getByTestId('evidence-title')).toHaveText('Results page: Heading, search box, empty list, Back link. No "no results" text')
+  // Where it is shows as a tag before what it shows, never as words of the sentence (issue 31).
+  await expect(fs1.getByTestId('evidence-title')).toHaveText('Results page Heading, search box, empty list, Back link. No "no results" text')
+  await expect(fs1.getByTestId('evidence-title').getByTestId('row-tag')).toHaveText('Results page')
   await expect(page.getByTestId('evidence-view')).not.toContainText(/the (empty|other|partial) state/)
   await expect(chip('FS1')).toHaveText('Fails')
   // Beside a test that ran, "Checked against the code" is noise; the title already says what it shows.

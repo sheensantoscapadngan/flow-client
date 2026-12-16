@@ -20,13 +20,14 @@ GET /api/machines[?fresh=1] is cached for 30 s:
 ```
 {machines: [{id: "local"|host, host|null, name, this, source: this|sync|added|settings, reachable, latency_ms,
              error, flow: {commit, bundled, dirty, app_version?, api}|null, flow_problem: missing|failed|null,
-             doctor: {ok, failing, signins?}|null, capacity: <flow capacity --json>|null, checked}], checked}
+             doctor: {ok, failing, signins?, terminal?}|null, capacity: <flow capacity --json>|null, checked}], checked}
 ```
 
 Each machine is probed with two ssh calls, all machines in parallel. The calls use ControlMaster=auto,
 BatchMode and ConnectTimeout=5. `doctor.signins` (when there is something to say): Claude's and Codex's sign-ins
 there that end soon or have ended, `{claude?: {state: ends_soon|expired, from, ends, source}, codex?: ...}`
-(lib/flowsignin.py). `flow_problem` is set when the machine answers but gives no report: `missing` (no `flow` on
+(lib/flowsignin.py). `doctor.terminal` (with `install.link` failing): the program a terminal there runs as `flow`, or
+null when it finds none. `flow_problem` is set when the machine answers but gives no report: `missing` (no `flow` on
 its PATH, which includes `~/flow/bin`, where Set up and `machine update` put it) or `failed` (flow there didn't
 answer; `error` has its last line). A second call that ssh itself fails on is `reachable: false`.
 
@@ -66,7 +67,7 @@ GET /api/placement?repos=owner/a,owner/b[&fresh=1]:
 ```
 {repos, choice: id|null, queued: bool, reason: "inference-2, 2 of 6 slots in use",
  machines: [ranked {id, name, this, eligible, room, score, reason, why_not, warm,
-                    slots: [{repo, in_use, total}], latency_ms, headroom}]}
+                    slots: [{repo, in_use, total}], latency_ms, headroom, terminal?}]}
 ```
 
 A machine is eligible when all of these hold:
@@ -84,7 +85,8 @@ Ranking:
 - Ties go to the lowest latency.
 - All of a card's repositories go on one machine.
 
-`why_not` reads plainly, for example "flow doctor fails on X: docker" or "app is not cloned on X".
+`why_not` reads plainly, for example "flow doctor fails on X: docker" or "app is not cloned on X". `terminal`, when
+Flow isn't linked into its terminal: the `flow` the terminal there finds (null for none), from `doctor.terminal`.
 
 ## Remote home
 

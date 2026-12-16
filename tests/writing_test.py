@@ -100,6 +100,39 @@ def leak_test():
           "a code block is not prose")
 
 
+def label_test():
+    print("== a behaviour is a sentence about who does what, not a label or a quoted message")
+    bad = ["Invite dialog v2, member: Until roles load, an admin could see the ask-an-admin line",
+           "Same screens, admin: The Invite link, no ask-an-admin line",
+           "Export page v3, member, no exports: The banner and the list both say to ask an admin",
+           "Invite dialog: No invites yet. Ask your organization admin to send one.",
+           "\"No invites yet. Ask your organization admin to send one.\""]
+    for text in bad:
+        check(kinds(fw.lint_behaviours([text])) == ["label"], "flagged: %r" % text)
+    flags = fw.lint_behaviours(bad[:1])
+    check("“Invite dialog v2, member:”" in flags[0]["note"] and "who does what" in flags[0]["note"],
+          "the note names the label and says what to write instead (%r)" % flags[0]["note"])
+    good = ["A member who tries to send an invite sees a line telling them to ask an admin",
+            "An admin sends an invite from the Members page",
+            "A member with no invites sees \"No invites yet\" and a line asking them to ask an admin",
+            "A name of 65 characters or more is refused with a message naming the limit",
+            "The export link at https://example.com/exports/42 works for 24 hours"]
+    for text in good:
+        check(fw.lint_behaviours([text]) == [], "not flagged: %r" % text)
+    check(fw.lint_markdown("Prose: a colon in a paragraph is fine.") == [],
+          "a colon in prose is not a label: only behaviours are checked for one")
+    md = "Prose.\n\n```json\n%s\n```\n" % json.dumps({
+        "rules": [{"id": "R1", "statement": bad[1], "before": "Members page: unchanged"}],
+        "existing_users": [{"id": "U1", "situation": bad[2]}],
+        "journeys": [{"id": "J1", "title": "Inviting: before and after", "statement": good[0]}]})
+    check(kinds(fw.lint_markdown(md)) == ["label", "label"],
+          "a walkthrough part's rule statements and existing-users situations are checked; titles, befores and "
+          "afters are not (%r)" % fw.lint_markdown(md))
+    plan = {"acceptance_criteria": [{"id": "A1", "text": bad[3], "short": "Empty list"}, {"id": "A2", "text": good[1]}]}
+    check(kinds(fw.lint_json(plan)) == ["label"] and list(fw.behaviour_texts(plan)) == [bad[3], good[1]],
+          "a plan criterion's text is a behaviour too")
+
+
 def two_names_test():
     print("== one thing, two names")
     flags = fw.lint_markdown("Open the card. The task shows its plan.")
@@ -115,7 +148,7 @@ def output_test():
     print("== counts, the summary line, and the writer's feedback")
     flags = fw.lint_markdown("The header is dropped. This ensures it. " + " ".join(["word"] * 30) + ".")
     c = fw.counts(flags)
-    check(c == {"long": 1, "passive": 1, "vague": 1, "leak": 0, "two-names": 0}, "counts by kind (%r)" % c)
+    check(c == {"long": 1, "passive": 1, "vague": 1, "leak": 0, "two-names": 0, "label": 0}, "counts by kind (%r)" % c)
     check(fw.summary(flags) == "1 long, 1 passive, 1 vague" and fw.summary([]) == "nothing flagged",
           "a one-line summary")
     many = flags * 20
@@ -163,7 +196,7 @@ def cli_test():
               "`flowwriting.py --json FILE` gives counts and flags per file")
 
 
-for suite in (rules_test, length_test, passive_test, vague_test, leak_test, two_names_test, output_test,
+for suite in (rules_test, length_test, passive_test, vague_test, leak_test, label_test, two_names_test, output_test,
               clean_text_test, skills_test, cli_test):
     if len(sys.argv) < 2 or suite.__name__ in sys.argv[1:]:
         suite()

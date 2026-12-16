@@ -689,7 +689,9 @@ test("a criterion's screens and waits are under it by tag, with only their own c
   const looks = a3.locator('[data-testid="facet-group"][data-tag="Screens"]')
   const s1 = looks.getByTestId('facet')
   await expect(s1).toHaveAttribute('data-kind', 'screens')
-  await expect(s1).toContainText('Members: Export CSV beside Invite member')
+  // The screen is a tag before what it shows, never words of the sentence (issue 31).
+  await expect(s1.getByTestId('row-tag')).toHaveText('Members')
+  await expect(s1).toContainText('Members Export CSV beside Invite member')
   // Its status is the criterion's, so it does not repeat it.
   await expect(s1.getByTestId('evidence-chip')).toHaveCount(0)
   // A wait with nothing of its own shows no chips at all.

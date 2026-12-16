@@ -3938,31 +3938,79 @@ def plan_review_verdict(t):
     return st.get("verdict") if st.get("status") == "done" and st.get("plan") == t.plan_hash() else None
 
 
+def plan_behaviour_flags(t, data):
+    """The writing check's `label` flags on the plan's criteria, which the app shows as the change's behaviours. While
+    the plan is open to change, a criterion the approved plan already words the same way is left alone: rewording it
+    would put its evidence out of date."""
+    kept = {}
+    if replanning(t):
+        try:
+            old = json.loads(re.findall(r"```json\n(.*?)\n```", replan_lib().kept_plan(t.dir) or "", re.S)[-1])
+            kept = {str(c.get("id")): c.get("text") for c in old.get("acceptance_criteria") or [] if isinstance(c, dict)}
+        except (ValueError, IndexError, AttributeError):
+            kept = {}
+    return flowwriting().lint_behaviours([c["text"] for c in data.get("acceptance_criteria") or []
+                                          if isinstance(c, dict) and isinstance(c.get("text"), str)
+                                          and kept.get(str(c.get("id"))) != c["text"]])
+
+
+def plan_data_kept(new, old, markdown, reworded):
+    """Whether a revised plan's JSON block is the old one. With `reworded`, its criteria's `text` and `copy` may
+    change, each new text written in the Markdown too; the criteria, their ids and order, and the rest stay."""
+    if not reworded:
+        return new == old
+    bare = lambda d: dict(d, acceptance_criteria=[{k: v for k, v in c.items() if k not in ("text", "copy")}
+                                                  if isinstance(c, dict) else c
+                                                  for c in d.get("acceptance_criteria") or []])
+    if not isinstance(new, dict) or bare(new) != bare(old):
+        return False
+    was = {str(c.get("id")): c.get("text") for c in old.get("acceptance_criteria") or [] if isinstance(c, dict)}
+    prose = re.sub(r"```json\n.*?\n```", "", markdown, flags=re.S)
+    return all(isinstance(c.get("text"), str) and c["text"].strip() and c["text"] in prose
+               for c in new.get("acceptance_criteria") or [] if isinstance(c, dict) and was.get(str(c.get("id"))) != c.get("text"))
+
+
 def plan_writing_pass(t):
     """Before Fable reviews a plan: one pass on the wording the writing check flags in plan.md's prose, once per
-    version of the plan. Its JSON block, which flow and the app read, stays exactly as it was."""
+    version of the plan. Its JSON block, which flow and the app read, stays exactly as it was, but for the wording of
+    a criterion the check flags as not a behaviour (a label, a quoted message): the app shows criteria as they read
+    there, so that wording changes in both places."""
     plan, st = t.p("plan.md"), t.stage("plan")
     if not WRITING_CHECK or t.kind == "fixes" or not plan.exists() or st.get("writing") == t.plan_hash():
         return
-    flags = writing_flags(plan, data=False)
+    try:
+        data = last_json(plan)
+    except FlowError:
+        data = {}
+    criteria = plan_behaviour_flags(t, data)
+    flags = writing_flags(plan, data=False) + criteria
     if flags:
         print("Tidying the plan's wording (%s)..." % flowwriting().summary(flags))
-        before, data = plan.read_text(), last_json(plan)
+        before = plan.read_text()
 
         def accept(text):
             blocks = re.findall(r"```json\n(.*?)\n```", text, re.S)
             try:
-                return bool(blocks) and json.loads(blocks[-1]) == data and plan.read_text() == before
+                return bool(blocks) and plan_data_kept(json.loads(blocks[-1]), data, text, bool(criteria)) \
+                    and plan.read_text() == before
             except ValueError:
                 return False
+        reword = (" A flagged acceptance criterion is in two places: its line under Acceptance criteria and its "
+                  "`text` in the JSON block. Rewrite it as one sentence saying who does what and what happens, the "
+                  "same words in both places; a message the screen shows goes in that criterion's `copy` in the JSON "
+                  "block, as {\"when\", \"text\"}. Keep the rest of the JSON block exactly as it is.") if criteria else ""
         text = writing_pass(t, "writing-plan", "the plan %s" % plan, flags,
                             "End your final message with the whole revised plan.md between a line `<part>` and a "
-                            "line `</part>`.", accept)
+                            "line `</part>`.%s" % reword, accept)
         # A pass that changed nothing but spacing leaves the file as it was, so the plan's hash (and its approval)
         # stays the same.
         if text and text.strip() != before.strip():
             plan.write_text(text)
-            flags = writing_flags(plan, data=False)
+            try:
+                data = last_json(plan)
+            except FlowError:
+                data = {}
+            flags = writing_flags(plan, data=False) + plan_behaviour_flags(t, data)
     writing_note(t, "plan.md", flags)
     st["writing"] = t.plan_hash()
     t.save()
@@ -18784,6 +18832,65 @@ def cmd_reopen(argv):
     return 0
 
 
+def cmd_delete(argv):
+    """`flow delete [<task>] [--check] [--force] [--yes] [--json]`: deletes a card from this machine, at any stage
+    (lib/flowdone.py delete): its app's slot, the worktrees and local branches Flow made for it, its record and its task
+    folder with its chats. Nothing on GitHub changes. --check only says what would go; --force also loses work not
+    committed or not pushed. With --json, a `progress` line per step, then {event: deleted, deleted: ...}."""
+    p = argparse.ArgumentParser(prog="flow delete", description="delete a card from this machine; nothing on "
+                                "GitHub changes")
+    p.add_argument("task", nargs="?", help="the task's folder name in %s (default: this worktree's task)" % WORK)
+    p.add_argument("--check", action="store_true", help="only say what deleting would remove, and what it would lose")
+    p.add_argument("--force", action="store_true", help="also delete work not committed or not pushed")
+    p.add_argument("--yes", action="store_true", help="delete without asking (the app asked already)")
+    p.add_argument("--json", action="store_true", help="NDJSON lines for the app")
+    args = p.parse_args(argv)
+    d = task_folder(args.task)
+    lib = done_lib()
+    try:
+        check = lib.delete_check(d)
+    except lib.DoneError as e:
+        raise FlowError(str(e))
+    if args.check:
+        if args.json:
+            json_line(check)
+        else:
+            print("Deletes %s%s, its record and chats on this machine%s." % (
+                d.name, " (and %s)" % ", ".join(check["also"]) if check["also"] else "",
+                "" if not [r for r in check["repos"] if r["made"]] else ", its worktree and local branch"))
+            if check["pending"]:
+                print("It has %s; `flow delete --force` loses that work." % check["pending"])
+        return 0
+    busy = task_locks(argparse.Namespace(dir=d))
+    if busy:
+        raise FlowError("flow %s (pid %d) is running for this card; stop it first" % (busy[0]["command"], busy[0]["pid"]))
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise FlowError("deleting a card cannot be undone; confirm with --yes")
+        lost = " It has %s, which is lost." % check["pending"] if check["pending"] and args.force else ""
+        if input("Delete %s from this machine?%s [y/N] " % (d.name, lost)).strip().lower() not in ("y", "yes"):
+            print("Nothing deleted.")
+            return 1
+
+    def put(line):
+        if args.json:
+            json_line(line)
+        elif line.get("event") == "progress" and line.get("state") == "running":
+            print("%s... (%d of %d)" % (line["label"], line["step"], line["of"]), flush=True)
+    try:
+        out = lib.delete(d, [sys.executable, str(ROOT / "bin" / "flow")], stack_cmd, args.force, put,
+                         record_lib().repo_stores(CONFIG_DIR))
+    except lib.DoneError as e:
+        if args.json and e.reason == "unpushed":
+            json_line({"type": "flow", "event": "unpushed", "pending": check["pending"]})
+        raise FlowError(str(e))
+    if args.json:
+        json_line({"type": "flow", "event": "deleted", "deleted": out})
+    else:
+        print("Deleted %s.%s" % (d.name, "".join(" Kept %s." % k for k in out["kept"])))
+    return 0
+
+
 MODELS_USAGE = """Usage: flow models [--json]
        flow models set '<json>' [--json]
 
@@ -18997,7 +19104,7 @@ UPKEEP = {"browser": cmd_browser, "doctor": cmd_doctor, "support-bundle": cmd_su
           "fix": cmd_fix, "ticket": cmd_ticket, "connections": cmd_connections, "capacity": cmd_capacity,
           "tickets": cmd_tickets, "repos": cmd_repos, "record": cmd_record, "machines": cmd_machines,
           "title": cmd_title, "dismiss": cmd_dismiss, "done": cmd_done, "merge": cmd_merge, "reopen": cmd_reopen,
-          "repo-chat": cmd_repo_chat}
+          "delete": cmd_delete, "repo-chat": cmd_repo_chat}
 
 
 def cmd_version(argv):

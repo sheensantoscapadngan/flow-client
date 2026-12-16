@@ -1542,6 +1542,8 @@ export interface Criterion {
   /** The row it is, for a behaviour the record holds that is not one of the plan's criteria (a rule R6). */
   row?: RowKind
   text: string
+  /** The label its text leads with ("<where>: <sentence>"), the record's `where`: the row shows it as a tag. */
+  where?: string
   question: Question | null
   scenarios: string[]
   status: CriterionStatus
@@ -1558,6 +1560,8 @@ export interface Facet {
   ref: BehaviourRef
   /** The record's kind: screens, states, waits, copy, existing_users, outputs, journeys, rules … */
   kind: string
+  /** The label its statement leads with, the record's `where`: the row shows it as a tag. */
+  where?: string
 }
 
 export interface PlannedScenario {
@@ -1666,7 +1670,8 @@ export function withRecord(plan: Intended, r: (Pick<CardRecord, 'behaviours' | '
 function facetItems(r: Pick<CardRecord, 'behaviours'>, b: RecBehaviour, question: Question | null): Facet[] {
   return facetsOf(r, b).filter((f) => f.status !== 'dropped').map((f): Facet => ({
     kind: f.kind ?? '',
-    ref: { ...behaviourRef(FACET_ROW[f.kind ?? ''] ?? 'criterion', f.question ?? question ?? 'behaves', behaviourTitle(f), f.id), under: b.id }
+    ref: { ...behaviourRef(FACET_ROW[f.kind ?? ''] ?? 'criterion', f.question ?? question ?? 'behaves', behaviourTitle(f), f.id), under: b.id },
+    ...(f.where ? { where: plainText(f.where) } : {})
   }))
 }
 
@@ -1695,7 +1700,7 @@ export function behaviourItems(plan: Intended, r: Pick<CardRecord, 'behaviours' 
   const more = counted.filter((b) => !have.has(b.id)).map((b): Criterion => {
     const status = b.status === 'threatened' ? 'failed' : FROM_STATE[states.get(b.id) ?? 'unproven']
     const facets = facetItems(r, b, b.question)
-    return { id: b.id, text: behaviourTitle(b), question: b.question, scenarios: b.scenarios, status: status === 'untested' && !plan.proven ? 'planned' : status, row: recRowRef(b, '').kind, ...(facets.length ? { facets } : {}) }
+    return { id: b.id, text: behaviourTitle(b), ...(b.where ? { where: plainText(b.where) } : {}), question: b.question, scenarios: b.scenarios, status: status === 'untested' && !plan.proven ? 'planned' : status, row: recRowRef(b, '').kind, ...(facets.length ? { facets } : {}) }
   })
   return [...fromPlan, ...more]
 }

@@ -93,6 +93,21 @@ def pid_alive(pid):
     return True
 
 
+def install_stamp(home=None):
+    """Flow's links on this machine as they are now (~/bin/flow and the skill folders, from install.sh), cheaply: the
+    link's target and when each was last changed. Doctor's and the machines' answers are kept while it stays the same,
+    so relinking (the app after an update, Fix, install.sh in a terminal) is seen on the next ask, not 30 s later."""
+    home = Path(home or Path.home())
+    out = []
+    for p in (home / "bin" / "flow", home / ".claude" / "skills", home / ".codex" / "skills"):
+        try:
+            st = os.lstat(str(p))
+            out.append((str(p), st.st_mtime_ns, os.readlink(str(p)) if os.path.islink(str(p)) else None))
+        except OSError:
+            out.append((str(p), None, None))
+    return tuple(out)
+
+
 def tree_stamp(worktree):
     """A worktree as its status sees it, cheaply: HEAD and each changed or untracked file with its mtime and size
     (`git status --porcelain=v2 --branch -z`), so an edit to an already changed file counts too."""
@@ -316,6 +331,9 @@ class Api:
         # The base fetches in flight, by card, and when each repository's base was last fetched (base_fetch_later).
         self._fetching = set()
         self._fetched = {}
+        # The reviews started from the inbox, by PR key (inbox_start). Made here, not with the inbox: another machine's
+        # Flow is asked to start a review without ever having read its own inbox.
+        self._inbox_starts = {}
         self._retiring = set()
         self._lock = threading.Lock()
         self.browser_dir = Path(browser_dir) if browser_dir else None
@@ -490,7 +508,7 @@ class Api:
             except ValueError:
                 return [{"level": "fail", "area": "flow", "message": "flow doctor failed: %s"
                          % (r.stderr or r.stdout).strip()[-300:]}]
-        items = self.cached("doctor", None, doctor, DOCTOR_MAX_AGE)
+        items = self.cached("doctor", install_stamp(), doctor, DOCTOR_MAX_AGE)
         return {"version": self.version, "work_dir": str(self.work), "flow": self.flow_cmd[-1],
                 "doctor": items, "ready": not any(i.get("level") == "fail" for i in items)}
 
@@ -1026,6 +1044,54 @@ class Api:
         if not isinstance(body.get("stack"), str) or body.get("slot") is None:
             raise ApiError(400, "name the slot's stack and number")
         return flowdone.browser_cleared(self.task_dir(name), body["stack"], body["slot"])
+
+    def delete_check(self, name):
+        """GET /api/tasks/<t>/delete: what deleting the card removes, for its confirm (lib/flowdone.py delete_check),
+        and `running`: the flow commands working on it now (a run, a review, a chat turn), which deleting stops first."""
+        import flowdone
+        d = self.task_dir(name)
+        try:
+            out = flowdone.delete_check(d)
+        except flowdone.DoneError as e:
+            raise ApiError(409, str(e), e.reason)
+        return dict(out, running=sorted({h["command"] for h in self.lock_holders(d)}))
+
+    def delete(self, name, body):
+        """POST /api/tasks/<t>/delete {force?}: the person confirmed. What works on the card stops first, as Stop does
+        (its commands, Try it, its app), then `flow delete --yes` runs as a stream of `progress` lines, `deleted`, and
+        `exit`. Without `force`, a worktree with work not committed or not pushed refuses it (an `unpushed` line). A
+        review deleted leaves the inbox showing its PR as waiting again; nothing on GitHub changes."""
+        import flowinbox
+        d = self.task_dir(name)
+        state = self.task_state(d)
+        self.stop(name)
+        for what in ("command", "log"):
+            self.try_stop(name, {"log": what == "log"})
+        try:
+            # Only a card whose app was ever started (its .app-slot*.json): one that never was holds no slot, and
+            # deleting it never asks Docker anything.
+            if any(d.glob(".app-slot*.json")):
+                for _ in self.apps().act(d, "stop", {}):
+                    pass
+        except Exception as e:  # noqa: BLE001 - the stack's teardown in `flow delete` still gives the slot back
+            print("flow home: could not stop the app of %s before deleting it: %s" % (name, e), file=sys.stderr,
+                  flush=True)
+        args = ["delete", name, "--yes", "--json"] + (["--force"] if (body or {}).get("force") else [])
+        lines = self.stream(args, self.work, name, self.work / ".app-logs" / ("delete-%s-%s.log" % (
+            name, time.strftime("%Y%m%d-%H%M%S"))))
+        url = ((state.get("review") or {}).get("pr") or {}).get("url") or ""
+        m = re.match(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)", url)
+
+        def then():
+            for line in lines:
+                if line.get("event") == "exit" and not line.get("code"):
+                    self.forget_status(name)
+                    with self._lock:
+                        self._cache.pop(("merge", name), None)
+                        if m:
+                            self._inbox_starts.pop(flowinbox.key_of("%s/%s" % m.group(1, 2), int(m.group(3))), None)
+                yield line
+        return then()
 
     def keep_record_later(self, name, wt):
         """Starts `flow record --save` detached in the task's worktree, which keeps the card's record in the store."""
@@ -2434,7 +2500,6 @@ class Api:
                 self._inbox = flowinbox.Inbox(self.work / ".inbox.json", self.review_cards, glances=self._glances,
                                               skipped=self.address_skipped, alone=self.only_you,
                                               on_mine=self.address_auto_start)
-                self._inbox_starts = {}
             return self._inbox
 
     @staticmethod
@@ -3268,12 +3333,13 @@ class Api:
     # ---------------------------------------------------------------------------------------- machines
 
     def machines(self, fresh=False):
-        """GET /api/machines: `flow machines --json` (lib/flowmachines.py), kept MACHINES_MAX_AGE seconds."""
+        """GET /api/machines: `flow machines --json` (lib/flowmachines.py), kept MACHINES_MAX_AGE seconds while Flow's
+        links here stay the same (install_stamp: This Mac's doctor answer goes with them)."""
         import flowmachines
         if fresh:
             with self._lock:
                 self._cache.pop("machines", None)
-        return self.cached("machines", None, lambda: self.flow_json(
+        return self.cached("machines", install_stamp(), lambda: self.flow_json(
             ["machines", "--json"], self.work if self.work.is_dir() else Path.home(),
             timeout=flowmachines.PROBE_TIMEOUT + flowmachines.REACH_TIMEOUT + 30), MACHINES_MAX_AGE)
 
@@ -4119,7 +4185,8 @@ class Api:
         if len(parts) >= 2 and parts[0] == "tasks":
             name = parts[1]
             rest = parts[2:]
-            if method == "POST" and rest[:1] not in (["merge"], ["done"], ["reopen"], ["title"], ["pr"], ["ticket"], ["stops"], ["read"]):
+            if method == "POST" and rest[:1] not in (["merge"], ["done"], ["reopen"], ["delete"], ["title"], ["pr"], ["ticket"],
+                                                     ["stops"], ["read"]):
                 # Work starts on a reopened card: its worktrees come back first.
                 self.restore_if_reopened(name)
             if method == "GET" and not rest:
@@ -4210,6 +4277,10 @@ class Api:
                 return 200, self.done_browser(name, body)
             if rest == ["reopen"] and method == "POST":
                 return 200, self.reopen(name)
+            if rest == ["delete"] and method == "GET":
+                return 200, self.delete_check(name)
+            if rest == ["delete"] and method == "POST":
+                return 200, self.delete(name, body)
             if rest == ["pr-additions"] and method == "POST":
                 return 200, self.add_to_pr(name, body)
             if len(rest) == 2 and rest[0] == "pr-additions" and method == "DELETE":

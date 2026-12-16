@@ -10,7 +10,7 @@ import type { CardRecord } from '../../../../shared/record'
 import { cn } from '../../ui/cn'
 import { usePublished } from '../record/store'
 import { Askable, useBehaviour } from './context'
-import { Inline } from './Md'
+import { RowTitle } from './RowTitle'
 import { Trailing } from './slots'
 
 /** The facets' tags, naming what each is (a screen, a wait, a state, wording, a rule), in the order a reader takes them
@@ -61,7 +61,7 @@ export function FacetGroups({ items, record, kept, plain }: { items: Facet[]; re
               <Askable key={f.ref.id} about={f.ref} quote={() => ({ text: f.ref.statement, where: g.tag })} attrs={{ 'data-testid': 'facet', 'data-kind': f.kind }}
                 className="flex min-h-7 flex-wrap items-start gap-x-2.5 gap-y-0.5 py-1 pr-[var(--ask-gutter,4rem)] text-[12px] [&>div.absolute]:top-0">
                 <span className="min-w-0 flex-1 basis-60" data-statement>
-                  <Inline text={f.ref.statement} />
+                  <RowTitle text={f.ref.statement} where={f.where} />
                   {!plain?.has(f.ref.id) && x?.before && x.after && x.before !== x.after && <span className="block text-muted">Before: {displayText(x.before)} · Now: {displayText(x.after)}</span>}
                 </span>
                 <Trailing b={f.ref} className="ml-auto justify-end" />

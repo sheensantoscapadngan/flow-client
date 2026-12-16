@@ -18,6 +18,7 @@ import { Camera, Check, ChevronRight, CircleDashed, CircleX, Clock, ExternalLink
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   askKey,
+  behaviourParts,
   behaviourTitle,
   isUnderneath,
   underneathLine,
@@ -57,6 +58,8 @@ import { useWaitingForShot, waitForShot } from './store'
 import { ProposalIcon } from './RecordDecision'
 import { MediaViewer, VideoTile, type Media, type Zoomed } from '../Media'
 import { Captured } from '../behaviour/Captured'
+import { BehaviourTitle } from '../behaviour/RowTitle'
+import { labelLine } from '../../../../shared/rowlabel'
 import { Exchanges } from '../Exchange'
 import { ReadBar, useReadMarks, useReadRow } from './ReadMark'
 import { BackTo } from './BackTo'
@@ -360,7 +363,7 @@ export function Evidence({ task, record, onProve, proving = null, onStep, onPane
           </div>
           {orphans.map((f) => (
             <div key={f.facet.id} className="rounded-[10px] border border-border bg-surface" data-testid="evidence-facet-group" data-entity={f.facet.id}>
-              <div className="px-4 pt-2.5 text-[12px] text-muted">{behaviourTitle(f.facet)}</div>
+              <div className="px-4 pt-2.5 text-[12px] text-muted"><BehaviourTitle b={f.facet} plain /></div>
               <div className="divide-y divide-border">
                 {f.items.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={setZoom} />)}
               </div>
@@ -509,7 +512,7 @@ function Behaviour({ task, g, home, facetProof, onProve, run, busy, slot, onStep
   const words = nested ? partWords(g.b) : null
   const title = words?.words
     ? <><span className="text-muted">{words.where}</span> <span>“{words.words}”</span></>
-    : behaviourTitle(g.b)
+    : <BehaviourTitle b={g.b} plain />
   const toggle = nested ? () => setOpened((o) => !o) : undefined
   return (
     <div className={cn(nested
@@ -561,7 +564,7 @@ function Behaviour({ task, g, home, facetProof, onProve, run, busy, slot, onStep
           {also.length > 0 && <AlsoShownBy task={task} items={also} onZoom={onZoom} />}
           {facetProof.map((f) => (
             <div key={f.facet.id} data-testid="evidence-facet-proof" data-entity={f.facet.id}>
-              <div className="px-4 pt-2.5 text-[12px] text-muted">{behaviourTitle(f.facet)}</div>
+              <div className="px-4 pt-2.5 text-[12px] text-muted"><BehaviourTitle b={f.facet} plain /></div>
               {f.items.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={onZoom} />)}
             </div>
           ))}
@@ -603,7 +606,7 @@ function FacetFold({ label, facets, testid }: { label: string; facets: RecBehavi
       </button>
       {open && (
         <ul className="m-0 mt-1 flex list-none flex-col gap-0.5 p-0">
-          {facets.map((f) => <li key={f.id} className="text-muted" data-testid="evidence-facet" data-entity={f.id}>{behaviourTitle(f)}</li>)}
+          {facets.map((f) => <li key={f.id} className="text-muted" data-testid="evidence-facet" data-entity={f.id}><BehaviourTitle b={f} plain /></li>)}
         </ul>
       )}
     </div>
@@ -888,7 +891,7 @@ function AddObservation({ task, behaviours, session, onPane, onClose, onRecorded
       <label className="flex flex-col gap-1 text-[12px] text-muted">
         Behaviour
         <select className={cn(field, 'h-8')} value={proves} onChange={(e) => setProves(e.target.value)} data-testid="observation-behaviour">
-          {behaviours.map((b) => <option key={b.id} value={b.id}>{behaviourTitle(b)}</option>)}
+          {behaviours.map((b) => <option key={b.id} value={b.id}>{labelLine(behaviourParts(b))}</option>)}
         </select>
       </label>
       <div className="flex flex-col gap-1 text-[12px] text-muted">
@@ -936,7 +939,7 @@ function AddObservation({ task, behaviours, session, onPane, onClose, onRecorded
           <ProposalIcon className="mt-[3px] size-3.5 flex-none text-muted" aria-hidden />
           <div className="min-w-0 flex-1 text-[13px] leading-5">
             <span className="text-muted">Shows that </span>
-            <em className="font-medium text-text">{behaviourTitle(behaviours.find((b) => b.id === proves) ?? { statement: proves, kind: 'criterion' as RecBehaviour['kind'] })}</em>
+            <em className="font-medium text-text"><BehaviourTitle b={behaviours.find((b) => b.id === proves) ?? { statement: proves, kind: 'criterion' as RecBehaviour['kind'] }} plain /></em>
             <span className="text-muted"> {result === 'holds' ? 'holds' : result === 'fails' ? 'does not hold' : 'may not hold'}</span>
           </div>
           <button type="button" onClick={() => (setProposal(null), setEditing(true))} className="flex-none cursor-pointer self-center text-[12px] text-faint hover:text-text" data-testid="observation-proposal-edit">Edit fields</button>

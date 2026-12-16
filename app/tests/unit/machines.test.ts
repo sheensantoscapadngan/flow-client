@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   addError, addProgress, autoFlow, capacityLine, compareVersions, flowProblem, checkWords, CPU_HIGH, loadMeters, MEMORY_LOW, slotsLine, machineAction, machineName, machineState, placementRepos, plainWhyNot,
-  names, olderFlow, problems, repairMachine, repairStage, repairTask, signIn, signInLines, reachProblem, roomDetails, runsOnLabel, placeLine, followingLine, toMachines, toPlacement, toQueue, waiting, waitsFor, type MachineEntry,
+  names, olderFlow, problems, repairMachine, repairStage, repairTask, signIn, signInLines, reachProblem, roomDetails, runsOnLabel, placeLine, followingLine, toMachines, toPlacement, toQueue, waiting, waitsFor, linkFix, type MachineEntry,
   type Placement
 } from '../../src/shared/machines'
 
@@ -196,6 +196,24 @@ describe('placement', () => {
     expect(plainWhyNot('not reachable: ssh: Could not resolve hostname x')).toBe("Can't reach it")
     expect(plainWhyNot("the card's attachments are on this Mac")).toBe('Its files are on this Mac')
     expect(plainWhyNot('/Users/t/src/lone is a checkout with no GitHub origin, so only this Mac has it')).toBe('Only this Mac has lone')
+  })
+
+  it('says which flow This Mac\'s Terminal runs when that is what holds it back, and offers its fix', () => {
+    const why = 'flow doctor fails on this Mac: install.link, install.skills.claude, install.skills.codex'
+    const engine = '/Users/tester/Library/Application Support/Flow/engine/abc123/bin/flow'
+    expect(plainWhyNot(why, engine)).toBe('Needs fixing: Terminal runs another flow (~/Library/Application Support/Flow/engine/abc123/bin/flow)')
+    expect(plainWhyNot('flow doctor fails on this Mac: install.link, signin.gh', '/opt/acme/bin/flow'))
+      .toBe('Needs fixing: Terminal runs another flow (/opt/acme/bin/flow), GitHub isn’t signed in')
+    // No flow in Terminal at all: said as before.
+    expect(plainWhyNot('flow doctor fails on this Mac: install.link', null)).toBe('Needs fixing: Flow isn’t in Terminal')
+    const here = { ...p.machines[0], this: true, eligible: false, room: false, why_not: why, terminal: engine }
+    expect(placeLine(here)).toMatch(/^Needs fixing: Terminal runs another flow/)
+    expect(linkFix(here)).toBe('install.link')
+    expect(linkFix({ ...here, why_not: 'flow doctor fails on this Mac: install.skills.codex' })).toBe('install.skills.codex')
+    // Only Flow's links, and only This Mac: anything else is not fixed from the menu.
+    expect(linkFix({ ...here, why_not: 'flow doctor fails on this Mac: install.link, signin.gh' })).toBeNull()
+    expect(linkFix({ ...here, this: false })).toBeNull()
+    expect(linkFix({ ...here, eligible: true })).toBeNull()
   })
 
   it('says what follows a change to a machine, and its progress while it does', () => {

@@ -12,6 +12,9 @@ store.
   around the change: neither a facet nor a behaviour),
   why_not: text or null (why it is not proven, in the user's words), why_not_refs: [evidence ids],
   lineage: [{uid, relation: continues|changes|replaces, why, at}]}`.
+  A row Flow names from a label and words (a screen and what it shows, where words show and the words, a key and what
+  it holds) keeps the label as `where` and reads as a sentence on its own (`WHERE`); older records say both in the
+  statement, as "<label>: <sentence>".
   `anchor` is the contract path, screen or thing a built behaviour is about; `lineage` links it to the earlier cards'
   behaviours it follows. A built behaviour may also carry `code` (the `path:line` references where the code says it,
   from the walkthrough item's `ref`, `refs` or `evidence.refs`) and `screen` (the Client surface screen it shows on:
@@ -60,7 +63,7 @@ CONVERSATIONS = "conversations"
 BUILT = [
     ("flows", "journeys", "behaves", lambda i: i.get("statement") or i.get("title"), "before", "after"),
     ("surface", "existing_users", "behaves", lambda i: i.get("situation"), "before", "after"),
-    ("surface", "screens", "looks", lambda i: ": ".join(x for x in (i.get("screen"), i.get("what")) if x), None, None),
+    ("surface", "screens", "looks", lambda i: i.get("what") or i.get("screen"), None, None),
     ("surface", "outputs", "looks", lambda i: " ".join(x for x in (i.get("kind"), i.get("name")) if x), None, "sample"),
     ("surface", "contracts", "rules",
      lambda i: " ".join(str(x) for x in (i.get("method"), i.get("path")) if x) or i.get("kind"), None, "response"),
@@ -70,18 +73,43 @@ BUILT = [
      lambda i: "%s: %s" % (i.get("step"), "%.1f s" % (i["ms"] / 1000.0) if isinstance(i.get("ms"), (int, float))
                            else "not timed"), None, "shows"),
     ("feel", "states", "feels", lambda i: "%s on %s" % (i.get("state"), i.get("where")), None, "shows"),
-    ("feel", "copy", "feels", lambda i: "%s: %s" % (i.get("where"), i.get("text")), None, "text"),
+    ("feel", "copy", "feels", lambda i: shows_words(i.get("text")) or i.get("where"), None, "text"),
     ("underneath", "schema", "rules", lambda i: " ".join(str(x) for x in (
         (i.get("change") or "").capitalize(), i.get("object"), i.get("name")) if x), "before", "after"),
     ("underneath", "migrations", "rules", lambda i: "Migration %s, %s" % (i.get("name"), {
         True: "reversible", False: "not reversible"}.get(i.get("reversible"), "no way back")), None, "down"),
     ("underneath", "backfills", "rules", lambda i: "Backfill: %s" % i.get("what"), None, "rows"),
-    ("underneath", "json_keys", "rules", lambda i: "%s in %s: %s" % (i.get("key"), i.get("column"), i.get("what")),
-     None, None),
+    ("underneath", "json_keys", "rules", lambda i: i.get("what") or json_key(i), None, None),
     ("underneath", "routes", "rules", lambda i: "%s route %s" % ((i.get("change") or "").capitalize(), " ".join(
         str(x) for x in (i.get("method"), i.get("path")) if x)), None, "what"),
-    ("underneath", "also", "rules", lambda i: "%s: %s" % (i.get("name"), i.get("what")), None, None),
+    ("underneath", "also", "rules", lambda i: i.get("what") or i.get("name"), None, None),
 ]
+# The label a row's sentence is under (the screen, where its words show, the key or thing it is about), kept apart
+# from the sentence as the row's `where`, so the sentence reads on its own and the app shows the label as a tag. Rows
+# recorded before this say both as "<label>: <sentence>" in their statement; the app splits those when it shows them.
+WHERE = {("surface", "screens"): lambda i: i.get("screen"), ("feel", "copy"): lambda i: i.get("where"),
+         ("underneath", "json_keys"): lambda i: json_key(i), ("underneath", "also"): lambda i: i.get("name")}
+
+
+def shows_words(text):
+    """A row about words on a screen, as a sentence of its own: Shows "No invites yet"."""
+    text = " ".join(str(text or "").split())
+    return 'Shows "%s"' % text if text else None
+
+
+def json_key(i):
+    return " in ".join(str(i[k]) for k in ("key", "column") if i.get(k)) or None
+
+
+def label_of(where, statement):
+    """A row's `where`: its label, when it has one that the sentence does not already say."""
+    where = " ".join(str(where or "").split())
+    return where if where and where != " ".join(str(statement or "").split()) else None
+
+
+def said(b):
+    """What a row says, its label included: the words its facets and links are matched by."""
+    return " ".join(x for x in (b.get("where"), b.get("statement")) if x)
 # What changed underneath (the database, the API routes, config, jobs, services, dependencies): each item is a facet of
 # the criteria it delivers, never a behaviour of its own, so one that names none is not in the record.
 UNDERNEATH = ("schema", "migrations", "backfills", "json_keys", "routes", "also")
@@ -543,7 +571,7 @@ def attach_facets(behaviours, proven_by):
                 shows += [a for a in via.get(sc) or ([sc] if sc in parents else []) if a in parents and a not in shows]
             b["context"] = not shows and b.get("_criteria_given") is True and not b.get("criteria") and (
                 b.get("_section") == "feel" or b.get("kind") == "existing_users")
-            shows = shows or ([] if b["context"] else rare_matches(b["statement"], list(parents), corpus))
+            shows = shows or ([] if b["context"] else rare_matches(said(b), list(parents), corpus))
         b["shows"] = list(dict.fromkeys(shows))
     # A row that names only a walkthrough rule shows it: under the rule where the rule stands alone, else under the
     # criteria the rule shows (one level of facets).
@@ -558,10 +586,10 @@ def attach_facets(behaviours, proven_by):
     for b in behaviours:
         if b["shows"] or b["context"] or b["origin"] != "built" or b.get("kind") not in PRESENTED or not parents:
             continue
-        paths = set(PATH.findall(b["statement"]))
-        at = next((x for x in screens if paths & set(PATH.findall("%s %s" % (x["statement"], x.get("anchor") or "")))),
+        paths = set(PATH.findall(said(b)))
+        at = next((x for x in screens if paths & set(PATH.findall("%s %s" % (said(x), x.get("anchor") or "")))),
                   None)
-        b["shows"] = at["shows"][:1] if at else (rare_matches(b["statement"], list(parents), corpus, floor=0.01)
+        b["shows"] = at["shows"][:1] if at else (rare_matches(said(b), list(parents), corpus, floor=0.01)
                                                  or list(parents))[:1]
     by_id = {b["id"]: b for b in behaviours}
     for b in behaviours:
@@ -763,10 +791,12 @@ def build_behaviours(task_dir, status, walk):
              "_short": c.get("short") if isinstance(c.get("short"), str) else None})
         # A limit's messages are the rule's copy: each a facet of it, not a behaviour of its own.
         for k, m in enumerate([m for m in c.get("copy") or [] if isinstance(m, dict) and m.get("text")], 1):
-            add({"id": "%s.C%d" % (cid, k), "question": "feels", "statement": clip(
-                 "%s: %s" % (m["when"], m["text"]) if m.get("when") else m["text"], 400), "before": m.get("before"),
-                 "after": m["text"], "source": "plan", "origin": "intended", "kind": "copy", "criteria": [cid],
-                 "_scenarios": [], "_section": None})
+            # Its sentence says what shows; when it shows is its label (`where`), not words in front of it.
+            words = clip(shows_words(m["text"]), 400)
+            add(dict({"id": "%s.C%d" % (cid, k), "question": "feels", "statement": words, "before": m.get("before"),
+                      "after": m["text"], "source": "plan", "origin": "intended", "kind": "copy", "criteria": [cid],
+                      "_scenarios": [], "_section": None},
+                     **({"where": label_of(m.get("when"), words)} if label_of(m.get("when"), words) else {})))
     # A scenario is evidence for the criteria it proves. One that proves none (a plan from before criteria had ids)
     # is the intended behaviour itself, so its proof still counts.
     for s in scenarios:
@@ -806,13 +836,16 @@ def build_behaviours(task_dir, status, walk):
             code = code_refs(item)
             screen = str(item["id"]) if field == "screens" else str(item["on"]) if isinstance(item.get("on"), str) \
                 and item["on"].strip() else None
-            add(dict({"id": str(item["id"]), "question": question, "statement": clip(statement(item) or "", 400),
+            text = clip(statement(item) or "", 400)
+            where = label_of(WHERE[(key, field)](item), text) if (key, field) in WHERE else None
+            add(dict({"id": str(item["id"]), "question": question, "statement": text,
                       "before": item.get(before) if before else None, "after": item.get(after) if after else None,
                       "change": item.get("change"), "source": "walkthrough", "section": key, "origin": "built",
                       "anchor": next((str(item[k]) for k in ("path", "screen", "thing", "where") if item.get(k)), None),
                       "kind": field, "criteria": ids(item.get("criteria")), "_scenarios": linked, "_section": key,
                       "_criteria_given": isinstance(item.get("criteria"), list)},
-                     **({"code": code} if code else {}), **({"screen": screen} if screen else {})))
+                     **({"code": code} if code else {}), **({"screen": screen} if screen else {}),
+                     **({"where": where} if where else {})))
     attach_facets(out, proven_by)
     short_names(out, {str(sc["id"]): sc.get("name") for sc in scenarios})
 
@@ -1520,7 +1553,7 @@ INDEX = "index.json"
 
 
 def words(b):
-    text = " ".join(x for x in (b.get("statement"), b.get("before"), b.get("after")) if isinstance(x, str))
+    text = " ".join(x for x in (b.get("where"), b.get("statement"), b.get("before"), b.get("after")) if isinstance(x, str))
     return {stem(w) for w in terms(text)}
 
 
@@ -1551,7 +1584,8 @@ def closeness(b, c):
 def brief_behaviour(card, b):
     return {"uid": "%s/%s" % (card.get("card"), b.get("id")), "card": card.get("card"),
             "card_title": card.get("title"), "at": card.get("first_saved") or card.get("saved"),
-            **{k: b.get(k) for k in ("question", "kind", "statement", "before", "after", "anchor", "status")}}
+            **{k: b.get(k) for k in ("question", "kind", "statement", "before", "after", "anchor", "status")},
+            **({"where": b["where"]} if b.get("where") else {})}
 
 
 def lineage_todo(cards, card, previous=None):
@@ -1573,7 +1607,9 @@ def lineage_todo(cards, card, previous=None):
         if not found:
             kept[b["id"]] = []
             continue
-        mine = {k: b.get(k) for k in ("id", "question", "kind", "statement", "before", "after", "anchor")}
+        # Its label only where it has one, so the key of a row without one stays as it was.
+        mine = dict({k: b.get(k) for k in ("id", "question", "kind", "statement", "before", "after", "anchor")},
+                    **({"where": b["where"]} if b.get("where") else {}))
         key = hashlib.sha1(json.dumps([mine, [(x["uid"], x["statement"], x["before"], x["after"]) for x in found]],
                                       sort_keys=True, default=str).encode()).hexdigest()[:16]
         keys[b["id"]] = key
@@ -1829,6 +1865,19 @@ def save_card(store, task_dir, card):
     return out
 
 
+def forget_card(store, name):
+    """Takes a deleted card out of the repository's store (`flow delete`): its record and its media, then the index.
+    True when the store had it."""
+    store = Path(store)
+    path = store / CARDS / ("%s.json" % name)
+    if not re.fullmatch(r"[A-Za-z0-9._@-]+", name or "") or not path.is_file():
+        return False
+    path.unlink()
+    shutil.rmtree(str(store / MEDIA / name), ignore_errors=True)
+    write_index(store)
+    return True
+
+
 def media_file(stores, card, path):
     """The store's copy of a card's media file (a task-folder path, as the record's evidence names it), for
     GET /api/record/media; None for anything the store does not keep."""
@@ -1872,7 +1921,7 @@ def term_in(term, text):
 
 def entity_text(kind, e):
     if kind == "behaviour":
-        parts = [e.get("statement"), e.get("before"), e.get("after"), e.get("title")]
+        parts = [e.get("where"), e.get("statement"), e.get("before"), e.get("after"), e.get("title")]
     elif kind == "decision":
         parts = [e.get("question"), e.get("chosen"), e.get("why"), " ".join(e.get("options") or []),
                  (e.get("from") or {}).get("quote")]

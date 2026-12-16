@@ -6,6 +6,7 @@
 import { outcomeOf, rowReason } from './decided'
 import { displayText, plainText } from './display'
 import { toCardRepos, type CardRepo } from './multi'
+import { labelled, type Labelled } from './rowlabel'
 import type { Decision, Exchange, Finding, Scenario, TaskStatus } from './types'
 
 export type Question = 'behaves' | 'looks' | 'feels' | 'rules'
@@ -72,6 +73,9 @@ export interface RecBehaviour {
   code?: string[]
   /** The screen it is on (S2): a screen's own id, or the screen a Feel row names. */
   screen?: string
+  /** The label its sentence is under (the screen, where its words show, the key it is about), which the app shows as a
+   *  tag before the sentence (rowlabel.ts). Records from before it say both in the statement, "<label>: <sentence>". */
+  where?: string
   /** The screen row it is part of (foldOntoScreens): words, a state or a wait the walkthrough lists for that screen,
    * shown inside the screen's row rather than as a behaviour of its own. */
   onScreen?: string
@@ -357,6 +361,7 @@ export function toBehaviour(v: unknown, cards = new Map<string, CardLink>()): Re
     ...(str(o.change) ? { change: str(o.change) } : {}),
     ...(strs(o.code).length ? { code: strs(o.code) } : {}),
     ...(str(o.screen).trim() ? { screen: str(o.screen).trim() } : {}),
+    ...(str(o.where).trim() ? { where: str(o.where).trim() } : {}),
     ...(toWhyNot(o.why_not, o.why_not_refs) ? { whyNot: toWhyNot(o.why_not, o.why_not_refs)! } : {})
   }
 }
@@ -1541,7 +1546,19 @@ export interface RecordHit {
 /** The kinds of state a person would name themselves; "other" and "partial" are not among them. */
 const STATE_WORDS = new Set(['empty', 'error', 'loading', 'success', 'no permission', 'disabled', 'offline'])
 
-export function behaviourTitle(b: Pick<RecBehaviour, 'statement' | 'kind'> & { after?: string | null }): string {
+export function behaviourTitle(b: Pick<RecBehaviour, 'statement' | 'kind'> & { after?: string | null; where?: string }): string {
+  // A row's label (`where`) leads its title, as a record from before the label was its own field says it: where only
+  // text fits, the label stays with the sentence; a row shows it as a tag (behaviourParts).
+  const sentence = titleSentence(b)
+  return b.where?.trim() ? `${plainText(b.where.trim())}: ${sentence}` : sentence
+}
+
+/** A behaviour's title as its row shows it: the label as a tag, the sentence after it (rowlabel.ts). */
+export function behaviourParts(b: Pick<RecBehaviour, 'statement' | 'kind'> & { after?: string | null; where?: string }): Labelled {
+  return labelled(behaviourTitle(b), b.where ? plainText(b.where.trim()) : null)
+}
+
+function titleSentence(b: Pick<RecBehaviour, 'statement' | 'kind'> & { after?: string | null }): string {
   const t = b.statement.trim()
   // Not a name like "v1" or "iOS": only a plain lower-case word takes a capital.
   const cap = (x: string) => (/^[a-z]+\b(?![\d-])/.test(x) ? x.charAt(0).toUpperCase() + x.slice(1) : x)

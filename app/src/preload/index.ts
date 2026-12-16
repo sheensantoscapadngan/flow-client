@@ -22,7 +22,7 @@ import type { RemoteLogin, SetupLine, SetupState, SetupStepId } from '../shared/
 import type { MachineEntry, Placement, QueuedCard } from '../shared/machines'
 import type { MockReport } from '../shared/mocks'
 import type { Glance, Inbox, InboxPreview } from '../shared/inbox'
-import type { MergeMethod, MergeReadiness } from '../shared/done'
+import type { DeleteCheck, MergeMethod, MergeReadiness } from '../shared/done'
 import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
 import type { SavedLogin, SavedLogins } from '../shared/test-logins'
 import type { SupportSaved } from '../shared/support'
@@ -161,6 +161,12 @@ const api = {
   markDone: (name: string, force: boolean, onLine: (l: StreamLine) => void): Promise<Result> =>
     streamed((id) => ipcRenderer.invoke('card-done', id, name, force), onLine),
   reopen: (name: string): Promise<Result> => ipcRenderer.invoke('card-reopen', name),
+  /** What deleting the card removes and would lose; `value` null when its Flow can't delete cards yet. */
+  deleteCheck: (name: string): Promise<Result & { value?: DeleteCheck | null }> => ipcRenderer.invoke('card-delete-check', name),
+  /** Deletes the card (the person confirmed), stopping what runs on it first, with progress; `force` loses work not
+   * pushed. Nothing on GitHub changes. */
+  deleteCard: (name: string, force: boolean, onLine: (l: StreamLine) => void): Promise<Result> =>
+    streamed((id) => ipcRenderer.invoke('card-delete', id, name, force), onLine),
   /** Clears the browser pane's profile of a slot a done card gave back, then tells flow. */
   clearSlotProfile: (stack: string, slot: number): Promise<Result> => ipcRenderer.invoke('clear-slot-profile', stack, slot),
   doneBrowser: (name: string, stack: string, slot: number): Promise<Result> => ipcRenderer.invoke('done-browser', name, stack, slot),

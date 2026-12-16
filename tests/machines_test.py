@@ -337,6 +337,27 @@ def place_test():
     check(fm.public(dict(a, body={"notes": "n" * 300, "ticket": "ENG-1"}))["notes"] == "n" * 200
           and "body" not in fm.public(a), "the API shows a card's words, not its whole body")
 
+    print("== This Mac held back by Flow's links: says which flow the terminal finds; relinking is seen at once")
+    here = machine("mac", this=True, latency=0, in_use=0)
+    here["doctor"] = {"ok": False, "failing": ["install.link", "install.skills.claude"], "terminal": "/opt/acme/bin/flow"}
+    judged = fm.place([here], ["acme/app"])["machines"][0]
+    check(not judged["eligible"] and judged["why_not"] == "flow doctor fails on %s: install.link, install.skills.claude"
+          % fm.HERE and judged["terminal"] == "/opt/acme/bin/flow",
+          "a machine whose terminal runs another flow is held back, and its entry names that flow")
+    check("terminal" not in fm.place([machine("mac", this=True, in_use=0, doctor_ok=False)], ["acme/app"])["machines"][0],
+          "a machine held back by anything else names none")
+    import flowapi
+    links = TMP / "stamp-home"
+    for d in ("bin", ".claude/skills", ".codex/skills", "copy-a", "copy-b"):
+        (links / d).mkdir(parents=True)
+    os.symlink(str(links / "copy-a"), str(links / "bin" / "flow"))
+    before = flowapi.install_stamp(links)
+    check(flowapi.install_stamp(links) == before, "the links' stamp holds while nothing changes")
+    os.unlink(str(links / "bin" / "flow"))
+    os.symlink(str(links / "copy-b"), str(links / "bin" / "flow"))
+    check(flowapi.install_stamp(links) != before,
+          "relinking ~/bin/flow changes it, so flow home asks doctor and the machines again on the next ask")
+
 
 def registry_test():
     print("== flow machines: this machine and the others, over one shared SSH connection")

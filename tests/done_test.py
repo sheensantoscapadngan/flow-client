@@ -99,6 +99,9 @@ d = os.environ["FAKE_DONE_STACK"]
 open(os.path.join(d, "calls.log"), "a").write(json.dumps({"args": args, "cwd": os.getcwd()}) + "\n")
 if args[:1] == ["teardown"]:
     holder = args[args.index("--holder") + 1]
+    if os.path.exists(os.path.join(d, "fail")):
+        sys.stderr.write("flow stack: Cannot connect to the Docker daemon. Is the docker daemon running?\n")
+        sys.exit(1)
     for name in sorted(os.listdir(d)):
         if name.startswith("holder-") and open(os.path.join(d, name)).read().strip() == holder:
             os.unlink(os.path.join(d, name))
@@ -450,7 +453,183 @@ def auto_test():
     check(not API.done_later("AUTO-2") and flowdone.view(d) is None, "an open PR's card is left alone")
 
 
-for suite in (readiness_test, merge_test, cleanup_test, reopen_test, auto_test):
+def planning(name):
+    """A build card still planning: a worktree Flow made on a new branch with nothing on it yet, and no PR."""
+    main = repo(name)[0]
+    wt = main.parent / ("%s-worktrees" % main.name) / name
+    git("worktree", "add", "-q", "-b", name, str(wt), cwd=main)
+    d = WORK / name
+    d.mkdir()
+    (d / "state.json").write_text(json.dumps({"kind": "build", "worktree": str(wt), "branch": name,
+                                              "repo": str(main / ".git"), "ticket": "ABC-1", "phase": "planning",
+                                              "stages": {}}))
+    (d / "conversations").mkdir()
+    (d / "conversations" / "plan-1.jsonl").write_text("{}\n")
+    (d / "chats.json").write_text("[]\n")
+    return d, main, wt
+
+
+def deleted_line(r):
+    lines = [json.loads(l) for l in r.stdout.splitlines() if l.strip().startswith("{")]
+    return next((l.get("deleted") for l in lines if l.get("event") == "deleted"), None), lines
+
+
+def delete_test():
+    print("== Delete a card in Planning: its stack, worktree, branch and folder go; nothing on GitHub")
+    d, main, wt = planning("DEL-1")
+    (STACK / "holder-4").write_text(str(wt))
+    r = flow("delete", "DEL-1", "--check", "--json")
+    check_ = json.loads(r.stdout) if r.returncode == 0 else {}
+    check(check_.get("pending") is None and [x["made"] for x in check_.get("repos") or []] == [True]
+          and check_.get("prs") == [] and check_.get("kept") == [],
+          "--check: a worktree Flow made, nothing that would be lost, no PR (%r %s)" % (check_, r.stderr[-200:]))
+    check(d.is_dir() and wt.is_dir(), "and --check removes nothing")
+    r = flow("delete", "DEL-1", "--json")
+    check(r.returncode == 1 and "--yes" in r.stderr and d.is_dir(), "without --yes (and no terminal) nothing is deleted")
+    calls = len(gh_calls())
+    r = flow("delete", "DEL-1", "--yes", "--json")
+    out, lines = deleted_line(r)
+    check(r.returncode == 0 and out and out.get("deleted") == "DEL-1", "it is deleted (%s)" % r.stderr[-300:])
+    check(not d.exists() and not wt.exists() and not branch_exists(main, "DEL-1") and main.is_dir(),
+          "its task folder (chats and transcripts with it), worktree and local branch are gone; the checkout stays")
+    rel = [c for c in stack_calls() if c["args"][:1] == ["teardown"] and c["args"][2] == str(wt)]
+    check(rel and out.get("browser") == [{"stack": "app", "slot": 4}],
+          "its app's slot is given back, and the browser profile is left for the app to clear (%r)" % out)
+    steps = [l.get("step") for l in lines if l.get("event") == "progress" and l.get("state") == "running"]
+    check(sorted(set(steps)) == [1, 2, 3] and steps == sorted(steps)
+          and all(l.get("command") == "delete" for l in lines if l.get("event") == "progress"),
+          "the stream says each step as it goes")
+    check(len(gh_calls()) == calls, "GitHub is never asked anything")
+
+    print("== Work not pushed: refused without --force, and nothing is touched")
+    d, main, wt, url = card("DEL-2", 81, pr_state="open", push=True)
+    (wt / "calc.js").write_text("c\n")
+    git("commit", "-qam", "not pushed", cwd=wt)
+    (STACK / "holder-5").write_text(str(wt))
+    r = flow("delete", "DEL-2", "--check", "--json")
+    pending = (json.loads(r.stdout) if r.returncode == 0 else {}).get("pending")
+    check(pending == "1 commit not pushed", "--check names what would be lost (%r)" % pending)
+    check(json.loads(r.stdout).get("prs") == [url], "and the PR that stays open on GitHub")
+    teardowns = len(stack_calls())
+    r = flow("delete", "DEL-2", "--yes", "--json")
+    _, lines = deleted_line(r)
+    check(r.returncode == 1 and "not pushed" in r.stderr and [l for l in lines if l.get("event") == "unpushed"]
+          and d.is_dir() and wt.is_dir() and len(stack_calls()) == teardowns,
+          "refused, saying why, before anything is removed (%s)" % r.stderr[-200:])
+    r = flow("delete", "DEL-2", "--yes", "--force", "--json")
+    check(r.returncode == 0 and not d.exists() and not wt.exists() and not branch_exists(main, "DEL-2"),
+          "--force (Delete anyway) deletes it (%s)" % r.stderr[-300:])
+    remote = TMP / "remotes" / "DEL-2.git"
+    check(git("rev-parse", "--verify", "-q", "refs/heads/DEL-2", cwd=remote, check_=False) != "",
+          "its branch on the remote is left as it was")
+
+    print("== A worktree Flow didn't make stays; the card still goes")
+    main = repo("DELOWN")[0]
+    mine = TMP / "elsewhere" / "DELOWN-1"
+    d, main, wt, url = card("DELOWN-1", 82, pr_state="open", where=mine, main=main)
+    (wt / "notes.txt").write_text("mine\n")
+    r = flow("delete", "DELOWN-1", "--check", "--json")
+    check(json.loads(r.stdout).get("pending") is None and json.loads(r.stdout).get("kept") == [str(wt)],
+          "nothing of it counts as lost, and --check says it stays")
+    r = flow("delete", "DELOWN-1", "--yes", "--json")
+    out, _ = deleted_line(r)
+    check(r.returncode == 0 and not d.exists() and wt.is_dir() and (wt / "notes.txt").is_file()
+          and branch_exists(main, "DELOWN-1") and len(out.get("kept") or []) == 1,
+          "it stays as it is, and the answer says so (%r %s)" % (out, r.stderr[-200:]))
+
+    print("== A review: its rounds go with it, its record leaves the store, and the inbox shows the PR waiting again")
+    d, main, wt, url = card("review-DEL-3", 83, pr_state="open", kind="review")
+    state = json.loads((d / "state.json").read_text())
+    state["review"] = {"pr": {"url": url, "number": 83}}
+    (d / "state.json").write_text(json.dumps(state))
+    later = WORK / "review-DEL-3-since-abc123"
+    later.mkdir()
+    (later / "state.json").write_text(json.dumps(dict(state, created="later")))
+    store = CONFIG / "repos" / "DEL-3" / "record"
+    (store / "cards").mkdir(parents=True)
+    (store / "media" / "review-DEL-3").mkdir(parents=True)
+    (store / "cards" / "review-DEL-3.json").write_text(json.dumps({"card": "review-DEL-3", "record": {}}))
+    (store / "cards" / "other.json").write_text(json.dumps({"card": "other", "record": {}}))
+    check(API.review_cards().get(url.lower()) in ("review-DEL-3", "review-DEL-3-since-abc123"), "the inbox sees its card")
+    key = "acme/%s#83" % main.name
+    API._inbox_starts[key] = {"running": False, "error": None, "at": time.time()}
+    got = API.delete_check("review-DEL-3")
+    check(got.get("also") == ["review-DEL-3-since-abc123"] and got.get("running") == [] and got.get("kind") == "review",
+          "GET …/delete names the other rounds that go with it, and nothing running (%r)" % got)
+    # Not this test's child, so it is gone once stopped (a child would linger unreaped and still answer kill 0).
+    pid = int(subprocess.run(["sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $!"], capture_output=True,
+                             text=True).stdout.strip())
+    (d / ".lock").write_text("%d review" % pid)
+    check(API.delete_check("review-DEL-3").get("running") == ["review"], "and what is running on it")
+    apps = API.apps
+    asked = []
+    API.apps = lambda: asked.append(1) or apps()
+    code, lines = API.route("POST", "/api/tasks/review-DEL-3/delete", {}, {})
+    API.apps = apps
+    check(not asked, "its app never started, so stopping it asks nothing of the stack")
+    lines = list(lines)
+    try:
+        os.kill(pid, 0)
+        stopped = False
+    except OSError:
+        stopped = True
+    check(code == 200 and stopped and lines[-1].get("event") == "exit" and lines[-1].get("code") == 0
+          and [l for l in lines if l.get("event") == "deleted"],
+          "POST …/delete stops what runs on it first, then deletes it (%r)" % lines[-1:])
+    check(not d.exists() and not later.exists() and not wt.exists(), "its folder, its rounds and its worktree are gone")
+    check(not (store / "cards" / "review-DEL-3.json").exists() and not (store / "media" / "review-DEL-3").exists()
+          and (store / "cards" / "other.json").is_file(), "its record leaves the repository's store; others stay")
+    check(url.lower() not in API.review_cards() and key not in API._inbox_starts,
+          "the inbox no longer has a card for the PR, nor a start in flight: it shows as waiting again")
+    try:
+        API.route("GET", "/api/tasks/review-DEL-3/delete", {}, None)
+        check(False, "a deleted card is not found")
+    except flowapi.ApiError as e:
+        check(e.code == 404, "a deleted card is not found (%s)" % e.code)
+
+    print("== A card that holds no slot deletes without Docker; one that holds a slot says to start Docker")
+    d, main, wt = planning("NOSLOT-1")
+    profile = CONFIG / "repos" / "NOSLOT-1" / "stack"
+    profile.mkdir(parents=True)
+    (profile / "stack.json").write_text(json.dumps({"web_port_base": 8300, "db_port_base": 5600, "database": {
+        "user": "app", "name": "app", "password": "p"}, "images": {"web": {"image": "app:latest"}}}))
+    (profile / "compose.yml").write_text("services: {}\n")
+    (profile.parent / "repo.json").write_text("{}\n")
+    nodocker = TMP / "nodocker"
+    nodocker.mkdir()
+    (nodocker / "docker").write_text("#!/bin/sh\necho \"$@\" >> %s/calls.log\nexit 1\n" % nodocker)
+    os.chmod(str(nodocker / "docker"), 0o755)
+    env = dict(os.environ, PATH="%s:%s" % (nodocker, os.environ["PATH"]))
+    env.pop("FLOW_STACK_BIN")  # the real `flow stack teardown`, with Docker standing in as one that is not running
+    r = subprocess.run(FLOW + ["delete", "NOSLOT-1", "--yes", "--json"], cwd=str(WORK), env=env, capture_output=True,
+                       text=True, timeout=300)
+    check(r.returncode == 0 and not d.exists() and not wt.exists() and not (nodocker / "calls.log").exists(),
+          "a Planning card is deleted and Docker is never called (%s)" % r.stderr[-300:])
+    check(list((HOME / ".local" / "state" / "flow" / "stack").glob("*/slots")),
+          "the real stack teardown ran, and found no slot to remove")
+    d, main, wt = planning("DEL-5")
+    (STACK / "holder-6").write_text(str(wt))
+    (STACK / "fail").write_text("")
+    r = flow("delete", "DEL-5", "--yes", "--json")
+    (STACK / "fail").unlink()
+    check(r.returncode == 1 and "Start Docker, then delete again." in r.stderr and d.is_dir() and wt.is_dir(),
+          "a teardown that fails says to start Docker, and nothing is removed (%s)" % r.stderr.strip()[-300:])
+    r = flow("delete", "DEL-5", "--yes", "--json")
+    check(r.returncode == 0 and not d.exists(), "deleting again once it can works")
+
+    print("== Refused while its cleanup runs")
+    d, main, wt = planning("DEL-4")
+    import fcntl
+    with open(str(d / flowdone.LOCK), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            flowdone.delete(d, FLOW, lambda *a: ["true"])
+            check(False, "a delete while the cleanup runs is refused")
+        except flowdone.DoneError as e:
+            check(e.reason == "busy" and d.is_dir(), "a delete while the cleanup runs is refused (%s)" % e)
+
+
+for suite in (readiness_test, merge_test, cleanup_test, reopen_test, auto_test, delete_test):
     suite()
 
 shutil.rmtree(str(TMP), ignore_errors=True)

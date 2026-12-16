@@ -231,6 +231,11 @@ export class DemoInbox {
     this.hidden.add(key)
   }
 
+  /** A review card deleted (`flow delete`): its PR shows as waiting again, never as already started. */
+  forget(card: string) {
+    for (const [key, name] of this.started) if (name === card) (this.started.delete(key), this.starts.delete(key))
+  }
+
   /** Start review: the card is made in the background (a clone and a worktree in the real engine), then replaces the
    * PR's tile. */
   async startReview(key: string, _machine?: string): Promise<{ card: string | null }> {

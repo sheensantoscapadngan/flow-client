@@ -395,6 +395,10 @@ export interface DoctorItem {
   action?: DoctorAction | null
   /** docker.running: the container runtime in use (Docker Desktop, OrbStack, ...). */
   runtime?: string | null
+  /** install.link: the program a terminal runs as `flow` (resolved), null when it finds none. */
+  terminal?: string | null
+  /** install.skills.*: how many of the skills not linked here are links into another copy of Flow. */
+  elsewhere?: number
   /** stacks.<name>: what the app's setup left for the person (the profile's left_for_you). */
   notes?: string[]  /** signin.claude, signin.codex: the sign-in ends soon or has ended (lib/flowsignin.py). */
   signin?: SignInEnd | null

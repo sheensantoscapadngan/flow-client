@@ -21,6 +21,7 @@ import { MoreMenu } from '../ui/menu'
 import { CardSkeleton, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
 import { CardEnd, cardEnded, cardEndLine, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
+import { useDeleteCard } from '../components/DeleteCard'
 import { actKey, NextPanel, Stepper } from '../components/Next'
 import { useAction, type Toast } from '../starting'
 import { BrowserPane, BrowserSplit, ScreenNote, useAppState, usePaneLayout } from '../components/BrowserPane'
@@ -110,7 +111,7 @@ function visibleTabs(v: ReviewView, record: { decisions: number; evidence: numbe
   return tabs
 }
 
-export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () => void; toast: Toast }) {
+export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; onBack: () => void; onDeleted?: () => void; toast: Toast }) {
   const [live, refresh, error] = usePoll(() => flow().task(name), 1500, [name])
   // Flow unreachable: the card as it last was, its actions waiting.
   const s = useLastKnown(`task:${name}`, live)
@@ -130,6 +131,8 @@ export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () =
   const [relating, setRelating] = useState(false)
   const v = s ? reviewView(s) : null
   const markDone = useMarkDone(s, refresh, toast)
+  // Delete card… until the review has ended; its PR then shows in the inbox as waiting again.
+  const deleting = useDeleteCard(name, 'review', !s || cardEnded(s), onDeleted ?? onBack, toast)
   // Merge, or Mark done on a PR merged on GitHub: the confirm the Next panel's button opens.
   const [ending, setEnding] = useState<'merge' | 'done' | null>(null)
   const summary = useMemo(() => (s ? summarize(s) : null), [s])
@@ -340,10 +343,11 @@ export function ReviewCard({ name, onBack, toast }: { name: string; onBack: () =
         <TryItButton task={name} app={app} status={s} pane={pane} offered={!ended && !notRun} />
         <MoreMenu items={ended ? [] : [{ label: 'View changes', onSelect: () => setChanges('all'), testid: 'view-changes' },
           { label: 'Add a related PR', onSelect: () => setRelating(true), testid: 'add-related-pr' },
-          ...(markDone.item ? [markDone.item] : [])]} />
+          ...(markDone.item ? [markDone.item] : []), ...(deleting.item ? [deleting.item] : [])]} />
       </PageHeader>
       {stale && <Banner className="mb-3" testid="card-offline">{offlineLine(error, 'review')}</Banner>}
       {markDone.dialog}
+      {deleting.dialog}
       <div className={chat ? 'mx-auto w-full max-w-[880px] shrink-0 px-6' : undefined}>
       <header className="card-head mb-3 flex min-w-0 flex-col gap-2 pt-1">
         <h1 className="m-0 text-[20px] leading-[1.3] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]" data-testid="change-title">{title}</h1>

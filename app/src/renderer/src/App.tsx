@@ -192,6 +192,12 @@ export function App() {
   }
   const open = (t: TaskSummary, tab?: TabId) => setNav(t.kind === 'review' ? { view: 'review', name: t.name } : { view: 'card', name: t.name, ...(tab ? { tab } : {}) })
   // Merged and cleaned up: the change leaves the board, which it goes back to, and the toast keeps the way to its PR.
+  // Deleted from its ⋯: back to its board, which no longer has it (a review's PR is in the inbox again).
+  const deleted = (kind: BoardKind) => () => {
+    setNav({ view: 'board', kind })
+    refreshTasks()
+    if (kind === 'review') inbox.refresh()
+  }
   const merged = (kind: BoardKind) => (pr: string | null) => {
     setNav({ view: 'board', kind })
     refreshTasks()
@@ -325,8 +331,8 @@ export function App() {
                 toast('Hidden. It comes back if your review is asked again.', 'info')
               }} />
           )}
-          {nav.view === 'card' && <Card key={nav.name} nav={nav} onBack={() => setNav({ view: 'board', kind: 'build' })} onMerged={merged('build')} toast={toast} />}
-          {nav.view === 'review' && <ReviewCard key={nav.name} name={nav.name} onBack={() => setNav({ view: 'board', kind: 'review' })} toast={toast} />}
+          {nav.view === 'card' && <Card key={nav.name} nav={nav} onBack={() => setNav({ view: 'board', kind: 'build' })} onMerged={merged('build')} onDeleted={deleted('build')} toast={toast} />}
+          {nav.view === 'review' && <ReviewCard key={nav.name} name={nav.name} onBack={() => setNav({ view: 'board', kind: 'review' })} onDeleted={deleted('review')} toast={toast} />}
           {nav.view === 'machine' && (
             <Machine key={nav.id ?? 'list'} id={nav.id} info={machine} setup={setupAuto} setupDone={setupDone} onChange={setMachine} tasks={tasks}
               onOpenMachine={(id) => setNav({ view: 'machine', ...(id ? { id } : {}) })} onOpenCard={(t) => open(t)}

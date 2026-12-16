@@ -68,7 +68,7 @@ import { DemoDone } from './fixtures-done'
 import { withDemoChecks } from './fixtures-checks'
 import { DemoRounds } from './fixtures-rounds'
 import type { RoundReply } from '../shared/rounds'
-import { toMerge, type MergeMethod } from '../shared/done'
+import { toDeleteCheck, toMerge, type MergeMethod } from '../shared/done'
 import { toChat } from '../shared/chat'
 import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
@@ -1144,6 +1144,35 @@ export class FixtureSource implements DataSource {
 
   async doneBrowser(name: string, stack: string, slot: number) {
     this.ending.browserCleared(name, stack, slot)
+  }
+
+  /** Deleting a card (`flow delete`), as lib/flowdone.py delete_check answers: a change being built or tested with no
+   * PR open yet has 2 commits not pushed; a review, and a change still planning, lose nothing. */
+  async deleteCheck(name: string) {
+    const c = this.card(name)
+    const s = this.status(c)
+    const wt = s.task?.worktree ?? s.worktree ?? `~/src/acme-app-worktrees/${name}`
+    const open = s.pr?.url && (s.pr.state ?? 'open') === 'open' ? [s.pr.url] : []
+    const pending = c.kind === 'build' && !open.length && c.at >= AT['4-building'] ? '2 commits not pushed' : null
+    return toDeleteCheck({ task: name, kind: c.kind, pending, prs: open, kept: [], also: [],
+      repos: [{ name: 'app', worktree: wt, branch: s.task?.branch ?? s.branch ?? name, made: true, here: true }],
+      running: [...new Set((s.running ?? []).map((r) => r.command))] })
+  }
+
+  async deleteCard(name: string, force: boolean, onLine: (l: StreamLine) => void) {
+    const check = await this.deleteCheck(name)
+    if (check.pending && !force) {
+      onLine({ type: 'flow', event: 'unpushed', pending: check.pending })
+      throw new Error(`its worktree has ${check.pending}; delete it anyway to lose that work`)
+    }
+    const steps = ['Removing the stack', 'Removing the worktree', 'Removing the card']
+    for (const [i, label] of steps.entries()) {
+      onLine({ type: 'flow', event: 'progress', command: 'delete', step: i + 1, of: steps.length, label, steps, state: 'running' })
+      await sleep(400 / this.speed)
+    }
+    this.cards.delete(name)
+    this.inboxDemo.forget(name)
+    onLine({ type: 'flow', event: 'deleted', deleted: { deleted: name, also: [], removed: [], kept: [], browser: [], records: [], freed: 0 } })
   }
 
   async reviewsWaiting(_repos: string[]) {

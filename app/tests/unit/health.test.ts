@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { areaStatus, counted, health, machineFacts, need, phrase, remoteChecks, summary } from '@shared/health'
 import type { MachineEntry } from '@shared/machines'
+import { describe as describeCheck } from '@shared/checks'
 import type { DoctorItem } from '@shared/types'
 
 const GB = 2 ** 30
@@ -16,6 +17,22 @@ describe("a machine's checks in one vocabulary", () => {
     expect(need(d('signin.claude', 'ok', { signin: ending() }))).toBe('look')
     expect(need(d('signin.claude', 'ok'))).toBeNull()
     expect(need(d('signin.codex', 'ok', { signin: { state: 'expired' } }))).toBe('fix')
+    // Flow's links hold This Mac back in placement (every required check not ok does), so they are to fix here too.
+    expect(need(d('install.link', 'warn'))).toBe('fix')
+    expect(need(d('install.skills.codex', 'warn'))).toBe('fix')
+    expect(need(d('install.link', 'ok'))).toBeNull()
+  })
+
+  it('This Mac with Flow linked to another copy: to fix, in words that say which flow Terminal finds', () => {
+    const terminal = '/Users/tester/flow-old/bin/flow'
+    const doctor = [d('tool.git', 'ok'), d('install.link', 'warn', { area: 'install', terminal }),
+      d('install.skills.claude', 'warn', { area: 'install', elsewhere: 30 })]
+    expect(summary(doctor)).toEqual({ words: '2 to fix before Flow can work here', tone: 'failed' })
+    expect(health(doctor).problems.map((x) => describeCheck(x))).toEqual([
+      { title: 'Flow in Terminal', text: 'Terminal runs another flow, not the one the app came with.', detail: 'It finds ~/flow-old/bin/flow.', group: 'Flow', own: true },
+      { title: 'Flow in Claude Code', text: 'Connected to another copy of Flow.', group: 'Flow', own: true }])
+    // Nothing in Terminal at all: as before.
+    expect(describeCheck(d('install.link', 'warn', { terminal: null })).text).toBe('Not set up yet.')
   })
 
   it("one check's phrase is short and in sentence case", () => {

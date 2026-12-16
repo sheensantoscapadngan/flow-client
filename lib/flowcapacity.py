@@ -9,7 +9,8 @@ The report:
   slots        per repository with a stack profile: {repo, in_use, total, per_slot_memory_estimate, estimate_from}
   running      the stages running now across tasks: {task, stage, command, heavy}
   repos        each configured repository: {repo, present, stack_data: fresh | stale | missing | null}
-  doctor       {ok, failing: [ids]}: the required doctor items that are not ok
+  doctor       {ok, failing: [ids], terminal?}: the required doctor items that are not ok; `terminal` the `flow` a
+               terminal finds when Flow isn't linked into it (null when none)
   headroom     0-100; `reason` says what limits it most, `headroom_parts` the numbers below
 
 Headroom. A new card needs room for one more slot, so the slot it would need (the largest per-slot estimate here,
@@ -329,7 +330,10 @@ def doctor(ctx):
     failing = [i["id"] for i in items if i.get("required") and i["level"] != "ok"]
     # Sign-ins that end soon or have ended (lib/flowsignin.py), by tool: the app's banner covers every machine.
     signins = {i["id"].split(".", 1)[1]: i["signin"] for i in items if i.get("signin") and str(i.get("id")).startswith("signin.")}
-    return dict({"ok": not failing, "failing": failing}, **({"signins": signins} if signins else {}))
+    # Which `flow` a terminal finds when Flow isn't linked into it, so the app can say so in plain words.
+    link = next((i for i in items if i.get("id") == "install.link" and i["level"] != "ok"), None)
+    terminal = {"terminal": link.get("terminal")} if link and "terminal" in link else {}
+    return dict({"ok": not failing, "failing": failing}, **dict(terminal, **({"signins": signins} if signins else {})))
 
 
 def headroom(mem, cpus, load, slot_rows, busy, box=None):

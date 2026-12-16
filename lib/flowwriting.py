@@ -1,13 +1,16 @@
 """Flow's writing check (skills/writing-rules.md): a cheap count of what the writing rules can count, with no
 dependencies and no model.
 
-It flags five things: a sentence that is too long, passive voice (a heuristic), a vague word from the rules' list,
-code or an engine id in prose (`A1`, `test:T1`, `Q1:`, or backticks in text the app shows as plain text), and one
-thing called by two names from the rules' glossary. Flow gives a writer one revision pass with what it flags. A
-second miss is a note, never a stop, so a false alarm costs one short pass and nothing more.
+It flags six things: a sentence that is too long, passive voice (a heuristic), a vague word from the rules' list,
+code or an engine id in prose (`A1`, `test:T1`, `Q1:`, or backticks in text the app shows as plain text), one
+thing called by two names from the rules' glossary, and a behaviour that is not a sentence (`label`: it opens with a
+short label and a colon, "Invite dialog, member: ...", or it is mostly a message quoted from the screen). Flow gives
+a writer one revision pass with what it flags. A second miss is a note, never a stop, so a false alarm costs one
+short pass and nothing more.
 
 Markdown keeps its code spans and code blocks, which are not prose. A JSON block's plain-text fields (a behaviour's
-statement, a title, a reason) are checked as plain text, where a backtick shows as a backtick.
+statement, a title, a reason) are checked as plain text, where a backtick shows as a backtick, and its behaviours (a
+`statement`, an existing-users `situation`, a plan criterion's `text`) are checked as behaviours too.
 
     python3 lib/flowwriting.py FILE...          what it flags, with counts
     python3 lib/flowwriting.py --json FILE...   the same as JSON
@@ -20,7 +23,7 @@ from pathlib import Path
 RULES = Path(__file__).resolve().parent.parent / "skills" / "writing-rules.md"
 STEP_WORDS = 20
 DESCRIPTION_WORDS = 25
-KINDS = ("long", "passive", "vague", "leak", "two-names")
+KINDS = ("long", "passive", "vague", "leak", "two-names", "label")
 # Fields of Flow's JSON that the app shows as plain text, without code formatting.
 PLAIN_KEYS = {"statement", "title", "text", "summary", "why", "caption", "label", "before", "after", "question",
               "answer", "chosen", "reason", "failure_scenario", "reach_why", "impact_why", "story", "subtitle",
@@ -32,6 +35,12 @@ ENGINE_ID = re.compile(
     r"|(?:A|R|U|J|T|X|G|FS|FW|FC|DC|XR-|PLAN-|BUG-|SEC-|ROB-|IMP-|UX-|WRT-|INT-|CNV-|CON-|SIM-|QUA-|MNT-|GATE-)\d+"
     r"|Q\d+:)(?![\w-])")
 NOT_IDS = {"S3", "R2"}
+# A behaviour is one sentence: who does what, and what happens. These are not: a title that opens with a label of a
+# few words and a colon ("Invite dialog v2, member: ..."), and one that is mostly a message quoted from the screen.
+BEHAVIOUR_KEYS = ("statement", "situation")
+LABEL_WORDS = 6
+LABEL = re.compile(r"^\s*([^:\n]+?):\s+\S")
+QUOTED = re.compile(r"\"[^\"\n]+\"|“[^”\n]+”")
 PASSIVE_AUX = r"(?:am|is|are|was|were|be|been|being|gets|get|got|gotten)"
 IRREGULAR = {"built", "sent", "shown", "given", "taken", "made", "kept", "left", "found", "written", "seen", "known",
              "held", "told", "thrown", "broken", "chosen", "drawn", "hidden", "stolen", "sold", "bought", "caught",
@@ -187,6 +196,42 @@ def two_names(text, gloss):
     return flags
 
 
+def behaviour_texts(data):
+    """Every behaviour in Flow's JSON, at any depth: a walkthrough row's `statement` or `situation`, and each plan
+    criterion's `text`."""
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if isinstance(v, str) and k in BEHAVIOUR_KEYS:
+                yield v
+            elif k == "acceptance_criteria" and isinstance(v, list):
+                yield from (c["text"] for c in v if isinstance(c, dict) and isinstance(c.get("text"), str))
+            elif isinstance(v, (dict, list)):
+                yield from behaviour_texts(v)
+    elif isinstance(data, list):
+        for v in data:
+            yield from behaviour_texts(v)
+
+
+def lint_behaviours(texts):
+    """A `label` flag for each behaviour that is not a sentence about who does what: one that opens with a short
+    label and a colon, or one that is mostly a quoted message."""
+    flags = []
+    for raw in [texts] if isinstance(texts, str) else texts:
+        text = " ".join(str(raw or "").split())
+        m = LABEL.match(text)
+        if m and len(words(m.group(1))) <= LABEL_WORDS:
+            flags.append({"kind": "label", "text": clip(text),
+                          "note": "“%s:” reads as a label: write one sentence saying who does what and what happens, "
+                                  "and keep the screen or role in it as words" % m.group(1)})
+            continue
+        quoted = sum(len(q) for q in QUOTED.findall(text))
+        if text and quoted >= 0.6 * len(text):
+            flags.append({"kind": "label", "text": clip(text),
+                          "note": "a quoted message is not a behaviour: say who meets it and what happens; the "
+                                  "message goes in the criterion's copy or the row's before and after"})
+    return flags
+
+
 def lint_units(units, plain=False, rules=None):
     vague, gloss = vague_words(rules), glossary(rules)
     flags = []
@@ -206,6 +251,7 @@ def lint_markdown(text, rules=None):
         except ValueError:
             continue
         flags += lint_units([(s, DESCRIPTION_WORDS) for s in json_strings(data)], plain=True, rules=rules)
+        flags += lint_behaviours(behaviour_texts(data))
     return flags
 
 
@@ -216,7 +262,7 @@ def lint_plain(texts, rules=None):
 
 
 def lint_json(data, keys=None, rules=None):
-    return lint_plain(list(json_strings(data, keys)), rules=rules)
+    return lint_plain(list(json_strings(data, keys)), rules=rules) + lint_behaviours(behaviour_texts(data))
 
 
 def lint_file(path, rules=None):

@@ -2,7 +2,7 @@ import type { ReadSeen } from '../shared/readmarks'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, protocol, session, shell } from 'electron'
 import { execFile } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { onHosts } from '../shared/tickets'
 import { isGithubUrl } from '../shared/review'
 import { partitionFor } from '../shared/browser'
@@ -21,7 +21,7 @@ import { CatchUp } from './catchup'
 import { IMAGE_TYPES, MAX_IMAGE, offlineSource, type ChatOp, type DataSource, type SessionKind, type Upload } from './datasource'
 import { FixtureSource } from './fixtures'
 import { flowRun, loginEnv, type RunResult } from './flow'
-import { cachedFlight, DOCTOR_MAX_AGE, forgetDoctor, localDoctor } from './doctor'
+import { cachedFlight, checkEnv, DOCTOR_MAX_AGE, forgetDoctor, localDoctor } from './doctor'
 import { resolveEngine, shouldLink, terminalCheckout, type Engine } from './engine'
 import { filesToWatch, watchForUpdate } from './updated'
 import { AutoUpdate, developerIdSigned, FakeUpdater, updatesOff, type Updater } from './autoupdate'
@@ -106,9 +106,10 @@ function getEngine(): Engine | null {
     engine = null
     engineError = String((e as Error).message ?? e)
   }
-  // Flow isn't in Terminal yet, or is linked to an earlier build's copy: link this one (install.sh is safe to rerun),
-  // then check the Mac again so a review or run is not held back by the old answer.
-  if (engine?.origin === 'bundled' && shouldLink(engineBase(), home(), basename(engine.root)))
+  // Flow isn't in Terminal yet, or is linked to another copy than this one (an earlier build's, say) that is not the
+  // person's own checkout: link this one (install.sh is safe to rerun), then check the Mac again so a review or run is
+  // not held back by the old answer. flow home sees the new links by itself (flowapi.install_stamp).
+  if (engine?.origin === 'bundled' && shouldLink(home(), engine.root))
     execFile('/bin/sh', [join(engine.root, 'install.sh')], () => forgetDoctor())
   return engine
 }
@@ -619,6 +620,16 @@ app.whenReady().then(() => {
   ipcMain.handle('card-done', (e, id: string, name: string, force: boolean) =>
     streamed(e.sender, id, async (onLine) => ((await (await ending()).markDone(name, force === true, onLine)), {})))
   ipcMain.handle('card-reopen', async (_e, name: string) => result(async () => (await ending()).reopen(name)))
+  // Deleting a card (design.md section 23): what it removes, for the confirm (null from an engine without the route),
+  // then the delete itself, only once the person confirmed.
+  ipcMain.handle('card-delete-check', async (_e, name: string) => result(async () => (await ds()).deleteCheck?.(name) ?? null))
+  ipcMain.handle('card-delete', (e, id: string, name: string, force: boolean) =>
+    streamed(e.sender, id, async (onLine) => {
+      const d = await ds()
+      if (!d.deleteCard) throw new Error("This Flow can't delete cards yet. Update Flow.")
+      await d.deleteCard(name, force === true, onLine)
+      return {}
+    }))
   ipcMain.handle('done-browser', async (_e, name: string, stack: string, slot: number) =>
     result(async () => (await ds()).doneBrowser?.(name, String(stack), Number(slot))))
   // The browser pane's profile of a slot a done card gave back: its sign-ins and storage go with the slot's data.
@@ -864,7 +875,8 @@ app.whenReady().then(() => {
     let text: string
     if (demo()) text = readFileSync(join(app.getAppPath(), 'fixtures', 'support', 'diagnostics.txt'), 'utf8')
     else {
-      const r = await flowRun((await supportEngine()).flow, ['support-bundle', '--summary', ...supportArgs()])
+      // Its doctor checks This Mac as This Mac's page does (checkEnv).
+      const r = await flowRun((await supportEngine()).flow, ['support-bundle', '--summary', ...supportArgs()], undefined, await checkEnv())
       if (r.code !== 0) throw supportFailed(r)
       text = r.stdout
     }
@@ -884,7 +896,7 @@ app.whenReady().then(() => {
       copyFileSync(join(fixtures, 'flow-logs.zip'), pick.filePath)
       saved = { ...parseSupportSaved(readFileSync(join(fixtures, 'saved.json'), 'utf8')), path: pick.filePath }
     } else {
-      const r = await flowRun((await supportEngine()).flow, ['support-bundle', '--out', pick.filePath, '--json', ...supportArgs()])
+      const r = await flowRun((await supportEngine()).flow, ['support-bundle', '--out', pick.filePath, '--json', ...supportArgs()], undefined, await checkEnv())
       if (r.code !== 0) throw supportFailed(r)
       saved = parseSupportSaved(r.stdout)
     }

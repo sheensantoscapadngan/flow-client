@@ -361,6 +361,16 @@ def card_test():
     review = {"kind": "review", "ticket": "PR #9", "review": {"pr": {"number": 9, "title": "Fix the logo"}}}
     check(flowtickets.card_title(review) == "Fix the logo" and flowtickets.card_title(dict(review, title="Mine")) == "Mine",
           "a review card is named by its PR's title, not \"PR #9\", unless it was given one")
+    link = "https://tracker.example.com/acme/issue/ABC-123/close-the-remaining-gaps"
+    named = [flowtickets.card_title({"ticket": u}) for u in (
+        link, "https://tracker.example.com/browse/ABC-123", "https://github.com/acme/app/issues/42", "ABC-123")]
+    check(named == ["Close the remaining gaps (ABC-123)", "ABC-123", "acme/app#42", None],
+          "a ticket link that was not read titles its card from the link's last part, never the whole URL (%r)" % named)
+    check(flowtickets.card_title({"ticket": link, "ticket_info": {"title": "Close every gap"}}) == "Close every gap"
+          and flowtickets.card_title({"request": link}) == "Close the remaining gaps (ABC-123)"
+          and flowtickets.card_title({"request": "Fix %s today" % link}).startswith("Fix"),
+          "the ticket's own title wins when it was read; notes that are only a link read the same way, other notes "
+          "as they were")
     check(API.command_env().get("PYTHONUNBUFFERED") == "1",
           "what the app starts writes its log as it runs, so `.app-logs` shows a review in progress")
 

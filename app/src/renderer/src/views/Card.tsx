@@ -53,6 +53,7 @@ import { MoreMenu } from '../ui/menu'
 import { CardSkeleton, RepoBranch, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
 import { CardEnd, cardEnded, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
+import { useDeleteCard } from '../components/DeleteCard'
 import { EditableHeading } from '../ui/editable-title'
 import { useAction, type Toast } from '../starting'
 import { MachineLabel, runsOn } from '../components/Machines'
@@ -158,11 +159,13 @@ const sessionFor = (s: TaskStatus) => chatSession(s)
 
 let nonce = 1
 
-export function Card({ nav, onBack, onMerged, toast }: {
+export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   nav: CardNav
   onBack: () => void
   /** Merged and cleaned up: the change leaves the board, and the board says so. */
   onMerged?: (pr: string | null) => void
+  /** Deleted from its ⋯ (`flow delete`): the page leaves it for the board. */
+  onDeleted?: () => void
   toast: Toast
 }) {
   const name = nav.name
@@ -182,6 +185,8 @@ export function Card({ nav, onBack, onMerged, toast }: {
   const { act: run, busy: acting, starting } = useAction(name, s, s ? [s.phase, ...(s.needs_you ?? []).map((n) => n.code)].join('|') : '', refresh, toast)
   usePrRefresh(name, Boolean(s?.pr?.url), s?.phase)
   const markDone = useMarkDone(s, refresh, toast)
+  // Delete card… at any stage until it has ended (design.md section 23).
+  const deleting = useDeleteCard(name, 'build', !s || cardEnded(s), onDeleted ?? onBack, toast)
   // The card's record (design.md section 19): its header line, its Decisions and Evidence, the chips in Behaviour.
   const openRef = useRef<OpenView>(() => {})
   const openView = useCallback<OpenView>((v, id) => openRef.current(v, id), [])
@@ -478,11 +483,13 @@ export function Card({ nav, onBack, onMerged, toast }: {
           ...(ended ? [] : [{ label: 'Rename', onSelect: () => setRenaming(true), testid: 'menu-rename' }]),
           ...(s.plan?.exists || ticket ? [{ label: 'Read the plan', onSelect: () => setReadPlan(true), testid: 'read-plan' }] : []),
           ...(ended ? [] : [{ label: 'View changes', onSelect: () => setChanges(true), testid: 'view-changes' }]),
-          ...(markDone.item ? [markDone.item] : [])
+          ...(markDone.item ? [markDone.item] : []),
+          ...(deleting.item ? [deleting.item] : [])
         ]} />
       </PageHeader>
       {stale && <Banner className="mb-3" testid="card-offline">{offlineLine(error, 'change')}</Banner>}
       {markDone.dialog}
+      {deleting.dialog}
       <div className={chat ? 'mx-auto w-full max-w-[880px] shrink-0 px-6' : undefined}>
       <header className="card-head mb-3 flex min-w-0 flex-col gap-2 pt-1">
         {ended ? <h1 className="m-0 text-[20px] leading-[1.3] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]" data-testid="change-title">{title}</h1> : (

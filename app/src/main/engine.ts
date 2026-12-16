@@ -153,17 +153,58 @@ export function terminalCheckout(home: string, engineRoot: string): string | nul
 }
 
 /**
- * Whether the app should run install.sh by itself: ~/bin/flow is missing (a new Mac, where setup may not have reached
- * its link step: reviews and runs need Flow in Terminal and its skills in Claude Code and Codex), or points into an
- * older copy of the app's engine. Anything else on ~/bin/flow (a developer's checkout, a file) is left alone.
+ * Whether the app should run install.sh by itself, so Terminal, Claude Code and Codex use the engine at `engineRoot`
+ * (reviews and runs need Flow in Terminal and its skills in both): ~/bin/flow is missing (a new Mac, where setup may
+ * not have reached its link step), is a link that leads nowhere (the copy it pointed into is gone), or links into any
+ * other copy of Flow that is not a git checkout (an older copy of the app's engine, another app's, one Set up sent here
+ * from another Mac), or it is this engine's but a skill of it is missing or linked to another copy. A git checkout on
+ * ~/bin/flow is the person's own (terminalCheckout) and a file that is not a link is theirs too: both are left alone.
  */
-export function shouldLink(base: string, home: string, current: string): boolean {
+export function shouldLink(home: string, engineRoot: string): boolean {
+  const link = join(home, 'bin', 'flow')
   try {
-    lstatSync(join(home, 'bin', 'flow'))
+    if (!lstatSync(link).isSymbolicLink()) return false
   } catch {
     return true
   }
-  return linkedToOldEngine(base, home, current)
+  let root: string
+  try {
+    root = dirname(dirname(realpathSync(link)))
+  } catch {
+    return true
+  }
+  let engine: string
+  try {
+    engine = realpathSync(engineRoot)
+  } catch {
+    return false
+  }
+  if (root !== engine) return !existsSync(join(root, '.git'))
+  return skillsElsewhere(home, engine)
+}
+
+/** Whether a skill of the engine at `root` is missing from Claude Code's or Codex's skills, or is a link to another
+ * copy. A folder that is not a link is the person's own; install.sh leaves it, and so does this. */
+function skillsElsewhere(home: string, root: string): boolean {
+  let skills: string[]
+  try {
+    skills = readdirSync(join(root, 'skills'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
+  } catch {
+    return false
+  }
+  return ['.claude', '.codex'].some((tool) => skills.some((name) => {
+    const at = join(home, tool, 'skills', name)
+    try {
+      if (!lstatSync(at).isSymbolicLink()) return false
+    } catch {
+      return true
+    }
+    try {
+      return realpathSync(at) !== join(root, 'skills', name)
+    } catch {
+      return true
+    }
+  }))
 }
 
 /** Whether ~/bin/flow points into an older copy of the app's engine (so install.sh should move it to this one). */

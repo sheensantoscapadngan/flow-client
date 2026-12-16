@@ -284,6 +284,10 @@ def scrubber_test():
     for raw, want in cases:
         got = s(raw)
         check(got == want, "%r -> %r (got %r)" % (raw[:50], want, got))
+    words = flowsupport.Scrubber(names={"skills": "repo-2", "acme/skills": "repo-2"})
+    check(words("install.skills.claude warn: 30 skills not linked; acme/skills")
+          == "install.skills.claude warn: 30 skills not linked; repo-2",
+          "a repository named like one of Flow's own words leaves Flow's check lines readable")
     data = s.data({"error": "ghp_" + "z9" * 18, "secret-card": ["/Users/jane/x"]})
     check(data == {"error": "<token>", "card-1": ["~/x"]} or data == {"error": "<token>", "card-1": ["<path>"]},
           "data(): every string, keys too (%s)" % data)

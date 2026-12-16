@@ -3,7 +3,7 @@
 // no DOM: unit-tested.
 import { isDone } from './done'
 import { flowProblem, machineAction, machineState, type MachineEntry } from './machines'
-import { need } from './health'
+import { linkBroken, need } from './health'
 import { active } from './progress'
 import type { DoctorItem, TaskSummary } from './types'
 import { THIS_MACHINE } from './platform'
@@ -83,7 +83,7 @@ export function remoteStatus(m: MachineEntry): MachineStatus {
 export function localStatus(doctor: readonly Pick<DoctorItem, 'level' | 'required' | 'id' | 'signin'>[], setupDone: boolean, entry?: MachineEntry): MachineStatus {
   if (!setupDone) return { words: 'Needs setup', tone: 'needs', attention: true }
   if (!doctor.length) return entry ? remoteStatus({ ...entry, this: true }) : { words: 'Not checked', tone: 'neutral', attention: false }
-  const fails = doctor.filter((d) => d.level === 'fail')
+  const fails = doctor.filter((d) => d.level === 'fail' || linkBroken(d))
   if (fails.length) return { words: `${fails.length} to fix`, tone: 'failed', attention: fails.some((d) => d.required !== false) }
   const looks = doctor.filter((d) => need(d) === 'look').length
   return looks ? { words: `${looks} to look at`, tone: 'needs', attention: false } : READY

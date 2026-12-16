@@ -383,7 +383,8 @@ End the part with its JSON block (see "Who reads it"), after the code list:
   changed one, `{"request", "response", "errors"}` as they were.
 - `existing_users` and `outputs`: the rows of those subsections (ids U1 and O1 on); `sample` is the output as
   it appears. An existing-users row's `situation`, `before` and `after` are worded as the table says: who
-  meets it and what they get, with no route, field name or status code.
+  meets it and what they get, with no route, field name or status code. The `situation` is a sentence's
+  subject ("A member with no invites"), never a label and a colon ("Invite dialog v2, member:").
 - `criteria` on every existing-users row, as on Feel's rows: the plan criteria whose behaviour that person
   meets (the criterion the change keeps or changes for them), or, when what they meet is a rule of the Rules
   part rather than a criterion (a server rule an API caller still meets), that rule's id (`R1`). Flow files
@@ -439,7 +440,8 @@ is the one table of what each input got before and gets now: link to it rather t
    Rules.
 
 End the part with its JSON block, after the code list: one journey per numbered subsection (the
-behaviour it answers, before and after, in a sentence each), and one design choice per Decisions row:
+behaviour it answers, before and after, in a sentence each; the `statement` says who does what and
+what happens, with no label and colon in front), and one design choice per Decisions row:
 
 ```json
 {"part": "flows", "journeys": [{"id": "J1", "title": "Waiting on a CA: before and after", "statement": "A certificate waiting on a slow CA steps aside and is checked again later.", "before": "The job held a worker until the CA answered.", "after": "The job re-queues itself and frees the worker.", "criteria": ["A1"]}], "decisions": [{"id": "DC1", "choice": "Re-queue with a delay", "instead_of": "Polling inside the job", "why": "frees the worker for other certificates", "precedent": "the renewal job does the same", "about": ["J1"], "code": ["src/jobs/issue.ts:88-104"], "precedent_code": ["src/jobs/renew.ts:41-52"]}]}
@@ -500,6 +502,10 @@ This holds for the rule's `statement`, `before` and `after`, and for server rule
 rule's `after` is what a person sees or gets ("members see the button disabled and why", "a larger
 list is refused with \"Too many members to export\""), not a status code: routes, field names,
 status codes and error bodies belong to the Contract section, which the Contracts subsection points to.
+The app lists a rule's `statement` as a behaviour of its own, so write it as one sentence by the writing
+rules' Behaviours section: never a screen, version or role and a colon in front ("Invite dialog v2,
+member: no Invite link"), and never a message from the screen alone. Write "A member on the Invite
+dialog sees no Invite link", and put the message in `after`.
 
 End the part with its JSON block, after the code list:
 

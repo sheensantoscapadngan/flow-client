@@ -154,6 +154,11 @@ does.
   carries on after a crash. Flow runs it by itself once every PR of the card is merged or closed.
 - `flow reopen [task] [--later] [--json]`: takes a card that isn't merged out of Done and remakes its worktrees.
   With `--later`, they are remade when work starts on it.
+- `flow delete [task] [--check] [--force] [--yes] [--json]`: deletes a card from this machine at any stage. It tears
+  the app's stack down, removes each worktree Flow made and its local branch, takes the card's record out of the
+  repository's store, and removes its task folder with its chats. Nothing on GitHub changes: no PR is closed and no
+  remote branch is deleted. Uncommitted or unpushed work refuses it unless `--force` is given. `--check` only says what
+  would go and what would be lost. It asks first, or takes `--yes`, and refuses while a flow command runs for the card.
 - `flow decide <key> <decision>`: records a decision on one finding without a session. On your own change
   `fix`, `drop`, `note`, or `defer` (a point in `discuss-notes.md`; a `fix` stays pending until `flow discuss`
   makes it); on a review `comment`, `drop`, or `ask` (a decision in `triage-notes.md`). `--reason` / `--note`,

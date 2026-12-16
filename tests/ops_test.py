@@ -1034,8 +1034,107 @@ def signin_words_test():
           "`claude auth status`'s loginExpiresAt: ends soon inside Claude's ten days, nothing before, ended after")
 
 
+def install_check_test():
+    print("== doctor: which flow the terminal finds, from the app's copy and from a checkout")
+    import flowcapacity
+    base = TMP / "install-check"
+    home = base / "home"
+
+    def copy(path, git=False, bundled=False):
+        for name in ("acme-review", "acme-plan"):
+            (path / "skills" / name).mkdir(parents=True)
+        write(path / "bin" / "flow", "#!/bin/sh\n").chmod(0o755)
+        write(path / "install.sh", "#!/bin/sh\n")
+        if git:
+            (path / ".git").mkdir()
+        if bundled:
+            write(path / ".bundled", json.dumps({"commit": "a" * 40}))
+        return path
+
+    def link(target, skills_from=None):
+        for d in (home / "bin", home / ".claude" / "skills", home / ".codex" / "skills"):
+            shutil.rmtree(str(d), ignore_errors=True)
+            d.mkdir(parents=True)
+        if target:
+            os.symlink(str(target / "bin" / "flow"), str(home / "bin" / "flow"))
+        for dest in (home / ".claude" / "skills", home / ".codex" / "skills"):
+            for s in (skills_from / "skills").iterdir() if skills_from else ():
+                os.symlink(str(s), str(dest / s.name))
+
+    app = copy(base / "engine" / ("a" * 40), bundled=True)
+    older = copy(base / "engine" / ("b" * 40), bundled=True)
+    checkout = copy(base / "src" / "flow", git=True)
+    other = copy(base / "src" / "other", git=True)
+
+    def doctor(root):
+        saved = (sys.argv[0], Path.home, os.environ.get("FLOW_USER_PATH"))
+        sys.argv[0] = str(root / "bin" / "flow")
+        Path.home = classmethod(lambda cls: home)
+        os.environ["FLOW_USER_PATH"] = str(home / "bin")
+        try:
+            r = flowops.Report()
+            flowops.check_install(r, ctx(TMP / "cfg", root=root))
+        finally:
+            sys.argv[0], Path.home = saved[0], saved[1]
+            os.environ.pop("FLOW_USER_PATH") if saved[2] is None else os.environ.update(FLOW_USER_PATH=saved[2])
+        items = {i["id"]: i for i in r.items}
+        # What placement reads from it (flowcapacity.doctor), from the same items.
+        real = flowops.doctor
+        flowops.doctor = lambda c, fetch=True: r
+        try:
+            placed = flowcapacity.doctor(ctx(TMP / "cfg", root=root))
+        finally:
+            flowops.doctor = real
+        return items, placed
+
+    link(app, app)
+    items, placed = doctor(app)
+    check(items["install.link"]["level"] == "ok" and placed == {"ok": True, "failing": []},
+          "linked to the app's own copy: Flow is in the terminal, and nothing holds work back")
+    link(checkout, checkout)
+    items, placed = doctor(app)
+    check(items["install.link"]["level"] == "ok" and "your own copy of Flow at %s" % checkout.resolve()
+          in items["install.link"]["message"] and items["install.skills.claude"]["level"] == "ok"
+          and placed["ok"] and "terminal" not in placed,
+          "a git checkout of Flow on ~/bin/flow, its skills linked: the person's own copy, fine for the app and for "
+          "placement alike (%r)" % items["install.link"]["message"])
+    link(checkout, None)
+    items, placed = doctor(app)
+    skills = items["install.skills.codex"]
+    check(skills["level"] == "warn" and skills["action"]["argv"] == [str(checkout.resolve() / "install.sh")]
+          and skills["elsewhere"] == 0 and "install.skills.codex" in placed["failing"],
+          "that checkout's skills not linked: a problem for both, fixed by the checkout's own install.sh")
+    link(older, older)
+    items, placed = doctor(app)
+    item = items["install.link"]
+    check(item["level"] == "warn" and item["terminal"] == str((older / "bin" / "flow").resolve())
+          and item["action"]["argv"] == [str(app / "install.sh")] and items["install.skills.claude"]["elsewhere"] == 2
+          and placed == {"ok": False, "failing": ["install.link", "install.skills.claude", "install.skills.codex"],
+                         "terminal": item["terminal"]},
+          "linked to an earlier copy of the app's Flow: a problem for both, naming the flow the terminal finds, and "
+          "the app's own install.sh fixes it (%r)" % placed)
+    link(None)
+    items, placed = doctor(app)
+    check(items["install.link"]["level"] == "warn" and items["install.link"]["terminal"] is None
+          and placed["terminal"] is None and items["install.skills.claude"]["elsewhere"] == 0,
+          "no flow in the terminal at all: said as none, not as another copy")
+    link(other, other)
+    items, _ = doctor(checkout)
+    check(items["install.link"]["level"] == "warn" and "not this checkout" in items["install.link"]["message"],
+          "a checkout run by its path, with another checkout in the terminal, still says so: only the app's copy "
+          "leaves the person's own alone")
+    os.environ["FLOW_APP_ENGINE"] = str(checkout)
+    try:
+        items, _ = doctor(checkout)
+    finally:
+        del os.environ["FLOW_APP_ENGINE"]
+    check(items["install.link"]["level"] == "ok" and "your own copy of Flow at %s" % other.resolve()
+          in items["install.link"]["message"],
+          "a checkout the app runs in development (FLOW_APP_ENGINE) counts as the app's copy")
+
+
 try:
-    for t in (signin_words_test, doctor_data_test, docker_runtime_test, setup_script_test, git_identity_test, doctor_test, exposure_test, browser_check_test, test_video_check_test, backup_test, connections_check_test, plan_test, sync_test, update_test, session_test):
+    for t in (install_check_test, signin_words_test, doctor_data_test, docker_runtime_test, setup_script_test, git_identity_test, doctor_test, exposure_test, browser_check_test, test_video_check_test, backup_test, connections_check_test, plan_test, sync_test, update_test, session_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

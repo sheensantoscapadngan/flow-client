@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canReopen, endOffer, endWords, isDone, prsClosed, progressOf, stepWords, toDone, toMerge } from '../../src/shared/done'
+import { canReopen, deleteWords, endOffer, endWords, isDone, prsClosed, progressOf, stepWords, toDeleteCheck, toDone, toMerge } from '../../src/shared/done'
 import { summarize } from '../../src/shared/logic'
 import { BUILD_STAGES, columnOf } from '../../src/shared/stages'
 import type { PrRef, TaskStatus } from '../../src/shared/types'
@@ -87,5 +87,34 @@ describe("a card's end", () => {
     const stopped = { ...s, needs_you: [{ code: 'x', title: 'X', blocks: true }] } as unknown as TaskStatus
     expect(summarize(stopped)!.needsYou).toBe(0)
     expect(summarize({ ...stopped, pr: { ...s.pr, state: 'open' }, done: null } as unknown as TaskStatus)!.needsYou).toBe(1)
+  })
+})
+
+describe('deleting a card', () => {
+  const planning = { task: 'abc-1', kind: 'build', pending: null, prs: [], kept: [], running: [], also: [],
+    repos: [{ name: 'app', worktree: '~/src/acme-app-worktrees/abc-1', branch: 'abc-1', made: true, here: true }] }
+
+  it('reads what flow delete --check says, keeping only what it knows', () => {
+    expect(toDeleteCheck(planning)).toEqual({ kind: 'build', worktrees: [{ worktree: '~/src/acme-app-worktrees/abc-1', branch: 'abc-1' }],
+      kept: [], pending: null, prs: [], running: [] })
+    expect(toDeleteCheck(null)).toEqual({ kind: 'build', worktrees: [], kept: [], pending: null, prs: [], running: [] })
+    // A checkout Flow didn't make is not one of the worktrees that go.
+    expect(toDeleteCheck({ ...planning, kind: 'review', repos: [{ worktree: '/x', made: false }, { name: 'y' }], kept: ['/x', 7] }))
+      .toMatchObject({ kind: 'review', worktrees: [], kept: ['/x'] })
+  })
+
+  it('says what goes, that GitHub stays as it is, and what would be lost', () => {
+    const w = deleteWords(toDeleteCheck(planning))
+    expect(w.goes).toBe('Deletes the card, its chats and its record on this machine, its worktree and the local branch abc-1, and its app’s stack and data.')
+    expect(w.stays).toBe('Nothing changes on GitHub: any branch you pushed stays there.')
+    expect(w.running).toBeNull()
+    expect(w.lost).toBeNull()
+    const busy = deleteWords(toDeleteCheck({ ...planning, pending: '2 commits not pushed', prs: ['https://github.com/acme/app/pull/4'], running: ['run'] }))
+    expect(busy.stays).toBe('Nothing changes on GitHub: its PR stays open, and any branch you pushed stays there.')
+    expect(busy.running).toBe('Flow is working on it (flow run); deleting stops that first.')
+    expect(busy.lost).toBe('Its worktree has 2 commits not pushed. Deleting loses that work for good.')
+    const review = deleteWords(toDeleteCheck({ ...planning, kind: 'review', prs: ['https://github.com/acme/app/pull/7'], kept: ['/src/app'] }))
+    expect(review.goes).toMatch(/^Deletes the review, /)
+    expect(review.stays).toBe('Nothing changes on GitHub: the PR stays open and comes back to Review as waiting. Your own checkout stays as it is: /src/app.')
   })
 })

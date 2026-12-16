@@ -252,7 +252,8 @@ def cli_test():
           "flow capacity --json gives every part of the report")
     check(data.get("containers") == {"runtime": "Docker Engine", "running": True, "memory_total": 8 * GiB}
           and {s["repo"] for s in data.get("slots", [])} == {"app", "web"} and isinstance(data.get("headroom"), int)
-          and set(data.get("doctor") or {}) == {"ok", "failing"} and isinstance(data["doctor"]["failing"], list)
+          and {"ok", "failing"} <= set(data.get("doctor") or {}) <= {"ok", "failing", "terminal"}
+          and isinstance(data["doctor"]["failing"], list)
           and all(isinstance(i, str) for i in data["doctor"]["failing"]),
           "it reads this machine's containers, stacks and doctor")
     check(data.get("cpu_percent") is None or 0 <= data["cpu_percent"] <= 100, "it says how busy the processors are")

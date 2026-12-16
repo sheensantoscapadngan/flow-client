@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { GITHUB_DEVICE, isGreen, parseLogin, setupState, SIGN_IN_STATUS, signedIn, stripAnsi, type SetupLine, type SetupProbe, type SetupState, type SetupStepId } from '../shared/setup'
+import { GITHUB_DEVICE, isGreen, normalize, parseLogin, setupState, SIGN_IN_STATUS, signedIn, stripAnsi, type SetupLine, type SetupProbe, type SetupState, type SetupStepId } from '../shared/setup'
 import type { DoctorAction, DoctorItem } from '../shared/types'
 import { terminalCheckout } from './engine'
 import { installedBins, loginEnv } from './flow'
@@ -227,10 +227,12 @@ export class SetupRunner {
         return this.installAll(todo, emit, log)
       }
       case 'link': {
-        // A developer's own checkout on ~/bin/flow stays; the step is done without touching it.
-        if (p.terminalCheckout) return { ok: true }
+        // A developer's own checkout on ~/bin/flow stays: with it linked as doctor wants, the step is done without
+        // touching it; else doctor's own fix runs (that checkout's install.sh).
+        const own = p.terminalCheckout ? todo.find((d) => d.action?.kind === 'command' && d.action.argv?.length)?.action?.argv : null
+        if (p.terminalCheckout && !own) return { ok: true }
         status('Linking Flow into Terminal, Claude Code and Codex…')
-        const r = await this.exec(['/bin/sh', `${p.engine}/install.sh`], log)
+        const r = await this.exec(['/bin/sh', ...(own ?? [`${p.engine}/install.sh`])], log)
         return r.code === 0 ? { ok: true } : { ok: false, error: "Couldn't link Flow into Terminal. Details has install.sh's output." }
       }
       case 'containers': {
@@ -272,7 +274,8 @@ export class SetupRunner {
         return { ok: true }
       }
       case 'rest': {
-        const d = items.find((x) => x.id === input.item)
+        // A check's own fix, from This Mac's page: any check of doctor's, whichever step it belongs to.
+        const d = (p.engine && p.doctor ? normalize(p.doctor) : []).find((x) => x.id === input.item)
         if (!d?.action) return { ok: false, error: 'Nothing to run for that.' }
         return this.fix(d, d.action, p, emit, log)
       }
@@ -317,7 +320,8 @@ export class SetupRunner {
     }
     if (a.kind === 'install' && a.argv) return (await this.install(a.argv, emit, log)) ? { ok: true } : { ok: false, error: 'It did not install; see Details.' }
     if ((a.kind === 'command' || a.kind === 'open') && a.argv?.length) {
-      const r = await this.exec(a.argv, log)
+      // A script (install.sh) runs through sh, whether or not its copy kept the executable bit.
+      const r = await this.exec(a.argv[0].endsWith('.sh') ? ['/bin/sh', ...a.argv] : a.argv, log)
       return r.code === 0 ? { ok: true } : { ok: false, error: `${d.message}: it did not work; see Details.` }
     }
     return { ok: false, error: d.fix ?? 'This one needs doing by hand.' }

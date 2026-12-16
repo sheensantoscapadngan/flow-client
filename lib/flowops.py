@@ -325,22 +325,59 @@ def check_install(report, ctx):
                         required=True)
         return
     on_path = shutil.which("flow", path=user_path)
-    if on_path and Path(on_path).resolve() == (root / "bin" / "flow").resolve():
+    found = Path(on_path).resolve() if on_path else None
+    own = own_copy(root, found)
+    if found and found == (root / "bin" / "flow").resolve():
         report.ok("install", "`flow` on PATH is this checkout (%s)" % root, **link)
+    elif own:
+        report.ok("install", "`flow` on PATH is your own copy of Flow at %s; the app uses the one it came with" % own,
+                  **link)
     elif on_path:
-        report.warn("install", "`flow` on PATH is %s, not this checkout (%s)" % (Path(on_path).resolve(), root),
+        report.warn("install", "`flow` on PATH is %s, not this checkout (%s)" % (found, root),
                     "run %s/install.sh, or ignore this if you run this checkout by its path on purpose" % root, **link)
     else:
         report.warn("install", "`flow` is not on PATH", "run %s/install.sh and add ~/bin to PATH" % root, **link)
+    # The program a terminal runs as `flow`, so the app can say which one it finds.
+    report.items[-1]["terminal"] = str(found) if found else None
+    # The skills come from the copy the terminal uses: the person's own checkout links its own.
+    source = own or root
+    if own:
+        link = dict(link, action={"kind": "command", "argv": [str(own / "install.sh")]})
     for dest in (Path.home() / ".claude" / "skills", Path.home() / ".codex" / "skills"):
-        missing = [s.name for s in (root / "skills").iterdir() if s.is_dir()
+        missing = [s.name for s in (source / "skills").iterdir() if s.is_dir()
                    and not ((dest / s.name).is_symlink() and (dest / s.name).resolve() == s.resolve())]
         meta = dict(link, id="install.skills.%s" % dest.parent.name.lstrip("."))
         if missing:
             report.warn("install", "%d skills not linked into %s (%s)" % (len(missing), dest, ", ".join(missing[:4])),
-                        "run %s/install.sh" % root, **meta)
+                        "run %s/install.sh" % source, **meta)
+            # How many of them are links into another copy of Flow, rather than not there at all.
+            report.items[-1]["elsewhere"] = sum(1 for n in missing if (dest / n).is_symlink())
         else:
             report.ok("install", "skills linked into %s" % dest, **meta)
+
+
+def app_copy(root):
+    """Whether `root` is the copy of flow the Flow app runs: the one it carries (.bundled), or the checkout its
+    FLOW_APP_ENGINE names in development."""
+    root = Path(root).resolve()
+    if (root / ".bundled").exists():
+        return True
+    dev = os.environ.get("FLOW_APP_ENGINE")
+    return bool(dev) and Path(dev).expanduser().resolve() == root
+
+
+def own_copy(root, found):
+    """The person's own git checkout of Flow that the terminal's `flow` (`found`, resolved) comes from, when `root` is
+    the app's copy and not that checkout: a developer Mac, or Flow installed from git before the app. The app leaves
+    it alone (app/src/main/engine.ts terminalCheckout), so its links are as intended. None otherwise."""
+    if not found or not app_copy(root):
+        return None
+    checkout = found.parent.parent
+    if checkout == Path(root).resolve() or found.name != "flow" or found.parent.name != "bin":
+        return None
+    if (checkout / ".git").exists() and (checkout / "skills").is_dir() and (checkout / "install.sh").exists():
+        return checkout
+    return None
 
 
 KNOWN_STACK_KEYS = {"web_port_base", "database", "db_port_base", "name", "slots", "url", "api_url", "checkout_markers",
@@ -701,8 +738,9 @@ def bundled(root):
 # 10: what blocked such a step removed, so Flow does it (/api/tasks/<task>/scenarios/<id>/unblock). 11: Test again
 # and Test everything again, queued while the card is busy (/api/tasks/<task>/retest, and .../retest/cancel). 12: chats
 # (/api/tasks/<task>/chats, and /api/chats about repositories before there is a card). 13: Let Flow set it up, a blocked
-# test's own chat (the thread step:<id>) and keeping its setup for the repository (.../scenarios/<id>/remember).
-API_LEVEL = 13
+# test's own chat (the thread step:<id>) and keeping its setup for the repository (.../scenarios/<id>/remember). 14:
+# deleting a card (GET and POST /api/tasks/<task>/delete).
+API_LEVEL = 14
 
 
 def version(root):
