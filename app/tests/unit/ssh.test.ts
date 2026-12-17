@@ -557,6 +557,31 @@ describe('several homes as one', () => {
     expect(calls.slice(-2)).toEqual(['box decision b', 'mac decision a'])
   })
 
+  it('asks about a decision on a card elsewhere by the card’s name there, and counts its replies as the app keys them', async () => {
+    const mac = home([summary('a', '')])
+    const box = home([summary('b', '')])
+    const calls: string[] = []
+    for (const [where, h] of [['mac', mac], ['box', box]] as const)
+      Object.assign(h.src, {
+        kind: 'service',
+        task: async (name: string) => ({ task: { name, title: name }, threads: { [`${name}/plan:Q1`]: 2, 'CDX-1@abc123': 1 } }) as unknown as TaskStatus,
+        turn: async (name: string, session: string) => void calls.push(`${where} turn ${name} ${session}`),
+        transcript: async (name: string, session: string) => (calls.push(`${where} transcript ${name} ${session}`), []),
+        draftRecord: async (name: string, ask: { session: string }) => (calls.push(`${where} draft ${name} ${ask.session}`), null)
+      })
+    const homes = new Homes(mac.src)
+    const ds = mergedSource(homes, mac.src, { hosts: async () => ['box'], remote: () => box.src, hostsEvery: 0, answerWithin: 200 })
+    await ds.tasks()
+    await ds.turn('box:b', 'thread:box:b/plan:Q1', 'Why this over the alternatives?', [], () => {})
+    await ds.transcript('box:b', 'thread:box:b/plan:Q1')
+    await ds.draftRecord!('box:b', { session: 'thread:box:b/plan:Q1' })
+    await ds.turn('a', 'thread:a/plan:Q1', 'Why?', [], () => {})
+    expect(calls).toEqual(['box turn b thread:b/plan:Q1', 'box transcript b thread:b/plan:Q1', 'box draft b thread:b/plan:Q1', 'mac turn a thread:a/plan:Q1'])
+    // Its replies are counted under the key the Decisions tab asks with; a finding's key is left as it is.
+    expect((await ds.task('box:b')).threads).toEqual({ 'box:b/plan:Q1': 2, 'CDX-1@abc123': 1 })
+    expect((await ds.task('a')).threads).toEqual({ 'a/plan:Q1': 2, 'CDX-1@abc123': 1 })
+  })
+
   it('keeps every machine’s cursors in app storage across a restart', async () => {
     const file = join(dir, 'user-data', 'machine-cursors.json')
     const mac = home([summary('a', '')], { a: [ev(1), ev(2)] })

@@ -272,6 +272,24 @@ export function keyedRecord(answer: unknown, machine: string): unknown {
   return walk(answer)
 }
 
+/**
+ * A decision's or evidence's thread on a card elsewhere (`thread:<machine>:<card>/<id>`, as the app keys it) is
+ * `thread:<card>/<id>` on that machine, whose Flow knows the card by its own name: as a session, or a draft's.
+ */
+export function threadThere(arg: unknown, key: string, name: string): unknown {
+  const here = `thread:${key}/`
+  const bare = (s: string) => (s.startsWith(here) ? `thread:${name}/${s.slice(here.length)}` : s)
+  if (typeof arg === 'string') return bare(arg)
+  if (arg && typeof arg === 'object' && !Array.isArray(arg) && typeof (arg as Raw).session === 'string')
+    return { ...(arg as Raw), session: bare((arg as Raw).session as string) }
+  return arg
+}
+
+/** A card elsewhere's thread counts, keyed as the app asks for them: `<card>/<id>` there is `<machine>:<card>/<id>`. */
+export function threadsHere(threads: Record<string, number>, key: string, name: string): Record<string, number> {
+  return Object.fromEntries(Object.entries(threads).map(([k, n]) => [k.startsWith(`${name}/`) ? `${key}/${k.slice(name.length + 1)}` : k, n]))
+}
+
 /** The machine a keyed uid (`<machine>:<card>/<id>`) is on, and the uid there; null for this Mac's. */
 function uidMachine(uid: string, machines: string[]): { machine: string; uid: string } | null {
   const m = machines.find((h) => uid.startsWith(`${h}:`) && !uid.slice(h.length + 1, uid.indexOf('/')).includes(':'))
@@ -340,10 +358,12 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
     const { source, machine, name } = await homes.source(key)
     const fn = source[k] as ((...a: unknown[]) => Promise<unknown>) | undefined
     if (typeof fn !== 'function') throw new Error(`${machine ?? 'This Mac'}'s Flow cannot do that yet. Update Flow there.`)
-    const out = await fn.call(source, name, ...rest)
-    // A card's status names it as the boards do.
-    if (k === 'task' && machine && out && typeof out === 'object' && (out as TaskStatus).task)
-      return { ...(out as TaskStatus), task: { ...(out as TaskStatus).task, name: key } }
+    const out = await fn.call(source, name, ...(machine ? rest.map((a) => threadThere(a, key, name)) : rest))
+    // A card's status names it as the boards do, its threads too.
+    if (k === 'task' && machine && out && typeof out === 'object' && (out as TaskStatus).task) {
+      const s = out as TaskStatus
+      return { ...s, task: { ...s.task, name: key }, ...(s.threads ? { threads: threadsHere(s.threads, key, name) } : {}) }
+    }
     return out
   }
   // Not a spread: a source's MachinesApi may be a class, its calls on the prototype.
@@ -460,8 +480,8 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
       return source.addEvidence({ ...e, task: name })
     } : undefined,
     draftRecord: local.draftRecord ? async (card, ask) => {
-      const { source, name } = await homes.source(card)
-      return source.draftRecord ? source.draftRecord(name, ask) : null
+      const { source, machine, name } = await homes.source(card)
+      return source.draftRecord ? source.draftRecord(name, machine ? (threadThere(ask, card, name) as typeof ask) : ask) : null
     } : undefined,
     cases: local.cases ? async (card, op) => {
       const { source, name } = await homes.source(card)
