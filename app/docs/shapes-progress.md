@@ -32,14 +32,26 @@ its end. A streamed route (`flow machine add|update --json`) sends the same obje
     picks its own); `items` are `{id, name, state}`, state being the result so far (pass, fail, needs-you,
     untestable), trying, or waiting. They come from the pass's progress file (lib/flowscenarios.py `tried`): the
     scenario whose line is written without a result yet is the one being tried, and a name the file gives comes
-    without any local path.
+    without any local path. Only the lines below the file's last `- Rerunning:` line are this pass's, when it has
+    one. While the file has no result for this pass, the tester's own output (its log) stands in (`heard`: "T3
+    passed", "T2, T7 and T9 passed", "Now testing T5", for the card's scenarios only), for `items` and `count`
+    alike. With nothing named at all, a pass still writing output 10 minutes in (`SETUP_S`) is `trying` with no item
+    trying; the app says "Trying the scenarios · last output 20 s ago" (`last_output`).
+  - A test pass after a finished pass on older code (design.md section 19, "Only what the changes could reach") adds
+    `retest: {of, rerun, because?}`: the card has `of` scenarios, and the pass reruns `rerun` of them, null while it
+    is still choosing. Its `items` and `count` are only the ones it chose, read below its `- Rerunning:` line in the
+    progress file (lib/flowscenarios.py `retest_progress`). With `because`, the changes are too broad, and it
+    reruns every one (`rerun` = `of`).
 - `estimate_s` is the step's usual length and `later_s` the steps after it, so `eta_s` is what is left of the whole
   command when the event was written.
 - `took` is how long each step took. A step whose work is a set of stages (the reviews, with the gate in a review;
   the simplicity check) took as long as the latest run of those stages, from the first starting to the last
   finishing, even when this command found them already done and passed the step in seconds. Only stages this
   command ran count towards later estimates.
-- Times are local, without a zone, like every other event.
+- Times (`started`, `command_started`, `last_output`, `written`, a review's `started` aside) carry the machine's
+  offset (`2026-12-18T05:00:00+00:00`, flowprogress `stamp`), so they read as the moment they were from any zone.
+  An older engine wrote them local, without a zone: readers take both (flowprogress `seconds`, shared/progress.ts
+  `at`), and the app gives a naive one from another machine that machine's offset (main/machinetime.ts).
 
 The steps, by command:
 
@@ -52,6 +64,7 @@ The steps, by command:
 | finish | Run the tests again, Check what changed (test-report.md written), Write the PR description (pr.md written) |
 | doc | Write the walkthrough (parts count) |
 | review | Review it (count), Try it end to end, Write the walkthrough |
+| followup (a review's follow-up round) | Check your comments against them, Try it end to end |
 | stack-init | Work out how to run the app |
 | machine-add | Install what Flow needs, Check the sign-ins, Put Flow there, Turn on updates, Send your settings, Check the machine |
 | machine-update | Put this app's Flow there |

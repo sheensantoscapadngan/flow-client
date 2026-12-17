@@ -142,18 +142,24 @@ function BehaviourItem({ c, fold, record, m, read }: { c: Criterion; fold?: RowF
   }
   return (
     <div ref={ref} className="border-b border-border" data-testid="behaviour-item" data-row-id={b.id} data-open={open ? '' : undefined} data-from={c.walkthrough ? 'walkthrough' : undefined} {...r.props}>
+      {/* The words keep 256 px at least, its status, Mark read, Ask and Raise beside them. In a narrow column (the
+          browser pane open beside the card) the words take the whole width and the rest is one line under them,
+          lined up with the words; Ask and Raise come into that line, out of the right gutter. Chips that wrap in a wide
+          column line up with the words too (justify-between leaves a lone line at the start), never mid-row. */}
       <Askable about={b} quote={quote} attrs={{ 'data-testid': 'criterion', 'data-status': c.status }}
-        className="flex min-h-9 flex-wrap items-start gap-x-2 pr-[var(--ask-gutter,4rem)] [&>div.absolute]:top-1">
-        {/* The words keep 256 px at least: the chips go under them when the row is narrower. */}
+        className="flex min-h-9 flex-wrap items-start justify-between gap-x-2 pr-[var(--ask-gutter,4rem)] narrow:pr-0 [&>div.absolute]:top-1"
+        actions="narrow:static narrow:mb-2 narrow:ml-auto">
         <button type="button" aria-expanded={open} onClick={() => (r.collapsed ? (r.expand(), setOpen(true)) : open && r.state === 'read' ? (r.fold(), setOpen(false)) : setOpen((v) => !v))} data-testid="behaviour-open"
           title={r.collapsed ? 'Read. Click to open it again.' : undefined}
-          className={cn('flex min-w-0 flex-1 basis-64 cursor-pointer items-start gap-2 rounded-md py-2 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60', r.collapsed && 'text-muted')}>
+          className={cn('flex min-w-0 flex-1 basis-64 cursor-pointer items-start gap-2 rounded-md py-2 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60 narrow:basis-full', r.collapsed && 'text-muted')}>
           <ChevronRight className={cn('mt-[3px] size-3 flex-none text-muted transition-transform duration-150', open && 'rotate-90', STATUS_ICON[c.status])} aria-hidden />
           {/* Two lines before it is cut, one once read, and whole once open (QA 2026-12-13). */}
           <span className={cn('min-w-0 flex-1', r.collapsed ? 'line-clamp-1' : !open && 'line-clamp-2')} data-statement title={open || r.collapsed ? undefined : plainText(c.text)}><RowTitle text={c.text} where={c.where} /></span>
         </button>
-        <Trailing b={b} onOpen={toProof} className="mt-2 ml-auto mb-1" />
-        {r.mark && <span className="mt-1.5 flex-none">{r.mark}</span>}
+        <span className="flex min-h-9 max-w-full min-w-0 flex-none flex-wrap items-center gap-x-2 gap-y-1 pl-5 empty:hidden narrow:mb-2 narrow:min-h-6" data-testid="row-status">
+          <Trailing b={b} onOpen={toProof} className="flex-wrap" />
+          {r.mark}
+        </span>
       </Askable>
       {r.changes && <div className="-mt-1 mb-2 pl-5">{r.changes}</div>}
       {!r.collapsed && <WhyNot b={b} refs={open} className="-mt-1 mb-2 pl-5" />}
@@ -279,7 +285,7 @@ function BehaviourDetail({ c, b, fold, record, m }: { c: Criterion; b: Behaviour
     <div className="flex flex-col gap-3 pb-4 pl-5" data-testid="behaviour-detail">
       {/* Asked about, or raised, with the row's own Ask and Raise just above it: their quote carries it. */}
       {(shown.before || shown.after) && (
-        <div {...(promotedRef ? rowAttrs(promotedRef) : {})} data-testid="before-after" className={cn('grid grid-cols-1 gap-3 pr-[var(--ask-gutter,4rem)] text-[13px]', shown.before && shown.after && 'sm:grid-cols-2')}>
+        <div {...(promotedRef ? rowAttrs(promotedRef) : {})} data-testid="before-after" className={cn('grid grid-cols-1 gap-3 pr-[var(--ask-gutter,4rem)] text-[13px]', shown.before && shown.after && 'grid-cols-2 narrow:grid-cols-1')}>
           {shown.before && <div><Label>Before</Label><Inline text={clean(shown.before)} /></div>}
           {shown.after && <div><Label>{shown.label}</Label><Inline text={clean(shown.after)} /></div>}
         </div>

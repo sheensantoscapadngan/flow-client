@@ -64,6 +64,27 @@ export interface TestedCounts {
   fail: number
   untestable: number
   needs_you: number
+  /** A pass that reran only what the changes could affect: how many results it kept from earlier passes. */
+  kept?: number
+}
+
+/** A result kept from an earlier pass by one that reran only what the changes could affect (bin/flow test_view):
+ * why the changes don't reach it, and the commit it ran on. */
+export interface KeptResult {
+  why: string | null
+  commit: string | null
+}
+
+/** A kept result in a line: "Not tested again: only the docs changed · ran on commit 1a2b3c4". */
+export function keptLine(k: KeptResult): string {
+  return [`Not tested again${k.why ? `: ${k.why.replace(/[.\s]+$/, '')}` : ''}`, k.commit ? `ran on commit ${k.commit.slice(0, 7)}` : 'ran on an earlier commit'].join(' · ')
+}
+
+/** What a test's line adds when its result is from older code: " · out of date", or, kept by a pass that reran only
+ * what the changes could affect, " · not tested again: … · ran on commit 1a2b3c4". Empty while fresh or running. */
+export function staleNote(r: Pick<TestRow, 'fresh' | 'kept' | 'result'>): string {
+  if (r.fresh || r.result === 'running') return ''
+  return r.kept ? ` · ${keptLine(r.kept).replace(/^./, (c) => c.toLowerCase())}` : ' · out of date'
 }
 
 export type CaseOp = { op: 'draft'; words: string; check_of?: string; correct?: string } | { op: 'keep' | 'remove'; id: string }
@@ -93,6 +114,8 @@ export interface TestRow {
   ranAt: string | null
   /** False once the code it ran on changed. */
   fresh: boolean
+  /** Kept from an earlier commit by a pass that reran only what the changes could affect (not fresh). */
+  kept?: KeptResult | null
   /** Kept on the card in scenarios.added.json (the person can take it off): theirs, or one Flow wrote itself. */
   added: boolean
   /** Who added it ("you", or "flow" for a test Flow wrote itself to show a behaviour working); null for the pass's own. */
@@ -160,6 +183,7 @@ function fromScenario(sc: Scenario, by: 'you' | 'flow' | null, own?: AddedCase):
     why: result === 'fail' || result === 'untestable' || result === 'needs-you' ? sc.note || sc.actual || null : null,
     ranAt: sc.ran_at ?? null,
     fresh: sc.fresh !== false,
+    ...(sc.kept && sc.fresh === false ? { kept: { why: sc.kept.why ?? null, commit: sc.kept.commit ?? null } } : {}),
     added: by !== null,
     addedBy: by,
     // Flow's own test was asked in Flow's words, not the person's.
@@ -207,7 +231,9 @@ function parts(c: Pick<TestedCounts, 'pass' | 'fail' | 'untestable' | 'needs_you
 export function testedLine(c: TestedCounts): string {
   const what = `Tested ${plural(c.cases, 'case')}${c.again ? ' again' : ''}`
   const rest = parts(c)
-  return rest ? `${what}: ${rest}` : what
+  // A pass that reran only what the changes could affect: the others' results are kept from earlier.
+  const kept = c.kept ? `; ${plural(c.kept, 'other')} kept from earlier, as the changes don't reach ${c.kept === 1 ? 'it' : 'them'}` : ''
+  return `${rest ? `${what}: ${rest}` : what}${kept}`
 }
 
 /** The card's tests now, in a line ("Tested 8 cases: 7 passed, 1 couldn't be tested"), counting the latest result of

@@ -20,6 +20,7 @@ import {
   mockLine,
   msLabel,
   RESULT_LABEL,
+  staleNote,
   testRows,
   testsLine,
   type AddedCase,
@@ -312,8 +313,9 @@ function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, che
             <span className="text-[13px]"><RowText text={r.name} /></span>
             {r.addedBy && <span className="ml-2 rounded-full bg-surface-2 px-1.5 py-0.5 align-[1px] text-[11px] text-muted" data-testid="test-added"
               data-by={r.addedBy}>{addedLabel(r.addedBy)}</span>}
-            <span className={cn('block truncate text-[12px] text-muted', r.result === 'fail' && 'text-failed')} data-testid="test-result">
-              {state}{why ? `: ${why}` : ''}{!r.fresh && r.result !== 'running' ? ' · out of date' : ''}
+            <span className={cn('block truncate text-[12px] text-muted', r.result === 'fail' && 'text-failed')} data-testid="test-result"
+              title={r.kept ? `${state}${why ? `: ${why}` : ''}${staleNote(r)}` : undefined}>
+              {state}{why ? `: ${why}` : ''}{staleNote(r)}
             </span>
           </span>
           <span className="flex-1" />

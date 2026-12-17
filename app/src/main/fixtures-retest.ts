@@ -72,6 +72,25 @@ export class DemoRetest {
 
 type Ev = Record<string, unknown>
 
+// FLOW_APP_DEMO_KEPT names demo cards whose last pass reran only what the changes could affect (bin/flow
+// retest_scope): their first test kept its result from an earlier commit, with why, until it runs again.
+const KEPT = 'T1'
+const KEPT_WHY = 'The change is in the export email; this test only opens the Members page'
+const KEPT_COMMIT = '1a2b3c4d5e6f'
+
+/** FLOW_APP_DEMO_KEPT: T1's result is kept from an earlier commit until it runs again (`proved`). */
+export function keptDemo(name: string, s: TaskStatus, proved: Set<string> | undefined): TaskStatus {
+  if (!cards(process.env.FLOW_APP_DEMO_KEPT).has(name) || !s.test || proved?.has(KEPT)) return s
+  const kept = { why: KEPT_WHY, commit: KEPT_COMMIT }
+  const rec = (s as { record?: { evidence?: Ev[] } }).record
+  const evidence = rec?.evidence?.map((e) => (e.scenario === KEPT ? { ...e, fresh: false, kept } : e))
+  return {
+    ...s,
+    test: { ...s.test, scenarios: s.test.scenarios.map((sc) => (sc.id === KEPT ? { ...sc, fresh: false, kept } : sc)) },
+    ...(rec ? { record: { ...rec, evidence } } : {})
+  } as TaskStatus
+}
+
 /** FLOW_APP_DEMO_RETEST: T2 failed on its last run until it runs again (`proved`), and the code changed since the
  * last full test. */
 export function retestDemo(name: string, s: TaskStatus, proved: Set<string> | undefined): TaskStatus {

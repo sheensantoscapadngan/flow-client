@@ -4,6 +4,14 @@
 @import 'tailwindcss';
 /* Streamdown (the chat's markdown) styles itself with utilities; generate the ones it uses. */
 @source '../../../node_modules/streamdown/dist';
+/* A card's column narrower than the card's own width (832 px), as beside the browser pane or in a small window: its
+   rows stack, title over its chips (design.md section 16). Measured on the card's column (`@container/card`, the card's
+   Page), never the window. */
+@custom-variant narrow {
+  @container card (width < 51rem) {
+    @slot;
+  }
+}
 
 @font-face { font-family: 'Geist'; src: url('./assets/fonts/Geist-Variable.woff2') format('woff2'); font-weight: 100 900; font-display: block; }
 @font-face { font-family: 'Geist Mono'; src: url('./assets/fonts/GeistMono-Variable.woff2') format('woff2'); font-weight: 100 900; font-display: block; }

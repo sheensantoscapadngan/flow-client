@@ -347,7 +347,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           if (!offerShot(name, file, path)) setShot({ file, path })
         }}
         overlay={shot && <ScreenNote key={shot.file.name + shot.path} shot={shot.file} path={shot.path} onSend={addScreenComment} onClose={() => setShot(null)} />} />}>
-    <Page narrow={!chat} className={cn('review-card', chat && 'flex h-full flex-col px-0 pb-0')}>
+    <Page narrow={!chat} className={cn('review-card @container/card', chat && 'flex h-full flex-col px-0 pb-0')}>
       {/* The top bar: where the page is, then its tools. The title is the page's heading; here it only says where. */}
       <PageHeader back={{ label: 'Review', onClick: onBack }} crumb onTitle={pane.covered ? pane.showCard : undefined} title={<span data-testid="crumb" title={title}>{title}</span>}>
         <TryItButton task={name} app={app} status={s} pane={pane} offered={!ended && !notRun} />

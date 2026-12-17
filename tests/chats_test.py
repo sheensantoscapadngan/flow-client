@@ -1,9 +1,11 @@
 #!/usr/bin/python3
-"""Tests chats (lib/flowchats.py, app/docs/design.md section 37): python3 tests/chats_test.py [unit|card|browser|repo]
+"""Tests chats (lib/flowchats.py, app/docs/design.md section 37):
+python3 tests/chats_test.py [unit|card|build|browser|repo]
 
 More chats on a card beside its main one, each with its own history: read-only while the card plans, a discussion of
 its own once the plan is approved (its edits checked by Done discussing, one editing turn at a time), and on a
-review read-only. And chats about repositories before there is a card: read-only in the repository's checkout, a
+review read-only. While the build holds the card, every chat on it, the main one too, answers at once, reading only,
+and a findings check that fails never fails a turn (the build part). And chats about repositories before there is a card: read-only in the repository's checkout, a
 cheap pass after each turn that proposes a build card, and Build this making the card as New change does, its
 planning started from the chat. The unit part runs lib/flowchats.py on bare folders; the card and repo parts run
 flow itself and the API's routes with the stand-in agents (tests/fake_agent.py) and a throwaway HOME, as
@@ -354,6 +356,88 @@ def card_test():
           and fc.card_list(task) == [], "Done's cleanup removes the card's chats and keeps their transcripts")
 
 
+def build_test():
+    print("== chats on a card while it builds: they answer at once, reading only, and a findings check that fails "
+          "never fails a turn")
+    e = rt.Env("chats-build")
+    rt.new_card(e, "TEST-81")
+    task = os.path.join(e.work, "TEST-81")
+    # The build (approving runs it here) stops with a finding its review-fix round left undecided: one still to talk
+    # about.
+    e.run("approve", env={"FAKE_AUTOFIX": "bad"}, expect=None)
+    findings = os.path.join(task, "findings.md")
+    check(os.path.exists(findings) and e.n("confirm-findings") > 0, "the build left findings to talk about")
+    # New candidates the build's next round of reviews raised, not yet checked against the code: a turn that may edit
+    # would have them confirmed first (an agent, minutes).
+    for path in Path(task, "finding-confirmations").glob("*.md"):
+        path.unlink()
+    calc, kept = open(os.path.join(e.repo, "calc.js")).read(), open(findings).read()
+    confirmations = e.n("confirm-findings")
+    state = lambda: json.load(open(os.path.join(task, "state.json")))  # noqa: E731
+    owed = state().get("fix_check")
+
+    build = Holder(task, ".lock", "run")
+    try:
+        out = e.json("chat", "--new", "--json")
+        r = e.run("chat", out["id"], "--turn", "--message", "Does the empty list case still return 0?")
+        lines = ndjson(r.stdout)
+        res = events(lines, "result")[-1] if events(lines, "result") else {}
+        told = prompts(e, "chat")[-1]["prompt"] if prompts(e, "chat") else ""
+        check(r.returncode == 0 and any(x.get("type") == "assistant" for x in lines) and res.get("can_edit") is False
+              and not events(lines, "warning"),
+              "while the build holds the card, a chat answers at once, with no wait for a findings check")
+        check(e.n("confirm-findings") == confirmations and open(findings).read() == kept,
+              "it starts no confirmation of the findings and leaves findings.md to the build")
+        # A chat that reads only keeps its file tools for its own folder alone (the guard holds them there).
+        check("--disallowedTools NotebookEdit" in open(e.count + "/chat-turn-args").read()
+              and json.load(open(e.count + "/chat-turn-cwd"))["FLOW_EDIT_ONLY"] == os.path.join(task, "chat-files", out["id"])
+              and "Flow building the change or fixing what its reviews found" in told
+              and "discuss-change/SKILL.md" not in told,
+              "it runs without the editing tools, told the build is changing the code")
+        check(open(os.path.join(e.repo, "calc.js")).read() == calc and state().get("fix_check") == owed
+              and not os.path.exists(os.path.join(task, ".lock-discuss")),
+              "it makes no edits, owes no check, and leaves the discussion free")
+
+        r = e.run("discuss", "--turn", "--message", "Is the empty list case covered?")
+        lines = ndjson(r.stdout)
+        main = prompts(e, "other")[-1]["prompt"] if prompts(e, "other") else ""
+        check(r.returncode == 0 and any(x.get("type") == "assistant" for x in lines) and events(lines, "result")
+              and not events(lines, "warning") and e.n("confirm-findings") == confirmations,
+              "the main chat answers at once too, starting no confirmation")
+        check("--disallowedTools NotebookEdit" in open(e.count + "/other-turn-args").read()
+              and "Right now that is `flow run`" in main and "discuss-change/SKILL.md" not in main
+              and main.rstrip().endswith("Is the empty list case covered?"),
+              "it reads only, told which command holds the card")
+        check(open(os.path.join(e.repo, "calc.js")).read() == calc and open(findings).read() == kept
+              and state().get("fix_check") == owed, "and it makes no edits and leaves findings.md alone")
+    finally:
+        build.end()
+
+    # The build is done: the chat may edit again, and a findings check that fails does not fail its turn.
+    r = e.run("chat", out["id"], "--turn", "--message", "Now rename the helper", env={"FAKE_CONFIRM_FAIL": "1"})
+    lines = ndjson(r.stdout)
+    res = events(lines, "result")[-1] if events(lines, "result") else {}
+    moved = prompts(e, "chat")[-1]["prompt"]
+    warned = [w["message"] for w in events(lines, "warning")]
+    check(r.returncode == 0 and res.get("can_edit") is True and "moved on" in moved
+          and "discuss-change/SKILL.md" in moved, "once the build ends, the chat's next turn has its edit powers back")
+    check(e.n("confirm-findings") > confirmations and any("couldn't finish checking" in w for w in warned)
+          and any(x.get("type") == "assistant" for x in lines) and not events(lines, "error"),
+          "its findings check failed, and the turn says so and answers anyway (%r)" % warned)
+    r = e.run("discuss", "--turn", "--message", "And the other one?", env={"FAKE_CONFIRM_FAIL": "1"})
+    lines = ndjson(r.stdout)
+    back = prompts(e, "other")[-1]
+    check(r.returncode == 0 and any(x.get("type") == "assistant" for x in lines)
+          and any("couldn't finish checking" in w["message"] for w in events(lines, "warning")),
+          "the main chat's turn answers too when its findings check fails")
+    check(back["resume"] and "may change the code again" in back["prompt"] and "discuss-change/SKILL.md" in back["prompt"]
+          and "And the other one?" in back["prompt"] and "busy" not in state()["stages"]["discuss"],
+          "the main chat opened during the build gets the discussion's whole opening once it ends")
+    r = e.run("discuss", "--turn", "--message", "thanks")
+    check(r.returncode == 0 and "may change the code again" not in prompts(e, "other")[-1]["prompt"],
+          "and only once")
+
+
 def browser_test():
     print("== a card's chat drives the browser in the card's pane: only while the card's app runs, held to its "
           "origins, never on a PR whose code Flow does not run; repository chats have none")
@@ -618,14 +702,16 @@ def repo_test():
 
 
 def main():
-    which = sys.argv[1:] or ["unit", "card", "browser", "repo"]
+    which = sys.argv[1:] or ["unit", "card", "build", "browser", "repo"]
     try:
         if "unit" in which:
             unit_test()
-        if "card" in which or "repo" in which or "browser" in which:
+        if "card" in which or "build" in which or "repo" in which or "browser" in which:
             rt.setup_home()
         if "card" in which:
             card_test()
+        if "build" in which:
+            build_test()
         if "browser" in which:
             browser_test()
         if "repo" in which:

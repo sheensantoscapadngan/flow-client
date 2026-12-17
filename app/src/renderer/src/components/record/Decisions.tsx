@@ -10,6 +10,7 @@ import { ChevronRight, MessageSquareQuote, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   acceptChange,
+  answerChoices,
   conflictLine,
   decisionsModel,
   alsoLine,
@@ -396,38 +397,85 @@ function OpenDecision({ e, about, onChoose, onBehaviour, answerOpen, ask }: {
 }) {
   const d = e.d
   const [busy, setBusy] = useState<string | null>(null)
-  const options = d.options.length ? d.options : d.recommended ? [d.recommended] : []
+  const [own, setOwn] = useState(false)
+  const choices = answerChoices(d)
+  const send = (answer: string) => {
+    setBusy(answer)
+    return Promise.resolve(onChoose?.(d, answer)).finally(() => setBusy(null))
+  }
   return (
     <div className={cn(panel, 'group/ask flex flex-col gap-2.5 p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring/60')} data-entity={d.id} data-testid="decision-open" {...askRow(d.id)}>
       <div className="flex items-start gap-2.5">
         <span className="mt-[7px] size-1.5 flex-none rounded-full bg-needs" aria-hidden />
-        <div className="min-w-0 flex-1 text-[13px] font-medium">{displayText(d.title)}</div>
+        <div className="min-w-0 flex-1 text-[13px] font-medium [overflow-wrap:anywhere]">{displayText(d.title)}</div>
         <Replies n={ask.replies} onClick={ask.onAsk} />
         <AskButton onClick={ask.onAsk} open={ask.open} className="-my-0.5" />
       </div>
       {d.recommended && (
-        <p className="m-0 pl-4 text-[13px] text-muted">Flow recommends <span className="font-medium text-text">{displayText(d.recommended)}</span>{d.why ? `. ${displayText(d.why)}` : ''}</p>
+        <p className="m-0 pl-4 text-[13px] text-muted [overflow-wrap:anywhere]" data-testid="decision-recommends">Flow recommends <span className="font-medium text-text">{displayText(d.recommended)}</span>{d.why ? `. ${displayText(d.why)}` : ''}</p>
       )}
       {d.from?.quote && <div className="pl-4"><Why d={{ ...d, why: d.recommended ? '' : d.why }} /></div>}
-      {options.length > 0 && (() => {
+      {(choices.length > 0 || onChoose) && (() => {
+        // A long answer wraps inside the card, its button growing taller, never running past the card's edge.
         const answers = (
-          <div className="flex flex-wrap items-center gap-2" data-testid="decision-options">
-            {options.map((o) => (
-              <Button key={o} variant="outline" size="sm" disabled={!onChoose || busy !== null} loading={busy === o}
-                onClick={() => { setBusy(o); Promise.resolve(onChoose?.(d, o)).finally(() => setBusy(null)) }}>
-                {displayText(o)}
-                {o === d.recommended && <span className="text-[11px] font-medium text-muted">Flow recommends</span>}
-              </Button>
-            ))}
+          <div className="flex min-w-0 flex-col gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {choices.length > 0 && (
+                <div className="contents" data-testid="decision-options">
+                  {choices.map((c) => (
+                    <Button key={c.answer} variant="outline" size="sm" disabled={!onChoose || busy !== null} loading={busy === c.answer}
+                      className="h-auto min-h-7 max-w-full justify-start whitespace-normal py-1 text-left"
+                      title={c.short ? c.answer : undefined} data-testid={c.short ? 'decision-use-recommended' : 'decision-option'}
+                      onClick={() => void send(c.answer)}>
+                      {c.short ? 'Use Flow’s recommendation' : <span className="min-w-0 [overflow-wrap:anywhere]">{displayText(c.answer)}</span>}
+                      {c.recommended && !c.short && <span className="flex-none text-[11px] font-medium text-muted">Flow recommends</span>}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              {onChoose && !own && (
+                <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => setOwn(true)} data-testid="decision-own">Your own answer</Button>
+              )}
+            </div>
+            {own && <OwnAnswer busy={busy !== null} onSend={send} onCancel={() => setOwn(false)} />}
           </div>
         )
-        return <div className="pl-4">{answerOpen ? answerOpen(d, answers) : answers}</div>
+        return <div className="min-w-0 pl-4">{answerOpen ? answerOpen(d, answers) : answers}</div>
       })()}
       {/* A plan question goes to the plan's conversation; any other is recorded, after a check that takes seconds. */}
       {busy !== null && !d.id.startsWith('plan:') && (
         <p className="m-0 pl-4 text-[12px] text-muted" role="status" data-testid="decision-checking">Checking it against earlier decisions…</p>
       )}
       {about.length > 0 && <div className="pl-4"><About items={about} onBehaviour={onBehaviour} /></div>}
+    </div>
+  )
+}
+
+/**
+ * An answer in the person's own words, sent the way a chosen option is (a plan question to the plan's conversation,
+ * any other recorded). Enter sends, Shift+Enter starts a new line, Escape puts it away.
+ */
+function OwnAnswer({ busy, onSend, onCancel }: { busy: boolean; onSend: (answer: string) => Promise<unknown>; onCancel: () => void }) {
+  const [text, setText] = useState('')
+  const answer = text.trim()
+  const send = () => {
+    if (!answer || busy) return
+    void onSend(answer).then(() => (setText(''), onCancel()), () => undefined)
+  }
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5" data-testid="decision-own-answer">
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} autoFocus disabled={busy}
+        placeholder="Answer in your own words" aria-label="Your own answer" data-testid="decision-own-text"
+        className="block max-h-40 min-h-[52px] w-full resize-none rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-text outline-none [field-sizing:content] placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-60"
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
+          if (e.key === 'Enter' && !e.shiftKey) (e.preventDefault(), send())
+          else if (e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), onCancel())
+        }} />
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="outline" size="sm" disabled={!answer} loading={busy} onClick={send} data-testid="decision-own-send">Answer</Button>
+        <Button variant="ghost" size="sm" disabled={busy} onClick={onCancel}>Cancel</Button>
+      </div>
     </div>
   )
 }

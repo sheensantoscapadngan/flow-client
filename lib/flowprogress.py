@@ -20,6 +20,7 @@ them, so it keeps its own file, DRAFTING_FILE; status reads both (current()).
 
 Estimates are medians of earlier runs of the same step (durations.jsonl in flow's state folder): this repository's,
 otherwise every repository's, otherwise the step's default."""
+import calendar
 import json
 import os
 import re
@@ -47,12 +48,25 @@ RECENT = 20
 
 
 def stamp(t=None):
-    return datetime.fromtimestamp(time.time() if t is None else t).strftime("%Y-%m-%dT%H:%M:%S")
+    """A progress time with this machine's offset ("2026-12-18T05:00:00+00:00"), so a reader in another zone reads
+    the moment it was: the app on a Mac at UTC+8 showing a pass on a server at UTC would otherwise count the hours
+    between the zones as time the step ran. The app's machine-time layer leaves a time with an offset alone."""
+    return datetime.fromtimestamp(time.time() if t is None else t).astimezone().isoformat(timespec="seconds")
+
+
+# A time with its offset, as stamp() writes it (a fraction, or Z for UTC, accepted too).
+ZONED = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(?:(Z)|([+-])(\d\d):?(\d\d))$")
 
 
 def seconds(text):
-    """Epoch seconds from an event time (local, as flow writes them), or None."""
+    """Epoch seconds from an event time, or None: one with an offset (progress, as stamp() writes it) is that moment;
+    one without (flow's other times, and progress an older flow wrote) is this machine's local time."""
     try:
+        m = ZONED.match(str(text))
+        if m:
+            utc = calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S"))
+            east = 0 if m.group(2) else (int(m.group(4)) * 3600 + int(m.group(5)) * 60) * (-1 if m.group(3) == "-" else 1)
+            return float(utc - east)
         return datetime.strptime(str(text)[:19], "%Y-%m-%dT%H:%M:%S").timestamp()
     except (TypeError, ValueError):
         return None
@@ -420,6 +434,10 @@ STEPS = {
                 lambda s: bool(s.agents("doc-")) and not s.running("review-", "gate", "test")
                 and not s.waiting("test") and bool(s.ran("review-") or s.this_run("test")),
                 _parts)],
+    # A follow-up round on someone else's PR (flow followup): your comments and the new commits checked (its reviews
+    # run in a task of their own), then the test pass on the new head, which reruns what the new commits could affect.
+    "followup": [("check", "Check your comments against them", 900, None, None),
+                 ("test", "Try it end to end", 900, lambda s: s.reached("test"), None)],
     # Started by `flow comments --draft-only` itself (not by its name): posting is not drafting.
     "draft-comments": [("draft", "Write a comment for each finding raised", 90, None, None)],
     "stack-init": [("stack-init", "Work out how to run the app", 1800, None, None)],

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { addedLabel, cannotRun, drafts, failedIds, mockLine, msLabel, testedLine, testRows, testsLine } from '../../src/shared/tests'
+import { addedLabel, cannotRun, drafts, failedIds, keptLine, mockLine, msLabel, staleNote, testedLine, testRows, testsLine } from '../../src/shared/tests'
+import { toEvidence } from '../../src/shared/record'
 import type { TaskStatus } from '../../src/shared/types'
 
 type TestView = NonNullable<TaskStatus['test']>
@@ -106,3 +107,31 @@ describe('lines', () => {
   })
 })
 
+
+describe('results kept from an earlier commit', () => {
+  const kept = { why: 'only the docs changed.', commit: '1a2b3c4d5e6f' }
+  it('a row says it was not tested again, why, and the commit it ran on', () => {
+    const rows = testRows(view({ scenarios: [
+      { id: 'T1', name: 'Sign in', result: 'pass', fresh: false, kept, screenshots: [], video: null },
+      { id: 'T2', name: 'Order total', result: 'pass', fresh: false, screenshots: [], video: null },
+      { id: 'T3', name: 'Refund', result: 'pass', fresh: true, kept, screenshots: [], video: null }
+    ] }))
+    expect(rows[0].kept).toEqual(kept)
+    expect(staleNote(rows[0])).toBe(' · not tested again: only the docs changed · ran on commit 1a2b3c4')
+    expect(staleNote(rows[1])).toBe(' · out of date')
+    // A result that is fresh again (rerun since) is no longer kept.
+    expect(rows[2].kept).toBeUndefined()
+    expect(staleNote(rows[2])).toBe('')
+    expect(keptLine({ why: null, commit: null })).toBe('Not tested again · ran on an earlier commit')
+  })
+  it('the evidence of a kept test says it is from an earlier commit, and a fresh one does not', () => {
+    expect(toEvidence({ id: 'test:T1', kind: 'test', fresh: false, kept })?.kept).toEqual({ why: 'only the docs changed.', commit: '1a2b3c4d5e6f' })
+    expect(toEvidence({ id: 'test:T1', kind: 'test', fresh: true, kept })).not.toHaveProperty('kept')
+  })
+  it('a pass that kept some says so in Activity', () => {
+    expect(testedLine({ cases: 3, again: true, pass: 3, fail: 0, untestable: 0, needs_you: 0, kept: 56 }))
+      .toBe("Tested 3 cases again: 3 passed; 56 others kept from earlier, as the changes don't reach them")
+    expect(testedLine({ cases: 1, again: true, pass: 0, fail: 1, untestable: 0, needs_you: 0, kept: 1 }))
+      .toBe("Tested 1 case again: 1 failed; 1 other kept from earlier, as the changes don't reach it")
+  })
+})

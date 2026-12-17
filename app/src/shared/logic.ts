@@ -542,7 +542,7 @@ const COMMAND_RESULTS: Record<string, RegExp> = {
 const DID: Record<string, string> = {
   plan: 'Worked on the plan', approve: 'Reviewed the plan', run: 'Worked on the build', test: 'Ran the tests', finish: 'Ran the final checks',
   review: 'Reviewed the pull request', 'stack-init': 'Worked out how the app runs', 'update-base': 'Brought in the base branch',
-  'draft-comments': 'Drafted a comment for each finding raised'
+  'draft-comments': 'Drafted a comment for each finding raised', followup: 'Checked the new commits'
 }
 
 /** The checks a discussion's edits go through before what came of them is known. */

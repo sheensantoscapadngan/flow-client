@@ -336,12 +336,17 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   API silently and call a UI scenario passed.
 - **Keep a progress file** (test mode; your prompt names it) so a stopped pass can continue instead
   of starting over. After setup, record what you created (names and IDs, each account with its
-  password, fakes and their ports, `flow stack env` changes, any other slot setting you changed), and after each scenario one line that starts with its
-  id and result (`- T3: pass, the invite was saved`), and its screenshots. The app reads those lines to show each
-  scenario's progress while the pass runs. When it already exists, read it before anything else: on the same code, reuse its
+  password, fakes and their ports, `flow stack env` changes, any other slot setting you changed). After each scenario,
+  before you start the next, append one line that starts with its id and result (`- T3: pass, the invite was saved`),
+  and its screenshots. Do this on every pass, a rerun of a few scenarios too. Flow shows the card's list of scenarios
+  and its count from this file alone. A result you give only in your messages leaves the card on "Setting up" for
+  the whole pass. When the file is an earlier pass's, append one line `- Rerunning: T3, T7` (the scenarios this
+  pass runs, or `- Rerunning: every scenario`) before your first scenario, unless your prompt says to write your
+  choice there ("Retest after a change"). Only the lines below it count for this pass. When it already exists, read it before anything else: on the same code, reuse its
   setup, keep its finished scenarios and screenshots, and do only what is left; from an earlier
-  finished pass or older code (your prompt says which), reuse the setup when it still works and run every scenario again. Check
-  that a resource it lists still exists before relying on it.
+  finished pass or older code (your prompt says which), reuse the setup when it still works. Then run every
+  scenario again, unless your prompt says to rerun only what the changes could affect ("Retest after a change"
+  under Mode: test). Check that a resource it lists still exists before relying on it.
 - **When the user is in the terminal** (your prompt says so), ask them the moment you are blocked on
   something they can fix quickly, instead of working around it, marking the scenario, and moving on:
   the browser tools not connected, a sign-in that fails, the slot not answering, a step on a real
@@ -435,6 +440,8 @@ short and concrete:
   `{"label", "value", "used_in", "note"}`. `label` names it in plain words ("Organization name"), and
   `used_in` lists the ids of the scenarios that use it. `used_in` and `note` are optional. Leave
   `values` out when there are none.
+- `kept` (beside `scenarios`): only in a pass that reruns only what the changes could affect ("Retest after a
+  change" under Mode: test). Give one `{"id", "why"}` for each scenario you did not rerun. `why` is one line.
 - For a failing scenario, `note` says what you saw against what was expected, and `file` and `line`
   point at the code most likely at fault when you can tell; otherwise leave them out. For `needs-you`,
   `note` is the person's step (see step 2 of Mode: test); for a scenario the person skipped (`untestable`,
@@ -620,6 +627,34 @@ plan (the user's own build) or `pr-context.md` (a PR or branch under review).
    scenario of its own.
 4. Write `test-report.md` to the path in your prompt, in the format above. `deviations.md` is not
    needed.
+
+### Retest after a change
+
+Flow starts some passes by itself after the code changed: after the reviews, after a round of fixes, or after
+the author pushes new commits to a PR under review. When such a pass follows a finished pass on older code, your
+prompt says what to do. It gives the commit the last pass ran on and the files changed since.
+
+- **"Only what the changes could affect".** Rerun only the scenarios the changes could affect, as verify mode
+  does. Keep the earlier results of the others.
+  1. Read the earlier report and the changes (`git diff` against the tree your prompt names). A scenario could be
+     affected when its path goes through a changed file. The same holds for code that calls a changed file, or code
+     a changed file calls. It also holds when the scenario checks a screen, a response, a message or data that a
+     change touches. When you are not sure, rerun it. Always rerun the scenarios your prompt names.
+  2. Write your choice in the progress file before the first scenario. Write one line `- Rerunning: T3, T7, X2`.
+     Then write one line `- Keeping T1: <why>` for each scenario you keep. The why says what the changes touch and
+     why the path of that scenario does not reach it ("the change is in the refund screen; sign-in does not use
+     it"). Write the results of this pass below these lines. Flow shows the count on the card from them.
+  3. Set up as the progress file records, and run the scenarios you chose. Take their screenshots and videos
+     again.
+  4. When the changes bring something that no scenario covers, add a scenario for it with the next X id.
+  5. `test-report.md` holds only the scenarios you ran. Beside `scenarios`, give `kept`: one
+     `{"id", "why"}` for each scenario you kept, with the same reason. Flow keeps their earlier results in the
+     report. It marks each one with the commit it ran on.
+- **"Every scenario again".** The changes are too broad to choose from. Examples are a merge from the base
+  branch, changed dependencies, a migration, or changed configuration or shared code. Run every scenario. Run first
+  the scenarios the changes most likely affect, so that a failure shows early.
+
+The person's own `flow test` and **Test everything again** always run every scenario.
 
 ### No stack: the project's own tests
 

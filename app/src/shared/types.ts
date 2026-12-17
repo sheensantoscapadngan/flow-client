@@ -2,7 +2,7 @@ import type { CardRepo, CardRepoRequest } from './multi'
 import type { TicketRef } from './tickets'
 import type { Working } from './progress'
 import type { SignInEnd } from './signins'
-import type { AddedCases, ScenarioCheck, ScenarioMock, TestedCounts, TestRun } from './tests'
+import type { AddedCases, KeptResult, ScenarioCheck, ScenarioMock, TestedCounts, TestRun } from './tests'
 // The shapes flow's engine produces. These mirror `flow status --json`, events.jsonl, and `flow doctor --json`
 // exactly as captured in app/fixtures/ (regenerate them with `npm run fixtures`); never add a field here that the
 // engine does not write.
@@ -75,6 +75,8 @@ export interface OpenDecision {
   id: string
   question: string
   recommended: string | null
+  /** The answers worth choosing between, the recommended one among them; empty on a plan written without them. */
+  options?: string[]
   answer: string | null
 }
 
@@ -243,6 +245,9 @@ export interface Scenario {
   exchanges?: Exchange[]
   /** false once the code it ran against changed (test.scenario_diffs); each scenario goes stale on its own. */
   fresh?: boolean
+  /** A pass that reran only what the changes since could affect kept this result: why the changes don't reach it, and
+   * the commit it ran on (bin/flow test_view). Still not fresh: it ran on older code. */
+  kept?: KeptResult
   /** Each step a person or client waited on, with how long the app took (null: not measured). */
   steps?: { name: string; ms: number | null }[] | null
   states_seen?: string[]

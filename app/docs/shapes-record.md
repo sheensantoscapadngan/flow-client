@@ -244,7 +244,9 @@ evidence: {id, kind:"evidence", about:[behaviour ids], shows, source?, holds, re
 - **test-report.md.** Rerun results replace those scenarios' entries in the JSON block; the others are kept.
 - **Freshness.**
   - Each `test.scenarios[]` entry gets a `fresh` flag, from `test.scenario_diffs`.
-  - The test phase stays stale until every scenario is current.
+  - The test phase stays stale until every scenario is current, except after a pass that reran only what the changes
+    could affect: it is current, and each result it kept has `kept: {why, commit}` and stays not fresh. Its test
+    evidence has the same `kept`, and `at` is when that test ran.
   - Test evidence's `fresh` follows its own scenario.
 - **Media.** GET /api/record/media?repo=&card=&path= serves a finished card's media from the store (404 if
   missing). The card summary carries `media: [paths]`.

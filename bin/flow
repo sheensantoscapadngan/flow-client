@@ -4389,7 +4389,8 @@ def cmd_run(t, args):
     # The code has settled (the test pass never edits it), so the page is written beside the test pass.
     doc = start_doc(t) if (RUN_DOC or getattr(args, "doc", False)) and not args.no_doc else None
     if not fresh(t, "test"):
-        run_test(t)
+        # After a change to code a finished pass ran on: only what the change could affect runs again.
+        run_test(t, narrow=True)
     # The review-fix loop has spent its rounds, so whatever the last review raised reaches the user only from here.
     summary = show_findings(t)
     if t.stage("test").get("skipped"):
@@ -6820,6 +6821,9 @@ def cmd_followup(t, args):
         return followup_post_replies(t, args)
     if getattr(args, "raise_id", None):
         return followup_raise(t, args)
+    # The card says how far the round is: checking the new commits, then trying them end to end (the scenarios they
+    # could affect, with the count).
+    start_progress(t, "followup")
     fu = review.setdefault("followup", {"round": 0})
     forced = getattr(args, "force", False) and fu.get("round")
     if forced:
@@ -7040,7 +7044,8 @@ def followup_test(t, args):
     if not fresh(t, "test"):
         try:
             acquire_lock(t)
-            run_test(t)
+            # Only the scenarios the author's new commits could affect run again (retest_scope).
+            run_test(t, narrow=True)
         except FlowError as e:
             print("note: the end-to-end pass did not finish: %s" % str(e).splitlines()[0])
         finally:
@@ -7456,13 +7461,17 @@ def cmd_discuss(t, args):
         refuse_while_replanning(t, "discussing the change")
     acquire_lock(t, "discuss")
     review = t.kind == "review"
+    busy = card_busy(t, "run") if getattr(args, "turn", False) else None
+    if busy:
+        return discuss_busy_turn(t, args, busy)
     if review and not t.p("pr-context.md").exists():
         raise FlowError("run `flow review` first so the change is checked out and its context fetched")
     t.write_manifest()
     ensure_slot(t, reset=False, start=False)
     if getattr(args, "turn", False):
-        note_confirmation_due(t)
-    write_findings_file(t, collect_findings(t))
+        turn_findings(t)
+    else:
+        write_findings_file(t, collect_findings(t))
     left = [] if review else open_findings(t)
     fixes = [] if review else walk_fixes(t)
     notes = t.p("discuss-notes.md")
@@ -7568,6 +7577,30 @@ def chat_findings(t):
         write_findings_file(t, cached_findings(t))
 
 
+def card_busy(t, name):
+    """Who holds the card's `name` lock, when it is another process: the build (`flow run`) or any command holding
+    the card's run lock, or the discussion's. None when it is free or this process's own."""
+    holder = lock_holder(t, name)
+    return holder if holder and holder["pid"] != str(os.getpid()) else None
+
+
+def turn_findings(t):
+    """findings.md for a conversation turn that may edit: the review's findings confirmed against the code first (an
+    agent, minutes; note_confirmation_due says so while it waits). A confirmation that fails (the code changed while it
+    ran, its agent stopped) never fails the turn: the chat says so and the turn answers from the confirmations already
+    made."""
+    note_confirmation_due(t)
+    try:
+        findings = collect_findings(t)
+    except FlowError as e:
+        print("flow: the findings check failed: %s" % e, file=sys.stderr)
+        print(json.dumps({"type": "flow", "event": "warning", "at": now(),
+                          "message": "Flow couldn't finish checking the review's findings against the code, so this "
+                                     "answer goes by the findings it checked before."}), flush=True)
+        findings = cached_findings(t)
+    write_findings_file(t, findings)
+
+
 def note_confirmation_due(t):
     """Before an app turn that has the review's findings confirmed first (an agent, minutes): a line the chat shows
     while it waits, so the wait is not a blank spinner."""
@@ -7624,6 +7657,46 @@ def review_chat_turn(t, args):
     return 0 if code == 0 else 1
 
 
+MAIN_CHAT_HEAD = ("The change's main chat: the user opened it in the Flow desktop app to talk the change through. Each "
+                  "of your replies ends the turn; they answer in the app.")
+MAIN_CHAT_BACK = ("Flow's work on the change has finished since your last reply, so this chat may change the code again, "
+                  "as the discussion does.")
+
+
+def discuss_busy_turn(t, args, holder):
+    """`flow discuss --turn` on the person's own change while another process holds the card's run lock (the build
+    fixing what its reviews found, a test pass, any command holding the card): the turn answers at once and reads only,
+    as another chat on the card does then (chat_turn's "busy"). It starts no confirmation of findings, leaves
+    findings.md to the command holding the card (chat_findings), begins no check of edits, and runs without the editing
+    tools. The first turn after that work ends has the discussion back (discuss_app, MAIN_CHAT_BACK)."""
+    global HEADLESS_SESSIONS
+    HEADLESS_SESSIONS = True
+    words = app_message(args)
+    attached = turn_attachments(t, args)
+    if not words and not attached:
+        raise FlowError("a discussion turn needs a message (--message)")
+    chat_findings(t)
+    st = t.stage("discuss")
+    first = not st.get("session_id") or args.new
+    if first:
+        st["session_id"] = str(uuid.uuid4())
+    # A session opened now has not had the discussion's opening: the first turn after the work ends gets it whole.
+    st["busy"] = "opened" if first else st.get("busy") or True
+    browser, st["browser"], note = chat_browser_note(t, "discuss", st.get("browser"), first,
+                                                     getattr(args, "pane_url", None))
+    t.save()
+    rules = "%s Right now that is `flow %s`." % (chat_rules(t, "busy"), holder["command"])
+    prompt = "\n\n".join(([MAIN_CHAT_HEAD] + chat_context(t, "busy") if first else []) + [rules]
+                         + ([note] if note else []) + ["The user: " + (words or ATTACHED_ONLY)])
+    stream = TurnStream(t, "discuss", st["session_id"], sys.stdout)
+    code = run_turn(t, "discuss", st["session_id"], prompt, first, stream, shown=(words or None) if first else words,
+                    extra=EDITS_NOTHING, attachments=attached, files=main_chat_files(t), browser=browser)
+    notes = t.p("discuss-notes.md")
+    stream.flow("result", points=len(notes_json(notes, "points")) if notes.exists() else 0,
+                open_findings=[f["key"] for f in open_findings(t)])
+    return 0 if code == 0 else 1
+
+
 def discuss_resume_message(t, left, fixes, words):
     """What a resumed discussion is told: a resumed session never sees the first prompt again, so the findings still
     open have to be in this message."""
@@ -7648,14 +7721,27 @@ def discuss_app(t, args, st, lines, left, fixes, words, notes):
         browser, st["browser"], note = chat_browser_note(t, "discuss", st.get("browser"), not resumed,
                                                          getattr(args, "pane_url", None))
         told = [note] if note else []
-        if resumed:
+        # The last turns only read while Flow worked on the change (discuss_busy_turn): this one is told it may edit
+        # again, with the discussion's whole opening when the session began then.
+        was_busy = st.pop("busy", None)
+        if resumed and was_busy == "opened":
+            if not words and not attached:
+                raise FlowError("a discussion turn needs a message (--message)")
+            t.save()
+            stream = TurnStream(t, "discuss", st["session_id"], real)
+            back = [MAIN_CHAT_BACK] + lines[:-1] + told + ["The user: " + (words or ATTACHED_ONLY), kept_notes_line(),
+                                                           app_session_line("discuss")]
+            code = run_turn(t, "discuss", st["session_id"], "\n\n".join(back), False, stream, shown=words,
+                            attachments=attached, files=main_chat_files(t), browser=browser)
+        elif resumed:
             message = discuss_resume_message(t, left, fixes, words) or (ATTACHED_ONLY if attached else "")
             if not message:
                 raise FlowError("a discussion turn needs a message (--message)")
             t.save()
             stream = TurnStream(t, "discuss", st["session_id"], real)
-            code = run_turn(t, "discuss", st["session_id"], "\n\n".join(told + [message, kept_notes_line()]), False,
-                            stream, shown=words, attachments=attached, files=main_chat_files(t), browser=browser)
+            code = run_turn(t, "discuss", st["session_id"],
+                            "\n\n".join(([MAIN_CHAT_BACK] if was_busy else []) + told + [message, kept_notes_line()]),
+                            False, stream, shown=words, attachments=attached, files=main_chat_files(t), browser=browser)
         else:
             st["session_id"] = str(uuid.uuid4())
             t.save()
@@ -8838,11 +8924,13 @@ def chat_rules(t, powers):
                 "comments): this chat only helps the user think. Deciding findings and drafting comments happen on "
                 "the card itself. " + PLAIN_BY_DEFAULT)
     if powers == "busy":
-        return ("Something else is changing this code right now (the main discussion, another chat, or Flow checking "
-                "and testing fixes), so for now this chat only reads. Answer the user's questions about the change, "
-                "its plan (%s), its record and the code: read them before you answer, and answer plainly. Do not edit "
-                "any file. When the user asks for a change, say in a line that it can be made here once that work "
-                "finishes, and what you would change." % t.p("plan.md"))
+        return ("Something else is changing this code right now (Flow building the change or fixing what its reviews "
+                "found, the main discussion, another chat, or Flow checking and testing fixes), so for now this chat "
+                "only reads. Answer the user's questions about the change, its plan (%s), its record and the code: "
+                "read them before you answer, and answer plainly; the code and the findings may still change while "
+                "that work runs, so say so when your answer could change once it finishes. Do not edit any file. "
+                "When the user asks for a change, say in a line that it can be made here once that work finishes, "
+                "and what you would change." % t.p("plan.md"))
     if powers == "read":
         return ("Answer the user's questions about the plan (%s) and the code: read them before you answer, and answer "
                 "plainly. Do not edit any file, the plan included. Changing the plan is the main chat's job: when the "
@@ -9094,10 +9182,11 @@ def chat_turn(t, cid, args):
         raise FlowError("chat %s is closed; reopen it (`flow chat %s --reopen`) to carry on" % (cid, cid))
     acquire_lock(t, "chat-" + cid)
     powers = chat_powers(t)
-    holder = lock_holder(t, "discuss") if powers == "edit" else None
-    if holder and holder["pid"] != str(os.getpid()):
-        # Something else is changing the code now (the main discussion, another chat, or a check of fixes and its
-        # tests): this turn still answers, reading only, rather than turning the person away (flow#5).
+    if powers == "edit" and (card_busy(t, "run") or card_busy(t, "discuss")):
+        # Something else is changing the code now (the build or another command holding the card, the main
+        # discussion, another chat, or a check of fixes and its tests): this turn still answers at once, reading only,
+        # rather than turning the person away (flow#5) or confirming findings against code that is still moving. The
+        # next turn after that work ends gets its edit powers back (the powers-changed prompt below).
         powers = "busy"
     if powers == "edit":
         acquire_lock(t, "discuss")
@@ -9105,8 +9194,7 @@ def chat_turn(t, cid, args):
         ensure_slot(t, reset=False, start=False)
         # Every edit from here on is checked by Done discussing, with the discussion's.
         begin_fix_check(t)
-        note_confirmation_due(t)
-        write_findings_file(t, collect_findings(t))
+        turn_findings(t)
     elif powers != "read":
         chat_findings(t)
     first = not chat.get("session_id") or args.new
@@ -10763,6 +10851,11 @@ def address_card_fix(t, message, label, on_step=None):
     build = Task(kind="build")
     if not build.state:
         raise FlowError("this branch has no flow card of its own to make fixes with; use `flow address`")
+    # Its discussion only reads while something else holds that card (chat turns while the build runs), so a fix
+    # made then would change nothing: say so instead.
+    busy = card_busy(build, "run") or card_busy(build, "discuss")
+    if busy:
+        raise FlowError("the branch's card is busy (`flow %s`); make the fixes once it finishes" % busy["command"])
     before = address_dirty(t)
     msg = t.p(".%s-message.md" % label)
     msg.write_text(message)
@@ -12754,12 +12847,182 @@ def remove_test_containers(t):
         print("Removed what the test pass started: %s" % ", ".join(gone))
 
 
-def run_test(t, hand_off=False, only=None, anew=False):
+# How many of the files changed since the last pass the prompt names; the pass reads the rest with git.
+RETEST_FILES_SHOWN = 80
+
+
+def test_code(t):
+    """The code a test pass runs on, for a later pass to diff against: the worktree's tree (untracked files included)
+    and its commit. None when git cannot say."""
+    # An index of its own: a chat or a check may be reading the worktree's tree at the same moment (tree_of).
+    index = t.dir / ".test-tree-index"
+    env = dict(os.environ, GIT_INDEX_FILE=str(index))
+    wt = str(t.worktree)
+    try:
+        sh(["git", "read-tree", "HEAD"], cwd=wt, env=env)
+        sh(["git", "add", "-A", "--", "."], cwd=wt, env=env)
+        return {"tree": sh(["git", "write-tree"], cwd=wt, env=env).strip(),
+                "head": sh(["git", "rev-parse", "HEAD"], cwd=wt).strip()}
+    except FlowError:
+        return None
+    finally:
+        if index.exists():
+            index.unlink()
+
+
+def retest_scope(t, suites):
+    """What a pass Flow starts by itself (after the reviews, a fix round, the author's new commits) reruns when it
+    follows a finished pass on older code (design.md section 19, "Only what the changes could reach"). None when there
+    is no such pass to build on, or the code is the same: every scenario runs, as before. Else {"of": every scenario's
+    id, "names": {id: name}, "must": the ones that rerun whatever the changes are, "changed": the files changed since,
+    "since": the commit the last pass ran on, "because": why every scenario runs again after all, or None when the
+    pass reruns only what the changes could affect}. Decided here, from git, so the pass is only left the judgement
+    of which scenarios a change reaches."""
+    st = t.stage("test")
+    report = t.p("test-report.md")
+    if st.get("status") != "done" or st.get("skipped") or not report.exists():
+        return None
+    fs = scenarios_lib()
+    added = {str(s.get("id")) for s in fs.kept(t.dir)[0]}
+    try:
+        # A case the person took off the card is not one to run again, though the report keeps its last result.
+        earlier = [sc for sc in last_json(report).get("scenarios") or [] if isinstance(sc, dict) and sc.get("id")
+                   and (not fs.SCENARIO_ID.match(str(sc["id"])) or str(sc["id"]) in added)]
+    except FlowError:
+        return None
+    if not earlier:
+        return None
+    try:
+        expected = test_expected(t, None)
+        named = dict(test_expected_named(t, expected))
+    except Exception:  # noqa: BLE001 - a group card has no plan of its own
+        expected, named = [], {}
+    ids = list(dict.fromkeys([str(sc["id"]) for sc in earlier] + [str(i) for i in expected]))
+    names = dict({str(sc["id"]): sc.get("name") for sc in earlier}, **{k: v for k, v in named.items() if v})
+    codes = st.get("scenario_code") or {}
+    ran_on = [codes.get(str(sc["id"])) for sc in earlier]
+    scope = {"of": ids, "names": names, "must": [], "changed": [], "because": None,
+             "since": ((st.get("code") or {}).get("head") or next((c.get("head") for c in ran_on if isinstance(c, dict)),
+                                                                  None))}
+
+    def full(because):
+        return dict(scope, because=because)
+    if linked(t):
+        return full("the change spans several repositories")
+    if bool(suites) != bool(st.get("suite_only")):
+        return full("the last pass ran another way")
+    if t.kind == "build" and (st.get("inputs") or {}).get("plan") not in (None, t.plan_hash()):
+        return full("the plan changed since the last pass")
+    if not all(isinstance(c, dict) and c.get("tree") and c.get("head") for c in ran_on):
+        return full("Flow did not record the code the last pass ran on")
+    code = test_code(t)
+    if not code:
+        return full("Flow could not read the code as it is now")
+    wt, changed = str(t.worktree), set()
+    for tree, head in dict.fromkeys((c["tree"], c["head"]) for c in ran_on):
+        if subprocess.run(["git", "cat-file", "-e", tree + "^{tree}"], cwd=wt, capture_output=True).returncode:
+            return full("Flow no longer has the code the last pass ran on")
+        if subprocess.run(["git", "merge-base", "--is-ancestor", head, "HEAD"], cwd=wt, capture_output=True).returncode:
+            return full("the branch was rewritten since the last pass")
+        if sh(["git", "rev-list", "--merges", "%s..HEAD" % head], cwd=wt, check=False).strip():
+            return full("a merge came into the branch since the last pass")
+        changed |= {f for f in sh(["git", "diff", "--name-only", tree, code["tree"]], cwd=wt).splitlines() if f}
+    if not changed:
+        return None
+    scope["changed"] = sorted(changed)
+    because = scenarios_lib().broad_change(scope["changed"])
+    if because:
+        return full(because)
+    # Whatever the changes: one that failed or has no result yet, and one with a check the person added since it ran.
+    by_id = {str(sc["id"]): sc for sc in earlier}
+    seen = {i: {str(c.get("what") or "").lower() for c in sc.get("checks") or [] if isinstance(c, dict)}
+            for i, sc in by_id.items()}
+    checked = {str(c.get("of")) for c in scenarios_lib().kept(t.dir)[1]
+               if str(c.get("what") or "").lower() not in seen.get(str(c.get("of")), set())}
+    scope["must"] = [i for i in ids if (by_id.get(i) or {}).get("result") in (None, "fail") or i in checked]
+    return scope
+
+
+def retest_lines(t, scope, progress):
+    """The test pass's lines for a pass that follows a finished pass on older code (retest_scope)."""
+    changed = scope["changed"]
+    files = ", ".join("`%s`" % f for f in changed[:RETEST_FILES_SHOWN]) + (
+        " and %d more" % (len(changed) - RETEST_FILES_SHOWN) if len(changed) > RETEST_FILES_SHOWN else "")
+    since = (scope.get("since") or "")[:12] or "unknown"
+    if scope["because"]:
+        return ["- Every scenario again: this pass follows a finished pass on older code (commit %s), but %s, so "
+                "rerun every scenario. %s" % (since, scope["because"], "Run first the ones the changes most likely "
+                                              "affect, so a failure shows early. The files changed since: %s." % files
+                                              if changed else "")]
+    tree = (t.stage("test").get("code") or {}).get("tree") or since
+    must = ", ".join(scope["must"])
+    return ["- Only what the changes could affect (the skill's \"Retest after a change\"): this pass follows a finished "
+            "pass on older code (commit %s), so rerun only the scenarios the changes since then could affect, as "
+            "verify mode does, and keep the earlier results of the others. The files changed since (`git diff %s` in "
+            "the worktree shows how): %s. The earlier report, with every scenario and its result: %s. Every scenario: "
+            "%s.%s" % (since, tree, files, t.p("test-report.md"), ", ".join(scope["of"]),
+                       " Rerun these whatever you judge, as they failed, have no result yet, or have a check the person "
+                       "added since: %s." % must if must else ""),
+            "- Before the first scenario, write your choice in the progress file (%s): a line `- Rerunning: <ids>` "
+            "naming every scenario you rerun, then one line `- Keeping <id>: <why>` per scenario you keep, the why "
+            "saying in a line what the changes touch and why that scenario's path does not reach it. Write this "
+            "pass's results below them. Flow shows the count on the card from these lines." % progress,
+            "- test-report.md holds only the scenarios you rerun, and any you add for something the changes bring "
+            "that no scenario covers yet (the next X id), and beside `scenarios` a `kept` list, "
+            "[{\"id\": \"T1\", \"why\": \"...\"}], one per scenario you keep, with the same reason. Flow keeps the kept "
+            "ones' earlier results in the report, marked with the commit they ran on. The cases and checks the person "
+            "added (below) follow the same rule: rerun one when the changes could affect it or it is named above."]
+
+
+def progress_record_line(only=None, reused=False):
+    """The test pass's prompt line that makes its progress file current: the card's scenario list and count come from
+    that file alone (lib/flowscenarios.py tried). `reused`: the file is an earlier pass's, so this pass marks where
+    its own results start (`- Rerunning:`); a scoped pass writes its choice there instead (retest_lines)."""
+    mark = ""
+    if reused:
+        mark = ("First, before any scenario, append the line `- Rerunning: %s` below what the file already says: what "
+                "is above it is the earlier pass's, and only the lines below it count for this pass. " % (
+                    ", ".join(only) if only else "every scenario"))
+    return ("- Record each result in the progress file as you go: %sThen, after each scenario and before you start the "
+            "next, append one line that starts with its id and result (`- T3: pass, the invite was saved`; pass, fail, "
+            "needs-you or untestable)%s. Flow shows the card's scenario list and its count from that file alone: a "
+            "result you give only in your messages leaves the card on \"Setting up\" for the whole pass." % (
+                mark, ", on this rerun too" if only or reused else ""))
+
+
+def stopped_said_line(t, progress, only=None):
+    """For a pass that continues one stopped partway on the same code: the results its tester gave in its own output
+    but never wrote in the progress file, so it does not redo them blindly; "" when the file has them or it gave none.
+    They count as done only where the scenario's screenshots show it."""
+    fs = scenarios_lib()
+    try:
+        text = progress.read_text(errors="replace")
+    except OSError:
+        return ""
+    chose, _, below = fs.chosen(text)
+    if fs.progress_of(text if chose is None else below):
+        return ""
+    try:
+        ids = test_expected(t, only)
+    except Exception:  # noqa: BLE001 - a hint only (a group card has no plan of its own)
+        return ""
+    results = fs.progress_of(fs.heard(fs.test_log(t.logs), ids))
+    if not results:
+        return ""
+    return ("\n- The stopped pass's own output gave results it never wrote in the progress file: %s. Count one as done "
+            "only where its screenshots in the screenshots folder show it, write it in the progress file, and run the "
+            "rest again." % ", ".join("%s %s" % (i, r) for i, r in results.items()))
+
+
+def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     """The end-to-end pass: Claude sets up the slot and exercises the change once the code has settled. Failing
     scenarios become findings. Without a free slot it is skipped, so a review still gives its code-only results.
     `only` reruns just those scenarios on the current code and merges their results into the report; the others'
     results stand, each as fresh as the code it ran on (`scenario_diffs`). `anew` runs every scenario again even where
-    a pass on this same code stopped partway (`flow test --again`)."""
+    a pass on this same code stopped partway (`flow test --again`). `narrow`: a pass Flow starts by itself after the
+    code changed reruns only the scenarios the changes since the last finished pass could affect, when they can be
+    told apart (retest_scope), and keeps the others' results, each marked with the commit it ran on (`kept`,
+    `scenario_code`). The person's own `flow test` and Test everything again run every scenario."""
     st = t.stage("test")
     t.write_manifest()
     trust = code_trust(t)
@@ -12802,8 +13065,18 @@ def run_test(t, hand_off=False, only=None, anew=False):
     if out.exists():
         out.unlink()
     earlier_session, finished = st.get("session_id"), st.get("status") == "done"
+    scope = retest_scope(t, suites) if narrow and not only and not anew else None
+    scoped = bool(scope) and not scope["because"]
+    if scope:
+        print("Testing again after a finished pass on older code: %s." % (
+            "every scenario, as %s" % scope["because"] if scope["because"] else
+            "only the scenarios the %d changed file%s could affect" % (
+                len(scope["changed"]), "" if len(scope["changed"]) == 1 else "s")))
+    # What this pass runs on, for the next one to diff against.
+    code_now = test_code(t)
     st.update({"status": "running", "started": now(), "session_id": str(uuid.uuid4()), "skipped": None,
-               "skipped_code": None, "skipped_cause": None, "suite_only": bool(suites), "has_app": None})
+               "skipped_code": None, "skipped_cause": None, "suite_only": bool(suites), "has_app": None,
+               "scope": {k: scope[k] for k in ("of", "must", "since", "because")} if scope else None})
     t.save()
     if suites and t.kind == "review":
         intent = ("- PR context (the author's intent, and any verification steps): %s\n- A PR under review with no app "
@@ -12833,18 +13106,25 @@ def run_test(t, hand_off=False, only=None, anew=False):
         and st.get("progress_inputs") == current_inputs(t, "test")
     for folder in (shots, videos):
         # A rerun of some scenarios keeps the others' screenshots and videos.
-        if not same_code and not only and folder.exists():
+        if not same_code and not only and not scoped and folder.exists():
             shutil.rmtree(str(folder))
         folder.mkdir(exist_ok=True)
     if same_code:
         resume = ("- Progress file (an earlier pass on this same code stopped partway; read it and continue from it): %s"
                   % progress)
+    elif scoped and progress.exists():
+        resume = ("- Progress file (from the earlier finished pass on older code: reuse the setup it records when it "
+                  "still works, take the screenshots and videos of each scenario you rerun anew, and keep it up to "
+                  "date below your choice, as the next lines say): %s" % progress)
     elif progress.exists():
         resume = ("- Progress file (from an earlier finished pass or older code: reuse the setup it records when it still "
                   "works, but run every scenario again, even on the same code, and take every screenshot and video "
                   "anew: never copy an earlier pass's into this pass's folders; then keep it up to date): %s" % progress)
     else:
         resume = "- Progress file (create it and keep it up to date): %s" % progress
+    resume += "\n" + progress_record_line(only, reused=progress.exists() and not same_code and not scoped)
+    if same_code:
+        resume += stopped_said_line(t, progress, only)
     st["progress_inputs"] = current_inputs(t, "test")
     st["only"] = list(only) if only else None
     if PROGRESS is not None:
@@ -12854,8 +13134,12 @@ def run_test(t, hand_off=False, only=None, anew=False):
             expected = test_expected(t, only)
         except Exception:  # noqa: BLE001 - its count never fails the pass (a group card has no plan of its own)
             expected = []
-        since = None if same_code else time.time()
-        PROGRESS.count_from = lambda step: (scenarios_lib().counted(progress, expected, since)
+        began = time.time()
+        since = None if same_code else began
+        # While the file has no result for this pass, what the tester says in its own output (its log, started below)
+        # stands in for it: a tester that reports only there still moves the card.
+        said = lambda: scenarios_lib().test_log(t.logs, began)  # noqa: E731
+        PROGRESS.count_from = lambda step: (scenarios_lib().counted(progress, expected, since, output=said())
                                             if step == "test" else None)
         # And what it is doing: each scenario by name with its result so far, and the one it is trying now.
         try:
@@ -12863,9 +13147,25 @@ def run_test(t, hand_off=False, only=None, anew=False):
         except Exception:  # noqa: BLE001 - as above
             named = [(i, None) for i in expected]
         PROGRESS.detail_from = lambda step: (scenarios_lib().tried(progress, named, since,
-                                                                   running=t.stage("test").get("status") == "running")
+                                                                   running=t.stage("test").get("status") == "running",
+                                                                   output=said(), began=began)
                                              if step == "test" else None)
+        if scoped:
+            # "Retesting 10 of 59 scenarios the changes could affect, 4 done": the ones it chose in its progress file.
+            every = [(i, scope["names"].get(i)) for i in scope["of"]]
+            look = lambda: scenarios_lib().retest_progress(  # noqa: E731
+                progress, every, len(every), since, running=t.stage("test").get("status") == "running")
+            PROGRESS.count_from = lambda step: look()[0] if step == "test" else None
+            PROGRESS.detail_from = lambda step: look()[1] if step == "test" else None
+        elif scope:
+            # Every scenario again, and why: the card says it.
+            tried = PROGRESS.detail_from
+            PROGRESS.detail_from = lambda step: (dict(tried(step), retest={
+                "of": len(scope["of"]), "rerun": len(scope["of"]), "because": scope["because"]})
+                if step == "test" else None)
     extra = ["- Mode: test", intent, regression, resume, "- Write test-report.md to: %s" % out]
+    if scope:
+        extra += retest_lines(t, scope, progress)
     if suites:
         extra += suite_lines(t, suites)
     else:
@@ -12932,9 +13232,15 @@ def run_test(t, hand_off=False, only=None, anew=False):
             raise FlowError("the test pass stopped before writing test-report.md (see %s). Its progress is kept: run "
                             "`%s` to continue where it stopped" % (log, t.command("test")))
         plan_ids = test_expected(t, only)
-        data, missing, failed = validate_test_report(out, plan_ids)
+        data, missing, failed = validate_test_report(out, [] if scoped else plan_ids)
         if only:
             data, failed = merge_test_report(t, out, only)
+        elif scoped:
+            rerun = [str(sc.get("id")) for sc in data.get("scenarios") or [] if isinstance(sc, dict) and sc.get("id")]
+            kept = kept_reasons(data, progress, scope["of"], rerun)
+            data, failed = merge_test_report(t, out, rerun, kept=kept, since=scope.get("since"))
+            have = {str(sc.get("id")) for sc in data.get("scenarios") or [] if isinstance(sc, dict)}
+            missing = [i for i in plan_ids if str(i) not in have]
         if missing:
             raise FlowError("test-report.md leaves out the plan's scenarios %s; see %s" % (", ".join(missing), log))
     except FlowError as e:
@@ -12945,15 +13251,25 @@ def run_test(t, hand_off=False, only=None, anew=False):
     cut_test_videos(t)
     t._diff_hash = None
     ran = [str(sc.get("id")) for sc in data.get("scenarios") or [] if isinstance(sc, dict)]
-    diffs = dict(st.get("scenario_diffs") or {}) if only else {}
-    diffs.update({i: t.diff_hash() for i in (only or ran)})
-    st["scenario_ran"] = dict(st.get("scenario_ran") or {}, **{i: now() for i in (only or ran)})
-    st["tested"] = tested_counts(data, only)
-    # The pass is current only when every scenario in the report ran on this code.
-    current = all(diffs.get(i) == t.diff_hash() for i in ran)
+    # What ran in this pass: `only` on a rerun, what the pass chose on a scoped one, else every scenario.
+    redone = list(only) if only else rerun if scoped else ran
+    diffs = dict(st.get("scenario_diffs") or {}) if only or scoped else {}
+    diffs.update({i: t.diff_hash() for i in redone})
+    st["scenario_ran"] = dict(st.get("scenario_ran") or {}, **{i: now() for i in redone})
+    # The commit each scenario's result is from, and why a kept one was not run again (status `kept`).
+    codes = dict(st.get("scenario_code") or {}) if only or scoped else {}
+    codes.update({i: code_now for i in redone} if code_now else {})
+    st["scenario_code"], st["code"] = codes, code_now
+    st["kept"] = kept if scoped else {i: w for i, w in (st.get("kept") or {}).items() if only and i not in only}
+    st["tested"] = tested_counts(data, redone if only or scoped else None)
+    if scoped:
+        st["tested"]["kept"] = len(kept)
+    # The pass is current only when every scenario in the report ran on this code, or it chose which to run again: the
+    # kept ones are the ones the changes since their pass do not reach (each still says it ran on older code).
+    current = scoped or all(diffs.get(i) == t.diff_hash() for i in ran)
     st.update({"status": "done", "failed": failed, "inputs": current_inputs(t, "test") if current else st.get("inputs"),
                "finished": now(), "error": None, "scenario_diffs": diffs})
-    if not only:
+    if not only and not scoped:
         # The last pass of every scenario, and the code it ran on: the app says when the code changed since.
         st["full"] = {"at": st["finished"], "diff": t.diff_hash()}
     if suites:
@@ -12984,11 +13300,12 @@ def run_test(t, hand_off=False, only=None, anew=False):
     plain_later(t)
 
 
-def merge_test_report(t, new, only):
+def merge_test_report(t, new, only, kept=None, since=None):
     """Merges a rerun of some scenarios (`new`, holding only them) into the task's test-report.md: each rerun
     scenario replaces its earlier result in the JSON block, the rerun's logins and values join the earlier ones, and
-    the rerun's own text is added as a section above it. Writes the merged report to `new` and returns
-    (data, failed ids)."""
+    the rerun's own text is added as a section above it. `kept` ({id: why}) is a pass that chose which scenarios the
+    changes since `since` could affect: the section lists the ones it kept, each with why, and the JSON block's `kept`
+    says the same. Writes the merged report to `new` and returns (data, failed ids)."""
     old_path = t.p("test-report.md")
     fresh = last_json(new)
     rerun = {s.get("id"): s for s in fresh.get("scenarios") or [] if isinstance(s, dict) and s.get("id") in only}
@@ -13000,15 +13317,36 @@ def merge_test_report(t, new, only):
     for sc in old.get("scenarios") or []:
         scenarios.append(rerun.pop(sc.get("id"), sc) if isinstance(sc, dict) else sc)
     scenarios += [rerun[i] for i in only if i in rerun]
-    data = dict({k: v for k, v in old.items() if k not in TEST_EXTRAS}, report="test-report", scenarios=scenarios,
-                **merge_test_extras(old, fresh))
+    # Which results are kept from an earlier pass, and why: this pass's choice, else the last one's less what reran.
+    still = [{"id": i, "why": w} for i, w in kept.items()] if kept is not None else [
+        k for k in old.get("kept") or [] if isinstance(k, dict) and k.get("id") not in only]
+    data = dict({k: v for k, v in old.items() if k not in TEST_EXTRAS and k != "kept"}, report="test-report",
+                scenarios=scenarios, **dict(merge_test_extras(old, fresh), **({"kept": still} if still else {})))
     block = re.compile(r"^```json[^\n]*\n.*?\n```\s*$", re.S | re.M)
     head = block.split(old_path.read_text())[0].rstrip() if old_path.exists() else "# Test report"
     body = block.split(new.read_text())[0].strip()
     body = re.sub(r"^#\s+.*\n+", "", body)
-    new.write_text("%s\n\n## Rerun of %s (%s)\n\n%s\n\n```json\n%s\n```\n" % (
-        head, ", ".join(only), now(), body, json.dumps(data)))
+    if kept is None:
+        title = "Rerun of %s" % ", ".join(only)
+    else:
+        title = "Retest of what the changes since %s could affect: %s" % (
+            (since or "the last pass")[:12], ", ".join(only) if only else "nothing to rerun")
+        if kept:
+            body += "\n\n### Not rerun\n\nTheir results above are from an earlier commit; the changes since do not " \
+                    "reach them.\n\n" + "\n".join("- %s: %s" % (i, w or "the pass gave no reason") for i, w in kept.items())
+    new.write_text("%s\n\n## %s (%s)\n\n%s\n\n```json\n%s\n```\n" % (head, title, now(), body.strip(), json.dumps(data)))
     return data, [str(sc.get("id")) for sc in scenarios if isinstance(sc, dict) and sc.get("result") == "fail"]
+
+
+def kept_reasons(data, progress, every, rerun):
+    """{id: why} for each scenario a scoped pass did not run again: the reason its report's `kept` gives, else its
+    progress file's `- Keeping <id>: why` line, else None. Every scenario the card has that it did not rerun is kept."""
+    said = {str(k.get("id")): k.get("why") for k in data.get("kept") or [] if isinstance(k, dict) and k.get("id")}
+    try:
+        noted = scenarios_lib().chosen(progress.read_text(errors="replace"))[1]
+    except OSError:
+        noted = {}
+    return {i: (str(said.get(i) or noted.get(i.upper()) or "").strip() or None) for i in every if i not in rerun}
 
 
 NO_STACK_WHY = "neither this worktree nor a linked one has a stack to run the app in"
@@ -14975,7 +15313,8 @@ def cmd_review(_t, args):
         if stale:
             run_reviews(t, stale)
         if tests_now:
-            run_test(t)
+            # A review again after new commits reruns what they could affect; --force reruns every scenario.
+            run_test(t, narrow=not args.force)
     finally:
         summary = show_findings(t)
     if doc:
@@ -15124,6 +15463,10 @@ def mark_step(t, sid, result, saw=None):
     # Each scenario's own code, when the pass keeps them: the person did the step on the code as it is now.
     if st.get("scenario_diffs"):
         st["scenario_diffs"] = dict(st["scenario_diffs"], **{sid: t.diff_hash()})
+    code = test_code(t) if st.get("scenario_code") else None
+    if code:
+        st["scenario_code"] = dict(st["scenario_code"], **{sid: code})
+    (st.get("kept") or {}).pop(sid, None)
     t.save()
     emit(t, "notice", message="You said %s (%s) can't be proven right now." % (sid, sc.get("name") or sid)
          if result == "skip" else "You did the step %s (%s) was waiting on: it %s." % (
@@ -15384,9 +15727,9 @@ def show_drafts(t, todo, rows, status, picks, said, failed):
 
 def tested_counts(data, only):
     """What a pass ran, for its line in Activity ("Tested 8 cases: 7 passed, 1 couldn't be tested"): the scenarios it
-    ran (just `only` on a rerun) by result."""
-    ran = [sc for sc in data.get("scenarios") or [] if isinstance(sc, dict) and (not only or sc.get("id") in only)]
-    counts = {"cases": len(ran), "again": bool(only)}
+    ran (just `only` on a rerun, or on a pass that chose which to run again; None: every one) by result."""
+    ran = [sc for sc in data.get("scenarios") or [] if isinstance(sc, dict) and (only is None or sc.get("id") in only)]
+    counts = {"cases": len(ran), "again": only is not None}
     for result in ("pass", "fail"):
         counts[result] = len([sc for sc in ran if sc.get("result") == result])
     # An untestable scenario that proves a behaviour is the person's step (your_step), not a dead end.
@@ -15705,8 +16048,13 @@ def plan_view(t):
         if not isinstance(q, dict):
             continue
         answer = q.get("answer")
+        # The answers worth choosing between, when the plan gives them (the recommended one among them); an older
+        # plan has only its recommendation.
+        options = [o.strip() for o in q.get("options") or [] if isinstance(o, str) and o.strip()] \
+            if isinstance(q.get("options"), list) else []
         decisions.append({"id": q.get("id"), "question": q.get("question") or "",
                           "recommended": q.get("recommended") or written.get(q.get("id"), ("", ""))[0] or None,
+                          "options": list(dict.fromkeys(options)),
                           "answer": answer if answer not in (None, "") else None})
     responses = data.get("plan_review_responses")
     if not isinstance(responses, list):
@@ -15788,6 +16136,11 @@ def test_view(t):
         diffs = st.get("scenario_diffs")
         item["fresh"] = (diffs.get(str(sc.get("id"))) == t.diff_hash()) if isinstance(diffs, dict) and diffs \
             else shown_status(t, "test") == "done"
+        kept = (st.get("kept") or {})
+        if str(sc.get("id")) in kept and not item["fresh"]:
+            # A pass that reran only what the changes could affect kept this result: why, and the commit it ran on.
+            ran_on = ((st.get("scenario_code") or {}).get(str(sc.get("id"))) or {}).get("head")
+            item["kept"] = {"why": kept[str(sc.get("id"))], "commit": ran_on[:12] if ran_on else None}
         out.append(item)
     return {"status": shown_status(t, "test") if t.state["stages"].get("test") else "pending",
             "skipped": st.get("skipped"), "skipped_code": st.get("skipped_code") if st.get("skipped") else None,
@@ -15801,10 +16154,32 @@ def test_view(t):
             "full": {"at": st["full"].get("at"), "fresh": st["full"].get("diff") == t.diff_hash()}
             if isinstance(st.get("full"), dict) else None,
             # `show`: the behaviours a `flow test --show` is showing working, from while it writes their tests.
-            "running": dict({"only": st.get("only"), "progress": fs.progress(t.p("test-progress.md"))}
+            "running": dict((running_scoped(t, st) or {"only": st.get("only"),
+                                                       "progress": fs.progress(t.p("test-progress.md"))})
                             if st.get("status") == "running" else {"only": [], "progress": {}},
                             **({"show": st["show"]} if st.get("show") else {}))
             if (st.get("status") == "running" or st.get("show")) and lock_holder(t) else None}
+
+
+def running_scoped(t, st):
+    """While a pass that reruns only what the changes could affect runs: the scenarios it chose (before it has, the
+    ones it reruns whatever it judges) and this pass's results so far, read below its choice in the progress file.
+    None for any other pass."""
+    scope = st.get("scope")
+    if not isinstance(scope, dict) or scope.get("because"):
+        return None
+    fs = scenarios_lib()
+    try:
+        started = time.mktime(time.strptime(str(st.get("started"))[:19], "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        started = None
+    try:
+        text = t.p("test-progress.md").read_text(errors="replace") \
+            if not started or t.p("test-progress.md").stat().st_mtime >= started else ""
+    except OSError:
+        text = ""
+    ids, _, rest = fs.chosen(text)
+    return {"only": ids if ids is not None else list(scope.get("must") or []), "progress": fs.progress_of(rest)}
 
 
 def added_failed_stop(t):

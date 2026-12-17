@@ -8,6 +8,7 @@ import { displayText, plainText } from './display'
 import { toCardRepos, type CardRepo } from './multi'
 import { labelled, type Labelled } from './rowlabel'
 import type { Decision, Exchange, Finding, Scenario, TaskStatus } from './types'
+import type { KeptResult } from './tests'
 
 export type Question = 'behaves' | 'looks' | 'feels' | 'rules'
 export const QUESTIONS: Question[] = ['behaves', 'looks', 'feels', 'rules']
@@ -204,6 +205,9 @@ export interface RecEvidence {
   fresh: boolean
   /** When flow first saw it out of date; null while fresh, or from an engine that does not say. */
   staleAt?: string | null
+  /** A test result kept from an earlier commit by a pass that reran only what the changes could affect: why the changes
+   * don't reach it, and the commit it ran on (still not fresh). */
+  kept?: KeptResult
   /** The test scenario it is (T1), for a scenario. */
   scenario: string | null
   /** A CI check's page. */
@@ -522,7 +526,8 @@ export function toEvidence(v: unknown, cards = new Map<string, CardLink>()): Rec
     at: strOrNull(o.at),
     fresh: o.fresh !== false,
     ...(strOrNull(o.stale_at) ? { staleAt: strOrNull(o.stale_at) } : {}),
-    scenario: strOrNull(o.scenario) ?? (kind === 'scenario' ? /\bT\d+\b/.exec(id)?.[0] ?? null : null),
+    ...(o.kept && typeof o.kept === 'object' && o.fresh === false ? { kept: { why: strOrNull(obj(o.kept).why), commit: strOrNull(obj(o.kept).commit) } } : {}),
+    scenario: strOrNull(o.scenario) ??(kind === 'scenario' ? /\bT\d+\b/.exec(id)?.[0] ?? null : null),
     url: strOrNull(o.url),
     card: toCard(o.card ?? o.task, cards),
     ...(strs(o.apps).length ? { apps: strs(o.apps) } : {}),
@@ -715,7 +720,7 @@ function deriveDecisions(s: TaskStatus, behaviours: RecBehaviour[]): RecDecision
   for (const q of s.plan?.open_decisions ?? []) {
     if (q.answer) continue
     out.push({ ...base, id: `plan:${q.id}`, title: q.question, question: toQuestion((q as unknown as O).settles), chosen: null, recommended: q.recommended,
-      options: strs((q as unknown as O).options), why: '', who: 'claude-recommended', at: null, about: about(q), source: 'plan' })
+      options: planOptions(strs(q.options), q.recommended), why: '', who: 'claude-recommended', at: null, about: about(q), source: 'plan' })
   }
   // A review's findings not triaged yet: each is a decision to make (triage is deciding).
   const findings = new Map((s.findings?.open ?? []).map((f) => [f.key, f]))
@@ -1112,6 +1117,32 @@ export function ownQuote(d: Pick<RecDecision, 'id' | 'from'>): string | null {
   const from = labels[at].index! + labels[at][0].length
   const to = at + 1 < labels.length ? labels[at + 1].index! : q.length
   return q.slice(from, to).trim() || q
+}
+
+/**
+ * A plan question's answers to choose between (lib/flowrecord.py plan_options): its `options`, each once, with Flow's
+ * recommendation first when the plan left it out. A plan written before `options` has only its recommendation.
+ */
+export function planOptions(options: string[], recommended: string | null): string[] {
+  const out = [...new Set(options.map((o) => o.trim()).filter(Boolean))]
+  return recommended && !out.includes(recommended) ? [recommended, ...out] : out
+}
+
+/** One answer button on an open decision. `short`: it says Use Flow's recommendation rather than its words again. */
+export interface AnswerChoice {
+  answer: string
+  recommended: boolean
+  short: boolean
+}
+
+/**
+ * An open decision's answer buttons. With real alternatives, each is a button and the recommended one is marked. When
+ * the only answer is Flow's recommendation, the line above already says it in full: one short button uses it.
+ */
+export function answerChoices(d: Pick<RecDecision, 'options' | 'recommended'>): AnswerChoice[] {
+  const options = d.options.length ? d.options : d.recommended ? [d.recommended] : []
+  if (options.length === 1 && options[0] === d.recommended) return [{ answer: options[0], recommended: true, short: true }]
+  return options.map((o) => ({ answer: o, recommended: o === d.recommended, short: false }))
 }
 
 /**

@@ -108,7 +108,8 @@ test('a planning change asks its open question once, in Decisions; the Next pane
   await shot('planning-question-once')
   // Decide again shows the question's own answers; Use this answers it in the plan's conversation.
   await open.getByTestId('decided-before-again').click()
-  await expect(open.getByTestId('decision-options')).toContainText('round half up')
+  await expect(open.getByTestId('decision-recommends')).toContainText('round half up')
+  await expect(open.getByTestId('decision-use-recommended')).toBeVisible()
 })
 
 test('with no way to run the app, a review offers setup or Not needed, and its count says not tested', async () => {

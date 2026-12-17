@@ -99,4 +99,19 @@ describe('a step running on a machine whose clock is UTC', () => {
     expect(timing(w, now)).toMatchObject({ took: 480, over: false, idle: 30 })
     expect(duration(timing(w, now).took)).toBe('8 min')
   })
+
+  it('progress a newer engine wrote with its offset passes through unchanged, never shifted twice', () => {
+    // A machine at UTC+8 (its zone learned), its engine writing the offset itself: 13:00+08:00 is 05:00 UTC.
+    const SG: MachineZone = { offset: 480, name: 'Asia/Singapore' }
+    const raw = { command: 'test', phase: 'test', step: 2, of: 2, label: 'Try each scenario', steps: ['Start the app', 'Try each scenario'],
+      count: null, started: '2026-12-18T13:00:00+08:00', command_started: '2026-12-18T12:58:00+08:00', estimate_s: 900, later_s: 0,
+      took: [120], last_output: '2026-12-18T13:12:40+08:00', pid: 7, state: 'running' }
+    const zoned = inMachineZone(raw, SG)
+    expect(zoned).toEqual(raw)
+    expect(inMachineZone(raw, UTC)).toEqual(raw)
+    const w = toWorking(zoned)!
+    const now = Date.UTC(2026, 11, 18, 5, 13, 0)
+    expect(timing(w, now)).toMatchObject({ took: 780, idle: 20 })
+    expect(duration(timing(w, now).took)).toBe('13 min')
+  })
 })

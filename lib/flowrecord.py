@@ -211,6 +211,16 @@ def ids(values):
     return [str(v) for v in values if isinstance(v, (str, int)) and str(v).strip()] if isinstance(values, list) else []
 
 
+def plan_options(q, recommended):
+    """A plan question's answers to choose between: its `options` (the plan-task skill writes two to four, the
+    recommended one among them word for word), each once, with the recommendation first among them when the plan left
+    it out. A plan written before `options` has only its recommendation."""
+    options = list(dict.fromkeys(o.strip() for o in ids((q or {}).get("options"))))
+    if recommended and recommended not in options:
+        options.insert(0, recommended)
+    return options
+
+
 # A reference to a line of code: `path:line` or `path:start-end`, the path with a folder or an extension in it.
 CODE_REF = re.compile(r"^(?:[\w.-]+:)?[\w.@\[\]$/-]*[/.][\w.@\[\]$/-]*:\d+(?:-\d+)?$")
 
@@ -1029,7 +1039,11 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head):
                     # What an API or command-line test sent and got back: its proof to look at, as a screenshot is.
                     "exchanges": flowscenarios.exchanges(sc),
                     "decisions": ids(sc.get("decisions")),
-                    "at": test_at, "fresh": view["fresh"] if isinstance(view.get("fresh"), bool) else test_fresh})
+                    "at": test_at, "fresh": view["fresh"] if isinstance(view.get("fresh"), bool) else test_fresh,
+                    # Kept from an earlier pass by one that reran only what the changes could affect: why, and the
+                    # commit it ran on (bin/flow test_view), with when it ran rather than when the last pass ended.
+                    **({"kept": view["kept"], "at": view.get("ran_at") or test_at}
+                       if isinstance(view.get("kept"), dict) else {})})
 
     wt = status.get("walkthrough") or {}
     # Codex's checks and the contracts are about the code: a test pass since the page was built does not age them.
@@ -1150,7 +1164,7 @@ def build_decisions(task_dir, status, walk, behaviours):
         if source == "plan":
             q = pq.get(subject.split(":", 1)[-1]) or {}
             recommended = q.get("recommended")
-            options = [o for o in ids(q.get("options"))] or [x for x in (recommended,) if x]
+            options = plan_options(q, recommended)
             if d.get("answer") and d["answer"] not in options:
                 options.append(d["answer"])
             qid = subject.split(":", 1)[-1]
@@ -1232,8 +1246,8 @@ def build_decisions(task_dir, status, walk, behaviours):
         if isinstance(q, dict) and q.get("answer") is None:
             raw = pq.get(str(q.get("id"))) or {}
             opened.append({"id": "plan:%s" % q.get("id"), "subject": "plan:%s" % q.get("id"),
-                           "question": q.get("question") or "", "options": ids(raw.get("options")) or
-                           [x for x in (q.get("recommended"),) if x], "chosen": None,
+                           "question": q.get("question") or "", "options": plan_options(raw, q.get("recommended")),
+                           "chosen": None,
                            "recommended": q.get("recommended"), "why": "", "who": None, "at": None, "source": "plan",
                            "ref": {"file": "plan.md", "anchor": q.get("id")}, "from": None,
                            "about": [a for a in ids(raw.get("about")) if a in known], "settles": None,

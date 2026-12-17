@@ -1802,6 +1802,30 @@ def background_unit_test():
           "only a wait's own length, or the walkthrough's word, makes a row background")
 
 
+def plan_options_unit_test():
+    """A plan question's options reach its open decision; the recommendation is always one of them, once."""
+    d, status = sample_task("options")
+    path = os.path.join(d, "plan.md")
+    text = open(path).read()
+    plan = json.loads(text[text.rindex("```json") + 7:text.rindex("```")])
+    plan["open_decisions"][1]["options"] = ["yes, under the field", "no", " no ", "", 3]
+    md(path, "Plan: averages", plan)
+    dec = by_id(fr.build(d, status, diff_hash="abc", head="h1")["decisions"])
+    check(dec["plan:Q2"]["status"] == "open" and dec["plan:Q2"]["options"] == ["yes, under the field", "no", "3"],
+          "an open plan question carries its options, each once (%r)" % dec["plan:Q2"]["options"])
+    plan["open_decisions"][1]["options"] = ["yes, under the field", "only on error"]
+    md(path, "Plan: averages", plan)
+    dec = by_id(fr.build(d, status, diff_hash="abc", head="h1")["decisions"])
+    check(dec["plan:Q2"]["options"] == ["no", "yes, under the field", "only on error"],
+          "a recommendation the options leave out is added first (%r)" % dec["plan:Q2"]["options"])
+    del plan["open_decisions"][1]["options"]
+    md(path, "Plan: averages", plan)
+    dec = by_id(fr.build(d, status, diff_hash="abc", head="h1")["decisions"])
+    check(dec["plan:Q2"]["options"] == ["no"], "a plan without options offers only its recommendation")
+    check(fr.plan_options({"options": "no"}, None) == [] and fr.plan_options(None, "yes") == ["yes"],
+          "options that are not a list are ignored")
+
+
 def main():
     which = set(sys.argv[1:]) or {"unit", "cli", "api"}
     try:
@@ -1818,6 +1842,7 @@ def main():
             dispute_unit_test()
             followed_unit_test()
             review_tests_unit_test()
+            plan_options_unit_test()
         if which & {"cli", "api"}:
             setup_home()
             doc_doubts_test()

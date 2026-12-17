@@ -10,6 +10,7 @@ runs lib/flowscenarios.py on a bare folder; the cli part runs `flow test --add/-
 """
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -324,6 +325,28 @@ def self_step_test():
     check("- Steps the last pass left for the person that Flow can do itself" in prompt()
           and "  - T2: " + reset_note in prompt(), "a rerun of that scenario is told to do the step itself this time")
 
+    # A rerun whose tester reports only in its own output: the card's list and count still move, from its log.
+    open(os.path.join(task, "test-progress.md"), "w").write("Set up acme: tester@example.com.\n- T1: fail\n- T2: fail\n")
+    os.utime(os.path.join(task, "test-progress.md"), (time.time() - 3600,) * 2)
+    e.run("test", "--only", "T1,T2", env={"FAKE_TEST_SAYS": "1"})
+    check("Record each result in the progress file as you go: First, before any scenario, append the line "
+          "`- Rerunning: T1, T2`" in prompt() and "after each scenario and before you start the next" in prompt()
+          and "on this rerun too" in prompt() and "from that file alone" in prompt(),
+          "a rerun reusing an earlier pass's file is told to mark where its results start, and to write each one")
+    w = json.load(open(os.path.join(task, "progress.json")))
+    check(w["phase"] == "test" and w["count"] == {"done": 2, "of": 2, "unit": "scenarios"}
+          and [(i["id"], i["state"]) for i in w["detail"]["items"]] == [("T1", "pass"), ("T2", "pass")]
+          and w["detail"]["now"] == "done",
+          "results said only in the tester's output fill the card's list and count (%r)" % w.get("detail"))
+    check(re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$", w["started"] or "") is not None,
+          "its progress times carry the machine's offset (%r)" % w["started"])
+    # A pass that stopped partway, having said a result only in its output: the pass that continues it is told.
+    e.run("test", env={"FAKE_TEST_STOP": "1", "FAKE_TEST_SAYS": "1"}, expect=1)
+    e.run("test")
+    check("stopped partway" in prompt() and "The stopped pass's own output gave results it never wrote in the "
+          "progress file: T1 pass. Count one as done only where its screenshots" in prompt(),
+          "the pass that continues it hears what the stopped one said, to count only where its screenshots show it")
+
     e.run("test", env={"FAKE_T2": "needs-you", "FAKE_T2_NOTE": "Flow has no login for Stripe's test mode. Pay at /pay."})
     check("can do itself" not in prompt(), "a step only the person can unblock is not one Flow does itself")
     api = flowapi.Api([sys.executable, rt.FLOW], e.work, "t", "test",
@@ -432,11 +455,119 @@ def tried_test():
           "and none known to be tried when all it named are done; only a pass with a list says it has one")
 
 
+def output_test():
+    print("== a tester that reports only in its own output still moves the card: its log stands in for the file")
+    d = os.path.join(rt.TMP, "scenarios-output")
+    os.makedirs(os.path.join(d, "logs"), exist_ok=True)
+    progress = os.path.join(d, "test-progress.md")
+    began = time.time() - 60
+    # An earlier pass's file, untouched by this pass (a rerun of some scenarios).
+    open(progress, "w").write("Set up acme.\n- T1: fail\n- T2: fail\n- T3: fail\n")
+    os.utime(progress, (began - 3600, began - 3600))
+    plan = [("T1", "Export members as CSV"), ("T2", "Export with no members"), ("T3", "Large export for acme")]
+    states = lambda r: [(i["id"], i["state"]) for i in r["items"]]
+    check(fs.test_log(os.path.join(d, "logs"), began) is None, "no log of this pass yet")
+    log = os.path.join(d, "logs", "test-20261218-050000.log")
+    # The prompt names the scenarios too, with results of its own: only what follows "--- output ---" is said.
+    open(log, "w").write("$ claude -p <prompt>\n\n--- prompt ---\n- Only these scenarios: T1, T2, T3.\n- T1: pass\n"
+                         "--- output ---\nClaude session started (a model)\n\nI'll reuse the setup.\n"
+                         "* Bash: grep 'T1 passed' notes.md\n  -> T1 passed\n")
+    open(os.path.join(d, "logs", "review-bugs-20261218-050000.log"), "w").write("--- output ---\nT3 passed\n")
+    out = fs.test_log(os.path.join(d, "logs"), began)
+    check(out == log, "this pass's log, by its name and time (%r)" % out)
+    r = fs.tried(progress, plan, since=began, output=out, began=began)
+    check(r["now"] == "setup" and states(r) == [("T1", "waiting"), ("T2", "waiting"), ("T3", "waiting")]
+          and fs.counted(progress, ["T1", "T2", "T3"], since=began, output=out) == (0, 3, "scenarios"),
+          "the prompt, a tool call and what came back say nothing; the earlier pass's file counts none (%r)" % r)
+    with open(log, "a") as f:
+        f.write("\nNow testing T1.\n")
+    r = fs.tried(progress, plan, since=began, output=out, began=began)
+    check(r["now"] == "trying" and states(r)[0] == ("T1", "trying"), "starting on one: it is the one being tried")
+    with open(log, "a") as f:
+        f.write("T1 passed: the CSV downloads with every member.\nNext: T2\n")
+    r = fs.tried(progress, plan, since=began, output=out, began=began)
+    check(states(r) == [("T1", "pass"), ("T2", "trying"), ("T3", "waiting")]
+          and fs.counted(progress, ["T1", "T2", "T3"], since=began, output=out) == (1, 3, "scenarios"),
+          "a result it said moves the list and the count (%r)" % r)
+    with open(log, "a") as f:
+        f.write("Checking whether T3 passed before\nSo T2 and T3 both failed, the file is empty.\n")
+    r = fs.tried(progress, plan, since=began, output=out, began=began)
+    check(states(r) == [("T1", "pass"), ("T2", "fail"), ("T3", "fail")] and r["now"] == "report",
+          "a list of ids with one result, and a sentence that only wonders counts for nothing (%r)" % r)
+    check(fs.tried(progress, [("T1", None)], since=began, output=out, began=began)["items"] == [
+        {"id": "T1", "name": None, "state": "pass"}], "only the scenarios the pass has to report")
+    # The file wins once it has this pass's results: below its `- Rerunning:` line.
+    open(progress, "w").write("Set up acme.\n- T1: fail\n- T2: fail\n- T3: fail\n- Rerunning: T1, T2, T3\n- T1: pass\n")
+    r = fs.tried(progress, plan, since=began, output=out, began=began)
+    check(states(r) == [("T1", "pass"), ("T2", "trying"), ("T3", "waiting")]
+          and fs.counted(progress, ["T1", "T2", "T3"], since=began, output=out) == (1, 3, "scenarios"),
+          "the file's own results for this pass, below its Rerunning line, win over what the output said (%r)" % r)
+    open(progress, "w").write("Set up acme.\n- T1: fail\n- Rerunning: every scenario\n")
+    check(fs.tried(progress, plan, since=began)["now"] == "setup",
+          "a rerun of every scenario: the earlier results above its line count for nothing")
+    # Nothing named, but output still coming long after a usual setup: trying the scenarios.
+    quiet = os.path.join(d, "logs", "test-20261218-060000.log")
+    open(quiet, "w").write("--- output ---\nSigning in as tester@example.com\n")
+    os.utime(progress, (began - 3600, began - 3600))
+    r = fs.tried(progress, plan, since=began, output=quiet, began=time.time() - fs.SETUP_S - 5)
+    check(r["now"] == "trying" and all(s == "waiting" for _, s in states(r)),
+          "past the usual setup with output still coming: trying, none named (%r)" % r)
+    check(fs.tried(progress, plan, since=began, output=quiet, began=began)["now"] == "setup",
+          "within the usual setup: still setting up")
+    os.utime(quiet, (time.time() - fs.QUIET_S - 5,) * 2)
+    check(fs.tried(progress, plan, since=began, output=quiet, began=time.time() - fs.SETUP_S - 5)["now"] == "setup",
+          "no output for a while: not said to be trying (the card says it is quiet)")
+
+
+def retest_test():
+    print("== a pass after new commits: which changes are too broad, and its choice in the progress file")
+    broad = fs.broad_change
+    check(broad(["api/orders.py", "tests/test_orders.py", "docs/orders.md"]) is None
+          and broad(["web/OrderList.tsx", "web/OrderList.test.tsx"]) is None and broad(["docs/config/setup.md"]) is None,
+          "one code file with its test and a docs edit can be scoped")
+    check(broad(["package-lock.json"]) == "dependencies changed (package-lock.json)"
+          and broad(["requirements-dev.txt"]) == "dependencies changed (requirements-dev.txt)"
+          and broad(["db/migrations/0042_add_orders.sql"]).startswith("a database migration changed")
+          and broad(["config/shop.yml"]) == "configuration changed (shop.yml)"
+          and broad(["web/vite.config.ts"]).startswith("configuration changed")
+          and broad([".env.example"]).startswith("configuration changed")
+          and broad(["src/shared/money.ts"]) == "shared code changed (money.ts)",
+          "dependencies, migrations, configuration and shared code reach every scenario")
+    check(broad(["api/f%d.py" % i for i in range(30)]) == "30 files changed, too many to pick from"
+          and broad(["docs/p%d.md" % i for i in range(30)]) is None, "so do many code files, but not many docs")
+    text = ("Set up acme: tester@example.com.\n- T1: pass\n- T2: fail, the total is wrong\n\n## This pass\n"
+            "- **Rerunning:** T2, X3, T2+1\n- Keeping T1: the change is in the export, not the sign-in.\n"
+            "- Keeping T4 — only the docs changed\n- T2: pass\n## X3 Refund an order\n")
+    ids, kept, rest = fs.chosen(text)
+    check(ids == ["T2", "X3"] and kept == {"T1": "the change is in the export, not the sign-in",
+                                          "T4": "only the docs changed"} and "T1: pass" not in rest,
+          "the choice is read from its line, with each kept scenario's reason; results above it are the last pass's")
+    check(fs.chosen("- T1: pass\n") == (None, {}, ""), "before it has chosen, nothing is chosen")
+    d = os.path.join(rt.TMP, "scenarios-retest")
+    os.makedirs(d, exist_ok=True)
+    progress = os.path.join(d, "test-progress.md")
+    every = [("T1", "Sign in"), ("T2", "Order total"), ("T4", "Export orders"), ("X3", None)]
+    open(progress, "w").write("Set up acme.\n- T1: pass\n- T2: fail\n")
+    count, detail = fs.retest_progress(progress, every, 4)
+    check(count is None and detail["retest"] == {"of": 4, "rerun": None} and detail["now"] == "setup",
+          "before it has chosen, it is choosing (%r)" % detail)
+    open(progress, "w").write(text)
+    count, detail = fs.retest_progress(progress, every, 4)
+    check(count == (1, 2, "scenarios") and detail["retest"] == {"of": 4, "rerun": 2}
+          and [(i["id"], i["state"], i["name"]) for i in detail["items"]] == [("T2", "pass", "Order total"),
+                                                                               ("X3", "trying", "Refund an order")],
+          "then it counts only what it reruns, by this pass's results (%r, %r)" % (count, detail))
+    check(fs.retest_progress(progress, every, 4, since=time.time() + 60)[1]["retest"]["rerun"] is None,
+          "a file from before this pass is no choice yet")
+
+
 def main():
     try:
         exchanges_test()
         unit_test()
         tried_test()
+        output_test()
+        retest_test()
         rt.setup_home()
         cli_test()
         mark_test()

@@ -405,7 +405,7 @@ function DecisionFields({ initial, title, busy, error, onSave, onCancel, classNa
         Decided
         <input className={field} value={question} autoFocus onChange={(e) => setQuestion(e.target.value)} placeholder="What was decided, e.g. How long a download link lasts" data-testid="decision-question" />
       </label>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div className="grid grid-cols-2 gap-2 narrow:grid-cols-1">
         <label className="flex flex-col gap-1 text-[12px] text-muted">
           Chosen
           <input className={field} value={chosen} onChange={(e) => setChosen(e.target.value)} placeholder="The option chosen" data-testid="decision-chosen" />

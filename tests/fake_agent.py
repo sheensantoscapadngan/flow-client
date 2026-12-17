@@ -29,6 +29,8 @@ FAKE_PLAN_CHANGE=<words> makes a planning turn change the plan's first criterion
 video a real two-second webm (tests/fixtures/stand-in-video.webm). FAKE_TURN_FAIL fails a session turn; FAKE_THREAD_EDIT=1
 makes a finding thread's turn edit calc.js. FAKE_TURN_TOOLS=1 (or a turn-tools file in the counter dir) makes a turn think
 and use tools; FAKE_TURN_SLEEP (or a turn-sleep file) keeps a turn running that long (SIGINT ends it); a turn with images records its stream-json input in stream-input.jsonl.
+FAKE_TEST_SAYS=1 makes the test pass say each result in its own output ("T1 passed."), as a tester that skips the
+progress file does.
 FAKE_DOC_ITEMS=1 makes the walkthrough's Worth raising list points and its revised chapter carry Disputed notes.
 FAKE_UNDERNEATH=1 makes the walkthrough's What changed underneath list a column, a migration, a backfill, a route and a
 config variable instead of nothing.
@@ -1074,6 +1076,7 @@ def fake_claude():
         write(os.path.join(task, "plan.md"), "Plan", {
             "plan": "plan", "acceptance_criteria": PLAN_CRITERIA,
             "open_decisions": [{"id": "Q1", "question": "Round?", "recommended": "round half up", "kind": "behaviour",
+                                                "options": ["round half up", "truncate"],
                                                 "answer": os.environ.get("FAKE_PLAN_ANSWER")}],
             "test_scenarios": PLAN_SCENARIOS,
             "linked_worktrees": [p for p in os.environ.get("FAKE_PLAN_LINK", "").split(os.pathsep) if p]})
@@ -1139,6 +1142,10 @@ def fake_claude():
             return
         shots = after("- Screenshots folder:")
         if os.environ.get("FAKE_TEST_STOP"):
+            if os.environ.get("FAKE_TEST_SAYS"):
+                print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "text", "text": "Now testing T1.\nT1 passed: the average shows."}]}}))
+                sys.stdout.flush()
             open(os.path.join(shots, "T1-0-setup.png"), "w").write("png")
             open(re.search(r"^- Progress file \([^\n]*\): (\S+)$", prompt, re.M).group(1), "w").write("set up flow-test-fixture\n")
             return
@@ -1181,8 +1188,30 @@ def fake_claude():
             apps = [a.strip() for a in names.group(1).split(",") if a.strip()]
             for n, sc in enumerate(scenarios):
                 sc["apps"] = apps if n == 0 else apps[:1]
+        if os.environ.get("FAKE_TEST_SAYS"):
+            # A tester that gives its results only in its own output, never in the progress file.
+            print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": (
+                "Reusing the setup from the progress file.\n" + "\n".join(
+                    "Now testing %s.\n%s %s." % (s["id"], s["id"], "passed" if s["result"] == "pass" else "failed")
+                    for s in scenarios))}]}}))
+            sys.stdout.flush()
         # The logins and values the pass used, beside the scenarios (JSON object of the extra keys).
         extras = json.loads(os.environ.get("FAKE_TEST_EXTRAS") or "{}")
+        if "- Only what the changes could affect" in prompt:
+            # A pass after a finished one on older code: it reruns what FAKE_RERUN names (default: all it would run),
+            # writes its choice in the progress file first, and keeps the others with a reason.
+            every = re.search(r"Every scenario: ([A-Z0-9, ]+)\.", prompt).group(1).split(", ")
+            pick = os.environ.get("FAKE_RERUN")
+            rerun = [s["id"] for s in scenarios] if pick is None else [i for i in pick.split(",") if i]
+            kept = [i for i in every if i not in rerun]
+            progress = re.search(r"write your choice in the progress file \((\S+)\)", prompt).group(1)
+            with open(progress, "a") as f:
+                f.write("\n## This pass\n- Rerunning: %s\n%s" % (", ".join(rerun), "".join(
+                    "- Keeping %s: the changed file is not on its path\n" % i for i in kept)))
+                f.write("".join("- %s: %s\n" % (s["id"], s["result"]) for s in scenarios if s["id"] in rerun))
+            extras["kept"] = [{"id": i, "why": "the changed file is not on its path"} for i in kept
+                              if i not in os.environ.get("FAKE_KEPT_UNSAID", "").split(",")]
+            scenarios = [s for s in scenarios if s["id"] in rerun]
         write(after("- Write test-report.md to:"), "Tests", dict({"report": "test-report", "scenarios": scenarios},
                                                                  **extras))
         return

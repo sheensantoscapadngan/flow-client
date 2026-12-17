@@ -7,7 +7,7 @@ import type { Phase, TaskStatus, TaskSummary } from './types'
 import { runs } from './running'
 import { unreadNote } from './readmarks'
 import { besideDocRun, onlyDocRuns } from './autodoc'
-import { commandWords, toWorking, type Working } from './progress'
+import { commandWords, retestWords, toWorking, type Working } from './progress'
 import type { Primary, TabId } from './logic'
 import { autoReviewSoon, drafting, draftsDueKey, newToDecide, reviewPrimary, triageCounts, triageLeft, type ReviewPhase, type ReviewPrimary, type ReviewView } from './review'
 import { currentRound, reviewConversations, sinceLine, stateCounts } from './rounds'
@@ -574,7 +574,10 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
     // Drafting the comments beside a test pass: the test pass is what runs, with the drafting said beside it.
     const what = (runs(s).find((r) => r.command !== 'comments') ?? runs(s)[0])?.command ?? working?.command ?? 'review'
     const besides = what !== 'comments' && drafting(s, v) ? ', and drafting your comments' : ''
-    const doing = (what === 'followup' ? 'Checking the new commits' : what === 'comments' ? 'Drafting your comments' : commandWords(what)) + besides
+    // A test pass after the author's new commits (a follow-up's, or a review run again) says how much it reruns and how
+    // far it is: "Retesting 10 of 59 scenarios the new commits could affect, 4 done".
+    const retest = working?.phase === 'test' && working.state !== 'done' && what !== 'comments' ? retestWords(working.detail, 'the new commits') : null
+    const doing = (retest ?? (what === 'followup' ? 'Checking the new commits' : what === 'comments' ? 'Drafting your comments' : commandWords(what))) + besides
     const stop: ReviewAct | null = ctx.canStop && what !== 'followup' ? { kind: 'stop', label: 'Stop' } : null
     const shown = working && working.state !== 'done' && working.state !== 'failed' ? working : null
     // The comments are text only: drafted and posted while a test pass runs. Their Post review, or Draft again, stays

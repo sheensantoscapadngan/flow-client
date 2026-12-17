@@ -203,12 +203,12 @@ export function PlanPanel({ s, onAnswer, answerAbove, ticket, decisions = 0, onD
           <Rows>
             {questions.map((d) => (
               <div key={d.id} className="flex min-w-0 flex-col gap-1.5 px-4 py-3">
-                <div className="text-[13px]">{displayText(d.question)}</div>
+                <div className="text-[13px] [overflow-wrap:anywhere]">{displayText(d.question)}</div>
                 {answerAbove ? (
                   <span className="text-[12px] text-muted">Answer it above.</span>
                 ) : (
                   <>
-                    {d.recommended && <span className="text-[12px] text-muted">Flow recommends {d.recommended}</span>}
+                    {d.recommended && <span className="text-[12px] text-muted [overflow-wrap:anywhere]">Flow recommends {d.recommended}</span>}
                     <OpenDecisionAnswer recommended={d.recommended} onAnswer={(a) => onAnswer(d.id, a)} />
                   </>
                 )}
@@ -272,7 +272,9 @@ export function OpenDecisionAnswer({ recommended, onAnswer }: { recommended: str
   return (
     <div className="flex flex-wrap items-center gap-2">
       {recommended && (
-        <Button variant="outline" size="sm" onClick={() => onAnswer(recommended)} title={recommended}>
+        // A long recommendation is cut short; what is left wraps in a narrow pane rather than running past its edge.
+        <Button variant="outline" size="sm" onClick={() => onAnswer(recommended)} title={recommended}
+          className="h-auto min-h-7 max-w-full whitespace-normal py-1 text-left [overflow-wrap:anywhere]" data-testid="plan-question-use">
           Use “{recommended.length > 40 ? recommended.slice(0, 38) + '…' : recommended}”
         </Button>
       )}

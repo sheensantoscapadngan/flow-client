@@ -34,15 +34,21 @@ function Rows({ children, testid }: { children: ReactNode; testid: string }) {
   return <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid={testid}>{children}</div>
 }
 
-/** One row: what it is on the left, then what changed; Ask on hover, the record's chips at its end, and its read mark
- * where it has one (`read`: folded to its line once read, with what changed under it). */
+/** One row: what it is on the left, then what changed; the record's chips, its read mark where it has one (`read`:
+ * folded to its line once read, with what changed under it), then Ask (and Raise), all on its first line at its end,
+ * in that order and in the flow, so none is ever drawn over another, read or not, with a line under it or not. The
+ * lines under it (`basis-full` children, what changed, its facets) come after that line; in a narrow column the end of
+ * the first line wraps under the name, lined up with it. */
 function Row({ b, quote, where, children, testid, read }: { b: BehaviourRef; quote: string; where: string; children: ReactNode; testid: string; read?: ReadRow }) {
   return (
     <Askable about={b} quote={() => ({ text: quote, where })} attrs={{ 'data-testid': testid, ...(read ? builtRowAttrs(read, 'row') : {}) }}
-      className="flex flex-wrap items-start gap-x-2.5 gap-y-1 px-4 py-2.5 pr-20 text-[13px]">
+      className="flex flex-wrap items-start gap-x-2.5 gap-y-1 px-4 py-2.5 text-[13px] [&>.basis-full]:order-2"
+      actions="static order-1 -my-0.5 flex-none">
       {children}
-      <Trailing b={b} className="ml-auto" />
-      {read?.mark}
+      <span className="order-1 -my-0.5 ml-auto flex min-h-6 max-w-full flex-none flex-wrap items-center gap-x-2.5 gap-y-1" data-testid="row-status">
+        <Trailing b={b} />
+        {read?.mark}
+      </span>
       {read?.changes && <div className="basis-full" data-read-changes="">{read.changes}</div>}
       <RowFacets b={b} className="basis-full" />
     </Askable>
@@ -176,7 +182,7 @@ function Route({ r }: { r: RouteChange }) {
       fold={read.collapsed} onToggle={(open) => (open ? read.collapsed && read.expand() : read.state === 'read' && read.fold())}
       attrs={{ 'data-testid': 'underneath-route', ...rowAttrs(b), ...(r.contract ? { 'data-entity': `touch:${r.contract.id ?? r.contract.title}` } : {}), ...builtRowAttrs(read, 'show') }}>
       {r.contract ? <ContractView c={r.contract} /> : (
-        <Askable about={b} quote={() => ({ text: `${title}: ${r.what}`, where: 'API routes' })} className="pr-20 text-[13px]">
+        <Askable about={b} quote={() => ({ text: `${title}: ${r.what}`, where: 'API routes' })} className="pr-[var(--ask-gutter,5rem)] text-[13px]">
           <Inline text={r.what} />
           {r.sibling && <p className="m-0 mt-1 text-[12px] text-muted">Nearest existing route: <Mono>{r.sibling}</Mono></p>}
         </Askable>

@@ -442,21 +442,19 @@ def view(task_dir):
                   for x in data[key]] for key in ("scenarios", "checks")}
 
 
-def counted(path, expected, since=None):
+def counted(path, expected, since=None, output=None):
     """How far a running pass is, for its progress line ("3 of 8 scenarios"): the scenarios it has to report that its
-    progress file has a result for. A file last written before `since` (the pass's start) counts none yet."""
+    progress file has a result for. A file last written before `since` (the pass's start) counts none yet; then, or
+    while the file has no result for this pass, the results the tester's own output gives (`output`, its log: heard)."""
     if not expected:
         return None
-    try:
-        if since and Path(path).stat().st_mtime < since:
-            return 0, len(expected), "scenarios"
-    except OSError:
-        return 0, len(expected), "scenarios"
-    done = progress(path)
+    done = progress_of(_this_pass(path, since))
+    if not done and output:
+        done = progress_of(heard(output, [i for i in expected]))
     return sum(1 for i in expected if str(i).upper() in done), len(expected), "scenarios"
 
 
-def tried(path, expected, since=None, running=True):
+def tried(path, expected, since=None, running=True, output=None, began=None):
     """What a running pass is doing, for its progress panel: {unit: "scenarios", now, listed, items: [{id, name,
     state}]}, `listed` when the pass has a list of scenarios to work through (`expected`).
     `expected` is [(id, name)], the scenarios it has to report (the plan's and the person's cases; none on a PR under
@@ -464,13 +462,162 @@ def tried(path, expected, since=None, running=True):
     scenario's state is its result so far (pass, fail, needs-you, untestable), `trying` for the one being tried, else
     `waiting`. `now` is setup (no scenario started yet: the pass is setting up the app and its data), trying, report
     (every scenario it has to report has a result: it writes the report), or done (`running` false: the pass ended).
-    A file last written before `since` (the pass's start) counts as none yet."""
-    text = ""
+    A file last written before `since` (the pass's start) counts as none yet. Only what is below the file's last
+    `- Rerunning:` line is this pass's, when it has one (a rerun reuses the earlier pass's file).
+    `output` is the tester's log: while the file has no result for this pass, what the tester said in its own output
+    stands in for it (heard). With neither, a pass that has run SETUP_S since `began` and still writes output is past
+    its setup: `now` is trying, with no scenario named."""
+    text = _this_pass(path, since)
+    busy = False
+    if output and expected and not progress_of(text):
+        said = heard(output, [i for i, _ in expected])
+        text = "\n".join(x for x in (text, said) if x)
+        busy = writing(output, began)
+    return _tried(text, expected, running, busy)
+
+
+def _this_pass(path, since=None):
+    """The part of a progress file that is this pass's: all of it, or what is below its last `- Rerunning:` line; ""
+    when it was last written before `since`."""
+    text = _since(path, since)
+    ids, _, rest = chosen(text)
+    return text if ids is None else rest
+
+
+# ------------------------------------------------------------------------------------------------ the tester's output
+
+# A tester that reports its results only in its own output, never in the progress file, leaves the card on "Setting
+# up" for the whole pass. Its log (logs/test-<time>.log, written as text from its stream: bin/flow pump_stream) is
+# the stand-in: conservative patterns over its own words only, never a tool it called or what came back.
+TEST_LOG = re.compile(r"^test-\d{8}-\d{6}\.log$")
+# Each read takes at most this much of what the log gained since the last (the rest on the next).
+OUTPUT_READ = 4 * 1024 * 1024
+# A line of the log that is not the tester's own words: a tool it called ("* Bash: ..."; a bullet naming a scenario,
+# "* T3: pass", is its words), or what came back ("  -> ...", and the lines under it).
+NOT_SAID = re.compile(r"^(?:\* (?![THX]\d+\b)\S+: |  -> |     )", re.I)
+# Scenario ids one after another: "T2, T7 and T9", "T3/T4".
+SAID_IDS = re.compile(r"(?<![\w+\-])([THX]\d+(?:\s*(?:,|/|&|\band\b)\s*[THX]\d+)*)(?![\w+])", re.I)
+SAID_FILLER = re.compile(r"(?:(?:all|both|have|has|now|also)\s+){0,2}", re.I)
+# A result named after ids anywhere in a sentence: past tense only ("so T3 passed", "T3 and T4 both failed").
+SAID_PAST = re.compile(r"\s+(?:(?:all|both|have|has|also|now)\s+){0,2}(?:(passed)|(failed))(?![\w-])", re.I)
+# ... unless the sentence only wonders ("check whether T3 passed").
+SAID_IF = re.compile(r"\b(?:if|whether|unless|until|once|when|why|how)\s+$", re.I)
+# Starting on a scenario: "Now testing T5", "Moving on to T5", "Next: scenario T5".
+SAID_START = re.compile(r"(?<![\w-])(?:test(?:ing)?|try(?:ing)?|run(?:ning)?|start(?:ing)?(?: on| with)?|moving on to|"
+                        r"on to|next(?: is| up)?:?)\s+(?:scenario\s+|case\s+)?([THX]\d+)(?![\w+])", re.I)
+# The progress a log has been read to: {path: [offset, in its output yet, [(id, result or None)]]}.
+_HEARD = {}
+
+
+def _said(line):
+    """[(id, result or None)] that one line of the tester's own words gives: its results ("T3 passed", "- T3: fail",
+    "T2, T7, T9 passed"), else a scenario it starts on ("Now testing T5"), with None."""
+    line = ANSI_CODE.sub("", line).rstrip()
+    if not line.strip() or NOT_SAID.match(line):
+        return []
+    lead = PROGRESS_LEAD.match(line).group(0)
+    rest = line[len(lead):]
+    m = SAID_IDS.match(rest)
+    if m:
+        after = rest[m.end():]
+        at = SAID_FILLER.match(after, PROGRESS_SEP.match(after).end()).end()
+        found = PROGRESS_RESULT.match(after, at)
+        if found:
+            return [(i.upper(), _result(found)) for i, _ in PROGRESS_ID.findall(m.group(1))]
+    out = []
+    for m in SAID_IDS.finditer(line):
+        past = SAID_PAST.match(line, m.end())
+        if past and not SAID_IF.search(line, 0, m.start()):
+            out += [(i.upper(), "pass" if past.group(1) else "fail") for i, _ in PROGRESS_ID.findall(m.group(1))]
+    if out:
+        return out
+    m = SAID_START.search(line)
+    if m:
+        return [(m.group(1).upper(), None)]
+    m = PROGRESS_ID.match(rest)
+    if "#" in lead and m and not m.group(2):  # a heading for it: "## T5 Export members"
+        return [(m.group(1).upper(), None)]
+    return []
+
+
+def heard(log, ids):
+    """What the tester's own output (`log`) says of the scenarios `ids`, as the lines a progress file would have:
+    "- T3: pass" for each result it gives, "- T5" when it starts on one, in the order it says them; "" when it says
+    nothing. Read as the log grows, each part once."""
+    if not log:
+        return ""
+    key = str(log)
     try:
-        if not since or Path(path).stat().st_mtime >= since:
-            text = Path(path).read_text(errors="replace")
+        size = os.path.getsize(key)
+    except OSError:
+        return ""
+    seen = _HEARD.get(key)
+    if not seen or size < seen[0]:
+        seen = _HEARD[key] = [0, False, []]
+    if size > seen[0]:
+        try:
+            with open(key, "rb") as f:
+                f.seek(seen[0])
+                chunk = f.read(min(size - seen[0], OUTPUT_READ))
+        except OSError:
+            chunk = b""
+        whole = chunk.rfind(b"\n") + 1  # a line still being written waits for the next read
+        if not whole and len(chunk) >= OUTPUT_READ:
+            whole = len(chunk)
+        seen[0] += whole
+        for line in chunk[:whole].decode("utf-8", "replace").splitlines():
+            if not seen[1]:
+                # The prompt comes first, and names the scenarios too: only what follows "--- output ---" is said.
+                seen[1] = line.strip() == "--- output ---"
+                continue
+            seen[2] += _said(line)
+    want = {str(i).upper() for i in ids}
+    return "\n".join("- %s: %s" % (i, r) if r else "- %s" % i for i, r in seen[2] if i in want)
+
+
+# How long a tester usually takes to set up the app and its data: a pass still writing output after this long is
+# trying its scenarios, though it has named none yet.
+SETUP_S = 600
+# Output within this long counts as still coming (lib/flowprogress.py STALL_S).
+QUIET_S = 300
+
+
+def writing(log, began, now=None):
+    """Whether the tester is past its setup and still at work: its pass began SETUP_S ago or more and its log was
+    written in the last QUIET_S."""
+    now = time.time() if now is None else now
+    try:
+        written = os.path.getmtime(str(log))
+    except (OSError, TypeError):
+        return False
+    return bool(began) and now - began >= SETUP_S and now - written < QUIET_S
+
+
+def test_log(logs, since=None):
+    """The newest test pass's log in a task's logs folder (one written since `since`), or None."""
+    best, path = 0, None
+    try:
+        for e in os.scandir(str(logs)):
+            if TEST_LOG.match(e.name):
+                m = e.stat().st_mtime
+                if m > best and (not since or m >= since):
+                    best, path = m, e.path
     except OSError:
         pass
+    return path
+
+
+def _since(path, since=None):
+    """A progress file's text, or "" when there is none or it was last written before `since`."""
+    try:
+        if not since or Path(path).stat().st_mtime >= since:
+            return Path(path).read_text(errors="replace")
+    except OSError:
+        pass
+    return ""
+
+
+def _tried(text, expected, running=True, busy=False):
     results = progress_of(text)
     named, last = _outline(text)
     order = list(dict.fromkeys(str(i).upper() for i, _ in expected))
@@ -484,17 +631,99 @@ def tried(path, expected, since=None, running=True):
     if not running:
         now = "done"
     elif not named and not results:
-        now = "setup"
+        # Nothing said of any scenario, but still at work long past a usual setup (tried's `busy`): it is trying them.
+        now = "trying" if busy else "setup"
     elif expected and not left:
         now = "report"
     else:
         now = "trying"
     current = None
-    if now == "trying":
+    if now == "trying" and (named or results):
         current = last if last and last not in results else (left[0] if expected and left else None)
     items = [{"id": i, "name": names.get(i), "state": results.get(i) or ("trying" if i == current else "waiting")}
              for i in order[:60]]
     return {"unit": "scenarios", "now": now, "listed": bool(expected), "items": items}
+
+
+# A test pass that follows a finished pass on older code reruns only the scenarios the changes since could affect
+# (bin/flow retest_scope, the implement-plan skill's test mode). Before its first scenario it writes its choice in the
+# progress file it reuses: "- Rerunning: T3, T7, X2", then one "- Keeping T1: <why>" per scenario it keeps. What the
+# file says above that line is the earlier pass's; this pass's results are below it.
+RERUNNING = re.compile(r"^[\s>*_`#\-]*rerunning\b[\s*_`]*:?(.*)$", re.I)
+KEEPING = re.compile(r"^[\s>*_`#\-]*keeping\b[\s*_`]*([THX]\d+)\b[\s*_`]*[:,\-–—]?\s*(.*)$", re.I)
+
+
+def chosen(text):
+    """A scoped pass's choice in its progress file's text: (the ids it reruns, {kept id: why}, the text below the
+    choice, where this pass's results are), or (None, {}, "") before it has chosen. The last choice counts."""
+    lines = ANSI_CODE.sub("", text or "").splitlines()
+    at = next((i for i in range(len(lines) - 1, -1, -1) if RERUNNING.match(lines[i])), None)
+    if at is None:
+        return None, {}, ""
+    ids = [m.group(1).upper() for m in PROGRESS_ID.finditer(RERUNNING.match(lines[at]).group(1)) if not m.group(2)]
+    kept = {}
+    for line in lines[at + 1:]:
+        m = KEEPING.match(line)
+        if m:
+            kept[m.group(1).upper()] = m.group(2).strip().rstrip(".") or None
+    return list(dict.fromkeys(ids)), kept, "\n".join(lines[at + 1:])
+
+
+def retest_progress(path, named, total, since=None, running=True):
+    """How far a pass that reruns only what the changes could affect is: ((done, of, "scenarios") or None, detail).
+    `named` is [(id, name)] for every scenario the card has, `total` how many. The detail is tried()'s, over the
+    scenarios it chose to rerun, with `retest`: {of: total, rerun: how many it reruns, or None while it is still
+    choosing}."""
+    ids, _, rest = chosen(_since(path, since))
+    if ids is None:
+        return None, {"unit": "scenarios", "now": "setup" if running else "done", "listed": False, "items": [],
+                      "retest": {"of": total, "rerun": None}}
+    names = dict((str(i).upper(), n) for i, n in named)
+    detail = _tried(rest, [(i, names.get(i)) for i in ids], running)
+    # Only the chosen ones: a scenario the pass mentions below its choice is not one more to rerun.
+    detail["items"] = [x for x in detail["items"] if x["id"] in ids]
+    detail["retest"] = {"of": total, "rerun": len(ids)}
+    done = progress_of(rest)
+    return (sum(1 for i in ids if i in done), len(ids), "scenarios") if ids else None, detail
+
+
+# What makes the changes since the last pass too broad to pick scenarios from: then every scenario runs again.
+DEPENDENCY_FILES = {"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+                    "bun.lockb", "requirements.txt", "pipfile", "pipfile.lock", "poetry.lock", "pyproject.toml", "uv.lock",
+                    "setup.py", "setup.cfg", "go.mod", "go.sum", "cargo.toml", "cargo.lock", "gemfile", "gemfile.lock",
+                    "composer.json", "composer.lock", "mix.exs", "mix.lock", "pom.xml", "build.gradle",
+                    "build.gradle.kts", "gradle.lockfile", "packages.lock.json", "podfile.lock"}
+DEPENDENCY_NAME = re.compile(r"^requirements[\w.-]*\.(?:txt|in)$|\.csproj$", re.I)
+MIGRATION = re.compile(r"(?:^|/)(?:migrations?|migrate|alembic|flyway|liquibase)/|\.sql$|(?:^|/)schema\.(?:prisma|rb)$"
+                       r"|(?:^|/)db/schema", re.I)
+CONFIG = re.compile(r"(?:^|/)(?:config|configs|conf|settings)(?:/|\.[\w]+$)|(?:^|/)\.env[\w.-]*$"
+                    r"|(?:^|/)(?:docker-)?compose[\w.-]*\.ya?ml$|(?:^|/)Dockerfile[\w.-]*$|(?:^|/)[\w.-]+\.config\.[cm]?[jt]s$"
+                    r"|(?:^|/)tsconfig[\w.-]*\.json$|(?:^|/)(?:helm|k8s|kubernetes|deploy|infra)/", re.I)
+SHARED = re.compile(r"(?:^|/)(?:shared|common|core|utils?|middlewares?)/", re.I)
+# Docs and the repository's own tests never make a change broad: the app does not run them.
+NOT_CODE = re.compile(r"\.(?:md|mdx|rst|txt|adoc)$|(?:^|/)(?:docs?|tests?|spec|__tests__|e2e)/|(?:^|/)[^/]*[._-]"
+                      r"(?:test|spec)\.[\w]+$|(?:^|/)test_[^/]+$|(?:^|/)(?:LICENSE|CHANGELOG|README)[^/]*$", re.I)
+# More code files than this changed since the last pass: too many to pick scenarios from with confidence.
+BROAD_FILES = 25
+
+
+def broad_change(files):
+    """Why the changed files (paths in the repository) are too broad to rerun only some scenarios, in a few plain
+    words ("dependencies changed (package-lock.json)"), or None when they can be scoped. Dependencies and lockfiles,
+    migrations, configuration and shared code reach every scenario; so do more than BROAD_FILES code files."""
+    code = [f for f in files if not NOT_CODE.search(f)]
+    name = lambda f: f.rsplit("/", 1)[-1]  # noqa: E731
+    for among, test, words in ((files, lambda f: name(f).lower() in DEPENDENCY_FILES or DEPENDENCY_NAME.search(name(f)),
+                                "dependencies changed"),
+                               (code, MIGRATION.search, "a database migration changed"),
+                               (code, CONFIG.search, "configuration changed"),
+                               (code, SHARED.search, "shared code changed")):
+        hit = next((f for f in among if test(f)), None)
+        if hit:
+            return "%s (%s)" % (words, name(hit))
+    if len(code) > BROAD_FILES:
+        return "%d files changed, too many to pick from" % len(code)
+    return None
 
 
 # What ends a name a progress file gives after a scenario's id: a colon, a table's next cell, an arrow, a dash

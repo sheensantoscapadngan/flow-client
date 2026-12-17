@@ -4,7 +4,8 @@
 // show hours off. The app learns each machine's zone over SSH once per connection, which works with every engine,
 // and gives each such time from that machine the machine's offset on its way in, so the renderer reads the moment it
 // was. A time that has a zone, a date alone, free text and this Mac's own answers stay as they are; a machine whose
-// zone can't be learned shows its times as before.
+// zone can't be learned shows its times as before. Progress times come with their offset from the engine itself
+// (since 0.3.8, lib/flowprogress.py stamp), so they pass through unchanged and are never shifted twice.
 
 export interface MachineZone {
   /** Minutes east of UTC now, as the machine's `date +%z` says. */

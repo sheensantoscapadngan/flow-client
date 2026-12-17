@@ -501,7 +501,8 @@
    "settles": "behaves",
    "options": [
     "Only a link",
-    "Attach the file under 5 MB"
+    "Attach the file under 5 MB",
+    "Attach the file when it is under 5 MB, and for anything larger send a link that expires after 24 hours, with a line in the email that says which of the two the reader got and why"
    ],
    "chosen": null,
    "recommended": "Only a link",

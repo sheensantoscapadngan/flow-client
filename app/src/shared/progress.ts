@@ -48,6 +48,16 @@ export interface Detail {
   /** A test pass with a list of scenarios to work through (a PR's pass picks its own as it goes). */
   listed: boolean
   items: DetailItem[]
+  /** A test pass after a finished pass on older code (bin/flow retest_scope): it reruns `rerun` of the card's `of`
+   * scenarios, the ones the changes could affect (`items`), or null while it is still choosing; or every one again,
+   * `because` the changes are too broad to pick from. */
+  retest?: Retest | null
+}
+
+export interface Retest {
+  of: number
+  rerun: number | null
+  because: string | null
 }
 
 type Raw = Record<string, unknown>
@@ -85,7 +95,9 @@ function toDetail(v: unknown): Detail | null {
   if (x.unit !== 'reviews' && x.unit !== 'scenarios') return null
   const items = (Array.isArray(x.items) ? x.items : []).filter((i): i is Raw => Boolean(i && typeof i === 'object') && Boolean(str((i as Raw).id)))
     .slice(0, 60).map((i) => ({ id: String(i.id), name: str(i.name) ? noPaths(String(i.name)) || null : null, state: String(i.state ?? 'waiting'), started: str(i.started), took: num(i.took) }))
-  return { unit: x.unit, now: (NOW as readonly string[]).includes(String(x.now)) ? (x.now as Detail['now']) : null, listed: x.listed === true, items }
+  const r = x.retest && typeof x.retest === 'object' ? (x.retest as Raw) : null
+  const retest = r && num(r.of) ? { of: num(r.of)!, rerun: num(r.rerun), because: str(r.because) } : null
+  return { unit: x.unit, now: (NOW as readonly string[]).includes(String(x.now)) ? (x.now as Detail['now']) : null, listed: x.listed === true, items, ...(retest ? { retest } : {}) }
 }
 
 /** A name with any path on this machine taken out: the summary never shows one. */
@@ -94,8 +106,10 @@ export const noPaths = (s: string) => s.replace(/(?:~|\/(?:Users|home|private|tm
 /** Whether it is still going (or should be): what the bars and lines show. */
 export const active = (w: Working | null | undefined): w is Working => Boolean(w && ['running', 'stalled', 'stopped'].includes(w.state))
 
-/** flow writes local times without a zone ("2026-12-13T02:04:28"), as Date reads them; one from another machine
- * comes with that machine's offset ("…T02:04:28+00:00", main/machinetime.ts), kept. A fraction is left out. */
+/** flow writes progress times with its machine's offset ("2026-12-13T02:04:28+00:00", lib/flowprogress.py stamp),
+ * kept, so they read as the moment they were from any zone; an older flow wrote them local without a zone, read as
+ * this Mac's local time, and one of those from another machine comes with that machine's offset (main/machinetime.ts).
+ * A fraction is left out. */
 const at = (t: string | null) => (t ? new Date(t.replace(/^(.{19})\.\d+/, '$1')).getTime() : NaN)
 
 /** What a command's progress is at `now`, between polls: time left counted down, and over its estimate or not. */
@@ -142,7 +156,7 @@ const COMMANDS: Record<string, string> = {
   plan: 'Planning', approve: 'Reviewing the plan', run: 'Building', test: 'Testing', finish: 'Final checks', doc: 'Updating Behaviour and How it’s built',
   review: 'Reviewing', 'stack-init': 'Setting up how it runs', 'stack-up': 'Starting it', app: 'Starting it', 'review-start': 'Starting the review', 'machine-add': 'Adding the machine',
   'machine-update': 'Updating Flow', glance: 'Reading the PR', address: 'Working through the review', tests: 'Writing test scenarios', fix: 'Making the fixes',
-  'draft-comments': 'Drafting comments', 'update-base': 'Bringing in the base branch'
+  'draft-comments': 'Drafting comments', 'update-base': 'Bringing in the base branch', followup: 'Checking the new commits'
 }
 export const commandWords = (command: string) => COMMANDS[command] ?? command.replace(/[-_]/g, ' ').replace(/^./, (c) => c.toUpperCase())
 
@@ -193,12 +207,36 @@ function results(items: DetailItem[]): string {
 export const scenarioName = (i: DetailItem) => (i.name ? `“${i.name}”` : i.id)
 
 /**
+ * A test pass after a finished pass on older code, in a line (bin/flow retest_scope): "Retesting 10 of 59 scenarios the
+ * changes could affect, 4 done", "Working out which of the 59 scenarios the changes could affect" while it chooses, or
+ * "Retesting all 59 scenarios, as dependencies changed (package-lock.json)". `what` names the changes: "the new
+ * commits" on a review's follow-up. Null for any other pass.
+ */
+export function retestWords(d: Detail | null | undefined, what = 'the changes'): string | null {
+  const r = d?.retest
+  if (!d || !r) return null
+  const done = d.items.filter((i) => SCENARIO_WORDS[i.state]).length
+  const sofar = done ? `, ${done} done` : ''
+  if (r.because) return `Retesting all ${plural(r.of, 'scenario')}, as ${r.because}${sofar}`
+  if (r.rerun === null) return `Working out which of the ${plural(r.of, 'scenario')} ${what} could affect`
+  if (r.rerun === 0) return `Nothing to retest: ${what} reach none of the ${plural(r.of, 'scenario')}`
+  return `Retesting ${r.rerun} of ${plural(r.of, 'scenario')} ${what} could affect${sofar}`
+}
+
+/**
  * What is going on inside the step, in plain words: "5 of 10 reviews done · security and impact still running", or
  * "Trying “Export members as CSV” (3 of 9) · 2 passed". Null when the engine says nothing about it.
  */
-export function insideWords(w: Working): string | null {
+export function insideWords(w: Working, now = Date.now()): string | null {
   const d = w.detail
   if (!d) return null
+  if (d.unit === 'scenarios' && d.retest && d.now !== 'done') {
+    // Retesting what the changes could affect: how many of all, how far, and the one it tries now.
+    const trying = d.items.find((i) => i.state === 'trying')
+    const now = d.now === 'report' ? 'writing up what it found' : trying ? `trying ${scenarioName(trying)}`
+      : d.now === 'setup' && d.retest.rerun !== null ? 'setting up the app first' : ''
+    return [retestWords(d), now].filter(Boolean).join(' · ')
+  }
   if (d.unit === 'reviews') {
     if (!d.items.length) return null
     const done = d.items.filter((i) => i.state === 'done' || i.state === 'failed').length
@@ -220,13 +258,18 @@ export function insideWords(w: Working): string | null {
     const of = d.listed ? ` (${trying + 1} of ${known})` : ''
     return [`Trying ${scenarioName(d.items[trying])}${of}`, said].filter(Boolean).join(' · ')
   }
-  return tried ? [`${plural(tried, 'scenario')} tried so far`, said].join(' · ') : null
+  if (tried) return [`${plural(tried, 'scenario')} tried so far`, said].join(' · ')
+  // Past its setup and still at work, though it has named no scenario yet (lib/flowscenarios.py tried): how recently
+  // it wrote anything says it is not stuck. A stalled pass says that itself (whenWords).
+  const last = at(w.lastOutput)
+  return w.state === 'running' && Number.isFinite(last)
+    ? `Trying the scenarios · last output ${duration(Math.max(0, (now - last) / 1000))} ago` : 'Trying the scenarios'
 }
 
 /** One line: "Final checks · 2 of 3: checking what changed (6 of 10 reviews) · about 4 min left"; with what is going on
  * inside the step in place of its count: "2 of 3: try it end to end · trying “Export members as CSV” (3 of 9) · …". */
 export function progressLine(w: Working, now = Date.now(), named = true): string {
-  const inside = insideWords(w)
+  const inside = insideWords(w, now)
   const count = !inside && w.count ? ` (${countWords(w.count)})` : ''
   const step = w.of > 1 ? `${w.step} of ${w.of}: ${lower(stepLabel(w.label))}` : lower(stepLabel(w.label))
   // `named`: false under a sentence that already says what is running ("Building. Nothing needed from you.").

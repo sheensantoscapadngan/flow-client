@@ -95,7 +95,7 @@ contract; the Markdown is for people. Formats that matter to the app:
 
 | File | JSON block |
 |---|---|
-| `plan.md` | `{"plan", "open_decisions": [{"id","question","answer"}], "test_scenarios": [{"id","name"}], "linked_worktrees"}` |
+| `plan.md` | `{"plan", "open_decisions": [{"id","question","recommended","options","answer"}], "test_scenarios": [{"id","name"}], "linked_worktrees"}` |
 | `plan-review.md` | `{"review","round","verdict","findings":[{"id":"PLAN-n","severity","status":open|resolved|withdrawn,"title","problem","consequence","suggestion"}]}` |
 | `deviations.md` | `{"deviations":[{"summary","reason"}],"blocked","blocked_reason"}` |
 | `review-*.md` | `{"findings":[{"id","file","line","severity","title"}], "files_reviewed", gate: "verdict"}`; Problem/Fix/Trigger text only in Markdown `### ID: title` blocks |

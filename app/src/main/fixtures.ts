@@ -77,7 +77,7 @@ import { toDeleteCheck, toMerge, type MergeMethod } from '../shared/done'
 import { toChat } from '../shared/chat'
 import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
-import { DemoRetest, retestDemo } from './fixtures-retest'
+import { DemoRetest, keptDemo, retestDemo } from './fixtures-retest'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
 import { DemoChats, demoChatBranches, demoChatRepo } from './fixtures-chats'
 import { browserTurn, HOLD } from './fixtures-chat-browser'
@@ -388,7 +388,8 @@ export class FixtureSource implements DataSource {
     const proving = c.kind === 'build' ? autoProveDemo(c.name, s, c.proved, Boolean(c.busy) || this.tests.running(c.name),
       (only) => void this.action(c.name, 'test', { only }).catch(() => {})) : s
     // A test that failed on its last run and passes when it runs again (FLOW_APP_DEMO_RETEST, fixtures-retest.ts).
-    const flaky = c.kind === 'build' ? retestDemo(c.name, proving, c.proved) : proving
+    // And a result kept from an earlier commit by a pass that reran only what the changes could affect (FLOW_APP_DEMO_KEPT).
+    const flaky = c.kind === 'build' ? keptDemo(c.name, retestDemo(c.name, proving, c.proved), c.proved) : proving
     // A step Flow can do itself, Flow does at once (fixtures-step.ts): a test run of just that scenario.
     const stepped = this.steps.over(c.name, withDemoChecks(c.name, { ...flaky, threads, passages }), (id) => this.tests.ran(c.name, id),
       (only) => this.startTest(c, only), () => this.tests.running(c.name), (id) => void this.autoSetup(c, id))

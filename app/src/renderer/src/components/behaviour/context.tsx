@@ -64,13 +64,14 @@ export const rowAttrs = (b: BehaviourRef) => ({ 'data-behaviour-id': b.id, 'data
  * A diagram, contract, screen or table that can be asked about: "Ask" (and on a review "Comment") in its top right
  * corner, in words, quiet until hovered or focused but always there (QA fresh P5: an icon alone said nothing).
  */
-export function Askable({ quote, about, attrs, children, className }: { quote: () => Quote; about?: BehaviourRef; attrs?: HTMLAttributes<HTMLElement> & Record<`data-${string}`, string | undefined>; children: ReactNode; className?: string }) {
+/** `actions`: classes for Ask and Raise, which float in the row's right gutter unless a row places them otherwise. */
+export function Askable({ quote, about, attrs, children, className, actions }: { quote: () => Quote; about?: BehaviourRef; attrs?: HTMLAttributes<HTMLElement> & Record<`data-${string}`, string | undefined>; children: ReactNode; className?: string; actions?: string }) {
   const c = useBehaviour()
   const q = (): Quote => ({ about: about ?? null, item: rowItemKey(about), ...quote() })
   return (
     <div className={cn('askable group/ask relative', className)} {...(about ? rowAttrs(about) : {})} {...attrs}>
       {children}
-      <div className="absolute top-2 right-2 flex gap-1 opacity-55 transition-opacity duration-150 group-hover/ask:opacity-100 focus-within:opacity-100">
+      <div className={cn('absolute top-2 right-2 flex gap-1 opacity-55 transition-opacity duration-150 group-hover/ask:opacity-100 focus-within:opacity-100', actions)} data-testid="ask-actions">
         <AskButton label="Ask about this" onClick={() => c.ask(q(), 'ask')} testid="ask-this"><MessageSquare aria-hidden />Ask</AskButton>
         {c.kind === 'review' && <AskButton label="Raise as finding" onClick={() => c.ask(q(), 'comment')} testid="comment-this"><MessageSquarePlus aria-hidden />Raise</AskButton>}
       </div>

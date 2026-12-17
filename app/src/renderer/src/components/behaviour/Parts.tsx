@@ -214,7 +214,7 @@ export function Proof({ tests }: { tests: ProofScenario[] }) {
               <Askable about={b} quote={() => ({ text: `${t.name ?? 'A test'}: did ${t.did ?? ''}; observed ${t.actual ?? ''}`, where: 'Proof' })} className="pl-5">
                 {t.expected && <p className="m-0 pr-[var(--ask-gutter,4rem)] text-[12px] text-muted">Proves: {displayText(t.expected)}</p>}
                 {(t.did || t.actual) && (
-                  <div className="mt-2.5 grid grid-cols-1 gap-3 text-[12px] sm:grid-cols-2">
+                  <div className="mt-2.5 grid grid-cols-2 gap-3 text-[12px] narrow:grid-cols-1">
                     {t.did && <div><div className="mb-0.5 font-medium text-muted">Done</div>{displayText(t.did)}</div>}
                     {t.actual && <div><div className="mb-0.5 font-medium text-muted">Observed</div>{displayText(t.actual)}</div>}
                   </div>
@@ -284,7 +284,7 @@ export function ScreenStrip({ screens, small = false }: { screens: Screen[]; sma
   // opened behaviour (`small`), thumbnails that enlarge on a click.
   const big = shots.length <= 2 && !small
   return (
-    <div className={cn('mb-3 pb-1', big ? 'grid grid-cols-1 gap-4 sm:grid-cols-2' : 'flex gap-3 overflow-x-auto')} data-testid="screen-strip" data-big={big ? '' : undefined}>
+    <div className={cn('mb-3 pb-1', big ? 'grid grid-cols-2 gap-4 narrow:grid-cols-1' : 'flex gap-3 overflow-x-auto')} data-testid="screen-strip" data-big={big ? '' : undefined}>
       {shots.map(({ s, x }, i) => {
         const url = urlOf(x.src)
         return (
@@ -329,7 +329,7 @@ function ScreenView({ s, where }: { s: Screen; where: string }) {
     <Askable about={b} quote={() => ({ text: (s.text || '') + s.shots.map((x) => `\n[screenshot: ${x.caption}]`).join(''), where })} className="screen mb-5">
       {s.text && <div className="pr-[var(--ask-gutter,4rem)]"><Md text={s.text} where={where} /></div>}
       {pair && (
-        <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2" data-testid="before-after">
+        <div className="mt-2 grid grid-cols-2 gap-3 narrow:grid-cols-1" data-testid="before-after">
           {[before, after].map((x, i) => (
             <div key={i}>
               <div className="mb-1 text-[11px] font-medium text-muted">{i ? 'After' : 'Before'}</div>
@@ -454,7 +454,7 @@ export function States({ f, tests }: { f: Feel; tests: ProofScenario[] }) {
   return (
     <div data-testid="states">
       <Lead>When it waits, fails, is empty, or is not allowed: {seen} of {states.length} seen in testing</Lead>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div className="grid grid-cols-2 gap-2 narrow:grid-cols-1">
         {states.map((st) => {
           const s = met.get(st)
           const where = scenarioName(tests, s?.scenario)
@@ -592,7 +592,7 @@ export function Inventory({ rows }: { rows: InventoryRow[] }) {
     <Askable quote={() => ({ text: rows.map((r) => `${r.surface}: ${r.change} (why: ${r.why}; who: ${r.who})`).join('\n'), where: 'Inventory' })}>
       <Panel className="divide-y divide-border" testid="inventory">
         {rows.map((r, i) => (
-          <div key={i} className="grid grid-cols-[72px_1fr] gap-3 px-4 py-2.5 sm:grid-cols-[72px_1.1fr_1fr]" {...rowAttrs(behaviourRef('inventory', 'rules', r.surface, r.id))}>
+          <div key={i} className="grid grid-cols-[72px_1.1fr_1fr] gap-3 px-4 py-2.5 narrow:grid-cols-[72px_1fr]" {...rowAttrs(behaviourRef('inventory', 'rules', r.surface, r.id))}>
             <div className="pt-px"><KindBadge kind={r.kind} /></div>
             <div className="min-w-0">
               <div className="flex items-start gap-2">
@@ -601,7 +601,7 @@ export function Inventory({ rows }: { rows: InventoryRow[] }) {
               </div>
               <div className="mt-0.5 text-[12px] text-muted"><Inline text={r.change.replace(/^(new|changed values?|changed|removed)\s*:\s*/i, '')} /></div>
             </div>
-            <div className="col-start-2 text-[12px] sm:col-start-auto">
+            <div className="text-[12px] narrow:col-start-2">
               {r.why && <div><span className="text-muted">Why </span><Inline text={r.why} /></div>}
               {r.who && <div className="mt-0.5"><span className="text-muted">Who </span><Inline text={r.who} /></div>}
             </div>
@@ -631,7 +631,8 @@ export function ContractView({ c }: { c: ContractCard }) {
   return (
     <Askable about={b} quote={() => ({ text: [c.title, ...c.parts.map((p) => `${p.label ?? ''}\n${p.code}`), c.before && `Before:\n${c.before}`, c.after && `After:\n${c.after}`].filter(Boolean).join('\n\n'), where: 'Contracts' })}>
       <Panel className="contract overflow-hidden" testid="contract">
-        <div className="flex items-center gap-2 border-b border-border px-4 py-2.5 pr-20">
+        {/* Its chips end where Ask (and Raise, on a review) begin: the card's gutter, never a fixed one under Raise. */}
+        <div className="flex items-center gap-2 border-b border-border px-4 py-2.5 pr-[var(--ask-gutter,5rem)]">
           <KindBadge kind={c.kind} />
           {c.method && <span className="rounded-md bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-medium">{c.method}</span>}
           <span className="min-w-0 flex-1 truncate font-mono text-[13px]">{c.path ?? c.title.replace(/^(new|changed|removed)\s*:\s*/i, '').replace(/`/g, '')}</span>
@@ -640,7 +641,7 @@ export function ContractView({ c }: { c: ContractCard }) {
         <div className="px-4 py-3">
           {c.who && <p className="m-0 mb-3 flex items-start gap-1.5 text-[12px]"><ShieldCheck className="mt-0.5 size-3.5 flex-none text-muted" aria-hidden /><span><Inline text={c.who.replace(/^who can call it:\s*/i, '')} /></span></p>}
           {diff ? (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" data-testid="contract-diff">
+            <div className="grid grid-cols-2 gap-3 narrow:grid-cols-1" data-testid="contract-diff">
               <DiffColumn label="Before" tone="del" lines={diff.before.map((l) => ({ text: l.text, on: l.gone }))} />
               <DiffColumn label="After" tone="add" lines={diff.after.map((l) => ({ text: l.text, on: l.added }))} />
             </div>

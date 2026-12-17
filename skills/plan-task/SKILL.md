@@ -118,7 +118,11 @@ item keeps its id; a new one takes the next number never used; a dropped one's i
 ## 5. Open decisions
 
 Questions only the user can answer (product behavior, scope, defaults), each with your recommended
-answer. Give each a `kind`:
+answer and its `options`: the two to four real answers worth choosing between, each a few words, with
+your recommended one among them, word for word the same as `recommended`. For "Should the export email
+carry the file?", that is `["Only a link", "Attach files under 5 MB", "Always attach the file"]`, not
+the recommendation alone and not padding such as "Other". The app shows each as a button, and the user
+can always answer in their own words instead. Give each a `kind`:
 - `behaviour` when the answer changes what people see or can do.
 - `build` when it only changes how the code does it (which library, where a check lives).
 - `process` when it is about the work, not the product (which change a run builds, what to try first).
@@ -195,7 +199,7 @@ tell them to exit: flow then has Fable review the plan (see "Plan review" below)
 - ...
 
 ```json
-{"plan": "plan", "intended": {"behaves": "...", "looks": "Unchanged", "feels": "...", "rules": "..."}, "acceptance_criteria": [{"id": "A1", "text": "...", "short": "...", "question": "behaves"}, {"id": "A2", "text": "A name is 1 to 64 characters", "short": "Name length", "question": "rules", "copy": [{"when": "empty", "text": "Enter a name"}, {"when": "over 64 characters", "text": "Use 64 characters or fewer"}]}], "open_decisions": [{"id": "Q1", "question": "...", "recommended": "...", "kind": "behaviour", "expect": [{"what": "...", "via": "test"}], "answer": null}], "test_scenarios": [{"id": "T1", "name": "...", "how": "...", "expected": "...", "question": "behaves", "proves": ["A1"]}], "plan_review_responses": []}
+{"plan": "plan", "intended": {"behaves": "...", "looks": "Unchanged", "feels": "...", "rules": "..."}, "acceptance_criteria": [{"id": "A1", "text": "...", "short": "...", "question": "behaves"}, {"id": "A2", "text": "A name is 1 to 64 characters", "short": "Name length", "question": "rules", "copy": [{"when": "empty", "text": "Enter a name"}, {"when": "over 64 characters", "text": "Use 64 characters or fewer"}]}], "open_decisions": [{"id": "Q1", "question": "...", "recommended": "Only a link", "options": ["Only a link", "Attach files under 5 MB"], "kind": "behaviour", "expect": [{"what": "...", "via": "test"}], "answer": null}], "test_scenarios": [{"id": "T1", "name": "...", "how": "...", "expected": "...", "question": "behaves", "proves": ["A1"]}], "plan_review_responses": []}
 ```
 ~~~
 
@@ -204,7 +208,7 @@ The JSON block comes last and is read by a script. `acceptance_criteria` and eac
 built. `intended` holds the four **Intended:** lines, keyed `behaves`, `looks`, `feels`, and `rules`, and each
 criterion's and scenario's `question` is the heading it sits under, by the same keys. A scenario's
 `proves` lists the ids of the criteria it proves, as its **Proves:** line says. A criterion's `short` and
-`copy` and a decision's `kind`, `expect` (and `supersedes`, when it has one) are in the JSON only. `recommended` is your recommended answer, as in the Markdown. `answer` stays `null` until the user decides; `flow approve` refuses while any answer is
+`copy` and a decision's `options`, `kind`, `expect` (and `supersedes`, when it has one) are in the JSON only. `recommended` is your recommended answer, as in the Markdown, and appears in `options` exactly as written there. `answer` stays `null` until the user decides; `flow approve` refuses while any answer is
 `null`. `plan_review_responses` mirrors the `## Plan review responses` lines (see "Plan review"), empty
 until there are any. The desktop app shows decisions from this block, so keep it in step with the
 Markdown. Never use em dashes.

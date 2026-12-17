@@ -57,7 +57,7 @@ async function overflow(p: Page) {
     const bad: string[] = []
     const scrolls = (el: Element) => ['auto', 'scroll', 'hidden', 'clip'].includes(getComputedStyle(el).overflowX)
     const label = (el: Element) => `${el.tagName.toLowerCase()}.${[...el.classList].slice(0, 3).join('.')} "${(el.textContent ?? '').trim().slice(0, 40)}"`
-    const boxes = '[data-testid="decisions-view"], [data-testid="evidence-view"], [data-testid="record-page"], [data-testid="record-summary"], [data-testid="decision"], [data-testid="evidence-behaviour"], [data-testid="record-hit"]'
+    const boxes = '[data-testid="decisions-view"], [data-testid="decision-open"], [data-testid="evidence-view"], [data-testid="record-page"], [data-testid="record-summary"], [data-testid="decision"], [data-testid="evidence-behaviour"], [data-testid="record-hit"]'
     for (const box of document.querySelectorAll(boxes)) {
       const r = box.getBoundingClientRect()
       if (!r.width) continue
@@ -152,7 +152,8 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(open).toHaveCount(1)
     await expect(open).toContainText('Should the email carry the file, or only a link?')
     await expect(open).toContainText('Flow recommends Only a link')
-    await expect(open.getByTestId('decision-options').getByRole('button')).toHaveText([/Only a link\s*Flow recommends/, 'Attach the file under 5 MB'])
+    await expect(open.getByTestId('decision-options').getByRole('button')).toHaveText([/Only a link\s*Flow recommends/, 'Attach the file under 5 MB', /^Attach the file when it is under 5 MB, and for anything larger/])
+    await expect(open.getByTestId('decision-own')).toHaveText('Your own answer')
     const first = view.getByTestId('decision').first()
     await expect(first.getByTestId('decision-chosen')).toHaveText('24 hours')
     await expect(first.getByTestId('decision-quote')).toContainText('Member lists are personal data')
@@ -409,7 +410,9 @@ for (const theme of ['light', 'dark'] as const) {
     await shoot(`record-from-record-${theme}`)
     await before.getByTestId('decided-before-again').click()
     await expect(open.getByTestId('decided-before')).toHaveCount(0)
-    await expect(open.getByTestId('decision-options').getByRole('button', { name: /round half up/ })).toBeVisible()
+    // A plan written without options: its recommendation is said once, with one short button to use it.
+    await expect(open.getByTestId('decision-recommends')).toContainText('Flow recommends round half up')
+    await expect(open.getByTestId('decision-options').getByRole('button')).toHaveText(['Use Flow’s recommendation'])
     // One click opens the history.
     await items.first().click()
     await expect(page.getByTestId('history-sheet').getByTestId('history-step')).toContainText('Empty states for lists')
@@ -646,6 +649,39 @@ test('Prove it says what it reruns, runs on its row, and the row says once what 
   await expect(a7.getByTestId('prove-stays')).toHaveText(/^The code changed after it was checked\./)
   // A8 was proven by what you saw, above.
   await expect(page.locator('[data-testid=evidence-behaviour][data-state=proven]')).toHaveCount(6)
+})
+
+test('a long answer wraps inside its card at any width, light and dark; an answer in your own words goes to the plan', async () => {
+  await openCard('build', 'Export members as CSV')
+  await tab('decisions').click()
+  const open = page.getByTestId('decision-open')
+  const long = open.getByTestId('decision-option').filter({ hasText: /for anything larger/ })
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(theme)
+    for (const width of [1100, 720]) {
+      await size(width, 860)
+      await long.scrollIntoViewIfNeeded()
+      // It wraps onto more lines inside the card instead of running past its right edge.
+      const [b, card] = [await long.boundingBox(), await open.boundingBox()]
+      expect(b!.height, `${theme} at ${width}`).toBeGreaterThan(36)
+      expect(b!.x + b!.width, `${theme} at ${width}`).toBeLessThanOrEqual(card!.x + card!.width)
+      expect(await overflow(page), `${theme} at ${width}`).toEqual([])
+    }
+  }
+  await size(1100, 860)
+  await setTheme('light')
+  // Your own answer opens a small field: Shift+Enter starts a new line, Enter sends it to the plan's conversation.
+  await open.getByTestId('decision-own').click()
+  const field = open.getByTestId('decision-own-text')
+  await expect(field).toBeFocused()
+  await expect(open.getByTestId('decision-own-send')).toBeDisabled()
+  await field.pressSequentially('A link that expires after a day')
+  await field.press('Shift+Enter')
+  await field.pressSequentially('and nothing attached')
+  await expect(field).toHaveValue('A link that expires after a day\nand nothing attached')
+  expect(await overflow(page)).toEqual([])
+  await field.press('Enter')
+  await expect(page.getByTestId('user-message').last()).toContainText('A link that expires after a day')
 })
 
 test('Use this answers the plan question with the earlier choice, citing it', async () => {

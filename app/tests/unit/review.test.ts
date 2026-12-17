@@ -227,3 +227,31 @@ describe('follow-up', () => {
     expect(reviewNextView(tried, reviewView(tried)).state).toBe('needs_you')
   })
 })
+
+describe('a follow-up round testing the new commits', () => {
+  // The round's test pass, rerunning only what the author's new commits could affect (bin/flow retest_scope).
+  const round = (detail: Record<string, unknown> | null, phase = 'test'): TaskStatus => {
+    const s = snap('5-comments')
+    return {
+      ...s, next: { ...(s.next as object), state: 'running' } as TaskStatus['next'],
+      running: [{ lock: '.lock-doc', command: 'followup', pid: 1 }],
+      working: { command: 'followup', phase, step: phase === 'test' ? 2 : 1, of: 2, label: 'Try it end to end', state: 'running', detail }
+    }
+  }
+  const says = (s: TaskStatus) => reviewNextView(s, reviewView(s), { canStop: true }).says
+  const items = (states: string[]) => states.map((state, i) => ({ id: `T${i + 1}`, state }))
+  it('says how many of all the scenarios it reruns, and how far it is', () => {
+    expect(says(round({ unit: 'scenarios', now: 'trying', listed: true, items: items(['pass', 'pass', 'fail', 'pass', 'trying', 'waiting']), retest: { of: 59, rerun: 6 } })))
+      .toMatch(/^Retesting 6 of 59 scenarios the new commits could affect, 4 done\. /)
+  })
+  it('says it is choosing before it has, and why every one runs when the change is broad', () => {
+    expect(says(round({ unit: 'scenarios', now: 'setup', listed: false, items: [], retest: { of: 59, rerun: null } })))
+      .toMatch(/^Working out which of the 59 scenarios the new commits could affect\. /)
+    expect(says(round({ unit: 'scenarios', now: 'trying', listed: true, items: items(['pass', 'trying']), retest: { of: 2, rerun: 2, because: 'dependencies changed (package-lock.json)' } })))
+      .toMatch(/^Retesting all 2 scenarios, as dependencies changed \(package-lock\.json\), 1 done\. /)
+  })
+  it('says it checks the new commits before the test pass, and for a pass with no earlier one', () => {
+    expect(says(round(null, 'check'))).toMatch(/^Checking the new commits\. /)
+    expect(says(round({ unit: 'scenarios', now: 'trying', listed: false, items: items(['pass']) }))).toMatch(/^Checking the new commits\. /)
+  })
+})

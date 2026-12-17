@@ -87,7 +87,8 @@ test('planning: answer the open decision, the turn streams, the plan panel shows
   // An earlier invoices card already decided it; Decide again keeps the plan's own answers (record.spec covers Use this).
   await expect(question.getByTestId('decided-before-line')).toHaveText(/^Decided before on ‘Round totals on the invoices page’: round half up/)
   await question.getByTestId('decided-before-again').click()
-  await question.getByTestId('decision-options').getByRole('button', { name: /round half up/ }).click()
+  // The plan gives no other answers: one short button uses the recommendation, said in full above it.
+  await question.getByTestId('decision-use-recommended').click()
   await expect(page.getByTestId('user-message').last()).toContainText('round half up')
   await expect(page.getByTestId('work-row').last()).toBeVisible()
   await expect(page.locator('[data-testid=turn][data-state=done]').last()).toBeVisible({ timeout: 15000 })

@@ -133,6 +133,35 @@ def judge_test():
     check(fp.read(TMP / "nowhere") is None, "a task with no progress.json reads as None")
 
 
+def zone_test():
+    print("== progress times carry the machine's offset; both forms read back as the same moment")
+    import re
+    now = 1_800_000_000.0
+    s = fp.stamp(now)
+    check(re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$", s) is not None, "stamp has an offset (%s)" % s)
+    check(fp.seconds(s) == now, "an offset time reads back as the moment it was")
+    naive = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now))
+    check(fp.seconds(naive) == now, "an older flow's naive local time reads as before")
+    check(fp.seconds(naive + ".123") == now, "a fraction is left out")
+    # 05:00 on a machine at UTC and 13:00 on one at UTC+8 are the same moment, wherever this runs.
+    check(fp.seconds("2026-12-18T05:00:00+00:00") == fp.seconds("2026-12-18T13:00:00+08:00")
+          == fp.seconds("2026-12-18T05:00:00Z") == fp.seconds("2026-12-18T00:00:00-05:00"),
+          "offsets east and west, and Z, name one moment")
+    check(fp.seconds("2026-12-18T05:00:00+0000") == fp.seconds("2026-12-18T05:00:00+00:00"), "an offset without a colon")
+    check(fp.seconds(None) is None and fp.seconds("soon") is None and fp.seconds("") is None, "anything else is None")
+    w = fp.judge({"command": "test", "phase": "test", "step": 2, "of": 2, "label": "Try each scenario",
+                  "started": fp.stamp(now - 13 * 60), "estimate_s": 900, "later_s": 0, "last_output": fp.stamp(now - 20),
+                  "pid": 4242, "state": "running"}, now=now, is_alive=lambda pid: True)
+    check(w["idle_s"] == 20 and w["eta_s"] == 120 and not w["over"], "judge reads offset times (%r)" % w)
+    old = fp.judge({"command": "test", "phase": "test", "step": 2, "of": 2, "label": "Try each scenario",
+                    "started": naive, "estimate_s": 900, "later_s": 0, "last_output": naive, "pid": 4242,
+                    "state": "running"}, now=now + 30, is_alive=lambda pid: True)
+    check(old["idle_s"] == 30 and old["eta_s"] == 870, "and an older engine's naive ones as before")
+    ev = fp.Progress("test", fp.STEPS["test"], clock=Clock(now)).event()
+    check(all(fp.ZONED.match(ev[k]) for k in ("started", "command_started", "last_output")),
+          "a progress event's times all carry the offset")
+
+
 def ticker_test():
     print("== a task's command: the step from its stages and files, reviews counted, last output from its logs")
     history()
@@ -470,7 +499,7 @@ def test_gap_test():
 
 
 try:
-    for suite in (estimate_test, progress_test, judge_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test):
+    for suite in (estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

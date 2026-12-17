@@ -87,6 +87,8 @@ import {
   quoteAdds,
   isProcess,
   ownQuote,
+  planOptions,
+  answerChoices,
   unobservable,
   type RecDecision,
   type RecEvidence
@@ -146,7 +148,7 @@ describe('the Decisions view', () => {
 
   it('puts open decisions on top with their options and recommendation', () => {
     expect(m.open.map((e) => e.d.id)).toEqual(['plan:Q5'])
-    expect(m.open[0].d).toMatchObject({ options: ['Only a link', 'Attach the file under 5 MB'], recommended: 'Only a link' })
+    expect(m.open[0].d).toMatchObject({ options: ['Only a link', 'Attach the file under 5 MB', expect.stringMatching(/^Attach the file when it is under 5 MB, and for anything larger/)], recommended: 'Only a link' })
   })
 
   it('lists current decisions, conflicts first, then newest; superseded ones fold under their replacement', () => {
@@ -1084,5 +1086,45 @@ describe('whether a decision is followed', () => {
     // An open question has no answer yet: the quote is all there is.
     expect(quoteAdds('should it be inline?', null)).toBe(true)
     expect(quoteAdds('“”', 'Inline')).toBe(false)
+  })
+})
+
+describe("an open decision's answers", () => {
+  it('offers the plan question its options, the recommendation always among them, each once', () => {
+    expect(planOptions(['Only a link', 'Attach files under 5 MB', ' Only a link ', ''], 'Only a link')).toEqual(['Only a link', 'Attach files under 5 MB'])
+    // A recommendation the options leave out comes first.
+    expect(planOptions(['Attach files under 5 MB'], 'Only a link')).toEqual(['Only a link', 'Attach files under 5 MB'])
+    // A plan written before options: only its recommendation; nothing without one.
+    expect(planOptions([], 'Only a link')).toEqual(['Only a link'])
+    expect(planOptions([], null)).toEqual([])
+  })
+
+  it('says Use Flow’s recommendation rather than its words again when that is the only answer', () => {
+    const long = 'Send a link that expires after a day, and attach the file as well when it is small enough to fit'
+    expect(answerChoices({ options: [long], recommended: long })).toEqual([{ answer: long, recommended: true, short: true }])
+    expect(answerChoices({ options: [], recommended: long })).toEqual([{ answer: long, recommended: true, short: true }])
+    expect(answerChoices({ options: [], recommended: null })).toEqual([])
+  })
+
+  it('lists real alternatives each in full, the recommended one marked', () => {
+    expect(answerChoices({ options: ['Only a link', 'Attach files under 5 MB'], recommended: 'Only a link' })).toEqual([
+      { answer: 'Only a link', recommended: true, short: false },
+      { answer: 'Attach files under 5 MB', recommended: false, short: false }
+    ])
+    // A triage question has no recommendation: nothing is marked.
+    expect(answerChoices({ options: ['Comment', 'Drop'], recommended: null }).map((c) => c.recommended)).toEqual([false, false])
+    // One option that is not the recommendation is still an answer in its own words.
+    expect(answerChoices({ options: ['Drop'], recommended: null })).toEqual([{ answer: 'Drop', recommended: false, short: false }])
+  })
+
+  it('carries a plan question’s options from the status into the derived record', () => {
+    const s = read('status/1-planning-open-decision.json') as TaskStatus
+    const q = s.plan!.open_decisions![0]
+    const withOptions = { ...s, plan: { ...s.plan!, open_decisions: [{ ...q, options: ['truncate', 'round half up'] }] } } as TaskStatus
+    expect(deriveRecord(withOptions).decisions.find((d) => d.id === 'plan:Q1')?.options).toEqual(['truncate', 'round half up'])
+    // Without options, the recommendation alone: one short Use Flow's recommendation.
+    const open = deriveRecord(s).decisions.find((d) => d.id === 'plan:Q1')!
+    expect(open.options).toEqual(['round half up'])
+    expect(answerChoices(open)).toEqual([{ answer: 'round half up', recommended: true, short: true }])
   })
 })

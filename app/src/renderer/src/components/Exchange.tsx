@@ -51,7 +51,7 @@ function One({ x }: { x: Exchange }) {
         )}
       </div>
       {(more.trim() || x.response) && (
-        <div className={cn('grid min-w-0 grid-cols-1 gap-3 px-3 py-2.5', more.trim() && x.response && 'sm:grid-cols-2')}>
+        <div className={cn('grid min-w-0 grid-cols-1 gap-3 px-3 py-2.5', more.trim() && x.response && 'grid-cols-2 narrow:grid-cols-1')}>
           {more.trim() && <Part label={cli ? 'Input' : 'Request'} text={more} lang={cli ? null : 'http'} />}
           {x.response && <Part label={cli ? 'Output' : 'Response'} text={x.response} lang={cli ? null : 'http'} />}
         </div>

@@ -486,7 +486,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           offerToComposer(name, [shot])
           pick('conversation')
         }} />}>
-    <Page narrow={!chat} className={chat ? 'flex h-full flex-col px-0 pb-0' : undefined}>
+    <Page narrow={!chat} className={chat ? '@container/card flex h-full flex-col px-0 pb-0' : '@container/card'}>
       {/* The top bar: where the page is, then its actions. The name is the page's heading; here it only says where. */}
       <PageHeader back={{ label: 'Build', onClick: onBack }} crumb onTitle={pane.covered ? pane.showCard : undefined} title={<span data-testid="crumb" title={title}>{title}</span>}>
         {/* Something to try once it is built, until it is merged (QA fresh P2); the one button for the pane. */}

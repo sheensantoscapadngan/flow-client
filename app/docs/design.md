@@ -70,7 +70,8 @@ A read-only snapshot computed by flow (never starts an agent), one JSON object:
 - `running`: lock holders (`{command, pid}`), so the app knows a run is live.
 - `needs_you`: the current stops as `{code, title, detail, action}` (action is what the app offers:
   `answer_decisions`, `discuss`, `revise_plan`, `test_handoff`, ...).
-- `plan`: title, open decisions `{id, question, recommended, answer}`, scenarios, the plan review
+- `plan`: title, open decisions `{id, question, recommended, options, answer}` (`options`: the answers to choose
+  between, empty for a plan written without them), scenarios, the plan review
   `{verdict, last_verdict, round, current, findings[]}`, and responses `{id, outcome: changed|kept, text, round?}`
   (`round`: the review round the answer is to, which the card counts settled findings by, section 24).
 - `run`: deviations, gate verdict and retries, the loop's history and ledger, rework alarm.
@@ -92,7 +93,7 @@ about (a plan question id, a finding key, a scenario id), so a later decision on
 the earlier one superseded: newest wins.
 
 To make the sources dependable:
-- `plan-task` writes `recommended` for each open decision and a `plan_review_responses` list
+- `plan-task` writes `recommended` and `options` for each open decision and a `plan_review_responses` list
   (`{"id": "PLAN-1", "outcome": "changed", "text": "..."}`) in plan.md's JSON block. Old plans fall back to
   parsing the Markdown lines.
 - Finding detail fields keep their Markdown scrape as fallback but reviews may put `problem`, `fix`,
@@ -716,7 +717,13 @@ time in its answers, and in every line it streams, that machine's offset (`2026-
 that is exactly a date and time to the second (with an optional fraction) and no zone changes; a time with a zone, a
 date alone, free text and This Mac's own answers stay as they are. It works with every engine there, nothing on the
 machine changes, and the engine keeps writing (and comparing) its times as before. A machine whose zone can't be
-learned shows its times as they come, as before. A message the person sends shows at once with this Mac's clock, and
+learned shows its times as they come, as before. Progress times (progress.json and progress events: when the step and
+the command started, the last output) are written with the machine's offset by the engine itself since 0.3.8
+(`2026-12-18T05:00:00+00:00`, lib/flowprogress.py `stamp`), so how long a step has run is right even when the zone
+can't be learned or comes too late for an answer, and the layer above leaves them alone; the engine reads both forms
+(`seconds`), and an older engine's naive ones still get the offset here. (Before 0.3.7, the app cut every progress
+time to its first 19 characters and read it as this Mac's: a step on a UTC server read 8 hours long on a Mac at
+UTC+8.) A message the person sends shows at once with this Mac's clock, and
 after a reload the transcript's time for it, now in the same zone, agrees. Lists that mix machines (the boards, Done,
 the Record) order by the moment, not by the text of the time.
 
@@ -1033,6 +1040,18 @@ build and review card, so the user never opens Chrome to try a change.
   conversation and closes it; the pane's own button fills the window. The app remembers this per
   card, except the pane alone: a card left that way opens with the pane beside it, so the card itself always shows.
   While the pane covers the card, the card's title in the top bar brings it back.
+- **The card lays out from its own column, not the window** (2026-12-18). Beside the pane the card's column is
+  narrower than the card's own width (832 px) even on a wide window: at 1920 px it is about 800. The card's page is a
+  container (`@container/card`) and its rows choose their layout by its width (the `narrow:` variant in styles.css,
+  narrower than 816 px), never by the window's, so the same holds in a small window with no pane. In a narrow column a
+  Behaviour row's title takes the whole width, two lines before it is cut, and its status chips, Mark read, Ask and
+  Raise are one line under it, lined up with the words (Ask and Raise come out of the right gutter into that line); an
+  Evidence row's title, then its offer (Show it working, Test again), state and Mark read on one line under it, then
+  Before and Now the whole width; what sat in two columns (before and after, request and response, a contract's
+  diff, the screens of a part, a recorded decision's fields) is one column. Chips that wrap in a wide column line
+  up with the title too, never mid-row. A wide column looks as before. Tests: narrow-column.spec.mts (1920 x 1080 with
+  the pane open: titles wider than 60% of the row, chips lined up under them, nothing past the column on any tab;
+  shots in its own test-results folder).
 - The pane's toolbar has **Fill the window** / **Back beside the card** in sight, and no Mocks:
   what the app's own stand-ins catch is a page like any other (the mail inbox is a tab of its own, below). Developer tools open in their own 960 by 640 window
   over Flow, a child window, so macOS never makes it a full-screen space.
@@ -1505,7 +1524,8 @@ members-csv).
 2. **What it does.** One line per behaviour the one count counts: the plan's criteria, then the record's other
    standalone behaviours. Each line has one status chip ("Proven", "Not proven", "Out of date", "Fails"), never
    "Proven · test, code check", and no "Seen in N screens…" line. A line wraps to two lines before it is cut, and
-   shows in full when open; beside it, the chips go under the words when the view is narrow. A row that isn't
+   shows in full when open; beside it, the chips go under the words, lined up with them, when the card's column is
+   narrow (the browser pane beside it, section 16), with Ask and Raise on that line too. A row that isn't
    proven says why (`why_not`) in one muted line. Past seven rows, the first six show, then "+N more". The
    things around the change are one quiet line at the end ("+ 5 things around it, unchanged"), which opens them in
    place: the record's `context` rows, a rule the change keeps and a case for existing users that stays the same
@@ -1711,6 +1731,17 @@ screen. Where it conflicts with an earlier section, it wins.
     out, what it replaced reads "Before: Left for later" with no "because" (its reason is the row's own), and "Not
     seen yet" with nothing named to look for adds no line, only **Show it** on the row's footer (issue #11).
   - Open decisions sit on top with their options and Flow's recommendation.
+    - Each option is a button; the recommended one carries a small **Flow recommends** mark. A plan question's
+      options are the two to four real answers the plan-task skill gives it (`options`, the recommendation among
+      them word for word); a plan written without them has only its recommendation.
+    - When the only option is the recommendation, it is not said twice. The line above says "Flow recommends X" in
+      full, and one short **Use Flow’s recommendation** button below sends X.
+    - A long answer wraps inside the card, its button growing taller and its text left-aligned, at any width and in
+      both themes. It never runs past the card's right edge.
+    - Every open decision you can answer has a ghost **Your own answer** button. It opens a small field ("Answer in
+      your own words") that sends what you type the way an option is sent: a plan question goes to the plan's
+      conversation, any other is recorded. Enter sends, Shift+Enter starts a new line, Escape puts it away, and the
+      field is disabled while the answer is sent.
 - **Conflicts are flagged automatically.** This is no longer deferred. Each new decision is checked against
   the card's current decisions, the plan, and the repo's record. It runs as a cheap agent pass with a
   structured verdict. A conflict is a needs-you item: "Conflicts with 'invites never expire' (decided
@@ -2080,6 +2111,10 @@ details are a section of their own, after Evidence, so Behaviour stays light.
   through the tab as through Behaviour: the Database part, each API route, each row of Also underneath, the
   "Everything people and clients touch" group and each choice made while building have Mark read, and fold to their
   line once read (a part to its label, a route to its row, a choice to what was chosen), chips and mark still in view.
+  A row of What it touches (a table, a migration, Also underneath) ends its first line with its chips, its mark and
+  then Ask (and Raise), side by side in the flow, so the mark never sits under Ask, read or not, with a line under
+  it or not; a contract's head and an opened route keep the card's Ask gutter, Raise's width on a review included
+  (2026-12-18; narrow-column.spec.mts checks every row, hovered and not, wide and with the pane open).
   What it touches written as Markdown is one item. The tab has its own "N of M read", Next unread (`n`; it opens What
   it touches first when the row is folded inside it) and Show unread only under the lead, and a quiet grey count on the
   tab, all only once something built is written and never on a done card. None of it is part of what is read before
@@ -2343,6 +2378,48 @@ reruns any test whenever they like, on the code as it is, and is never told to w
 - Demo: `FLOW_APP_DEMO_RETEST=<card>` makes one test fail and the last full test old (main/fixtures-retest.ts).
 - Views: docs/ux/retest-next-*.png, docs/ux/retest-failed-*.png, docs/ux/retest-retesting-*.png,
   docs/ux/retest-queued-*.png, docs/ux/retest-running-*.png.
+
+### Only what the changes could reach
+
+A small change after a finished pass does not need every test again. A pass Flow starts by itself after the code
+changed reruns only the tests the changes could affect, the rule verify mode already had. It keeps the other results
+and says honestly that they ran on an earlier commit. Such passes are the build's pass after the reviews or a fix
+round (`flow run`), a review run again after the author's new commits (`flow review`), and a follow-up round's pass
+(`flow followup`).
+
+- **Flow decides what it can, from git** (bin/flow `retest_scope`). Each pass records the commit and the tree each
+  test ran on (`test.scenario_code {id: {tree, head}}`, and `test.code` for the last pass). The next pass diffs those
+  trees against the worktree now.
+  - It runs every test again when the changes are broad, and says why. Broad means a merge came in, or the branch
+    was rewritten. It also means dependencies or a lockfile, a migration, configuration or shared code changed, or
+    more than 25 code files changed (lib/flowscenarios.py `broad_change`). Flow also runs every test when the plan
+    changed, the card spans repositories, or Flow has no record of the earlier code.
+  - Otherwise the pass is told the files changed since and the commit the last pass ran on. It is told which tests
+    to rerun whatever it judges: the ones that failed, have no result yet, or have a check the person added since.
+  - The same code, or no finished pass before, is a plain pass of every test, as before.
+- **The pass judges the rest** (the implement-plan skill's "Retest after a change"). Before its first test it writes
+  `- Rerunning: T3, T7` and one `- Keeping T1: <why>` per test it keeps in the progress file. Its report holds the
+  tests it ran and a `kept` list of `{id, why}`. Flow merges it into the last report under "Retest of what the
+  changes since <commit> could affect". The section lists each kept test and why. A reason given only in the
+  progress file is read from there (`kept_reasons`).
+- **Kept is not fresh.** A kept result keeps its `scenario_diffs`, so it stays out of date as evidence, as any result
+  from older code is. Status gives it `kept {why, commit}`. Its test line says "Not tested again: <why> · ran on
+  commit 1a2b3c4" in place of "out of date" (shared/tests.ts `staleNote`). The evidence chip says "Earlier commit",
+  with the same line as its title. The pass itself is current (`test.inputs`), because it chose what to rerun, so
+  Flow does not start another pass for the same code. The last full pass (`test.full`) stays the older one, so "The
+  code changed since the last full test" still shows. Test everything again is always one click away.
+- **What the card says while it runs.** The test step's progress detail carries `retest {of, rerun, because}`
+  (lib/flowscenarios.py `retest_progress`). Its items and count are only the tests it chose, read below its choice
+  in the progress file. The review card's sentence says "Retesting 10 of 59 scenarios the new commits could affect,
+  4 done". Before the pass chooses, it says "Working out which of the 59 scenarios the new commits could affect". A
+  broad change gives "Retesting all 59 scenarios, as dependencies changed (package-lock.json)". The progress line
+  under any card says the same, with "the changes" (shared/progress.ts `retestWords`). A follow-up round now keeps
+  progress of its own: "Check your comments against them", then "Try it end to end". While it runs, the status's
+  `test.running.only` is the tests it chose (bin/flow `running_scoped`).
+- Activity's line for such a pass: "Tested 3 cases again: 3 passed; 56 others kept from earlier, as the changes
+  don't reach them" (stage event `tested.kept`).
+- **The person's own tests run everything.** `flow test`, `flow test --again` (Test everything again) and
+  `flow review --force` run every test, as before. Test again on one test is `--only`, as before.
 
 **Engine (record track).**
 - `lib/flowrecord.py`: build the three entities with links from the existing sources. Use the ids D2 already
@@ -3117,6 +3194,15 @@ page does not say how or when.
   line carries it in place of the step's bare count, and its steps list the current step's reviews or scenarios,
   each with how it stands ("done in 4 min", "running, 2 min so far", "trying now"). The agent's latest output stays
   folded under them, for whoever wants it; the summary never shows a path on this machine (docs/shapes-progress.md).
+- A test pass's list moves even when its tester skips the progress file (2026-12-18). The prompt and the skill say
+  plainly that each result goes in the file before the next scenario, on a rerun too, and that a rerun reusing an
+  earlier pass's file marks where its own results start (`- Rerunning: T3, T7`). While the file has no result for
+  this pass, what the tester said in its own output stands in: its log, read as it grows, for "T3 passed", "T2, T7
+  and T9 passed", "- T4: fail", or "Now testing T5", for the card's scenarios only, never a tool's line or what came
+  back (lib/flowscenarios.py `heard`). With nothing named and output still coming 10 minutes into the pass, it is
+  past its setup: "Trying the scenarios · last output 20 s ago", never "Setting up the app and its data" for the
+  whole pass. A pass that continues one stopped on the same code is told the results its output gave that the file
+  lacks, to count only where its screenshots show them.
 
 **A tab waits for the run still writing it.** `shared/rungate.ts` (`runGate`) says, per tab, whether it shows what it
 holds; `components/RunGate.tsx` wraps each tab's content and nothing inside it changes.
@@ -3785,14 +3871,27 @@ What one may do follows where the card is, worked out on each turn (`chat_powers
   "another chat on this change is working; try again when it finishes". Before it runs, the check of the fixes
   begins (or carries on), so **Done discussing** checks its edits with the discussion's. Done discussing works when
   only a chat edited (no main discussion yet), and a chat can run the same check itself (`POST .../chats/<id>/done`).
+- **Busy, on a build card**: while another process holds the card's run lock (`.lock`: the build itself, for example
+  its step that fixes what the reviews found, a test pass, or any command holding the card) or the discussion's lock
+  (the main discussion, another chat's editing turn, a check of fixes), a chat that could edit answers at once and
+  reads only, as on a review. It is told something else is changing the code (the build named first) and that the
+  code and findings may still change, starts no confirmation of the findings, leaves `findings.md` to the command
+  holding the card (`chat_findings`), begins no check of edits, and runs without the editing tools. The first turn
+  after that work ends gets its edit powers back (the chat is told it moved on, with the discussion's opening).
 - **A review**: read-only, and it records nothing by itself.
 On a review, the main chat is read-only too (`flow discuss --turn`, `review_chat_turn`): it answers at once, also while
 the review runs, from what is there so far (the PR, its diff, the reports already written), and is told when the
 review is still running or has finished since. It takes only its own conversation's lock, never the review's, and owes
 no check. What the person settles is offered for the record after the turn, as from every conversation; editing
-someone else's PR is `flow discuss` in a terminal. No chat or thread starts a confirmation of the findings: they read
-the confirmations already made. Only a turn that may edit has the findings confirmed first, and its chat then shows a
-line saying so while it waits.
+someone else's PR is `flow discuss` in a terminal. The main chat of a build card does the same while another process
+holds the card's run lock (`flow discuss --turn`, `discuss_busy_turn`; the app does not hold the main chat back while
+the build runs): the turn answers at once, reading only, told which command holds the card, and starts no
+confirmation and no check; the first turn after the work ends is told it may change the code again, with the
+discussion's whole opening when the conversation began during the build. No chat or thread starts a confirmation of
+the findings: they read the confirmations already made. Only a turn that may edit has the findings confirmed first,
+and its chat then shows a line saying so while it waits. A confirmation that fails there (its agent stopped, or the
+code changed while it ran) never fails the turn (`turn_findings`): the chat shows a line saying Flow couldn't finish
+checking the findings, and the turn answers from the confirmations already made (`cached_findings`).
 A chat that moved from one to another between turns is told so on its next turn, with what it now needs. Each first
 turn says what the chat may and may not do, and that there can be several chats on the change.
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { active, duration, fraction, furthest, insideList, insideWords, progressLine, stepList, timeLeft, timing, toWorking, whenWords } from '../../src/shared/progress'
+import { active, commandWords, duration, fraction, furthest, insideList, insideWords, progressLine, retestWords, stepList, timeLeft, timing, toWorking, whenWords } from '../../src/shared/progress'
 import { activity, primaryAction } from '../../src/shared/logic'
 import { toGlance, toInboxPr } from '../../src/shared/inbox'
 import { toAppLine } from '../../src/main/preview'
@@ -42,6 +42,27 @@ describe('time left', () => {
     const utc = (s: number) => `${new Date(NOW - s * 1000).toISOString().slice(0, 19)}+00:00`
     expect(timing(w({ started: utc(60), last_output: utc(5) }), NOW)).toMatchObject({ took: 60, idle: 5 })
     expect(timing(w({ started: `${ago(60)}.123456` }), NOW).took).toBe(60)
+  })
+  it('a step on a machine at UTC, the app at UTC+8: 13 minutes reads as 13 min, and old naive times as before', () => {
+    const zone = process.env.TZ
+    process.env.TZ = 'Asia/Singapore'
+    try {
+      // The engine on the machine writes the offset itself (lib/flowprogress.py stamp): 05:00 there is 13:00 here.
+      const now = Date.UTC(2026, 11, 18, 5, 13, 0)
+      const there = w({ started: '2026-12-18T05:00:00+00:00', last_output: '2026-12-18T05:12:40+00:00', estimate_s: 900 })
+      expect(timing(there, now)).toMatchObject({ took: 780, idle: 20 })
+      expect(stepList(there, now)[1].took).toBe(780)
+      expect(duration(stepList(there, now)[1].took!)).toBe('13 min')
+      // The same moment written here, by an engine on this Mac, with this Mac's offset.
+      expect(timing(w({ started: '2026-12-18T13:00:00+08:00' }), now).took).toBe(780)
+      // An older engine's naive time is this Mac's local time, as before (13:00 here is 05:00 UTC).
+      expect(timing(w({ started: '2026-12-18T13:00:00' }), now).took).toBe(780)
+      // What the report showed: a naive time from the UTC machine read as this Mac's, eight hours off.
+      expect(duration(timing(w({ started: '2026-12-18T05:00:00' }), now).took)).toBe('8 h 13 min')
+    } finally {
+      if (zone === undefined) delete process.env.TZ
+      else process.env.TZ = zone
+    }
   })
   it('says longer than usual once the step runs past its estimate, with no fake precision', () => {
     expect(timing(w({ started: ago(400) }), NOW)).toMatchObject({ over: true, left: 180 })
@@ -129,6 +150,17 @@ describe('inside a step', () => {
     expect(insideWords(testing('trying', [scenario('T1', 'Sign in', 'pass')]))).toBe('1 scenario tried so far · 1 passed')
   })
 
+  it('a test pass past its setup that has named no scenario yet: trying them, and how recently it wrote anything', () => {
+    const plan = ['Export members as CSV', 'Export with no members', 'Large export for acme'].map((n, i) => scenario(`T${i + 1}`, n, 'waiting'))
+    const quiet = testing('trying', plan)
+    expect(insideWords(quiet, NOW)).toBe('Trying the scenarios · last output 5 s ago')
+    expect(progressLine(quiet, NOW, false)).toBe('2 of 3: try it end to end · trying the scenarios · last output 5 s ago · about 7 min left')
+    expect(insideList(quiet).map((i) => i.words)).toEqual(['waiting', 'waiting', 'waiting'])
+    // Stalled, the time part says so already; no output time known, the words alone.
+    expect(insideWords({ ...quiet, state: 'stalled' }, NOW)).toBe('Trying the scenarios')
+    expect(insideWords({ ...quiet, lastOutput: null }, NOW)).toBe('Trying the scenarios')
+  })
+
   it('never shows a path on this machine, and reads nothing it does not know', () => {
     const named = toWorking(raw({ detail: { unit: 'scenarios', now: 'trying', items: [{ id: 'T1', name: 'Upload /Users/tester/shop/a.csv as acme', state: 'trying' }, { name: 'no id' }] } }))!
     expect(named.detail!.items).toEqual([{ id: 'T1', name: 'Upload as acme', state: 'trying', started: null, took: null }])
@@ -177,5 +209,34 @@ describe('the home server’s own long work', () => {
   it('a test pass the person started shows in its own button, as Finish does', () => {
     const s = { phase: 'ready_to_test', running: [{ lock: '.lock', command: 'test', pid: 1 }], task: { title: 'x' } } as unknown as TaskStatus
     expect(primaryAction(s)).toEqual({ kind: 'wait', label: 'Run tests' })
+  })
+})
+
+describe('a test pass after the code changed', () => {
+  const retest = (detail: Record<string, unknown>) => w({ command: 'run', phase: 'test', step: 5, of: 5, label: 'Try it end to end', detail })
+  const items = (states: string[]) => states.map((state, i) => ({ id: `T${i + 1}`, name: i === 2 ? 'Refund an order' : null, state }))
+  it('reads what it reruns, and says it in the progress line', () => {
+    const r = retest({ unit: 'scenarios', now: 'trying', listed: true, items: items(['pass', 'fail', 'trying', 'waiting']), retest: { of: 40, rerun: 4 } })
+    expect(r.detail?.retest).toEqual({ of: 40, rerun: 4, because: null })
+    expect(retestWords(r.detail)).toBe('Retesting 4 of 40 scenarios the changes could affect, 2 done')
+    expect(insideWords(r)).toBe('Retesting 4 of 40 scenarios the changes could affect, 2 done · trying “Refund an order”')
+    expect(progressLine(r, NOW)).toContain('5 of 5: try it end to end · retesting 4 of 40 scenarios the changes could affect, 2 done')
+  })
+  it('says when it is still choosing, has nothing to rerun, or reruns every one and why', () => {
+    expect(insideWords(retest({ unit: 'scenarios', now: 'setup', listed: false, items: [], retest: { of: 1, rerun: null } })))
+      .toBe('Working out which of the 1 scenario the changes could affect')
+    expect(insideWords(retest({ unit: 'scenarios', now: 'report', listed: true, items: [], retest: { of: 12, rerun: 0 } })))
+      .toBe('Nothing to retest: the changes reach none of the 12 scenarios · writing up what it found')
+    expect(insideWords(retest({ unit: 'scenarios', now: 'setup', listed: true, items: items(['waiting']), retest: { of: 12, rerun: 12, because: 'a merge came into the branch since the last pass' } })))
+      .toBe('Retesting all 12 scenarios, as a merge came into the branch since the last pass · setting up the app first')
+  })
+  it('leaves any other pass as it was, and a finished one says what it tried', () => {
+    expect(retestWords(toWorking(raw({ detail: { unit: 'scenarios', now: 'trying', listed: true, items: [] } }))!.detail)).toBeNull()
+    expect(toWorking(raw({ detail: { unit: 'scenarios', items: [], retest: { of: 0 } } }))!.detail?.retest).toBeUndefined()
+    expect(insideWords(retest({ unit: 'scenarios', now: 'done', listed: true, items: items(['pass', 'pass']), retest: { of: 9, rerun: 2 } })))
+      .toBe('Tried 2 scenarios · 2 passed')
+  })
+  it('a follow-up round has words of its own in Activity', () => {
+    expect(commandWords('followup')).toBe('Checking the new commits')
   })
 })

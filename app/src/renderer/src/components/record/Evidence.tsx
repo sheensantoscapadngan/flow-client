@@ -64,7 +64,7 @@ import { Exchanges } from '../Exchange'
 import { ReadBar, useReadMarks, useReadRow } from './ReadMark'
 import { BackTo } from './BackTo'
 import { autoProveOf, autoSoonTitle, proofRun, rowRun, rowSlot, runLine, type RowRun, type RowSlot } from '../../../../shared/autoprove'
-import { testRows } from '../../../../shared/tests'
+import { keptLine, testRows } from '../../../../shared/tests'
 import { capturing, gathers, offersShow, PROOF_LABEL, proofKind, saysCodeCheck, type ProofKind } from '../../../../shared/showit'
 import { alsoShownBy, failWords, findingFor, shownByName, watchable } from '../../../../shared/proofrow'
 import type { Finding } from '../../../../shared/types'
@@ -520,8 +520,11 @@ function Behaviour({ task, g, home, facetProof, onProve, run, busy, slot, onStep
       : 'rounded-[10px] border border-border bg-surface transition-shadow duration-150 data-[focused=true]:ring-2 data-[focused=true]:ring-ring/60', r.collapsed && 'cursor-pointer')}
       data-entity={g.b.id} data-testid="evidence-behaviour" data-state={g.state} data-part={nested ? g.b.kind ?? '' : undefined}
       data-open={nested ? String(opened) : undefined} {...r.props}>
-      <div className={cn('flex min-w-0 items-start gap-2', nested ? 'py-1.5 pr-4 pl-3' : 'px-4', !nested && (r.collapsed ? 'py-2' : 'py-3'))}>
-        <div className={cn('min-w-0 flex-1', nested ? 'text-[12.5px]' : 'text-[13px] font-medium')}>
+      {/* The title, then what it offers, its state and Mark read beside it, and under the title what proves it. In a
+          narrow column (the browser pane open beside the card) the title takes the whole width and the rest is one
+          line under it, lined up with it, then what proves it, the whole width too. */}
+      <div className={cn('grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 narrow:grid-cols-1 narrow:gap-y-1', nested ? 'py-1.5 pr-4 pl-3' : 'px-4', !nested && (r.collapsed ? 'py-2' : 'py-3'))} data-testid="evidence-head">
+        <div className={cn('col-start-1 row-start-1 min-w-0', nested ? 'text-[12.5px]' : 'text-[13px] font-medium')}>
           {/* The state chip says "Not proven"; the title does not say it again. */}
           {nested
             ? <button type="button" onClick={toggle} aria-expanded={opened} data-testid="evidence-part-toggle"
@@ -531,7 +534,14 @@ function Behaviour({ task, g, home, facetProof, onProve, run, busy, slot, onStep
               </button>
             : <span data-testid="evidence-title" className={cn(r.collapsed && 'line-clamp-1 font-normal text-muted')}>{title}</span>}
           {r.changes && <div className="font-normal">{r.changes}</div>}
-          {!folded && <div className={cn(nested && 'pl-[18px]')}>
+        </div>
+        <div className={cn('col-start-2 row-span-2 row-start-1 flex max-w-full min-w-0 flex-wrap items-start gap-2 empty:hidden narrow:col-start-1 narrow:items-center narrow:[&>span]:mt-0 narrow:row-span-1 narrow:row-start-2', nested && 'narrow:pl-[18px]')} data-testid="evidence-status">
+          {/* Folded, a part says only what goes on with it (Testing…, Up next, Flow is capturing this); opened, what it offers. */}
+          {!r.collapsed && (folded ? (showing ? showSlot : null) : (showing ? showSlot : prove ?? showSlot))}
+          <StateMark state={g.state} items={g.items} untested={untested} soon={selfTested} yours={!run && (slot?.kind === 'needs-you' || slot?.kind === 'try-it')} />
+          {r.mark && <span className="-mt-0.5 flex-none">{r.mark}</span>}
+        </div>
+        {!folded && <div className={cn('col-start-1 min-w-0', nested ? 'pl-[18px] text-[12.5px]' : 'text-[13px]')} data-testid="evidence-detail">
           {plan.line && (
             <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[12px] font-normal text-needs" data-testid="prove-stays">
               <span>{plan.line}</span>
@@ -550,12 +560,7 @@ function Behaviour({ task, g, home, facetProof, onProve, run, busy, slot, onStep
             </div>
           )}
           <Facets facets={g.facets} />
-          </div>}
-        </div>
-        {/* Folded, a part says only what goes on with it (Testing…, Up next, Flow is capturing this); opened, what it offers. */}
-        {!r.collapsed && (folded ? (showing ? showSlot : null) : (showing ? showSlot : prove ?? showSlot))}
-        <StateMark state={g.state} items={g.items} untested={untested} soon={selfTested} yours={!run && (slot?.kind === 'needs-you' || slot?.kind === 'try-it')} />
-        {r.mark && <span className="-mt-0.5 flex-none">{r.mark}</span>}
+        </div>}
       </div>
       {!folded && (own.length + also.length + facetProof.length > 0 || codeOnly) && (
         <div className={cn('divide-y divide-border', nested ? 'mr-4 mb-2 ml-[30px] rounded-md border border-border' : 'border-t border-border')}>
@@ -745,7 +750,10 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
         </div>
         {e.fresh
           ? e.at && <span className="text-muted" title={new Date(e.at).toLocaleString()}>{timeAgo(e.at)}</span>
-          : <span className={cn('inline-flex items-center gap-1 rounded-full px-2 text-[11px] font-medium leading-5', soon ? 'bg-surface-2 text-muted' : 'bg-needs-soft text-needs')} title={soon ? 'The code changed after this was checked. Flow tests it again by itself.' : 'The code changed after this was checked'} data-testid="stale">Out of date</span>}
+          : <span className={cn('inline-flex items-center gap-1 rounded-full px-2 text-[11px] font-medium leading-5', soon ? 'bg-surface-2 text-muted' : 'bg-needs-soft text-needs')}
+            // Kept by a pass that reran only what the changes could affect: why, and the commit it ran on.
+            title={e.kept ? `${keptLine(e.kept)}.${soon ? ' Flow tests it again by itself.' : ''}` : soon ? 'The code changed after this was checked. Flow tests it again by itself.' : 'The code changed after this was checked'}
+            data-testid="stale" data-kept={e.kept ? 'true' : undefined}>{e.kept ? 'Earlier commit' : 'Out of date'}</span>}
         {link && /^https:\/\/github\.com\//.test(link) && (
           <button type="button" className="inline-flex cursor-pointer items-center gap-1 text-muted hover:text-text" onClick={() => void flow().openGithub(link)}>
             Open<ExternalLink className="size-3" aria-hidden />

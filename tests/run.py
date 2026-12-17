@@ -2454,6 +2454,117 @@ def auto_show_test():
           "a test Flow wrote to show a row is marked Flow's; one the person asked for, theirs (%r)" % by)
 
 
+def retest_scope_test():
+    print("== a pass after new commits reruns only the scenarios they could affect, unless the change is broad")
+    e = Env("scope")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    os.makedirs(e.repo + "/docs")
+    open(e.repo + "/calc.js", "w").write("a\nb\n")
+    open(e.repo + "/docs/guide.md", "w").write("How to average.\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("a\nB\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("change")
+    task = e.work + "/review-feature"
+    e.flow("test")
+    st = e.state("review-feature")["stages"]["test"]
+    first = e.git("rev-parse", "HEAD")
+    check(set(st.get("scenario_code") or {}) == {"T1", "T2"} and st["code"]["head"] == first and st["code"]["tree"],
+          "a pass records the commit and the tree each scenario ran on, for the next pass to diff against")
+
+    # The author pushes one small commit: the next pass Flow starts reruns what it could affect and keeps the rest.
+    open(e.repo + "/calc.js", "a").write("c\n")
+    open(e.repo + "/docs/guide.md", "a").write("Now with c.\n")
+    e.commit("author's fix")
+    out = e.flow("review", "--no-triage", "--no-doc", env={"FAKE_RERUN": "T2"})
+    prompt = open(e.count + "/test-last-prompt").read()
+    check(e.n("test") == 2 and "- Only what the changes could affect" in prompt and "`calc.js`, `docs/guide.md`" in prompt
+          and "Every scenario: T1, T2." in prompt and "commit %s" % first[:12] in prompt
+          and "- Rerunning: <ids>" in prompt and "only the scenarios the 2 changed files could affect" in out,
+          "after new commits, the review's pass is told the files changed since the last pass and to rerun only what "
+          "they could affect, writing its choice in the progress file")
+    check("Rerun these whatever you judge" not in prompt, "with nothing failed or new, no scenario must rerun")
+    d = json.loads(e.flow("status", "--json"))
+    rows = {x["id"]: x for x in d["test"]["scenarios"]}
+    check(d["test"]["status"] == "done" and rows["T2"]["fresh"] is True and rows["T1"]["fresh"] is False
+          and rows["T1"].get("kept") == {"why": "the changed file is not on its path", "commit": first[:12]}
+          and "kept" not in rows["T2"] and rows["T1"]["result"] == "pass",
+          "the kept result stands, not fresh, with why and the commit it ran on; the rerun one is fresh (%r)" % rows.get("T1"))
+    report = open(task + "/test-report.md").read()
+    data = json.loads(report.rsplit("```json\n", 1)[1].split("\n```")[0])
+    check("Retest of what the changes since %s could affect: T2" % first[:12] in report and "### Not rerun" in report
+          and "- T1: the changed file is not on its path" in report and [s["id"] for s in data["scenarios"]] == ["T1", "T2"]
+          and data.get("kept") == [{"id": "T1", "why": "the changed file is not on its path"}],
+          "the report keeps every scenario, says which were not rerun and why, and its JSON block lists them")
+    ended = [x for x in events(e, "review-feature") if x["type"] == "stage" and x.get("stage") == "test"
+             and x.get("status") == "done"]
+    check(ended and ended[-1].get("tested", {}).get("cases") == 1 and ended[-1]["tested"].get("again") is True
+          and ended[-1]["tested"].get("kept") == 1, "Activity's line counts what ran and how many were kept")
+    shown = [x for x in events(e, "review-feature") if x["type"] == "progress" and x.get("phase") == "test"
+             and (x.get("detail") or {}).get("retest")]
+    check(shown and shown[-1]["detail"]["retest"] == {"of": 2, "rerun": 1}
+          and [i["id"] for i in shown[-1]["detail"]["items"]] == ["T2"] and shown[-1]["count"] == {
+              "done": 1, "of": 1, "unit": "scenarios"},
+          "the card's progress says how many of all the scenarios it reruns, which, and how far it is (%r)"
+          % (shown[-1] if shown else None))
+    e.flow("review", "--no-triage", "--no-doc")
+    check(e.n("test") == 2, "a pass that chose what to rerun is current: the next review does not test again")
+
+    # A reason given only in the progress file still reaches the report.
+    open(e.repo + "/calc.js", "a").write("d\n")
+    e.commit("another fix")
+    e.flow("review", "--no-triage", "--no-doc", env={"FAKE_RERUN": "T1", "FAKE_KEPT_UNSAID": "T2"})
+    d = json.loads(e.flow("status", "--json"))
+    rows = {x["id"]: x for x in d["test"]["scenarios"]}
+    check(rows["T2"].get("kept", {}).get("why") == "the changed file is not on its path" and rows["T1"]["fresh"] is True
+          and "kept" not in rows["T1"], "a kept scenario's reason is read from the progress file when the report leaves it out")
+
+    # A failing scenario reruns whatever the pass judges.
+    open(e.repo + "/calc.js", "a").write("e\n")
+    e.commit("fail")
+    e.flow("review", "--no-triage", "--no-doc", env={"FAKE_T2": "fail"})
+    open(e.repo + "/calc.js", "a").write("f\n")
+    e.commit("fix the failure")
+    e.flow("review", "--no-triage", "--no-doc", env={"FAKE_RERUN": "T2"})
+    check("Rerun these whatever you judge, as they failed, have no result yet, or have a check the person added "
+          "since: T2." in open(e.count + "/test-last-prompt").read(), "a scenario that failed must rerun")
+
+    # Broad changes run every scenario again, saying why.
+    open(e.repo + "/package.json", "w").write("{\"name\": \"shop\"}\n")
+    e.git("add", ".")
+    e.commit("add a dependency")
+    out = e.flow("review", "--no-triage", "--no-doc")
+    prompt = open(e.count + "/test-last-prompt").read()
+    d = json.loads(e.flow("status", "--json"))
+    check("- Every scenario again" in prompt and "dependencies changed (package.json)" in prompt
+          and "- Only what the changes could affect" not in prompt and "every scenario, as dependencies changed" in out
+          and all(x["fresh"] and "kept" not in x for x in d["test"]["scenarios"]),
+          "a dependency change reruns every scenario, says why, and keeps nothing from earlier")
+    e.git("checkout", "-q", "main")
+    open(e.repo + "/docs/main.md", "w").write("From main.\n")
+    e.git("add", "docs/main.md")
+    e.commit("main moves")
+    e.git("checkout", "-q", "feature")
+    e.git("-c", "user.email=t@t", "-c", "user.name=t", "merge", "-q", "--no-edit", "main")
+    open(e.repo + "/calc.js", "a").write("after the merge\n")
+    e.commit("fix after the merge")
+    e.flow("review", "--no-triage", "--no-doc")
+    check("a merge came into the branch since the last pass" in open(e.count + "/test-last-prompt").read(),
+          "a merge from the base branch reruns every scenario")
+
+    # The person's own `flow test` runs every scenario.
+    open(e.repo + "/calc.js", "a").write("g\n")
+    e.commit("one more")
+    e.flow("test")
+    prompt = open(e.count + "/test-last-prompt").read()
+    check("- Only what the changes could affect" not in prompt and "- Every scenario again" not in prompt
+          and "run every scenario again" in prompt, "the person's own flow test reruns every scenario, as before")
+
+
 def e2e_test():
     print("== end-to-end test pass: once, at the end, and on demand")
     e = Env("e2e")
@@ -4286,8 +4397,10 @@ def status_json_test():
     check(d["needs_you"][0]["items"] == [{"key": "Q1", "label": "Round?"}] and d["needs_you"][0]["label"] == "Round?",
           "an open decisions stop lists each question as an item")
     check(d["phase"] == "planning" and [x["code"] for x in d["needs_you"]] == ["open_decisions"]
-          and q == {"id": "Q1", "question": "Round?", "recommended": "round half up", "answer": None}
-          and not d["plan"]["ready"], "an open decision is a stop, with the question and the recommended answer")
+          and q == {"id": "Q1", "question": "Round?", "recommended": "round half up",
+                    "options": ["round half up", "truncate"], "answer": None}
+          and not d["plan"]["ready"], "an open decision is a stop, with the question, the recommended answer and the "
+                                      "answers to choose between")
     check(d["next"]["action"] == "plan", "while a decision is open, the next step is the plan, not approve")
     check(d["next"]["state"] == "needs_you" and d["next"]["stopped"] is None,
           "an open decision in the plan is the person's: the Next panel's state is needs_you")
@@ -7465,7 +7578,7 @@ def update_base_multi_test():
 
 suites = (agents_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, e2e_test, show_test, show_plan_test, auto_show_test)
+          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, auto_show_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:
