@@ -4,16 +4,21 @@ dependencies and no model.
 It flags seven things: a sentence that is too long, passive voice (a heuristic), a vague word from the rules' list,
 code or an engine id in prose (`A1`, `test:T1`, `Q1:`, or backticks in text the app shows as plain text), one
 thing called by two names from the rules' glossary, a behaviour that is not a sentence (`label`: it opens with a
-short label and a colon, "Invite dialog, member: ...", or it is mostly a message quoted from the screen), and a line
-that leans on context the reader lacks (`context`: a formula, test shorthand, "10s" or "3600.0 s", or a plain-text
-line that is only "Nothing" or "No output"; the rules' "Lines that stand alone"). Names from the code are left to
+short label and a colon, "Invite dialog, member: ...", or it is mostly a message quoted from the screen; or a title
+that names only who a row is about, "Someone who picks their own sync interval", or a case for existing users
+with no title of its own), and a line that leans on context the reader lacks (`context`: a formula, test shorthand,
+"10s" or "3600.0 s", or a plain-text line that is only "Nothing" or "No output"; or a case for existing users whose
+before or after says what the code schedules or calls instead of what the person notices; the rules' "Lines that
+stand alone"). Names from the code are left to
 the writer and the walkthrough's Codex check: a column or a setting is often the name a reader needs. Flow gives
 a writer one revision pass with what it flags. A second miss is a note, never a stop, so a false alarm costs one
 short pass and nothing more.
 
 Markdown keeps its code spans and code blocks, which are not prose. A JSON block's plain-text fields (a behaviour's
 statement, a title, a reason) are checked as plain text, where a backtick shows as a backtick, and its behaviours (a
-`statement`, an existing-users `situation`, a plan criterion's `text`) are checked as behaviours too.
+`statement`, an existing-users `situation`, a plan criterion's `text`) are checked as behaviours too. A plan's prose
+may name the ids its own JSON block defines (defined_ids: A1, Q2, T3): bin/flow passes them as `own`, and they are not
+leaks there.
 
     python3 lib/flowwriting.py FILE...          what it flags, with counts
     python3 lib/flowwriting.py --json FILE...   the same as JSON
@@ -40,7 +45,7 @@ NOTHING = re.compile(r"^\W*(?:nothing|no output|none|n/?a|empty)\W*$", re.I)
 # Fields of Flow's JSON that the app shows as plain text, without code formatting.
 PLAIN_KEYS = {"statement", "title", "text", "summary", "why", "caption", "label", "before", "after", "question",
               "answer", "chosen", "reason", "failure_scenario", "reach_why", "impact_why", "story", "subtitle",
-              "name", "observed", "what", "note", "headline"}
+              "name", "observed", "what", "note", "headline", "situation"}
 
 # Ids the engine gives behaviours, evidence, findings and chapters. Real names that look like one (S3, R2) are not.
 ENGINE_ID = re.compile(
@@ -48,12 +53,36 @@ ENGINE_ID = re.compile(
     r"|(?:A|R|U|J|T|X|G|FS|FW|FC|DC|XR-|PLAN-|BUG-|SEC-|ROB-|IMP-|UX-|WRT-|INT-|CNV-|CON-|SIM-|QUA-|MNT-|GATE-)\d+"
     r"|Q\d+:)(?![\w-])")
 NOT_IDS = {"S3", "R2"}
+# The lists in a plan's JSON block whose items' ids the plan defines: its behaviours, open decisions, test scenarios and
+# answers to the plan review. Its prose uses them on purpose, to point from one part to another ("T2 proves A1").
+PLAN_ID_LISTS = ("acceptance_criteria", "open_decisions", "test_scenarios", "plan_review_responses")
 # A behaviour is one sentence: who does what, and what happens. These are not: a title that opens with a label of a
 # few words and a colon ("Invite dialog v2, member: ..."), and one that is mostly a message quoted from the screen.
 BEHAVIOUR_KEYS = ("statement", "situation")
 LABEL_WORDS = 6
 LABEL = re.compile(r"^\s*([^:\n]+?):\s+\S")
 QUOTED = re.compile(r"\"[^\"\n]+\"|“[^”\n]+”")
+# A title that names only who a row is about (the rules' "Titles that say what changes"): "Someone who picks their own
+# sync interval, such as 6 hours". Collapsed, it says who is affected, not what changes for them. It opens with
+# a person or caller and what makes them one ("who", "with", "calling" …), and nothing after that says what happens
+# to them: no word of OUTCOME after the first word of that clause.
+PERSONA = re.compile(
+    r"^\W*(?:someone|anyone|anybody|everyone|everybody|people|those|(?:(?:a|an|any|every|each)\s+(?:[\w-]+\s+)?)?"
+    r"(?:users?|persons?|customers?|members?|admins?|callers?|scripts?|clients?|operators?|integrators?|owners?))"
+    r"\s+(?:who|whose|that|with|without|on|using|\w+ing)\b\s*(?:\S+\s*)?", re.I)
+OUTCOME = re.compile(
+    r"\b(?:now|no longer|instead|still|any ?more|never|again|unchanged|is|are|was|were|be|been|can|cannot|can't|could|"
+    r"will|won't|must|may|should|does|do|did|doesn't|don't|has|have|had|gets?|got|sees?|saw|shows?|says?|tells?|"
+    r"asks?|keeps?|stays?|stops?|starts?|loses?|finds?|learns?|notices?|hears?|receives?|meets?|needs?|waits?|pays?|"
+    r"ends?\s+up|goes|went|takes?|returns?|answers?|reads?|opens?|lists?|refused|stopped|blocked|allowed|told)\b", re.I)
+# The condition a title may open with ("If you set a long sync interval, …"): what follows it must say what changes.
+# One with no comma is all condition.
+CONDITION = re.compile(r"^\W*(?:if|when|whenever|once|for|while)\b(?:[^,]*,\s*|.*$)", re.I)
+# Words that say what the code does rather than what a person notices: "The job runner queues a sync for when the
+# order is due".
+CODE_DOING = re.compile(r"\b(?:workers?|schedulers?|handlers?|callbacks?|cron(?:\s+jobs?)?|queues?|goroutines?|"
+                        r"threads?|mutex(?:es)?|schedul(?:es|ed|ing)|enqueu\w*|re-?queu\w*|dispatch(?:es|ed|ing)|"
+                        r"invok\w*|instantiat\w*|(?:de)?serializ\w*)\b", re.I)
 PASSIVE_AUX = r"(?:am|is|are|was|were|be|been|being|gets|get|got|gotten)"
 IRREGULAR = {"built", "sent", "shown", "given", "taken", "made", "kept", "left", "found", "written", "seen", "known",
              "held", "told", "thrown", "broken", "chosen", "drawn", "hidden", "stolen", "sold", "bought", "caught",
@@ -119,7 +148,16 @@ def term_re(term):
     return re.compile(r"(?<![\w-])%s(?:s|es)?(?![\w-])" % re.escape(term).replace(r"\ ", r"\s+"), re.I)
 
 
-def check_sentence(s, limit, plain, vague):
+def defined_ids(data):
+    """The ids a plan's JSON block defines (PLAN_ID_LISTS), which its own prose may name: {"A1", "Q2", "T3", ...}."""
+    if not isinstance(data, dict):
+        return frozenset()
+    return frozenset(str(x["id"]) for key in PLAN_ID_LISTS for x in data.get(key) or []
+                     if isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"])
+
+
+def check_sentence(s, limit, plain, vague, own=frozenset()):
+    """What the rules flag in one sentence. `own`: ids the text defines itself (defined_ids), never a leak."""
     flags = []
     n = len(words(s))
     if n > limit:
@@ -135,7 +173,7 @@ def check_sentence(s, limit, plain, vague):
         ending = r"(?:s|es|d|ed|ing)?" if " " not in word else ""
         if re.search(r"(?<![\w-])%s%s(?![\w-])" % (re.escape(word).replace(r"\ ", r"\s+"), ending), low):
             flags.append({"kind": "vague", "text": clip(s), "note": "“%s” → %s" % (word, instead)})
-    ids = [m.group(0) for m in ENGINE_ID.finditer(s) if m.group(0) not in NOT_IDS]
+    ids = [m.group(0) for m in ENGINE_ID.finditer(s) if m.group(0) not in NOT_IDS and m.group(0).rstrip(":") not in own]
     if ids:
         flags.append({"kind": "leak", "text": clip(s), "note": "engine id %s: say what it is" % ", ".join(ids[:3])})
     if plain and "`" in s:
@@ -265,8 +303,61 @@ def lint_behaviours(texts):
     return flags
 
 
-def lint_units(units, plain=False, rules=None):
+def names_only_who(text):
+    """Whether a title names only who it is about, and nothing of what happens to them: "Someone who omits the sync
+    interval from the settings". "A member who invited people before now sees Invite disabled" says what changes."""
+    text = " ".join(str(text or "").split())
+    m = PERSONA.match(text)
+    return bool(m) and not OUTCOME.search(text[m.end():])
+
+
+def existing_rows(data):
+    """Every case for existing users in Flow's JSON, at any depth: the rows of an `existing_users` list."""
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if k == "existing_users" and isinstance(v, list):
+                yield from (r for r in v if isinstance(r, dict))
+            elif isinstance(v, (dict, list)):
+                yield from existing_rows(v)
+    elif isinstance(data, list):
+        for v in data:
+            yield from existing_rows(v)
+
+
+TITLE_NOTE = ("a title collapsed in a list must say who, what changes for them and what they notice (\"If you set "
+              "a long sync interval like 6 hours, the app now also syncs when an order is due, not hours later\")")
+
+
+def lint_titles(data):
+    """A `label` flag for each title in Flow's JSON that names only who it is about (a `statement`), and for each case
+    for existing users with no title of its own or one that says nothing changes for them; a `context` flag for a case
+    whose before or after says what the code schedules or calls rather than what the person notices. Rows from
+    before titles were asked for are only read, never checked, so this holds for what a writer writes now."""
+    flags = []
+    for text in json_strings(data, {"statement"}):
+        if names_only_who(text):
+            flags.append({"kind": "label", "text": clip(text), "note": "it names only who it is about: " + TITLE_NOTE})
+    for row in existing_rows(data):
+        who = " ".join(str(row.get("situation") or "").split())
+        title = row.get("statement")
+        if not isinstance(title, str) or not title.strip():
+            flags.append({"kind": "label", "text": clip(who or str(row.get("id") or "")),
+                          "note": "a case for existing users has no title (`statement`): " + TITLE_NOTE})
+        elif not names_only_who(title) and not OUTCOME.search(CONDITION.sub("", " ".join(title.split()))):
+            flags.append({"kind": "label", "text": clip(title),
+                          "note": "it does not say what changes for them: " + TITLE_NOTE})
+        for side in ("before", "after"):
+            m = CODE_DOING.search(str(row.get(side) or ""))
+            if m:
+                flags.append({"kind": "context", "text": clip(str(row[side])),
+                              "note": "“%s” is what the code does: say what the person notices (when they learn of "
+                                      "it, what they see or get), and explain a setting the first time" % m.group(0)})
+    return flags
+
+
+def lint_units(units, plain=False, rules=None, own=frozenset()):
     vague, gloss = vague_words(rules), glossary(rules)
+    own = frozenset(own)
     flags = []
     for text, limit in units:
         if plain and NOTHING.match(text):
@@ -275,21 +366,22 @@ def lint_units(units, plain=False, rules=None):
                                   "when it succeeds\")" % text.strip()})
             continue
         for s in sentences(text):
-            flags += check_sentence(s, limit, plain, vague)
+            flags += check_sentence(s, limit, plain, vague, own)
     flags += two_names("\n".join(t for t, _ in units), gloss)
     return flags
 
 
-def lint_markdown(text, rules=None):
-    """What the rules flag in a Markdown part: its prose, and the plain-text fields of a JSON block it ends with."""
-    flags = lint_units(prose_units(text), rules=rules)
+def lint_markdown(text, rules=None, own=frozenset()):
+    """What the rules flag in a Markdown part: its prose, and the plain-text fields of a JSON block it ends with.
+    `own`: ids the part defines itself (a plan's, defined_ids), never flagged as a leak in its prose."""
+    flags = lint_units(prose_units(text), rules=rules, own=own)
     for block in re.findall(r"^```json[ \t]*\n(.*?)\n```", text, re.M | re.S):
         try:
             data = json.loads(block)
         except ValueError:
             continue
         flags += lint_units([(s, DESCRIPTION_WORDS) for s in json_strings(data)], plain=True, rules=rules)
-        flags += lint_behaviours(behaviour_texts(data))
+        flags += lint_behaviours(behaviour_texts(data)) + lint_titles(data)
     return flags
 
 
@@ -300,7 +392,8 @@ def lint_plain(texts, rules=None):
 
 
 def lint_json(data, keys=None, rules=None):
-    return lint_plain(list(json_strings(data, keys)), rules=rules) + lint_behaviours(behaviour_texts(data))
+    return (lint_plain(list(json_strings(data, keys)), rules=rules) + lint_behaviours(behaviour_texts(data))
+            + lint_titles(data))
 
 
 def lint_file(path, rules=None):

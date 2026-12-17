@@ -1,7 +1,7 @@
 # Writing rules
 
 These rules apply to everything Flow writes for a person to read. That includes the walkthrough, plans, findings,
-review comments, PR drafts, decisions, behaviours and record entries. They come from the writing rules of
+review comments, PR drafts, decisions, behaviours, record entries and every reply in a chat. They come from the writing rules of
 ASD-STE100 Simplified Technical English. They do not use its aerospace dictionary, which is too narrow for software.
 
 `lib/flowwriting.py` checks the rules it can count. After a writer finishes, Flow gives the writer one revision pass
@@ -103,6 +103,51 @@ A timing is a behaviour only when a person or a caller waits for it. How often a
 it waits between runs, is a rule of the job: write what happens ("The sync runs once an hour"). The check flags
 formulas, test shorthand, times written as code writes them ("10s"), long times in seconds, and a bare "Nothing" or
 "No output". It does not count names from the code, so leave those out yourself.
+
+## Titles that say what changes
+
+The app lists behaviours collapsed, one title each. A reviewer opens a row only when its title tells them it
+matters. So a title says what changes, not only who it is about.
+
+- **Say who, what changes for them, and what they notice.** "Someone who picks their own sync interval" says
+  who. It does not say what changes. Write "If you set a long sync interval like 6 hours, the app now also syncs
+  when an order is due, not hours later".
+- **Explain a setting the first time, in one plain clause.** "the sync interval (how often the app checks for new
+  orders)".
+- **Say what happens to the person, not what the code does.** Not "the job runner queues a sync for when the order is due".
+  Write "the app learns an order is due when it is due, not up to 6 hours later".
+- **Say why an example value matters.** A value such as "6 hours" is there to show the difference: say what it
+  changes ("with the old 10-second default a late sync was seconds late; with 6 hours it was hours late").
+- **Use no term only the code knows.** Not "a stale due entry". Write "an order that is already overdue".
+
+| Not | Write |
+|---|---|
+| Someone who picks their own sync interval, such as 6h | If you set a long sync interval like 6 hours, the app now also syncs when an order is due, not hours later |
+| Someone who leaves the sync interval out of the settings | If you leave the sync interval out, the app now syncs once an hour instead of every 10 seconds |
+| Before: The job runner could queue the next sync after the order was due | Before: With a long interval like 6 hours, the app could learn an order was due hours late, at the next routine sync |
+
+The check flags a title that opens with a person ("Someone who …", "A user who …") and says nothing of what
+happens to them, a case for existing users with no title, and a before or after that says what the code schedules
+or calls.
+
+## Ids stay in Flow's files
+
+Flow gives each of its things an id: a behaviour (`A1`), a question or a decision (`Q3`, `plan:Q1`), a test
+scenario (`T1`), a finding (`CDX-1`, `SEC-2@abc123`), a plan review finding (`PLAN-4`), a step. The ids are for the
+files Flow keeps for itself: plan.md's JSON block, notes and the record. The app shows none of them. A person who
+reads "A23" or "Q3" cannot tell what it means.
+
+- **Never name an id to a person.** This holds for every reply in a chat or a thread, and for everything else a
+  person reads.
+- **Name the thing instead.** Give its short name in plain words, or a short quote of it.
+- **Say how long ago, not a clock time.** The machine Flow runs on may keep another time zone. Write "about a
+  minute ago" or "2 hours ago", not "at 13:52". Give a clock time only when a person asks, with its time zone.
+
+| Not | Write |
+|---|---|
+| A4 says "every order", but a refund sends no receipt | The rule that every order sends a receipt does not hold for refunds |
+| We settled this in Q2. | We decided that a download link lasts 24 hours. |
+| That is the empty cart case from PLAN-3. | That is the empty cart case the plan review raised. |
 
 ## Words to leave out
 

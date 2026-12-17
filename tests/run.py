@@ -2241,14 +2241,16 @@ def show_test():
     ev = {x["id"]: x for x in json.loads(e.flow("status", "--json"))["record"]["evidence"]}
     check(ev["codex:flows"]["proves"] == ["J1"] and not [x for x in ev.values() if "J1" in x["proves"] and x["kind"] == "test"],
           "J1 is only checked in the code: no test shows it")
-    drafts, tests = e.n("draft-scenario"), e.n("test")
+    drafts, plans, tests = e.n("draft-scenario"), e.n("show-plan"), e.n("test")
     out = e.flow("test", "--show", "J1,S1")
-    given = json.load(open(e.count + "/draft-scenario-given.json"))
+    given = json.load(open(e.count + "/show-plan-given.json"))
     prompt = open(e.count + "/test-last-prompt").read()
-    check(e.n("draft-scenario") == drafts + 1 and given["words"].startswith("Show in the running app that this works: "
-                                                                            "An empty list averages to 0")
-          and not given["suite"] and "H1" in out,
-          "flow test --show writes a test for the behaviour that has none in the app, from what it says")
+    check(e.n("show-plan") == plans + 1 and e.n("draft-scenario") == drafts and given["asks_for"] == "show"
+          and [r["id"] for r in given["rows"]] == ["J1"]
+          and given["rows"][0]["statement"].startswith("An empty list averages to 0")
+          and [x["id"] for x in given["tests"]] == ["T1", "T2"] and "H1" in out,
+          "flow test --show has one pass write a test for the behaviour that has none in the app, from what it says, "
+          "seeing every test the card has")
     check(e.n("test") == tests + 1 and "- Only these scenarios: H1, T1." in prompt and '"id": "H1"' in prompt
           and "Running app: browser http://slot1.localhost" in prompt and "Videos folder" in prompt,
           "then one pass in the review's app runs it with the test S1 already has, recording them")
@@ -2260,7 +2262,7 @@ def show_test():
           and d["test"]["running"] is None and "show" not in json.load(open(task + "/state.json"))["stages"]["test"],
           "the test is kept on the card, its result is J1's evidence, and nothing says it is still showing")
     e.flow("test", "--show", "J1")
-    check(e.n("draft-scenario") == drafts + 1 and "- Only these scenarios: H1." in open(e.count + "/test-last-prompt").read(),
+    check(e.n("show-plan") == plans + 1 and "- Only these scenarios: H1." in open(e.count + "/test-last-prompt").read(),
           "showing it again reruns the test it now has, without writing another")
     r = e.flow("test", "--show", "Z9", expect=1)
     check("--show takes the ids of the card's behaviours; not Z9" in r and e.n("test") == tests + 2,
@@ -2279,7 +2281,177 @@ def show_test():
     os.remove(e.repo + "/docker-compose.dev.yml")
     r = e.flow("test", "--show", "C1", expect=1)
     check("cannot show C1 working: neither this worktree nor a linked one has a stack" in r
-          and e.n("draft-scenario") == drafts + 1, "with no app to run, it says so before writing anything")
+          and e.n("show-plan") == plans + 1 and e.n("draft-scenario") == drafts,
+          "with no app to run, it says so before writing anything")
+
+
+def show_plan_test():
+    print("== show it working: one pass plans a run's tests, reusing what ran, reading what is text, never repeating")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowautoshow
+
+    def reviewed(name):
+        # A review card whose app runs: J1, C1 and FC1 ("Average: 0") are only read in the code; T1 ran in the app.
+        e = Env(name)
+        e.env["FAKE_PR_BRANCH"] = "feature"
+        e.git("init", "-q", "-b", "main")
+        open(e.repo + "/calc.js", "w").write("a\nb\n")
+        e.git("add", ".")
+        e.commit("init")
+        e.git("checkout", "-qb", "feature")
+        open(e.repo + "/calc.js", "w").write("a\nB\n")
+        os.makedirs(e.repo + "/docs")
+        open(e.repo + "/docs/average.md", "w").write("# Averages\n\nWith no numbers the page shows\nAverage:   0.\n")
+        e.git("add", ".")
+        e.commit("change")
+        open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+        e.flow("review", "--no-triage")
+        return e
+
+    def plan(*entries):
+        return {"FAKE_SHOW_PLAN": json.dumps({"plan": list(entries)})}
+
+    def new(rows, name):
+        return {"how": "new", "rows": rows, "scenario": {"name": name, "via": "ui", "steps": ["Open the average page"],
+                                                         "checks": [{"what": name}], "proves": rows}}
+
+    e = reviewed("showplan")
+    task = e.work + "/review-feature"
+    d = json.loads(e.flow("status", "--json"))
+    check(flowautoshow.targets(d) == ["J1", "C1", "FC1"], "J1, C1 and the words on the page are only read in the code")
+    tests = e.n("test")
+    out = e.flow("test", "--show", "J1,FC1,C1", env=plan(
+        {"how": "use", "rows": ["J1"], "scenario": "T1"},
+        {"how": "read", "rows": ["FC1"], "file": "docs/average.md:4", "quote": "Average: 0."},
+        {"how": "skip", "rows": ["C1"], "why": "the command's output format"},
+        new(["J1"], "An empty list shows 0"), new(["J1", "Z9"], "The average again")))
+    given = json.load(open(e.count + "/show-plan-given.json"))
+    d = json.loads(e.flow("status", "--json"))
+    ev = {x["id"]: x for x in d["record"]["evidence"]}
+    check(e.n("show-plan") == 1 and e.n("draft-scenario") == 0 and [r["id"] for r in given["rows"]] == ["J1", "FC1", "C1"]
+          and {x["id"] for x in given["tests"]} == {"T1", "T2"},
+          "one pass plans every row of the run at once, against every test the card has")
+    check("J1" in ev["test:T1"]["proves"] and not d["test"]["added"]["scenarios"] and e.n("test") == tests
+          and "already shown by T1" in out and "Nothing to run" in out,
+          "a test that already showed J1 on this code is linked to it and counts as its proof: nothing new, nothing rerun, "
+          "and the drafts that repeat it are dropped")
+    read = [x for x in ev.values() if x["kind"] == "read"]
+    check(len(read) == 1 and read[0]["proves"] == ["FC1"] and read[0]["fresh"] and read[0]["result"] == "holds"
+          and read[0]["file"] == "docs/average.md" and "docs/average.md says" in read[0]["observed"]
+          and "read in docs/average.md" in out,
+          "the words of a docs page are proven by Flow reading them there, not by an app test")
+    check(flowautoshow.targets(d) == ["C1"] and "C1: not about the running app" in out,
+          "neither is shown again by itself; a row not about the running app gets no app test")
+    plans = e.n("show-plan")
+    e.flow("test", "--show", "J1,FC1,C1")
+    check(e.n("show-plan") == plans and e.n("test") == tests + 1
+          and "- Only these scenarios: T1." in open(e.count + "/test-last-prompt").read()
+          and len([x for x in json.loads(e.flow("status", "--json"))["record"]["evidence"] if x["kind"] == "read"]) == 1,
+          "asked again: J1 reruns its test, and the reading and the skip are remembered, with no new pass")
+
+    e = reviewed("showplan2")
+    out = e.flow("test", "--show", "J1", env={"FAKE_SHOW_PLAN": "fail"})
+    check(e.n("show-plan") == 1 and e.n("draft-scenario") == 1 and "H1" in out
+          and "could not plan the tests in one pass" in out,
+          "when the planning pass gives no answer, Flow writes the test as it did before")
+    tests = e.n("test")
+    out = e.flow("test", "--show", "FC1,C1", env=plan(
+        {"how": "check", "rows": ["FC1"], "scenario": "T1", "what": "The page says Average: 0"},
+        new(["C1"], "The command prints 0 for no numbers"), new(["C1"], "The command again"),
+        {"how": "use", "rows": ["FC1"], "scenario": "T2"}))
+    d = json.loads(e.flow("status", "--json"))
+    ev = {x["id"]: x for x in d["record"]["evidence"]}
+    added = d["test"]["added"]
+    check([(c["of"], c["what"], c["status"]) for c in added["checks"]] == [("T1", "The page says Average: 0", "kept")]
+          and [(s["id"], s["proves"][:1]) for s in added["scenarios"]] == [("H1", ["J1"]), ("H2", ["C1"])]
+          and e.n("test") == tests + 1 and "- Only these scenarios: T1, H2." in open(e.count + "/test-last-prompt").read(),
+          "a row an existing test reaches takes one more check on it; the rest get one new test, never two for one row")
+    check("FC1" in ev["test:T1"]["proves"] and "C1" in ev["test:H2"]["proves"],
+          "once the test ran with that check, it proves the row")
+    e = reviewed("showplan3")
+    out = e.flow("test", "--show", "J1,FC1", env=plan(
+        {"how": "read", "rows": ["FC1"], "file": "docs/average.md", "quote": "Average: 7"},
+        {"how": "use", "rows": ["J1"], "scenario": "T2"}, {"how": "read", "rows": ["J1"], "file": "../x", "quote": "abcd"}))
+    d = json.loads(e.flow("status", "--json"))
+    check(e.n("draft-scenario") == 2 and not [x for x in d["record"]["evidence"] if x["kind"] == "read"]
+          and "the words are not in docs/average.md" in out,
+          "words that are not in the file, and a test that never ran in the app, get a test written instead")
+
+
+def auto_show_test():
+    print("== Flow showing rows by itself: started for a follow-up card, it runs as the PR's; Stop ends it, the agent too,"
+          " with its exit event; its containers go; its tests are Flow's")
+    e = Env("autoshow")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\nb\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("a\nB\n")
+    e.commit("change")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.flow("review", "--no-triage")
+    main = "review-feature"
+    # The author pushed after the review: a follow-up card for the new commits shares the PR's worktree and slot.
+    since = "review-feature-since-" + e.git("rev-parse", "HEAD")
+    os.makedirs(os.path.join(e.work, since))
+    st = e.state(main)
+    json.dump(dict(st, review=dict(st.get("review") or {}, since=e.git("rev-parse", "HEAD"))),
+              open(os.path.join(e.work, since, "state.json"), "w"))
+    # Docker stands in: it lists one container the pass started itself and one that is not its own.
+    docker_dir = os.path.join(TMP, "autoshow-docker")
+    os.makedirs(docker_dir)
+    open(os.path.join(docker_dir, "docker"), "w").write(
+        "#!/bin/sh\necho \"$@\" >> %s/calls\nif [ \"$1\" = ps ]; then printf 'flow-test-review-feature-mail\\n"
+        "agent-x\\n'; fi\n" % docker_dir)
+    os.chmod(os.path.join(docker_dir, "docker"), 0o755)
+    held = os.path.join(TMP, "autoshow-never")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    import flowautoshow
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test",
+                      env=dict(e.env, PATH=docker_dir + ":" + e.env["PATH"], FAKE_SLOW="test", FAKE_SLOW_UNTIL=held,
+                               FAKE_SLOW_SECS="120"))
+    tests = e.n("test")
+    started = api.start(since, "test", flowautoshow.command_args({"behaviours": ["J1"]}),
+                        env={flowautoshow.AUTO_ENV: "1"})
+    deadline = time.time() + 120
+    while time.time() < deadline and e.n("test") == tests:
+        time.sleep(0.2)
+    holders = api.lock_holders(flowapi.Path(e.work) / main)
+    check(e.n("test") == tests + 1 and [h["pid"] for h in holders] == [started["pid"]]
+          and not api.lock_holders(flowapi.Path(e.work) / since)
+          and os.path.realpath(started["log"]).startswith(os.path.realpath(os.path.join(e.work, main)) + "/"),
+          "started for the follow-up card, `flow test --show` runs as the PR's review: its lock and log are there")
+    seen = len(events(e, main))
+    r = api.stop(since)
+    time.sleep(1)
+    left = [row for row in subprocess.run(["ps", "-ax", "-ww", "-E", "-o", "pid=,command="], capture_output=True,
+                                          text=True).stdout.splitlines() if "FAKE_COUNTER_DIR=%s " % e.count in row
+            or row.endswith("FAKE_COUNTER_DIR=%s" % e.count)]
+    after = events(e, main)[seen:]
+    exits = [x for x in after if x["type"] == "command" and x["status"] == "exit"]
+    check(r["result"] == "stopped" and exits and exits[-1]["command"] == "test" and exits[-1]["code"] == 130
+          and not [x for x in events(e, since) if x["type"] == "command"],
+          "Stop on the follow-up card stops it, and its exit event is in the PR's review's events (%r)" % exits)
+    check(not left, "its agent stopped with it, not left running with nobody waiting (%d left)" % len(left))
+    calls = open(os.path.join(docker_dir, "calls")).read() if os.path.exists(os.path.join(docker_dir, "calls")) else ""
+    check("rm -f flow-test-review-feature-mail" in calls and "agent-x" not in calls.replace("ps", ""),
+          "the containers the pass started itself are removed as it stops, and only those")
+    # Flow's own test of a row is Flow's, not the person's; theirs stay theirs.
+    open(held, "w").write("")
+    e.flow("test", "--show", "J1", env={flowautoshow.AUTO_ENV: "1"})
+    prompt = open(e.count + "/test-last-prompt").read()
+    check("named flow-test-review-feature-<what it is>" in prompt and "Flow started this run by itself" in prompt,
+          "the pass names what it starts, and, started by Flow itself, leaves the person's slot as it runs")
+    e.flow("test", "--add", "a name with an emoji should be accepted")
+    d = json.loads(e.flow("status", "--json"))
+    by = {x["id"]: x.get("added_by") for x in d["test"]["added"]["scenarios"]}
+    rows = {x["id"]: x.get("added_by") for x in d["test"]["scenarios"]}
+    flows = [i for i, who in by.items() if who == "flow"]
+    check(flows and all(rows.get(i) in (None, "flow") for i in flows) and "you" in by.values(),
+          "a test Flow wrote to show a row is marked Flow's; one the person asked for, theirs (%r)" % by)
 
 
 def e2e_test():
@@ -3070,6 +3242,15 @@ def rounds_checks(e, task):
           and len(snap["comments"]["to_draft"]) == 1 and key not in snap["followup"]["undecided"],
           "Comment on it keeps it as one comment to draft and post, as Raise it does")
     e.flow("decide", "round1:NOPE-1@000000", "comment", expect=1)
+    # Ask about a round's finding: its thread finds it by its round key, as a decision does.
+    prompts = e.count + "/thread-turn-prompts"
+    seen = len(open(prompts).read().splitlines()) if os.path.exists(prompts) else 0
+    r = subprocess.run([FLOW, "thread", key, "--turn", "--message", "Can you explain it simply?"], cwd=e.repo,
+                       env=e.env, capture_output=True, text=True)
+    asked = open(prompts).read().splitlines()[seen:] if os.path.exists(prompts) else []
+    check(r.returncode == 0 and asked and full["title"] in json.loads(asked[0])["prompt"]
+          and "no finding with key" not in r.stdout + r.stderr,
+          "Ask on a round's finding opens its thread about that finding (%s)" % (r.stdout + r.stderr)[-300:])
     replies = e.count + "/replies.json"
     json.dump([{"id": d1["id"], "text": "Thanks, this looks good now.", "resolve": True}], open(replies, "w"))
     before = open(e.count + "/posted-replies").read().count("\n") if os.path.exists(e.count + "/posted-replies") else 0
@@ -3688,6 +3869,102 @@ def plan_review_test():
           "--skip-plan-review approves without Fable and says so")
 
 
+def approve_once_test():
+    print("== approve: shows its steps, runs once per card, and a SIGTERM stops it cleanly")
+    e = Env("approve-once")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", "calc.js")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-40")
+    task = os.path.join(e.work, "TEST-40")
+    e.flow("plan", "TEST-40", env={"FAKE_PLAN_ANSWER": "yes"})
+    plan = os.path.join(task, "plan.md")
+    release = os.path.join(TMP, "approve-once-release")
+
+    def edit_plan(words):
+        # A behaviour that reads as a label, in the Markdown and the JSON alike: the writing pass has one to reword
+        # (the plan's prose alone is only noted, never reworded).
+        text = open(plan).read()
+        old = json.loads(re.findall(r"```json\n(.*?)\n```", text, re.S)[-1])["acceptance_criteria"][0]["text"]
+        open(plan, "w").write(text.replace(old, "%s dialog, member: No invites yet" % words))
+
+    def start():
+        return subprocess.Popen([FLOW, "approve", "--no-run"], cwd=e.repo, start_new_session=True,
+                                env=dict(e.env, FAKE_SLOW="writing-pass", FAKE_SLOW_SECS="120", FAKE_SLOW_UNTIL=release),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def wait_for(cond, secs=60):
+        deadline = time.time() + secs
+        while time.time() < deadline and not cond():
+            time.sleep(0.1)
+        return cond()
+
+    def progress():
+        try:
+            return json.load(open(os.path.join(task, "progress.json")))
+        except (OSError, ValueError):
+            return {}
+
+    def pending():
+        return glob.glob(os.path.join(task, ".pending", "writing-plan-*.md"))
+
+    edit_plan("The first check")
+    passes = e.n("writing-pass")
+    p = start()
+    try:
+        check(wait_for(lambda: e.n("writing-pass") > passes and pending() and progress().get("command") == "approve"),
+              "approve starts the writing pass on plan.md")
+        w = progress()
+        check(w.get("state") == "running" and w.get("step") == 1 and w.get("of") == 2 and w.get("pid") == p.pid
+              and w.get("steps") == ["Tidy the plan's wording", "Review the plan"] and w.get("estimate_s"),
+              "while it runs, progress.json says approve is on its first step, with its steps and an estimate (%r)" % w)
+        d = status_json(e)
+        check([r["command"] for r in d["running"]] == ["approve"] and d["next"]["state"] == "running"
+              and (d.get("working") or {}).get("command") == "approve",
+              "status says approve is running, so the card shows the work instead of the button")
+        count = len(events(e, "TEST-40"))
+        out = e.flow("approve", "--no-run", expect=1)
+        check("another `flow approve` (pid %d) is running for this task" % p.pid in out,
+              "a second approve exits at once, saying another is running (%r)" % out[-300:])
+        check(e.n("writing-pass") == passes + 1 and progress().get("pid") == p.pid and progress().get("state") == "running",
+              "the second approve started no writing pass and left the running one's progress as it was")
+        check(not [x for x in events(e, "TEST-40")[count:] if x["type"] == "progress"],
+              "and wrote no progress of its own")
+    finally:
+        open(release, "w").write("go\n")
+        out = p.communicate(timeout=120)[0]
+    check(p.returncode == 0 and e.state("TEST-40")["stages"]["approve"]["status"] == "done",
+          "the first approve finishes and approves the plan (%s)" % out[-300:])
+    mine = [x for x in events(e, "TEST-40") if x["type"] == "progress" and x["command"] == "approve"]
+    check([x["label"] for x in mine if x["state"] == "running"][:2] == ["Tidy the plan's wording", "Review the plan"]
+          and mine[-1]["state"] == "done" and progress().get("state") == "done",
+          "approve's progress went through tidying the wording and reviewing the plan, and ended done (%r)"
+          % [(x["label"], x["state"]) for x in mine])
+    check(not os.path.exists(os.path.join(task, ".lock")), "approve lets go of the card when it ends")
+
+    print("== approve: a SIGTERM to its process group ends it as Ctrl+C would")
+    os.remove(release)
+    edit_plan("The second check")
+    p = start()
+    try:
+        check(wait_for(lambda: pending() and progress().get("pid") == p.pid), "a second approve is tidying the plan")
+        os.killpg(p.pid, signal.SIGTERM)
+        p.communicate(timeout=60)
+    finally:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+    ev = events(e, "TEST-40")
+    check(p.returncode == 130 and ev[-1]["type"] == "command" and ev[-1]["command"] == "approve"
+          and ev[-1]["status"] == "exit" and ev[-1]["code"] == 130,
+          "it exits as stopped, and its exit event is written (%r, %r)" % (p.returncode, ev[-1]))
+    check(progress().get("state") == "stopped" and not pending() and not os.path.exists(os.path.join(task, ".lock")),
+          "its progress ends as stopped, its writing pass leaves no file in pending, and the card is free")
+    d = status_json(e)
+    check((d["next"].get("stopped") or {}).get("action") == "approve" and d["next"]["state"] == "stopped",
+          "status says approve stopped, so Try again sends the plan for review again")
+
+
 def merge_check_test():
     print("== merge check: a merge from the base branch is checked for what it broke, not reviewed again")
     e = Env("mergecheck")
@@ -3907,6 +4184,12 @@ def events_test():
           "the run ends with needs_you high_findings, not ready_to_test")
     check(ev[-1]["type"] == "command" and ev[-1]["command"] == "approve" and ev[-1]["code"] == 1,
           "approve, which ran the run, exits with 1 in the log")
+    steps = [(x["command"], x["step"], x["state"]) for x in ev if x["type"] == "progress"]
+    handed = [i for i, s in enumerate(steps) if s[0] == "approve" and s[2] == "done"]
+    check(handed and steps[0][0] == "approve" and all(s[0] == "approve" for s in steps[:handed[0]])
+          and steps[handed[0] + 1:handed[0] + 2] == [("run", 1, "running")]
+          and all(s[0] == "run" for s in steps[handed[0] + 1:]) and steps[-1][2] == "failed",
+          "approve's own steps end done as it hands over, and the run's start from its first step (%r)" % steps)
 
 
 def status_json(e):
@@ -5277,6 +5560,32 @@ def plan_turn_test():
     out = e.flow("plan", "--done")
     check(flow_events(ndjson(out), "done")[-1]["outcome"] == "ready" and e.n("plan-review") == 2,
           "Done again on the approved plan does not review it again")
+
+    print("== sessions: Go through them walks the plan review's findings when the review ran from Send plan for review")
+    # `flow approve` runs the review and tells the conversation nothing: the next turn carries the walk-through, once
+    # per round, and the person's words stay theirs.
+    plan_md = os.path.join(e.work, "TEST-60", "plan.md")
+    open(plan_md, "a").write("\nhand edit\n")
+    e.flow("approve", env={"FAKE_PLAN_REVIEW": "revise"}, expect=1)
+    reviewed = open(plan_md).read()
+    words = "Let's go through the plan review's findings."
+    r = subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=dict(e.env, FAKE_PLAN_NOEDIT="1"),
+                       capture_output=True, text=True)
+    told = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")][-1]
+    start = flow_events(ndjson(r.stdout), "turn_start")
+    check(r.returncode == 0 and told["resume"] and told["prompt"].startswith(words)
+          and "plan-review.md (round 3)" in told["prompt"] and "one at a time" in told["prompt"]
+          and "wait for my answer" in told["prompt"] and '"round": 3' in told["prompt"]
+          and "in words, never by its id" in told["prompt"] and start and start[0]["text"] == words,
+          "the turn tells the conversation to walk the open findings one at a time, recording each with its round")
+    check(e.state("TEST-60")["stages"]["plan"].get("review_told") == 3, "the round it was told is kept")
+    # The stand-in writes plan.md again on each turn: put back the plan the review saw, so the review still stands.
+    open(plan_md, "w").write(reviewed)
+    check(json.loads(e.flow("status", "--json"))["plan"]["review"]["verdict"] == "revise", "the review still stands")
+    r = subprocess.run([FLOW, "plan", "--turn", "--message", "keep going"], cwd=e.repo,
+                       env=dict(e.env, FAKE_PLAN_NOEDIT="1"), capture_output=True, text=True)
+    check([json.loads(l) for l in open(e.count + "/plan-turn-prompts")][-1]["prompt"] == "keep going",
+          "the next turn of the same round is the person's words alone")
 
     print("== sessions: a failing turn says so and leaves the session to resume")
     r = subprocess.run([FLOW, "plan", "--turn", "--message", "more"], cwd=e.repo, env=dict(e.env, FAKE_TURN_FAIL="1"),
@@ -7154,9 +7463,9 @@ def update_base_multi_test():
           "Push sends each repository's update to its own PR")
 
 
-suites = (agents_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (agents_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, e2e_test, show_test)
+          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, e2e_test, show_test, show_plan_test, auto_show_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

@@ -200,6 +200,26 @@ def ticker_test():
     check(events[-1]["count"] == {"done": 1, "of": 2, "unit": "parts"}, "doc: the walkthrough's parts counted")
     t.end("done")
 
+    events.clear()
+    procs, stages = [{"label": "writing-plan", "start": 1, "end": None}], {}
+    t = fp.Ticker("approve", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append)
+    check(events[-1]["label"] == "Tidy the plan's wording" and events[-1]["of"] == 2
+          and events[-1]["steps"] == ["Tidy the plan's wording", "Review the plan"] and events[-1]["estimate_s"] == 300,
+          "approve: it starts tidying the plan's wording, with an estimate, before the review")
+    t.poke()
+    check(events[-1]["step"] == 1, "approve: the writing pass running is still the first step")
+    procs.append({"label": "plan-review", "start": 2, "end": None})
+    t.poke()
+    check(events[-1]["step"] == 2 and events[-1]["label"] == "Review the plan", "approve: the review's agent moves it on")
+    t.end("done")
+    events.clear()
+    procs = []
+    stages = {"plan-review": {"status": "done", "finished": fp.stamp(time.time() + 1)}}
+    t = fp.Ticker("approve", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append)
+    t.poke()
+    check(events[-1]["step"] == 2, "approve: a review that ended between two looks still counts as reached")
+    t.end("done")
+
 
 def review_span_test():
     print("== the reviews step took as long as the reviews ran, not as long as this command spent in it")

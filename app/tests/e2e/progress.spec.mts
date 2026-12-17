@@ -120,6 +120,24 @@ test.describe('progress that moves', () => {
     await expect(page.getByTestId('progress-line')).toHaveText(/^2 of 3: check what changed/, { timeout: 10_000 })
     await expect(page.getByTestId('progress')).toHaveCount(0, { timeout: 20_000 })
   })
+
+  test('Send plan for review shows its steps in place of the button, so it never starts twice, then the change builds', async () => {
+    await page.getByTestId('nav-build').click()
+    await tile(page, 'Add retries to webhook delivery').click()
+    const next = page.getByTestId('next')
+    await expect(next.getByTestId('primary')).toHaveText(/^Send plan for review/)
+    await next.getByTestId('primary').click()
+    // Running: no button to send it again, only Stop, and approve's steps with the time left.
+    await expect(next).toHaveAttribute('data-state', 'running', { timeout: 5000 })
+    await expect(next.getByTestId('next-says')).toHaveText('Reviewing the plan. Nothing needed from you.')
+    await expect(next.getByTestId('primary')).toHaveCount(0)
+    await expect(next.getByTestId('stop-run')).toHaveCount(1)
+    await expect(page.getByTestId('progress-line')).toHaveText(/^1 of 2: tidy the plan's wording · (about \d+ min left|less than a minute left|longer than usual)$/)
+    await shot(app, page, 'approve')
+    await expect(page.getByTestId('progress-line')).toHaveText(/^2 of 2: review the plan · /, { timeout: 15_000 })
+    // Approved, it goes on to build, as `flow approve` goes on to the run.
+    await expect(next.getByTestId('next-says')).toHaveText(/^Building/, { timeout: 20_000 })
+  })
 })
 
 test.describe('progress that went quiet', () => {

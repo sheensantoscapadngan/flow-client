@@ -64,6 +64,14 @@ describe('activity: one row per outcome', () => {
     expect(building.map((g) => [g.label, texts(g.items)])).toEqual([['Building', ['Building · 1 of 5: build it']], ['Planning', ['You approved the plan']]])
   })
 
+  it('sending the plan for review: its row says where it is, then merges into the review and the approval', () => {
+    const running = activity([progress(1, 'approve', 1, 2, 1, 'running', "Tidy the plan's wording")])
+    expect(texts(running)).toEqual(["Reviewing the plan · 1 of 2: tidy the plan's wording"])
+    const done = activity([progress(1, 'approve', 1, 2, 1), progress(4, 'approve', 2, 2, 1, 'running', 'Review the plan'),
+      stage(7, 'plan-review', 'done'), stage(7, 'approve', 'done'), progress(7, 'approve', 2, 2, 1, 'done')])
+    expect(texts(done)).toEqual(['Plan reviewed', 'You approved the plan'])
+  })
+
   it('the walkthrough is said as the tabs it fills, and a failed one is never quiet', () => {
     const [row] = activity([progress(1, 'doc', 1, 1, 1, 'running', 'Write the walkthrough'), progress(6, 'doc', 1, 1, 1, 'done')])
     expect(row).toMatchObject({ text: 'Updated Behaviour and How it’s built', took: 300, background: 'writeup', link: 'writeup' })

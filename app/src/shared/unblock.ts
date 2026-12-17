@@ -15,9 +15,11 @@ import type { SelfSetup, StreamLine, TaskStatus } from './types'
 export const SETUP_LABEL = 'Let Flow set it up'
 
 /** How Flow tests on a machine (GET/POST /api/machine/testing, machine.json): `auto_setup`, whether it sets up a blocked
- * test by itself after a pass (on unless turned off). */
+ * test by itself after a pass; `auto_show`, whether it shows the rows only found in the code working by itself
+ * (lib/flowautoshow.py; missing from an older Flow). Each on unless turned off. */
 export interface TestingSettings {
   auto_setup: boolean
+  auto_show?: boolean
 }
 /** What the click says for the person: the request, in the chat as theirs. */
 export const SETUP_FIRST = 'Can you set up what this test needs by yourself, and test it?'

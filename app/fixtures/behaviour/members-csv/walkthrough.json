@@ -234,24 +234,28 @@
      {
       "id": "U1",
       "situation": "Scripts that list exports",
+      "statement": "Scripts that list exports now get members exports too, and can tell them apart by their kind",
       "before": "only invoices exports",
       "after": "members exports appear too; filter on kind"
      },
      {
       "id": "U2",
       "situation": "Members without the admin role",
+      "statement": "Members without the admin role now see a disabled Export button that says who can export",
       "before": "no Export button",
       "after": "a disabled button that says who can export"
      },
      {
       "id": "U3",
       "situation": "Self-hosted upgrades",
+      "statement": "A self-hosted upgrade now runs one migration that adds the exports table, with no backfill",
       "before": "nothing to do",
       "after": "one migration adds the exports table; no backfill"
      },
      {
       "id": "U4",
       "situation": "Organisations with deactivated members",
+      "statement": "Organisations with deactivated members now get an export without them, unless the admin ticks the box",
       "before": "no export",
       "after": "deactivated members are left out unless the admin ticks the box",
       "criteria": [
@@ -1069,7 +1073,7 @@
    "kind": "item",
    "part": "surface",
    "id": "U1",
-   "title": "Scripts that list exports",
+   "title": "Scripts that list exports now get members exports too, and can tell them apart by their kind",
    "quote": null
   },
   {
@@ -1077,7 +1081,7 @@
    "kind": "item",
    "part": "surface",
    "id": "U2",
-   "title": "Members without the admin role",
+   "title": "Members without the admin role now see a disabled Export button that says who can export",
    "quote": null
   },
   {
@@ -1085,7 +1089,7 @@
    "kind": "item",
    "part": "surface",
    "id": "U3",
-   "title": "Self-hosted upgrades",
+   "title": "A self-hosted upgrade now runs one migration that adds the exports table, with no backfill",
    "quote": null
   },
   {

@@ -62,6 +62,9 @@ MERGE_SHA = re.compile(r"^[0-9a-f]{7,40}$")
 # A test scenario by its id: the plan's T3, a pass's X1, a case the person added H1.
 SCENARIO_ID = re.compile(r"^[A-Z]{1,3}\d{1,4}$")
 TASK_NAME = re.compile(r"^[A-Za-z0-9._@-]+$")
+# A follow-up review of the author's new commits (bin/flow Task: `review-<branch>-since-<sha>`, with `@<repo>` when
+# another repository has the same branch name): group 1 and 2 name the PR's own review folder.
+SINCE_TASK = re.compile(r"^(review-.+)-since-[0-9a-f]{7,40}(@[A-Za-z0-9._-]+)?$")
 EVENT_WAIT_MAX = 30
 PR_CACHE = ".pr.json"
 TICKET_CACHE = ".ticket.json"
@@ -555,20 +558,31 @@ class Api:
             raise ApiError(500, "flow models answered in an unexpected form")
 
     def testing(self, patch=None):
-        """GET /api/machine/testing: how Flow tests here, {auto_setup}: whether it sets up a blocked test by itself
-        after a test pass (lib/flowunblock.py, machine.json `auto_setup`, on unless set false). POST {"auto_setup":
-        bool} changes it for this machine."""
+        """GET /api/machine/testing: how Flow tests here, {auto_setup, auto_show}: whether it sets up a blocked test by
+        itself after a test pass (lib/flowunblock.py, machine.json `auto_setup`), and whether it shows the rows only
+        found in the code working by itself (lib/flowautoshow.py, `auto_show`); each on unless set false. POST either or
+        both as bools changes them for this machine, and answers both."""
+        import flowautoshow
         import flowunblock
+        keys = ("auto_setup", "auto_show")
         if patch is not None:
-            if not isinstance(patch, dict) or not isinstance(patch.get("auto_setup"), bool):
-                raise ApiError(400, "send {\"auto_setup\": true} or {\"auto_setup\": false}")
+            if not isinstance(patch, dict) or not any(k in patch for k in keys) \
+                    or not all(isinstance(patch[k], bool) for k in keys if k in patch):
+                raise ApiError(400, "send {\"auto_setup\": true or false} and/or {\"auto_show\": true or false}")
             if not self.config_dir:
                 raise ApiError(500, "this Flow has no settings folder to keep it in")
             try:
-                return flowunblock.set_setting(self.config_dir, patch["auto_setup"])
+                saved = {}
+                for k in keys:
+                    if k in patch:
+                        saved.update(flowunblock.set_setting(self.config_dir, patch[k], key=k))
             except (flowunblock.UnblockError, OSError) as e:
                 raise ApiError(500, str(e))
-        return {"auto_setup": (self.settings() or {}).get("auto_setup", True) is not False}
+            current = self.settings() or {}
+            return dict({"auto_setup": current.get("auto_setup", True) is not False,
+                         "auto_show": flowautoshow.setting(current)}, **saved)
+        current = self.settings() or {}
+        return {"auto_setup": current.get("auto_setup", True) is not False, "auto_show": flowautoshow.setting(current)}
 
     # ---------------------------------------------------------------------------------------- repair with Claude
 
@@ -1325,8 +1339,9 @@ class Api:
             trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or []
                                                if isinstance(l, dict)]
             import flowautoshow
+            home = self.test_home(name, d)
             skip = ("test",) if flowautoprove.was_auto(s, flowautoprove.load_tried(d)) or \
-                flowautoprove.was_auto(s, flowautoshow.load_tried(d)) else ()
+                flowautoprove.was_auto(s, flowautoshow.load_tried(home[1] if home else d)) else ()
             # Reading the worktrees takes a few git calls: kept a little while, as the board asks every few seconds.
             last = self.cached(("doc-last", name), json.dumps([s.get("stages") or [], skip], sort_keys=True),
                                lambda: flowautodoc.last_change(s, trees, skip=skip), DOC_LAST_MAX_AGE)
@@ -1403,8 +1418,14 @@ class Api:
         import flowautoprove
         import flowautoshow
         try:
-            if not flowautoshow.eligible(s) or not self.may_run_code(name, d):
+            if not flowautoshow.setting(self.settings()) or not flowautoshow.eligible(s) \
+                    or not self.may_run_code(name, d):
                 return None
+            # One try per PR: kept where the run works, which a follow-up card shares with its PR's card.
+            home = self.test_home(name, d)
+            if home is None:
+                return None
+            hname, hd = home
             state = self.task_state(d)
             trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or []
                                                if isinstance(l, dict)]
@@ -1412,20 +1433,30 @@ class Api:
                                lambda: flowautoprove.last_change(s, trees), DOC_LAST_MAX_AGE)
             settle = flowautodoc.settle_seconds(self.settings())
             with self._doc_lock:
-                waiting = self.queue_load(d)
-                ahead = ahead or bool(waiting["show"] or waiting["retest"] or waiting["all"])
-                view = flowautoshow.decide(s, self.lock_holders(d), last, settle, time.time(),
-                                           flowautoshow.load_tried(d), alive=pid_alive, ahead=ahead)
+                waiting = [self.queue_load(x) for x in {d, hd}]
+                ahead = ahead or any(q["show"] or q["retest"] or q["all"] for q in waiting)
+                locks = self.lock_holders(d) + (self.lock_holders(hd) if hd != d else [])
+                tried = flowautoshow.mark_ended(hd, flowautoshow.load_tried(hd), alive=pid_alive)
+                view = flowautoshow.decide(s, locks, last, settle, time.time(), tried, alive=pid_alive, ahead=ahead,
+                                           skipped=flowautoshow.not_in_app(hd, s))
+                if view and view["state"] == "offer" and not (tried and tried.get("offered")
+                                                              and last <= flowautoshow.covers(s, tried)):
+                    # Too many to start unasked: offered on the card, and for this code not started by itself.
+                    flowautoshow.save_tried(hd, last, None, view["behaviours"], offered=True)
                 if not view or view["state"] != "due":
                     return view
-                if (self._prove_pid and pid_alive(self._prove_pid)) or self.show_busy(name, d):
+                if (self._prove_pid and pid_alive(self._prove_pid)) or self.show_busy(name, d) \
+                        or (hd != d and self.show_busy(hname, hd)):
                     return dict(view, state="held")
                 with self._show_lock:
-                    started = self.start(name, "test", flowautoshow.command_args(view))
-                    self.started_test(name, started, set())
+                    started = self.start(hname, "test", flowautoshow.command_args(view),
+                                         env={flowautoshow.AUTO_ENV: "1"})
+                    self.started_test(hname, started, set())
                 self._prove_pid = started["pid"]
-                flowautoshow.save_tried(d, last, started["pid"], view["behaviours"])
+                flowautoshow.save_tried(hd, last, started["pid"], view["behaviours"], log=started.get("log"))
             self.forget_status(name)
+            if hname != name:
+                self.forget_status(hname)
             print("flow home: %s has %d behaviour%s only read in the code and its code has been quiet for %d s; "
                   "showing them in the app (pid %d)" % (name, len(view["behaviours"]),
                                                         "" if len(view["behaviours"]) == 1 else "s", settle,
@@ -1869,11 +1900,39 @@ class Api:
             holders.append({"lock": lock.name, "pid": pid, "command": parts[1] if len(parts) > 1 else "flow"})
         return holders
 
-    def start(self, name, action, extra=()):
-        """Starts `flow <action>` detached in the task's worktree; its progress arrives as events."""
+    def test_home(self, name, d):
+        """(name, folder) of the card a test run for this card works in. A follow-up review of the author's new
+        commits shares its PR's worktree, slot and tests with the PR's review: `flow test` for it runs in that review's
+        folder (bin/flow cmd_test), its lock, events and tests there. Anything else, itself. None for a follow-up whose
+        PR has no review card here, where a test run would make one."""
+        m = SINCE_TASK.match(name)
+        if not m:
+            return name, d
+        state = self.task_state(d)
+        if (state.get("kind") or "build") != "review":
+            return name, d
+        main = m.group(1) + (m.group(2) or "")
+        try:
+            hd = self.task_dir(main)
+            other = self.task_state(hd)
+        except ApiError:
+            return None
+        if other.get("branch") != state.get("branch") or (other.get("repo") and state.get("repo")
+                                                            and other["repo"] != state["repo"]):
+            return None
+        return main, hd
+
+    def start(self, name, action, extra=(), env=None):
+        """Starts `flow <action>` detached in the task's worktree; its progress arrives as events. A test run for a
+        follow-up review starts as its PR's review's (test_home), where it works, so its lock, log and events are
+        where the card's Stop and status look. `env` adds to the command's environment."""
         if action not in ACTIONS:
             raise ApiError(404, "unknown action %s" % action)
         d = self.task_dir(name)
+        if action == "test":
+            home = self.test_home(name, d)
+            if home is not None:
+                name, d = home
         wt = self.worktree(d)
         if action == "run-code" and (self.task_state(d).get("kind") or "build") != "review":
             raise ApiError(400, "Run their code is for a review of someone else's PR")
@@ -1893,7 +1952,8 @@ class Api:
         logs.mkdir(exist_ok=True)
         log = logs / ("app-%s-%s.log" % (action, time.strftime("%Y%m%d-%H%M%S")))
         with open(str(log), "w") as out:
-            proc = subprocess.Popen(self.flow_cmd + ACTIONS[action] + list(extra), cwd=wt, env=self.command_env(name),
+            proc = subprocess.Popen(self.flow_cmd + ACTIONS[action] + list(extra), cwd=wt,
+                                    env=dict(self.command_env(name), **(env or {})),
                                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                     start_new_session=True)
         threading.Thread(target=proc.wait, daemon=True).start()
@@ -1934,8 +1994,18 @@ class Api:
         with self._show_lock:
             self.queue_save(d, {})
         holders = self.lock_holders(d)
+        # A follow-up review's test runs work in its PR's review's folder (test_home): its Stop stops them too.
+        home = self.test_home(name, d)
+        if home is not None and home[1] != d:
+            holders += [h for h in self.lock_holders(home[1]) if h["command"] == "test"
+                        and h["pid"] not in [x["pid"] for x in holders]]
         if not holders:
             return {"stopped": [], "result": "not running"}
+        # Flow's own Show it working stopped is its try for this code: it does not start again until the code changes.
+        import flowautoshow
+        for h in holders:
+            if h["command"] == "test":
+                flowautoshow.mark_stopped(home[1] if home is not None else d, h["pid"])
         for h in holders:
             try:
                 os.kill(h["pid"], signal.SIGINT)

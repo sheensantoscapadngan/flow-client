@@ -3,12 +3,13 @@
 // for every such row as one pass, said in one line at the top of the list. While it runs only the clicked row says
 // "Testing…"; another row clicked meanwhile, or while anything else holds the card, waits its turn ("Up next") and goes
 // once the card is free, never refused. Flow also does it by itself once the code settles (`test.auto_show`): the
-// rows it takes say "Flow is capturing this", quietly, and the top line counts them off. When Flow cannot, it says why
-// in one line with the fix. What a test saw shows in plain words, with what is technical (markup, URLs, test accounts)
+// rows it takes say "Flow is capturing this", quietly, and the top line counts them off. More rows than Flow starts
+// unasked are offered instead, with about how long they take, for one click; after the person stops Flow's run, the
+// top line says it won't start again until the code changes. When Flow cannot, it says why in one line with the fix. What a test saw shows in plain words, with what is technical (markup, URLs, test accounts)
 // under Details.
 import { Loader2, Sparkles, Video } from 'lucide-react'
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import { autoShowOf, autoShowPending, capturing, gatherLabel, NO_APP, queuedLine, seenWords, showLine, showQueue, showRun, showWhy, type AutoShow, type ShowRun, type ShowWhy } from '../../../../shared/showit'
+import { autoShowOf, autoShowPending, capturing, gatherLabel, NO_APP, offerLabel, offerLine, queuedLine, seenWords, showLine, showQueue, showRun, showWhy, STOPPED_LINE, type AutoShow, type ShowRun, type ShowWhy } from '../../../../shared/showit'
 import { runs } from '../../../../shared/logic'
 import type { RecEvidence } from '../../../../shared/record'
 import type { TaskStatus } from '../../../../shared/types'
@@ -143,12 +144,17 @@ export function ShowItSlot({ id, fails, show }: { id: string; fails: boolean; sh
  */
 export function GatherLine({ task, show, ids, onPane }: { task: string; show: ShowIt; ids: string[]; onPane?: () => void }) {
   const line = showLine(show.run, show.auto?.state === 'capturing')
+  const free = (id: string) => !show.run?.behaviours.includes(id) && !show.queued.includes(id)
+  // Too many for Flow to start unasked: it offers its rows, with about how long they take, for one click.
+  const offer = show.auto?.state === 'offer' && !show.run ? show.auto : null
+  const offered = offer ? offer.behaviours.filter(free) : []
   // What Gather evidence would add: not what runs now, nor what already waits, nor what Flow is about to show itself.
-  const rest = autoShowPending(show.auto) ? [] : ids.filter((id) => !show.run?.behaviours.includes(id) && !show.queued.includes(id))
+  const rest = autoShowPending(show.auto) || offered.length ? [] : ids.filter(free)
+  const stopped = show.auto?.state === 'stopped' && !show.run && rest.length > 0
   const failed = show.failed && !show.failed.row ? show.failed.why : null
-  if (!line && !rest.length && !show.queued.length && !failed) return null
+  if (!line && !rest.length && !offered.length && !show.queued.length && !failed) return null
   if (show.blocked && !line)
-    return rest.length ? <div className="px-1" data-testid="gather-blocked"><WhyLine why={show.blocked} task={task} onPane={onPane} /></div> : null
+    return rest.length || offered.length ? <div className="px-1" data-testid="gather-blocked"><WhyLine why={show.blocked} task={task} onPane={onPane} /></div> : null
   const waits = show.run || show.busy
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1" data-testid="gather">
@@ -157,6 +163,17 @@ export function GatherLine({ task, show, ids, onPane }: { task: string; show: Sh
           <Loader2 className="size-3.5 flex-none animate-spin" aria-hidden />{line}
         </span>
       )}
+      {offered.length > 0 && offer && (
+        <>
+          <span className="min-w-0 basis-full text-[12px] text-muted" data-testid="auto-show-offer">{offerLine(offer)}</span>
+          <button type="button" className={cn(link, 'inline-flex items-center gap-1.5 text-[12px] font-normal text-muted hover:text-text')}
+            title={waits ? 'Flow shows them once what is running on this card ends' : 'Flow writes a test for each screen and runs them in the app, with video'}
+            onClick={() => void show.start(offered, null)} data-testid="auto-show-start">
+            <Video className="size-3.5" aria-hidden />{offerLabel(offered.length)}
+          </button>
+        </>
+      )}
+      {stopped && <span className="min-w-0 basis-full text-[12px] text-muted" data-testid="auto-show-stopped">{STOPPED_LINE}</span>}
       {show.queued.length > 0 && <span className="text-[12px] text-faint" data-testid="show-queued">{queuedLine(show.queued.length)}</span>}
       {rest.length > 0 && (
         <button type="button" className={cn(link, 'inline-flex items-center gap-1.5 text-[12px] font-normal text-muted hover:text-text')}

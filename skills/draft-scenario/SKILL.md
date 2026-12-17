@@ -1,6 +1,6 @@
 ---
 name: draft-scenario
-description: Turn a test case a person describes in plain words ("a name with an emoji should be accepted") into a test scenario with short steps, checks that each have their own result, and the behaviours and decisions it is about - or turn "also check that ..." into one check on a scenario that is already there - ready for the person to keep in one click or correct in a line. Unattended, cheap, and read-only. Used by `flow test --add`, from the app's Add a test.
+description: Turn a test case a person describes in plain words ("a name with an emoji should be accepted") into a test scenario with short steps, checks that each have their own result, and the behaviours and decisions it is about - or turn "also check that ..." into one check on a scenario that is already there - ready for the person to keep in one click or correct in a line; and, for a set of behaviours to show working, decide in one go which tests already show each one, which need one more check, which are only a file's text to read, and the fewest new tests for the rest. Unattended, cheap, and read-only. Used by `flow test --add`, from the app's Add a test, and by `flow test --show` (Show it working, and Flow showing rows working by itself).
 ---
 
 # Draft a test case from the person's words
@@ -67,4 +67,39 @@ or, for a check:
 
 ```json
 {"check": {"what": "No request is sent to Payments"}}
+```
+
+## Showing behaviours working
+
+When `asks_for` is `show`, there are no words from a person. The file holds `rows`, behaviours of the
+change that nothing shows working in the app yet (each with its `statement`, often `after` and
+`where`, the `screen` it is on, and the `code` that says it), and `tests`, every test the card already
+has: what each did, expected and saw, its `checks`, whether it has screenshots, and its `result`.
+Decide, for all the rows at once, the fewest tests that show them. Each row goes in one entry:
+
+- `use`: a test in `tests` already shows the row. Its steps reach the screen, page or output the row
+  is about, and what it saw or checked shows the row's words or outcome. Prefer this over a new test
+  whenever it holds; a new test that repeats one already there is the mistake to avoid. Only a test
+  run in the app (`via` `ui`, `api` or `cli`).
+- `check`: a test already reaches the right screen or output, but none of its checks is about the
+  row. Give `what`: one more check on that test, in one short line that can pass or fail ("The
+  footer says Orders ship in 2 days").
+- `read`: the row is the text of a file and nothing more: a docs page's words, a message or label
+  in the code, a log line, a comment. Reading the file proves it; running the app adds nothing. Give
+  the `file` (its path in the worktree) and `quote`, the row's words as that file has them, copied
+  exactly from the file (read it to be sure). Flow checks the words are there. A message the app
+  shows on a screen a test can reach is still `check` or `new`, not `read`: there the person wants to
+  see it in the app.
+- `skip`: the row is not about the running app at all (a helper function, a regular expression, a
+  refactor, a build setting), so no app test can show it. Give `why` in a few words.
+- `new`: the rest. One new scenario (as in "A scenario" above, `via` never `suite`) for all the rows
+  on one screen or page, or one flow, so one run shows them together: never one test per row when one
+  can show several. Two new tests never show the same row, and a new test never repeats one in
+  `tests`.
+
+Read the change's code only to place a row (which screen, which file) or to copy a quote. Change
+nothing. End your final message with one JSON block, nothing after it, with every row in one entry:
+
+```json
+{"plan": [{"how": "use", "rows": ["S2", "FC1"], "scenario": "T3"}, {"how": "check", "rows": ["FC4"], "scenario": "T5", "what": "The order total shows the tax on its own line"}, {"how": "read", "rows": ["FC7"], "file": "docs/orders.md", "quote": "Orders ship within 2 days."}, {"how": "skip", "rows": ["R4"], "why": "a pattern used inside the code"}, {"how": "new", "rows": ["S4", "FC2", "FC3"], "scenario": {"name": "The invoices page shows paid and unpaid invoices", "via": "ui", "steps": ["Open Invoices", "Look at the list"], "checks": [{"what": "Paid invoices say Paid"}, {"what": "Unpaid invoices say Due"}], "proves": ["S4", "FC2", "FC3"], "decisions": []}}]}
 ```

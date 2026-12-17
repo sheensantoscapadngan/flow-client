@@ -24,6 +24,9 @@ continue. This also applies to prepared steps whose verdict is `not valid`.
 - **Plain.** No filler, no praise, no recaps, no headings inside a finding, no tables. Never use em
   dashes.
 - **Only the code that matters,** trimmed, with line numbers.
+- **No ids.** Never name a finding's ID (`SEC-1`) or any other id of Flow's to the user: name the
+  finding by what it is about, in plain words (the writing rules' "Ids stay in Flow's files"). The
+  numbers you give a batch or a list are fine.
 
 ## Inputs
 
@@ -48,8 +51,8 @@ together. A finding with no Kind counts as a judgment call. If the progress file
 decisions, continue with the first undecided finding in this order. If your prompt names an earlier
 round, carry over decisions for findings that are clearly the same issue, and say so in one line at
 the start. A carried decision keeps its `said` and its `reason`. When you carry over a drop with
-`said`, give that note in the same line ("BUG-7 dropped again: the author already said it's
-intended").
+`said`, give that note in the same line ("The missing currency check, dropped again: the author
+already said it's intended").
 
 `findings.md` may end with a `Folded` section: repeats of a finding above, points already made in
 the PR discussion, or findings set aside as not worth raising. They are not findings to triage. Never present them, count them, or record
@@ -75,8 +78,8 @@ straight through, grouped by each finding's **Likelihood** in this order:
 2. **Realistic but uncommon**: a real setup or event most users never meet.
 3. **Contrived**: needs two failures at once, exact timing, or a setup no real user has.
 
-Within a group, serious impact first, then moderate, then minor. Each line: `n. ID  impact
-path:line  title`, then the trigger in a few words from the Likelihood line. A finding with no
+Within a group, serious impact first, then moderate, then minor. Each line: `n. impact  path:line
+title`, then the trigger in a few words from the Likelihood line. A finding with no
 Likelihood goes in a fourth group, **Not rated**, with its severity in place of impact. They are
 confirmed and their fix is clear, so do not check them against the code again. Say that each will be
 raised as a comment unless the user names numbers to drop or to discuss, and when there are
@@ -91,8 +94,8 @@ contrived ones, say you'd drop them unless their fix is a line or two.
 
 ## Lists
 
-Cleanup, then uncertain findings, each as one message, numbered, one line each: `n. ID  severity
-path:line  title`, followed by the likelihood (everyday, realistic, or contrived) when the finding has
+Cleanup, then uncertain findings, each as one message, numbered, one line each: `n. severity  path:line
+title`, followed by the likelihood (everyday, realistic, or contrived) when the finding has
 one. For uncertain ones, add what is unverified, in a few words, from the finding's
 validation note. Do not check them against the code first; that is what makes the lists fast. Ask
 which numbers to raise; any number of them, or none, is a fine answer.
@@ -110,7 +113,7 @@ which numbers to raise; any number of them, or none, is a fine answer.
    discussion already settle it?
 2. **Present it:**
    - Only present `valid` or `unsure` findings. Silently record and skip `not valid` findings.
-   - `k/N  ID  severity  path:line` on one line, then the finding's Likelihood and Impact on the next
+   - `k/N  severity  path:line` on one line, then the finding's Likelihood and Impact on the next
      (`everyday use, serious`), when it has them.
    - When the finding or an earlier decision gives a reason to leave it (it needs new
      infrastructure, it is intended, it matches the rest of the code), whether that reason holds,
@@ -166,7 +169,7 @@ know which findings to prepare next.
 
 When your prompt says brief mode, nobody is talking to you. For the one finding your prompt names, do
 steps 1 and 2 of "Each finding": check the claim against the code, then write its presentation with
-the `k/N  ID  severity  path:line` line, the claim, the code, and your verdict with its evidence. Do
+the `k/N  severity  path:line` line, the claim, the code, and your verdict with its evidence. Do
 not ask for a decision, do not read or write the progress file, and do not edit any file. Your final
 message is that text and nothing else.
 

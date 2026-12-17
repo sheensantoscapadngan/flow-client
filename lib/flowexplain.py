@@ -104,6 +104,11 @@ def explained(task_dir):
     return {k: v for k, v in found.items() if isinstance(v, dict)} if isinstance(found, dict) else {}
 
 
+def _added_by(case):
+    import flowscenarios
+    return flowscenarios.added_by(case)
+
+
 def failure_input(sc, added=None):
     """One failing scenario as the pass reads it: what the test did, expected and got, its failed checks, its steps
     (the person's own, for a case they added), screenshots and requests."""
@@ -111,7 +116,8 @@ def failure_input(sc, added=None):
     checks = [c for c in sc.get("checks") or [] if isinstance(c, dict)]
     steps = (added or {}).get("steps") or [s.get("name") if isinstance(s, dict) else s for s in sc.get("steps") or []]
     item = {"id": str(sc.get("id")), "name": _text(sc.get("name"), 300), "via": sc.get("via"),
-            "added_by_you": bool(added) or sc.get("added_by") == "you",
+            # A test Flow wrote itself to show a behaviour working is in the same file, but not the person's words.
+            "added_by_you": (_added_by(added) == "you") if added else sc.get("added_by") == "you",
             "did": _text(sc.get("did")), "expected": _text(sc.get("expected")), "got": _text(sc.get("actual")),
             "note": _text(sc.get("note")), "steps": [_text(s, 300) for s in steps if isinstance(s, str)][:20],
             "failed_checks": [_text(c.get("what"), 300) for c in checks if c.get("result") == "fail"],

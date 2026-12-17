@@ -11,7 +11,7 @@
 // matched by its words, and then only to one row it clearly shares rare words with. Pure: tests/unit/fold.test.ts.
 import { behaviourItems, plain, slug, type BehaviourModel, type ContractCard, type Criterion, type CriterionStatus, type ExistingRow, type Intended,
   type InventoryRow, type Permissions, type RuleItem, type RowKind, type Rules, type StateRule, type Underneath } from './behaviour'
-import { facetsOf, isAround, saysUnchanged, type CardRecord, type RecBehaviour } from './record'
+import { existingTitle, facetsOf, isAround, saysUnchanged, type CardRecord, type RecBehaviour } from './record'
 
 export interface FoldedContract {
   contract: ContractCard
@@ -167,11 +167,13 @@ export function foldIntoRows({ rules, underneath, items, record, tests = [], pro
   }
   for (const e of rules.existing ?? []) {
     const id = e.id ?? `existing:${slug(e.situation)}`
+    // Its title says what changes for them, never only who: its own, else who and what they get now.
+    const title = e.statement ?? existingTitle(e.situation, e.after)
     entries.push({
       kind: 'existing', id: e.id ?? null, criteria: e.criteria, text: `${e.situation} ${e.after}`, unchanged: saysUnchanged(e.before, e.after),
       put: (f) => f.existing.push(e),
-      row: () => ({ id, row: 'existing', text: e.situation, question: 'behaves', scenarios: [], status: result('untested') }),
-      around: () => ({ id, row: 'existing', label: 'Existing users', statement: `${e.situation}: ${e.after}` })
+      row: () => ({ id, row: 'existing', text: title, question: 'behaves', scenarios: [], status: result('untested') }),
+      around: () => ({ id, row: 'existing', label: 'Existing users', statement: e.statement ?? `${e.situation}: ${e.after}` })
     })
   }
   for (const r of rules.items) {

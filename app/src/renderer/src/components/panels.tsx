@@ -3,7 +3,8 @@
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { activity, activityGroups, stageName, type ActivityItem, type ActivityLink } from '../../../shared/logic'
-import type { DecisionChoice, Finding, FlowEvent, RunView, TaskStatus } from '../../../shared/types'
+import type { DecisionChoice, Finding, FlowEvent, PlanReviewFinding, RunView, TaskStatus } from '../../../shared/types'
+import { OUTCOME_WORDS, type PlanReviewWalk } from '../../../shared/planreview'
 import { plainError } from '../../../shared/errors'
 import { duration } from '../../../shared/progress'
 import { clockTime, fullTime } from '../../../shared/when'
@@ -101,7 +102,71 @@ export function FileChip({ file, line }: { file?: string; line?: number }) {
 
 // ------------------------------------------------------------------------------------------------ plan
 
-const OUTCOME: Record<string, string> = { changed: 'Changed the plan', revised: 'Changed the plan', kept: 'Kept', rejected: 'Kept', accepted: 'Changed the plan' }
+/**
+ * The plan review's findings: each one's title, severity and where it stands (Open, Changed the plan, Kept), its full
+ * text folded under it. The plan's Plan review section lists every finding of the review; the card's panel, when the
+ * review asks for changes, the ones it left open (PlanReviewOnCard). `answers`: the plan's answer to each, by id.
+ */
+export function PlanReviewFindings({ findings, answers, className }: {
+  findings: PlanReviewFinding[]
+  answers: Record<string, { outcome: string; text: string }>
+  className?: string
+}) {
+  const [open, setOpen] = useState<string | null>(null)
+  return (
+    <Rows className={className}>
+      {findings.map((f) => {
+        const said = answers[f.id]
+        const outcome = said ? OUTCOME_WORDS[said.outcome] ?? 'Answered' : f.status === 'resolved' ? 'Resolved' : f.status === 'open' ? 'Open' : ''
+        const shown = open === f.id
+        const parts = [['The problem', f.problem], ['What goes wrong', f.consequence], ['What it suggests', f.suggestion],
+          [outcome === 'Kept' ? 'Why the plan stays' : 'What changed', said?.text]] as const
+        return (
+          <div key={f.id} className="min-w-0" data-testid="plan-review-finding" data-id={f.id} data-outcome={outcome}>
+            <button type="button" onClick={() => setOpen(shown ? null : f.id)} aria-expanded={shown} data-testid="plan-review-finding-toggle"
+              className="flex min-h-10 w-full min-w-0 cursor-pointer items-start gap-2 px-4 py-2.5 text-left outline-none hover:bg-hover focus-visible:bg-hover">
+              <ChevronRight className={cn('mt-[3px] size-3 flex-none text-faint transition-transform duration-150', shown && 'rotate-90')} aria-hidden />
+              <Severity s={f.severity} />
+              <span className="min-w-0 flex-1 text-[13px]">{displayTitle(f.title) || 'A finding'}</span>
+              {outcome && <span className={cn('flex-none text-[12px]', outcome === 'Open' ? 'text-needs' : 'text-muted')}>{outcome}</span>}
+            </button>
+            {shown && (
+              <div className="flex min-w-0 flex-col gap-3 px-4 pt-1 pb-4 pl-9" data-testid="plan-review-finding-text">
+                {parts.filter(([, text]) => text).map(([label, text]) => (
+                  <div key={label}>
+                    <div className="mb-0.5 text-[12px] font-medium text-muted">{label}</div>
+                    <p className="m-0 text-[13px]">{displayText(text)}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </Rows>
+  )
+}
+
+/**
+ * The plan review's findings on the card, under the Next panel's sentence while it asks for changes (and the banner's
+ * while the plan is being changed): the open ones with where each stands. Over the chat they fold to one line, so
+ * the chat keeps the room.
+ */
+export function PlanReviewOnCard({ walk, folded }: { walk: PlanReviewWalk; folded?: boolean }) {
+  const [open, setOpen] = useState(!folded)
+  if (!walk.findings.length) return null
+  const n = walk.findings.length
+  return (
+    <div className="min-w-0" data-testid="plan-review-walk" data-state={walk.state}>
+      {folded && (
+        <Fold open={open} onToggle={() => setOpen((v) => !v)} testid="plan-review-walk-fold">
+          {open ? 'Hide the findings' : n === 1 ? 'Show the finding' : `Show the ${n} findings`}
+        </Fold>
+      )}
+      {open && <PlanReviewFindings findings={walk.findings} answers={walk.answers} className={folded ? 'mt-2' : undefined} />}
+    </div>
+  )
+}
 
 /**
  * The plan: Summary, the questions still open, What will be tested, Plan review, and a
@@ -170,22 +235,8 @@ export function PlanPanel({ s, onAnswer, answerAbove, ticket, decisions = 0, onD
             <>
               {review.current === false && <p className="m-0 mb-2 text-[12px] text-muted">The plan changed after this review.</p>}
               {review.findings.length > 0 ? (
-                <Rows className="mb-2">
-                  {review.findings.map((f) => {
-                    const said = plan.responses?.filter((r) => r.id === f.id).pop()
-                    const outcome = said ? OUTCOME[said.outcome] ?? 'Answered' : f.status === 'resolved' ? 'Resolved' : f.status === 'open' ? 'Open' : ''
-                    return (
-                      <div key={f.id} className="flex min-w-0 items-start gap-2 px-4 py-2.5">
-                        {(f.severity === 'high' || f.severity === 'critical') && <Severity s={f.severity} />}
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[13px]">{displayTitle(f.title)}</div>
-                          {said?.text && <div className="mt-0.5 text-[12px] text-muted">{outcome === 'Kept' ? said.text : ''}</div>}
-                        </div>
-                        {outcome && <span className="flex-none text-[12px] text-muted">{outcome}</span>}
-                      </div>
-                    )
-                  })}
-                </Rows>
+                <PlanReviewFindings findings={review.findings} className="mb-2"
+                  answers={Object.fromEntries((plan.responses ?? []).map((r) => [r.id, r]))} />
               ) : (
                 <p className="m-0 mb-2 text-[13px] text-muted">Nothing to change.</p>
               )}

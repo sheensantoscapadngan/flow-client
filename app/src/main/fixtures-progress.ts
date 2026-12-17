@@ -1,7 +1,8 @@
 // Demo progress for the fixture source (lib/flowprogress.py's shape, shared/progress.ts). Off unless
 // FLOW_APP_DEMO_PROGRESS is set:
 //   "1"        the building card runs `flow run` through its steps from the app's start, a step every few seconds,
-//              and Finish takes its three steps before the card is finished;
+//              Finish takes its three steps before the card is finished, and the plan-ready card's plan is not
+//              reviewed yet: Send plan for review takes approve's two steps before it builds;
 //   "stalled"  the building card has written nothing for 6 minutes while it runs (stalled), and the card ready to
 //              test lost its `flow finish` partway (stopped).
 //   "review"   the reviewing card's `flow review` is writing the walkthrough (step 3 of 3, 4 of 12 parts) and stays
@@ -17,8 +18,9 @@ const RUN: Step[] = [['implement', 'Build it', 1200], ['simplicity', 'Check it i
 const FINISH: Step[] = [['retest', 'Run the tests again', 600], ['verify', 'Check what changed', 300], ['pr', 'Write the PR description', 180]]
 const DRAFT: Step[] = [['draft', 'Write a comment for each finding raised', 90]]
 const REVIEW: Step[] = [['reviews', 'Review it', 600], ['test', 'Try it end to end', 900], ['doc', 'Write the walkthrough', 600]]
-const STEPS: Record<DemoCommand, Step[]> = { run: RUN, finish: FINISH, 'draft-comments': DRAFT, review: REVIEW }
-type DemoCommand = 'run' | 'finish' | 'draft-comments' | 'review'
+const APPROVE: Step[] = [['writing', "Tidy the plan's wording", 300], ['plan-review', 'Review the plan', 300]]
+const STEPS: Record<DemoCommand, Step[]> = { run: RUN, finish: FINISH, 'draft-comments': DRAFT, review: REVIEW, approve: APPROVE }
+type DemoCommand = 'run' | 'finish' | 'draft-comments' | 'review' | 'approve'
 
 // The reviews and the scenarios inside the demo's steps (the engine's `detail`).
 const LANES = ['Bugs', 'Second look at bugs', 'Simplicity', 'Security', 'Impact', 'Robustness', 'Conventions', 'Maintainability', 'Usability', 'Integrations']
@@ -85,9 +87,17 @@ export class DemoProgress {
     return this.mode === '1'
   }
 
-  /** Starts a demo command on a card; `done` runs when its last step ends. */
+  /** Starts a demo command on a card; `done` runs when its last step ends. Approve's run ends with it: the card's plan
+   * is reviewed, and the run it goes on to is the card's own. */
   start(card: string, command: DemoCommand, done?: () => void, stepMs?: number) {
-    this.runs.set(card, { command, steps: STEPS[command], began: Date.now(), done, stepMs })
+    const end = command === 'approve' ? () => (this.unreviewedCards.delete(card), this.runs.delete(card), done?.()) : done
+    this.runs.set(card, { command, steps: STEPS[command], began: Date.now(), done: end, stepMs })
+  }
+
+  /** The plan-ready card, in mode "1", until approve has run on it: its plan review has not run yet. */
+  private unreviewedCards = new Set(this.mode === '1' ? ['webhook-retries'] : [])
+  unreviewed(card: string): boolean {
+    return this.unreviewedCards.has(card)
   }
 
   /** The card's progress as `flow status` has it (`working`), or null. */

@@ -1319,9 +1319,9 @@ def plan_behaviour_wording_test():
     def fake_pass(t, label, what, flags, keep, accept):
         seen.update(flags=flags, keep=keep)
         moved = [{"when": "a member has no invites", "text": "No invites yet"}]
-        bad_json = plan_md(fixed, moved).replace("- **A1:** %s" % fixed, "- **A1:** %s" % bad)
-        seen["refused"] = [accept(plan_md(fixed, moved).replace('"Admin invites"', '"Invites"')), accept(bad_json)]
-        return plan_md(fixed, moved) if accept(plan_md(fixed, moved)) else None
+        answer = json.dumps([{"id": "A1", "text": fixed, "copy": moved}])
+        seen["refused"] = [accept("The plan, reworded."), accept(json.dumps([{"id": "A1", "text": fixed, "copy": "No"}]))]
+        return answer if accept(answer) else None
     real = flow.writing_pass
     flow.writing_pass = fake_pass
     try:
@@ -1329,15 +1329,15 @@ def plan_behaviour_wording_test():
         (d / "plan.md").write_text(plan_md(bad))
         run_out(lambda: flow.plan_writing_pass(t))
         data = flow.last_json(d / "plan.md")
-        check([f["kind"] for f in seen.get("flags", []) if f["kind"] == "label"] == ["label"]
-              and "Acceptance criteria" in seen.get("keep", "") and "`copy`" in seen.get("keep", ""),
-              "a criterion that opens with a label is flagged, and the writer is told to reword both places (%r)"
-              % seen.get("flags"))
+        check([f["kind"] for f in seen.get("flags", [])] == ["label"]
+              and "`copy`" in seen.get("keep", "") and "JSON list" in seen.get("keep", ""),
+              "only the criterion that opens with a label goes to the writer, who answers with the reworded "
+              "criteria alone (%r)" % seen.get("flags"))
         check(data["acceptance_criteria"][0]["text"] == fixed and data["acceptance_criteria"][0]["copy"][0]["text"]
               == "No invites yet" and "- **A1:** %s" % fixed in (d / "plan.md").read_text(),
               "the reworded criterion is kept, with the screen's message moved to its copy")
         check(seen.get("refused") == [False, False],
-              "a revision that changes another field, or words the criterion differently in the Markdown, is refused")
+              "an answer that is not the list of criteria, or moves a message the wrong way, is refused")
         # While the plan is open to change, a criterion the approved plan words the same way is not reworded.
         (d / "replan").mkdir()
         (d / "replan" / "plan.md").write_text(plan_md(bad))
@@ -1348,6 +1348,70 @@ def plan_behaviour_wording_test():
         check(len(flow.plan_behaviour_flags(t, {"acceptance_criteria": [{"id": "A1", "text": "Invite dialog v3, admin: "
                                                                           "Send"}]})) == 1,
               "and still flags one it rewords")
+    finally:
+        flow.writing_pass = real
+
+
+def plan_own_ids_test():
+    print("== the plan's writing pass: the plan's own ids are not leaks, and a plan changed under it is not marked")
+    flow = load_flow()
+    d = TMP / "plan-own-ids"
+    shutil.rmtree(str(d), ignore_errors=True)
+    d.mkdir()
+    data = {"plan": "plan", "acceptance_criteria": [{"id": "A1", "text": "An admin sends an invite from the Members page"}],
+            "open_decisions": [{"id": "Q1", "question": "Expire?", "answer": "after a week"}],
+            "test_scenarios": [{"id": "T1", "name": "invite", "proves": ["A1"]}]}
+    plan = ("# Plan: Invites\n\n## Acceptance criteria\n- **A1:** %s\n\n## Test scenarios\n- **T1:** proves A1.\n\n"
+            "Q1: invites expire after a week. The old check calls it BUG-7.\n\n```json\n%s\n```\n"
+            % (data["acceptance_criteria"][0]["text"], json.dumps(data)))
+
+    class T:
+        kind, dir, pending = "feature", d, d / "pending"
+
+        def __init__(self):
+            self.state = {"stages": {}}
+
+        def p(self, name):
+            return d / name
+
+        def stage(self, name):
+            return self.state["stages"].setdefault(name, {})
+
+        def plan_hash(self):
+            return flow.file_hash(d / "plan.md")
+
+        def save(self):
+            pass
+    seen = {}
+
+    def fake_pass(t, label, what, flags, keep, accept):
+        seen["flags"] = flags
+        # Something else changes plan.md while the pass runs: its result is refused.
+        (d / "plan.md").write_text((d / "plan.md").read_text().replace("Invites", "Member invites"))
+        seen["accepted"] = accept(json.dumps([{"id": "A1", "text": "An admin sends an invite. Reworded."}]))
+        return None
+    real = flow.writing_pass
+    flow.writing_pass = fake_pass
+    try:
+        (d / "plan.md").write_text(plan)
+        t = T()
+        run_out(lambda: flow.plan_writing_pass(t))
+        noted = json.loads((d / "writing.json").read_text()).get("plan.md", {}).get("flags", [])
+        leaks = [f for f in noted if f["kind"] == "leak"]
+        check("flags" not in seen and t.stage("plan").get("writing") == flow.file_hash(d / "plan.md")
+              and (d / "plan.md").read_text() == plan,
+              "the plan's prose is never reworded: with no criterion to reword, no writer runs and plan.md stays as is")
+        check(len(leaks) == 1 and "BUG-7" in leaks[0]["note"] and "A1" not in leaks[0]["note"],
+              "the prose's flags are kept as a note, and only the id the plan does not define is a leak (%r)" % leaks)
+        label = "Invite dialog v2, member: No invites yet"
+        (d / "plan.md").write_text(plan.replace(data["acceptance_criteria"][0]["text"], label))
+        t = T()
+        run_out(lambda: flow.plan_writing_pass(t))
+        check([f["kind"] for f in seen.get("flags", [])] == ["label"],
+              "a criterion that reads as a label still goes to the writer, alone (%r)" % seen.get("flags"))
+        check(seen.get("accepted") is False and "Member invites" in (d / "plan.md").read_text()
+              and "writing" not in t.stage("plan"),
+              "a pass whose plan.md changed meanwhile keeps nothing, and the new plan is not marked as tidied")
     finally:
         flow.writing_pass = real
 
@@ -1531,10 +1595,42 @@ def reader_words_test():
     src = (ROOT / "bin" / "flow").read_text()
     plain = flow.PLAIN_BY_DEFAULT
     check("has not read the code" in plain and "first time" in plain and "Keep it short" in plain
-          and 'opening += "\\n\\n" + PLAIN_BY_DEFAULT + "\\n\\n" + PLAIN_WORDS' in src
+          and 'opening += "\\n\\n" + PLAIN_BY_DEFAULT + "\\n\\n" + NO_IDS + "\\n\\n" + PLAIN_WORDS' in src
           and plain in flow.chat_rules(None, "review"),
           "every thread (a finding, a walkthrough item, a record entry, a passage, a review comment) and a review's "
           "chats answer in plain words by default, without being asked to simplify")
+
+
+def no_ids_test():
+    print("== every conversation with the person says to name no internal id (issue 51)")
+    import inspect
+    flow = load_flow()
+    rule = flow.NO_IDS
+    check(all(x in rule for x in ("A1", "Q3", "T1", "PLAN-4", "CDX-1", "plain words", "short name"))
+          and "files Flow keeps for itself" in rule,
+          "the rule names each kind of id, says to name the thing in plain words, and leaves Flow's own files alone")
+    check("how long ago" in rule and "never a clock time from this machine" in rule and "time zone" in rule
+          and "when the user asks for one" in rule,
+          "the same rule says when something happened as how long ago, never a clock time from the machine, unless "
+          "the user asks for one, with its time zone (issue 52)")
+    # Each person-facing conversation's opening, from the app and the terminal.
+    talks = {
+        "plan_first_prompt": "the plan's conversation (the app's and `flow plan`'s)",
+        "discuss_lines": "the discussion, and a card's chat that may edit",
+        "chat_context": "a card's chat that reads, and a review's chats",
+        "cmd_thread": "every Ask thread (finding, decision, evidence, passage, walkthrough item, review comment)",
+        "step_thread_prompt": "a blocked test's own thread",
+        "repo_chat_opening": "a repository chat, with and without a repository",
+        "agent_body": "Repair and setting up a stack, in the app and the terminal",
+        "cmd_triage": "triage", "cmd_walk": "the walk", "cmd_ui": "UI review",
+        "cmd_address": "addressing comments", "cmd_address_findings": "addressing findings",
+        "check_session": "the check of fixes' findings"}
+    for name, what in talks.items():
+        check("NO_IDS" in inspect.getsource(getattr(flow, name)), "%s: %s carries the rule" % (name, what))
+    src = inspect.getsource(flow.repo_chat_opening)
+    check(src.count("NO_IDS") == 2, "a repository chat carries it with a repository and without one")
+    check(rule in flow.agent_body("flow-repair", "The user says: the doctor fails", "fix-1"),
+          "Repair's opening carries the rule as written")
 
 
 def possible_repeats_test():
@@ -1712,8 +1808,8 @@ def run_out(fn):
 
 
 try:
-    for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
-              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test):
+    for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
+              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

@@ -83,6 +83,13 @@ describe('the one primary button', () => {
     expect(secondaryAction(chatting('2-plan-ready', 'approve'))?.label).toBe('Stop')
     expect(summarize(chatting('2-plan-ready', 'approve'))!.running).toBe(true)
   })
+  it('while the plan is sent for review: no button to send it again, and Stop says what stops', () => {
+    const approving = { ...status('2-plan-ready'), running: [{ lock: 'run', command: 'approve', pid: 1 }] }
+    expect(primaryAction(approving)).toEqual({ kind: 'wait', label: '' })
+    expect(secondaryAction(approving)).toMatchObject({ title: 'Stop the plan review?', body: 'The plan stays as it is. Send it for review again when you’re ready.' })
+    // Once approved, approve's lock is the run's: Stop building.
+    expect(secondaryAction({ ...approving, phase: 'building' })).toMatchObject({ title: 'Stop building?' })
+  })
   it('sends an answered plan to review, and shows Finish busy while it runs', () => {
     const s = status('1-planning-open-decision')
     s.needs_you = []

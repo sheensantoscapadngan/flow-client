@@ -95,6 +95,32 @@ def prefix(task_name):
     return "flow-unblock-%s" % slug(task_name)
 
 
+def test_prefix(task_name):
+    """What a container a card's test pass starts itself is named with (hooks/guard.py holds it to that, and lets it
+    stop and remove exactly those): removed when the pass ends or is stopped, and by Done (cleanup)."""
+    return "flow-test-%s" % slug(task_name)
+
+
+def remove_named(name_prefix, run=None, timeout=30):
+    """Removes every container named `<name_prefix>-…`. Best effort; returns the names removed."""
+    run = run or (lambda args: subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                              timeout=timeout))
+    try:
+        r = run(["docker", "ps", "-a", "--filter", "name=^%s-" % name_prefix, "--format", "{{.Names}}"])
+    except (OSError, subprocess.SubprocessError):
+        return []
+    gone = []
+    for name in (r.stdout or "").split() if r.returncode == 0 else []:
+        if not name.startswith(name_prefix + "-"):
+            continue
+        try:
+            if run(["docker", "rm", "-f", name]).returncode == 0:
+                gone.append(name)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return gone
+
+
 def go_ahead(words):
     """Whether the person's message says go ahead (and asks nothing)."""
     text = " ".join(str(words or "").split())
@@ -331,17 +357,18 @@ def board_stops(status):
                     and set(n.get("scenarios") or []) <= busy)]
 
 
-def set_setting(config_dir, on):
-    """Turns Flow setting blocked tests up by itself on or off for this machine (machine.json `auto_setup`), keeping
-    the file's other settings. Returns the setting."""
+def set_setting(config_dir, on, key="auto_setup"):
+    """Turns Flow setting blocked tests up by itself on or off for this machine (machine.json `auto_setup`), or
+    another of how it tests by itself (`key`: `auto_show`, lib/flowautoshow.py), keeping the file's other settings.
+    Returns the setting."""
     path = Path(config_dir) / "machine.json"
     data = read_json(path) if path.exists() else {}
     if data is None:
         raise UnblockError("%s is not a JSON object; fix it first (flow fix)" % path)
-    data["auto_setup"] = bool(on)
+    data[key] = bool(on)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.%d.tmp" % os.getpid())
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     os.chmod(str(tmp), 0o600)
     os.replace(str(tmp), str(path))
-    return {"auto_setup": bool(on)}
+    return {key: bool(on)}

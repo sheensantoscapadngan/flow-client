@@ -154,6 +154,8 @@ describe('what users and clients touch', () => {
   it('reads existing users and outputs', () => {
     expect(s.existing!.length).toBe(4)
     expect(s.existing![0].situation).toBe('Scripts that list exports')
+    // The page's table has no title column: the row's title is in the JSON block only.
+    expect(s.existing![0].statement).toBeUndefined()
     expect(s.outputs).toEqual([expect.objectContaining({ label: 'The email an admin gets when the file is ready', lang: 'text' })])
     expect(s.other).toEqual([])
   })
@@ -473,6 +475,8 @@ describe("D2's final shapes (docs/shapes-behaviour.md)", () => {
   it('carries every id the block gives', () => {
     expect(m.surface!.inventory!.map((r) => r.id)).toEqual(['I2', 'I3', 'I1', 'I4'])
     expect(m.surface!.existing!.map((r) => r.id)).toEqual(['U1', 'U2', 'U3', 'U4'])
+    // Each case for existing users carries its title, which says what changes for them; who stays the situation.
+    expect(m.surface!.existing![0]).toMatchObject({ situation: 'Scripts that list exports', statement: 'Scripts that list exports now get members exports too, and can tell them apart by their kind' })
     expect(m.surface!.outputs!.map((r) => r.id)).toEqual(['O1'])
     expect(m.rules.states.map((r) => r.id)).toEqual(['ST1'])
     expect(m.feel.waits.map((r) => r.id)).toEqual(['FW1', 'FW2', 'FW3'])

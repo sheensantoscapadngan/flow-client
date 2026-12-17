@@ -10,6 +10,7 @@ import type { QueuedCard } from '../shared/machines'
 import type { BrowserInfo, FlowEvent, TaskStatus, TaskSummary } from '../shared/types'
 import type { DataSource } from './datasource'
 import { machinesOf, type MachinesApi } from './machines'
+import { zonedSource } from './machinetime'
 import { ServiceSource, type Endpoint } from './service'
 import type { SshManager } from './ssh'
 
@@ -38,9 +39,10 @@ export function parseKey(key: string): { machine: string | null; name: string } 
   return i < 0 ? { machine: null, name: key } : { machine: key.slice(0, i), name: key.slice(i + 1) }
 }
 
-/** A machine's flow home as a DataSource: the ServiceSource API over the SSH forward of its flow home. */
+/** A machine's flow home as a DataSource: the ServiceSource API over the SSH forward of its flow home, its times in
+ * the machine's own zone (machinetime.ts), so they show in this Mac's. */
 export function machineSource(host: string, ssh: SshManager, flow = 'flow'): ServiceSource {
-  return new ServiceSource(flow, (fresh: boolean): Promise<Endpoint> => ssh.home(host, fresh))
+  return zonedSource(new ServiceSource(flow, (fresh: boolean): Promise<Endpoint> => ssh.home(host, fresh)), () => ssh.timeZone(host))
 }
 
 /** Where the cursors live between runs: { "<machine>" or "": { "<task>": seq } }. */
@@ -296,7 +298,8 @@ function uidMachine(uid: string, machines: string[]): { machine: string; uid: st
   return m ? { machine: m, uid: uid.slice(m.length + 1) } : null
 }
 
-const time = (x: Raw, k: string) => (typeof x[k] === 'string' ? (x[k] as string) : '')
+/** A time as a moment, for ordering across homes: one from another machine carries its zone, this Mac's is local. */
+const time = (x: Raw, k: string) => (typeof x[k] === 'string' ? Date.parse(x[k] as string) || 0 : 0)
 
 /**
  * GET /api/record (or /recent) from every home as one answer, in the engine's own orders: cards in progress first,
@@ -309,10 +312,10 @@ export function mergeRecord({ mine, theirs }: { mine: unknown; theirs: { machine
   const out: Raw = { ...(mine as Raw) }
   const joined = (k: string) => all.flatMap((a) => raws(a[k]))
   for (const k of ['behaviours', 'decisions', 'evidence']) if (Array.isArray(out[k])) out[k] = joined(k)
-  if (Array.isArray(out.cards)) out.cards = joined('cards').sort((a, b) => Number(Boolean(b.live)) - Number(Boolean(a.live)) || time(b, 'saved').localeCompare(time(a, 'saved')))
-  if (Array.isArray(out.hits)) out.hits = joined('hits').sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0) || time(b, 'at').localeCompare(time(a, 'at')))
+  if (Array.isArray(out.cards)) out.cards = joined('cards').sort((a, b) => Number(Boolean(b.live)) - Number(Boolean(a.live)) || time(b, 'saved') - time(a, 'saved'))
+  if (Array.isArray(out.hits)) out.hits = joined('hits').sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0) || time(b, 'at') - time(a, 'at'))
   if (Array.isArray(out.items)) {
-    out.items = joined('items').sort((a, b) => Number(b.kind === 'conflict') - Number(a.kind === 'conflict') || time(b, 'at').localeCompare(time(a, 'at')))
+    out.items = joined('items').sort((a, b) => Number(b.kind === 'conflict') - Number(a.kind === 'conflict') || time(b, 'at') - time(a, 'at'))
     out.more = all.some((a) => a.more)
   }
   return out

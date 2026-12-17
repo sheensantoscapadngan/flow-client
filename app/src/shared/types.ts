@@ -104,7 +104,8 @@ export interface PlanView {
     current?: boolean
     findings: PlanReviewFinding[]
   } | null
-  responses?: { id: string; outcome: string; text: string }[]
+  /** The plan's answers to the plan review's findings; `round` is the review round answered (shared/planreview.ts). */
+  responses?: { id: string; outcome: string; text: string; round?: number | null }[]
   approved?: boolean
   plan_review_enabled?: boolean
 }

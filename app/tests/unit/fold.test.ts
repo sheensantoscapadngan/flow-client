@@ -105,6 +105,13 @@ describe('folding the walkthrough into the behaviour rows', () => {
     expect(f.around.map((a) => [a.id, a.label])).toEqual([['U1', 'Existing users'], ['R1', 'Still holds']])
     expect(f.extra.map((c) => [c.id, c.row, c.status])).toEqual([['U2', 'existing', 'untested'], ['R2', 'rule', 'failed']])
     expect(f.rows.get('U2')!.existing.map((e) => e.id)).toEqual(['U2'])
+    // Its title says what changes for them, not only who: who and what they get now, or its own title.
+    expect(f.extra.find((c) => c.id === 'U2')!.text).toBe('Someone on the old app: a warning above the form')
+    const titled = foldIntoRows({
+      rules: rules({ existing: [{ id: 'U3', situation: 'Someone who picks their own sync interval', statement: 'If you set a long sync interval, the app now also syncs when an order is due', before: 'synced hours late', after: 'syncs when an order is due', criteria: [] }] }),
+      items, record: null
+    })
+    expect(titled.extra.map((c) => c.text)).toEqual(['If you set a long sync interval, the app now also syncs when an order is due'])
     // Before a test pass, a row of its own with no proof reads planned.
     const before = foldIntoRows({ rules: rules({ items: [rule('R2', { criteria: [] })] }), items, record: null })
     expect(before.extra[0].status).toBe('planned')

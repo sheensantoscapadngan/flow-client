@@ -29,10 +29,13 @@ The user should never feel buried. Every message follows these rules:
 - **Little formatting.** One line naming the review group, then short paragraphs or a few bullets.
   Link the relevant files beside their excerpts. No headings inside a step, no tables, no bold
   scattered through sentences.
-- **Findings in one line each:** ID, severity, the problem in one sentence, how an ordinary user
-  hits it, and the fix size. The details only when the user asks ("more on SEC-1"). A deferral or
+- **Findings in one line each:** severity, the problem in one sentence, how an ordinary user hits
+  it, and the fix size. The details only when the user asks ("more on the second one"). A deferral or
   rejection reason from the review-fix loop is shown only after you checked its factual claims
   against the code; say when one does not hold.
+- **No ids.** Never name a finding's ID (`SEC-1`), a criterion's (`A1`), a decision's (`Q1`), a
+  scenario's (`T1`) or a group's (`G1`) to the user: name the thing in plain words (the writing
+  rules' "Ids stay in Flow's files").
 - **Skim-only files** (generated code, lockfiles) get one line, and can be batched together.
 - **Group related changes by default.** Explain one coherent behavior across its files in one step.
   Small supporting edits, such as enum entries, mappings, and tests, belong with the behavior they

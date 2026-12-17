@@ -94,8 +94,9 @@ export const noPaths = (s: string) => s.replace(/(?:~|\/(?:Users|home|private|tm
 /** Whether it is still going (or should be): what the bars and lines show. */
 export const active = (w: Working | null | undefined): w is Working => Boolean(w && ['running', 'stalled', 'stopped'].includes(w.state))
 
-/** flow writes local times without a zone ("2026-12-13T02:04:28"), as Date reads them. */
-const at = (t: string | null) => (t ? new Date(t.length === 19 ? t : t.slice(0, 19)).getTime() : NaN)
+/** flow writes local times without a zone ("2026-12-13T02:04:28"), as Date reads them; one from another machine
+ * comes with that machine's offset ("…T02:04:28+00:00", main/machinetime.ts), kept. A fraction is left out. */
+const at = (t: string | null) => (t ? new Date(t.replace(/^(.{19})\.\d+/, '$1')).getTime() : NaN)
 
 /** What a command's progress is at `now`, between polls: time left counted down, and over its estimate or not. */
 export function timing(w: Working, now = Date.now()): { took: number; left: number | null; over: boolean; idle: number } {
@@ -138,7 +139,7 @@ export function duration(seconds: number): string {
 
 // What each command is, in the card's words.
 const COMMANDS: Record<string, string> = {
-  plan: 'Planning', run: 'Building', test: 'Testing', finish: 'Final checks', doc: 'Updating Behaviour and How it’s built',
+  plan: 'Planning', approve: 'Reviewing the plan', run: 'Building', test: 'Testing', finish: 'Final checks', doc: 'Updating Behaviour and How it’s built',
   review: 'Reviewing', 'stack-init': 'Setting up how it runs', 'stack-up': 'Starting it', app: 'Starting it', 'review-start': 'Starting the review', 'machine-add': 'Adding the machine',
   'machine-update': 'Updating Flow', glance: 'Reading the PR', address: 'Working through the review', tests: 'Writing test scenarios', fix: 'Making the fixes',
   'draft-comments': 'Drafting comments', 'update-base': 'Bringing in the base branch'

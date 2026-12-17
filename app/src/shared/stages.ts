@@ -17,6 +17,7 @@ import { tallyLine, type Tally } from './findings'
 import { baseLine, toBase } from './base'
 import { failedReviews, failedSays } from './failed'
 import { settingUp } from './unblock'
+import { planReviewWalk, WALK_MESSAGE, type PlanReviewWalk } from './planreview'
 
 // ------------------------------------------------------------------------------------------------ stages
 
@@ -150,6 +151,8 @@ export interface NextView {
   secondary: NextAct | null
   /** While it runs: the progress the panel shows under the sentence. */
   working: Working | null
+  /** The plan review asked for changes: its findings, listed under the sentence (shared/planreview.ts). */
+  planReview?: PlanReviewWalk | null
 }
 
 /** What the page knows beyond the status: the record, the PR on GitHub, the setup. */
@@ -265,7 +268,8 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
       return { says: `Flow needs your answer to ${plural(q, 'question')} before the plan can go on.`, act: { kind: 'tab', label: q === 1 ? 'Answer it' : 'Answer them', tab: 'decisions' } }
     }
     case 'plan_revise':
-      return { says: 'The plan review asked for changes to the plan.', act: { kind: 'tab', label: 'Go through them', tab: 'conversation', message: "Let's go through the plan review's findings." } }
+      // Go through them starts the walk-through at once: Flow presents the first finding (shared/planreview.ts).
+      return { says: 'The plan review asked for changes to the plan.', act: { kind: 'tab', label: 'Go through them', tab: 'conversation', message: WALK_MESSAGE, send: true } }
     case 'plan_invalid':
       return { says: "The plan isn't complete yet.", act: { kind: 'tab', label: 'Keep planning', tab: 'conversation' } }
     case 'implement_blocked':
@@ -378,7 +382,10 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
       const beside = nextView(besideDocRun(s), ctx, ended)
       if (beside.state === 'needs_you' || beside.primary) return beside
     }
-    const what = runs(s)[0]?.command ?? working?.command ?? ''
+    // `flow approve` goes on into the run in the same process, so its lock still says approve: once the run's own steps
+    // show, it is building.
+    const lead = runs(s)[0]?.command
+    const what = (lead === 'approve' && working?.command === 'run' ? 'run' : lead) ?? working?.command ?? ''
     // Flow's own test of what isn't proven yet says so, not "Testing it again" (shared/autoprove.ts).
     const own = what === 'test' ? autoProveSays(ctx.autoProve ?? null) : null
     if (own) return { ...base, state, working: working && working.state !== 'done' && working.state !== 'failed' ? working : null,
@@ -430,11 +437,14 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
   }
 
   if (state === 'needs_you' && blocking.length) {
-    const first = blocking.map((n) => stopSays(n.code, s, ctx)).find(Boolean) ?? null
+    const said = blocking.map((n) => [n.code, stopSays(n.code, s, ctx)] as const).find(([, x]) => x)
+    const first = said?.[1] ?? null
     const more = blocking.length - 1
     // Flow setting up every blocked test by itself, and nothing else holding the card: it is working, not waiting.
     return { ...base, state: first?.working && more === 0 ? 'running' : state, notes: more > 0 ? [{ text: `${plural(more, 'other thing')} also need${more === 1 ? 's' : ''} you`, tab: 'decisions', needs: true }, ...notes] : notes,
-      says: first?.says ?? 'Flow needs you before it can go on.', primary: first?.act ?? null, secondary: first?.second ?? null }
+      says: first?.says ?? 'Flow needs you before it can go on.', primary: first?.act ?? null, secondary: first?.second ?? null,
+      // The plan review's findings, under its sentence, where the person looks when it asks for changes.
+      ...(said?.[0] === 'plan_revise' ? { planReview: planReviewWalk(s.plan) } : {}) }
   }
   if (ctx.notFollowed?.length && stage !== 'planning') {
     const d = ctx.notFollowed
@@ -456,6 +466,15 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
       const approve = plan.review?.verdict === 'approve' || (plan.ready && !plan.plan_review_enabled)
       if (plan.valid && approve) return { ...base, state: 'needs_you', notes, says: 'The plan is ready. Read it, then approve it to start the build.', primary: { kind: 'action', label: 'Approve plan', action: 'approve' }, secondary: { kind: 'plan', label: 'Read the plan' } }
       const unanswered = plan.unanswered ?? (plan.open_decisions ?? []).filter((d) => !d.answer).map((d) => d.id)
+      // The plan changed after the plan review asked for changes: going through its findings, then sending it again.
+      const walk = !unanswered.length ? planReviewWalk(plan) : null
+      const send: NextAct = { kind: 'action', label: 'Send plan for review', action: 'approve' }
+      if (walk?.state === 'going')
+        return { ...base, state: 'needs_you', notes, planReview: walk, says: `${walk.settled} of ${plural(walk.findings.length, 'finding')} from the plan review settled. Go on in the chat.`,
+          primary: { kind: 'tab', label: 'Go on in the chat', tab: 'conversation' }, secondary: send }
+      if (walk?.state === 'settled')
+        return { ...base, state: 'needs_you', notes, planReview: walk, says: 'Every finding from the plan review is settled. Send the plan for review again.',
+          primary: send, secondary: { kind: 'plan', label: 'Read the plan' } }
       if (plan.valid && (plan.ready || !unanswered.length)) return { ...base, state: 'needs_you', notes, says: 'Every question is answered. The plan review checks the plan before you approve it.', primary: { kind: 'action', label: 'Send plan for review', action: 'approve' }, secondary: { kind: 'plan', label: 'Read the plan' } }
       return { ...base, state: 'needs_you', notes, says: 'Flow is writing the plan with you. Answer in the chat.', primary: { kind: 'tab', label: 'Open the chat', tab: 'conversation' } }
     }

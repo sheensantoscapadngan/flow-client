@@ -9,7 +9,9 @@ evidence like the others. A check added to a scenario (T2+1, T2+2, ...: its scen
 whenever that scenario runs.
 
 The file: {"scenarios": [{id, name, via, steps, checks: [{what}], proves, decisions, asked, status, added_by,
-created, kept?}], "checks": [{id, of, what, asked, status, created, kept?}]}; status is "draft" until kept.
+created, kept?}], "checks": [{id, of, what, asked, status, added_by?, created, kept?}]}; status is "draft" until kept.
+The same file holds the tests and checks Flow writes itself to show a behaviour working (bin/flow show_scenarios):
+those are kept with `added_by` "flow" (added_by() also knows an older one by its words), the person's "you".
 """
 import json
 import os
@@ -357,14 +359,33 @@ def store_draft(task_dir, drafted, given, check_of=None, correct=None):
     return item
 
 
-def keep(task_dir, case_id):
+def keep(task_dir, case_id, by=None):
+    """Keeps a drafted case. `by` is who added it: "flow" for a test Flow wrote itself to show a behaviour working
+    (bin/flow show_scenarios); left out, it stays as drafted (the person's words: "you")."""
     data = load(task_dir)
     item = find(data, case_id)
     if not item:
         raise ScenarioError("there is no added case %s on this card" % case_id)
     item.update({"status": "kept", "kept": now()})
+    if by:
+        item["added_by"] = by
     save(task_dir, data)
     return item
+
+
+# The words Flow drafts a test from when it shows a behaviour working (bin/flow show_scenarios): a case kept before
+# `added_by` said "flow" is Flow's when it was asked in these words, which a person would not type.
+FLOW_ASKED = re.compile(r"^Show in the running app\b")
+
+
+def added_by(item):
+    """Who added a case: "flow" (a test Flow wrote itself to show a behaviour working) or "you" (the person's words).
+    An older Flow test kept as "you" is Flow's when its words are the ones Flow writes (FLOW_ASKED)."""
+    if not isinstance(item, dict):
+        return "you"
+    if item.get("added_by") == "flow" or FLOW_ASKED.match(str(item.get("asked") or "")):
+        return "flow"
+    return "you"
 
 
 def remove(task_dir, case_id):
@@ -412,12 +433,13 @@ def prompt_lines(task_dir, only=None, suite=False):
 
 
 def view(task_dir):
-    """The added cases as status shows them: drafts and kept ones, newest last."""
+    """The added cases as status shows them: drafts and kept ones, newest last, each with who added it (`added_by`,
+    "you" or "flow")."""
     data = load(task_dir)
     shown = ("id", "name", "via", "steps", "checks", "proves", "decisions", "asked", "status", "created", "kept",
              "corrections", "of", "what")
-    return {key: [{k: x[k] for k in shown if x.get(k) not in (None, "", [])} for x in data[key]]
-            for key in ("scenarios", "checks")}
+    return {key: [dict({k: x[k] for k in shown if x.get(k) not in (None, "", [])}, added_by=added_by(x))
+                  for x in data[key]] for key in ("scenarios", "checks")}
 
 
 def counted(path, expected, since=None):

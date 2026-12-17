@@ -15,6 +15,7 @@ import { active, toWorking } from '../../../../shared/progress'
 import {
   cannotRun,
   drafts,
+  addedLabel,
   failedIds,
   mockLine,
   msLabel,
@@ -309,7 +310,8 @@ function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, che
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none focus-visible:underline">
           <span className="min-w-0">
             <span className="text-[13px]"><RowText text={r.name} /></span>
-            {r.added && <span className="ml-2 rounded-full bg-surface-2 px-1.5 py-0.5 align-[1px] text-[11px] text-muted" data-testid="test-added">Added by you</span>}
+            {r.addedBy && <span className="ml-2 rounded-full bg-surface-2 px-1.5 py-0.5 align-[1px] text-[11px] text-muted" data-testid="test-added"
+              data-by={r.addedBy}>{addedLabel(r.addedBy)}</span>}
             <span className={cn('block truncate text-[12px] text-muted', r.result === 'fail' && 'text-failed')} data-testid="test-result">
               {state}{why ? `: ${why}` : ''}{!r.fresh && r.result !== 'running' ? ' · out of date' : ''}
             </span>
@@ -439,7 +441,7 @@ export function CheckLine({ c }: { c: TestRow['checks'][number] }) {
       <span className="mt-[3px]"><Mark result={c.result} small /></span>
       <span className="min-w-0 flex-1">
         <RowText text={c.what} />
-        {c.added && <span className="ml-1.5 text-[11px] text-faint">added by you</span>}
+        {c.added && <span className="ml-1.5 text-[11px] text-faint">{c.flow ? 'added by Flow' : 'added by you'}</span>}
         {c.actual && c.result !== 'pass' && <span className="block text-[12px] text-muted">Saw: <RowText text={c.actual} /></span>}
       </span>
       <span className={cn('flex-none text-[12px] text-muted', c.result === 'fail' && 'text-failed')}>{RESULT_LABEL[c.result]}</span>

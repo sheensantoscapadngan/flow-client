@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cannotRun, drafts, failedIds, mockLine, msLabel, testedLine, testRows, testsLine } from '../../src/shared/tests'
+import { addedLabel, cannotRun, drafts, failedIds, mockLine, msLabel, testedLine, testRows, testsLine } from '../../src/shared/tests'
 import type { TaskStatus } from '../../src/shared/types'
 
 type TestView = NonNullable<TaskStatus['test']>
@@ -51,6 +51,26 @@ describe('testRows', () => {
     expect(rows.map((r) => [r.id, r.result])).toEqual([['T1', 'pass'], ['T2', 'pass'], ['H1', 'running'], ['H2', 'not-run']])
     expect(rows[2].why).toBeNull()
     expect(testRows(view({ running: { only: null, progress: {} } })).every((r) => r.result === 'running')).toBe(true)
+  })
+
+  it('a test Flow wrote itself to show a behaviour is Flow\'s, not the person\'s, and keeps its own words out', () => {
+    const flowView = view({
+      scenarios: [...view().scenarios, { id: 'H4', name: 'Search box, in the app', result: 'pass', added_by: 'flow', screenshots: [], video: null }],
+      added: {
+        scenarios: [...view().added!.scenarios,
+          { id: 'H4', status: 'kept', name: 'Search box, in the app', asked: 'Show in the running app that this works: the search box', added_by: 'flow' },
+          { id: 'H5', status: 'kept', name: 'Results page, in the app', added_by: 'flow' }],
+        checks: [...view().added!.checks, { id: 'T1+3', status: 'kept', of: 'T1', what: 'The heading names the search', added_by: 'flow' }]
+      }
+    })
+    const rows = testRows(flowView)
+    const by = Object.fromEntries(rows.map((r) => [r.id, r.addedBy]))
+    expect(by).toEqual({ T1: null, T2: null, H1: 'you', H4: 'flow', H2: 'you', H5: 'flow' })
+    expect(rows.find((r) => r.id === 'H4')!.asked).toBeNull()
+    expect(rows.find((r) => r.id === 'H1')!.asked).toBe('a name with an emoji should be accepted')
+    expect(rows[0].checks.find((c) => c.what === 'The heading names the search')).toMatchObject({ added: true, flow: true })
+    expect(addedLabel('flow')).toBe('Written by Flow')
+    expect(addedLabel('you')).toBe('Added by you')
   })
 
   it('no test view, no rows', () => {

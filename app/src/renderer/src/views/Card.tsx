@@ -2,10 +2,11 @@
 // and the Next panel, which says what is happening or what the person should do, with its one button. Then the tabs
 // that have something in them, for the detail.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { cardRefs, chatSession, DECISION_STOPS, planReviewLine, primaryAction, repoName, runs, secondaryAction, summarize, type Primary, type TabId, untestedNoStack } from '../../../shared/logic'
+import { chatSession, DECISION_STOPS, planReviewLine, primaryAction, repoName, runs, secondaryAction, summarize, type Primary, type TabId, untestedNoStack } from '../../../shared/logic'
 import type { DecisionChoice, TaskStatus } from '../../../shared/types'
 import { couldnt, offlineLine } from '../../../shared/errors'
 import { displayText } from '../../../shared/display'
+import { chatRefs } from '../../../shared/chatrefs'
 import { BUILD_STAGES, buildStage, nextView, steps, type NextAct, type NextNote } from '../../../shared/stages'
 import { endOffer } from '../../../shared/done'
 import { flow, useLastKnown, usePoll, usePrRefresh } from '../api'
@@ -13,7 +14,7 @@ import { Banner } from '../ui/feedback'
 import { Chat, sendTurn, type Pending } from '../components/Chat'
 import { ChatStrip, useCardChats } from '../components/CardChats'
 import { cardChatEmpty, chatSession as chatSessionOf, MAIN_CHAT } from '../../../shared/chats'
-import { Activity, Changes, Findings, hasTests, PlanPanel, type ActivityLinks } from '../components/panels'
+import { Activity, Changes, Findings, hasTests, PlanPanel, PlanReviewOnCard, type ActivityLinks } from '../components/panels'
 import { openStackSetup, SetupLeft, useStackSetupUnderway } from '../components/StackSetup'
 import { BrowserPane, BrowserSplit, useAppState, usePaneLayout } from '../components/BrowserPane'
 import { offerToComposer } from '../composer'
@@ -318,7 +319,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       if (pane.layout === 'closed') pane.cycle()
     } else if (p.kind === 'tab') {
       pick(p.tab)
-      if (p.message) setPending({ message: p.message, nonce: nonce++, send: false })
+      // Go through them sends its message at once; other buttons only put theirs in the box.
+      if (p.message) setPending({ message: p.message, nonce: nonce++, send: Boolean(p.send) })
     }
   }
 
@@ -381,7 +383,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const ended = cardEnded(s)
   // Findings the run has not checked yet are not counted: Decisions shows them once they are (shared/rungate.ts).
   const blocking = runGate(s, 'build', 'findings').state === 'open' ? s.findings?.blocking?.length ?? 0 : 0
-  const refs = cardRefs(s)
+  // The ids a reply may still name, shown by their names (shared/chatrefs.ts).
+  const refs = chatRefs(s, record)
   // The change's name in full: the heading wraps, and the top bar cuts it only when it runs out of room.
   const title = s.task?.title?.trim() || name
   // One chat (design.md section 25): it sends to the plan's conversation while the plan is open, the discussion after.
@@ -540,11 +543,14 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
 
       {ended ? <CardEnd s={s} stale={stale} onChanged={refresh} toast={toast} /> : replanning && next.state !== 'running' ? (
         <ReplanBanner view={next} onAct={onAct} onReadPlan={() => setReadPlan(true)} disabled={stale || acting || chatting} compact={chat}
-          busy={starting && [next.primary, next.secondary].some((a) => a && actKey(a) === starting) ? starting : null} />
+          busy={starting && [next.primary, next.secondary].some((a) => a && actKey(a) === starting) ? starting : null}
+          extra={next.planReview ? <PlanReviewOnCard key={String(chat)} walk={next.planReview} folded={chat} /> : null} />
       ) : (
         <NextPanel view={shown} onAct={onAct} onNote={onNote} disabled={stale || acting || chatting} compact={chat}
           busy={starting === 'stop' ? 'stop' : starting && next.primary && actKey(next.primary) === starting ? starting : null}
-          extra={failed && details ? <FailedReviews task={name} reviews={failed} /> : signingIn && next.state === 'stopped' ? (
+          // The plan review's findings under its sentence when it asks for changes (shared/planreview.ts).
+          extra={next.planReview ? <PlanReviewOnCard key={String(chat)} walk={next.planReview} folded={chat} />
+            : failed && details ? <FailedReviews task={name} reviews={failed} /> : signingIn && next.state === 'stopped' ? (
             // Signed in: the step that was refused runs again by itself.
             <SignInAgain tool={signingIn} onDone={() => (setSigningIn(null), next.secondary?.kind === 'action' && go(next.secondary))} />
           ) : s.stack_setup?.left.length && s.phase !== 'finished' ? <SetupLeft left={s.stack_setup.left} />

@@ -2,7 +2,8 @@
 // line - its name, Passed / Failed / Couldn't be tested and why, when it ran - opening to its steps, its checks each
 // with a result, its video and screenshots, the requests it made to mocks, its timings, and what it proves. The cases
 // the person added in plain words (status test.added, lib/flowscenarios.py) sit among them, marked "Added by you",
-// and a case not run yet says so. Activity's line for a pass ("Tested 8 cases: 7 passed, 1 couldn't be tested")
+// and the tests Flow wrote itself to show a behaviour working, kept in the same file, "Written by Flow" (`added_by`);
+// a case not run yet says so. Activity's line for a pass ("Tested 8 cases: 7 passed, 1 couldn't be tested")
 // comes from here too.
 import type { Scenario, TaskStatus } from './types'
 
@@ -37,6 +38,9 @@ export interface AddedCase {
   kept?: string
   of?: string
   what?: string
+  /** Who added it: the person ("you"), or Flow writing a test itself to show a behaviour working ("flow"). An older
+   * Flow leaves it out: the person's. */
+  added_by?: 'you' | 'flow'
 }
 
 export interface AddedCases {
@@ -89,13 +93,17 @@ export interface TestRow {
   ranAt: string | null
   /** False once the code it ran on changed. */
   fresh: boolean
+  /** Kept on the card in scenarios.added.json (the person can take it off): theirs, or one Flow wrote itself. */
   added: boolean
-  /** The person's words it was drafted from. */
+  /** Who added it ("you", or "flow" for a test Flow wrote itself to show a behaviour working); null for the pass's own. */
+  addedBy: 'you' | 'flow' | null
+  /** The person's words it was drafted from (none for Flow's own). */
   asked: string | null
   via: string | null
   did: string | null
   steps: { text: string; ms: number | null }[]
-  checks: { what: string; result: TestResult; actual: string | null; added: boolean }[]
+  /** `flow`: a check Flow added itself to show a behaviour on this test. */
+  checks: { what: string; result: TestResult; actual: string | null; added: boolean; flow?: boolean }[]
   mocks: ScenarioMock[]
   shots: string[]
   video: string | null
@@ -116,14 +124,16 @@ export function testRows(test: TestView | null | undefined): TestRow[] {
   if (!test) return []
   const added = test.added ?? { scenarios: [], checks: [] }
   const kept = added.scenarios.filter((c) => c.status === 'kept')
-  const mine = new Set(added.scenarios.map((c) => c.id))
   const run = test.running ?? null
-  const rows = (test.scenarios ?? []).map((sc) => fromScenario(sc, mine.has(sc.id) || sc.added_by === 'you', added.scenarios.find((c) => c.id === sc.id)))
+  const rows = (test.scenarios ?? []).map((sc) => {
+    const own = added.scenarios.find((c) => c.id === sc.id)
+    return fromScenario(sc, own ? addedBy(own) : sc.added_by === 'flow' ? 'flow' : sc.added_by === 'you' ? 'you' : null, own)
+  })
   for (const c of kept) if (!rows.some((r) => r.id === c.id)) rows.push(fromAdded(c))
   for (const r of rows) {
     // The checks the person added to it and kept, not yet reported with it.
     for (const c of added.checks.filter((x) => x.status === 'kept' && x.of === r.id))
-      if (!r.checks.some((x) => x.what.toLowerCase() === (c.what ?? '').toLowerCase())) r.checks.push({ what: c.what ?? '', result: 'not-run', actual: null, added: true })
+      if (!r.checks.some((x) => x.what.toLowerCase() === (c.what ?? '').toLowerCase())) r.checks.push({ what: c.what ?? '', result: 'not-run', actual: null, added: true, ...(addedBy(c) === 'flow' ? { flow: true } : {}) })
     if (run && (!run.only || run.only.includes(r.id))) {
       const so = run.progress[r.id]
       r.result = so ? asResult(so) : 'running'
@@ -133,7 +143,13 @@ export function testRows(test: TestView | null | undefined): TestRow[] {
   return rows
 }
 
-function fromScenario(sc: Scenario, added: boolean, own?: AddedCase): TestRow {
+/** Who added a case: Flow, when the engine says so; else the person (an older Flow said nothing). */
+export const addedBy = (c: AddedCase): 'you' | 'flow' => (c.added_by === 'flow' ? 'flow' : 'you')
+
+/** The chip on a test someone added: "Added by you", or "Written by Flow" on a test Flow wrote itself. */
+export const addedLabel = (by: 'you' | 'flow'): string => (by === 'flow' ? 'Written by Flow' : 'Added by you')
+
+function fromScenario(sc: Scenario, by: 'you' | 'flow' | null, own?: AddedCase): TestRow {
   const result = asResult(sc.result)
   const steps = (sc.steps ?? []).map((s) => ({ text: s.name, ms: typeof s.ms === 'number' ? s.ms : null }))
   const checks = (sc.checks ?? []).filter((c) => c && c.what).map((c) => ({ what: c.what, result: asResult(c.result), actual: c.actual ?? null, added: false }))
@@ -144,8 +160,10 @@ function fromScenario(sc: Scenario, added: boolean, own?: AddedCase): TestRow {
     why: result === 'fail' || result === 'untestable' || result === 'needs-you' ? sc.note || sc.actual || null : null,
     ranAt: sc.ran_at ?? null,
     fresh: sc.fresh !== false,
-    added,
-    asked: own?.asked ?? null,
+    added: by !== null,
+    addedBy: by,
+    // Flow's own test was asked in Flow's words, not the person's.
+    asked: by === 'flow' ? null : own?.asked ?? null,
     via: sc.via ?? null,
     did: sc.did ?? null,
     // A scenario with no steps of its own says what was done in one.
@@ -163,7 +181,8 @@ function fromScenario(sc: Scenario, added: boolean, own?: AddedCase): TestRow {
 
 function fromAdded(c: AddedCase): TestRow {
   return {
-    id: c.id, name: c.name ?? c.id, result: 'not-run', why: null, ranAt: null, fresh: true, added: true, asked: c.asked ?? null,
+    id: c.id, name: c.name ?? c.id, result: 'not-run', why: null, ranAt: null, fresh: true, added: true, addedBy: addedBy(c),
+    asked: addedBy(c) === 'flow' ? null : c.asked ?? null,
     via: c.via ?? null, did: null, steps: (c.steps ?? []).map((text) => ({ text, ms: null })),
     checks: (c.checks ?? []).map((x) => ({ what: x.what, result: 'not-run' as const, actual: null, added: true })),
     mocks: [], shots: [], video: null, proves: c.proves ?? [], decisions: c.decisions ?? []

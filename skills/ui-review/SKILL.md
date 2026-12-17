@@ -19,6 +19,9 @@ anything anywhere, and do not draft review comments.
   path relative to a folder you mentioned earlier. The user clicks them.
 - **Never open files for the user** (no `open`, no Preview). Give the path; they click it.
 - No filler, no praise, no recaps, no tables in chat. Never use em dashes.
+- **No ids.** Never name a criterion's (`A1`), a decision's (`Q1`), a scenario's (`T1`) or a
+  finding's (`SEC-1`) id to the user: name the thing in plain words (flow's `skills/writing-rules.md`,
+  "Ids stay in Flow's files").
 
 ## Inputs
 

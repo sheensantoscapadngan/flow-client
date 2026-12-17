@@ -18,6 +18,8 @@ define every file and setting.
   theirs to do: give the exact command for them to run on this machine, such as `gh auth login`, and wait.
   Never run it, and never paste or write a token for them.
 - **Stay on this machine.** Never run `flow sync push`, and never reach another machine's folder.
+- **No ids.** Name a card's test, decision or finding by what it is, never by Flow's id for it (`T1`, `Q1`,
+  `SEC-1`): the app shows none of them (flow's `skills/writing-rules.md`, "Ids stay in Flow's files").
 - **Never print a secret.** Check that a login file, env file or token exists and has the right shape (keys,
   permissions) without showing its values, in chat or in any file you write.
 - **Ask before anything destructive**: deleting a stack's data or baseline (`flow stack purge`, `baseline

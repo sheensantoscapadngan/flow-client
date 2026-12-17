@@ -62,6 +62,9 @@ lock = task / (".lock-doc" if sys.argv[1] == "doc" else ".lock")
 lock.write_text("%d %s" % (os.getpid(), sys.argv[1]))
 with open(os.path.join(os.environ["STUB_RAN"], os.environ["FLOW_APP_TASK"]), "a") as f:
     f.write(" ".join(sys.argv[1:]) + "\\n")
+if os.environ.get("FLOW_AUTO_SHOW"):
+    with open(os.path.join(os.environ["STUB_RAN"], os.environ["FLOW_APP_TASK"] + ".auto"), "a") as f:
+        f.write("1\\n")
 time.sleep(float(os.environ.get("STUB_SECONDS", "1")))
 lock.unlink()
 """)
@@ -438,9 +441,162 @@ def show_api_test():
         wait_gone(d)
 
 
+def show_bounds_unit_test():
+    print("== Flow's own run is bounded: a cap, Stop remembered, and what its run left is part of its try")
+    last = flowautodoc.parse_time("2026-12-01T10:00:00")
+    codex = {"id": "codex:feel", "kind": "codex", "fresh": True, "result": "holds"}
+    many = show_status(record={"behaviours": [behaviour("FC%d" % n, ["codex:feel"], "proven") for n in range(1, 13)],
+                               "evidence": [codex]})
+    few = show_status()
+    decide = lambda st, now, tried=None, at=last: flowautoshow.decide(st, [], at, 1800, now, tried)  # noqa: E731
+    check([flowautoshow.minutes(n) for n in (1, 8, 12, 36)] == [2, 12, 20, 55],
+          "about how long: a minute and a half a row, rounded up to five past a quarter of an hour")
+    v = decide(many, last + 1800)
+    check(v["state"] == "offer" and len(v["behaviours"]) == 12 and v["minutes"] == 20 and flowautoshow.CAP == 8,
+          "more than eight rows: offered on the card with about how long it takes, never started by itself")
+    check(decide(many, last + 60)["state"] == "offer", "offered at once: nothing to wait out for a click")
+    offered = {"change": last, "at": last + 1800, "pid": None, "behaviours": v["behaviours"], "offered": True}
+    check(decide(few, last + 9999, offered)["state"] == "offer",
+          "once offered for this code, what is left after the person's run is not started by itself either")
+    check(decide(few, last + 9999, dict(offered, change=last - 1))["state"] == "due", "a new change: Flow's turn again")
+    stopped = {"change": last, "at": last + 1800, "pid": 9, "behaviours": ["FC1"], "stopped": last + 1900}
+    check(decide(few, last + 9999, stopped)["state"] == "stopped", "stopped: not again for this code, and the card says so")
+    ran_on = {"change": last - 100, "at": last - 50, "pid": 9, "behaviours": ["FC1"], "stopped": last + 5,
+              "ended": last + 5}
+    check(decide(few, last + 9999, ran_on)["state"] == "stopped",
+          "what the run left in the worktrees before it was stopped is part of its try, not a new change")
+    check(decide(few, last + 9999, dict(ran_on, ended=last - 1))["state"] == "due", "a change after it ended is new")
+    d = TMP / "bounds"
+    d.mkdir()
+    log = d / "app-test.log"
+    log.write_text("x\n")
+    os.utime(str(log), (last + 42, last + 42))
+    flowautoshow.save_tried(d, last, 4242, ["FC1"], now=last, log=log)
+    check(not flowautoshow.mark_stopped(d, 99) and "stopped" not in flowautoshow.load_tried(d),
+          "Stop marks only the try's own run")
+    check(flowautoshow.mark_ended(d, flowautoshow.load_tried(d), alive=lambda p: False)["ended"] == last + 42
+          and flowautoshow.load_tried(d)["ended"] == last + 42, "a run that ended unseen ended at its log's last write")
+    flowautoshow.save_tried(d, last, 4242, ["FC1"], now=last, log=log)
+    check(flowautoshow.mark_stopped(d, 4242, now=last + 7)
+          and flowautoshow.mark_ended(d, flowautoshow.load_tried(d))["ended"] == last + 7,
+          "a stopped run ended when it was stopped")
+    check(flowautoshow.setting({}) and flowautoshow.setting({"auto_show": True})
+          and not flowautoshow.setting({"auto_show": False}), "on unless turned off")
+    # A row the run's plan found is not about the running app is neither counted nor taken while its words hold.
+    import flowshowplan
+    rows = {b["id"]: b for b in many["record"]["behaviours"]}
+    (d / flowshowplan.FILE).write_text(json.dumps({"rows": {
+        "FC%d" % n: {"key": flowshowplan.row_key(rows["FC%d" % n]), "entry": {"how": "skip", "why": "a helper"}}
+        for n in range(1, 6)}}))
+    skipped = flowautoshow.not_in_app(d, many)
+    v = flowautoshow.decide(many, [], last, 1800, last + 1800, None, skipped=skipped)
+    check(skipped == frozenset("FC%d" % n for n in range(1, 6)) and v["state"] == "due" and len(v["behaviours"]) == 7,
+          "rows found not to be about the running app leave the count: seven left, under the cap, so it starts (%r)"
+          % (v and v["state"]))
+    reworded = dict(many, record=dict(many["record"], behaviours=[dict(b, statement="Now about the page") if b["id"] == "FC1"
+                                                                    else b for b in many["record"]["behaviours"]]))
+    check("FC1" not in flowautoshow.not_in_app(d, reworded), "a row whose words changed is taken again")
+
+
+def review_pair(name):
+    """A PR's review card and its follow-up card for the author's new commits (`review-<branch>-since-<sha>`), sharing
+    one worktree, as `flow review --since` makes them."""
+    built, wt = task(name)
+    shutil.rmtree(str(built))
+    sha = git("rev-parse", "HEAD", cwd=wt)
+    main, since = WORK / ("review-" + name), WORK / ("review-%s-since-%s" % (name, sha))
+    for d, review in ((main, {}), (since, {"since": sha})):
+        d.mkdir()
+        (d / "state.json").write_text(json.dumps({"kind": "review", "worktree": str(wt), "branch": name,
+                                                  "stages": {}, "review": review}))
+    return main, since
+
+
+def show_pr_api_test():
+    print("== one try per PR: a follow-up card and its PR's card share it, Stop sticks, the setting and the cap hold")
+    main, since = review_pair("shop-search")
+    review = lambda d, **over: show_status(d.name, kind="review", **over)  # noqa: E731
+    try:
+        os.environ["FLOW_DOC_SETTLE_SECONDS"] = "0"
+        API.env["STUB_SECONDS"] = "60"
+        check(API.test_home(since.name, since) == (main.name, main) and API.test_home(main.name, main) == (main.name, main),
+              "a follow-up card's tests run in its PR's review folder")
+        v = API.show_later(since.name, since, review(since))
+        check(v["state"] == "capturing" and ran(main.name, 1) == ["test --show FC1,FC3,S2,FC2"] and not ran(since.name)
+              and (RAN / (main.name + ".auto")).exists(),
+              "started from the follow-up card, the run is the PR's review's: its lock and events are there")
+        check(flowautoshow.load_tried(main)["behaviours"] == ["FC1", "FC3", "S2", "FC2"]
+              and flowautoshow.load_tried(since) is None, "the try is kept with the run, in the PR's review folder")
+        API._cache.clear()
+        v = API.show_later(main.name, main, review(main))
+        check(v["state"] == "capturing" and len(ran(main.name)) == 1, "the PR's own card sees the same try: no second run")
+        r = API.stop(since.name)
+        check(r["result"] == "stopped" and r["stopped"] == ["test"] and wait_gone(main)
+              and flowautoshow.load_tried(main).get("stopped"), "Stop on the follow-up card stops it, and is kept")
+        time.sleep(0.2)
+        for d in (since, main):
+            API._cache.clear()
+            v = API.show_later(d.name, d, review(d))
+            check(v["state"] == "stopped" and len(ran(main.name)) == 1,
+                  "after Stop, %s does not start it again for this code" % ("the follow-up card" if d == since
+                                                                             else "the PR's card"))
+        # A new change: Flow's turn again, unless it is turned off.
+        flowautoshow.save_tried(main, 1.0, None, [])
+        API._cache.clear()
+        API.settings = lambda: {"auto_show": False}
+        check(API.show_later(main.name, main, review(main)) is None and len(ran(main.name)) == 1,
+              "turned off in Settings: never starts")
+        API.settings = dict
+        codex = {"id": "codex:feel", "kind": "codex", "fresh": True, "result": "holds"}
+        many = {"behaviours": [behaviour("FC%d" % n, ["codex:feel"], "proven") for n in range(1, 13)],
+                "evidence": [codex]}
+        API._cache.clear()
+        v = API.show_later(since.name, since, review(since, record=many))
+        check(v["state"] == "offer" and v["minutes"] == 20 and len(ran(main.name)) == 1
+              and flowautoshow.load_tried(main).get("offered"), "twelve rows: offered on the card, not started")
+        API._cache.clear()
+        v = API.show_later(main.name, main, review(main))
+        check(v["state"] == "offer" and len(ran(main.name)) == 1,
+              "what is left after the person's run is still theirs to start for this code")
+    finally:
+        API.settings = dict
+        API.env["STUB_SECONDS"] = "1.5"
+        os.environ.pop("FLOW_DOC_SETTLE_SECONDS", None)
+        for d in (main, since):
+            for h in API.lock_holders(d):
+                try:
+                    os.kill(h["pid"], 9)
+                except OSError:
+                    pass
+
+
+def testing_setting_test():
+    print("== Settings: whether Flow shows rows working by itself, beside setting up blocked tests")
+    config = TMP / "config-testing"
+    config.mkdir()
+    api = flowapi.Api([sys.executable, str(STUB)], WORK, "token", "test", config_dir=config,
+                      settings=lambda: json.loads((config / "machine.json").read_text())
+                      if (config / "machine.json").exists() else {})
+    check(api.testing() == {"auto_setup": True, "auto_show": True}, "both on unless turned off")
+    check(api.testing({"auto_show": False}) == {"auto_setup": True, "auto_show": False}
+          and json.loads((config / "machine.json").read_text()) == {"auto_show": False},
+          "turned off for this machine, kept in machine.json")
+    check(api.testing({"auto_setup": False, "auto_show": True}) == {"auto_setup": False, "auto_show": True},
+          "both at once")
+    for bad in ({}, {"auto_show": "no"}, {"other": True}):
+        try:
+            api.testing(bad)
+            check(False, "refused: %r" % (bad,))
+        except flowapi.ApiError as e:
+            check(e.code == 400, "refused: %r" % (bad,))
+
+
 try:
     show_unit_test()
+    show_bounds_unit_test()
     show_api_test()
+    show_pr_api_test()
+    testing_setting_test()
     targets_test()
     self_step_test()
     eligible_test()

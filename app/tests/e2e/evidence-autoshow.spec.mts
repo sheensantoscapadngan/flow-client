@@ -94,4 +94,10 @@ test('Flow captures every row only found in the code by itself, a test per scree
   await expect(fc1.getByTestId('evidence-also-name')).toHaveText('Note list, in the app')
   await row('S1').scrollIntoViewIfNeeded()
   await shoot('evidence-auto-captured')
+  // The tests it wrote are Flow's, not the person's.
+  await page.getByTestId('evidence-by-test').click()
+  const written = page.locator('[data-testid=test-row]').filter({ hasText: 'Note list, in the app' }).getByTestId('test-added')
+  await expect(written).toHaveText('Written by Flow')
+  await expect(page.locator('[data-testid=test-added][data-by=you]')).toHaveCount(0)
+  await page.getByTestId('evidence-by-behaviour').click()
 })

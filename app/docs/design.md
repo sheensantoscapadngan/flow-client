@@ -71,7 +71,8 @@ A read-only snapshot computed by flow (never starts an agent), one JSON object:
 - `needs_you`: the current stops as `{code, title, detail, action}` (action is what the app offers:
   `answer_decisions`, `discuss`, `revise_plan`, `test_handoff`, ...).
 - `plan`: title, open decisions `{id, question, recommended, answer}`, scenarios, the plan review
-  `{verdict, round, findings[]}`, and responses `{id, outcome: changed|kept, text}`.
+  `{verdict, last_verdict, round, current, findings[]}`, and responses `{id, outcome: changed|kept, text, round?}`
+  (`round`: the review round the answer is to, which the card counts settled findings by, section 24).
 - `run`: deviations, gate verdict and retries, the loop's history and ledger, rework alarm.
 - `findings`: `open_findings()` with key, severity, kind, likelihood, impact, title, problem, fix,
   trigger, file, line, source review; plus `blocking` keys.
@@ -557,6 +558,20 @@ design language is the common shadcn/Tailwind one.
   output", so the writers' one revision pass fixes them; the walkthrough's Codex check reports such a line as wrong.
   A row's label (the record's `where`, or a short "<label>: " lead-in an older record has) shows as a small muted tag
   before the sentence, in What it does, its facets, the rows around it and Evidence (`shared/rowlabel.ts`).
+  **A row's title says what changes** (2026-12-17, the rules' "Titles that say what changes"): rows are read
+  collapsed, so a title says who, what changes for them and what they notice ("If you set a long sync interval like
+  6 hours, the app now also syncs when an order is due, not hours later"), never only who ("Someone who picks their
+  own sync interval"). A case for existing users carries its title as its own `statement` in the walkthrough's
+  block, apart from its `situation` (who); its before and after explain a setting the first time, say what the
+  person notices rather than what the code schedules or calls, and say why an example value shows the difference.
+  The record keeps both (`statement`, the title; `situation`, who, shown under Affects). A row from a walkthrough
+  before titles, and a record kept before (no `situation`), are titled "<who>: <what they get now>" by
+  `lib/flowrecord.py existing_title` and `shared/record.ts existingTitle`, so they too say what changes; a short who
+  reads as the row's tag. The writing check flags a `statement` that names only who (`label`), a case for existing
+  users with no title or one that says nothing changes, and such a case's before or after about what the code
+  schedules or calls (`context`); the flags ride along with the part's one revision pass, and the walkthrough's
+  Codex check reports such lines as wrong. A skill change rewrites the parts it is about on the next `flow doc`
+  (`doc_skill_sig`), so a card's open walkthrough gets the titles then.
 - **Motion:** 120–160ms ease-out on hover, expand and panel changes; skeletons, not "Loading…" text; no layout
   jumps when data arrives.
 - **No hover-only controls.** Every icon, row action, copy button and mark is always
@@ -652,6 +667,18 @@ normalised message model), so a Codex thread can use it later; no Codex chat in 
   longer shown.
 - **Flow touches:** "Plan updated" chip opening the plan; finding keys, decision IDs and scenario IDs in the
   text become links to their panels; the end-session action is **Done**.
+- **No ids in a reply.** Flow never names its own ids to the person (A4, Q2, T1, PLAN-3, SEC-2): every conversation's
+  opening carries one rule, bin/flow `NO_IDS` (the plan from the app and the terminal, the discussion, the card's
+  other chats, repository chats, every thread, Repair, stack set-up, triage, the walk, UI review, addressing
+  comments), and the skills that talk to the person point at the writing rules' "Ids stay in Flow's files". The same
+  rule says when something happened as how long ago, never a clock time from the machine Flow runs on. When a reply
+  still names an id the card knows, the chat shows the thing's name there (shared/chatrefs.ts `chatRefs`, shared/chat.ts
+  `linkIds`): a behaviour's short name, a question's, a scenario's, a plan review finding's or a finding's first
+  words, the whole of it in the tooltip, in the reply's own font with the same dotted underline (`.flow-ref-name`).
+  The id stays only in the link (`data-ref`), and a click opens its panel as before. A finding key's `@version` goes
+  with it. A thread on the card, which is given no ids, takes the card's record's and opens them in the card's views
+  (record/store.ts `usePublished`). An id the card does not know, a code span, a code block and the person's own
+  messages stay as written.
 - **One component** for plan, discuss, finding threads and review threads.
 - **Tests:** adapter unit tests over recorded stream-json (text, thinking, tool use and results, errors,
   stop); e2e: paste an image → chip → sent → thumbnail in the transcript and the engine received an image
@@ -678,6 +705,20 @@ all machines into one Build board and one Review board; each card shows a small 
 live pane go through the same forwards. A laptop that sleeps loses nothing: runs keep going on the machine,
 and the app catches up from `events.jsonl` with its cursor. Machines are added in the app (what
 `flow machine add` does), and listed on a **Machines** page grown from This Mac.
+
+**Times from another machine show in the person's own time zone.** The engine writes its times in its own clock's
+local time with no zone (`2026-12-17T13:52:18`), which is right on This Mac and hours off from a machine whose clock
+is in another zone (a server on UTC, the person on UTC+8: a reply at 9:52 PM showed as 1:52 PM). So the app learns
+each machine's zone over the SSH connection, once per connection (`date +%z`, and the zone's name from `TZ`,
+`/etc/localtime` or `/etc/timezone` when it names one that agrees, so a time from before a daylight-saving change
+gets the offset it had then), and the machine's source (`machineSource`, `src/main/machinetime.ts`) gives every naive
+time in its answers, and in every line it streams, that machine's offset (`2026-12-17T13:52:18+00:00`). Only a value
+that is exactly a date and time to the second (with an optional fraction) and no zone changes; a time with a zone, a
+date alone, free text and This Mac's own answers stay as they are. It works with every engine there, nothing on the
+machine changes, and the engine keeps writing (and comparing) its times as before. A machine whose zone can't be
+learned shows its times as they come, as before. A message the person sends shows at once with this Mac's clock, and
+after a reload the transcript's time for it, now in the same zone, agrees. Lists that mix machines (the boards, Done,
+the Record) order by the moment, not by the text of the time.
 
 **Choosing a machine ("Auto", the default).**
 - Each machine reports `flow capacity --json`: slots in use and total per repo, free memory, load average, how
@@ -1287,7 +1328,8 @@ component, not as Markdown tables:
   with status codes, who can call it, and which role sees which field. Beside it sits the nearest existing
   sibling, with the differences highlighted. A changed contract shows before and after as a contract diff.
   That is behaviour, so it is allowed here.
-- **What changes for existing users:** situation, before, after.
+- **What changes for existing users:** situation, before, after; each row also has a title in the JSON block (its
+  `statement`: who, what changes for them, what they notice), which the Behaviour tab lists it by.
 - **Outputs:** emails, notifications, audit events and webhook payloads, as they will appear.
 
 **Reasoning with it, not just reading it.**
@@ -2058,8 +2100,9 @@ The person can always ask for evidence that a behaviour works.
   - "Out of date", "Fails" and "Not proven" keep their meaning.
 - **Show it working.** On a review, every row not shown working has a quiet "Show it working" link. On a build card,
   only rows checked in the code have it.
-  - Clicking it runs `flow test --show <ids>`. The engine reuses the behaviour's own in-app test, or drafts one
-    through draft-scenario, keeps it as H<n>, and runs only that on the card's stack with video.
+  - Clicking it runs `flow test --show <ids>`. The engine reuses the behaviour's own in-app test, or plans one through
+    draft-scenario (a test already there, a check on one, a reading of the file, or a new one kept as H<n>: "Fewer,
+    better tests" below), and runs only that on the card's stack with video.
   - Only that row says "Testing…". When Flow can't do it, the row says why in one line, with the fix (no app to run
     → set it up). Whether the app can run is the status's `slot` (`slot_view`), on a review's status as on a build's:
     a review's status left it out, so every review read as having no app and hid Show it working, the button for
@@ -2099,17 +2142,92 @@ The person can always ask for evidence that a behaviour works.
   code change. It follows auto-prove's rules: the same settle window, held while anything runs for the card, while
   the person's own Show it working or Test again waits in the queue, and while Flow's own test pass or new-commits
   check is due; one of Flow's own test runs per machine at a time (`_prove_pid`); and a try is kept with the change it
-  was for (`.show-auto.json`), so nothing loops. Status says `test.auto_show {state, behaviours}` (waiting, held,
-  capturing, tried). A card with no stack skips it; its rows still show their code and any screenshot.
-  - **Batched by screen.** `show_scenarios` drafts one test per screen (the record's `screen`): "Show in the running
-    app, on one screen (…), that each of these holds, with a screenshot of that screen: (1) …; (2) …", proving every
-    row on it. A row with no screen gets a test of its own.
+  was for (`.show-auto.json`), so nothing loops. Status says `test.auto_show {state, behaviours, minutes}` (waiting,
+  held, capturing, tried, stopped, offer). A card with no stack skips it; its rows still show their code and any
+  screenshot. Bounded (below): one try per PR, Stop remembered, at most eight rows unasked, and a switch in Settings.
+  - **Fewer, better tests: one pass plans the run** (lib/flowshowplan.py, 2026-12-17, after a review's automatic run
+    took 36 rows and drafted 36 new tests: the 23 tests Flow's own pass had run counted for none of them, the drafts
+    repeated those tests and each other, and a docs page's words got a UI test and a CLI test each). For the rows
+    with no in-app test of their own, `show_scenarios` asks one cheap pass (skills/draft-scenario, "Showing behaviours
+    working", on the drafting pass's model, Write-ups: `check-decision-scenario-show`; read-only tools) for all of
+    them at once, given every row (its words, screen and code refs) and every test the card has (what each did, saw
+    and checked). Each row gets one answer:
+    - `use` a test that is already there and already shows it: the row is linked to it. A test that passed on this
+      code with something to watch is not rerun ("already shown by T1"); otherwise it is rerun.
+    - `check` such a test with one more check: kept on that test like a person's "also check that …" (T1+1), and the
+      test reruns. The link counts once a run reported that check.
+    - `read` the file the row's words are in (a docs page, a message in the code, a log line): Flow looks for the
+      quoted words in that file in the worktree (whitespace and quote marks aside, never outside the worktrees) and,
+      when they are there, records its reading as the row's evidence (`read:N`, kind `read`: "docs/orders.md says
+      “…”"). It stays current while the file still says those words, whatever else changes. The app shows it as a
+      reading of the code ("Found in the code"); the automatic run never takes such a row again. Words not found
+      there get a test instead.
+    - `skip` a row that is not about the running app (a helper, a pattern, a refactor): no app test; its code
+      reading stands.
+    - `new` a test for the rows on one screen, page or flow: one per group, never two for one row, never one that
+      repeats a test already there; kept as H<n>, proving its rows first.
+    One pass for the run is what lets the drafts see each other and the tests already there; it used to be one draft
+    per screen, side by side, each blind to the others. Answers are kept in the task folder (`show-plan.json`): the
+    same question is never asked twice, a row's `read` or `skip` is reused while its words are the same, and the
+    links to tests already there live there too and are counted by the record (flowrecord `build_evidence`) while
+    the row's words and the test are the same.
+  - **Flow's own tests are linked at the source.** A review's test pass runs before any row has an id, so its report's
+    `proves` is empty there (the test skill says so). The walkthrough links them: journeys, screens, contracts,
+    existing-users rows, outputs and words as shown carry `scenarios` (skills/walkthrough-doc), as rules carry
+    `evidence.scenarios` and waits and states `scenario`; flowrecord reads all three. Before this, only rules, waits,
+    states and screenshots named their tests, so a journey or a page's words a test had shown counted as only read in
+    the code.
+  - **When the pass gives no answer** (it fails, or leaves a row out), `show_drafts` does what it did before, for those
+    rows: one test per screen (the record's `screen`), "Show in the running app, on one screen (…), that each of these
+    holds, with a screenshot of that screen: (1) …; (2) …", and the rows on no screen grouped by the file their words
+    come from (`by_screen`, their first `code` ref), so a docs page is one test, not one per sentence.
+  - A run where every row is already shown, read or not about the app runs nothing: "Nothing to run".
   - **On the page.** While it is due or running, each row it takes says "Flow is capturing this" with a spinner, in
     place of Show it working, and one line above the list counts them off: "Flow is capturing 9 behaviours in the
     app…", then "… in the app (3 of 9 done)". No Gather evidence button meanwhile. Once it ends, each row shows its screenshot and recording
     as any row shown working; rows on the same screen name that test under "Also shown by".
-  - Demo: `FLOW_APP_DEMO_AUTOSHOW=1` with `FLOW_APP_DEMO_SEARCH=1` (main/fixtures-showit.ts). Views:
-    docs/ux/evidence-capturing-*.png, docs/ux/evidence-auto-captured-*.png (evidence-autoshow.spec.mts).
+  - **Bounded, as anything Flow starts unasked** (2026-12-17, after a review and its follow-up card each started the
+    same 36-row run, about 40 minutes of drafting and testing nobody asked for, Stop on one did not stop the other
+    starting it again five minutes later, and the drafts showed as "Added by you"):
+    - **One try per PR.** A follow-up card for the author's new commits (`review-<branch>-since-<sha>`) shares the PR's
+      worktree, slot and tests: `flow test` run for it works in the PR's review folder (bin/flow cmd_test takes the
+      branch's review task; `flow status` for it reads that card too, since FLOW_APP_TASK names only a branch's own
+      build or review folder). The follow-up card's try note used to go in its own folder while the run, its lock and
+      its events went in the PR's, so neither card saw the other's try. Now the service keeps the try where the run
+      works (flowapi `test_home`), every card of the PR reads it, a test run for a follow-up card starts as the PR's
+      review's (`start`: its lock, log and events there, so Stop and status find it), and the follow-up card's Stop
+      stops a test run in that folder too. A follow-up whose PR has no review card here is not shown by itself.
+    - **Stop sticks.** Stop of Flow's own run (`Api.stop`, SIGINT, then SIGTERM to its group; bin/flow treats SIGTERM as
+      Ctrl+C) is kept as its try for the code as it is (`stopped`, then `ended`): the card says "You stopped Flow showing
+      these. It won't start again until the code changes." and offers Gather evidence. What the run left in the
+      worktrees up to when it ended (`ended`: the stop, else its log's last write) is part of the try, not a change.
+      The run's exit event (`command exit`, code 130) lands in the PR's review's events.jsonl. The agent stops with it:
+      a stopped wait keeps the agent among the command's children, so main's stop reaches it (bin/flow `wait_live`).
+    - **At most eight rows by itself** (`CAP`): each is a drafted test or check and a capture, about a minute and a
+      half each, so eight keep an unasked run to about ten minutes, on the scale of Flow's other unasked work (four
+      blocked tests a pass). More is offered, never started: "36 behaviours are only found in the code. Showing them
+      working in the app takes about 55 minutes, so Flow didn't start it without you." with **Show 36 behaviours
+      working** (`offer`, `minutes`; shared/showit.ts `offerLine`). The offer is kept as the try for that code, so
+      what is left after the person's run is not started by itself either.
+    - **A switch.** Settings, Testing: "Show behaviours working by itself" (`"auto_show": false` in machine.json, on by
+      default in config.defaults.json; GET/POST `/api/machine/testing` {auto_setup, auto_show}). Off, nothing starts and
+      the card has Gather evidence as before. Stop is the per-card control: it holds until the code changes.
+    - **Leaves the slot as it is.** The run is started with FLOW_AUTO_SHOW: its prompt says the person may be using
+      the slot, and the guard refuses `flow stack restart`, `reset`, `down`, `up` and `env set/unset` in it, so it
+      never recreates the shared slot's services; a row that needs the app changed is `untestable`, with why.
+    - **Cleans up what it starts.** Every test pass names a container it starts itself `flow-test-<card>-…`
+      (FLOW_TEST_CONTAINERS; the guard refuses another name, except a one-off `docker run --rm` in the foreground) and
+      may stop and remove exactly those; the pass removes them when it ends or is stopped (bin/flow
+      `remove_test_containers`), and Done removes any a pass cut short left (lib/flowdone.py).
+    - **Flow's tests are Flow's.** A test or check `flow test --show` writes and keeps is `added_by: "flow"` in
+      scenarios.added.json (flowscenarios `keep(by=)`; an older one is Flow's when its words are the ones Flow writes,
+      "Show in the running app…"), status says so, and By test marks it "Written by Flow" (a check, "added by Flow"),
+      without the "You asked" line; the person's stay "Added by you". The failure explainer no longer counts Flow's as
+      the person's.
+  - Demo: `FLOW_APP_DEMO_AUTOSHOW=1` with `FLOW_APP_DEMO_SEARCH=1` (main/fixtures-showit.ts); `=offer` makes its cap
+    small, so its rows are offered. Views: docs/ux/evidence-capturing-*.png, docs/ux/evidence-auto-captured-*.png
+    (evidence-autoshow.spec.mts); docs/ux/evidence-auto-offer-*.png, docs/ux/evidence-auto-offer-narrow-*.png,
+    docs/ux/evidence-auto-stopped-*.png, docs/ux/settings-auto-show-*.png (evidence-autoshow-bounds.spec.mts).
 - **Gather evidence for N behaviours.** One quiet button above the list, for when Flow does not capture by itself
   (no slot yet, a review whose code it may not run, or what is left after its try). It runs one pass over every row
   found in the code (and, on a review, not proven), with one line: "Writing a test for each of N behaviours…", then
@@ -2554,7 +2672,13 @@ the person. A done change has every step ticked.
 **The Next panel** is the first thing on the page, in one of four states the engine sets (`next.state` in
 `flow status --json`, section 1); an older engine's status gets the same rules in the app:
 - **running:** what Flow is doing, "Nothing needed from you.", how far along it is, and **Stop** (the only Stop on
-  the page).
+  the page). **Send plan for review** (and **Approve plan**) runs `flow approve`, which holds the card's lock like a
+  run: while it works the panel says "Reviewing the plan." with its steps, "Tidy the plan's wording" (the writing
+  pass on plan.md, when the plan needs one) then "Review the plan", and the time left, in place of the button, so a
+  second click cannot start it again; the engine refuses a second `flow approve` too ("another `flow approve` (pid
+  N) is running for this task"). Its Stop asks "Stop the plan review?"; stopped part-way, Try again sends it again.
+  Once approved it goes on to the run in the same process: approve's steps end, the run's start from "Build it", and
+  the panel says "Building." (docs/ux/progress-approve-*.png).
 - **needs you:** the stop in one sentence and the button that settles it (Approve plan, Decide, Answer, See what
   failed, Make the fixes…). A plan waiting for approval offers **Read the plan** beside **Approve plan** (⌘↵).
   **See the conflict** opens Decisions at the conflicting decision. A decision the built change doesn't follow
@@ -2570,6 +2694,27 @@ the person. A done change has every step ticked.
   `failed` when final checks ended on an error) says what stopped and why, with **Try again** and, when it failed,
   **Ask Claude**. Final checks that found problems are a needs-you stop instead, with **See what failed**. Never
   Finish and Try again together.
+
+**The plan review asking for changes** (shared/planreview.ts `planReviewWalk`, components/panels.tsx
+`PlanReviewOnCard`). "The plan review asked for changes to the plan." lists, under the sentence, the findings the
+review left open: each one's title, its severity (High and Medium badges, as findings show elsewhere) and where it
+stands (Open, Changed the plan, Kept), its full text folded under it (The problem, What goes wrong, What it
+suggests, and the plan's answer once there is one). It is the same list as ⋯ › Read the plan › Plan review
+(`PlanReviewFindings`). Over the chat the list folds to "Show the 3 findings", so the chat keeps the room.
+**Go through them** opens Main and sends "Let's go through the plan review's findings." at once (a tab button's
+`send`); the box stays empty. The engine adds the walk-through to that turn, once per review round
+(bin/flow `plan_review_told`; the review may have run from Send plan for review, which tells the conversation
+nothing): Claude presents one finding at a time, with what it found and what it proposes, waits for the answer,
+updates plan.md and records the answer (`plan_review_responses`, with the `round` it answers) before the next
+(skills/plan-task "Plan review"). Once plan.md changes the review is no longer of the current plan, so the panel
+counts instead: "1 of 3 findings from the plan review settled. Go on in the chat.", with **Send plan for review**
+beside it for sending it anyway; a finding is settled when the plan records an answer for this round (an answer
+without a round counts once the plan changed). With every one settled: "Every finding from the plan review is
+settled. Send the plan for review again." with **Send plan for review** and Read the plan. A question the walk
+raises is an open decision, asked first. While the plan is being changed (section 25) the banner does the same,
+with Go through them where Done changing stands until the walk-through changes the plan. The demo
+(`FLOW_APP_DEMO_PLAN_REVIEW=<card>`, src/main/fixtures-planreview.ts) gives a planning card three open findings and
+has its chat walk them.
 
 Under the sentence the panel names only what needs the person or would surprise them, each opening where it is
 settled, with the cursor on that row: a behaviour not proven (and why), decisions not followed, open questions,
@@ -2637,9 +2782,10 @@ Review. "Not proven", never "Not yet proven". "Flow recommends" wherever a recom
 There is no Record page: each change keeps its record (Decisions and Evidence, and Earlier on a new change), and
 `flow record` in a terminal searches across them.
 
-Tests: `tests/run.py` (status_json_test, review_status_test, autopilot_test manual-pr, review_failed_test),
-`tests/failure_test.py`, `app/tests/unit/stages.test.ts`, `app/tests/e2e/next.spec.mts`,
-`app/tests/e2e/review-failed.spec.mts` (docs/ux/review-failed-*.png).
+Tests: `tests/run.py` (status_json_test, review_status_test, autopilot_test manual-pr, review_failed_test,
+plan_turn_test), `tests/failure_test.py`, `app/tests/unit/stages.test.ts`, `app/tests/unit/planreview.test.ts`,
+`app/tests/e2e/next.spec.mts`, `app/tests/e2e/review-failed.spec.mts` (docs/ux/review-failed-*.png),
+`app/tests/e2e/plan-review.spec.mts` (docs/ux/plan-review-*.png).
 
 ## 25. One chat, and changing the plan
 
@@ -2664,7 +2810,8 @@ plan's conversation refuses it (`flow plan` says to reopen first).
   parts the change touches (shared/replan.ts `changingSteps`). The board still files the card under Planning.
 - **A banner stands in for the Next panel**, on every tab: "You're changing the plan", then what to do now ("Say what
   should be different. Flow keeps what's built and redoes only the parts your change touches."; Claude's questions;
-  the plan review's changes; "The new plan is ready"), with **Cancel** and **Done changing**, and Read the plan once
+  the plan review's changes, its open findings listed under the line with **Go through them** in Done changing's
+  place until the walk-through changes the plan (section 24); "The new plan is ready"), with **Cancel** and **Done changing**, and Read the plan once
   there is a new plan (components/Replan.tsx, shared/replan.ts `changingView`). Done changing waits until plan.md has
   changed and has no open questions. The old build's stops (a test step, a finding) are set aside until the change
   ends: they may not hold for the new plan. A stopped Done changing is a line in the banner, which keeps its buttons.

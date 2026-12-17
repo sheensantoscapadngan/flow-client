@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { choiceFor, choiceLine, laneRepos, toggled, type Lane, type LaneScope, type LanesPatch, type LanesView } from '../../../shared/lanes'
 import { wholeModels, type ModelsView } from '../../../shared/models'
 import type { MachineEntry } from '../../../shared/machines'
+import { AUTO_SHOW_MAX } from '../../../shared/showit'
 import type { TestingSettings } from '../../../shared/unblock'
 import type { TaskSummary } from '../../../shared/types'
 import { flow } from '../api'
@@ -75,7 +76,7 @@ export function useSettingsEverywhere(enabled: boolean) {
       const what = {
         models: models.ok && models.value && (models.value.used_set || models.value.roles.some((r) => r.set)) ? models.value : undefined,
         lanes: lanes.ok && lanes.value && Object.keys(lanes.value.stored ?? {}).length ? lanes.value : undefined,
-        testing: testing.ok && testing.value && !testing.value.auto_setup ? testing.value : undefined
+        testing: testing.ok && testing.value && (!testing.value.auto_setup || testing.value.auto_show === false) ? testing.value : undefined
       }
       if (!what.models && !what.lanes && !what.testing) return
       // One that didn't take it is asked again when it next answers.
@@ -146,10 +147,11 @@ function TestingSection({ onSaved }: { onSaved: (testing: TestingSettings) => vo
     return () => { alive = false }
   }, [])
   if (!value) return null
-  const toggle = async (on: boolean) => {
+  // Both go with every change, so a Flow that knows only the first still takes it.
+  const toggle = async (patch: Partial<TestingSettings>) => {
     setSaving(true)
     setError(null)
-    const r = await flow().setTesting(null, { auto_setup: on })
+    const r = await flow().setTesting(null, { ...value, ...patch })
     setSaving(false)
     if (r.ok && r.value) {
       setValue(r.value)
@@ -161,7 +163,7 @@ function TestingSection({ onSaved }: { onSaved: (testing: TestingSettings) => vo
       <ul className={PANEL}>
         <li className="flex min-w-0 items-start gap-3 px-4 py-2.5 text-[13px]" data-testid="testing-auto-setup">
           <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
-            <Checkbox className="mt-0.5" checked={value.auto_setup} disabled={saving} onChange={(e) => void toggle(e.target.checked)}
+            <Checkbox className="mt-0.5" checked={value.auto_setup} disabled={saving} onChange={(e) => void toggle({ auto_setup: e.target.checked })}
               data-testid="testing-auto-setup-toggle" />
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="font-medium">Set up a blocked test by itself</span>
@@ -171,6 +173,20 @@ function TestingSection({ onSaved }: { onSaved: (testing: TestingSettings) => vo
             </span>
           </label>
         </li>
+        {value.auto_show !== undefined && (
+          <li className="flex min-w-0 items-start gap-3 px-4 py-2.5 text-[13px]" data-testid="testing-auto-show">
+            <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
+              <Checkbox className="mt-0.5" checked={value.auto_show} disabled={saving} onChange={(e) => void toggle({ auto_show: e.target.checked })}
+                data-testid="testing-auto-show-toggle" />
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="font-medium">Show behaviours working by itself</span>
+                <span className="text-[12px] text-muted">
+                  When a change's behaviours are only found in the code, Flow tests them in the app with screenshots once the code has been quiet for a while, once for each version of the code. Up to {AUTO_SHOW_MAX} at a time; for more, it asks you first.
+                </span>
+              </span>
+            </label>
+          </li>
+        )}
       </ul>
       {error && <p className="mt-2 mb-0 px-1 text-[12px] text-failed" role="alert" data-testid="testing-error">{error}</p>}
     </Section>

@@ -58,9 +58,10 @@ function link(onLink?: LinkHandler) {
     const chatLink = useChatLink()
     // Sanitising prefixes in-page anchors with "user-content-".
     const m = /^#(?:user-content-)?flow\/([\w-]+)\/(.+)$/.exec(href)
+    // An id the card has a name for shows the name, its whole words in the tooltip (shared/chat.ts linkIds).
     if (m)
       return (
-        <a href={href} className="flow-ref" data-testid="chat-ref" data-ref={decodeURIComponent(m[2])}
+        <a href={href} className={cn('flow-ref', rest.title && 'flow-ref-name')} title={rest.title} data-testid="chat-ref" data-ref={decodeURIComponent(m[2])}
           onClick={(e) => (e.preventDefault(), onLink?.(m[1], decodeURIComponent(m[2])))}>
           {children}
         </a>

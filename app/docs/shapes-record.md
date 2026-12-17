@@ -21,8 +21,14 @@ record: {behaviours, decisions, evidence, repo,
  origin: intended|built|threatened, kind (criterion|scenario|journeys|screens|outputs|contracts|existing_users|
  rules|states|waits|copy|finding), section, change, criteria:[A ids],
  status: intended|built|proven|threatened|dropped, decisions:[ids], evidence:[ids],
- delivered_by:[built ids] (criteria only), severity/title (findings), how (scenarios), where?}
+ delivered_by:[built ids] (criteria only), severity/title (findings), how (scenarios), where?,
+ situation? (existing_users only)}
 ```
+
+A case for existing users (`kind: existing_users`) has `situation`, who it is about, always present (empty when the
+walkthrough gave none), and its `statement` is its title: the walkthrough row's own `statement`, else "<situation>:
+<after>". Records from before 2026-12-17 have no `situation` and only who in the statement; the app reads those as
+`situation` and titles them "<who>: <after>" (`app/src/shared/record.ts existingTitle`), never rewriting the store.
 
 `where` is the label of a row Flow names from a label and words: a screen (`S*`, its screen), a line of copy (`FC*`,
 where it shows; a criterion's `A*.C*`, when it shows), a JSON key or another change underneath (its key or name). The

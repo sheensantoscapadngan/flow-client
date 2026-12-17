@@ -7,9 +7,11 @@
 //
 // With FLOW_APP_DEMO_AUTOSHOW=1, Flow also does it by itself (lib/flowautoshow.py): once the card has been quiet a
 // moment and nothing holds it, every row only found in the code goes in one run, once, and the card's status says so
-// (`test.auto_show`: waiting, then capturing, then tried).
+// (`test.auto_show`: waiting, then capturing, then tried; stopped after Stop). With FLOW_APP_DEMO_AUTOSHOW=offer its
+// cap is small, so the card offers the rows instead (`offer`). Settings, Testing turns it off (autoOn). The tests it
+// writes are Flow's (`added_by` "flow").
 import { cardRecord, evidenceModel } from '../shared/record'
-import { proofKind } from '../shared/showit'
+import { AUTO_SHOW_MAX, proofKind } from '../shared/showit'
 import type { TaskStatus } from '../shared/types'
 
 interface Shown {
@@ -46,8 +48,20 @@ const screenOf = (b: Row | undefined): string | null => b?.screen ?? (b?.kind ==
 export class DemoShow {
   private runs = new Map<string, Run>()
   private shown = new Map<string, Shown[]>()
-  /** Flow's own run on each card: when it was first seen, and what it took once it went. */
-  private autos = new Map<string, { since: number; ids: string[] | null }>()
+  /** Flow's own run on each card: when it was first seen, what it took once it went, and whether the person stopped it. */
+  private autos = new Map<string, { since: number; ids: string[] | null; stopped?: boolean }>()
+
+  /** Settings, Testing: "Show behaviours working by itself". */
+  autoOn = true
+
+  /** Stop: Flow's own run ends, kept as its try for this code (it does not start again), and so does a click's. */
+  stop(name: string): void {
+    const run = this.runs.get(name)
+    if (!run) return
+    this.runs.delete(name)
+    const a = this.autos.get(name)
+    if (run.auto && a) a.stopped = true
+  }
 
   /** The behaviours asked for while the card was held, in the order asked (the engine's show-queue.json). */
   private queued = new Map<string, string[]>()
@@ -98,6 +112,8 @@ export class DemoShow {
     const run = { ids, cases, started: Date.now(), auto }
     this.runs.set(name, run)
     setTimeout(() => {
+      // Stopped meanwhile: nothing it would have shown is kept.
+      if (this.runs.get(name) !== run) return
       const at = new Date().toISOString()
       const kept = (this.shown.get(name) ?? []).filter((x) => !cases.some((c) => c.id === x.id))
       this.shown.set(name, [...kept, ...cases.map((c) => ({ ...c, at }))])
@@ -110,17 +126,22 @@ export class DemoShow {
    * a moment (waiting) and nothing holds it, in one run (capturing), once (tried). `free`: nothing else holds the card.
    */
   private auto(name: string, s: TaskStatus, free: boolean): TaskStatus {
-    if (process.env.FLOW_APP_DEMO_AUTOSHOW !== '1' || !s.slot) return s
+    const mode = process.env.FLOW_APP_DEMO_AUTOSHOW
+    if (!mode || mode === '0' || !this.autoOn || !s.slot) return s
     const a = this.autos.get(name) ?? { since: Date.now(), ids: null }
     this.autos.set(name, a)
     const run = this.runs.get(name)
-    let view: { state: string; behaviours: string[] }
-    if (a.ids) view = { state: run?.auto ? 'capturing' : 'tried', behaviours: a.ids }
+    // As the engine picks them (lib/flowautoshow.py): every row only found in the code, a screen's words, states and waits too.
+    const codeOnly = () => evidenceModel(cardRecord(s)).flatMap((g) => g.groups).flatMap((g) => [g, ...g.parts]).filter((g) => proofKind(g.state, g.items) === 'code').map((g) => g.b.id)
+    // `offer`: the demo shows Flow offering what is more than it starts unasked (its cap made small for the demo).
+    const cap = mode === 'offer' ? 4 : AUTO_SHOW_MAX
+    let view: { state: string; behaviours: string[]; minutes?: number }
+    if (a.ids) view = { state: run?.auto ? 'capturing' : a.stopped ? 'stopped' : 'tried', behaviours: a.stopped ? codeOnly() : a.ids }
     else {
-      // As the engine picks them (lib/flowautoshow.py): every row only found in the code, a screen's words, states and waits too.
-      const ids = evidenceModel(cardRecord(s)).flatMap((g) => g.groups).flatMap((g) => [g, ...g.parts]).filter((g) => proofKind(g.state, g.items) === 'code').map((g) => g.b.id)
+      const ids = codeOnly()
       const settle = Math.max(1500, 8000 / this.speed)
       if (!ids.length) view = { state: 'idle', behaviours: [] }
+      else if (ids.length > cap) view = { state: 'offer', behaviours: ids, minutes: Math.max(2, Math.ceil(ids.length * 1.5)) }
       else if (Date.now() < a.since + settle) view = { state: 'waiting', behaviours: ids }
       else if (!free || run || (this.queued.get(name) ?? []).length) view = { state: 'held', behaviours: ids }
       else {
@@ -152,10 +173,11 @@ export class DemoShow {
     if (!run && !done.length) return queue.length ? { ...s, test: { ...(s.test ?? { status: 'done', skipped: null, failed: [], report: null, scenarios: [] }), show_queue: queue } } : s
     const test = s.test ?? { status: 'done', skipped: null, failed: [], report: null, scenarios: [] }
     const cases = [...done.filter((x) => !run?.cases.some((c) => c.id === x.id)), ...(run?.cases ?? [])]
-    const added = { scenarios: [...(test.added?.scenarios ?? []), ...cases.map((c) => ({ id: c.id, status: 'kept' as const, name: c.name, via: 'ui', proves: c.behaviours }))], checks: test.added?.checks ?? [] }
+    const added = { scenarios: [...(test.added?.scenarios ?? []), ...cases.map((c) => ({ id: c.id, status: 'kept' as const, name: c.name, via: 'ui', proves: c.behaviours, added_by: 'flow' as const }))], checks: test.added?.checks ?? [] }
     const raw = '<h1>Results for "<img src=x onerror=alert(1)>"</h1> is sent raw'
+    // Tests Flow wrote itself to show a row are Flow's, not the person's (bin/flow show_scenarios).
     const scenarios = [...test.scenarios, ...done.map((c) => ({
-      id: c.id, name: c.name, via: 'ui', result: c.result, added_by: 'you',
+      id: c.id, name: c.name, via: 'ui', result: c.result, added_by: 'flow',
       fresh: true, ran_at: c.at, screenshots: [c.shot], video: VIDEO, proves: c.behaviours,
       actual: c.result === 'fail' ? raw : 'As described',
       checks: c.result === 'fail' ? [{ what: 'the heading shows the typed words as text', result: 'fail' }] : [{ what: 'it works as described', result: 'pass' }]

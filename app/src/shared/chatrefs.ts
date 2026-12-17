@@ -1,0 +1,51 @@
+// The ids a card's chat knows, each with the panel it opens and the thing's name (design.md section 12). Flow is told
+// never to name its own ids to the person (bin/flow NO_IDS); when a reply still says "A4" or "Q2", the chat shows the
+// behaviour's or the decision's name there instead, with its whole words in the tooltip (shared/chat.ts linkIds). An
+// id the card does not know stays as written.
+import type { ChatRef } from './chat'
+import { displayText } from './display'
+import { cardRefs } from './logic'
+import { behaviourName, behaviourTitle, shortName, type CardRecord } from './record'
+import type { TaskStatus } from './types'
+
+// An id as a reply names it: A4, Q2, T1, DC3, PLAN-4. A record id's own part after its source ("plan:Q2", "test:T1").
+const ID = /^[A-Z]{1,5}-?\d+$/
+const own = (id: string) => id.slice(id.lastIndexOf(':') + 1)
+
+/** A question's, a scenario's or a finding's name: its first words, without the question mark. */
+const nameOf = (words: string) => shortName(words, 8).replace(/\?$/, '')
+
+/**
+ * The ids a card's chat links, by the panel each opens (logic.ts cardRefs), with the name of each the card can name:
+ * the plan's questions and review findings, its scenarios and the test pass's, the findings, and the record's
+ * behaviours, decisions and evidence. A thread on the card has the record only (`s` null).
+ */
+export function chatRefs(s: TaskStatus | null | undefined, record?: Pick<CardRecord, 'behaviours' | 'decisions' | 'evidence'> | null): Record<string, ChatRef> {
+  const panels = s ? cardRefs(s) : {}
+  const refs: Record<string, ChatRef> = {}
+  for (const [id, panel] of Object.entries(panels)) refs[id] = { panel }
+  const named = (id: string | null | undefined, panel: string, words: string | null | undefined, name?: string) => {
+    if (!id || refs[id]?.name) return
+    const title = displayText(words ?? '').trim()
+    const shown = (name ?? (title ? nameOf(title) : '')).trim()
+    const at = panels[id] ?? refs[id]?.panel ?? panel
+    refs[id] = shown ? { panel: at, name: shown, title: title || shown } : { panel: at }
+  }
+  for (const q of s?.plan?.open_decisions ?? []) named(q.id, 'decisions', q.question)
+  for (const f of s?.plan?.review?.findings ?? []) named(f.id, 'decisions', f.title || f.problem)
+  for (const t of [...(s?.plan?.scenarios ?? []), ...(s?.test?.scenarios ?? [])]) named(t.id, 'evidence', t.name)
+  for (const f of s?.findings?.open ?? []) if (f.key) named(f.key.split('@')[0], 'decisions', f.title)
+  for (const d of s?.decisions ?? []) if (/^[A-Z]+-\d+@/.test(d.subject)) named(d.subject.split('@')[0], 'decisions', d.question)
+  for (const b of record?.behaviours ?? []) if (ID.test(b.id)) named(b.id, 'behaviour', behaviourTitle(b), behaviourName(b))
+  for (const d of record?.decisions ?? []) {
+    if (!ID.test(own(d.id))) continue
+    named(d.id, 'decisions', d.title)
+    named(own(d.id), 'decisions', d.title)
+  }
+  for (const e of record?.evidence ?? []) {
+    if (!ID.test(own(e.id))) continue
+    named(e.id, 'evidence', e.title)
+    named(own(e.id), 'evidence', e.title)
+  }
+  return refs
+}

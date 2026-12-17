@@ -518,6 +518,13 @@ class Cleanup:
             if gone["containers"] or gone["clusters"]:
                 self.rec["unblock"] = gone
                 self.save()
+        # What a test pass started itself (named `flow-test-<card>-…`, hooks/guard.py) and a pass cut short left.
+        if ((state or {}).get("stages") or {}).get("test"):
+            import flowunblock
+            left = flowunblock.remove_named(flowunblock.test_prefix(self.d.name))
+            if left:
+                self.rec["test_containers"] = left
+                self.save()
 
     # -- 3: test-run leftovers in the task folder
     def step_scratch(self, state):

@@ -350,7 +350,7 @@ function BehaviourDetail({ c, b, fold, record, m }: { c: Criterion; b: Behaviour
           <Label>Affects</Label>
           {affects.map((f) => {
             const x = byId(f.ref.id)
-            return <AffectsRow key={f.ref.id} refB={f.ref} who={x?.statement ?? f.ref.statement} before={x?.before ?? null} after={x?.after ?? null} same={Boolean(after) && norm(x?.after) === norm(after)} />
+            return <AffectsRow key={f.ref.id} refB={f.ref} who={x?.situation || x?.statement || f.ref.statement} before={x?.before ?? null} after={x?.after ?? null} same={Boolean(after) && norm(x?.after) === norm(after)} />
           })}
           {looseExisting.map((e, i) => (
             <AffectsRow key={e.id ?? i} refB={behaviourRef('existing', 'behaves', e.situation, e.id)} who={e.situation} before={e.before} after={e.after} same={Boolean(after) && norm(e.after) === norm(after)} />

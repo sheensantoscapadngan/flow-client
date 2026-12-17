@@ -63,6 +63,20 @@ describe('the Next panel', () => {
     expect(v.secondary).toEqual({ kind: 'stop', label: 'Stop' })
   })
 
+  it('sending the plan for review: its steps in place of the button, then the run it goes on to as building', () => {
+    const approving = { ...status('2-plan-ready'), running: [{ lock: 'run', command: 'approve', pid: 1 }], next: { action: 'approve', why: '' } } as TaskStatus
+    const tidy = { command: 'approve', phase: 'writing', step: 1, of: 2, label: "Tidy the plan's wording", steps: ["Tidy the plan's wording", 'Review the plan'], state: 'running' }
+    const v = nextView({ ...approving, working: tidy } as TaskStatus, { canStop: true })
+    expect(v).toMatchObject({ state: 'running', says: 'Reviewing the plan. Nothing needed from you.', primary: null, working: { step: 1, label: "Tidy the plan's wording" } })
+    expect(v.secondary).toEqual({ kind: 'stop', label: 'Stop' })
+    // The run approve hands over to holds the same lock: its own steps, named as building.
+    const build = { command: 'run', phase: 'implement', step: 1, of: 5, label: 'Build it', state: 'running' }
+    expect(nextView({ ...approving, phase: 'building', next: { action: 'run', why: '' }, working: build } as TaskStatus).says).toBe('Building. Nothing needed from you.')
+    // Stopped part-way: Try again sends it again.
+    const stopped = nextView({ ...status('2-plan-ready'), running: [], working: { ...tidy, state: 'stopped' }, next: { action: 'approve', why: '' } } as TaskStatus)
+    expect(stopped).toMatchObject({ state: 'stopped', says: 'Reviewing the plan stopped before finishing.', primary: { kind: 'action', label: 'Try again', action: 'approve' } })
+  })
+
   it('needs you: the stop in a sentence, with the button that settles it', () => {
     const v = nextView(status('5-needs-you'))
     expect(v.state).toBe('needs_you')

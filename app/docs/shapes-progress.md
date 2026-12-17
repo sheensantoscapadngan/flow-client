@@ -46,6 +46,7 @@ The steps, by command:
 | command | steps |
 | --- | --- |
 | plan | Write the plan, Review the plan |
+| approve (Send plan for review) | Tidy the plan's wording (the writing pass on plan.md), Review the plan; it ends done before it goes on to run |
 | run (also when approve or next goes on to run) | Build it, Check it is as simple as it can be, Review it (count), Fix what the reviews found, Try it end to end |
 | test | Start the app, Try each scenario |
 | finish | Run the tests again, Check what changed (test-report.md written), Write the PR description (pr.md written) |
@@ -73,7 +74,10 @@ The home server moves the last four itself:
 - **review-start**: each starting PR in GET /api/reviews/inbox carries `working` until its card exists; a clone
   counts in percent (unit `percent`, shown as "42%").
 
-`flow stack-init --done` only checks for the profile, so it keeps no progress.
+`flow stack-init --done` only checks for the profile, so it keeps no progress. A second `flow approve` or `flow run`
+while another process holds the card's lock keeps none either: the lock refuses it as it starts, and it never writes
+over the running one's progress.json. A SIGTERM (the app's Stop, when Ctrl+C was not enough) ends a command as Ctrl+C
+does: its progress ends `stopped` and its exit event is written.
 
 ## Status
 
@@ -125,6 +129,7 @@ review ending and the pass starting never ticks "Try it end to end" done. A pass
 stopped is not waited for.
 
 Demo data: FLOW_APP_DEMO_PROGRESS=1 makes the building card run through its steps (its reviews and scenarios
-inside them) and Finish take its three steps,
+inside them), Finish take its three steps, the plan-ready card's Send plan for review take approve's two before it
+builds (docs/ux/progress-approve-*.png),
 and inbox starts and glances take a few seconds (with FLOW_APP_DEMO_INBOX=1); "stalled" shows a stalled card and a
 stopped one; "testing" holds the building card trying its third scenario of four (docs/ux/progress-testing-*.png). The demo app start streams the same progress lines.

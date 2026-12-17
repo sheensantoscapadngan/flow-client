@@ -35,6 +35,7 @@
   "writing_check": true,
   "explain_failures": true,
   "auto_setup": true,
+  "auto_show": true,
   "merge_check_hook": true,
   "walk_lookahead": 3,
   "address_auto": true,

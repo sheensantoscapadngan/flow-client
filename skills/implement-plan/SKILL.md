@@ -407,6 +407,9 @@ short and concrete:
 - `question` and `proves`: which of the four questions the scenario answers (`behaves`, `looks`,
   `feels`, `rules`) and the ids of the acceptance criteria it proves. A plan scenario copies both from
   the plan's JSON block, under its own ID; a scenario you add names the criteria it bears on, or none.
+  A PR under review has no criteria, so `proves` stays empty there, except on a scenario the person
+  added, which copies its own; the walkthrough then links each scenario to what it showed, from its
+  name, `did`, `actual`, checks and screenshots, so write those to say what the scenario showed.
   Flow links each criterion to the scenarios that prove it, so keep a scenario's ID for the same
   scenario on every rerun.
 - `decisions` (only when your prompt lists decisions' expectations): the ids of the expectations the

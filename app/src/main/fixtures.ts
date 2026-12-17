@@ -56,6 +56,7 @@ import { fixtureDraft } from './fixtures-draft'
 import { DemoTests } from './fixtures-tests'
 import { DemoTrust } from './fixtures-trust'
 import { DemoFailed } from './fixtures-failed'
+import { DemoPlanReview } from './fixtures-planreview'
 import { autoProveDemo } from './fixtures-autoprove'
 import { DemoSteps } from './fixtures-step'
 import { goAhead } from '../shared/unblock'
@@ -345,6 +346,8 @@ export class FixtureSource implements DataSource {
   private trust = new DemoTrust()
   /** Reviews whose security and usability reviews did not finish, until Try again (FLOW_APP_DEMO_REVIEW_FAILED). */
   private failedReviews = new DemoFailed()
+  /** Plans the plan review asked to change, gone through in the chat (FLOW_APP_DEMO_PLAN_REVIEW, fixtures-planreview.ts). */
+  private planReview = new DemoPlanReview()
 
   /** A demo card's own status fields (fixtures/behaviour/<card>/status.json): its plan, test pass and decisions. */
   private overlay(c: Card, s: TaskStatus): TaskStatus {
@@ -371,7 +374,7 @@ export class FixtureSource implements DataSource {
 
   private statusOf(c: Card): TaskStatus {
     const s = c.kind === 'review' ? this.failedReviews.over(c.name, this.trust.over(c.name, c.author ?? 'priya', this.withRecord(c, this.overlay(c, this.reviewStatus(c)))))
-      : this.withRecord(c, this.overlay(c, this.buildStatus(c)))
+      : this.withRecord(c, this.planReview.over(c.name, this.overlay(c, this.buildStatus(c))))
     // Each thread's turns, as `flow status` counts them from threads/*.json.
     const threads = Object.fromEntries(Object.entries(c.transcript).filter(([k]) => k.startsWith('thread:'))
       .map(([k, lines]) => [k.slice('thread:'.length), lines.filter((l) => l.type === 'flow' && (l as { event?: string }).event === 'turn_start').length] as const)
@@ -437,6 +440,8 @@ export class FixtureSource implements DataSource {
       s.running = [{ lock: 'run', command: c.busy, pid: 1 }]
       s.next = { action: 'wait', why: `${c.busy} is running` }
     }
+    // With demo progress, the plan-ready card's plan is not reviewed yet: Send plan for review runs approve's steps.
+    if (this.demoProgress.unreviewed(c.name) && s.plan) s.plan = { ...s.plan, review: null }
     // A repository with no stack: the test pass was skipped, and the card says so once, with the way through.
     if (noSetupCards().has(c.name) && !c.stack && c.at >= AT['6-ready-to-test'] && c.at < AT['7-finished']) {
       s.slot = null
@@ -609,14 +614,16 @@ export class FixtureSource implements DataSource {
     return (this.demoModels ??= new DemoModels(this.dir)).set(machine, patch)
   }
 
-  // How the demo tests (Settings, Testing): Flow sets up a blocked test by itself, the same on every demo machine.
-  private demoTesting = { auto_setup: true }
+  // How the demo tests (Settings, Testing): Flow sets up a blocked test by itself and shows rows only found in the code
+  // working by itself, the same on every demo machine.
+  private demoTesting = { auto_setup: true, auto_show: true }
   async testing(_machine: string | null) {
     return { ...this.demoTesting }
   }
 
-  async setTesting(_machine: string | null, patch: { auto_setup: boolean }) {
-    this.demoTesting = { auto_setup: patch.auto_setup }
+  async setTesting(_machine: string | null, patch: { auto_setup?: boolean; auto_show?: boolean }) {
+    this.demoTesting = { ...this.demoTesting, ...patch }
+    this.show.autoOn = this.demoTesting.auto_show
     return { ...this.demoTesting }
   }
 
@@ -742,7 +749,8 @@ export class FixtureSource implements DataSource {
     const drives = session === 'discuss' || session.startsWith('chat:')
       ? browserTurn(this.dir, message, opts?.at, (c.transcript[session] ?? []).length) : null
     try {
-      await this.turnOn(c, session, message, attachments, onLine, drives ?? (finished ? this.chatsDemo.reply(c.kind, planning, message) : null))
+      await this.turnOn(c, session, message, attachments, onLine, drives ?? (finished ? this.chatsDemo.reply(c.kind, planning, message) : null)
+        ?? this.planReview.reply(name, session, message))
     } finally {
       finished?.()
     }
@@ -1074,12 +1082,24 @@ export class FixtureSource implements DataSource {
     // Stop ends what runs and what waits to be shown working or tested again.
     if (action === 'stop') {
       this.show.clear(c.name)
+      this.show.stop(c.name)
       this.retests.clear(c.name)
     }
     if (c.kind === 'review') return this.reviewAction(c, action, opts)
     if (this.chatDemo.action(name, action, this.status(c))) return
     if (this.baseDemo.action(name, action, this.status(c))) return
-    if (action === 'approve' || action === 'run') {
+    // Send plan for review on a plan the review asked to change: it reviews it again and approves (fixtures-planreview.ts).
+    if (action === 'approve') this.planReview.done(name)
+    if (action === 'approve' && this.demoProgress.unreviewed(c.name)) {
+      // With demo progress, sending the plan for review takes approve's two steps (running, so the card shows them),
+      // then it builds. A second one while it runs is refused, as the engine's lock refuses it.
+      if (c.busy) throw new Error(`flow ${c.busy} (pid 1) is already running for this task`)
+      c.busy = 'approve'
+      this.demoProgress.start(c.name, 'approve', () => {
+        c.busy = null
+        c.at = AT['4-building']
+      })
+    } else if (action === 'approve' || action === 'run') {
       if (c.at > AT['3-approved'] && action === 'approve') return
       c.at = AT['4-building']
       // The run moves on by itself, as flow run does, and stops for the deferred high finding.

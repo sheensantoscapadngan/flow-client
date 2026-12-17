@@ -76,6 +76,9 @@ export interface RecBehaviour {
   /** The label its sentence is under (the screen, where its words show, the key it is about), which the app shows as a
    *  tag before the sentence (rowlabel.ts). Records from before it say both in the statement, "<label>: <sentence>". */
   where?: string
+  /** A case for existing users: who it is about ("Someone who picks their own sync interval"), shown under Affects
+   *  beside what they got before and get now. Its `statement` is its title: what changes for them. */
+  situation?: string
   /** The screen row it is part of (foldOntoScreens): words, a state or a wait the walkthrough lists for that screen,
    * shown inside the screen's row rather than as a behaviour of its own. */
   onScreen?: string
@@ -333,8 +336,13 @@ function cardsOf(raw: O): Map<string, CardLink> {
 export function toBehaviour(v: unknown, cards = new Map<string, CardLink>()): RecBehaviour | null {
   const o = obj(v)
   const id = str(o.id)
-  const statement = str(o.statement ?? o.text ?? o.title)
-  if (!id || !statement) return null
+  const said = str(o.statement ?? o.text ?? o.title)
+  if (!id || !said) return null
+  // A case for existing users recorded before such rows had a title of its own (no `situation`) says only who it is
+  // about: its title says what they get now too, and who stays apart for Affects. Stored data is never changed.
+  const whoOnly = o.kind === 'existing_users' && !('situation' in o)
+  const statement = whoOnly ? existingTitle(said, strOrNull(o.after)) : said
+  const situation = whoOnly ? said.trim() : str(o.situation).trim()
   const status = STATUSES.includes(o.status as BehaviourStatus) ? (o.status as BehaviourStatus) : 'intended'
   const origin = ['intended', 'built', 'threatened'].includes(str(o.origin)) ? (o.origin as Origin) : o.source === 'finding' ? 'threatened' : status === 'threatened' && !o.origin ? 'built' : 'intended'
   return {
@@ -362,8 +370,20 @@ export function toBehaviour(v: unknown, cards = new Map<string, CardLink>()): Re
     ...(strs(o.code).length ? { code: strs(o.code) } : {}),
     ...(str(o.screen).trim() ? { screen: str(o.screen).trim() } : {}),
     ...(str(o.where).trim() ? { where: str(o.where).trim() } : {}),
+    ...(situation ? { situation } : {}),
     ...(toWhyNot(o.why_not, o.why_not_refs) ? { whyNot: toWhyNot(o.why_not, o.why_not_refs)! } : {})
   }
+}
+
+/**
+ * The title of a case for existing users that has none of its own (lib/flowrecord.py existing_title): who meets it
+ * and what they get now, "A member who invited people before: sees Invite disabled", so collapsed it says what
+ * changes, never only who. A short who shows as the row's tag (rowlabel.ts splitLabel).
+ */
+export function existingTitle(situation: string, after: string | null | undefined): string {
+  const who = situation.split(/\s+/).join(' ').trim().replace(/[\s.:;,]+$/, '')
+  const now = (after ?? '').split(/\s+/).join(' ').trim()
+  return who && now ? `${who}: ${now}` : who || now
 }
 
 /** The record's `why_not` (null for a proven or dropped behaviour) and `why_not_refs`, the evidence it rests on. */
@@ -487,7 +507,8 @@ export function toEvidence(v: unknown, cards = new Map<string, CardLink>()): Rec
   const o = obj(v)
   const id = str(o.id)
   if (!id) return null
-  const kind = KINDS.includes(o.kind as EvidenceKind) ? (o.kind as EvidenceKind) : /codex|check/.test(str(o.kind)) ? 'codex' : /test|scen/.test(str(o.kind)) ? 'scenario' : /you|person|observ/.test(str(o.kind)) ? 'observation' : 'ci'
+  // Flow's own reading of a file for a row that is its text (`read`, lib/flowshowplan.py) is a reading, as a code check is.
+  const kind = KINDS.includes(o.kind as EvidenceKind) ? (o.kind as EvidenceKind) : o.kind === 'read' || /codex|check/.test(str(o.kind)) ? 'codex' : /test|scen/.test(str(o.kind)) ? 'scenario' : /you|person|observ/.test(str(o.kind)) ? 'observation' : 'ci'
   const r = str(o.result).toLowerCase()
   return {
     id,

@@ -16,6 +16,9 @@ against the code, record it, and act on it. Your prompt says whose change this i
 - Answer as briefly as the point allows. Quote only the lines that matter, with `path:line`.
 - When the user gives several thoughts at once, take them one at a time, in their order, and say
   which one you are on.
+- No ids. Never name a finding's ID (`SEC-1`), a criterion's (`A1`), a decision's (`Q1`), a
+  scenario's (`T1`) or a point's (`D1`) to the user: name the thing in plain words (the writing
+  rules' "Ids stay in Flow's files").
 - Never use em dashes.
 
 ## Inputs

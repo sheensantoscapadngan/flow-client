@@ -1038,6 +1038,39 @@ def facts_unit_test():
           and fr.says_unchanged("Refused with the same message.", "refused with the same message")
           and fr.says_unchanged("x", "Same messages") and fr.says_unchanged("x", "Sent trimmed, as before"),
           "unchanged is the same words, or an after of Unchanged, Same or as before")
+
+    # A case for existing users is titled by what changes for that person, not only who they are: the row's own
+    # `statement`, else, from a walkthrough before rows had one, who it is about and what they get now.
+    walk = json.load(open(os.path.join(d, "walkthrough.json")))
+    walk["sections"][0]["data"]["existing_users"] += [
+        {"id": "U9", "situation": "Someone who sets a long sync interval, such as 6 hours",
+         "statement": "If you set a long sync interval like 6 hours, the app now also syncs when an order is due, "
+                      "not hours later",
+         "before": "learned of a due order up to 6 hours late", "after": "learns of it when it is due",
+         "criteria": []},
+        {"id": "U10", "situation": "Someone who leaves the sync interval out", "before": "synced every 10 seconds",
+         "after": "syncs once an hour, so a cancelled order shows up to an hour later", "criteria": []},
+        {"id": "U11", "situation": "Someone with an order already overdue.", "before": "waited for the next sync",
+         "after": "The app syncs within 10 seconds", "criteria": []}]
+    titled = os.path.join(TMP, "proof-titled")
+    shutil.copytree(d, titled)
+    json.dump(walk, open(os.path.join(titled, "walkthrough.json"), "w"))
+    bt = by_id(fr.build(titled, status, diff_hash="abc", head="h1")["behaviours"])
+    check(bt["U9"]["statement"].startswith("If you set a long sync interval like 6 hours, the app now also syncs")
+          and bt["U9"]["situation"] == "Someone who sets a long sync interval, such as 6 hours"
+          and bt["U9"]["after"] == "learns of it when it is due",
+          "a row's own title is its statement, and who it is about stays apart for the Affects line")
+    check(bt["U10"]["statement"] == "Someone who leaves the sync interval out: syncs once an hour, so a cancelled "
+                                    "order shows up to an hour later"
+          and bt["U11"]["statement"] == "Someone with an order already overdue: The app syncs within 10 seconds"
+          and bt["U10"]["situation"] == "Someone who leaves the sync interval out",
+          "a row with no title of its own says who and what they get now, so collapsed it still says what changes "
+          "(%r)" % [bt[i]["statement"] for i in ("U10", "U11")])
+    check(b["U1"]["statement"] == "Empty name submitted on the organization step: \"Organization name is required\""
+          and b["U1"]["situation"] == "Empty name submitted on the organization step" and b["U1"]["shows"] == ["A2"],
+          "an older walkthrough's row keeps going under the criterion its who matches (%r)" % b["U1"]["statement"])
+    check(fr.existing_title("A member", "") == "A member" and fr.existing_title("", "sees it") == "sees it"
+          and fr.existing_title(None, None) is None, "a row with only one side says that side")
     check(set(b["A3"]["facets"]) >= {"U2", "J2", "R1", "FS2", "S1"} and b["U2"]["uid"] == "proof/U2"
           and "test:T4" in b["A3"]["evidence"], "a criterion lists its facets, which keep their ids and uids")
     dec = by_id(rec["decisions"])

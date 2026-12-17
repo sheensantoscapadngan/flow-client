@@ -617,18 +617,40 @@ export function answerText(t: ChatTurn): string {
   return splitTurn(t).answer.map((s) => (s.type === 'text' ? s.text : '')).join('\n\n').trim()
 }
 
+/** An id a card's chat knows (shared/chatrefs.ts): the panel it opens, and the thing's name and full words when the
+ * card has them. */
+export interface ChatRef {
+  panel: string
+  /** Shown in place of the id: a behaviour's or a decision's short name ("Export every member"). */
+  name?: string
+  /** The whole of it, for the tooltip. */
+  title?: string
+}
+
+// What would end or break a link's text or its title in Markdown.
+const linkText = (s: string) => s.replace(/[\\[\]*_`<>~|]/g, '\\$&')
+const linkTitle = (s: string) => s.replace(/["\\]/g, '\\$&')
+
 /**
- * Finding keys, decision IDs and scenario IDs in a reply, as links to their panels. Only IDs the card knows are
- * linked; code spans are left alone.
+ * Finding keys, behaviour, decision and scenario IDs in a reply, as links to their panels. Only IDs the card knows are
+ * linked, and one it has a name for shows that name, the ID kept only in the link (and a finding key's "@version" goes
+ * with it): Flow never shows its own IDs (design.md section 12). Code spans are left alone.
  */
-export function linkIds(text: string, known: Record<string, string>): string {
+export function linkIds(text: string, known: Record<string, string | ChatRef>): string {
   const ids = Object.keys(known)
   if (!ids.length) return text
-  const pattern = new RegExp(`(^|[^\\w\`/[-])(${ids.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).sort((a, b) => b.length - a.length).join('|')})(?![\\w-])`, 'g')
+  const pattern = new RegExp(`(^|[^\\w\`/[-])(${ids.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).sort((a, b) => b.length - a.length).join('|')})(@[0-9a-f]{4,40})?(?![\\w-])`, 'g')
+  const link = (_m: string, pre: string, key: string, version?: string) => {
+    const v = known[key]
+    const ref: ChatRef = typeof v === 'string' ? { panel: v } : v
+    const href = `#flow/${ref.panel}/${encodeURIComponent(key)}`
+    if (!ref.name) return `${pre}[${key}](${href})${version ?? ''}`
+    return `${pre}[${linkText(ref.name)}](${href} "${linkTitle(ref.title || ref.name)}")`
+  }
   // Leave fenced blocks and inline code as they are.
   return text
     .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/)
-    .map((part, i) => (i % 2 ? part : part.replace(pattern, (_m, pre, key) => `${pre}[${key}](#flow/${known[key]}/${encodeURIComponent(key)})`)))
+    .map((part, i) => (i % 2 ? part : part.replace(pattern, link)))
     .join('')
 }
 

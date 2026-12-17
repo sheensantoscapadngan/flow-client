@@ -333,6 +333,8 @@ test('every facet is within two clicks, and a rule standing alone shows its own'
   const facet = rule.getByTestId('behaviour-affects').locator('[data-testid="facet"][data-behaviour-id="U4"]')
   await expect(facet).toContainText('Organisations with deactivated members')
   await expect(facet).toContainText('no export')
+  // Under Affects it says who, then before and now; its title, which says what changes for them, is the row's elsewhere.
+  await expect(facet).not.toContainText('now get an export without them')
   await rule.scrollIntoViewIfNeeded()
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)

@@ -13,7 +13,7 @@ import { actKey } from './Next'
  * "You're changing the plan", what to do now, and its buttons: Done changing (held until there is a new plan to
  * approve), Cancel (the old plan back, nothing built touched), and Read the plan once the new one is ready.
  */
-export function ReplanBanner({ view, onAct, onReadPlan, busy, disabled, compact }: {
+export function ReplanBanner({ view, onAct, onReadPlan, busy, disabled, compact, extra }: {
   view: Pick<NextView, 'says' | 'primary' | 'secondary'>
   onAct: (a: NextAct) => void
   onReadPlan: () => void
@@ -21,8 +21,12 @@ export function ReplanBanner({ view, onAct, onReadPlan, busy, disabled, compact 
   disabled?: boolean
   /** Over the chat: less padding, so the chat keeps the room. */
   compact?: boolean
+  /** Under the line: the plan review's findings when it asks for changes to the new plan. */
+  extra?: React.ReactNode
 }) {
-  const done = view.primary
+  // Go through them (the plan review asked for changes) stands where Done changing does until they are answered.
+  const walk = view.primary?.kind === 'tab' ? view.primary : null
+  const done = walk ? null : view.primary
   const cancel = view.secondary
   return (
     <section className={cn('flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2.5 rounded-[10px] border border-needs/50 bg-surface px-4', compact ? 'mb-2 py-2' : 'mb-4 py-3')}
@@ -42,12 +46,17 @@ export function ReplanBanner({ view, onAct, onReadPlan, busy, disabled, compact 
             {cancel.label}
           </Button>
         )}
-        <Button variant="default" size="sm" loading={Boolean(done) && busy === actKey(done!)} disabled={disabled || !done}
-          onClick={() => done && onAct(done)} title="Flow checks the new plan, then redoes only the parts it changes"
-          data-testid="replan-done" data-palette={done ? 'Done changing the plan' : undefined}>
-          Done changing
-        </Button>
+        {walk ? (
+          <Button variant="default" size="sm" disabled={disabled} onClick={() => onAct(walk)} data-testid="replan-walk">{walk.label}</Button>
+        ) : (
+          <Button variant="default" size="sm" loading={Boolean(done) && busy === actKey(done!)} disabled={disabled || !done}
+            onClick={() => done && onAct(done)} title="Flow checks the new plan, then redoes only the parts it changes"
+            data-testid="replan-done" data-palette={done ? 'Done changing the plan' : undefined}>
+            Done changing
+          </Button>
+        )}
       </div>
+      {extra && <div className="min-w-0 basis-full">{extra}</div>}
     </section>
   )
 }

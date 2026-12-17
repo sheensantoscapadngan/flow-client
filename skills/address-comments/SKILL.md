@@ -29,6 +29,8 @@ Never commit, push, or post anything to GitHub. The user reviews the diff, commi
 - **Plain.** No filler, no praise, no recaps, no headings inside a thread, no tables. Never use em
   dashes.
 - **Absolute paths** for screenshots and task files. Code locations as `path:line`.
+- **No ids.** Never name a finding's ID (`SEC-1`), a thread's id or any other id of Flow's to the
+  user: name the thing in plain words (the writing rules' "Ids stay in Flow's files").
 
 ## Inputs
 
@@ -217,7 +219,7 @@ problem, why it matters, and a suggested fix; the JSON block at the end gives ea
 - **A finding confirmed as already on the base branch,** in behavior the change left as it was, is
   not the user's to decide here: record it as `skip` with the note `predates the change`, without
   presenting it.
-- **Header:** `k/N  path:line  ID severity` on one line, with no reviewer and no link. Under it, the
+- **Header:** `k/N  path:line  severity` on one line, with no reviewer and no link. Under it, the
   finding's ordinary trigger and fix size when it gives them.
 - **In place of the comment,** quote the finding's problem and suggested fix as written. When it
   carries a reason the check left it for the user (a deferral), check that reason's factual claims

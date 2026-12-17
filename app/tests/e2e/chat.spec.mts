@@ -209,9 +209,19 @@ test('edits show as diffs inside the work', async () => {
   await turns().last().getByTestId('diff').first().evaluate((el) => el.scrollIntoView({ block: 'center' }))
   await shot('10-diff')
   await row.click()
-  // Decision and scenario IDs the card knows are links to their panels.
+  // Decision and scenario IDs the card knows are links to their panels, shown by name: the reply says "Q1" and "T1",
+  // the person reads the question and the test, the whole question in the tooltip (shared/chatrefs.ts).
   const answer = page.getByTestId('answer').last()
   await expect(answer.locator('[data-testid=chat-ref][data-ref=Q1]')).toBeVisible()
+  await expect(answer.locator('[data-testid=chat-ref][data-ref=Q1]')).toHaveText('Round')
+  await expect(answer.locator('[data-testid=chat-ref][data-ref=Q1]')).toHaveAttribute('title', 'Round?')
+  await expect(answer.locator('[data-testid=chat-ref][data-ref=T1]')).toHaveText('average')
+  expect(await answer.textContent()).not.toMatch(/\b(Q1|T1)\b/)
+  // A name reads as words in the sentence, not as code.
+  expect(await answer.locator('[data-testid=chat-ref][data-ref=Q1]').evaluate((el) => getComputedStyle(el).fontFamily))
+    .toBe(await answer.evaluate((el) => getComputedStyle(el).fontFamily))
+  await answer.locator('[data-testid=chat-ref][data-ref=Q1]').scrollIntoViewIfNeeded()
+  await shot('11-named-ids')
   await answer.locator('[data-testid=chat-ref][data-ref=Q1]').click()
   await expect(page.getByTestId('tab-decisions')).toHaveClass(/on|active|selected/)
   await page.getByTestId('tab-conversation').click()

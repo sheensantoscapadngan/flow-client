@@ -173,7 +173,8 @@ export type Primary =
   | { kind: 'fix'; label: string }
   /** Set up how the repo runs (no stack yet): Claude does it in the browser pane, beside the card. */
   | { kind: 'setup'; label: string }
-  | { kind: 'tab'; label: string; tab: TabId; message?: string }
+  /** `message` goes in the chat's box; with `send` it is sent at once. */
+  | { kind: 'tab'; label: string; tab: TabId; message?: string; send?: boolean }
   | { kind: 'link'; label: string; url: string }
   | { kind: 'wait'; label: string }
 
@@ -322,6 +323,8 @@ export function secondaryAction(s: TaskStatus): { label: string; action: 'stop';
   if (!what || s.phase === 'discussing' || what === 'finish' || what === 'pr') return null
   if (what === 'merge-check') return { label: 'Stop', action: 'stop', title: 'Stop the merge check?', body: 'Check the merge runs it again.' }
   if (what === 'update-base') return { label: 'Stop', action: 'stop', title: 'Stop the update?', body: 'The branch goes back to where it was.' }
+  // Sending the plan for review, before the plan is approved (the run it goes on to holds the same lock: Stop building).
+  if (what === 'approve' && s.phase === 'planning') return { label: 'Stop', action: 'stop', title: 'Stop the plan review?', body: 'The plan stays as it is. Send it for review again when you’re ready.' }
   return { label: 'Stop', action: 'stop', title: 'Stop building?', body: 'Work done so far stays in the worktree.' }
 }
 
@@ -525,6 +528,7 @@ const COMMAND_WORDS: Record<string, string> = {
 // already say how it went ("Tested 1 case again: 1 passed", not "Testing · 2 steps" beside it).
 const COMMAND_RESULTS: Record<string, RegExp> = {
   plan: /^(stage:(plan|plan-review|approve)$|notice:replan_|ready:plan_ready|needs_you:(open_decisions|plan_revise))/,
+  approve: /^(stage:(plan-review|approve)$|notice:replan_)/,
   run: /^(stage:(implement|gate|autofix|test|review-)|ready:ready_to_test|needs_you:)/,
   test: /^(stage:test$|needs_you:test_needs_you)/,
   finish: /^(stage:(finish|pr|test|gate|autofix|review-)|ready:ready_to_commit|needs_you:)/,
@@ -536,7 +540,7 @@ const COMMAND_RESULTS: Record<string, RegExp> = {
 
 // What a command that ended with no result rows of its own did.
 const DID: Record<string, string> = {
-  plan: 'Worked on the plan', run: 'Worked on the build', test: 'Ran the tests', finish: 'Ran the final checks',
+  plan: 'Worked on the plan', approve: 'Reviewed the plan', run: 'Worked on the build', test: 'Ran the tests', finish: 'Ran the final checks',
   review: 'Reviewed the pull request', 'stack-init': 'Worked out how the app runs', 'update-base': 'Brought in the base branch',
   'draft-comments': 'Drafted a comment for each finding raised'
 }
@@ -566,7 +570,13 @@ function noticeRow(e: FlowEvent): Pick<ActivityItem, 'tone' | 'text' | 'link' | 
   if (said) return { tone: 'info', text: `You said “${said[1]}” can't be proven right now`, link: 'tests' }
   const did = /^You did the step \S+ \((.+)\) was waiting on: it (worked|didn't work)\.?$/.exec(message)
   if (did) return { tone: did[2] === 'worked' ? 'good' : 'bad', text: `You did the step “${did[1]}” was waiting on: it ${did[2]}`, link: 'tests' }
-  const text = plainMessage(message)
+  // Flow setting a blocked test up by itself (bin/flow step_go, `flow test --remember`): the case by its title, or
+  // "the test", never its id.
+  const named = message
+    .replace(/^(Flow (?:set up|couldn't set up) what) \S+ \((.+?)\) needed/, '$1 “$2” needed')
+    .replace(/^(Flow set up what) \S+ (needed, but)/, '$1 the test $2')
+    .replace(/^(Kept what Flow set up for) \S+ (in the)/, '$1 the test $2')
+  const text = plainMessage(named)
   return text ? { tone: 'info', text } : null
 }
 

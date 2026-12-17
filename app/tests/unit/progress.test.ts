@@ -38,6 +38,11 @@ describe('time left', () => {
     expect(timing(w(), NOW)).toMatchObject({ took: 60, left: 240 + 180, over: false, idle: 5 })
     expect(timing(w(), NOW + 120_000).left).toBe(120 + 180)
   })
+  it('reads a time from another machine by its offset, and a fraction as the second', () => {
+    const utc = (s: number) => `${new Date(NOW - s * 1000).toISOString().slice(0, 19)}+00:00`
+    expect(timing(w({ started: utc(60), last_output: utc(5) }), NOW)).toMatchObject({ took: 60, idle: 5 })
+    expect(timing(w({ started: `${ago(60)}.123456` }), NOW).took).toBe(60)
+  })
   it('says longer than usual once the step runs past its estimate, with no fake precision', () => {
     expect(timing(w({ started: ago(400) }), NOW)).toMatchObject({ over: true, left: 180 })
     expect(whenWords(w({ started: ago(400) }), NOW)).toBe('longer than usual')

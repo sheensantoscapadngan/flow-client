@@ -12,6 +12,7 @@ import { controlPathFits, lastLine, SshManager } from '../../src/main/ssh'
 import { isLoopback, MachineResolvers, remotePartition, SshResolver, type ProxyCredential, type ProxySettings } from '../../src/main/preview-ssh'
 import { appCursorStore, cardKey, fileCursorStore, Homes, machineSource, mergedSource, parseKey } from '../../src/main/homes'
 import { throughEndpoint } from '../../src/main/cdp'
+import { zonedSource, type MachineZone } from '../../src/main/machinetime'
 import type { DataSource } from '../../src/main/datasource'
 import type { EngineSlot } from '../../src/shared/browser'
 import type { QueuedCard } from '../../src/shared/machines'
@@ -179,6 +180,41 @@ describe('the SSH connection', () => {
     const src = machineSource('box', m, flow)
     const tasks = await src.tasks()
     expect(tasks.map((t) => [t.name, t.title])).toEqual([['export-csv', 'Export members']])
+  })
+
+  it('learns the machine’s time zone once per connection, and its flow home’s times come in that zone', async () => {
+    // The machine's clock is in Tokyo, whatever this Mac's is.
+    writeFileSync(join(state, 'env-tzbox'), `HOME=${dir}\nPATH=/usr/bin:/bin\nTZ=Asia/Tokyo\n`)
+    try {
+      const token = 'tok-456'
+      const remote = await serve((req, res) => {
+        if (req.headers.authorization !== `Bearer ${token}`) return void res.writeHead(401).end('{}')
+        if (req.url === '/api/machine') return void res.end(JSON.stringify({ flow_version: 't' }))
+        if (req.url === '/api/tasks/export-csv/events?after=0') {
+          return void res.end(JSON.stringify({ events: [{ seq: 1, at: '2026-12-17T22:52:18', type: 'stage' }, { seq: 2, at: '2026-12-17T13:52:19Z', type: 'stage' }] }))
+        }
+        res.writeHead(404).end('{}')
+      })
+      const flow = join(dir, 'flow-tz')
+      writeFileSync(flow, `#!/bin/sh\necho '{"host": "'$3'", "remote_port": ${remote}, "token": "${token}"}'\n`)
+      chmodSync(flow, 0o755)
+      const m = manager({ flow })
+      expect(await m.timeZone('tzbox')).toEqual({ offset: 540, name: 'Asia/Tokyo' })
+      const src = machineSource('tzbox', m, flow)
+      const events = await src.events('export-csv', 0)
+      // The same moment either way: the machine's naive time now says its zone; a time with a zone is as it was.
+      expect(events.map((e) => e.at)).toEqual(['2026-12-17T22:52:18+09:00', '2026-12-17T13:52:19Z'])
+      expect(Date.parse(events[0].at)).toBe(Date.UTC(2026, 11, 17, 13, 52, 18))
+      await src.events('export-csv', 0)
+      // Asked once for the connection.
+      const asked = () => readFileSync(join(state, 'calls.log'), 'utf8').split('\n').filter((l) => l.includes(' tzbox ') && l.includes('date +%z')).length
+      expect(asked()).toBe(1)
+      // A machine that can't say leaves its times as they came.
+      writeFileSync(join(state, 'env-tzbox2'), `HOME=${dir}\nPATH=/nowhere\n`)
+      expect(await m.timeZone('tzbox2')).toBeNull()
+    } finally {
+      for (const f of ['env-tzbox', 'env-tzbox2']) if (existsSync(join(state, f))) unlinkSync(join(state, f))
+    }
   })
 
   it('refuses a control path too long for a socket, and a host that looks like an option', () => {
@@ -580,6 +616,44 @@ describe('several homes as one', () => {
     // Its replies are counted under the key the Decisions tab asks with; a finding's key is left as it is.
     expect((await ds.task('box:b')).threads).toEqual({ 'box:b/plan:Q1': 2, 'CDX-1@abc123': 1 })
     expect((await ds.task('a')).threads).toEqual({ 'a/plan:Q1': 2, 'CDX-1@abc123': 1 })
+  })
+
+  it('a card elsewhere: its status, events, transcript and streamed lines come in its machine’s zone; this Mac’s as they are', async () => {
+    const naive = '2026-12-17T13:52:18'
+    const zoned = '2026-12-17T13:50:00Z'
+    const mac = home([summary('a', naive)], { a: [{ seq: 1, at: naive, type: 'stage' }] })
+    const box = home([summary('b', naive)], { b: [{ seq: 1, at: naive, type: 'stage' }, { seq: 2, at: zoned, type: 'stage' }] })
+    for (const h of [mac, box])
+      Object.assign(h.src, {
+        kind: 'service',
+        task: async (name: string) => ({ task: { name, title: name, created: naive }, stages: [{ name: 'plan', started: naive, finished: zoned }] }) as unknown as TaskStatus,
+        transcript: async () => [{ type: 'user_message', text: 'Ship it at 2026-12-17T13:52:18', at: naive }, { type: 'assistant_text', text: naive, at: naive }],
+        turn: async (_n: string, _s: string, _m: string, _a: string[], onLine: (l: StreamLine) => void) => {
+          onLine({ type: 'flow', event: 'turn_start', at: naive } as StreamLine)
+          onLine({ type: 'assistant_text', text: 'Done.', at: naive } as StreamLine)
+        }
+      })
+    let zone: MachineZone | null = { offset: 0, name: null }
+    const homes = new Homes(mac.src)
+    const ds = mergedSource(homes, mac.src, { hosts: async () => ['box'], remote: () => zonedSource(box.src, async () => zone), hostsEvery: 0, answerWithin: 200 })
+    const there = `${naive}+00:00`
+    expect((await ds.tasks()).map((t) => [t.name, t.created])).toEqual(expect.arrayContaining([['box:b', there], ['a', naive]]))
+    const s = await ds.task('box:b') as unknown as { task: { name: string; created: string }; stages: { started: string; finished: string }[] }
+    expect([s.task.name, s.task.created, s.stages[0].started, s.stages[0].finished]).toEqual(['box:b', there, there, zoned])
+    expect((await ds.events('box:b', 0)).map((e) => e.at)).toEqual([there, zoned])
+    // What someone wrote stays as written, even a time.
+    expect(await ds.transcript('box:b', 'discuss')).toEqual([{ type: 'user_message', text: 'Ship it at 2026-12-17T13:52:18', at: there },
+      { type: 'assistant_text', text: naive, at: there }])
+    const lines: StreamLine[] = []
+    await ds.turn('box:b', 'discuss', 'hi', [], (l) => lines.push(l))
+    expect(lines.map((l) => (l as { at?: string }).at)).toEqual([there, there])
+    // This Mac's answers are as they were.
+    expect((await ds.task('a') as unknown as { task: { created: string } }).task.created).toBe(naive)
+    expect((await ds.events('a', 0)).map((e) => e.at)).toEqual([naive])
+    expect((await ds.transcript('a', 'discuss'))[0]).toMatchObject({ at: naive })
+    // A machine whose zone could not be learned: as before.
+    zone = null
+    expect((await ds.events('box:b', 0)).map((e) => e.at)).toEqual([naive, zoned])
   })
 
   it('keeps every machine’s cursors in app storage across a restart', async () => {

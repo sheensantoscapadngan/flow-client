@@ -386,6 +386,12 @@ STEPS = {
              # The review's stage is written only when it ends; its agent says it has started.
              ("plan-review", "Review the plan", 300, lambda s: bool(s.agents("plan-review")) or s.reached("plan-review"),
               None)],
+    # Sending the plan for review (flow approve): the writing pass on plan.md, then the plan review. A plan whose
+    # wording needs no pass, or was already tidied as it reads now, is past the first step as soon as the review starts;
+    # a plan already reviewed as it reads now has neither, and approve goes straight on to the run (its own steps).
+    "approve": [("writing", "Tidy the plan's wording", 300, None, None),
+                ("plan-review", "Review the plan", 300,
+                 lambda s: bool(s.agents("plan-review")) or s.reached("plan-review"), None)],
     "run": [("implement", "Build it", 1200, None, None),
             ("simplicity", "Check it is as simple as it can be", 300, lambda s: s.reached("gate"), None, ("gate",)),
             ("reviews", "Review it", 600, lambda s: s.reached("review-"), _reviews("review-"), ("review-",)),

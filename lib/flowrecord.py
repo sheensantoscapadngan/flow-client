@@ -10,6 +10,8 @@ store.
   intended|built|threatened, status: intended|built|proven|threatened|dropped, decisions: [ids], evidence: [ids],
   criteria: [ids], shows: [ids], facets: [ids], context: bool (a Feel or existing-users row, or a rule the change keeps,
   around the change: neither a facet nor a behaviour),
+  situation: text (a case for existing users only: who it is about; its statement says what changes for them, the
+  walkthrough row's own `statement`, else `existing_title`),
   why_not: text or null (why it is not proven, in the user's words), why_not_refs: [evidence ids],
   lineage: [{uid, relation: continues|changes|replaces, why, at}]}`.
   A row Flow names from a label and words (a screen and what it shows, where words show and the words, a key and what
@@ -62,7 +64,9 @@ CONVERSATIONS = "conversations"
 # The walkthrough's built behaviours: (section, list in its JSON block, question, statement, before, after).
 BUILT = [
     ("flows", "journeys", "behaves", lambda i: i.get("statement") or i.get("title"), "before", "after"),
-    ("surface", "existing_users", "behaves", lambda i: i.get("situation"), "before", "after"),
+    ("surface", "existing_users", "behaves", lambda i: i.get("statement") or existing_title(i.get("situation"),
+                                                                                           i.get("after")),
+     "before", "after"),
     ("surface", "screens", "looks", lambda i: i.get("what") or i.get("screen"), None, None),
     ("surface", "outputs", "looks", lambda i: " ".join(x for x in (i.get("kind"), i.get("name")) if x), None, "sample"),
     ("surface", "contracts", "rules",
@@ -131,6 +135,18 @@ def json_key(i):
     return " in ".join(str(i[k]) for k in ("key", "column") if i.get(k)) or None
 
 
+def existing_title(situation, after):
+    """The title of a case for existing users the walkthrough wrote before such rows had one of their own
+    (`statement`): who meets it and what they get now, "A member who invited people before: sees Invite disabled", so
+    the row says what changes even while it is collapsed, never only who it is about. The app shows a short who as the
+    row's tag (rowlabel.ts). The app's record.ts existingTitle does the same for records kept before."""
+    who = " ".join(str(situation or "").split()).rstrip(" .:;,")
+    now = " ".join(str(after or "").split())
+    if not who or not now:
+        return who or now or None
+    return "%s: %s" % (who, now)
+
+
 def label_of(where, statement):
     """A row's `where`: its label, when it has one that the sentence does not already say."""
     where = " ".join(str(where or "").split())
@@ -138,8 +154,9 @@ def label_of(where, statement):
 
 
 def said(b):
-    """What a row says, its label included: the words its facets and links are matched by."""
-    return " ".join(x for x in (b.get("where"), b.get("statement")) if x)
+    """What a row says, its label included: the words its facets and links are matched by. A case for existing users
+    is matched by who it is about, as it always was: its title also says what they get, which every case shares."""
+    return " ".join(x for x in (b.get("where"), b.get("situation") or b.get("statement")) if x)
 # What changed underneath (the database, the API routes, config, jobs, services, dependencies): each item is a facet of
 # the criteria it delivers, never a behaviour of its own, so one that names none is not in the record.
 UNDERNEATH = ("schema", "migrations", "backfills", "json_keys", "routes", "also")
@@ -396,6 +413,30 @@ def add_evidence(task_dir, body, diff_hash=None):
         if decisions:
             e["decisions"] = decisions
         data["evidence"].append(e)
+        return e
+    return _with_lock(task_dir, change)
+
+
+def add_reading(task_dir, proves, path, quote, diff_hash=None, root=None):
+    """Records Flow's own reading of a file for rows whose proof is its text (a docs page, a message in the code, a log
+    line), found there by a show run (lib/flowshowplan.py): {kind: read, proves, file, quote}. It is current on the
+    code it read, and after, while the file in `root` (the worktree it was read in) still says those words. A later
+    reading of the same file for the same rows takes its place. Returns it as stored (id read:N)."""
+    proves = [p for p in proves if isinstance(p, str) and p]
+    if not proves or not path or not quote:
+        raise RecordError("a reading names its rows, its file and the words it found")
+
+    def change(data):
+        e = next((x for x in data["evidence"] if x.get("kind") == "read" and x.get("file") == path
+                  and sorted(x.get("proves") or []) == sorted(proves)), None)
+        if e is None:
+            e = {"id": _next_id(data["evidence"], "read")}
+            data["evidence"].append(e)
+        e.update({"kind": "read", "proves": proves, "result": "holds", "name": "Read in %s" % path,
+                  "observed": "%s says “%s”" % (path, clip(quote, 300)), "file": path, "quote": quote,
+                  "media": {"screenshots": [], "video": None}, "at": now(), "diff": diff_hash, "who": "flow"})
+        if root:
+            e["root"] = str(root)
         return e
     return _with_lock(task_dir, change)
 
@@ -854,7 +895,10 @@ def build_behaviours(task_dir, status, walk):
             if not isinstance(item, dict) or not item.get("id") or (key == "feel" and unattended(item, field)):
                 continue
             evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
-            linked = ids(evidence.get("scenarios")) + ([str(item["scenario"])] if item.get("scenario") else [])
+            # The tests that showed it: any row may name them (`scenarios`), a rule under its evidence, a state or wait
+            # its one `scenario`.
+            linked = ids(evidence.get("scenarios")) + ids(item.get("scenarios")) + (
+                [str(item["scenario"])] if item.get("scenario") else [])
             # A screen's screenshots from the test pass are named after the scenario that took them (T1-2-saved.png).
             linked += [m.group(1) for m in (re.match(r"(?:.*/)?([TX]\d+)-", str((sh or {}).get("shot") or ""))
                                             for sh in item.get("shots") or [] if isinstance(sh, dict)) if m]
@@ -868,6 +912,10 @@ def build_behaviours(task_dir, status, walk):
                 and item["on"].strip() else None
             text = clip(statement(item) or "", 400)
             where = label_of(WHERE[(key, field)](item), text) if (key, field) in WHERE else None
+            # A case for existing users keeps who it is about apart from its title, for the app's Affects line (who,
+            # then what they got before and get now). It is always there on such a row, even empty: a row recorded
+            # without it is from before, whose statement is only who (the app's record.ts toBehaviour).
+            who = " ".join(str(item.get("situation") or "").split()) if field == "existing_users" else ""
             add(dict({"id": str(item["id"]), "question": question, "statement": text,
                       "before": item.get(before) if before else None, "after": item.get(after) if after else None,
                       "change": item.get("change"), "source": "walkthrough", "section": key, "origin": "built",
@@ -875,7 +923,8 @@ def build_behaviours(task_dir, status, walk):
                       "kind": field, "criteria": ids(item.get("criteria")), "_scenarios": linked, "_section": key,
                       "_criteria_given": isinstance(item.get("criteria"), list)},
                      **({"code": code} if code else {}), **({"screen": screen} if screen else {}),
-                     **({"where": where} if where else {})))
+                     **({"where": where} if where else {}),
+                     **({"situation": who} if field == "existing_users" else {})))
     attach_facets(out, proven_by)
     short_names(out, {str(sc["id"]): sc.get("name") for sc in scenarios})
 
@@ -933,6 +982,10 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head):
     for b in behaviours:
         for s in b["_scenarios"]:
             by_scenario.setdefault(s, []).append(b["id"])
+    # The tests a show run found already show a row (lib/flowshowplan.py): each is that row's evidence too.
+    import flowshowplan
+    for sid, rows in flowshowplan.linked(task_dir, behaviours, test_scenarios(task_dir)).items():
+        by_scenario[sid] = list(dict.fromkeys(by_scenario.get(sid, []) + rows))
     test = status.get("test") or {}
     test_fresh = test.get("status") == "done"
     shown = {str(s.get("id")): s for s in test.get("scenarios") or [] if isinstance(s, dict)}
@@ -1046,8 +1099,11 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head):
                     "fresh": bool(ci_head and head and ci_head == head)})
 
     for e in own(task_dir)["evidence"]:
-        item = {k: v for k, v in e.items() if k != "diff"}
+        item = {k: v for k, v in e.items() if k not in ("diff", "root")}
         item["fresh"] = bool(e.get("diff") and diff_hash and e["diff"] == diff_hash)
+        if e.get("kind") == "read" and not item["fresh"] and e.get("root"):
+            # Flow's reading of a file holds while the file still says those words, whatever else the code changes.
+            item["fresh"] = bool(flowshowplan.found_in([e["root"]], e.get("file"), e.get("quote")))
         out.append(item)
     return out
 
@@ -1257,6 +1313,8 @@ def evidence_words(e):
         return "what you saw"
     if kind == "contract":
         return "the contract check"
+    if kind == "read":
+        return "Flow’s reading of %s" % e["file"] if e.get("file") else "Flow’s reading of the file"
     return name or "a check"
 
 

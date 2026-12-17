@@ -556,6 +556,9 @@ export interface ExistingRow {
   situation: string
   before: string
   after: string
+  /** Its title: who, what changes for them and what they notice (the block's `statement`); none on a walkthrough
+   * from before rows had one, or a row read from the page's table (existingTitle stands in). */
+  statement?: string
 }
 
 export interface Output {
@@ -830,7 +833,7 @@ function surfaceFromJson(j: Record<string, unknown>, md: string): Surface {
     ? mdScreens.map((sc, i) => (jsonScreens[i] ? { ...sc, id: jsonScreens[i].id, states: jsonScreens[i].states, shots: sc.shots.length ? sc.shots : jsonScreens[i].shots } : sc))
     : jsonScreens
   const contracts = arr(j.contracts).map(obj).map(contractFromJson)
-  const existing = arr(j.existing_users ?? j.existing).map(obj).map((r) => ({ id: strOrNull(r.id), ...criteriaOf(r.criteria), situation: str(r.situation), before: str(r.before), after: str(r.after) }))
+  const existing = arr(j.existing_users ?? j.existing).map(obj).map((r) => ({ id: strOrNull(r.id), ...criteriaOf(r.criteria), situation: str(r.situation), before: str(r.before), after: str(r.after), ...(str(r.statement).trim() ? { statement: str(r.statement).trim() } : {}) }))
   const outputs = arr(j.outputs).map(obj).map((o) => ({ id: strOrNull(o.id), label: strOrNull(o.name) ?? strOrNull(o.kind), code: str(o.sample ?? o.code), lang: 'text' }))
   return {
     intro: fromMd?.intro ?? str(j.summary),

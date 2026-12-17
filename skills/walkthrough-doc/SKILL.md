@@ -69,6 +69,15 @@ deliver (empty when none does, or for someone else's PR, which has no plan). Flo
 contract and existing-users row inside the behaviour its `criteria` name. An item that names none is a
 behaviour of its own when it changes something. It is shown around the change when it keeps something.
 
+**Link each item to the tests that showed it.** Journeys, screens, contracts, existing-users rows,
+outputs and words as shown also carry `scenarios`: the ids of the test report's scenarios whose run
+shows the item (it went through the journey, its screenshot shows the screen or the words, its check
+or exchange shows the output or the response). A rule names them under `evidence.scenarios`, a wait
+or a state as its `scenario`. Leave it empty when no test met the item. Flow counts those tests as the
+item's evidence, so on someone else's PR, whose test pass ran before any of these items had an id,
+this is what links a test to what it showed, and Flow never writes a new test to show again what a
+test already showed.
+
 **Every part has a word budget** (given in its section below), counting only what is visible: not
 diagrams, code blocks, or folded `<details>` blocks. A part that runs over is wrong even when every
 sentence in it is true: cut the restatement, move edge cases into a Details block, or turn prose into
@@ -173,7 +182,7 @@ and never put field lists, endpoint paths, or function calls on arrows.
 
 **Writing:** write every part by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). Keep sentences short, with one fact each, in the active voice, and use one word for one thing. Keep code, file paths and ids out of the JSON fields the app shows as plain text (a statement, a title, a before or after); a paragraph renders code formatting, so a path in backticks is fine there.
 
-**Lines that stand alone:** the app shows every row of a JSON block on its own (a journey's or rule's `statement`, its `before` and `after`, an existing-users `situation`, a Feel row's step, place and what it shows), to a reviewer who has not read the code, the plan or the ticket, and often not the rest of this page. Write each by the writing rules' "Lines that stand alone": name the subject, say what happens in plain words, explain a setting the first time, give numbers their unit and meaning ("tries again within 10 seconds, not after an hour"), and use no formulas, test shorthand or code names. Never a bare "Nothing" or "No output": say what is true.
+**Lines that stand alone:** the app shows every row of a JSON block on its own (a journey's, rule's or existing-users row's `statement`, its `before` and `after`, an existing-users `situation`, a Feel row's step, place and what it shows), to a reviewer who has not read the code, the plan or the ticket, and often not the rest of this page. Write each by the writing rules' "Lines that stand alone": name the subject, say what happens in plain words, explain a setting the first time, give numbers their unit and meaning ("tries again within 10 seconds, not after an hour"), and use no formulas, test shorthand or code names. Never a bare "Nothing" or "No output": say what is true. A `statement` is the row's title, read collapsed: write it by the rules' "Titles that say what changes" (who, what changes for them, what they notice), never only who it is about.
 
 - **Assume no context beyond the overview's Background.** Describe things by what they are, not by
   their names in the code: "the hourly job that asks the provider whether the invoice was delivered",
@@ -348,11 +357,27 @@ added or removed; message text, wait times and one error change"), then:
    state, self-hosted upgrades, changed defaults, stricter validation. Write "Nothing changes for
    existing users" only after checking each of those. **Word each row from the side of whoever meets
    it**, as Rules does: the situation names the person or caller ("Someone calling the sign-up API
-   from a script", "A GoDaddy order the provider rate-limits"), and before and after say what they
+   from a script", "An Acme order the provider rate-limits"), and before and after say what they
    get ("still gets \"Name must be at least 1 character\" when the name is empty"; "was retried, now
    fails with a message to try again later"), not "Scripts calling `POST /api/v1/admin/signup`".
    Routes, fields and status codes belong to API and other contracts above; where no contract changes,
    keep the route out of the row and let the code list carry it.
+   **Each row also has a title** (its `statement` in the JSON block; the table keeps its three
+   columns). The app lists the row collapsed under this title, and a reviewer opens it only when the
+   title says it matters. So the title says who, what changes for them, and what they notice, by the
+   writing rules' "Titles that say what changes": "If you set a long sync interval like 6 hours, the
+   app now also syncs when an order is due, not hours later", never only who ("Someone who picks
+   their own sync interval, such as 6h"). Write the row's before and after for a reviewer who has
+   not read the code:
+   - **Explain a setting or term the first time, in one plain clause**: "the sync interval (how
+     often the app checks for new orders)".
+   - **Say what the person notices, not what the code schedules or calls**: "learned an order was
+     due up to 6 hours late, and nothing ran for it until then", not "the job runner could queue
+     the next sync after the order was due".
+   - **Say why an example value shows the difference**: with the old 10-second default a late sync
+     was seconds late; a 6-hour interval made it hours. A value with no why reads as a detail.
+   - **No term only the code uses** ("a stale due entry"): say "an order that is already
+     overdue".
 5. `### Outputs`: a sample of each email, notification, audit log event, or webhook payload the change
    adds or changes, as it will appear.
 
@@ -365,7 +390,7 @@ heading.
 End the part with its JSON block (see "Who reads it"), after the code list:
 
 ```json
-{"part": "surface", "summary": "2 new endpoints, 1 changed screen", "inventory": [{"id": "I1", "surface": "POST /api/v1/invites", "kind": "endpoint", "change": "new", "what": "Sends an invite to an email address", "why": "admins asked to invite by email", "who": "API clients and the Members page", "public": true}], "screens": [{"id": "S1", "journey": "An admin invites a member", "screen": "Members page", "change": "changed", "what": "An Invite button opens a dialog asking for an email", "states": ["default", "error", "no permission"], "criteria": ["A1"]}], "contracts": [{"id": "C1", "kind": "http", "change": "new", "method": "POST", "path": "/api/v1/invites", "request": "{\"email\": \"a@example.com\", \"role\": \"member\"}", "response": "201 {\"invite\": {\"id\": \"inv_1\", \"expiresAt\": \"...\"}}", "errors": [{"status": "409", "when": "the email already belongs to a member"}], "who": "admins; members get 403", "fields_by_role": [], "sibling": {"name": "POST /api/v1/members", "shape": "{\"userId\", \"role\"}, 201 {\"member\"}", "differences": ["takes an email, not a user ID", "answers 409 where members answers 400"]}, "before": null}], "existing_users": [{"id": "U1", "situation": "A member who invited people before", "before": "could invite", "after": "sees Invite disabled, with why: only admins can invite", "criteria": ["A2"]}, {"id": "U2", "situation": "A script that invites people with a member's API token", "before": "could invite", "after": "is refused, with why: only admins can invite", "criteria": ["R1"]}], "outputs": [{"id": "O1", "kind": "email", "name": "Invite email", "sample": "Subject: You're invited to Acme\n\nAda invited you..."}]}
+{"part": "surface", "summary": "2 new endpoints, 1 changed screen", "inventory": [{"id": "I1", "surface": "POST /api/v1/invites", "kind": "endpoint", "change": "new", "what": "Sends an invite to an email address", "why": "admins asked to invite by email", "who": "API clients and the Members page", "public": true}], "screens": [{"id": "S1", "journey": "An admin invites a member", "screen": "Members page", "change": "changed", "what": "An Invite button opens a dialog asking for an email", "states": ["default", "error", "no permission"], "criteria": ["A1"], "scenarios": ["T1"]}], "contracts": [{"id": "C1", "kind": "http", "change": "new", "method": "POST", "path": "/api/v1/invites", "request": "{\"email\": \"a@example.com\", \"role\": \"member\"}", "response": "201 {\"invite\": {\"id\": \"inv_1\", \"expiresAt\": \"...\"}}", "errors": [{"status": "409", "when": "the email already belongs to a member"}], "who": "admins; members get 403", "fields_by_role": [], "sibling": {"name": "POST /api/v1/members", "shape": "{\"userId\", \"role\"}, 201 {\"member\"}", "differences": ["takes an email, not a user ID", "answers 409 where members answers 400"]}, "before": null}], "existing_users": [{"id": "U1", "situation": "A member who invited people before", "statement": "A member who invited people before now sees Invite disabled, with a line saying only admins can invite", "before": "could invite", "after": "sees Invite disabled, with why: only admins can invite", "criteria": ["A2"]}, {"id": "U2", "situation": "A script that invites people with a member's API token", "statement": "A script that invites people with a member's API token is now refused, where it used to send the invite", "before": "could invite", "after": "is refused, with why: only admins can invite", "criteria": ["R1"]}], "outputs": [{"id": "O1", "kind": "email", "name": "Invite email", "sample": "Subject: You're invited to Acme\n\nAda invited you..."}]}
 ```
 
 - `summary`: the one-line answer, as the part's opening line counts it.
@@ -387,6 +412,13 @@ End the part with its JSON block (see "Who reads it"), after the code list:
   it appears. An existing-users row's `situation`, `before` and `after` are worded as the table says: who
   meets it and what they get, with no route, field name or status code. The `situation` is a sentence's
   subject ("A member with no invites"), never a label and a colon ("Invite dialog v2, member:").
+- `statement` on every existing-users row: its title, one sentence of at most about 25 words that says
+  who, what changes for them and what they notice ("If you leave the sync interval out, the app now syncs
+  once an hour instead of every 10 seconds"; the cost, a cancelled order seen up to an hour late, goes in
+  its `after`). Flow
+  lists the row by it; the `situation` stays who it is about, shown beside the before and after. Flow's
+  writing check flags a row without one, a title that names only who, and a before or after about what
+  the code schedules or calls.
 - `criteria` on every existing-users row, as on Feel's rows: the plan criteria whose behaviour that person
   meets (the criterion the change keeps or changes for them), or, when what they meet is a rule of the Rules
   part rather than a criterion (a server rule an API caller still meets), that rule's id (`R1`). Flow files
@@ -446,7 +478,7 @@ behaviour it answers, before and after, in a sentence each; the `statement` says
 what happens, with no label and colon in front), and one design choice per Decisions row:
 
 ```json
-{"part": "flows", "journeys": [{"id": "J1", "title": "Waiting on a CA: before and after", "statement": "A certificate waiting on a slow CA steps aside and is checked again later.", "before": "The job held a worker until the CA answered.", "after": "The job re-queues itself and frees the worker.", "criteria": ["A1"]}], "decisions": [{"id": "DC1", "choice": "Re-queue with a delay", "instead_of": "Polling inside the job", "why": "frees the worker for other certificates", "precedent": "the renewal job does the same", "about": ["J1"], "code": ["src/jobs/issue.ts:88-104"], "precedent_code": ["src/jobs/renew.ts:41-52"]}]}
+{"part": "flows", "journeys": [{"id": "J1", "title": "Waiting on a CA: before and after", "statement": "A certificate waiting on a slow CA steps aside and is checked again later.", "before": "The job held a worker until the CA answered.", "after": "The job re-queues itself and frees the worker.", "criteria": ["A1"], "scenarios": ["T1"]}], "decisions": [{"id": "DC1", "choice": "Re-queue with a delay", "instead_of": "Polling inside the job", "why": "frees the worker for other certificates", "precedent": "the renewal job does the same", "about": ["J1"], "code": ["src/jobs/issue.ts:88-104"], "precedent_code": ["src/jobs/renew.ts:41-52"]}]}
 ```
 
 `before` is null for a new journey; `about` names the journeys a choice shapes. `code` is where the
@@ -634,7 +666,7 @@ in one line and write the part from what the scenarios observed. Never guess a d
 End the part with its JSON block:
 
 ```json
-{"part": "feel", "summary": "Quick everywhere except sending an invite, which waits about 2.4 s on a spinner", "waits": [{"id": "FW1", "step": "Send the invite", "ms": 2400, "shows": "a spinner on the Send button", "scenario": "T1", "slow": true, "criteria": []}], "states": [{"id": "FS1", "state": "error", "where": "Invite dialog", "shows": "This email already belongs to a member.", "scenario": "T2", "criteria": ["A3"]}, {"id": "FS2", "state": "empty", "where": "Invites list", "shows": "No invites yet", "scenario": null, "criteria": []}], "copy": [{"id": "FC1", "where": "Invite dialog, error", "text": "This email already belongs to a member.", "criteria": ["A3"], "on": "S2", "ref": "api/invites/errors.ts:14"}, {"id": "FC2", "where": "Invite page, expired invite", "text": "This invite has expired", "criteria": ["R2"], "on": "S3", "ref": "web/invites/Accept.tsx:31"}]}
+{"part": "feel", "summary": "Quick everywhere except sending an invite, which waits about 2.4 s on a spinner", "waits": [{"id": "FW1", "step": "Send the invite", "ms": 2400, "shows": "a spinner on the Send button", "scenario": "T1", "slow": true, "criteria": []}], "states": [{"id": "FS1", "state": "error", "where": "Invite dialog", "shows": "This email already belongs to a member.", "scenario": "T2", "criteria": ["A3"]}, {"id": "FS2", "state": "empty", "where": "Invites list", "shows": "No invites yet", "scenario": null, "criteria": []}], "copy": [{"id": "FC1", "where": "Invite dialog, error", "text": "This email already belongs to a member.", "criteria": ["A3"], "on": "S2", "ref": "api/invites/errors.ts:14", "scenarios": ["T2"]}, {"id": "FC2", "where": "Invite page, expired invite", "text": "This invite has expired", "criteria": ["R2"], "on": "S3", "ref": "web/invites/Accept.tsx:31"}]}
 ```
 
 - `waits`: the rows of How long things take, `ms` as observed; `slow` is true for a wait a user would
@@ -814,7 +846,10 @@ the part left something out until the code shows it did not.
      leans on context the page does not give is `wrong`: a formula or test shorthand (`min(10s, interval)`,
      `now+1h`, "6 ticks"), a function, flag or field name the reader would not type, a setting or term
      never explained, a number with no unit or meaning ("3600.0 s"), no subject ("all pass"), or a bare
-     "Nothing" or "No output". This is not style: the reader cannot judge the change from such a line.
+     "Nothing" or "No output". So is a title (`statement`) that names only who a row is about
+     ("Someone who picks their own sync interval"), and an existing-users before or after that
+     says what the code schedules or calls instead of what the person notices, or gives an example
+     value without why it shows the difference. This is not style: the reader cannot judge the change from such a line.
      The claim quotes the line. The fix is the line rewritten by the writing rules' "Lines that stand
      alone", one plain sentence.
    - **The JSON block** (Contract, Under the hood, Rules, Feel): it is valid JSON, and it says what the Markdown says:
@@ -881,7 +916,7 @@ written. A part that ends with a JSON block keeps it, corrected the same way as 
 two still agree. Do not mention the check or what you changed, apart from Disputed notes. End your final
 message with the complete revised part between a line `<part>` and a line `</part>`, as for any part.
 
-The revision prompt can also list sentences that flow's writing check flagged: a long sentence, the passive voice, a vague word, an id or backticks in plain text, or one thing with two names. Reword those by the writing rules in the same pass, and change no fact. Leave a sentence as it is when the flag is wrong, for example a quote of the product's own words. When Codex found nothing, the prompt says so; then change only the wording.
+The revision prompt can also list sentences that flow's writing check flagged: a long sentence, the passive voice, a vague word, an id or backticks in plain text, or one thing with two names. Reword those by the writing rules in the same pass, and change no fact. A flag on a title that names only who, or on a case for existing users with no title, is fixed by writing its `statement` in the JSON block (adding it when it is missing) by the rules' "Titles that say what changes"; a flag on a before or after about what the code schedules or calls, by saying what the person notices. Leave a sentence as it is when the flag is wrong, for example a quote of the product's own words. When Codex found nothing, the prompt says so; then change only the wording.
 
 ## Trim
 

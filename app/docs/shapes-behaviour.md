@@ -28,7 +28,8 @@ surface.data = {part:"surface", summary,
              path (command/resource/event when not http), request, response, errors:[{status, when}], who,
              fields_by_role:[{field, roles}], sibling:{name, shape, differences:[..]}|null,
              before:{request, response, errors}|null}],
- existing_users:[{id:"U1", situation, before, after}],
+ existing_users:[{id:"U1", situation, statement, before, after, criteria:[..]}],   // statement: the row's title, who
+                                                                                  // and what changes (none before 2026-12-17)
  outputs:[{id:"O1", kind, name, sample}]}
 
 flows.data = {part:"flows",

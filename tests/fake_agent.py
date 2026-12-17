@@ -4,7 +4,7 @@ Each fake writes valid output files where flow's prompt says to, and counts its 
 $FAKE_COUNTER_DIR. FAKE_SLEEP delays each agent; FAKE_GATE_FAILS fails the gate N times; FAKE_T2=fail
 fails a test scenario; FAKE_FINISH_EDITS=1 makes the finish agent edit code; FAKE_WALK_PARTIAL=1 leaves a walk unfinished;
 FAKE_WALK_SLEEP keeps the walk open (with FAKE_WALK_UNTIL_BRIEFS=<n>, until flow has kept n prepared chapters, at most that long); FAKE_UI_PARTIAL=1 leaves one UI shot unjudged; FAKE_GAP=<skill> makes one skill review leave the last
-manifest file out of files_reviewed on its first run (on every run with FAKE_GAP_STICKY=1); FAKE_SLOW=<skill> with FAKE_SLOW_SECS makes one skill review slow (with FAKE_SLOW_UNTIL=<file>, until that file exists; FAKE_SLOW=test holds the test pass so); FAKE_BARRIER=<n> holds each skill review until n are running and counts barrier-met or barrier-missed; FAKE_PR_BRANCH names the branch
+manifest file out of files_reviewed on its first run (on every run with FAKE_GAP_STICKY=1); FAKE_SLOW=<skill> with FAKE_SLOW_SECS makes one skill review slow (with FAKE_SLOW_UNTIL=<file>, until that file exists; FAKE_SLOW=test holds the test pass so, FAKE_SLOW=writing-pass the writing check's pass); FAKE_BARRIER=<n> holds each skill review until n are running and counts barrier-met or barrier-missed; FAKE_PR_BRANCH names the branch
 that has a PR, FAKE_PR_AUTHOR its author, and FAKE_THREADS a JSON file of review threads for `gh api graphql`;
 FAKE_ADDRESS_PARTIAL=1 decides only the first thread in an address session (=check: only in a fixes check's session); FAKE_AUTOFIX=none makes the
 review-fix agent reject every finding without changing code, FAKE_AUTOFIX=bad leaves one finding undecided, and
@@ -763,6 +763,10 @@ def fake_draft_build():
 def fake_scenario():
     """skills/draft-scenario: the person's words as a scenario (or, asked for a check, as one check); FAKE_SCENARIO=bad
     answers a scenario with no checks, which flow refuses."""
+    show = re.search(r"The rows and the card's tests: (\S+?)\. ", prompt)
+    if show:
+        fake_show_plan(json.load(open(show.group(1))))
+        return
     bump("draft-scenario")
     given = json.load(open(re.search(r"Their words and the card: (\S+?)\. ", prompt).group(1)))
     open(os.path.join(C, "draft-scenario-given.json"), "w").write(json.dumps(given))
@@ -778,6 +782,25 @@ def fake_scenario():
     if given.get("correcting"):
         scenario["name"] = given["correcting"]["name"] + " (" + words + ")"
     print("Drafted.\n\n```json\n%s\n```" % json.dumps({"scenario": scenario}))
+
+
+def fake_show_plan(given):
+    """skills/draft-scenario, "Showing behaviours working": the plan for a show run's rows. FAKE_SHOW_PLAN gives the
+    answer as JSON (`{"plan": [...]}`), or `fail` for an answer with no plan; by default one new test shows every row."""
+    bump("show-plan")
+    open(os.path.join(C, "show-plan-given.json"), "w").write(json.dumps(given))
+    how = os.environ.get("FAKE_SHOW_PLAN")
+    if how == "fail":
+        print("I could not plan these.")
+        return
+    if how:
+        print("Planned.\n\n```json\n%s\n```" % how)
+        return
+    rows = [r["id"] for r in given["rows"]]
+    first = given["rows"][0]["statement"] if given["rows"] else "it"
+    print("Planned.\n\n```json\n%s\n```" % json.dumps({"plan": [{"how": "new", "rows": rows, "scenario": {
+        "name": "Shows that " + first[0].lower() + first[1:], "via": "ui", "steps": ["Open the average page", "Look"],
+        "checks": [{"what": first}], "proves": rows, "decisions": []}}]}))
 
 
 def added_scenarios():
@@ -973,8 +996,22 @@ def fake_claude():
         # and a sentence added, so the other checks on that text still hold.
         bump("writing-pass")
         open(os.path.join(C, "writing-pass-prompts"), "a").write(prompt + "\n---\n")
+        if os.environ.get("FAKE_SLOW") == "writing-pass" and os.environ.get("FAKE_SLOW_UNTIL"):
+            # Held until the test says so (the file exists), FAKE_SLOW_SECS at most: a pass still running.
+            deadline = time.time() + float(os.environ.get("FAKE_SLOW_SECS", "120"))
+            while not os.path.exists(os.environ["FAKE_SLOW_UNTIL"]) and time.time() < deadline:
+                time.sleep(0.1)
         whole = re.search(r"Revise the wording of the (?:plan|PR draft) (\S+) by", prompt)
-        if whole:
+        behaviours = re.search(r"Revise the wording of the plan's behaviours \(its acceptance criteria\) in (\S+) by",
+                               prompt)
+        if behaviours:
+            # The plan's flagged criteria: the first one comes back as a sentence, the rest as they were.
+            text = open(behaviours.group(1)).read()
+            data = json.loads(re.findall(r"```json\n(.*?)\n```", text, re.S)[-1])
+            first = (data.get("acceptance_criteria") or [{}])[0]
+            print("Reworded.\n\n<part>\n%s\n</part>" % json.dumps(
+                [{"id": first.get("id"), "text": "A person on the page sees what happens next. Reworded."}]))
+        elif whole:
             print("Reworded.\n\n<part>\n%s</part>" % open(whole.group(1)).read())
         else:
             given = json.loads(re.search(r"```json\n(.*?)\n```", prompt, re.S).group(1))

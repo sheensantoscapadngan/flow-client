@@ -8,7 +8,9 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, us
 import { chatKey, turnFiles } from '../../../shared/chat-files'
 import { ChatFilesContext, FileChips, type ChatFilesValue } from './ChatFiles'
 import { MediaViewer, type Zoomed } from './Media'
-import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, turnShots, workSummary, type Attachment, type ChatTurn, type Note, type Step } from '../../../shared/chat'
+import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, turnShots, workSummary, type Attachment, type ChatRef, type ChatTurn, type Note, type Step } from '../../../shared/chat'
+import { chatRefs } from '../../../shared/chatrefs'
+import { usePublished, type RecordView } from './record/store'
 import { chatTimeline, dividerText, type ChatSessionName, type TimelineEntry, type TimelineMarks } from '../../../shared/timeline'
 import type { StreamLine } from '../../../shared/types'
 import { answerMessage } from '../../../shared/display'
@@ -351,8 +353,9 @@ export function Chat({
   empty?: string
   suggestions?: string[]
   pending?: Pending | null
-  /** IDs the card knows (finding keys, decision and scenario IDs) and the panel each opens. */
-  links?: Record<string, string>
+  /** IDs the card knows (finding keys, behaviour, decision and scenario IDs), the panel each opens and its name
+   * (shared/chatrefs.ts). Without it, a chat on a card (a thread) takes the card's record's, and opens them there. */
+  links?: Record<string, string | ChatRef>
   onLink?: LinkHandler
   /** The page's own chat: no box, no title row; it takes the height it is given and only the transcript scrolls. */
   bare?: boolean
@@ -385,11 +388,14 @@ export function Chat({
     ? chatTimeline(session === 'plan' ? turns : otherTurns, session === 'plan' ? otherTurns : turns, alongside.marks)
     : null), [turns, otherTurns, session, marksKey]) // eslint-disable-line react-hooks/exhaustive-deps
   // The card redraws on every status poll; keep these the same so the turns do not.
-  const linksKey = JSON.stringify(links ?? null)
+  // A thread on a card: the ids its record knows, shown by name, and opened in the card's views.
+  const published = usePublished(task)
+  const ownRefs = useMemo(() => (links || !published ? null : chatRefs(null, published.record)), [links, published])
+  const linksKey = JSON.stringify(links ?? ownRefs ?? null)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const refs = useMemo(() => links, [linksKey])
+  const refs = useMemo(() => links ?? ownRefs ?? undefined, [linksKey])
   const onLinkRef = useRef(onLink)
-  onLinkRef.current = onLink
+  onLinkRef.current = onLink ?? (published?.open ? (panel, id) => published.open?.(panel as RecordView, id) : undefined)
   const link = useCallback<LinkHandler>((panel, id) => onLinkRef.current?.(panel, id), [])
   const busy = snap.running || chatBusy(turns)
   // A turn's files and logs are read from the card's folder; a repository chat has no card.
@@ -672,7 +678,7 @@ function FollowLatest({ turns }: { turns: ChatTurn[] }) {
 const Turn = memo(function Turn({ t, task, links, onLink, last, onView, failure, onRetry }: {
   t: ChatTurn
   task: string
-  links?: Record<string, string>
+  links?: Record<string, string | ChatRef>
   onLink?: LinkHandler
   last: boolean
   onView: (v: { src: string; name: string }) => void

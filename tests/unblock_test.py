@@ -148,6 +148,35 @@ def unit_test():
           "a setup changes the slot, never the repository's profile (a test pass's mocks add is as it was)")
     check(flowops.API_LEVEL >= 13, "the routes' level is raised for Let Flow set it up")
 
+    # A test pass's own containers: named after the card, so the pass removes exactly them when it ends or is stopped.
+    passing = {"FLOW_TEST_CONTAINERS": fu.test_prefix("review-shop-search"), "FLOW_TASK_DIR": d}
+    check(fu.test_prefix("review-shop-search") == "flow-test-review-shop-search", "named after the card")
+    check(guard("docker run -d --name flow-test-review-shop-search-mail acme/mailcatcher", **passing) is None
+          and "named flow-test-review-shop-search-" in guard("docker run -d --name agent-x acme/agent", **passing)
+          and "named flow-test-review-shop-search-" in guard("docker run -d acme/agent", **passing)
+          and "named flow-test-review-shop-search-" in guard("docker run -dit acme/agent", **passing)
+          and guard("docker run --rm acme/curl -s http://localhost:8080/health", **passing) is None,
+          "a test pass names what it starts (a one-off --rm in the foreground removes itself)")
+    check(guard("docker rm -f flow-test-review-shop-search-mail", **passing) is None
+          and "limited to this task's slot" in guard("docker rm -f agent-x", **passing)
+          and "limited to this task's slot" in guard("docker rm -f flow-test-review-shop-search-mail"),
+          "a test pass may remove its own, and only those")
+    auto = dict(passing, FLOW_AUTO_SHOW="1")
+    check(all("Flow started this run by itself" in (guard(c, **auto) or "") for c in (
+        "flow stack restart backend", "flow stack env set FEATURE_X=1", "flow stack reset", "flow stack up"))
+          and guard("flow stack env set FEATURE_X=1", **passing) is None and guard("flow stack logs backend", **auto) is None,
+          "the run Flow starts by itself leaves the person's slot as it runs (other test passes are as they were)")
+    ran = []
+
+    def docker(args):
+        ran.append(args)
+        out = "flow-test-review-shop-search-mail\nflow-test-review-shop-search2-x\nagent-x\n" if args[1] == "ps" else ""
+        return subprocess.CompletedProcess(args, 0, out, "")
+    check(fu.remove_named("flow-test-review-shop-search", run=docker) == ["flow-test-review-shop-search-mail"]
+          and ["docker", "rm", "-f", "agent-x"] not in ran
+          and ["docker", "rm", "-f", "flow-test-review-shop-search2-x"] not in ran,
+          "a pass's end removes exactly its own containers")
+
 
 def lines_of(out):
     found = []
@@ -365,8 +394,9 @@ def auto_unit_test():
     api = flowapi.Api([sys.executable, rt.FLOW], rt.TMP, "t", "test", config_dir=conf,
                       settings=lambda: {"auto_setup": False})
     open(os.path.join(conf, "machine.json"), "w").write("{}\n")
-    check(api.route("GET", "/api/machine/testing", {}, None) == (200, {"auto_setup": False})
-          and api.route("POST", "/api/machine/testing", {}, {"auto_setup": True}) == (200, {"auto_setup": True})
+    check(api.route("GET", "/api/machine/testing", {}, None) == (200, {"auto_setup": False, "auto_show": True})
+          and api.route("POST", "/api/machine/testing", {}, {"auto_setup": True}) == (200, {"auto_setup": True,
+                                                                                            "auto_show": True})
           and json.load(open(os.path.join(conf, "machine.json"))) == {"auto_setup": True},
           "the app reads and changes it (GET/POST /api/machine/testing)")
     try:

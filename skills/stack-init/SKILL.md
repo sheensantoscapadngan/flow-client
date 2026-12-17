@@ -32,6 +32,8 @@ user hears from you once, at the end, and only about what nobody but them can kn
 - **The user may be watching only the progress steps.** In the app, every step you take is reported with
   `flow stack progress` (below), in plain words a user understands ("Reading the repository", not "grep compose
   files").
+- **No ids.** Name a test, a step or a finding by what it does, never by Flow's id for it (`T1`, `SEC-1`): the app
+  shows none of them (flow's `skills/writing-rules.md`, "Ids stay in Flow's files").
 
 ## Reuse the repository's own dev services
 

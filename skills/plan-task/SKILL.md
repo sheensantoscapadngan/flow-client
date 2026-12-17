@@ -9,6 +9,8 @@ description: Turn a ticket or problem description into an approved implementatio
 
 **Lines that stand alone:** the app shows each acceptance criterion, scenario name, check and expected outcome on its own, to a reviewer who has not read the code, the plan or the ticket. Write each one by the rules' "Lines that stand alone": name the subject, say what happens in plain words, explain a setting the first time, give numbers their unit and meaning ("retries within 10 seconds, not after an hour"), and use no formulas, test shorthand or code names.
 
+**No ids in the conversation:** the ids below (A1, T1, Q1, a plan review's PLAN-1) are for plan.md and Flow's own files. The app shows none of them, so never name one to the user in a reply. Name the criterion, the scenario, the decision or the review finding in plain words, or quote a few of its words (the rules' "Ids stay in Flow's files").
+
 You are planning with the user, not implementing. Do not change code.
 
 ## 1. Understand the problem
@@ -214,18 +216,22 @@ saves the result to `plan-review.md`. If it asks for changes, flow reopens this 
 Then:
 
 1. Check each `open` finding against the code yourself before agreeing with it.
-2. Go through them with the user one at a time: the finding in a sentence or two, what you found, and
-   what you propose (change the plan, or keep it and why). The user decides.
-3. Apply each decision to the plan. A finding that raises a question only the user can answer becomes
-   an open decision until they answer it.
-4. Record every finding under `## Plan review responses`, placed just before `## Out of scope`, one
-   line each: `- **PLAN-1:** changed: <what changed in the plan>` or `- **PLAN-1:** kept: <why the
-   plan stays as it is>`. Fable reads these in the next round, so a `kept` answer gives the evidence
-   that would change its mind. Keep earlier rounds' lines. Add each one to the JSON block's
-   `plan_review_responses` too: `{"id": "PLAN-1", "outcome": "changed", "text": "<what changed>"}` (or
-   `"kept"` with the reason).
-5. Tell the user to exit. flow reviews the revised plan, and repeats until Fable approves; exiting
-   without changing the plan ends the loop and leaves the review as it was.
+2. Go through them with the user one at a time, starting at once with the first: the finding in a
+   sentence or two, what you found, and what you propose (change the plan, or keep it and why). Name
+   the finding and the parts of the plan it touches in words, never by id. Then stop and wait for
+   their answer; present the next finding only after this one is settled. The user decides.
+3. Apply each decision to the plan as soon as it is made, before presenting the next finding. A finding
+   that raises a question only the user can answer becomes an open decision until they answer it.
+4. Record each finding as it is settled under `## Plan review responses`, placed just before `## Out of
+   scope`, one line each: `- **PLAN-1:** changed: <what changed in the plan>` or `- **PLAN-1:** kept:
+   <why the plan stays as it is>`. Fable reads these in the next round, so a `kept` answer gives the
+   evidence that would change its mind. Keep earlier rounds' lines. Add each one to the JSON block's
+   `plan_review_responses` too, with the review round it answers (your prompt names it):
+   `{"id": "PLAN-1", "round": 1, "outcome": "changed", "text": "<what changed>"}` (or `"kept"` with
+   the reason). The app counts a finding as settled once its line for this round is there.
+5. When every open finding is settled, say so in a line and tell the user to exit. flow reviews the
+   revised plan, and repeats until Fable approves; exiting without changing the plan ends the loop
+   and leaves the review as it was.
 
 `flow approve` refuses until Fable approves the current plan.md; `flow approve --skip-plan-review`
 approves anyway when the user decides the remaining findings are wrong.

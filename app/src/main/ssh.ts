@@ -6,7 +6,8 @@
 //   - forwards remote ports to local ephemeral ones, and puts every forward back after a reconnect, on the same
 //     local port when it is still free;
 //   - runs commands on the machine (with flow's and Homebrew's folders on PATH, as flow's `remote` does);
-//   - forwards the machine's `flow home` from `flow machine home <host> --json` (its port and token).
+//   - forwards the machine's `flow home` from `flow machine home <host> --json` (its port and token);
+//   - learns the machine's time zone once per connection, so its times show in this Mac's (machinetime.ts).
 // It has no Electron in it: the main process wires sleep and wake (powerMonitor) to wake().
 import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
@@ -15,6 +16,7 @@ import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { reachProblem } from '../shared/machines'
+import { parseZone, ZONE_COMMAND, type MachineZone } from './machinetime'
 
 /**
  * Why a call to another machine failed, in the words the app shows (design.md section 13: never ssh's own words, ports
@@ -195,6 +197,8 @@ class Machine {
   private settle: { ok: () => void; fail: (e: Error) => void } | null = null
   private forwards = new Map<string, Forward>()
   private home: Promise<HomeInfo> | null = null
+  /** The machine's time zone, asked once per connection (machinetime.ts). */
+  private zone: Promise<MachineZone | null> | null = null
   private closed = false
   private stderr = ''
 
@@ -280,6 +284,7 @@ class Machine {
     if (this.master !== p) return
     this.master = null
     this.ready = null
+    this.zone = null
     for (const f of this.forwards.values()) f.live = false
     if (this.closed) {
       this.set({ state: 'closed', retryAt: null })
@@ -306,6 +311,7 @@ class Machine {
     if (p) {
       this.master = null
       this.ready = null
+      this.zone = null
       p.kill('SIGTERM')
       for (const f of this.forwards.values()) f.live = false
     }
@@ -381,6 +387,20 @@ class Machine {
     await this.connected()
     const args = [...this.base(), '-o', 'ControlMaster=no', this.host, `sh -c ${shellQuote(REMOTE_PATH + command)}`]
     return runProcess(this.mgr.ssh, args, await this.mgr.environment(), input, timeout)
+  }
+
+  /** The machine's time zone, asked once per connection; null when it gives none (its times then show as they come).
+   * Not reaching it (ssh's 255, or no connection) is not kept: the next call asks again. */
+  timeZone(): Promise<MachineZone | null> {
+    if (!this.zone) {
+      const p = this.run(ZONE_COMMAND, undefined, 10_000).then((r) => {
+        if (r.code === 255) throw new Error(lastLine(r.stderr) ?? 'ssh failed')
+        return r.code === 0 ? parseZone(r.stdout) : null
+      })
+      this.zone = p
+      p.catch(() => this.zone === p && (this.zone = null))
+    }
+    return this.zone.catch(() => null)
   }
 
   /** The machine's flow home through a forward. The machine's answer (port, token) is kept until `fresh` (it
@@ -518,6 +538,11 @@ export class SshManager extends EventEmitter {
   /** The machine's flow home as this Mac reaches it. */
   home(host: string, fresh = false): Promise<HomeEndpoint> {
     return this.get(host).flowHome(fresh)
+  }
+
+  /** The machine's time zone (machinetime.ts), learned once per connection; null when it can't be learned. */
+  timeZone(host: string): Promise<MachineZone | null> {
+    return this.get(host).timeZone()
   }
 
   /** After the Mac wakes (or the network changes): every connection checked now, the dead ones made again. */

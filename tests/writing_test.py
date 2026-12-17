@@ -24,6 +24,10 @@ READ_BY_PEOPLE = ("plan-task", "confirm-findings", "triage-findings", "draft-rec
 # check or what it saw, a link's why), which must name the rules' "Lines that stand alone" (issue 46).
 STANDS_ALONE = ("walkthrough-doc", "implement-plan", "plan-task", "draft-record", "draft-scenario", "link-behaviours",
                 "plain-words", "confirm-findings", "explain-failure")
+# Every skill that talks with the person, which must name the rules' "Ids stay in Flow's files": no A23, Q3 or SEC-1
+# in a reply (issue 51).
+TALKS_WITH_PEOPLE = ("plan-task", "discuss-change", "triage-findings", "walk-review", "address-comments",
+                     "flow-repair", "ui-review", "stack-init")
 
 
 def check(cond, msg):
@@ -105,6 +109,29 @@ def leak_test():
           "a code block is not prose")
 
 
+def own_ids_test():
+    print("== a plan's own ids: its prose may name what its JSON block defines")
+    data = {"acceptance_criteria": [{"id": "A1", "text": "An admin invites a member."}, {"id": "A2", "text": "x"}],
+            "open_decisions": [{"id": "Q1", "question": "Expire invites?", "answer": "after a week"}],
+            "test_scenarios": [{"id": "T1", "name": "invite", "proves": ["A1"]}],
+            "plan_review_responses": [{"id": "PLAN-1", "outcome": "changed"}], "other": [{"id": "BUG-2"}]}
+    own = fw.defined_ids(data)
+    check(own == {"A1", "A2", "Q1", "T1", "PLAN-1"},
+          "the ids are its criteria's, decisions', scenarios' and plan review answers', nothing else's (%r)" % sorted(own))
+    check(fw.defined_ids(None) == set() and fw.defined_ids({"acceptance_criteria": [{"id": 3}, "A1", {}]}) == set(),
+          "a block that is not a plan defines nothing")
+    prose = "T1 shows that A1 holds.\n\nQ1: invites expire after a week.\n\nA2 answers PLAN-1.\n"
+    check(fw.lint_markdown(prose, own=own) == [] and kinds(fw.lint_markdown(prose)).count("leak") == 3,
+          "the plan's own ids are not leaks there, though they are anywhere else")
+    flags = fw.lint_markdown("T1 also settles test:T1, BUG-2 and A7.\n", own=own)
+    check(kinds(flags) == ["leak"] and "test:T1" in flags[0]["note"] and "BUG-2" in flags[0]["note"]
+          and "A7" in flags[0]["note"] and "engine id T1," not in flags[0]["note"],
+          "a record id, a finding's id and an id the plan does not define are still leaks (%r)" % flags)
+    md = "Prose.\n\n```json\n%s\n```\n" % json.dumps({"rules": [{"id": "A1", "statement": "A1 holds."}]})
+    check(kinds(fw.lint_markdown(md, own={"A1"})) == ["leak"],
+          "a JSON block's plain-text fields, which the app shows alone, still flag the id")
+
+
 def label_test():
     print("== a behaviour is a sentence about who does what, not a label or a quoted message")
     bad = ["Invite dialog v2, member: Until roles load, an admin could see the ask-an-admin line",
@@ -128,7 +155,7 @@ def label_test():
           "a colon in prose is not a label: only behaviours are checked for one")
     md = "Prose.\n\n```json\n%s\n```\n" % json.dumps({
         "rules": [{"id": "R1", "statement": bad[1], "before": "Members page: unchanged"}],
-        "existing_users": [{"id": "U1", "situation": bad[2]}],
+        "existing_users": [{"id": "U1", "situation": bad[2], "statement": good[0]}],
         "journeys": [{"id": "J1", "title": "Inviting: before and after", "statement": good[0]}]})
     check(kinds(fw.lint_markdown(md)) == ["label", "label"],
           "a walkthrough part's rule statements and existing-users situations are checked; titles, befores and "
@@ -136,6 +163,55 @@ def label_test():
     plan = {"acceptance_criteria": [{"id": "A1", "text": bad[3], "short": "Empty list"}, {"id": "A2", "text": good[1]}]}
     check(kinds(fw.lint_json(plan)) == ["label"] and list(fw.behaviour_texts(plan)) == [bad[3], good[1]],
           "a plan criterion's text is a behaviour too")
+
+
+def title_test():
+    print("== a title says who, what changes for them and what they notice, not only who it is about")
+    only_who = ["Someone who picks their own sync interval, such as 6 hours",
+                "Someone who leaves the sync interval out of the settings", "Users with a long sync interval",
+                "A script calling the orders API with an old token", "An existing user who exports invoices"]
+    for text in only_who:
+        check(fw.names_only_who(text), "names only who: %r" % text)
+    says = ["If you set a long sync interval like 6 hours, the app now also syncs when an order is due, not hours later",
+            "A member who tries to invite someone is stopped; only admins can.",
+            "Someone opening an invite more than 7 days after it was sent can no longer accept it.",
+            "A member who invited people before sees Invite disabled", "An admin sends an invite from the Members page",
+            "A certificate waiting on a slow CA steps aside and is checked again later."]
+    for text in says:
+        check(not fw.names_only_who(text), "says what happens: %r" % text)
+    part = {"part": "surface", "existing_users": [
+        {"id": "U1", "situation": "Someone who leaves the sync interval out", "statement": only_who[1],
+         "before": "The app synced every 10 seconds", "after": "The app syncs once an hour", "criteria": []},
+        {"id": "U2", "situation": "Someone who sets a long sync interval", "before": "learned of a due order late",
+         "after": "learns of it when it is due", "criteria": []},
+        {"id": "U3", "situation": "Someone with an order overdue", "statement": "If you have an overdue order",
+         "before": "The job runner could queue the next sync after the order was due",
+         "after": "The job runner enqueues a sync within 10 seconds", "criteria": []},
+        {"id": "U4", "situation": "Someone who sets a long sync interval, such as 6 hours", "statement": says[0],
+         "before": "With a long interval like 6 hours, the app could learn an order was due hours late",
+         "after": "The app also syncs when one is due, and within 10 seconds when one is overdue", "criteria": []}],
+        "journeys": [{"id": "J1", "statement": only_who[2]}]}
+    flags = fw.lint_titles(part)
+    texts = [(f["kind"], f["text"]) for f in flags]
+    check(("label", only_who[1]) in texts and ("label", only_who[2]) in texts,
+          "a statement naming only who is flagged, on a case for existing users and on any other row (%r)" % texts)
+    check(("label", "Someone who sets a long sync interval") in texts and "no title" in flags[[t for _, t in texts]
+          .index("Someone who sets a long sync interval")]["note"],
+          "a case for existing users with no title of its own is flagged by who it is about")
+    check(("label", "If you have an overdue order") in texts, "a title that does not say what changes is flagged")
+    check(("context", "The job runner could queue the next sync after the order was due") in texts
+          and ("context", "The job runner enqueues a sync within 10 seconds") in texts,
+          "a before or after about what the code schedules is flagged")
+    check(not any(says[0] in t or "6 hours, the app could" in t for _, t in texts) and len(flags) == 6,
+          "the row written by the rules has nothing flagged (%r)" % texts)
+    md = "Prose.\n\n```json\n%s\n```\n" % json.dumps(part)
+    check(sum(1 for f in fw.lint_markdown(md) if "title" in f["note"] or "what the code does" in f["note"]) == 6,
+          "a walkthrough part's JSON block is checked for them, so the part's one revision pass rewrites them")
+    check(kinds(fw.lint_plain("Someone who sets the sync interval to 6h")) == ["context"],
+          "a situation is plain text too: a time written as code writes it is flagged")
+    rules = fw.rules_text()
+    check("## Titles that say what changes" in rules and "Someone who" in rules,
+          "the rules say a title says what changes, with the persona title it flags")
 
 
 def context_test():
@@ -208,6 +284,14 @@ def skills_test():
         text = (ROOT / "skills" / name / "SKILL.md").read_text()
         check("Lines that stand alone" in text, "%s writes each line the app shows by the rules' Lines that stand "
                                                 "alone" % name)
+    rules = fw.rules_text()
+    ids = fw.section(rules, "Ids stay in Flow's files")
+    check("Never name an id to a person" in ids and "`A1`" in ids and "`Q3`" in ids and "`T1`" in ids
+          and "`PLAN-4`" in ids, "the rules say a reply names no id of Flow's, and which ids they are")
+    for name in TALKS_WITH_PEOPLE:
+        text = (ROOT / "skills" / name / "SKILL.md").read_text()
+        check("Ids stay in Flow's files" in text and not re.search(r"`k/N +ID|`n\. ID|more on SEC-", text),
+              "%s names things in words to the user, never by id, by the rules' Ids stay in Flow's files" % name)
     walk = (ROOT / "skills" / "walkthrough-doc" / "SKILL.md").read_text()
     check(re.search(r"\*\*Lines that stand alone:\*\* read every line the app shows", walk) is not None
           and '"background": true' in walk,
@@ -235,7 +319,8 @@ def cli_test():
               "`flowwriting.py --json FILE` gives counts and flags per file")
 
 
-for suite in (rules_test, length_test, passive_test, vague_test, leak_test, label_test, context_test, two_names_test,
+for suite in (rules_test, length_test, passive_test, vague_test, leak_test, own_ids_test, label_test, title_test,
+              context_test, two_names_test,
               output_test,
               clean_text_test, skills_test, cli_test):
     if len(sys.argv) < 2 or suite.__name__ in sys.argv[1:]:

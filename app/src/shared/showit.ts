@@ -51,26 +51,47 @@ export const gathers = (kind: 'build' | 'review', k: ProofKind): boolean => k ==
 
 // ------------------------------------------------------------------------------------------------ Flow's own
 
-export type AutoShowState = 'capturing' | 'idle' | 'tried' | 'waiting' | 'held' | 'due'
+/** `offer`: more rows than Flow shows unasked (lib/flowautoshow.py CAP), so the card offers them to the person;
+ * `stopped`: the person stopped Flow's run, and it does not start again until the code changes. */
+export type AutoShowState = 'capturing' | 'idle' | 'tried' | 'stopped' | 'offer' | 'waiting' | 'held' | 'due'
 
 /** The service's `test.auto_show` (lib/flowautoshow.py): Flow showing the rows only found in the code by itself. */
 export interface AutoShow {
   state: AutoShowState
-  /** The rows it shows (or is showing). */
+  /** The rows it shows (or is showing, or offers). */
   behaviours: string[]
+  /** About how long showing them takes, in minutes; null from an engine that does not say. */
+  minutes: number | null
 }
 
-const SHOW_STATES: AutoShowState[] = ['capturing', 'idle', 'tried', 'waiting', 'held', 'due']
+const SHOW_STATES: AutoShowState[] = ['capturing', 'idle', 'tried', 'stopped', 'offer', 'waiting', 'held', 'due']
 
-/** The card's automatic Show it working, or null where Flow does not do it (no app to run, an older engine). */
+/** The card's automatic Show it working, or null where Flow does not do it (no app to run, turned off, an older engine). */
 export function autoShowOf(s: object | null | undefined): AutoShow | null {
   const t = (s as { test?: unknown } | null | undefined)?.test
   const a = t && typeof t === 'object' ? (t as { auto_show?: unknown }).auto_show : null
   if (!a || typeof a !== 'object') return null
   const o = a as Record<string, unknown>
   if (!SHOW_STATES.includes(o.state as AutoShowState)) return null
-  return { state: o.state as AutoShowState, behaviours: Array.isArray(o.behaviours) ? o.behaviours.filter((x): x is string => typeof x === 'string') : [] }
+  return { state: o.state as AutoShowState, behaviours: Array.isArray(o.behaviours) ? o.behaviours.filter((x): x is string => typeof x === 'string') : [],
+    minutes: typeof o.minutes === 'number' && o.minutes > 0 ? Math.round(o.minutes) : null }
 }
+
+/** The most rows Flow shows by itself in one run; more are offered (lib/flowautoshow.py CAP). */
+export const AUTO_SHOW_MAX = 8
+
+const many = (n: number) => (n === 1 ? '1 behaviour' : `${n} behaviours`)
+const about = (m: number | null) => (m ? ` takes about ${m === 1 ? 'a minute' : `${m} minutes`}` : ' takes a while')
+
+/** What the card says when Flow offers its run instead of starting it: too many to start without asking. */
+export const offerLine = (a: AutoShow): string =>
+  `${many(a.behaviours.length)} ${a.behaviours.length === 1 ? 'is' : 'are'} only found in the code. Showing ${a.behaviours.length === 1 ? 'it' : 'them'} working in the app${about(a.minutes)}, so Flow didn't start it without you.`
+
+/** The offer's button: "Show 12 behaviours working". */
+export const offerLabel = (n: number): string => `Show ${many(n)} working`
+
+/** What the card says after the person stopped Flow's own run. */
+export const STOPPED_LINE = "You stopped Flow showing these. It won't start again until the code changes."
 
 /** Whether Flow is capturing this row now, or has it next (quiet long enough, after what runs first): the row says
  * "Flow is capturing this". While the code is still settling it says nothing: nothing is happening yet. */

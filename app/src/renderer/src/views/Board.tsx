@@ -94,7 +94,8 @@ export function Board({ kind, tasks, offline, onRetry, onOpen, onNew, inbox, rev
   const needs = (t: TaskSummary) => t.needsYou > 0 || (kind === 'review' && columnOf(t) === 'your_turn')
   const yours = (t: TaskSummary) => needs(t) || (mineFor(reviewers, t.pr?.url)?.waiting ?? 0) > 0
   const order = (list: TaskSummary[]) =>
-    [...list].sort((a, b) => Number(yours(b)) - Number(yours(a)) || (b.created ?? '').localeCompare(a.created ?? ''))
+    // By the moment each was made: a card on another machine carries its zone (main/machinetime.ts), this Mac's none.
+    [...list].sort((a, b) => Number(yours(b)) - Number(yours(a)) || (Date.parse(b.created ?? '') || 0) - (Date.parse(a.created ?? '') || 0))
   return (
     <Page>
       <PageHeader title={text.title}>
@@ -234,8 +235,8 @@ function RequestedFromYou({ onReview }: { onReview: (pr: string) => void }) {
 /** Finished work (Done · N): a plain list, newest first. A row opens the kept record, read-only; its PR opens on GitHub. */
 function DoneList({ kind, done, onOpen, onClose }: { kind: BoardKind; done: TaskSummary[]; onOpen: (t: TaskSummary) => void; onClose: () => void }) {
   useEscape(onClose)
-  const when = (t: TaskSummary) => t.done?.finished ?? t.created ?? ''
-  const list = [...done].sort((a, b) => when(b).localeCompare(when(a)))
+  const when = (t: TaskSummary) => Date.parse(t.done?.finished ?? t.created ?? '') || 0
+  const list = [...done].sort((a, b) => when(b) - when(a))
   return (
     <div className="overlay items-start pt-[10vh]" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div role="dialog" aria-label="Done" data-testid="done-list"

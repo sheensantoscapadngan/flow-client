@@ -169,12 +169,31 @@ def unblock_prefix():
     return os.environ.get("FLOW_UNBLOCK") or None
 
 
+def test_prefix():
+    """In a card's test pass, what a container it starts itself is named with (FLOW_TEST_CONTAINERS,
+    lib/flowunblock.py test_prefix): its own to stop and remove, and removed when the pass ends."""
+    return os.environ.get("FLOW_TEST_CONTAINERS") or None
+
+
+def container_name(args):
+    """The name `docker run`/`create` gives its container (--name x, --name=x), or None."""
+    for j, a in enumerate(args):
+        if a == "--name" and j + 1 < len(args):
+            return args[j + 1]
+        if a.startswith("--name="):
+            return a[len("--name="):]
+    return None
+
+
 def own_container(name):
     prefix = own_container_prefix()
     if prefix and name.startswith(prefix):
         return True
     mine = unblock_prefix()
     if mine and name.startswith(mine + "-"):
+        return True
+    passes = test_prefix()
+    if passes and name.startswith(passes + "-"):
         return True
     return any(re.match(r"flow-%s-slot\d+-" % re.escape(p), name) for p in setup_projects())
 
@@ -214,6 +233,18 @@ def check_docker(rest, cwd):
             j += 1
         if not name or not name.startswith(mine + "-"):
             return "a container this setup starts is named %s-<what it is>, so it can be removed with the card" % mine
+        return None
+    passes = test_prefix()
+    if passes and sub in ("run", "create"):
+        # A test pass's own containers carry its name, so the pass removes exactly them when it ends or is stopped. A
+        # one-off `docker run --rm` in the foreground removes itself.
+        name = container_name(args)
+        detached = any(a in ("--detach", "--detach=true") or re.match(r"^-[A-Za-z]*d[A-Za-z]*$", a) for a in args)
+        if name is None and "--rm" in args and not detached:
+            return None
+        if not name or not name.startswith(passes + "-"):
+            return ("a container the test pass starts is named %s-<what it is> (docker run --name %s-…), so it is "
+                    "removed when the pass ends" % (passes, passes))
         return None
     if sub in ("rm", "stop", "kill", "restart", "start", "pause", "unpause", "update", "rename"):
         targets = [a for a in args if not a.startswith("-")]
@@ -325,6 +356,12 @@ def check_stack(rest, tool="flow stack", cwd=None):
     setup = os.environ.get("FLOW_STACK_SETUP")
     if rest[:1] and rest[0] in ("baseline", "purge") and len(rest) > 1 and not (setup and rest[0] == "baseline"):
         return "%s %s changes data shared by every slot" % (tool, rest[0])
+    # The run Flow starts by itself to show rows working (lib/flowautoshow.py) shows the app as it is: the slot is the
+    # person's, and recreating its services again and again interrupts whatever they are doing in it.
+    if os.environ.get("FLOW_AUTO_SHOW") and (rest[:1] in (["reset"], ["restart"], ["down"], ["up"])
+                                             or rest[:2] in (["env", "set"], ["env", "unset"])):
+        return ("%s %s changes the app the person may be using, and Flow started this run by itself: show it as it "
+                "runs now, and report what needs the app changed as not testable, with why" % (tool, " ".join(rest[:2])))
     if rest[:1] and rest[0] in ("reset", "down") and not setup and not own_slot_reset(rest, cwd):
         return "%s %s would wipe or stop the slot the user may be testing in by hand" % (tool, rest[0])
     if unblock_prefix() and rest[:2] == ["mocks", "add"]:

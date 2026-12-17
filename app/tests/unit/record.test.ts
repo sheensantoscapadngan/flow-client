@@ -77,6 +77,9 @@ import {
   timeline,
   toHistory,
   toRecord,
+  toBehaviour,
+  existingTitle,
+  behaviourParts,
   toRepoRecord,
   wasLine,
   followedCounts,
@@ -226,6 +229,34 @@ describe('one behaviour per fact (the proof card, as lib/flowrecord.py builds it
     const none = { behaviours: 8, proven: 0, outOfDate: 0, notProven: 8, failing: 0 }
     expect(countLine(none, 'behaviours', true)).toBe('8 behaviours · not tested by Flow (no way to run it)')
     expect(countLine(none, '', true)).toBe('8 not tested by Flow (no way to run it)')
+  })
+
+  it('titles a case for existing users by what changes for that person, not only who it is about', () => {
+    // A row the engine titled from the walkthrough's own `statement`: the title as written, who apart for Affects.
+    const titled = toBehaviour({
+      id: 'U9', kind: 'existing_users', origin: 'built', status: 'built',
+      statement: 'If you set a long sync interval like 6 hours, the app now also syncs when an order is due, not hours later',
+      situation: 'Someone who picks their own sync interval, such as 6 hours',
+      before: 'learned of a due order up to 6 hours late', after: 'learns of it when it is due'
+    })!
+    expect(behaviourTitle(titled)).toBe('If you set a long sync interval like 6 hours, the app now also syncs when an order is due, not hours later')
+    expect(titled.situation).toBe('Someone who picks their own sync interval, such as 6 hours')
+    // A row recorded before such rows had a title (no `situation`): its statement was only who. The title says what
+    // they get now too; who stays apart.
+    const old = toBehaviour({
+      id: 'U2', kind: 'existing_users', origin: 'built', status: 'built', statement: 'Someone who leaves the sync interval out',
+      before: 'synced every 10 seconds', after: 'syncs once an hour, so a cancelled order shows up to an hour later'
+    })!
+    expect(behaviourTitle(old)).toBe('Someone who leaves the sync interval out: syncs once an hour, so a cancelled order shows up to an hour later')
+    expect(old.situation).toBe('Someone who leaves the sync interval out')
+    // A short who reads as the row's tag, the change as its sentence.
+    expect(behaviourParts(toBehaviour({ id: 'U3', kind: 'existing_users', statement: 'Someone on the old app', after: 'a warning above the form' })!))
+      .toEqual({ tag: 'Someone on the old app', text: 'A warning above the form' })
+    // An engine row with an empty who is not mistaken for an old one; other kinds are left alone.
+    expect(toBehaviour({ id: 'U4', kind: 'existing_users', statement: 'Orders now sync hourly', situation: '', after: 'hourly' })!.statement).toBe('Orders now sync hourly')
+    expect(toBehaviour({ id: 'R1', kind: 'rules', statement: 'Someone who picks a sync interval', after: 'gets it' })!.statement).toBe('Someone who picks a sync interval')
+    expect(existingTitle('A member.', '')).toBe('A member')
+    expect(existingTitle('', 'sees it')).toBe('sees it')
   })
 
   it('says what a behaviour changes underneath in a sentence, not a count by kind (QA fresh P7)', () => {
