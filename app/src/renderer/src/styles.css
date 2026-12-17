@@ -235,7 +235,7 @@ input[type='text'], textarea.field, select { border: 1px solid var(--border-stro
 .segmented button.on { background: var(--surface-2); color: var(--text); font-weight: 500; }
 .segmented.small { border-radius: 7px; }
 .segmented.small button { padding: 2px 9px; font-size: 12px; }
-/* ---------------------------------------------------------------- activity, code */
+/* ---------------------------------------------------------------- code */
 .diff { font-family: var(--mono); font-size: 12px; white-space: pre; overflow: auto; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 0; max-height: 70vh; }
 .diff div { padding: 0 12px; }
 .diff .add { background: var(--good-soft); }

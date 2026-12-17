@@ -273,8 +273,9 @@ at once; `fix` is recorded as a pending change and keeps the finding open, so `f
 until the next `flow discuss` makes it and the fixes check reviews it. On `fix`, `--reason` says how you want
 it fixed; the discussion follows that line, and what you settled in the finding's thread, over the review's
 suggested fix. `--batch FILE` (or `-` for
-standard input) takes a JSON list of `{key, decision, note}`; `--json` prints what was recorded. It
-waits while a discussion is writing the notes.
+standard input) takes a JSON list of `{key, decision, note}`; `--json` prints what was recorded, with
+`fixes_due` once every high-severity finding is decided and one is a fix. While a discussion turn or the
+check of fixes is running, the decision is saved (`queued`) and written when that work ends.
 
 `flow record [--repo OWNER/NAME] [--json] [QUERY...]` searches the living record of a repository: the
 behaviours of every card (what the plan intended, what was built, what a finding threatens), the decisions

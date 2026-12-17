@@ -446,7 +446,6 @@ app.whenReady().then(() => {
     })
   polled('tasks', async () => (await ds()).tasks())
   polled('task', async (name: string) => (await ds()).task(name))
-  polled('events', async (name: string, after: number) => (await ds()).events(name, after))
   polled('transcript', async (name: string, session: string) => (await ds()).transcript(name, session as SessionKind))
   ipcMain.handle('turn', (e, id: string, name: string, session: string, message: string, attachments: unknown, at?: unknown) =>
     streamed(e.sender, id, async (onLine) => {

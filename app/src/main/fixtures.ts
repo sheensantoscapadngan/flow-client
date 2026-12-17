@@ -35,6 +35,7 @@ import { githubName, toBranches, toRepoSearch } from '../shared/repos'
 import { DemoMachines } from './fixtures-machines'
 import { DemoInbox } from './fixtures-inbox'
 import { DemoAddress } from './fixtures-address'
+import { allSettled, decideStatus, demoDecide, demoFindingsCards } from './fixtures-decide'
 import { DemoReadMarks } from './fixtures-read'
 import { toAddress, type AddressDecision, type FixOptions } from '../shared/address'
 import { toSavedLogins, type SavedLogin } from '../shared/test-logins'
@@ -99,6 +100,9 @@ interface Card {
   at: number
   transcript: Record<string, StreamLine[]>
   decided: { subject: string; choice: DecisionChoice; reason: string }[]
+  /** The fixes Fix it's stream has made, and decisions saved while the demo is busy (fixtures-decide.ts). */
+  made?: Set<string>
+  queue?: { subject: string; choice: 'fix' | 'drop' | 'note' | 'defer'; reason: string }[]
   // reviews
   number?: number
   author?: string
@@ -465,7 +469,7 @@ export class FixtureSource implements DataSource {
     if (c.merge === 'checked' && s.findings) s.findings = { ...s.findings, open: [...(s.findings.open ?? []), DEMO_MERGE_FINDING] }
     // The card that set its app up says what the setup left for the person (the profile's left_for_you).
     if (c.setupDone) s.stack_setup = { left: ['Sign-in with Google needs real keys in the env file'], summary: c.setup?.summary ?? null }
-    return fixedHere(c, s)
+    return fixedHere(c, c.at === AT['5-needs-you'] ? decideStatus(c, s, demoFindingsCards().has(c.name)) : s)
   }
 
   /** A review card: its snapshot, renamed to its own PR, with the person's decisions, edits and holds laid over. */
@@ -1488,7 +1492,10 @@ export class FixtureSource implements DataSource {
       await sleep(300 / this.speed)
     }
     progress(steps.length, 'done')
-    if (c.at === AT['5-needs-you']) c.at = AT['6-ready-to-test']
+    // Every fix decided is made; the run goes on once nothing serious is left to decide (Make the fixes now may come
+    // before that).
+    c.made = new Set([...(c.made ?? []), ...c.decided.filter((d) => d.choice === 'fix').map((d) => d.subject)])
+    if (c.at === AT['5-needs-you'] && allSettled(c, structuredClone(this.snapshots[c.at]), demoFindingsCards().has(c.name))) c.at = AT['6-ready-to-test']
     onLine({ type: 'flow', event: 'exit', code: 0, step: opts.noNext ? 'check' : 'next' })
   }
 
@@ -1498,8 +1505,13 @@ export class FixtureSource implements DataSource {
       if (this.laterDecide(c, subject, choice, reason)) return
       return this.triage(c, [{ key: subject, decision: choice as TriageChoice, note: reason }])
     }
-    c.decided.push({ subject, choice, reason })
-    if (c.at === AT['5-needs-you']) c.at = AT['6-ready-to-test']
+    // Recorded only (or saved while the demo is busy); the run goes on once nothing serious is left to decide and no
+    // fix waits, and the answer says when the fixes are due (fixtures-decide.ts).
+    const extra = demoFindingsCards().has(c.name)
+    const raw = c.at === AT['5-needs-you'] ? structuredClone(this.snapshots[c.at]) : null
+    const out = demoDecide(c, raw, subject, choice, reason, extra)
+    if (raw && !out.queued && allSettled(c, raw, extra)) c.at = AT['6-ready-to-test']
+    return out
   }
 
   async connections() {
@@ -1807,7 +1819,7 @@ export class FixtureSource implements DataSource {
  * to fix it when they gave one (Say how), else what `flow decide` writes; the newest decision on a finding wins.
  */
 function fixedHere(c: Card, s: TaskStatus): TaskStatus {
-  const fixes = [...new Map(c.decided.map((d) => [d.subject, d])).values()].filter((d) => d.choice === 'fix')
+  const fixes = [...new Map(c.decided.map((d) => [d.subject, d])).values()].filter((d) => d.choice === 'fix' && c.made?.has(d.subject))
   if (!fixes.length) return s
   const keys = new Set(fixes.map((d) => d.subject))
   // The finding's title, as the fix loop's decision on it words it.

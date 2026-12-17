@@ -76,6 +76,15 @@ STATUS_TRUST = 30
 APP_DONE = ".app-done.json"
 # The conversations the app holds turn by turn, and the lock each one's turns take.
 SESSIONS = {"plan": ".lock", "discuss": ".lock-discuss", "stack-init": ".lock-stack-init"}
+# A main-chat turn that only reads, while the build or another command holds the card (bin/flow discuss_busy_turn,
+# MAIN_CHAT_READ), takes this lock instead of the discussion's, so decisions made meanwhile are written at once. It is
+# the same conversation, so it counts wherever the main chat's turn is looked for (session_locks).
+MAIN_CHAT_READ = ".lock-main-chat"
+
+
+def session_locks(kind):
+    """The locks a conversation's turns take: its own, and for the main chat also the one its reading turns take."""
+    return (SESSIONS[kind], MAIN_CHAT_READ) if kind == "discuss" else (SESSIONS[kind],)
 DECISIONS = ("fix", "drop", "note", "defer", "comment", "ask", "undecided")
 # What "Fix it" says to the discussion; the discussion's prompt already lists the fixes decided and not made.
 FIX_MESSAGE = "Make the fixes I decided now, then tell me in a few lines what you changed."
@@ -2095,7 +2104,7 @@ class Api:
             raise ApiError(404, "no %s conversation" % kind)
         d = self.task_dir(name)
         wt = self.worktree(d)
-        busy = [h for h in self.lock_holders(d) if h["lock"] == SESSIONS[kind]]
+        busy = [h for h in self.lock_holders(d) if h["lock"] in session_locks(kind)]
         if busy:
             raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
         attached = self.turn_attachments(d, body)
@@ -2109,7 +2118,8 @@ class Api:
     def stop_turn(self, d, lock, command):
         """Interrupts the turn holding `lock` (as Ctrl+C would): Claude stops, the session stays resumable, and the
         turn's stream ends with exit {stopped: true}."""
-        holders = [h for h in self.lock_holders(d) if h["lock"] == lock and h["command"] == command]
+        locks = (lock,) if isinstance(lock, str) else tuple(lock)
+        holders = [h for h in self.lock_holders(d) if h["lock"] in locks and h["command"] == command]
         for h in holders:
             with self._lock:
                 self._stopping.add(h["pid"])
@@ -2122,7 +2132,7 @@ class Api:
     def session_stop(self, name, kind):
         if kind not in SESSIONS:
             raise ApiError(404, "no %s conversation" % kind)
-        return self.stop_turn(self.task_dir(name), SESSIONS[kind], kind)
+        return self.stop_turn(self.task_dir(name), session_locks(kind), kind)
 
     def thread_stop(self, name, key):
         d = self.task_dir(name)
@@ -2163,13 +2173,16 @@ class Api:
         `key`), let the discussion make every fix decided, run the check of its edits (`discuss --done`), then resume
         the run (`flow next`). One stream: each command's lines in turn, a `step` line as each starts, a `step_end`
         line as each but the last ends well, and one `exit` line (with its `step`) when the last ends or one fails
-        or is stopped. The steps go on if the app goes away."""
+        or is stopped. The steps go on if the app goes away. The app starts it with no key once every finding that
+        needs the person is decided and one is a fix (`fixes_due`), or on Make the fixes now; decisions made while it
+        runs are saved and applied as each step ends, and fixes among them get one more turn and check before
+        `flow next`."""
         body = body or {}
         d = self.task_dir(name)
         wt = self.worktree(d)
         if self.task_state(d).get("kind", "build") != "build":
             raise ApiError(400, "Fix it is for your own branch's task")
-        busy = [h for h in self.lock_holders(d) if h["lock"] in (".lock", SESSIONS["discuss"])]
+        busy = [h for h in self.lock_holders(d) if h["lock"] in (".lock",) + session_locks("discuss")]
         if busy:
             raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
         message = body.get("message") or FIX_MESSAGE
@@ -2192,18 +2205,21 @@ class Api:
             p = flowprogress.Progress("fix", flowprogress.STEPS["fix"], repo=self.task_state(d).get("repo"),
                                       emit=lambda ev: put(dict(ev, type="flow", event="progress")),
                                       path=d / flowprogress.FILE if flowprogress.free(d) else None)
-            said = []
-            for i, (step, args, cleanup) in enumerate(steps):
+            said, again, i = [], False, 0
+            while i < len(steps):
+                step, args, cleanup = steps[i]
                 if step == "next":
                     p.end("done")
                 else:
                     p.step(i + 1)
                 put({"type": "flow", "event": "step", "step": step})
-                end = None
+                end = checked = None
                 for line in self.stream(args, wt, name, self.app_log(d, "fix-%s" % step), cleanup):
                     if line.get("type") == "flow" and line.get("event") == "exit":
                         end = line
                     else:
+                        if line.get("type") == "flow" and line.get("event") == "done":
+                            checked = line
                         said = (said + flowprogress.text_of(line))[-12:]
                         p.output(tail=said)
                         put(line)
@@ -2213,6 +2229,14 @@ class Api:
                     put(end)
                     return
                 put({"type": "flow", "event": "step_end", "step": step, "code": 0})
+                if step == "check" and not again and (checked or {}).get("fixes_due"):
+                    # Decisions the person made while this ran were saved, and applied once it ended (bin/flow
+                    # apply_queued_decisions): the fixes among them are made and checked in one more pass, once.
+                    again = True
+                    more = self.message_file(message)
+                    steps[i + 1:i + 1] = [("discuss", ["discuss", "--turn", "--message-file", more], [more]),
+                                          ("check", ["discuss", "--done"], [])]
+                i += 1
 
         return self.background(work, [msg])
 
@@ -2248,7 +2272,7 @@ class Api:
             raise ApiError(404, "no %s conversation" % kind)
         d = self.task_dir(name)
         wt = self.worktree(d)
-        busy = [h for h in self.lock_holders(d) if h["lock"] in (SESSIONS[kind], ".lock")]
+        busy = [h for h in self.lock_holders(d) if h["lock"] in session_locks(kind) + (".lock",)]
         if busy:
             raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
         return self.stream([kind, "--done"], wt, name, self.app_log(d, "%s-done" % kind))

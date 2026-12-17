@@ -443,8 +443,8 @@ export class ServiceSource implements DataSource {
       ...(key && opts.note?.trim() ? { note: opts.note.trim() } : {}), ...(opts.noNext ? { no_next: true } : {}) }, onLine)
   }
 
-  async decide(name: string, subject: string, choice: DecisionChoice, reason: string) {
-    await this.json(`${this.t(name)}/decisions`, { method: 'POST', body: JSON.stringify({ key: subject, decision: choice, note: reason }) })
+  decide(name: string, subject: string, choice: DecisionChoice, reason: string) {
+    return this.json<unknown>(`${this.t(name)}/decisions`, { method: 'POST', body: JSON.stringify({ key: subject, decision: choice, note: reason }) })
   }
 
   async rename(name: string, title: string) {

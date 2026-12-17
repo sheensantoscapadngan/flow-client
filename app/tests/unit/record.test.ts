@@ -971,7 +971,7 @@ describe('a highlighted passage', () => {
     const k = passageKey('Evidence', 'Empty name, v1 · Test · holds')
     expect(k).toMatch(/^ask:[0-9a-z]{6,24}$/)
     expect(passageKey('Evidence', 'Empty  name,\n v1 · Test · holds')).toBe(k)
-    expect(passageKey('Activity', 'Empty name, v1 · Test · holds')).not.toBe(k)
+    expect(passageKey('Decisions', 'Empty name, v1 · Test · holds')).not.toBe(k)
     expect(passageKey('Evidence', 'Empty name')).not.toBe(k)
   })
   it('quotes the passage in the first message and reads it back', () => {

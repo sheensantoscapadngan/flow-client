@@ -103,8 +103,10 @@ export interface DataSource {
    * edits, then resumes the run. Streams each step's lines.
    */
   fix(name: string, key: string | null, onLine: (l: StreamLine) => void, opts?: FixOptions): Promise<void>
-  /** One decision: a build finding (fix/drop/note/defer, with a reason) or a review finding (comment/drop/ask, with a note). */
-  decide(name: string, subject: string, choice: DecisionChoice, reason: string): Promise<void>
+  /** One decision: a build finding (fix/drop/note/defer, with a reason) or a review finding (comment/drop/ask, with a note).
+   * Answers what the engine said, which shared/deciding.ts decideOutcome reads: `queued` (saved while Flow is busy)
+   * and `fixes_due` (every finding that needs the person is decided and a fix waits). */
+  decide(name: string, subject: string, choice: DecisionChoice, reason: string): Promise<unknown>
   /** Renames the card (POST /api/tasks/<id>/title): its display title only; the branch and folder keep their names. */
   rename(name: string, title: string): Promise<void>
   /**

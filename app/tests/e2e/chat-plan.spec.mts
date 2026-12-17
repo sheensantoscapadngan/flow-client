@@ -94,7 +94,7 @@ test('Reopen the plan: the chat sends to the plan, the banner says so on every t
   await expect(page.getByTestId('chat-proposal').filter({ has: page.getByTestId('reopen-plan') })).toHaveCount(0)
   await expect(page.getByTestId('change-plan')).toHaveCount(0)
   await shot('2-replanning')
-  await page.getByTestId('tab-activity').click()
+  await page.getByTestId('tab-behaviour').click()
   await expect(banner).toBeVisible()
   // The person's words changed the plan: Done changing is offered beside Cancel.
   await expect(banner.getByTestId('replan-done')).toBeEnabled({ timeout: 10_000 })
@@ -108,7 +108,7 @@ test('Reopen the plan: the chat sends to the plan, the banner says so on every t
 })
 
 test('Change the plan is in the chat and in ⌘K, from any tab', async () => {
-  await page.getByTestId('tab-activity').click()
+  await page.getByTestId('tab-behaviour').click()
   await page.keyboard.press('ControlOrMeta+k')
   await expect(page.getByTestId('palette')).toContainText('Change the plan')
   await page.keyboard.press('Escape')

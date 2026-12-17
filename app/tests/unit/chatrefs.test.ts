@@ -59,22 +59,3 @@ describe('ids in a reply show as names', () => {
     expect(linkIds('Q2', chatRefs(null, record))).toBe('Q2')
   })
 })
-
-describe('Activity names a test Flow set up by its title, never its id', () => {
-  it('says what Flow set up for a waiting test, and what it kept, without the scenario id', async () => {
-    const { activity } = await import('@shared/logic')
-    const notice = (seq: number, message: string) => ({ seq, at: `2026-01-0${seq}T10:00:00Z`, type: 'notice', message })
-    const rows = activity([
-      notice(1, 'Flow set up what T3 (A refund sends a receipt) needed by itself and tested it again: it passed.'),
-      notice(2, "Flow couldn't set up what H1 (An emoji in the shop name) needed: the mail stand-in did not start."),
-      notice(3, "Flow set up what T3 needed, but couldn't test it again: the run stopped"),
-      notice(4, "Kept what Flow set up for T3 in the repository's stack profile (stack.json).")
-    ])
-    expect(rows.map((r) => r.text)).toEqual([
-      'Flow set up what “A refund sends a receipt” needed by itself and tested it again: it passed.',
-      "Flow couldn't set up what “An emoji in the shop name” needed: the mail stand-in did not start.",
-      "Flow set up what the test needed, but couldn't test it again: the run stopped",
-      "Kept what Flow set up for the test in the repository's stack profile (stack.json)."
-    ])
-  })
-})

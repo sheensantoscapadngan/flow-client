@@ -278,7 +278,7 @@ export type ReviewPrimary =
   | { kind: 'wait'; label: string }
 
 /** `triage` is the Decisions tab (design.md section 19: deciding on findings is deciding); kept as an alias. */
-export type ReviewTab = 'pr' | 'triage' | 'read' | 'comments' | 'followup' | 'decisions' | 'evidence' | 'built' | 'activity' | 'code' | 'conversation'
+export type ReviewTab = 'pr' | 'triage' | 'read' | 'comments' | 'followup' | 'decisions' | 'evidence' | 'built' | 'code' | 'conversation'
 
 /**
  * What is left to draft once triage is applied: the findings raised with no draft yet, and the drafts whose decision

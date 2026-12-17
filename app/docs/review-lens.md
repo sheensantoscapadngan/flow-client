@@ -29,7 +29,7 @@ heading or on a tab label, and only when something needs the person.
 - Decisions: anything that needs or records a choice.
 - Evidence: all the proof.
 - Chat: a general conversation.
-- Activity: what happened.
+- The Next panel (over the tabs): what is going on and what needs the person. There is no Activity tab.
 
 Anything on the wrong tab is a finding: a decision or risk on Behaviour, or proof sorted by kind on Behaviour.
 

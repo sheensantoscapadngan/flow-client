@@ -129,8 +129,8 @@ otherwise on every repository, otherwise the step's default. A step that failed 
 - **The app's pane:** starting the app shows a bar under "Starting the app" and the time left once known.
 - **Sidebar and Dock:** Build and Review show how many cards are working. The Dock's progress bar
   (`setProgressBar`) shows the furthest-along running command.
-- **Activity:** a command is one row with its step count and how long it took, and a stage that ended shows how
-  long it ran.
+- **A step's length:** the progress line opens to the steps with how long each took (there is no Activity tab since
+  2026-12-18).
 - **Stalled or stopped:** the line says "No output for 6 min, still running" with Stop, or "Stopped before it
   finished" with Retry.
 

@@ -671,7 +671,7 @@ class Task:
                 status = (value or {}).get("status")
                 if status != was.get(name) and not (name not in was and status == "pending"):
                     error = (value or {}).get("error") if status in ("failed", "blocked") else None
-                    # A test pass that ends says what it ran, for its line in Activity.
+                    # A test pass that ends says what it ran, for its line on the card (Evidence, By test).
                     tested = (value or {}).get("tested") if name == "test" and status == "done" else None
                     emit(self, "stage", stage=name, status=status, was=was.get(name),
                          **({"error": str(error).splitlines()[0][:300]} if error else {}),
@@ -1204,14 +1204,14 @@ def claude_model_args(label):
         (["--effort", spec["effort"]] if spec.get("effort") else [])
 
 
-# Steps that ran on another tool than the one chosen for them, in this command: each is noted once in Activity.
+# Steps that ran on another tool than the one chosen for them, in this command: each is noted once in the terminal.
 FELL_BACK = set()
 
 
 def choose_runner(t, label, builtin="claude", fix_review=False, needs=(), force=None, legacy_models=True):
     """Which tool runs a step (lib/flowrunners.py resolve: the person's roles, else Flow's mix), with its model and
     effort. A step that needs what the chosen tool can't do (`needs`, flowrunners.CAPS) runs on one that can, and
-    Activity says so in its details. `force` names the tool outright (Claude, when another refused the content)."""
+    its `fallback` event says so in its details. `force` names the tool outright (Claude, when another refused the content)."""
     fr = runners_lib()
     if force:
         return fr.fallback(dict(CONFIG, agent_tools=[force]), label, ())
@@ -1227,8 +1227,8 @@ def choose_runner(t, label, builtin="claude", fix_review=False, needs=(), force=
 
 
 def note_fallback(t, label, chosen, used, missing):
-    """Says once per step and command that a step ran on another tool, and why: in the terminal, and in Activity,
-    whose row stays provider-neutral and names the tools only in its details."""
+    """Says once per step and command that a step ran on another tool, and why: in the terminal, and as a
+    `fallback` event, provider-neutral, naming the tools only in its details."""
     fr = runners_lib()
     key = (label.split("@", 1)[0], chosen, used)
     if key in FELL_BACK:
@@ -7459,11 +7459,19 @@ def cmd_discuss(t, args):
         return review_chat_turn(t, args)
     if not getattr(args, "done", False):
         refuse_while_replanning(t, "discussing the change")
-    acquire_lock(t, "discuss")
-    review = t.kind == "review"
     busy = card_busy(t, "run") if getattr(args, "turn", False) else None
     if busy:
+        # It only reads, under its own lock (MAIN_CHAT_READ), so decisions made meanwhile are never held up.
         return discuss_busy_turn(t, args, busy)
+    acquire_lock(t, "discuss")
+    review = t.kind == "review"
+    reading = card_busy(t, MAIN_CHAT_READ)
+    if reading and not getattr(args, "done", False):
+        # The same conversation is still answering a turn that only reads (discuss_busy_turn): one turn at a time.
+        raise FlowError("another `flow %s` (pid %s) is running for this task" % (reading["command"], reading["pid"]))
+    if not review:
+        # Decisions made while Flow was busy go in before this turn reads the notes (decide).
+        apply_queued_decisions(t)
     if review and not t.p("pr-context.md").exists():
         raise FlowError("run `flow review` first so the change is checked out and its context fetched")
     t.write_manifest()
@@ -7668,13 +7676,20 @@ def discuss_busy_turn(t, args, holder):
     fixing what its reviews found, a test pass, any command holding the card): the turn answers at once and reads only,
     as another chat on the card does then (chat_turn's "busy"). It starts no confirmation of findings, leaves
     findings.md to the command holding the card (chat_findings), begins no check of edits, and runs without the editing
-    tools. The first turn after that work ends has the discussion back (discuss_app, MAIN_CHAT_BACK)."""
+    tools. The first turn after that work ends has the discussion back (discuss_app, MAIN_CHAT_BACK). It takes its own
+    lock (MAIN_CHAT_READ), not the discussion's, so the person's decisions on findings are written at once while it
+    answers (decide)."""
     global HEADLESS_SESSIONS
     HEADLESS_SESSIONS = True
     words = app_message(args)
     attached = turn_attachments(t, args)
     if not words and not attached:
         raise FlowError("a discussion turn needs a message (--message)")
+    editing = card_busy(t, "discuss")
+    if editing:
+        # The same conversation is in a turn that may edit, or its check runs: one turn at a time, as before.
+        raise FlowError("another `flow %s` (pid %s) is running for this task" % (editing["command"], editing["pid"]))
+    acquire_lock(t, MAIN_CHAT_READ)
     chat_findings(t)
     st = t.stage("discuss")
     first = not st.get("session_id") or args.new
@@ -7749,6 +7764,8 @@ def discuss_app(t, args, st, lines, left, fixes, words, notes):
             first = lines[:-1] + told + lines[-1:] + [kept_notes_line(), app_session_line("discuss")]
             code = run_turn(t, "discuss", st["session_id"], "\n\n".join(first), True, stream, shown=words or None,
                             attachments=attached, files=main_chat_files(t), browser=browser)
+        # Decisions made while the turn wrote the notes go in now that it has (decide); one it fixed is dropped.
+        apply_queued_decisions(t)
         points = notes_json(notes, "points") if notes.exists() else []
         stream.flow("result", points=len(points), open_findings=[f["key"] for f in open_findings(t)])
         return 0 if code == 0 else 1
@@ -7762,10 +7779,12 @@ def discuss_app(t, args, st, lines, left, fixes, words, notes):
         code = discuss_after(t, st, notes, False, None, None, None)
     t.state = json.loads(t.state_path.read_text())
     report = t.state.get("fix_check_report")
+    # `fixes_due`: decisions made while the check ran left fixes to make, with nothing left to decide; Fix it's
+    # stream (lib/flowapi.py fix) then makes them in one more pass.
     stream.flow("done", outcome="checked" if code == 0 else "check_pending", code=code,
                 points=notes_json(notes, "points") if notes.exists() else [],
                 open_findings=[f["key"] for f in open_findings(t)],
-                check_findings=(report or {}).get("findings") or [])
+                check_findings=(report or {}).get("findings") or [], fixes_due=fixes_due(t))
     return code
 
 
@@ -7776,6 +7795,9 @@ def discuss_after(t, st, notes, review, start_hash, before, edits_base):
     points = notes_json(notes, "points")
     if not review:
         code = run_fix_check(t, "flow discuss", [notes])
+        # Decisions made while the check ran go in now that it has ended (decide).
+        apply_queued_decisions(t)
+        points = notes_json(notes, "points")
     elif code_trees(t) == snapshot_trees(t, before) and not (t.state.get("fix_check") or {}).get("carried"):
         t.state["fix_check"] = None
         t.save()
@@ -7900,14 +7922,132 @@ def write_notes_points(notes, points, section=None):
     notes.write_text(head + "\n\n" + ("%s\n\n" % section.strip() if section else "") + block)
 
 
+# Decisions made while another process holds the discussion's lock (a turn that may edit writes the notes, or the
+# check of fixes runs): kept here, under the notes' file lock, and written into discuss-notes.md when that work ends
+# (apply_queued_decisions). [{finding, choice, decision, reason, source, queued}], one per finding, the newest.
+DECISION_QUEUE = "decisions-queue.json"
+# The lock a main-chat turn that only reads takes (discuss_busy_turn), apart from the discussion's: a decision made
+# while it answers is never held up by it.
+MAIN_CHAT_READ = "main-chat"
+
+
 def decide(t, key, decision, reason="", source="app"):
-    """Records the user's decision on one finding as a discussion point; a later decision replaces an earlier one."""
+    """Records the user's decision on one finding as a discussion point; a later decision replaces an earlier one.
+    It is never refused for Flow being busy: while another process holds the discussion's lock it is queued, and
+    applied once that work ends (apply_queued_decisions); the point returned then says `queued`."""
     if decision not in DECISIONS:
         raise FlowError("a decision is one of %s" % ", ".join(sorted(DECISIONS)))
-    holder = lock_holder(t, "discuss")
-    if holder and holder["pid"] != str(os.getpid()):
-        raise FlowError("a discussion turn (pid %s) is writing the notes; decide once it ends" % holder["pid"])
     f = find_finding(t, key)
+    if card_busy(t, "discuss"):
+        return queue_decision(t, key, decision, reason, source)
+    apply_queued_decisions(t)
+    return record_decision(t, f, key, decision, reason, source)
+
+
+def decision_queue(t):
+    """The decisions waiting for the discussion's lock (DECISION_QUEUE), oldest first; [] when there are none."""
+    try:
+        queue = json.loads(t.p(DECISION_QUEUE).read_text())
+    except (OSError, ValueError):
+        return []
+    return [q for q in queue if isinstance(q, dict) and q.get("finding") and q.get("choice") in DECISIONS] \
+        if isinstance(queue, list) else []
+
+
+def fixed_already(t, key):
+    """Whether the newest point on finding `key` is a fix that was made."""
+    notes = t.p("discuss-notes.md")
+    try:
+        earlier = [p for p in notes_json(notes, "points") if isinstance(p, dict) and p.get("finding") == key]
+    except FlowError:
+        return False
+    return bool(earlier) and earlier[-1].get("decision") == "change" and earlier[-1].get("status") == "applied"
+
+
+def queue_decision(t, key, decision, reason, source):
+    """Keeps a decision made while another process holds the discussion's lock, replacing one queued earlier on the
+    same finding, for apply_queued_decisions to write once that work ends."""
+    if decision == "fix" and fixed_already(t, key):
+        raise FlowError("%s is already fixed" % key)
+    item = {"finding": key, "choice": decision, "decision": DECISIONS[decision], "reason": reason.strip(),
+            "source": source, "queued": now()}
+    with open(str(t.dir / ".notes.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        queue = [q for q in decision_queue(t) if q.get("finding") != key] + [item]
+        tmp = t.p(DECISION_QUEUE + ".tmp")
+        tmp.write_text(json.dumps(queue, indent=1) + "\n")
+        os.replace(str(tmp), str(t.p(DECISION_QUEUE)))
+    return dict(item, queued=True)
+
+
+def apply_queued_decisions(t):
+    """Writes the decisions queued while another process held the discussion's lock into discuss-notes.md, oldest
+    first, once nothing else holds it: when the turn or the check that held it ends, before the next turn starts,
+    and at the next decision. One whose finding was fixed meanwhile, or is gone, is dropped. Returns the points
+    written."""
+    if not t.state or t.kind != "build" or not t.p(DECISION_QUEUE).exists() or card_busy(t, "discuss"):
+        return []
+    with open(str(t.dir / ".notes.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        queue = decision_queue(t)
+        try:
+            t.p(DECISION_QUEUE).unlink()
+        except OSError:
+            pass
+    points = []
+    for q in queue:
+        key = q["finding"]
+        try:
+            f = find_finding(t, key)
+            if fixed_already(t, key):
+                print("flow: %s was fixed while your decision on it waited, so the decision was dropped." % key,
+                      file=sys.stderr)
+                continue
+            points.append(record_decision(t, f, key, q["choice"], q.get("reason") or "", q.get("source") or "app"))
+        except FlowError as e:
+            print("flow: your decision on %s was dropped: %s" % (key, e), file=sys.stderr)
+    check_later(t, [p.get("finding") for p in points])
+    return points
+
+
+def fixes_due(t, blocking=None, points=None):
+    """Whether the fixes the person decided should be made now: at least one waits, none of their decisions is still
+    queued, and every finding that needs them (the high-severity ones the stop lists, blocking_findings) is decided."""
+    if points is None:
+        notes = t.p("discuss-notes.md")
+        points = [p for p in notes_json(notes, "points") if isinstance(p, dict)] if notes.exists() else []
+    pending = {p.get("finding") for p in points if pending_change(p)}
+    if not pending or decision_queue(t):
+        return False
+    return all(f["key"] in pending for f in (blocking_findings(t) if blocking is None else blocking))
+
+
+def open_finding_view(t, f, pending, queued):
+    """An open finding as the status shows it: whether it has a thread, whether a fix decided on it waits (`pending`,
+    its point) and the person's line on how (`fix_note`), the way its thread settled (`agreed_fix`, written at the end
+    of a thread turn), how the fix will be made (`fix_how`: {text, from: you|thread}, the newer of the two), and a
+    decision saved while Flow was busy (`queued`, its choice). Read from local files only."""
+    path = thread_file(t, f["key"])
+    info = {}
+    if path.exists():
+        try:
+            info = json.loads(path.read_text())
+        except (OSError, ValueError):
+            info = {}
+        info = info if isinstance(info, dict) else {}
+    said, agreed = (pending or {}).get("said"), info.get("agreed_fix")
+    how = None
+    if said and (not agreed or str(pending.get("decided") or "") >= str(info.get("agreed_fix_at") or "")):
+        how = {"text": said, "from": "you"}
+    elif agreed:
+        how = {"text": agreed, "from": "thread"}
+    extra = {"fix_note": said, "agreed_fix": agreed, "fix_how": how, "queued": queued}
+    return dict(compact_finding(f), thread=path.exists(), pending_fix=pending is not None,
+                **{k: v for k, v in extra.items() if v})
+
+
+def record_decision(t, f, key, decision, reason, source):
+    """Writes one decision on finding `f` into discuss-notes.md, under the notes' file lock (decide)."""
     notes = t.p("discuss-notes.md")
     with open(str(t.dir / ".notes.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -8155,15 +8295,27 @@ def cmd_decide(t, args):
     if any(i.get("decision") == TRIAGE_UNDO for i in items):
         raise FlowError("%s takes back a decision on a review's finding" % TRIAGE_UNDO)
     points = [decide(t, i.get("key"), i.get("decision"), i.get("note") or "") for i in items]
-    check_later(t, [p.get("finding") for p in points])
+    check_later(t, [p.get("finding") for p in points if not p.get("queued")])
+    # Whether every finding that needs the person is decided now, with a fix among them: the app then starts the fixes
+    # (one pass for all of them, lib/flowapi.py fix). `queued`: Flow was busy, so it is applied when that work ends.
+    due = not any(p.get("queued") for p in points) and fixes_due(t)
     if args.json:
-        print(json.dumps({"decisions": points} if args.batch else points[0]))
+        print(json.dumps(dict({"decisions": points}, queued=any(p.get("queued") for p in points), fixes_due=due)
+                         if args.batch else dict(points[0], fixes_due=due)))
         return 0
     for point in points:
-        print("%s: %s, recorded as %s in %s." % (point["finding"], point["decision"], point["id"],
-                                                 t.p("discuss-notes.md")))
-    if any(p.get("status") == "pending" for p in points):
-        print("The fix is not made yet: the next `flow discuss` makes it, and flow reviews it when that ends.")
+        if point.get("queued"):
+            print("%s: %s, saved. Flow is busy on this change, so it applies the decision when its current work ends."
+                  % (point["finding"], point["decision"]))
+        else:
+            print("%s: %s, recorded as %s in %s." % (point["finding"], point["decision"], point["id"],
+                                                     t.p("discuss-notes.md")))
+    if due:
+        print("Every finding that needs you is decided: `flow discuss` makes the fixes, and flow reviews them when "
+              "that ends.")
+    elif any(p.get("status") == "pending" or p.get("choice") == "fix" for p in points):
+        print("The fix is not made yet: it is made with the others once every finding that needs you is decided, or "
+              "by the next `flow discuss`.")
     return 0
 
 
@@ -8177,15 +8329,61 @@ def thread_prompt(t, f):
         "The finding:\n```json\n%s\n```" % json.dumps(keep, indent=1),
         "Context:\n" + context_lines(t, intent_lines(t) + ["- All findings: %s" % t.p("findings.md")]),
         ("Read the code it points at before you answer, and answer plainly: whether it holds, what a user would see, "
-         "and what fixing it would take. Do not edit any file: this conversation only helps the user decide. When "
-         "they have settled what to do, say which button to click under the finding: Fix (flow makes the change in "
-         "the discussion and reviews it), Drop, Note, or Defer, with a one-line reason they can keep."
-         if t.kind != "review" else
+         "and what fixing it would take. Do not edit any file: this conversation only helps the user decide. "
+         + FINDING_BUTTONS if t.kind != "review" else
          "This is someone else's PR, and the user decides whether to raise the finding with its author. Follow the "
          "triage-findings skill's rules for checking and presenting one finding (%s): check it against the code, give "
-         "your verdict, and say what the author would need to do. Do not edit any file. When the user has settled it, "
-         "say which button to click: Comment, Ask, or Drop, with the point as one plain sentence they can keep as the "
-         "comment's note." % (SKILLS / "triage-findings" / "SKILL.md"))])
+         "your verdict, and say what the author would need to do. Do not edit any file. The user decides with the "
+         "finding's buttons in the app, which are only these: Comment on it (Flow drafts a review comment for the "
+         "author from the finding and this conversation; a question for the author is a comment too) and Drop it. "
+         "Name no other button. When the user has settled it, say which of the two in a line, and give the point as "
+         "one plain sentence they can add as their note on it." % (SKILLS / "triage-findings" / "SKILL.md"))])
+
+
+# What a finding thread on the person's own change says about the finding's buttons (panels.tsx DecideRow), and the
+# line that ends a reply once a way to fix it is settled: Flow keeps it as the thread's `agreed_fix` (agreed_fix_line).
+FINDING_BUTTONS = (
+    "The user decides with the finding's buttons in the app, which are only these: Fix it (Flow fixes it, following "
+    "what you and the user settled in this conversation), Say how (Fix it with a line from the user on how to fix it, "
+    "which the fix follows), Drop (it does not need fixing), Note (keep it as a note, not fixed in this change) and "
+    "Later (leave it to fix later). Drop, Note and Later each ask for a short reason. Name no other button, and do not "
+    "ask the user to say what they want anywhere else: they say it here or with these buttons. When the user has "
+    "settled what to do, say which button in a line. Once you and the user have settled on a way to fix it, end your "
+    "reply with that way as one line starting \"Say how:\", short and plain and in the user's terms, ready for them to "
+    "paste into Say how (\"Say how: keep the old option working and warn once when it is used\"). Flow shows that "
+    "line as how this finding will be fixed. Leave the line out until a way is settled, and write it again whenever "
+    "it changes.")
+SAY_HOW_LINE = re.compile(r"^[\s>*_`-]*say how[*_`]*\s*:[*_`]*\s*(.+?)\s*$", re.I | re.M)
+
+
+def agreed_fix_line(reply):
+    """The way to fix a finding its thread settled: the last line of the agent's reply that starts "Say how:"
+    (FINDING_BUTTONS), without its markdown or quotes, cut to one short line; None when the reply has none."""
+    found = SAY_HOW_LINE.findall(reply or "")
+    text = found[-1].strip().strip("*_`").strip().strip("\"'“”").strip() if found else ""
+    return " ".join(text.split())[:300] or None
+
+
+def last_reply(path):
+    """The agent's words in a transcript's last turn: the text of its messages after the last turn_start."""
+    words = []
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "flow" and ev.get("event") == "turn_start":
+            words = []
+        elif ev.get("type") == "assistant":
+            content = (ev.get("message") or {}).get("content") or []
+            words += [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text" and b.get("text")]
+    return "\n".join(words)
 
 
 def items():
@@ -8865,10 +9063,16 @@ def cmd_thread(t, args):
         stream.flow("warning", message="the code changed during this thread turn; flow reviews such edits only in a "
                                        "discussion")
     info.update({"updated": now(), "turns": info.get("turns", 0) + 1})
+    # A finding's thread on the person's own change keeps the way to fix it the reply settled, read from its
+    # "Say how:" line (FINDING_BUTTONS); a reply without one leaves the last one standing.
+    agreed = agreed_fix_line(last_reply(stream.path)) if f is not None and t.kind != "review" else None
+    if agreed:
+        info.update({"agreed_fix": agreed, "agreed_fix_at": info["updated"]})
     path.write_text(json.dumps(info, indent=1) + "\n")
     current = [p for p in notes_json(t.p("discuss-notes.md"), "points") if isinstance(p, dict)
                and p.get("finding") == args.key] if t.p("discuss-notes.md").exists() else []
     stream.flow("result", thread=args.key, decision=current[-1] if current else None,
+                agreed_fix=info.get("agreed_fix"),
                 item={k: item[k] for k in ("key", "kind", "part", "id", "title")} if item else None,
                 entity={"kind": entity[0], "id": entity[1].get("id")} if entity else None, passage=passage)
     return 0 if code == 0 else 1
@@ -9190,6 +9394,8 @@ def chat_turn(t, cid, args):
         powers = "busy"
     if powers == "edit":
         acquire_lock(t, "discuss")
+        # Decisions made while Flow was busy go in before this turn reads the notes (decide).
+        apply_queued_decisions(t)
         t.write_manifest()
         ensure_slot(t, reset=False, start=False)
         # Every edit from here on is checked by Done discussing, with the discussion's.
@@ -9234,6 +9440,8 @@ def chat_turn(t, cid, args):
         edits=bool(c.get("edits") or powers == "edit")))
     fields = {}
     if powers == "edit":
+        # Decisions made while this turn could write the notes go in now that it has (decide).
+        apply_queued_decisions(t)
         notes = t.p("discuss-notes.md")
         fields = {"points": len(notes_json(notes, "points")) if notes.exists() else 0,
                   "open_findings": [f["key"] for f in open_findings(t)], "check_due": bool(pending_fix_check(t))}
@@ -9264,6 +9472,8 @@ def chat_done(t, cid):
     with contextlib.redirect_stdout(sys.stderr):
         begin_fix_check(t)
         code = run_fix_check(t, "a chat on the change", [notes])
+        # Decisions made while the check ran go in now that it has ended (decide).
+        apply_queued_decisions(t)
     t.state = json.loads(t.state_path.read_text())
     report = t.state.get("fix_check_report")
     stream.flow("done", outcome="checked" if code == 0 else "check_pending", code=code,
@@ -10853,7 +11063,7 @@ def address_card_fix(t, message, label, on_step=None):
         raise FlowError("this branch has no flow card of its own to make fixes with; use `flow address`")
     # Its discussion only reads while something else holds that card (chat turns while the build runs), so a fix
     # made then would change nothing: say so instead.
-    busy = card_busy(build, "run") or card_busy(build, "discuss")
+    busy = card_busy(build, "run") or card_busy(build, "discuss") or card_busy(build, MAIN_CHAT_READ)
     if busy:
         raise FlowError("the branch's card is busy (`flow %s`); make the fixes once it finishes" % busy["command"])
     before = address_dirty(t)
@@ -14108,7 +14318,8 @@ def collect_candidates(t):
 
 def stale_findings(t):
     """Findings in reports of reviews that ran on older code. Nothing checked them against the code since, so they
-    are listed apart, never dropped: a later edit is not evidence that it fixed them."""
+    are listed apart, never dropped: a later edit is not evidence that it fixed them. One no confirmation of these
+    reports covers is a raw candidate, `unconfirmed` as cached_findings says it, so the app lists it only once checked."""
     found = report_findings(t, current=False)
     ids = {f["id"] for f in found}
     checks = {}
@@ -14125,7 +14336,9 @@ def stale_findings(t):
         if check and check.get("verdict") == "not valid":
             continue
         out.append(dict(f, stale=True, **({"confirmation_verdict": check["verdict"],
-                                           "confirmation_evidence": check.get("evidence", "")} if check else {})))
+                                           "confirmation_evidence": check.get("evidence", "")} if check else
+                                          {"confirmation_verdict": "unconfirmed",
+                                           "confirmation_evidence": "Not checked against the code yet."})))
     return out
 
 
@@ -15075,16 +15288,20 @@ def fix_conversations(t, todo):
         if not p.get("said") and not thread:
             continue
         f = found.get(p.get("finding")) or {}
-        newer = None
+        newer, info = None, {}
+        if thread:
+            try:
+                info = json.loads(thread_file(t, keys[p["id"]]).read_text())
+            except (OSError, ValueError, KeyError):
+                info = {}
+            info = info if isinstance(info, dict) else {}
         if p.get("said") and thread:
             # Which the user said last: the note (written as they chose Fix it), or a thread turn after it.
-            try:
-                talked = json.loads(thread_file(t, keys[p["id"]]).read_text()).get("updated") or ""
-            except (OSError, ValueError, AttributeError, KeyError):
-                talked = ""
-            newer = "thread" if str(talked) > str(p.get("decided") or "") else "user_note"
+            newer = "thread" if str(info.get("updated") or "") > str(p.get("decided") or "") else "user_note"
         out.append({k: v for k, v in {"point": p.get("id"), "finding": p.get("finding"), "title": f.get("title"),
                                       "suggested_fix": f.get("fix"), "user_note": p.get("said"),
+                                      # The way to fix it the thread settled, its "Say how:" line (cmd_thread).
+                                      "agreed_fix": info.get("agreed_fix"),
                                       "thread": thread, "newer": newer}.items() if v})
     if not out:
         if path.exists():
@@ -15726,7 +15943,7 @@ def show_drafts(t, todo, rows, status, picks, said, failed):
 
 
 def tested_counts(data, only):
-    """What a pass ran, for its line in Activity ("Tested 8 cases: 7 passed, 1 couldn't be tested"): the scenarios it
+    """What a pass ran, for its line on the card (Evidence, By test: "Tested 8 cases: 7 passed, 1 couldn't be tested"): the scenarios it
     ran (just `only` on a rerun, or on a pass that chose which to run again; None: every one) by result."""
     ran = [sc for sc in data.get("scenarios") or [] if isinstance(sc, dict) and (only is None or sc.get("id") in only)]
     counts = {"cases": len(ran), "again": only is not None}
@@ -16541,18 +16758,20 @@ def status_snapshot(t):
         findings_error = None
     except FlowError as e:
         findings, findings_error = [], str(e)
-    blocking = [f for f in findings if f.get("severity") == "high" and f.get("confirmation_verdict") != "unsure"]
+    # A candidate nothing checked against the code yet is not a finding to decide: the run confirms it first.
+    blocking = [f for f in findings if f.get("severity") == "high"
+                and f.get("confirmation_verdict") not in ("unsure", "unconfirmed")]
     points = [p for p in notes_json(t.p("discuss-notes.md"), "points") if isinstance(p, dict)] \
         if t.p("discuss-notes.md").exists() else []
     stops = needs_you_view(t, plan, run, findings, blocking)
     # A fix decided and not made yet, by finding, with the person's note on how to make it.
     pending = {p.get("finding"): p for p in points if pending_change(p)}
+    # Decisions saved while Flow was busy, applied when its work ends (decide): each one's choice, by finding.
+    queue = {q["finding"]: q["choice"] for q in decision_queue(t)}
     out.update({"phase": task_phase(t, plan, stops, locks), "needs_you": stops, "plan": plan, "run": run,
-                "findings": {"open": [dict(compact_finding(f), thread=thread_file(t, f["key"]).exists(),
-                                           pending_fix=f["key"] in pending,
-                                           **({"fix_note": pending[f["key"]]["said"]}
-                                              if pending.get(f["key"], {}).get("said") else {}))
+                "findings": {"open": [open_finding_view(t, f, pending.get(f["key"]), queue.get(f["key"]))
                                       for f in findings], "blocking": [f["key"] for f in blocking],
+                             "queued": sorted(queue), "fixes_due": bool(pending) and fixes_due(t, blocking, points),
                              "error": findings_error},
                 "test": test_view(t), "discuss": {"points": points},
                 "decisions": decisions_view(t, plan, run, points),
@@ -17480,7 +17699,10 @@ def review_status(t, out, locks):
                     "folded": "the failing test of %s" % f["id"]} for x in f.get("scenarios") or []]
     order = {m["path"]: i for i, m in enumerate(t.manifest())}
     rank = lambda f: (SEVERITY_ORDER.get(f["severity"], 3), order.get(f.get("file"), len(order)), f.get("line") or 0)
-    by_kind = lambda kind: sorted([f for f in shown if not f["unsure"] and f["kind"] == kind], key=rank)
+    # Only what the confirmation checked against the code is listed and counted: a candidate of a review still running,
+    # or not confirmed yet, stays in findings.open (the app says it is being checked) and out of the groups.
+    checked = [f for f in shown if f.get("confirmation_verdict") != "unconfirmed"]
+    by_kind = lambda kind: sorted([f for f in checked if not f["unsure"] and f["kind"] == kind], key=rank)
     impact = {"serious": 0, "moderate": 1, "minor": 2}
     defects = sorted(by_kind("defect"), key=lambda f: impact.get(f.get("confirmation_impact"), 3))
     likelihoods = []
@@ -17492,7 +17714,7 @@ def review_status(t, out, locks):
     groups = [{"name": "judgment", "keys": [f["key"] for f in by_kind("judgment")]},
               {"name": "defect", "keys": [k for g in likelihoods for k in g["keys"]], "by_likelihood": likelihoods},
               {"name": "cleanup", "keys": [f["key"] for f in by_kind("cleanup")]},
-              {"name": "unsure", "keys": [f["key"] for f in sorted(shown, key=rank) if f["unsure"]]}]
+              {"name": "unsure", "keys": [f["key"] for f in sorted(checked, key=rank) if f["unsure"]]}]
     keys = {f["id"]: f["key"] for f in shown}
     notes = t.p("triage-notes.md")
     try:
@@ -17510,7 +17732,7 @@ def review_status(t, out, locks):
     for f in shown:
         f["round"] = seen.get(f["key"]) or (1 if first and f["id"] in decided else now_round)
     # One that restates a finding of an earlier round (`same_as`) is not new: the earlier decision stands.
-    undecided = [f["key"] for f in shown if f["id"] not in decided and not f.get("same_as")]
+    undecided = [f["key"] for f in checked if f["id"] not in decided and not f.get("same_as")]
     # A finding that turns up after triage was done (a failing case added later) leaves it incomplete again.
     # `notes`: this engine keeps the person's own note on a decision (`said`, `flow decide --said`); an app talking to an
     # older one hides Add a note.
@@ -21743,7 +21965,7 @@ def main():
             if args.command is not None:
                 raise
             t = None
-        # Drafting, keeping or removing a case the person added is not a test pass: Activity does not show it.
+        # Drafting, keeping or removing a case the person added is not a test pass: nothing counts it as one.
         # Nor is Flow setting blocked tests up by itself in the background (each setup's rerun is a test pass of its own).
         logged = args.command in EVENT_COMMANDS and not (args.command == "test" and (
             getattr(args, "add", None) or getattr(args, "add_file", None) or getattr(args, "keep", None)

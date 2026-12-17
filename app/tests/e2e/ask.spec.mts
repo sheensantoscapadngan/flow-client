@@ -371,7 +371,7 @@ test('a finding: the first click lets you type, `a` opens it too, and once it ha
   await page.keyboard.press('a')
   await expectFocused(box)
   // Back on the card later, the finding with replies is open.
-  await page.getByTestId('tab-evidence').or(page.getByTestId('tab-activity')).first().click()
+  await page.getByTestId('tab-conversation').click()
   await expect.poll(async () => {
     await page.getByTestId('back').click()
     await openCard('Make average handle empty lists')

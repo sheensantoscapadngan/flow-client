@@ -14,6 +14,7 @@ import { currentRound, reviewConversations, sinceLine, stateCounts } from './rou
 import { changingView } from './replan'
 import { stopText } from './signins'
 import { tallyLine, type Tally } from './findings'
+import { findingsStopSays, fixesWaiting } from './deciding'
 import { baseLine, toBase } from './base'
 import { failedReviews, failedSays } from './failed'
 import { settingUp } from './unblock'
@@ -275,8 +276,10 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
     case 'implement_blocked':
       return { says: 'The build is blocked: the plan needs a change first.', act: { kind: 'tab', label: 'Change the plan', tab: 'conversation' } }
     case 'high_findings': {
-      const k = many(n.keys)
-      return { says: `${k === 1 ? 'A serious finding needs' : `${k} serious findings need`} your decision.`, act: { kind: 'tab', label: 'Decide', tab: 'decisions' } }
+      // Each button only records the choice; the fixes chosen start once the rest are decided, or now if asked.
+      const waiting = fixesWaiting(s)
+      return { says: findingsStopSays(many(n.keys), waiting), act: { kind: 'tab', label: 'Decide', tab: 'decisions' },
+        second: waiting ? { kind: 'fix', label: 'Make the fixes now' } : null }
     }
     case 'decision_conflict':
       return { says: `${many(undefined) === 1 ? 'A decision goes' : `${many(undefined)} decisions go`} against one made before.`, act: conflictAt(n.items?.[0]?.key ?? n.decisions?.[0]) }
@@ -313,8 +316,13 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
       return { says: stripEnd(n.title) + '.', act: { kind: 'base', label: n.action_label || 'Review the update' } }
     case 'decision_not_followed':
       return null
-    default:
-      return { says: stripEnd((n as { label?: string }).label || n.title) + '.', act: n.action === 'discuss' ? { kind: 'tab', label: 'Discuss', tab: 'conversation' } : { kind: 'tab', label: 'Look', tab: 'activity' } }
+    default: {
+      // A stop the app has no words of its own for: the chat, where Flow can say what it needs (the card has no
+      // history tab to look in), with the question ready in the box.
+      const says = stripEnd((n as { label?: string }).label || n.title) + '.'
+      return { says, act: n.action === 'discuss' ? { kind: 'tab', label: 'Discuss', tab: 'conversation' }
+        : { kind: 'tab', label: 'Ask Flow', tab: 'conversation', message: `${says} What does this need from me?` } }
+    }
   }
 }
 

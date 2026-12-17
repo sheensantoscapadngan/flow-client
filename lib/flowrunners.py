@@ -22,7 +22,7 @@ session it started, and says when the tool refused the content. A new tool (say 
 
 - name, title, env (the variable that overrides its binary) and binary
 - caps: which of CAPS it has. A step that needs a capability the chosen tool lacks runs on a tool that has it, with a
-  note in Activity (`fallback`); Flow never refuses the step.
+  `fallback` event noting it; Flow never refuses the step.
 - efforts: the effort levels its CLI takes ([] when it has none); models: known model ids to suggest ([] when only
   the CLI's own default is known)
 - command(run) -> Command: the argv, stdin and environment for one run (see Run for what a run asks for)

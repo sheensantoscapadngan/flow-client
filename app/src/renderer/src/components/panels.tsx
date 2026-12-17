@@ -1,18 +1,18 @@
-// The build card's tabs: Plan (with the decisions), Evidence (tests and what the reviews found) and
-// Activity; the changes open over the body from the `⋯` menu. Each reads only what flow wrote, with no engine IDs.
+// The build card's panels: the plan (with the decisions) and the findings; the changes open over the body from the
+// `⋯` menu. Each reads only what flow wrote, with no engine IDs.
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { activity, activityGroups, stageName, type ActivityItem, type ActivityLink } from '../../../shared/logic'
-import type { DecisionChoice, Finding, FlowEvent, PlanReviewFinding, RunView, TaskStatus } from '../../../shared/types'
+import { stageName } from '../../../shared/logic'
+import type { DecisionChoice, Finding, PlanReviewFinding, TaskStatus } from '../../../shared/types'
 import { OUTCOME_WORDS, type PlanReviewWalk } from '../../../shared/planreview'
 import { plainError } from '../../../shared/errors'
-import { duration } from '../../../shared/progress'
-import { clockTime, fullTime } from '../../../shared/when'
 import { displayText, displayTitle } from '../../../shared/display'
 import { EXPLAIN_SIMPLY, repliesLine } from '../../../shared/record'
-import { fileUrl, flow, timeAgo } from '../api'
-import { startPoll, windowShown } from '../../../shared/poll'
-import { Badge, Dot, type Tone } from '../ui/badge'
+import { fixesWaiting, fixHow, fixHowSource, queuedRowLine, rowDraft } from '../../../shared/deciding'
+import { LEDGER_FOLD, ledgerSummary, ledgerTotals, reviewsLabel, screenedLine } from '../../../shared/ledger'
+import { buildFindings } from '../../../shared/rungate'
+import { fileUrl } from '../api'
+import { Badge, type Tone } from '../ui/badge'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { Banner, EmptyState } from '../ui/feedback'
@@ -297,49 +297,65 @@ const REASON: Record<string, { label: string; placeholder: string; field: string
   defer: { label: 'Later', placeholder: 'Why it can wait', field: 'Reason', save: 'Save' }
 }
 
+type RowChoice = 'fix' | 'drop' | 'note' | 'defer'
+
 /**
  * A finding's decision: Fix it, then Drop, Note and Later. Those three ask for a reason first, in a field
  * that appears only once one is chosen. Fix it stays one click; Say how beside it opens the same field for a line on
- * how to fix it, which the fix follows (design.md section 19), and Enter starts the fix with it.
+ * how to fix it, which the fix follows (design.md section 19). Each only records the choice: the fixes start once
+ * every serious finding is decided (Card.tsx). What is typed is kept (shared/deciding.ts rowDraft) until it is saved,
+ * so a refresh or a save that fails never loses it.
  */
-export function DecideRow({ onDecide, onFix, onAsk }: {
-  onDecide: (choice: DecisionChoice, reason: string) => Promise<unknown>
-  /** Fix it in one step (decided, made, checked), with the person's note on how; without it, Fix it only records
-   * the decision. */
-  onFix?: (note?: string) => Promise<unknown>
+export function DecideRow({ draftId, onDecide, onAsk, howDefault }: {
+  /** Where the row's typing is kept until it is saved: the task and the finding. */
+  draftId: string
+  /** Records the choice; true once saved. */
+  onDecide: (choice: DecisionChoice, reason: string) => Promise<boolean>
   onAsk?: () => void
+  /** What Say how's field starts with: the way the finding's thread settled. */
+  howDefault?: string
 }) {
-  const [choice, setChoice] = useState<'fix' | 'drop' | 'note' | 'defer' | null>(null)
-  const [reason, setReason] = useState('')
+  const kept = rowDraft.get(draftId)
+  const [choice, setChoice] = useState<RowChoice | null>(kept?.choice ?? null)
+  const [reason, setReason] = useState(kept?.reason ?? '')
   const [busy, setBusy] = useState<string | null>(null)
-  const run = (what: string, p: Promise<unknown>) => {
-    setBusy(what)
-    void p.finally(() => setBusy(null))
+  const open = (c: RowChoice | null, r = '') => {
+    setChoice(c)
+    setReason(r)
+    rowDraft.set(draftId, c ? { choice: c, reason: r } : null)
   }
-  const fix = (note: string) => run('fix', onFix ? onFix(note || undefined) : onDecide('fix', note))
+  const type = (r: string) => {
+    setReason(r)
+    if (choice) rowDraft.set(draftId, { choice, reason: r })
+  }
+  const run = (c: RowChoice, r: string) => {
+    setBusy(c)
+    // Saved: the row moves on. Not saved: the field stays open with what was typed (the card says why).
+    void onDecide(c, r).then((ok) => ok && open(null)).finally(() => setBusy(null))
+  }
   // How to fix it may be left empty: it is then the plain Fix it.
-  const save = () => choice === 'fix' ? fix(reason.trim()) : choice && reason.trim() && run(choice, onDecide(choice, reason.trim()))
+  const save = () => choice === 'fix' ? run('fix', reason.trim()) : choice && reason.trim() && run(choice, reason.trim())
   if (choice)
     return (
       <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="decide-reason" data-choice={choice}>
         <label className="text-[12px] font-medium text-muted" htmlFor="decide-reason">{REASON[choice].field}</label>
         <input id="decide-reason" type="text" autoFocus value={reason} placeholder={REASON[choice].placeholder} className="h-7 min-w-[200px] flex-1 text-[13px]"
-          onChange={(e) => setReason(e.target.value)} disabled={Boolean(busy)}
-          onKeyDown={(e) => (e.key === 'Enter' ? save() : e.key === 'Escape' ? (e.stopPropagation(), setChoice(null)) : undefined)} />
+          onChange={(e) => type(e.target.value)} disabled={Boolean(busy)}
+          onKeyDown={(e) => (e.key === 'Enter' ? save() : e.key === 'Escape' ? (e.stopPropagation(), open(null)) : undefined)} />
         <Button variant="outline" size="sm" disabled={choice !== 'fix' && !reason.trim()} loading={busy === choice} onClick={save}
           data-testid="decide-save">{REASON[choice].save}</Button>
-        <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => setChoice(null)}>Cancel</Button>
+        <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => open(null)}>Cancel</Button>
       </div>
     )
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="decide">
       <Button variant="outline" size="sm" loading={busy === 'fix'} disabled={Boolean(busy)}
-        onClick={() => fix('')} data-testid="decide-fix">Fix it</Button>
-      <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => setChoice('fix')} title="Fix it, with a line on how you want it fixed"
+        onClick={() => run('fix', '')} data-testid="decide-fix">Fix it</Button>
+      <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => open('fix', howDefault ?? '')} title="Fix it, with a line on how you want it fixed"
         data-testid="decide-fix-how">{REASON.fix.label}</Button>
       <span aria-hidden className="mx-1 h-4 w-px bg-border" />
       {(['drop', 'note', 'defer'] as const).map((c) => (
-        <Button key={c} variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => setChoice(c)} data-testid={`decide-${c}`}>{REASON[c].label}</Button>
+        <Button key={c} variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => open(c)} data-testid={`decide-${c}`}>{REASON[c].label}</Button>
       ))}
       {onAsk && (
         <>
@@ -395,7 +411,51 @@ export function ShowCode({ f, url }: { f: Pick<Finding, 'file' | 'line' | 'probl
   )
 }
 
-function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies, decideAbove, onDecide, onFix }: {
+/**
+ * "How you want it fixed" on a finding's row: the line the fix follows, in the person's words or as its thread settled
+ * it (shared/deciding.ts fixHow). With `onSave` (a fix that waits), Change edits it in place, and the line saved is
+ * the fix's Say how line.
+ */
+function FixHow({ how, draftId, onSave }: {
+  how: { text: string; from: 'you' | 'thread' }
+  draftId: string
+  onSave: ((text: string) => Promise<boolean>) | null
+}) {
+  const kept = rowDraft.get(draftId)
+  const [text, setText] = useState<string | null>(kept ? kept.reason : null)
+  const [busy, setBusy] = useState(false)
+  const edit = (t: string | null) => {
+    setText(t)
+    rowDraft.set(draftId, t === null ? null : { choice: 'fix', reason: t })
+  }
+  const save = () => {
+    if (!onSave || !text?.trim()) return
+    setBusy(true)
+    void onSave(text.trim()).then((ok) => ok && edit(null)).finally(() => setBusy(false))
+  }
+  return (
+    <div data-testid="fix-note" data-from={how.from}>
+      <div className="mb-0.5 text-[12px] font-medium text-muted"><label htmlFor={text === null ? undefined : 'fix-how-edit'}>{onSave ? 'How you want it fixed' : 'How it would be fixed'}</label></div>
+      {text === null ? (
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <p className="m-0 min-w-0 text-[13px] [overflow-wrap:anywhere]" data-testid="fix-how-text">{how.text}</p>
+          {onSave && <Button variant="link" size="sm" className="h-auto p-0 text-[12px] text-muted" onClick={() => edit(how.text)} data-testid="fix-how-change">Change</Button>}
+        </div>
+      ) : (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <input id="fix-how-edit" type="text" autoFocus value={text} className="h-7 min-w-[200px] flex-1 text-[13px]" disabled={busy}
+            onChange={(e) => edit(e.target.value)}
+            onKeyDown={(e) => (e.key === 'Enter' ? save() : e.key === 'Escape' ? (e.stopPropagation(), edit(null)) : undefined)} />
+          <Button variant="outline" size="sm" disabled={!text.trim()} loading={busy} onClick={save} data-testid="fix-how-save">Save</Button>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => edit(null)}>Cancel</Button>
+        </div>
+      )}
+      {how.from === 'thread' && <p className="m-0 mt-0.5 text-[12px] text-muted">{fixHowSource(how.from)}</p>}
+    </div>
+  )
+}
+
+function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies, decideAbove, onDecide }: {
   task: string
   f: Finding
   blocking: boolean
@@ -408,11 +468,14 @@ function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies,
   /** The thread's turns, for "2 replies" on the closed row. */
   replies?: number
   decideAbove: boolean
-  onDecide: (key: string, c: DecisionChoice, r: string) => Promise<unknown>
-  onFix: (key: string, note?: string) => Promise<unknown>
+  /** Records a decision on it; true once saved. */
+  onDecide: (key: string, c: DecisionChoice, r: string) => Promise<boolean>
 }) {
   // The finding the stop card on top asks about: one row here, pointing up; open, only its thread.
-  const above = decideAbove && !f.pending_fix
+  const above = decideAbove && !f.pending_fix && !f.queued
+  // Decided: a fix waits to be made, or a decision is saved until Flow's current work ends.
+  const decided = Boolean(f.pending_fix || f.queued)
+  const how = fixHow(f)
   // A highlight in the row (InlineAsk) or the palette's Ask about this opens its own thread here.
   const row = useRef<HTMLDivElement>(null)
   const ask = useRef(onAsk)
@@ -440,7 +503,8 @@ function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies,
           {f.key.startsWith('merge:') && <span className="flex-none text-[12px] text-muted" data-testid="finding-source">{stageName(f.review ?? 'review-merge')}</span>}
           {!open && replies ? <span className="flex-none rounded-full bg-surface-2 px-2 text-[11px] font-medium leading-5 text-muted" data-testid="ask-replies">{repliesLine(replies)}</span> : null}
         </button>
-        {f.pending_fix ? <Badge tone="running" className="flex-none">Fix pending</Badge>
+        {f.queued ? <Badge tone="running" className="flex-none" data-testid="finding-saved">Saved</Badge>
+          : f.pending_fix ? <Badge tone="running" className="flex-none" data-testid="finding-fix-pending">Fix pending</Badge>
           : above ? (
             <button type="button" onClick={toStop} data-testid="decide-above"
               className="flex-none cursor-pointer rounded text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
@@ -472,19 +536,18 @@ function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies,
               <p className="m-0 text-[13px]"><CodeText text={displayText(f.fix)} /></p>
             </div>
           )}
-          {/* A fix decided and not made yet: the line the person gave on how, which the fix follows. */}
-          {f.pending_fix && f.fix_note && (
-            <div data-testid="fix-note">
-              <div className="mb-0.5 text-[12px] font-medium text-muted">How you want it fixed</div>
-              <p className="m-0 text-[13px]">{f.fix_note}</p>
-            </div>
+          {/* How the fix will be made, before the fixes start: the person's line, or what the finding's thread settled
+              (the newer). While a fix waits, it can be changed here: it becomes the fix's Say how line. */}
+          {how && !f.queued && (f.pending_fix || how.from === 'thread') && (
+            <FixHow how={how} draftId={`${task}\0how\0${f.key}`} onSave={f.pending_fix ? (text) => onDecide(f.key, 'fix', text) : null} />
           )}
           <ShowCode f={f} />
           <div className="thread [&_.convo]:h-auto [&_.convo]:min-h-0 [&_.convo:has([data-testid=turn])]:h-[360px]" data-testid="finding-thread">
             <Chat key={String(typing)} task={task} session={`thread:${f.key}`} empty="" compact chipsFirst autoFocus={typing} className="border-0 bg-transparent"
               suggestions={['Is this real?', 'How would you fix it?', 'What breaks if we leave it?', EXPLAIN_SIMPLY]} />
           </div>
-          {!f.pending_fix && !above && <DecideRow onDecide={(c, r) => onDecide(f.key, c, r)} onFix={(note) => onFix(f.key, note)} />}
+          {f.queued && <p className="m-0 text-[12px] text-muted" data-testid="finding-saved-line">{queuedRowLine(f.queued)}</p>}
+          {!decided && !above && <DecideRow draftId={`${task}\0${f.key}`} onDecide={(c, r) => onDecide(f.key, c, r)} howDefault={f.agreed_fix} />}
         </div>
       )}
     </div>
@@ -500,19 +563,23 @@ function toStop() {
 }
 
 /** What the reviews found: the open findings first (each a row that opens), then what happened to the rest. */
-export function Findings({ s, onDecide, onFix, focus, decideAbove }: {
+export function Findings({ s, onDecide, onFixNow, focus, decideAbove }: {
   s: TaskStatus
-  onDecide: (key: string, c: DecisionChoice, r: string) => Promise<unknown>
-  /** Fix it on a finding, with the person's note on how when they gave one. */
-  onFix: (key: string, note?: string) => Promise<unknown>
+  /** Records a decision (Fix it records the choice only); true once saved. */
+  onDecide: (key: string, c: DecisionChoice, r: string) => Promise<boolean>
+  /** Make the fixes now: the fixes chosen so far, before the rest are decided. Absent while Flow works on the card. */
+  onFixNow?: () => void
   /** A finding to open (Ask Claude on a stop card). */
   focus?: string | null
   /** The stop card on top already decides the serious ones. */
   decideAbove?: boolean
 }) {
-  const open = s.findings?.open ?? []
+  // Only what was checked against the code; one line for the candidates still waiting for it (shared/rungate.ts).
+  const { open, line } = buildFindings(s)
   const blocking = new Set(s.findings?.blocking ?? [])
-  const ledger = s.run?.loop?.ledger ?? []
+  // Each finding Flow's own rounds saw, once, without the ones the check set aside (shared/ledger.ts).
+  const summary = ledgerSummary(s.run?.loop?.ledger ?? [])
+  const { rows: ledger, screened } = summary
   // One open finding opens by itself, unless the stop card on top already asks about it; so does every finding whose
   // thread already has replies.
   const [shown, setShown] = useState<Set<string>>(() => new Set([
@@ -529,29 +596,35 @@ export function Findings({ s, onDecide, onFix, focus, decideAbove }: {
     else next.delete(k)
     return next
   })
-  if (!open.length && !ledger.length && !s.findings?.error) return null
-  const fixed = ledger.filter((e) => e.decision === 'applied' || e.decision === 'fixed').length
+  if (!open.length && !ledger.length && !s.findings?.error && !line) return null
+  // Fixes chosen while others still need a decision: they start by themselves once those are decided, or now.
+  const waiting = fixesWaiting(s)
+  const fixNow = onFixNow && waiting ? (
+    <Button variant="outline" size="sm" onClick={onFixNow} data-testid="fix-now">{waiting === 1 ? 'Make the fix now' : `Make the ${waiting} fixes now`}</Button>
+  ) : undefined
   return (
-    <Section label={`Reviews${ledger.length ? ` · ${ledger.length} found, ${fixed} fixed` : ''}`} testid="findings">
+    <Section label={reviewsLabel(open, blocking, Boolean(line || s.findings?.error))} testid="findings" right={fixNow}>
       {s.findings?.error && <Banner className="mb-2">{plainError(s.findings.error)}</Banner>}
+      {line && <p className="m-0 mb-3 text-[12px] text-muted" role="status" data-testid="findings-checking">{line}</p>}
       {open.length > 0 && (
         <Rows className="mb-3">
           {[...open].sort((a, b) => Number(blocking.has(b.key)) - Number(blocking.has(a.key))).map((f) => (
             <FindingRow key={f.key} task={s.task!.name} f={f} blocking={blocking.has(f.key)} open={shown.has(f.key)} typing={typing === f.key}
               onToggle={() => toggle(f.key)} onAsk={() => toggle(f.key, true)} decideAbove={Boolean(decideAbove && blocking.has(f.key))}
-              onDecide={onDecide} onFix={onFix} replies={s.threads?.[f.key]} />
+              onDecide={onDecide} replies={s.threads?.[f.key]} />
           ))}
         </Rows>
       )}
       {ledger.length > 0 && (
         <>
-          <Fold open={all} onToggle={() => setAll((v) => !v)} testid="ledger-toggle">{all ? 'Hide' : `What happened to each of the ${ledger.length}`}</Fold>
+          <Fold open={all} onToggle={() => setAll((v) => !v)} testid="ledger-toggle">{all ? 'Hide' : LEDGER_FOLD}</Fold>
+          {all && <p className="m-0 mt-2 px-4 text-[12px] text-muted" data-testid="ledger-totals">{ledgerTotals(summary)}</p>}
           {all && (
             <Rows className="mt-2">
               {ledger.map((e) => {
                 const out = LEDGER[e.decision] ?? { tone: 'neutral' as Tone, label: e.decision }
                 return (
-                  <div key={`${e.key}-${e.round}`} className="flex min-h-8 min-w-0 items-center gap-2 px-4 py-1.5" title={e.reason || undefined}>
+                  <div key={e.key} className="flex min-h-8 min-w-0 items-center gap-2 px-4 py-1.5" title={e.reason || undefined}>
                     <Severity s={e.severity} />
                     <span className="min-w-0 flex-1 truncate text-[13px]">{e.title ? displayTitle(e.title) : 'A finding'}</span>
                     {e.review && <span className="flex-none text-[12px] text-muted">{stageName(e.review)}</span>}
@@ -561,178 +634,12 @@ export function Findings({ s, onDecide, onFix, focus, decideAbove }: {
               })}
             </Rows>
           )}
+          {all && screened > 0 && (
+            <p className="m-0 mt-2 px-4 text-[12px] text-muted" data-testid="ledger-screened">{screenedLine(screened)}</p>
+          )}
         </>
       )}
     </Section>
-  )
-}
-
-// ------------------------------------------------------------------------------------------------ activity
-
-const TONE: Record<ActivityItem['tone'], Tone> = { info: 'neutral', good: 'ready', attention: 'needs', bad: 'failed' }
-
-/** Where a row's link goes, from the card: what the link says ("in Evidence") and how to go there. A place the card
- * does not have is left out, and its rows do not link. */
-export type ActivityLinks = Partial<Record<ActivityLink, { label: string; open: () => void }>>
-
-/** What happened on the card, newest first, grouped by stage; each group's label carries its time. `planReview`: the
- * plan review's one line (P1-8); `links`: where rows about the plan, decisions, tests, the write-up and findings go. */
-export function Activity({ task, kind = 'build', planReview, links, rounds }: { task: string; kind?: 'build' | 'review'; planReview?: string | null; links?: ActivityLinks; /** The review-fix loop's rounds (status run.loop.history). */ rounds?: RunView['loop']['history'] }) {
-  const [events, setEvents] = useState<FlowEvent[]>([])
-  useEffect(() => {
-    let alive = true
-    let last = 0
-    let all: FlowEvent[] = []
-    const add = (ev: FlowEvent[]) => {
-      const fresh = ev.filter((e) => e.seq > last)
-      if (!alive || !fresh.length) return
-      all = [...all, ...fresh]
-      last = fresh[fresh.length - 1].seq
-      setEvents(all)
-    }
-    // Never two at once, and slower while Flow is slow or away (shared/poll.ts).
-    const poll = startPoll(() => flow().events(task, last).then(add), { every: 2000, active: windowShown })
-    // What happened while the Mac slept (or the card's machine was away) comes in as soon as it is back.
-    const off = flow().onCaughtUp((c) => add(c.cards.find((x) => x.task === task)?.events ?? []))
-    return () => {
-      alive = false
-      poll.stop()
-      off()
-    }
-  }, [task])
-  const groups = activityGroups(activity(events), kind, rounds)
-  // A stop that work went on after was settled: history, not something that needs the person now (the Next panel says that).
-  const last = Math.max(0, ...groups.flatMap((g) => g.items).filter((x) => x.tone !== 'attention').map((x) => x.seq))
-  const settled = (it: ActivityItem) => it.tone === 'attention' && it.seq < last
-  if (!groups.length) return <EmptyState title="Nothing yet" line={`What Flow does on this ${kind === 'review' ? 'review' : 'change'} shows here.`} testid="activity-empty" />
-  // Every row says when it happened, in one column at the right: as wide as the widest time, so they line up.
-  const now = Date.now()
-  const widest = groups.flatMap((g) => g.items.flatMap((it) => [it, ...(it.children ?? [])]))
-    .map((it) => clockTime(it.at, { now })).reduce((a, b) => (b.length > a.length ? b : a), '')
-  const row = (it: ActivityItem) => ({ it, now, widest, links, settled: settled(it), planReview })
-  return (
-    <div data-testid="activity">
-      {groups.map((g, i) => (
-        <Section key={i} label={<span title={whenTip(g.at)} data-testid="activity-group">{g.label} · {clockTime(g.at, { now })}</span>} className="mb-4">
-          <Rows>
-            {g.items.map((it) => it.children ? <Opens key={it.seq} {...row(it)} /> : <Row key={it.seq} {...row(it)} />)}
-          </Rows>
-        </Section>
-      ))}
-    </div>
-  )
-}
-
-interface RowProps {
-  it: ActivityItem
-  now: number
-  widest: string
-  links?: ActivityLinks
-  /** A stop work went on after: said as past ("Asked you"), with no way to Decisions as if it still needed you. */
-  settled?: boolean
-  planReview?: string | null
-  /** A row inside an opened one: smaller and indented. */
-  inner?: boolean
-}
-
-/** One thing that happened: what it came to, a link to where it lives, how long it took, and when. */
-function Row({ it, now, widest, links, settled, planReview, inner }: RowProps) {
-  const text = it.stage === 'plan-review' && it.tone === 'good' && planReview ? planReview : settled ? it.text.replace(/^Needs you\b/, 'Asked you') : it.text
-  return (
-    <div className={cn('flex min-w-0 items-center gap-2.5', inner ? 'min-h-7 py-1 pr-4 pl-10 text-[12px] text-muted' : 'min-h-8 px-4 py-1.5 text-[13px]')}
-      data-testid={inner ? 'activity-inner' : 'activity-item'} data-settled={settled || undefined}>
-      <Dot tone={settled ? 'neutral' : TONE[it.tone]} />
-      <span className="min-w-0 flex-1">
-        {text}
-        {it.detail && <ActivityDetail text={it.detail} />}
-      </span>
-      {!settled && <GoTo it={it} links={links} />}
-      {it.took != null && <span className="flex-none text-[12px] text-faint tabular-nums" data-testid="activity-took">took {duration(it.took)}</span>}
-      <When at={it.at} now={now} widest={widest} />
-    </div>
-  )
-}
-
-/** The way to where a row's thing lives ("in Evidence ›"), when the card has that place. */
-function GoTo({ it, links }: { it: ActivityItem; links?: ActivityLinks }) {
-  const to = it.decides ? 'decisions' : it.link
-  const place = to && links?.[to]
-  if (!place) return null
-  return (
-    <button type="button" onClick={place.open} data-testid="activity-link" data-to={to}
-      className="flex flex-none cursor-pointer items-center gap-0.5 text-[12px] text-muted hover:text-text">
-      {place.label} <ChevronRight className="size-3" />
-    </button>
-  )
-}
-
-/** The whole date and how long ago, for a time's tooltip. */
-const whenTip = (at: string) => [fullTime(at), timeAgo(at)].filter(Boolean).join(' · ')
-
-/** When a row happened, at its right end: the clock time, with the date when it was not today. An invisible copy of
- *  the widest time in the list holds the column's width, so the times and what sits before them line up. */
-function When({ at, now, widest }: { at: string; now: number; widest: string }) {
-  const d = new Date(at)
-  return (
-    <span className="grid flex-none text-right text-[12px] text-muted tabular-nums" title={whenTip(at)} data-testid="activity-when">
-      <span className="invisible col-start-1 row-start-1" aria-hidden>{widest}</span>
-      <time className="col-start-1 row-start-1" dateTime={Number.isNaN(d.getTime()) ? undefined : d.toISOString()}>{clockTime(at, { now })}</time>
-    </span>
-  )
-}
-
-/** More about a row, only when asked for: a quiet Details that opens to one line (which tool a step ran on). */
-function ActivityDetail({ text }: { text: string }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} data-testid="activity-detail-toggle"
-        className="ml-1.5 cursor-pointer rounded px-0.5 text-[12px] text-muted underline decoration-border-strong underline-offset-2 outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
-        Details
-      </button>
-      {open && <span className="mt-0.5 block text-[12px] text-muted" data-testid="activity-detail">{text}</span>}
-    </>
-  )
-}
-
-/** A row that opens in place to the rows it stands for: a round of reviews (a chevron), or the group's background work
- * (a quiet "Flow kept Behaviour up to date 3 times · Show"). */
-function Opens({ it, now, widest, links }: RowProps) {
-  const [open, setOpen] = useState(false)
-  const toggle = { onClick: () => setOpen((v) => !v), 'aria-expanded': open }
-  return (
-    <div data-testid="activity-item" data-reviews={it.folded ? undefined : it.children!.length} data-folded={it.folded ? it.children!.length : undefined}>
-      {it.folded ? (
-        <div className="flex min-h-8 min-w-0 items-center gap-2.5 px-4 py-1.5 text-[13px] text-muted">
-          <Dot tone="neutral" />
-          <span className="min-w-0 flex-1">
-            {it.text} ·{' '}
-            <button type="button" {...toggle} data-testid="activity-show"
-              className="cursor-pointer rounded px-0.5 underline decoration-border-strong underline-offset-2 outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
-              {open ? 'Hide' : 'Show'}
-            </button>
-          </span>
-          <When at={it.at} now={now} widest={widest} />
-        </div>
-      ) : (
-        <div className="flex min-h-8 min-w-0 items-center gap-2.5 pr-4 text-[13px] hover:bg-hover">
-          <button type="button" {...toggle} className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-1.5 pl-4 text-left">
-            <Dot tone={TONE[it.tone]} />
-            <span className="min-w-0 flex-1">
-              {it.text}
-              <ChevronRight className={cn('ml-1 inline size-3.5 align-[-2px] text-faint transition-transform duration-150', open && 'rotate-90')} />
-            </span>
-          </button>
-          <GoTo it={it} links={links} />
-          <When at={it.at} now={now} widest={widest} />
-        </div>
-      )}
-      {open && (
-        <div className="pb-1.5" data-testid={it.folded ? 'activity-folded' : 'activity-reviews'}>
-          {[...it.children!].reverse().map((c) => <Row key={c.seq} it={c} now={now} widest={widest} links={links} inner />)}
-        </div>
-      )}
-    </div>
   )
 }
 

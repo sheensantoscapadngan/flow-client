@@ -128,7 +128,7 @@ describe('results kept from an earlier commit', () => {
     expect(toEvidence({ id: 'test:T1', kind: 'test', fresh: false, kept })?.kept).toEqual({ why: 'only the docs changed.', commit: '1a2b3c4d5e6f' })
     expect(toEvidence({ id: 'test:T1', kind: 'test', fresh: true, kept })).not.toHaveProperty('kept')
   })
-  it('a pass that kept some says so in Activity', () => {
+  it('a pass that kept some says so in its line', () => {
     expect(testedLine({ cases: 3, again: true, pass: 3, fail: 0, untestable: 0, needs_you: 0, kept: 56 }))
       .toBe("Tested 3 cases again: 3 passed; 56 others kept from earlier, as the changes don't reach them")
     expect(testedLine({ cases: 1, again: true, pass: 0, fail: 1, untestable: 0, needs_you: 0, kept: 1 }))

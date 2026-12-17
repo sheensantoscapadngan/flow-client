@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { runGate, unconfirmed, type GateTab } from '../../src/shared/rungate'
+import { buildFindings, REVIEWING_LINE, runGate, UNCHECKED_LINE, unconfirmed, type GateTab } from '../../src/shared/rungate'
 import type { TaskStatus } from '../../src/shared/types'
 
 const working = (command: string, phase: string, step: number, state = 'running') => ({
@@ -71,5 +71,43 @@ describe('a build: only its unchecked findings wait', () => {
   it('shows the findings once checked, or when no run holds them (a run that stopped)', () => {
     expect(runGate(build({ findings: { open: [finding('BUG-1@a', 'valid')] } }), 'build', 'findings').state).toBe('open')
     expect(runGate(build({ running: [], findings: { open: [finding('BUG-1@a', 'unconfirmed')] } }), 'build', 'findings').state).toBe('open')
+  })
+})
+
+describe('a build lists only the findings checked against the code', () => {
+  const build = (over: Record<string, unknown>) => ({ running: [{ lock: 'run', command: 'run', pid: 1 }], findings: { open: [] }, ...over }) as unknown as TaskStatus
+  const ledger = (decision: string) => ({ loop: { rounds: 1, max: 3, history: [], ledger: [{ key: 'IMP-1@aaa111', round: 1, decision, reason: '', title: 'Orders list skips the last page' }] } })
+
+  it('waits whichever command started the run: Next and Approve go on to it under their own name', () => {
+    for (const command of ['next', 'approve']) {
+      const s = build({ running: [{ lock: 'run', command, pid: 1 }], working: working('run', 'reviews', 3), findings: { open: [finding('BUG-1@a', 'unconfirmed')] } })
+      expect(runGate(s, 'build', 'findings')).toMatchObject({ state: 'waiting', working: { command: 'run' } })
+    }
+  })
+
+  it('with something checked to show, lists only that, and one line for the candidates still being checked', () => {
+    const s = build({ working: working('run', 'autofix', 4), findings: { open: [finding('BUG-1@a', 'unconfirmed'), finding('CDX-2@b', 'valid'), finding('SEC-3@c', 'unconfirmed')] } })
+    expect(runGate(s, 'build', 'findings').state).toBe('open')
+    expect(buildFindings(s)).toEqual({ open: [finding('CDX-2@b', 'valid')], unchecked: 2, line: REVIEWING_LINE })
+    // Only what an earlier round did, from its checked findings: shown, with the line.
+    const earlier = build({ working: working('run', 'reviews', 3), findings: { open: [finding('BUG-1@a', 'unconfirmed')] }, run: ledger('applied') })
+    expect(runGate(earlier, 'build', 'findings').state).toBe('open')
+    expect(buildFindings(earlier)).toMatchObject({ open: [], unchecked: 1, line: REVIEWING_LINE })
+    // A ledger of only thrown-out candidates is nothing to show: the tab waits.
+    expect(runGate(build({ working: working('run', 'reviews', 3), findings: { open: [finding('BUG-1@a', 'unconfirmed')] }, run: ledger('screened') }), 'build', 'findings').state).toBe('waiting')
+  })
+
+  it('says the review is running while its reviews write, before any candidate is in', () => {
+    const s = build({ running: [{ lock: 'run', command: 'next', pid: 1 }], stages: [{ name: 'review-security', status: 'running' }], findings: { open: [finding('CDX-2@b', 'valid')] } })
+    expect(buildFindings(s)).toEqual({ open: [finding('CDX-2@b', 'valid')], unchecked: 0, line: REVIEWING_LINE })
+    expect(buildFindings(build({ working: working('run', 'test', 5), findings: { open: [finding('CDX-2@b', 'valid')] } })).line).toBeNull()
+  })
+
+  it('with no run, keeps unchecked candidates out and says so; a merge check\'s findings, never confirmed, are listed', () => {
+    const merge = { key: 'merge:MRG-1@d', id: 'MRG-1', severity: 'medium', title: 'The merge drops a guard' }
+    const s = build({ running: [], findings: { open: [finding('BUG-1@a', 'unconfirmed'), merge] } })
+    expect(buildFindings(s)).toEqual({ open: [merge], unchecked: 1, line: UNCHECKED_LINE })
+    expect(buildFindings(build({ running: [], findings: { open: [merge] } })).line).toBeNull()
+    expect(UNCHECKED_LINE + REVIEWING_LINE).not.toMatch(/unconfirmed|candidate|confirm-findings/i)
   })
 })

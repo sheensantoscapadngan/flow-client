@@ -1,5 +1,5 @@
 // Ask about anything on a card (design.md section 19): highlight text on any tab (Behaviour, Decisions, Evidence,
-// Activity, the PR) and an "Ask" pill appears (and "Raise as finding" on a review); `a` does the same, as does Ask on a row.
+// How it's built, the PR) and an "Ask" pill appears (and "Raise as finding" on a review); `a` does the same, as does Ask on a row.
 // The thread opens in a floating panel anchored beside or below its source, over the page: nothing on the page moves.
 // The source stays marked while it is open. Esc (or –) minimizes it to a dock at the card's bottom right, as a chip
 // with its words and a dot when Claude answered meanwhile; the chip, the row's "n replies", or ⌘. reopens it. One
@@ -154,7 +154,7 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
   kind: 'build' | 'review'
   /** The card's own conversation: what a thread's end slot records a decision against. */
   session: 'plan' | 'discuss'
-  /** The tab, for a passage outside any Behaviour part ("Evidence", "Activity"). */
+  /** The tab, for a passage outside any Behaviour part ("Evidence", "Pull request"). */
   place: string
   /** The card's passage threads and their first messages (status `passages`), for the markers. */
   passages?: Record<string, string>

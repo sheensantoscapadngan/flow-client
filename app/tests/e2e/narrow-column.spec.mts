@@ -261,7 +261,7 @@ test('a review beside the pane: Behaviour and Evidence rows put the title first,
   await shoot('review-evidence-narrow')
 
   // The card's other tabs, at the same width: nothing runs off the column.
-  for (const tab of ['pr', 'conversation', 'decisions', 'built', 'activity']) {
+  for (const tab of ['pr', 'conversation', 'decisions', 'built']) {
     const t = page.getByTestId(`tab-${tab}`)
     if (!(await t.count())) continue
     await t.click()
@@ -304,7 +304,7 @@ test('a build beside the pane: the same on its Behaviour and Evidence, and nothi
   for (let i = 0; i < await ev.count(); i++) if (await ev.nth(i).isVisible()) await narrowEvidenceRow(ev.nth(i))
   expect(await overflow()).toEqual([])
   await shoot('build-evidence-narrow')
-  for (const tab of ['activity', 'conversation', 'decisions', 'built', 'pr']) {
+  for (const tab of ['conversation', 'decisions', 'built', 'pr']) {
     const t = page.getByTestId(`tab-${tab}`)
     if (!(await t.count())) continue
     await t.click()

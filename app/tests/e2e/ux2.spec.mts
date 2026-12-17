@@ -1,5 +1,5 @@
 // The board, card and This Mac, on the demo data: ⌘N on New card, the PR chip's one glyph, a finished card's strip
-// in words, Activity's reviews as one row and its plan review line, the empty Review board listing what waits on you,
+// in words, no Activity tab and a building card opening on the Chat, the empty Review board listing what waits on you,
 // the cloning page, This Mac's rows and a card opened while Flow is unreachable. Screenshots go to
 // FLOW_APP_SHOTS/ux2.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -67,74 +67,28 @@ test('a finished card says what became of its PR, with no marks on the reviewers
   await shot('card-finished')
 })
 
-test('Activity: a round of reviews is one row that opens, and the plan review is one line', async () => {
+test('no card has an Activity tab: a build card or a review lists only its record and the chat', async () => {
   await openCard('build', 'Make average handle empty lists')
-  await page.getByTestId('tab-activity').click()
-  // Its groups are the stages, by the names the board and the steps use, newest first.
-  const groupNames = async () => (await page.getByTestId('activity').locator('h3').allTextContents()).map((t) => t.split(' · ')[0])
-  await expect.poll(groupNames).toEqual(['Building', 'Planning'])
-  // The plan's question was answered long ago: a quiet past line, with no way to Decisions as if it still needed you.
-  const asked = page.locator('[data-testid=activity-item][data-settled]').filter({ hasText: 'open question in the plan' })
-  await expect(asked).toHaveText(/^Asked you: 1 open question in the plan/)
-  await expect(asked.getByTestId('activity-link')).toHaveCount(0)
-  const reviews = page.locator('[data-testid=activity-item][data-reviews]').first()
-  await expect(reviews).toContainText(/^Reviews · /)
-  await expect(page.getByTestId('activity')).not.toContainText('Codex')
-  // The first round says what the review-fix loop made of it.
-  await expect(page.locator('[data-testid=activity-item][data-reviews]').filter({ hasText: /^Reviews · \d+ done.*, 7 fixed, 1 for you/ })).toHaveCount(1)
-  await reviews.getByRole('button', { name: /^Reviews/ }).click()
-  await expect(reviews.getByTestId('activity-reviews')).toBeVisible()
-  // What happened, not Flow's step names; no "running" in a stage that ended, and no "ready to approve" after the
-  // plan was approved.
-  const said = page.getByTestId('activity')
-  await expect(said).toContainText('Flow reviewed the plan and changed one thing')
-  await expect(said).not.toContainText(/Simplicity check done|End-to-end test done|Discussion done|Plan review ·|\d+ running|ready to approve|· \d+ steps?\b/)
-  // What the person did says "You", and each row links to where its thing lives (2026-12-16).
-  await expect(said).toContainText('You approved the plan')
-  await expect(page.getByTestId('activity-item').filter({ hasText: 'Flow reviewed the plan' }).getByTestId('activity-link')).toHaveText(/in Decisions/)
-  await expect(reviews.locator('[data-testid=activity-link][data-to=findings]')).toHaveText(/in Decisions/)
-  // When each thing happened, in the person's locale: these were days ago, so every time says its date, and the
-  // heading says when the stage began, how long ago only in its tooltip (2026-12-14).
-  const times = page.getByTestId('activity-when')
-  await expect(times.first()).toBeVisible()
-  for (const t of (await times.locator('time').all()).slice(0, 6)) {
-    const [shown, expected] = await t.evaluate((el) => {
-      const d = new Date(el.getAttribute('datetime')!)
-      const year = d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' as const }
-      return [el.textContent, new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', ...year }).format(d)]
-    })
-    expect(shown).toBe(expected)
-  }
-  const heading = page.getByTestId('activity-group').first()
-  await expect(heading).toHaveText(/^Building · .*\d/)
-  await expect(heading).toHaveAttribute('title', /\d{4}.* · .*ago$/)
-  // How long a step took stays, quieter, before the time.
-  await expect(page.getByTestId('activity-took').first()).toHaveText(/^took /)
-  // One column: every time ends at the same place and is as wide as the others, so what sits before it lines up.
-  const boxes = await Promise.all((await times.all()).map((t) => t.boundingBox()))
-  for (const b of boxes) {
-    expect(Math.round(b!.width)).toBe(Math.round(boxes[0]!.width))
-    expect(Math.round(b!.x + b!.width)).toBe(Math.round(boxes[0]!.x + boxes[0]!.width))
-  }
-  await shot('card-activity')
-  // A review's are the review's own steps: nothing was planned or built by the person.
+  await expect(page.getByTestId('tab-conversation')).toBeVisible()
+  await expect(page.getByTestId('tab-activity')).toHaveCount(0)
+  await expect(page.locator('.tabs .tab').filter({ hasText: /^Activity/ })).toHaveCount(0)
   await openCard('review', 'Import members from CSV')
-  await page.getByTestId('tab-activity').click()
-  await expect.poll(groupNames).toEqual(['Your turn', 'Reviewing'])
+  await expect(page.getByTestId('tab-conversation')).toBeVisible()
+  await expect(page.getByTestId('tab-activity')).toHaveCount(0)
 })
 
 test('a card opens on its first tab while Flow works on it, and keeps the tab picked while it stays there', async () => {
-  // A change being built opens on Activity, and Activity leads the row: the tab that opens
-  // first comes first (2026-12-14).
+  // A change being built opens on the Chat, and the Chat leads the row: the tab that opens first comes first
+  // (2026-12-14). What Flow is doing is the Next panel's line, over the chat (2026-12-18).
   await openCard('build', 'Rate limit the login endpoint')
-  await expect(page.locator('.tabs .tab').first()).toHaveText(/^Activity/)
-  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Activity/)
-  await expect(page.getByTestId('activity')).toBeVisible()
-  await shot('card-opens-on-activity')
-  // A tab the person picks holds while the card stays where it is.
-  await page.getByTestId('tab-conversation').click()
-  await page.waitForTimeout(1600)
+  await expect(page.locator('.tabs .tab').first()).toHaveText(/^Chat/)
   await expect(page.locator('.tabs .tab.active')).toHaveText(/^Chat/)
+  await expect(page.getByTestId('next')).toHaveAttribute('data-state', 'running')
+  await shot('card-opens-on-chat')
+  // A tab the person picks holds while the card stays where it is.
+  await page.getByTestId('tab-behaviour').click()
+  await page.waitForTimeout(1600)
+  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Behaviour/)
 })
 
 test('the empty Review board lists the PRs waiting on you; Review starts from one', async () => {

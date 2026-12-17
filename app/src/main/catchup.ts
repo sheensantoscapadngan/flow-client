@@ -1,6 +1,6 @@
 // Catching up after the Mac sleeps (design.md section 13): on resume the SSH connections are woken, then every known
-// card's events since its cursor are read (Homes.catchUp) and sent to the windows, so open cards, their Activity and
-// their stops, and the boards update without a reload. A machine whose connection comes back up later (from down or
+// card's events since its cursor are read (Homes.catchUp) and sent to the windows, so open cards, their stops, and the
+// boards update without a reload. A machine whose connection comes back up later (from down or
 // connecting) catches up its own cards then. A machine that still doesn't answer keeps its cursors for next time.
 import type { FlowEvent } from '../shared/types'
 import { parseKey, type Homes, type Unreachable } from './homes'

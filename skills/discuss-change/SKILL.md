@@ -72,7 +72,8 @@ The user chose Fix it on each one, so do not reopen the decision. Your prompt ma
 what the user said about how to make them. It has one entry per fix: `user_note` is the line the
 user wrote with Fix it, and `thread` is their conversation about that finding, both sides, newest
 turns last. Flow keeps only the newest turns of a long thread. `earlier_turns_left_out` says how
-many it left out.
+many it left out. `agreed_fix` is the way to fix it that the thread settled, in one line, when it
+settled one. It counts as part of the thread.
 
 - Read the entry before you edit. Follow the user's note and what they settled in the thread over
   the finding's suggested fix. The suggested fix is only the review's idea.

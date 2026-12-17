@@ -353,6 +353,21 @@ def autofix_test():
           and e.state("TEST-2")["stages"]["autofix"]["status"] == "done",
           "rerunning resumes the failed round from the working tree")
     open(e.repo + "/calc.js", "a").write("manual edit\n")
+    # The reviews are on older code now: until they run again, the card lists only what was checked against the code,
+    # never the stale reports' raw candidates or what the loop already settled.
+    calls = {n: open(os.path.join(e.count, n), "rb").read() for n in os.listdir(e.count)}
+    st = json.loads(e.flow("status", "--json"))
+    settled = {x["key"] for x in st["run"]["loop"]["ledger"] if x["decision"] != "deferred"}
+    shown = st["findings"]["open"]
+    check(shown and not [f for f in shown if f["key"] in settled]
+          and all(f.get("confirmation_verdict") for f in shown),
+          "with the reviews on older code, the card's open findings leave out what the loop settled or threw out, and "
+          "each says whether it was checked against the code")
+    check(not [k for k in st["findings"]["blocking"]
+               if [f for f in shown if f["key"] == k and f.get("confirmation_verdict") == "unconfirmed"]],
+          "nothing unchecked counts as a serious finding to decide")
+    check(not [n for n in os.listdir(e.count) if calls.get(n) != open(os.path.join(e.count, n), "rb").read()
+               and n != "bg-wait-ceilings"], "reading the status starts no confirmation")
     before = e.n("autofix")
     e.flow("run")
     check(e.n("autofix") == before and e.n("review-impact") == 5 and "autofix              done" in e.flow("status"),
@@ -5422,6 +5437,17 @@ def review_status_test():
           "the triage groups come in triage's order and hold every finding once")
     check(d["triage"]["started"] is False and sorted(d["triage"]["undecided"]) == sorted(keys),
           "nothing is decided before triage")
+    # The same candidates before the confirmation checked them (a review still running): kept in findings.open,
+    # marked, and in no group or count. The status starts no confirmation to find out.
+    checked = glob.glob(os.path.join(e.work, "*", "finding-confirmations"))[0]
+    os.rename(checked, checked + ".away")
+    confirms = e.n("confirm-findings")
+    raw = json.loads(e.flow("status", "--json"))
+    os.rename(checked + ".away", checked)
+    check(raw["findings"]["open"] and all(f["confirmation_verdict"] == "unconfirmed" for f in raw["findings"]["open"])
+          and not [k for g in raw["triage"]["groups"] for k in g["keys"]] and raw["triage"]["undecided"] == []
+          and e.n("confirm-findings") == confirms,
+          "candidates not checked against the code yet are in no triage group and not counted as undecided")
     e.flow("triage", env={"FAKE_TRIAGE_RAISE": "2,12,0"})
     d = json.loads(e.flow("status", "--json"))
     raised = [x for x in d["triage"]["decisions"] if x["decision"] in ("comment", "ask")]
@@ -5521,8 +5547,9 @@ def review_actions_test():
     r = subprocess.run([FLOW, "thread", keys[0], "--turn", "--message", "is this worth raising?"], cwd=e.repo,
                        env=e.env, capture_output=True, text=True)
     prompt = json.loads(open(e.count + "/thread-turn-prompts").read().splitlines()[0])["prompt"]
-    check(r.returncode == 0 and "Comment, Ask, or Drop" in prompt and "triage-findings/SKILL.md" in prompt,
-          "a review finding's thread follows triage's rules and offers its three buttons")
+    check(r.returncode == 0 and "Comment on it" in prompt and "Drop it" in prompt
+          and "Comment, Ask, or Drop" not in prompt and "triage-findings/SKILL.md" in prompt,
+          "a review finding's thread follows triage's rules and names the app's two buttons, Comment on it and Drop it")
     out = e.flow("decide", keys[0], "comment", "--note", "guard the empty list")
     notes = json.loads(re.findall(r"```json\n(.*?)\n```", open(task + "/triage-notes.md").read(), re.S)[-1])
     check(notes["decisions"][0]["decision"] == "comment" and notes["decisions"][0]["note"] == "guard the empty list"
@@ -5839,6 +5866,34 @@ def review_chat_while_running(e, rv):
           "the review ran on undisturbed, its findings left for it to write")
 
 
+def unchecked_findings_test():
+    print("== build: the reviews' candidates count as findings only once checked against the code")
+    e = Env("unchecked")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-123")
+    e.flow("plan", "ABC-123", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve")
+    # The fix step stops before deciding anything: the reviews' findings are confirmed and open.
+    e.flow("run", env={"FAKE_AUTOFIX": "bad"}, expect=1)
+    st = json.loads(e.flow("status", "--json"))
+    high = [f["key"] for f in st["findings"]["open"] if f["severity"] == "high"]
+    check(high and st["findings"]["blocking"] == high and [x for x in st["needs_you"] if x["code"] == "high_findings"],
+          "a confirmed high-severity finding is one to decide")
+    # The same reviews before the confirmation checked them.
+    checked = os.path.join(e.work, "ABC-123", "finding-confirmations")
+    os.rename(checked, checked + ".away")
+    confirms = e.n("confirm-findings")
+    st = json.loads(e.flow("status", "--json"))
+    os.rename(checked + ".away", checked)
+    check(st["findings"]["open"] and all(f["confirmation_verdict"] == "unconfirmed" for f in st["findings"]["open"])
+          and st["findings"]["blocking"] == [] and not [x for x in st["needs_you"] if x["code"] == "high_findings"]
+          and e.n("confirm-findings") == confirms,
+          "unchecked candidates are marked, need no decision and count nowhere, and the status checks none of them")
+
+
 def thread_decide_test():
     print("== finding threads and decisions: talk one finding through, decide it with a button, and the fix is made")
     e = Env("thread-decide")
@@ -5868,14 +5923,24 @@ def thread_decide_test():
           and "has not read the code" in prompts[0]["prompt"],
           "the first turn carries the finding, the no-edit rule, plain words by default and when asked, and the user's "
           "question")
+    check(all(b in prompts[0]["prompt"] for b in ("Fix it (", "Say how (", "Drop (", "Note (", "Later ("))
+          and "Defer" not in prompts[0]["prompt"] and "\"Say how:\"" in prompts[0]["prompt"],
+          "it names the finding's buttons as the app has them, and asks for a Say how line once a way is settled")
     check("--disallowedTools Edit,Write" in open(e.count + "/thread-turn-args").read(),
           "a thread's Claude cannot use the editing tools")
     info = json.load(open(os.path.join(folder, "threads", re.sub(r"[^A-Za-z0-9._-]", "_", key) + ".json")))
     check(os.path.exists(os.path.join(folder, "conversations", "thread-%s.jsonl" % info["session_id"]))
-          and flow_events(lines, "result")[-1]["decision"] is None, "the thread is kept, and nothing is decided yet")
+          and flow_events(lines, "result")[-1]["decision"] is None and "agreed_fix" not in info
+          and flow_events(lines, "result")[-1]["agreed_fix"] is None,
+          "the thread is kept, and nothing is decided or settled yet")
     saved = open(e.repo + "/calc.js").read()
     r = subprocess.run([FLOW, "thread", key, "--turn", "--message", "what would the fix take?"], cwd=e.repo,
-                       env=dict(e.env, FAKE_THREAD_EDIT="1"), capture_output=True, text=True)
+                       env=dict(e.env, FAKE_THREAD_EDIT="1", FAKE_THREAD_REPLY="**Say how:** guard the empty list first"),
+                       capture_output=True, text=True)
+    info = json.load(open(os.path.join(folder, "threads", re.sub(r"[^A-Za-z0-9._-]", "_", key) + ".json")))
+    check(info.get("agreed_fix") == "guard the empty list first" and info.get("agreed_fix_at")
+          and flow_events(ndjson(r.stdout), "result")[-1]["agreed_fix"] == "guard the empty list first",
+          "the way to fix it the reply settled is kept on the thread, from its Say how line, and said in the result")
     prompts = [json.loads(l) for l in open(e.count + "/thread-turn-prompts")]
     check(prompts[-1]["resume"] and prompts[-1]["prompt"] == "what would the fix take?",
           "a later turn resumes the same thread with only the user's message")
@@ -5885,8 +5950,10 @@ def thread_decide_test():
     check("no finding with key NOPE-1@abc" in out, "deciding a finding that does not exist is refused")
     sleeper = subprocess.Popen(["sleep", "30"])
     open(os.path.join(folder, ".lock-discuss"), "w").write("%d discuss" % sleeper.pid)
-    out = e.flow("decide", key, "fix", expect=1)
-    check("decide once it ends" in out, "a decision waits while a discussion turn is writing the notes")
+    queued = json.loads(e.flow("decide", key, "fix", "--json"))
+    check(queued.get("queued") and queued["finding"] == key and not queued["fixes_due"]
+          and json.loads(e.flow("status", "--json"))["findings"]["queued"] == [key],
+          "a decision made while a discussion turn writes the notes is saved, not refused")
     sleeper.kill()
     sleeper.wait()
     os.remove(os.path.join(folder, ".lock-discuss"))
@@ -5934,7 +6001,7 @@ def thread_decide_test():
     thread = fixes[0].get("thread") or {}
     check(len(fixes) == 1 and fixes[0]["point"] == point["id"] and fixes[0]["finding"] == key
           and fixes[0]["user_note"] == "guard the empty list" and fixes[0]["title"] == title
-          and fixes[0]["newer"] == "user_note"
+          and fixes[0]["newer"] == "user_note" and fixes[0]["agreed_fix"] == "guard the empty list first"
           and [t["person"] for t in thread.get("turns", [])] == ["does this hold?", "what would the fix take?"]
           and all(t["claude"] for t in thread["turns"]) and thread["earlier_turns_left_out"] == 0,
           "the fix reads the user's note and its finding's thread, both sides, and no other finding's")
@@ -5953,6 +6020,155 @@ def thread_decide_test():
     check("## %s (decided in the app)" % point["id"] in notes and notes.rstrip().endswith("```")
           and notes.index("(decided in the app)") < notes.rindex("```json"),
           "the notes keep a section for the decision above the JSON block")
+
+
+def notes_points(folder):
+    notes = open(os.path.join(folder, "discuss-notes.md")).read()
+    return json.loads(re.findall(r"```json\n(.*?)\n```", notes, re.S)[-1])["points"]
+
+
+def hold_lock(folder, name, command="discuss"):
+    """Another process holding one of the card's locks (a sleeper standing in for it); kill it to let go."""
+    sleeper = subprocess.Popen(["sleep", "60"])
+    path = os.path.join(folder, ".lock" if name == "run" else ".lock-" + name)
+    open(path, "w").write("%d %s" % (sleeper.pid, command))
+
+    def release():
+        sleeper.kill()
+        sleeper.wait()
+        if os.path.exists(path):
+            os.remove(path)
+    return release
+
+
+def decide_queue_test():
+    print("== deciding never blocks: Fix it records only, the fixes start once all is decided, and a decision made "
+          "while Flow is busy is saved and applied when that work ends")
+    e = Env("decide-queue")
+    # Two serious findings for the person, the one the review-fix loop deferred and a failing test, and medium ones.
+    e.env["FAKE_T2"] = "fail"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-124")
+    e.flow("plan", "ABC-124", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve")
+    e.flow("run")
+    folder = os.path.join(e.work, "ABC-124")
+    status = json.loads(e.flow("status", "--json"))
+    keys = status["findings"]["blocking"]
+    check(len(keys) == 2, "the run stops on two serious findings (%s)" % keys)
+    if len(keys) != 2:
+        return
+    first, second = keys
+    point = json.loads(e.flow("decide", first, "fix", "--json"))
+    status = json.loads(e.flow("status", "--json"))
+    check(point["status"] == "pending" and not turn_prompts(e, "discuss")
+          and [f for f in status["findings"]["open"] if f["key"] == first and f["pending_fix"]],
+          "Fix it records the fix and starts nothing: no discussion turn ran")
+    check(not point["fixes_due"] and not status["findings"]["fixes_due"],
+          "the fixes wait while the other serious finding is undecided")
+    e.flow("discuss", "--turn", "--new", "--message", "hello")
+    # Flow busy on a turn that may edit, or the check of fixes (another process holds the discussion's lock): the
+    # decision is saved, and applied when that work ends; the newest on a finding replaces one saved before it.
+    release = hold_lock(folder, "discuss")
+    try:
+        a = json.loads(e.flow("decide", second, "drop", "--reason", "not worth it", "--json"))
+        b = json.loads(e.flow("decide", second, "defer", "--reason", "next sprint", "--json"))
+        queue = json.load(open(os.path.join(folder, "decisions-queue.json")))
+        status = json.loads(e.flow("status", "--json"))
+        check(a.get("queued") and b.get("queued") and [q["choice"] for q in queue] == ["defer"]
+              and [f.get("queued") for f in status["findings"]["open"] if f["key"] == second] == ["defer"]
+              and status["findings"]["queued"] == [second] and not status["findings"]["fixes_due"],
+              "a decision while Flow is busy is saved, a later one on the same finding replaces it, and the row shows it")
+        check(not [p for p in notes_points(folder) if p.get("finding") == second],
+              "nothing is written into the notes while Flow is busy")
+        # One saved on a finding the busy turn fixes meanwhile is dropped when it would be applied.
+        e.flow("decide", first, "drop", "--reason", "never mind", "--json")
+        points = notes_points(folder)
+        for p in points:
+            if p.get("finding") == first:
+                p.update(status="applied", summary="Made in the code.")
+        notes = open(os.path.join(folder, "discuss-notes.md")).read()
+        open(os.path.join(folder, "discuss-notes.md"), "w").write(
+            notes[:notes.rindex("```json")] + "```json\n%s\n```\n" % json.dumps({"discuss": "notes", "points": points}))
+    finally:
+        release()
+    r = subprocess.run([FLOW, "discuss", "--done"], cwd=e.repo, env=e.env, capture_output=True, text=True)
+    done = flow_events(ndjson(r.stdout), "done")
+    mine = {p.get("finding"): p for p in notes_points(folder)}
+    check(mine.get(second, {}).get("decision") == "note" and mine[second].get("deferred")
+          and "next sprint" in mine[second]["note"] and not os.path.exists(os.path.join(folder, "decisions-queue.json")),
+          "once the work ends, the saved decision is written into the notes")
+    check(mine[first]["decision"] == "change" and mine[first]["status"] == "applied",
+          "a saved decision on a finding fixed meanwhile is dropped")
+    check(done and done[-1].get("fixes_due") is False, "the check's done line says no fixes are due")
+    # A main-chat turn that only reads while the build holds the card holds no lock a decision waits for.
+    release_run = hold_lock(folder, "run", "run")
+    try:
+        turn = subprocess.Popen([FLOW, "discuss", "--turn", "--message", "what is left?"], cwd=e.repo,
+                                env=dict(e.env, FAKE_TURN_SLEEP="20"), stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        deadline = time.time() + 30
+        while time.time() < deadline and not os.path.exists(os.path.join(folder, ".lock-main-chat")):
+            time.sleep(0.1)
+        check(os.path.exists(os.path.join(folder, ".lock-main-chat"))
+              and not os.path.exists(os.path.join(folder, ".lock-discuss")),
+              "a reading turn of the main chat takes its own lock, not the discussion's")
+        running = json.loads(e.flow("status", "--json"))["running"]
+        check([r for r in running if r["lock"] == "main-chat" and r["command"] == "discuss"],
+              "the status still shows the main chat working")
+        out = json.loads(e.flow("decide", second, "fix", "--reason", "guard it", "--json"))
+        check(not out.get("queued") and out["status"] == "pending" and out["fixes_due"]
+              and [p for p in notes_points(folder) if p.get("finding") == second and p.get("said") == "guard it"],
+              "a decision made while it answers is written at once, and the last one with a fix makes the fixes due")
+        turn.send_signal(signal.SIGINT)
+        turn.wait(timeout=60)
+    finally:
+        release_run()
+    # Fixes due with a decision on them still saved wait for it.
+    release = hold_lock(folder, "discuss")
+    try:
+        e.flow("decide", second, "drop", "--reason", "changed my mind")
+        check(not json.loads(e.flow("status", "--json"))["findings"]["fixes_due"],
+              "fixes wait while a decision on them is still saved for later")
+    finally:
+        release()
+    out = json.loads(e.flow("decide", second, "fix", "--reason", "guard it", "--json"))
+    check(not out.get("queued") and out["fixes_due"] and not os.path.exists(os.path.join(folder, "decisions-queue.json")),
+          "the next decision, with the lock free, applies what was saved first")
+    # A fix saved while the check ran is due once it ends: Fix it's stream (lib/flowapi.py fix) makes it in one more
+    # pass, which its done line tells it.
+    release = hold_lock(folder, "discuss")
+    try:
+        e.flow("decide", second, "fix", "--reason", "guard it and say so")
+    finally:
+        release()
+    r = subprocess.run([FLOW, "discuss", "--done"], cwd=e.repo, env=e.env, capture_output=True, text=True)
+    done = flow_events(ndjson(r.stdout), "done")
+    check(done and done[-1]["fixes_due"] and [p for p in notes_points(folder) if p.get("finding") == second
+                                               and p.get("said") == "guard it and say so"],
+          "a fix saved while the check ran is applied when it ends, and its done line says the fixes are due")
+    # How each fix will be made, on its row: the person's Say how line, or what the finding's thread settled, the newer.
+    row = lambda: [f for f in json.loads(e.flow("status", "--json"))["findings"]["open"] if f["key"] == second][0]
+    check(row().get("fix_how") == {"text": "guard it and say so", "from": "you"}, "the row shows the Say how line")
+    os.makedirs(os.path.join(folder, "threads"), exist_ok=True)
+    path = os.path.join(folder, "threads", re.sub(r"[^A-Za-z0-9._-]", "_", second) + ".json")
+    json.dump({"key": second, "turns": 2, "agreed_fix": "return 0 for an empty list",
+               "agreed_fix_at": "2099-01-01T00:00:00"}, open(path, "w"))
+    check(row().get("fix_how") == {"text": "return 0 for an empty list", "from": "thread"}
+          and row().get("agreed_fix") == "return 0 for an empty list",
+          "a way settled in its thread after the Say how line is what the row shows")
+    turns = len(turn_prompts(e, "discuss"))
+    # A new session: the stand-in Claude tells a discussion from the reading chat by its opening.
+    r = subprocess.run([FLOW, "discuss", "--turn", "--new", "--message", "Make the fixes I decided now."], cwd=e.repo,
+                       env=e.env, capture_output=True, text=True)
+    prompts = turn_prompts(e, "discuss")
+    check(r.returncode == 0 and len(prompts) == turns + 1 and "Decided as `change` in the app" in prompts[-1]["prompt"]
+          and not [f for f in json.loads(e.flow("status", "--json"))["findings"]["open"] if f.get("pending_fix")],
+          "one discussion turn makes every pending fix")
 
 
 BUNDLE_PARTS = ("bin", "lib", "skills", "scripts", "shared", "hooks", "browser", "install.sh", "config.defaults.json",
@@ -7576,7 +7792,7 @@ def update_base_multi_test():
           "Push sends each repository's update to its own PR")
 
 
-suites = (agents_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (agents_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, unchecked_findings_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, auto_show_test)
 selected = set(sys.argv[1:])

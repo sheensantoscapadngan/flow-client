@@ -2,13 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  activity,
-  needsYouText,
-  plainMessage,
-  readyText,
   groupDecisions,
-  groupReviews,
-  planReviewLine,
   primaryAction,
   progressOf,
   settleStops,
@@ -24,12 +18,10 @@ import {
   codeNotRun
 } from '@shared/logic'
 import { nextView } from '@shared/stages'
-import type { FlowEvent, TaskStatus } from '@shared/types'
+import type { TaskStatus } from '@shared/types'
 
 const FIX = join(__dirname, '..', '..', 'fixtures')
 const status = (name: string): TaskStatus => JSON.parse(readFileSync(join(FIX, 'status', `${name}.json`), 'utf8'))
-const jsonl = <T>(file: string): T[] =>
-  readFileSync(join(FIX, file), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 
 describe('board columns', () => {
   it('summarizes a task for its board tile', () => {
@@ -178,54 +170,6 @@ describe('stage strip', () => {
   })
 })
 
-describe('activity', () => {
-  it('turns the real event log into readable lines with stops highlighted', () => {
-    const items = activity(jsonl<FlowEvent>('task/events.jsonl'))
-    // A stage that ended shows once, as its end.
-    expect(items.some((i) => i.text === 'Built')).toBe(true)
-    expect(items.some((i) => i.text === 'Build started')).toBe(false)
-    expect(items.some((i) => i.text === 'Security review done')).toBe(true)
-    expect(items.some((i) => i.tone === 'attention' && i.text.startsWith('Needs you'))).toBe(true)
-    expect(items.every((i) => i.text)).toBe(true)
-  })
-  it("a step that ran on another of the person's tools says so plainly; which tools only under Details (design.md section 33)", () => {
-    const [row] = activity([{ seq: 1, at: '', type: 'notice', code: 'runner_fallback', message: 'One step ran on another of your tools',
-      detail: "Codex can't hold a session in Terminal, so planning ran on Claude Code." } as FlowEvent])
-    expect(row.text).toBe('One step ran on another of your tools')
-    expect(row.text).not.toMatch(/Codex|Claude/)
-    expect(row.detail).toMatch(/Codex can't hold a session in Terminal/)
-  })
-  it('says the plan review in one line: its points, and whether the plan changed (P1-8)', () => {
-    expect(planReviewLine(status('5-needs-you').plan)).toBe('Flow reviewed the plan and changed one thing')
-    expect(planReviewLine(status('1-planning-open-decision').plan)).toBeNull()
-  })
-  it('folds each run of reviews into one row, the next a round 2 (P2-7)', () => {
-    const st = (seq: number, stage: string, status: string) => ({ seq, at: '', type: 'stage', stage, status }) as FlowEvent
-    const rows = groupReviews(activity([st(1, 'implement', 'done'), st(2, 'review-bugs', 'done'), st(3, 'review-security', 'done'),
-      st(4, 'autofix', 'done'), st(5, 'review-bugs', 'done'), st(6, 'review-security', 'running')]))
-    expect(rows.map((r) => r.text)).toEqual(['Built', 'Reviews · 2 done', 'Review fixes made', 'Reviews · round 2 · 1 done, 1 running'])
-    // A round something came after has ended: never "running" there (QA fresh P7).
-    const after = groupReviews(activity([st(1, 'review-bugs', 'done'), st(2, 'review-security', 'running'), st(3, 'autofix', 'done')]))
-    expect(after.map((r) => [r.text, r.tone])).toEqual([['Reviews · 1 done', 'good'], ['Review fixes made', 'good']])
-    // Flow's own steps say what happened.
-    expect(activity([st(1, 'gate', 'done'), st(2, 'test', 'done')]).map((r) => r.text)).toEqual(['Checked it is as simple as it can be', 'Tried it end to end'])
-    expect(rows[1].children?.map((c) => c.text)).toEqual(['Bugs review done', 'Security review done'])
-    // With the review-fix loop's rounds: what it fixed, and what it left for you.
-    const loop = [{ round: 1, scope: 'whole change', raised: 8, screened: 0, applied: 7, deferred: 1, rejected: 0 }]
-    expect(groupReviews(rows.flatMap((r) => r.children ?? [r]), loop)[1].text).toBe('Reviews · 2 done, 7 fixed, 1 for you')
-  })
-  it('shows a review group once: Claude and Codex halves are one row, done when the last half is', () => {
-    const st = (seq: number, stage: string, status: string) => ({ seq, at: '', type: 'stage', stage, status }) as FlowEvent
-    const items = activity([st(1, 'review-bugs', 'running'), st(2, 'review-bugs-codex', 'running'), st(3, 'review-bugs', 'done'),
-      st(4, 'review-bugs-codex', 'done'), st(5, 'autofix', 'running'), st(6, 'review-bugs', 'running')])
-    expect(items.map((i) => [i.seq, i.text])).toEqual([[4, 'Bugs review done'], [5, 'Review fixes started'], [6, 'Bugs review started']])
-  })
-  it('reports a failed command with its error', () => {
-    const items = activity([{ seq: 1, at: '', type: 'command', command: 'finish', status: 'exit', code: 1, error: 'settle them' }])
-    expect(items[0]).toMatchObject({ tone: 'bad', text: 'Finish stopped: settle them' })
-  })
-})
-
 describe('decisions', () => {
   it('keeps the newest answer per subject and folds the rest', () => {
     const groups = groupDecisions(status('6-ready-to-test').decisions)
@@ -234,33 +178,6 @@ describe('decisions', () => {
     expect(finding.current.answer).toBe('drop')
     expect(finding.history.map((d) => d.answer)).toEqual(['deferred'])
     expect(groups.find((g) => g.subject === 'plan:Q1')!.current.answer).toBe('round half up')
-  })
-})
-
-describe('ready and needs-you wording', () => {
-  const events = jsonl<FlowEvent>('task/events.jsonl')
-  it('words the real ready_to_test event without terminal phrasing', () => {
-    const e = events.find((x) => x.type === 'ready' && x.code === 'ready_to_test')!
-    // As logged since faa5291: what was open then, not a standing ask (qa: Activity said it after it was decided).
-    expect(readyText(e)).toBe('Built and tested: 1 left for a decision, 7 fixed by Flow')
-  })
-  it('words plan_ready and unknown codes', () => {
-    expect(readyText({ seq: 1, at: '', type: 'ready', code: 'plan_ready', message: 'the plan is ready to approve' })).toBe('The plan is ready to approve')
-    // Approved, it is no longer ready to approve: the row goes (QA fresh P7).
-    const plan = [{ seq: 1, at: '', type: 'ready', code: 'plan_ready', message: '' }, { seq: 2, at: '', type: 'stage', stage: 'approve', status: 'done' }] as FlowEvent[]
-    expect(activity(plan.slice(0, 1)).map((i) => i.text)).toEqual(['The plan is ready to approve'])
-    expect(activity(plan).map((i) => i.text)).toEqual(['You approved the plan'])
-    expect(readyText({ seq: 1, at: '', type: 'ready', code: 'something_new', message: 'x ready. Then `flow finish` opens it.' })).toBe('X ready.')
-    expect(readyText({ seq: 1, at: '', type: 'ready', code: 'ready_to_test', summary: '2 scenarios passed' })).toBe('Built and tested: 2 scenarios passed')
-  })
-  it('words needs-you stops from their codes', () => {
-    expect(needsYouText(events.find((x) => x.type === 'needs_you' && x.code === 'open_decisions')!)).toBe('Needs you: 1 open question in the plan')
-    expect(needsYouText({ seq: 1, at: '', type: 'needs_you', code: 'high_findings', keys: ['A', 'B'] })).toBe('Needs you: 2 serious findings to decide')
-  })
-  it('strips commands, paths and see-folder notes from any message', () => {
-    expect(plainMessage("t ready for you (1 needs your decision; the loop ran 1 round, see autofix/). Read /w/t/walkthrough.html, then `flow discuss` what you'd change."))
-      .toBe('T ready for you (1 needs your decision).')
-    expect(activity(events).every((i) => !i.text.includes('`'))).toBe(true)
   })
 })
 

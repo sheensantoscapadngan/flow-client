@@ -80,23 +80,23 @@ test('the boards and This Mac', async () => {
   await clean(THIS_MACHINE)
 })
 
-test('every build card: its head, stop cards, Chat and Activity', async () => {
+test('every build card: its head, stop cards and Chat', async () => {
   for (const title of BUILD) {
     await openCard('build', title)
     // Every card opens on a tab.
     await expect(page.locator('.tabs [aria-current=page]')).toHaveCount(1)
     await clean(`${title}: the head and stops`, '.card-head')
     if (await page.getByTestId('next').count()) await clean(`${title}: the Next panel`, '[data-testid=next]')
-    for (const id of ['conversation', 'activity']) if (await tab(id)) await clean(`${title}: ${id}`)
+    for (const id of ['conversation']) if (await tab(id)) await clean(`${title}: ${id}`)
   }
 })
 
-test('every review card: its head, Comments, Follow-up and Activity', async () => {
+test('every review card: its head, Comments and Follow-up', async () => {
   for (const title of REVIEW) {
     await openCard('review', title)
     await expect(page.locator('.tabs [aria-current=page]')).toHaveCount(1)
     await clean(`${title}: the head`, '.card-head')
-    for (const id of ['comments', 'followup', 'activity']) if (await tab(id)) await clean(`${title}: ${id}`)
+    for (const id of ['comments', 'followup']) if (await tab(id)) await clean(`${title}: ${id}`)
   }
 })
 

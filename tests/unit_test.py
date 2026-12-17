@@ -1797,6 +1797,47 @@ def root_sandbox_test():
         os.environ.pop("IS_SANDBOX", None) if real[2] is None else os.environ.update(IS_SANDBOX=real[2])
 
 
+def finding_thread_buttons_test():
+    print("== a finding thread names the app's real buttons, and Flow keeps the Say how line its reply settles on")
+    import inspect
+    flow = load_flow()
+    words = flow.FINDING_BUTTONS
+    check(all(b in words for b in ("Fix it (", "Say how (", "Drop (", "Note (", "Later (")),
+          "the opening names Fix it, Say how, Drop, Note and Later, the buttons the app has")
+    check("Defer" not in words and "click Fix" not in words and "in the discussion" not in words
+          and "reason they can keep" not in words and "Name no other button" in words,
+          "it names no button the app lacks, and sends the person nowhere else to say what they want")
+    check("following what you and the user settled in this conversation" in words and "\"Say how:\"" in words,
+          "Fix it follows what the thread settled, and a settled way ends the reply as a Say how line")
+    check("FINDING_BUTTONS" in inspect.getsource(flow.thread_prompt), "the finding thread's opening carries it")
+    review = inspect.getsource(flow.thread_prompt)
+    check("Comment on it" in review and "Drop it" in review and "Comment, Ask, or Drop" not in review,
+          "on a review it names the review's own two buttons")
+    line = flow.agreed_fix_line
+    check(line("It holds.\n\nUse Fix it.\n\nSay how: keep the old option working and warn once") ==
+          "keep the old option working and warn once", "a plain Say how line is kept")
+    check(line("**Say how:** `guard the empty list`") == "guard the empty list"
+          and line("> Say how: \"return 404 for /orders/42 when it is another shop's\"")
+          == "return 404 for /orders/42 when it is another shop's"
+          and line("- **Say how**: skip archived orders") == "skip archived orders",
+          "its markdown, quote and quotes are taken off")
+    check(line("Say how: first idea\nmore talk\nSay how: the settled one") == "the settled one",
+          "the last Say how line in a reply wins")
+    check(line("Use Say how to tell Flow how.") is None and line("") is None and line(None) is None,
+          "a reply that only mentions Say how, or none, settles nothing")
+    check(len(line("Say how: " + "x " * 400)) <= 300, "it is cut to one short line")
+    path = TMP / "thread-transcript.jsonl"
+    said = lambda text: {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+    path.write_text("\n".join(json.dumps(x) for x in [
+        {"type": "flow", "event": "turn_start", "text": "does it hold?"}, said("Say how: an earlier way"),
+        {"type": "flow", "event": "turn_start", "text": "what would you do?"}, said("I would check the shop first."),
+        {"type": "stream_event"}, said("Say how: check the order's shop first")]) + "\nnot json\n")
+    check(flow.last_reply(path) == "I would check the shop first.\nSay how: check the order's shop first"
+          and line(flow.last_reply(path)) == "check the order's shop first",
+          "the line is read from the last turn's reply only")
+    check(flow.last_reply(TMP / "missing.jsonl") == "", "a missing transcript reads as no reply")
+
+
 def run_out(fn):
     out = io.StringIO()
     real, sys.stdout = sys.stdout, out
@@ -1809,7 +1850,7 @@ def run_out(fn):
 
 try:
     for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
-              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test):
+              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

@@ -138,9 +138,9 @@ test('planning: answer the open decision, the turn streams, the plan panel shows
   await page.getByTestId('primary').click()
   await expect(page.getByTestId('next').getByTestId('next-says')).toHaveText('A serious finding needs your decision.', { timeout: 5000 })
   await expect(page.getByTestId('primary')).toHaveText('Decide')
-  await page.getByRole('button', { name: 'Activity' }).click()
-  await expect(page.getByTestId('activity-item').first()).toBeVisible()
-  await page.screenshot({ path: join(shots, '7-activity.png') })
+  // What stopped it is the Next panel's, with its button: there is no history tab to look in (2026-12-18).
+  await expect(page.getByTestId('tab-activity')).toHaveCount(0)
+  await page.screenshot({ path: join(shots, '7-stopped.png') })
 })
 
 test('a new card streams its first planning turn, then opens', async () => {

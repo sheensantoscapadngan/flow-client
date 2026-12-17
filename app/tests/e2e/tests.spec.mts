@@ -1,8 +1,7 @@
 // End-to-end tests the person can see, add to and run (design.md section 19, Evidence "By test") on demo data: every
 // scenario in one line that opens to its steps, checks, media, mocks and timings; a case described in plain words
 // that Claude drafts (fixtures-tests.ts stands in), corrected in a line and run in one click; a case that fails as a
-// stop on the card with Fix it; Run the failed one; a check added to a scenario; Activity's line for a pass that opens
-// the list; and the same on a review card, whose PR slot runs them. By behaviour, proof of a facet only (a route) shows
+// stop on the card with Fix it; Run the failed one; a check added to a scenario; and the same on a review card, whose PR slot runs them. By behaviour, proof of a facet only (a route) shows
 // under the behaviour it belongs to. Views go to docs/ux/tests-*.png, light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -160,16 +159,6 @@ test('a check added to a scenario runs with it, marked as yours', async () => {
   await expect(added).toContainText('added by you')
   await row('T2').getByTestId('test-run-one').click()
   await expect(added).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
-})
-
-test("Activity says what each pass ran, and opens the list", async () => {
-  await page.getByTestId('tab-activity').click()
-  // One row per pass: what it ran, never the command's steps beside it.
-  const line = page.getByTestId('activity-item').filter({ hasText: 'Tested 1 case again: 1 failed' }).first()
-  await expect(line).toBeVisible()
-  await expect(page.getByTestId('activity')).not.toContainText(/Testing · \d+ steps?/)
-  await line.locator('[data-testid=activity-link][data-to=tests]').click()
-  await expect(page.getByTestId('evidence-view')).toHaveAttribute('data-view', 'test')
 })
 
 test('a review card runs its tests in the PR slot the same way', async () => {

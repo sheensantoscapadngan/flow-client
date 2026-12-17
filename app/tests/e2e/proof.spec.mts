@@ -277,10 +277,10 @@ test('Decisions: the choice about behaviour leads, the code choices are a line p
 test('How it’s built: its own tab after Evidence, one line saying what it is, and each choice saying what each part is', async () => {
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
-    // After Evidence; Activity is a build card's first tab (the one it opens on while Flow works).
+    // After Evidence; the Chat is a build card's first tab (the one it opens on while Flow works).
     const labels = (await page.locator('[data-testid^="tab-"]').allInnerTexts()).map((l) => l.replace(/\s*\d+$/, ''))
     expect(labels.indexOf('How it’s built')).toBe(labels.indexOf('Evidence') + 1)
-    expect(labels.slice(0, 5)).toEqual(['Activity', 'Chat', 'Behaviour', 'Decisions', 'Evidence'])
+    expect(labels.slice(0, 4)).toEqual(['Chat', 'Behaviour', 'Decisions', 'Evidence'])
     await page.getByTestId('tab-built').click()
     const view = page.getByTestId('how-built')
     await expect(view.getByTestId('how-built-lead')).toHaveText('How the code does it: what it touches underneath, the choices made while building and why, and how the parts fit together. What people see is on Behaviour.')

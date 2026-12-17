@@ -175,6 +175,13 @@ export interface Finding {
   pending_fix?: boolean
   /** How the person wants the pending fix made, in their words (Fix it's line). */
   fix_note?: string
+  /** The way to fix it the finding's thread settled, in one line (its "Say how:" line, bin/flow cmd_thread). */
+  agreed_fix?: string
+  /** How the fix will be made: the person's Say how line or what the thread settled, the newer (bin/flow
+   * open_finding_view). */
+  fix_how?: { text: string; from: 'you' | 'thread' }
+  /** A decision saved while Flow was busy, applied when its work ends (bin/flow decide): its choice. */
+  queued?: 'fix' | 'drop' | 'note' | 'defer'
   // review findings
   unsure?: boolean
   link?: string | null // the PR's code at file:line
@@ -352,7 +359,11 @@ export interface TaskStatus {
   dismissed_stops?: string[]
   plan?: PlanView | null
   run?: RunView
-  findings?: { open: Finding[]; blocking?: string[]; error?: string | null; folded?: unknown[]; stale?: unknown[] | boolean }
+  findings?: { open: Finding[]; blocking?: string[]; error?: string | null; folded?: unknown[]; stale?: unknown[] | boolean
+    /** Findings with a decision saved while Flow was busy, waiting for its work to end. */
+    queued?: string[]
+    /** Every finding that needs the person is decided and a fix waits: the fixes start (one pass for all of them). */
+    fixes_due?: boolean }
   test?: {
     status: string
     skipped: string | null

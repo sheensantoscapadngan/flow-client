@@ -205,7 +205,7 @@ draw them), and paths are scrubbed. Recapture it the same way if Claude's stream
 ```
 src/
   shared/      types.ts  the engine's shapes, as captured; never a field flow does not write
-               logic.ts  pure functions: board columns, stage strip, the one primary action, activity feed,
+               logic.ts  pure functions: board columns, stage strip, the one primary action,
                          decisions grouping, conversation folding. Unit tested.
                review.ts review cards: reviewView() (the one adapter from flow's review status), columns, strip,
                          primary action, triage groups and counts, follow-up statuses; the PR chip's prRef(),
@@ -229,7 +229,7 @@ data source, adding the token for the service and passing `Range` through for vi
 [docs/design.md](docs/design.md) describes each screen and the reasons behind it. In short:
 
 - **A change's page** (`views/Card.tsx`): the full name, its repositories and branch, the labelled stages and the
-  Next panel at the top, then the tabs Activity, Chat, Behaviour, Decisions, Evidence, How it's built and Pull
+  Next panel at the top, then the tabs Chat, Behaviour, Decisions, Evidence, How it's built and Pull
   request, each shown when it has something in it (design.md sections 17 to 19 and 24).
 - **A review's page** (`views/ReviewCard.tsx`): the pull request first, then Findings, each of which becomes your
   comment on the PR or is dropped, and review rounds with what changed since your last one (sections 6, 31 and 32).

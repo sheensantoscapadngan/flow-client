@@ -27,7 +27,7 @@ default it approves. FAKE_PLAN_NOEDIT=1 makes a planning session reopened for th
 FAKE_PLAN_CHANGE=<words> makes a planning turn change the plan's first criterion to those words (changing the plan).
 `chrome` stands in for the agent browser's headless Chrome. Screenshots are real PNGs; FAKE_REAL_MEDIA=1 makes the test
 video a real two-second webm (tests/fixtures/stand-in-video.webm). FAKE_TURN_FAIL fails a session turn; FAKE_THREAD_EDIT=1
-makes a finding thread's turn edit calc.js. FAKE_TURN_TOOLS=1 (or a turn-tools file in the counter dir) makes a turn think
+makes a finding thread's turn edit calc.js, and FAKE_THREAD_REPLY adds its words to a thread turn's reply.FAKE_TURN_TOOLS=1 (or a turn-tools file in the counter dir) makes a turn think
 and use tools; FAKE_TURN_SLEEP (or a turn-sleep file) keeps a turn running that long (SIGINT ends it); a turn with images records its stream-json input in stream-input.jsonl.
 FAKE_TEST_SAYS=1 makes the test pass say each result in its own output ("T1 passed."), as a tester that skips the
 progress file does.
@@ -599,6 +599,8 @@ def fake_turn():
             progress("Where is the env file?", "--ask")
     if kind == "thread" and os.environ.get("FAKE_THREAD_EDIT"):
         open("calc.js", "a").write("thread edit\n")
+    if kind == "thread" and os.environ.get("FAKE_THREAD_REPLY"):
+        reply += "\n\n" + os.environ["FAKE_THREAD_REPLY"]
     # A blocked test's own chat (Let Flow set it up): a turn writes Flow's plan; the go ahead "sets it up" (a marker in
     # its folder) and says how it went (FAKE_SETUP=fail: not ready; =edit: it edits the change's code too), and may
     # propose keeping it for the repository (FAKE_SETUP_REMEMBER=1). FAKE_PLAN: fields of the plan to say instead (JSON,

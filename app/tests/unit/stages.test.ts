@@ -63,6 +63,16 @@ describe('the Next panel', () => {
     expect(v.secondary).toEqual({ kind: 'stop', label: 'Stop' })
   })
 
+  it('a stop the app has no words for asks Flow in the chat, with the question ready, never a history tab', () => {
+    const s = { ...status('5-needs-you'), needs_you: [{ code: 'something_new', title: 'The shop needs a look', detail: '' }] } as TaskStatus
+    const v = nextView(s)
+    expect(v.says).toBe('The shop needs a look.')
+    expect(v.primary).toEqual({ kind: 'tab', label: 'Ask Flow', tab: 'conversation', message: 'The shop needs a look. What does this need from me?' })
+    // One that says to discuss it opens the chat as before.
+    const talk = { ...s, needs_you: [{ ...s.needs_you![0], action: 'discuss' }] } as TaskStatus
+    expect(nextView(talk).primary).toEqual({ kind: 'tab', label: 'Discuss', tab: 'conversation' })
+  })
+
   it('sending the plan for review: its steps in place of the button, then the run it goes on to as building', () => {
     const approving = { ...status('2-plan-ready'), running: [{ lock: 'run', command: 'approve', pid: 1 }], next: { action: 'approve', why: '' } } as TaskStatus
     const tidy = { command: 'approve', phase: 'writing', step: 1, of: 2, label: "Tidy the plan's wording", steps: ["Tidy the plan's wording", 'Review the plan'], state: 'running' }

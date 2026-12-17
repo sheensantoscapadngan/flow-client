@@ -119,7 +119,7 @@ for (const theme of ['light', 'dark'] as const) {
       await openCard(title)
       await look(`card-${name}`, theme, 1100)
     }
-    for (const [tab, name] of [['Behaviour', 'behaviour'], ['Decisions', 'decisions'], ['Evidence', 'evidence'], ['Chat', 'chat'], ['Pull request', 'pr'], ['Activity', 'activity']]) {
+    for (const [tab, name] of [['Behaviour', 'behaviour'], ['Decisions', 'decisions'], ['Evidence', 'evidence'], ['Chat', 'chat'], ['Pull request', 'pr']]) {
       await page.locator('.tabs .tab').filter({ hasText: new RegExp(`^${tab}`) }).click()
       await look(`card-finished-${name}`, theme, 1100)
     }
@@ -151,7 +151,7 @@ for (const theme of ['light', 'dark'] as const) {
     }
     await page.getByTestId('nav-review').click()
     await openCard('Fix average')
-    for (const tab of ['read', 'decisions', 'evidence', 'activity']) {
+    for (const tab of ['read', 'decisions', 'evidence']) {
       await page.getByTestId(`tab-${tab}`).click()
       await look(`review-triage-${tab}`, theme, 1440)
     }

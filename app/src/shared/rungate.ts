@@ -4,9 +4,10 @@
 // problem) until confirm-findings checks them against the code and folds the repeats. Half of that is not worth
 // reading, so the tab says what Flow is doing instead. Once a round has finished, the next one keeps it in view with
 // one slim line.
+import { ledgerSummary } from './ledger'
 import { active, toWorking, type Working } from './progress'
 import { runs } from './running'
-import type { TaskStatus } from './types'
+import type { Finding, TaskStatus } from './types'
 
 /** The parts that can wait: a review's four record tabs, and a build's findings (inside its Decisions). */
 export type GateTab = 'behaviour' | 'decisions' | 'evidence' | 'built' | 'findings'
@@ -20,7 +21,7 @@ export type Gate =
 
 const OPEN: Gate = { state: 'open' }
 
-type Status = Pick<TaskStatus, 'running' | 'working' | 'findings' | 'stages' | 'followup' | 'comments'>
+type Status = Pick<TaskStatus, 'running' | 'working' | 'findings' | 'stages' | 'followup' | 'comments'> & Partial<Pick<TaskStatus, 'run'>>
 
 /** Review candidates nothing has checked against the code yet (bin/flow cached_findings: "unconfirmed"). */
 export function unconfirmed(s: Pick<TaskStatus, 'findings'>): boolean {
@@ -43,13 +44,46 @@ function finishedBefore(s: Pick<TaskStatus, 'followup' | 'comments'>): boolean {
   return Boolean(s.followup?.rounds?.length || s.comments?.posted?.length || s.comments?.drafts?.some((d) => d.posted))
 }
 
+/** A build's run is going: `flow run`, or `flow approve` or `flow next` gone on to it. Their lock names the command
+ * the person ran; the run's progress says `run` whichever started it. */
+function buildRunning(s: Pick<TaskStatus, 'running' | 'working'>): boolean {
+  const commands = new Set(runs(s).map((r) => r.command))
+  return ['run', 'next', 'approve'].some((c) => commands.has(c)) || Boolean(workingOf(s, 'run'))
+}
+
+export interface BuildFindings {
+  /** The open findings the confirmation checked against the code (and those it never checks: a merge check's). */
+  open: Finding[]
+  /** Candidates waiting for the check: listed nowhere, counted nowhere. */
+  unchecked: number
+  /** The one muted line in their place, or null. */
+  line: string | null
+}
+
+export const REVIEWING_LINE = 'Reviewing. Findings show here once Flow has checked them against the code.'
+export const UNCHECKED_LINE = "Some of what the reviews found isn't checked against the code yet. It shows here once Flow checks it."
+
+/** A build's findings as its Decisions tab lists them: a review's raw candidates, several naming the same
+ * problem and some wrong, are not shown or counted until confirm-findings has checked them and folded the repeats. */
+export function buildFindings(s: Pick<TaskStatus, 'running' | 'working' | 'findings' | 'stages'>): BuildFindings {
+  const all = s.findings?.open ?? []
+  const open = all.filter((f) => f.confirmation_verdict !== 'unconfirmed')
+  const unchecked = all.length - open.length
+  const running = buildRunning(s)
+  const reviewing = running && (unchecked > 0 || reviewsRunning(s, workingOf(s, 'run')))
+  return { open, unchecked, line: reviewing ? REVIEWING_LINE : unchecked ? UNCHECKED_LINE : null }
+}
+
 /** Whether `tab` waits for the run, and how. */
 export function runGate(s: Status, kind: 'build' | 'review', tab: GateTab): Gate {
   const commands = new Set(runs(s).map((r) => r.command))
   if (kind === 'build') {
     // A build's plan, behaviours and evidence are the approved plan and the live test pass: fine to show as they come.
-    // Its findings are raw until the run checks them (before the fixes step).
-    if (tab !== 'findings' || !commands.has('run') || !unconfirmed(s)) return OPEN
+    // Its findings are raw until the run checks them (before the fixes step): while nothing checked is there to show
+    // (no checked finding, nothing an earlier round did), the tab waits; otherwise it lists only what was checked,
+    // with one line for the rest (buildFindings).
+    if (tab !== 'findings' || !buildRunning(s) || !unconfirmed(s)) return OPEN
+    if (buildFindings(s).open.length || ledgerSummary(s.run?.loop?.ledger ?? []).rows.length) return OPEN
     return { state: 'waiting', working: workingOf(s, 'run') }
   }
   if (tab === 'findings') return OPEN

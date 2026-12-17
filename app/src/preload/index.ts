@@ -59,7 +59,6 @@ const api = {
   reconnect: (): Promise<MachineInfo> => ipcRenderer.invoke('reconnect'),
   tasks: (): Promise<TaskSummary[]> => polled('tasks'),
   task: (name: string): Promise<TaskStatus> => polled('task', name),
-  events: (name: string, after: number): Promise<FlowEvent[]> => polled('events', name, after),
   /** After the Mac wakes, or a machine comes back: each card's events it missed (by key), and who didn't answer. */
   onCaughtUp: (cb: (c: { cards: { task: string; events: FlowEvent[] }[]; unreachable: { machine: string; error: string }[] }) => void) =>
     listen('caught-up', cb),
@@ -126,7 +125,8 @@ const api = {
   /** "Fix it": the fix recorded (with a finding's key), made, checked, and the run resumed, as one stream. */
   fix: (name: string, key: string | null, onLine: (l: StreamLine) => void, opts?: FixOptions): Promise<Result> =>
     streamed((id) => ipcRenderer.invoke('fix', id, name, key, opts), onLine),
-  decide: (name: string, subject: string, choice: DecisionChoice, reason: string): Promise<Result> =>
+  /** `value`: what the engine answered, read by shared/deciding.ts decideOutcome (saved for later, fixes due). */
+  decide: (name: string, subject: string, choice: DecisionChoice, reason: string): Promise<Result & { value?: unknown }> =>
     ipcRenderer.invoke('decide', name, subject, choice, reason),
   /** Several triage decisions at once (the clear defects list, a pick list). */
   decideBatch: (name: string, items: BatchDecision[]): Promise<Result> => ipcRenderer.invoke('decide-batch', name, items),

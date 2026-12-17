@@ -8,7 +8,7 @@ import { endOffer } from '../../../shared/done'
 import type { ActionName, ActionOptions } from '../../../shared/types'
 import { flow, useLastKnown, usePoll, usePrRefresh } from '../api'
 import { Banner } from '../ui/feedback'
-import { Activity, Changes, type ActivityLinks } from '../components/panels'
+import { Changes } from '../components/panels'
 import { PrChip } from '../components/PrChip'
 import { PrHeaderLine, PrPanel } from '../components/PrDetails'
 import { Avatar } from '../components/TicketCard'
@@ -62,7 +62,7 @@ import { failedReviews } from '../../../shared/failed'
 // The pull request itself first, always: on a PR review it is always there and always the first thing
 // (2026-12-14); then the one Chat, as on a change; Behaviour (design.md
 // section 17); Findings (section 32), what Flow and you found, each your comment or dropped; Evidence; How it's built;
-// then the review's own tabs, and Activity last.
+// then the review's own tabs. There is no Activity tab (2026-12-18): what needs the person is the Next panel's.
 const TABS: { id: ReviewTab; label: string }[] = [
   { id: 'pr', label: 'Pull request' },
   { id: 'conversation', label: 'Chat' },
@@ -72,8 +72,7 @@ const TABS: { id: ReviewTab; label: string }[] = [
   { id: 'built', label: 'How it’s built' },
   { id: 'comments', label: 'Comments' },
   // Your threads with the author, round by round (design.md section 31); what is new to decide is on Findings.
-  { id: 'followup', label: 'Conversation' },
-  { id: 'activity', label: 'Activity' }
+  { id: 'followup', label: 'Conversation' }
 ]
 
 /** What the Findings rows show, so it is not listed again with the decided ones (Decisions' hideCurrent): a finding's
@@ -102,7 +101,7 @@ function storeTab(name: string, t: ReviewTab) {
 
 /** The tabs with something in them; Conversation only once comments are up. The pull request always. */
 function visibleTabs(v: ReviewView, record: { decisions: number; evidence: number; built: boolean; findings: number; notRun?: boolean }): Set<ReviewTab> {
-  const tabs = new Set<ReviewTab>(['pr', 'read', 'activity', 'conversation'])
+  const tabs = new Set<ReviewTab>(['pr', 'read', 'conversation'])
   if (triageCounts(v).total || v.followup.findings?.length || v.stage === 'triage' || record.decisions || record.findings || ['ready_to_read', 'comments'].includes(v.stage)) tabs.add('decisions')
   // Evidence holds Run their code while Flow has not run the PR's code.
   if (record.evidence || record.notRun) tabs.add('evidence')
@@ -248,14 +247,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const multi = spansRepos(repos)
   const visible = visibleTabs(v, { decisions: record?.decisions.length ?? 0, evidence: (record?.evidence.length ?? 0) + (record?.behaviours.length ?? 0), built: howBuilt, findings: findings?.tally.total ?? 0, notRun: Boolean(notRun) })
   const current = tab && visible.has(tab) ? tab : 'read'
-  // Where Activity's rows go: the findings, the tests in Evidence, and the write-up in Behaviour.
+  // A tab the card has, and how to go there (Comments, from a finding's row).
   const inTab = (t: ReviewTab, label: string) => (visible.has(t) ? { label, open: () => setTab(t) } : undefined)
-  const activityLinks: ActivityLinks = {
-    decisions: inTab('decisions', 'in Findings'),
-    findings: inTab('decisions', 'in Findings'),
-    tests: visible.has('evidence') ? { label: 'in Evidence', open: () => openView('evidence', 'tests') } : undefined,
-    writeup: inTab('read', 'in Behaviour')
-  }
   // The chat takes the window below the tabs, its box pinned to the bottom, as a change's does.
   const chat = current === 'conversation'
   // An open decision answered on the Findings tab that is not a finding's: recorded as chosen.
@@ -493,7 +486,6 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           onPostComments={() => act('post').then(() => {})} onViewChanges={() => setChanges('since')}
           newFindings={findings?.tally.left ?? 0} onFindings={goFindings} />
       )}
-      {current === 'activity' && <Activity task={name} kind="review" links={activityLinks} />}
       </InlineAsk>
       )}
     </Page>

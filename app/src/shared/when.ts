@@ -1,6 +1,5 @@
 // When something happened, as a clock time in the person's own locale and time zone, so it says exactly
-// when each action happened (2026-12-14). Activity's rows and its group headings use these; how long
-// ago is the tooltip's. No I/O: unit tested with a fixed locale, zone and now.
+// when each action happened (2026-12-14). The chat's times use these; how long ago is the tooltip's. No I/O: unit tested with a fixed locale, zone and now.
 
 export interface WhenOptions {
   /** What "today" is measured from (default: now). */

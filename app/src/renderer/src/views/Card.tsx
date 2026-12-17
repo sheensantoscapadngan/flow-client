@@ -2,7 +2,7 @@
 // and the Next panel, which says what is happening or what the person should do, with its one button. Then the tabs
 // that have something in them, for the detail.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { chatSession, DECISION_STOPS, planReviewLine, primaryAction, repoName, runs, secondaryAction, summarize, type Primary, type TabId, untestedNoStack } from '../../../shared/logic'
+import { chatSession, DECISION_STOPS, primaryAction, repoName, runs, secondaryAction, summarize, type Primary, type TabId, untestedNoStack } from '../../../shared/logic'
 import type { DecisionChoice, TaskStatus } from '../../../shared/types'
 import { couldnt, offlineLine } from '../../../shared/errors'
 import { displayText } from '../../../shared/display'
@@ -14,7 +14,7 @@ import { Banner } from '../ui/feedback'
 import { Chat, sendTurn, type Pending } from '../components/Chat'
 import { ChatStrip, useCardChats } from '../components/CardChats'
 import { cardChatEmpty, chatSession as chatSessionOf, MAIN_CHAT } from '../../../shared/chats'
-import { Activity, Changes, Findings, hasTests, PlanPanel, PlanReviewOnCard, type ActivityLinks } from '../components/panels'
+import { Changes, Findings, hasTests, PlanPanel, PlanReviewOnCard } from '../components/panels'
 import { openStackSetup, SetupLeft, useStackSetupUnderway } from '../components/StackSetup'
 import { BrowserPane, BrowserSplit, useAppState, usePaneLayout } from '../components/BrowserPane'
 import { offerToComposer } from '../composer'
@@ -46,6 +46,8 @@ import { actOnRow, fixMessage } from '../components/record/Followed'
 import { autoProveOf } from '../../../shared/autoprove'
 import { behaviourCount, behaviourTitle, countsAsBehaviour, decisionRequest, followedOf, proveError, scenariosFor, type FollowedView, type RecBehaviour, type RecDecision } from '../../../shared/record'
 import type { FixOptions } from '../../../shared/address'
+import { decideOutcome, fixNowOnList, QUEUED_LINE, startFixesAfter, waitOver } from '../../../shared/deciding'
+import { ledgerSummary } from '../../../shared/ledger'
 import { hasDetails, toPrDetails } from '../../../shared/github'
 import { ticketRef, toTicket } from '../../../shared/tickets'
 import { isGithubUrl, prRef } from '../../../shared/review'
@@ -88,12 +90,12 @@ export interface CardNav {
 const TAB_NOW: Partial<Record<TabId, TabId>> = { plan: 'decisions', findings: 'decisions' }
 
 // The tab a card opens on by default is the first in the row: a tab that opens first
-// also comes first (2026-12-14). A build card opens on Activity while Flow works on
-// it, which is most of the time it is clicked into, so Activity leads; then the chat, Behaviour, Decisions, Evidence
-// (design.md section 19) and How it's built. Only something waiting on the person opens another tab (phaseTab), the one
-// the Next panel names. The plan document is "Read the plan" in ⋯.
+// also comes first (2026-12-14). A build card opens on the Chat while Flow works on it (what it is doing is the Next
+// panel's line, which opens to its steps), so the Chat leads; then Behaviour, Decisions, Evidence (design.md section 19)
+// and How it's built. Only something waiting on the person opens another tab (phaseTab), the one the Next panel names.
+// The plan document is "Read the plan" in ⋯. There is no Activity tab (2026-12-18): a card's history was more to read
+// than it was worth; what needs the person is the Next panel's.
 const TABS: { id: TabId; label: string }[] = [
-  { id: 'activity', label: 'Activity' },
   { id: 'conversation', label: 'Chat' },
   { id: 'behaviour', label: 'Behaviour' },
   { id: 'decisions', label: 'Decisions' },
@@ -105,9 +107,9 @@ const TABS: { id: TabId; label: string }[] = [
 /** A stop that holds the card up (a stop that does not block, like "flow cannot test this app yet", only shows). */
 const blockingStop = (s: TaskStatus) => s.needs_you?.find((n) => n.blocks !== false)
 
-/** The tabs with something in them. Chat and Activity always. */
+/** The tabs with something in them. The Chat always. */
 function visibleTabs(s: TaskStatus, hasPr: boolean, rec: { decisions: number; behaviours: number; built: boolean }): Set<TabId> {
-  const tabs = new Set<TabId>(['conversation', 'activity'])
+  const tabs = new Set<TabId>(['conversation'])
   // Behaviour (design.md section 17): the plan's intended behaviour, then the walkthrough once the change is read.
   if (s.plan?.exists || (s as { walkthrough?: unknown }).walkthrough || hasTests(s)) tabs.add('behaviour')
   // Decisions holds the open questions, what was decided, and the findings to decide; Evidence what proves each behaviour.
@@ -120,7 +122,7 @@ function visibleTabs(s: TaskStatus, hasPr: boolean, rec: { decisions: number; be
   return tabs
 }
 
-/** The tab for the phase. A card always has one: the first tab, Activity, unless
+/** The tab for the phase. A card always has one: the first tab, the Chat, unless
  *  something waits on the person: a stop opens Decisions or Behaviour, planning and talking it over the chat, a built
  *  change Behaviour to read. */
 function phaseTab(s: TaskStatus, visible: Set<TabId>): TabId {
@@ -129,21 +131,16 @@ function phaseTab(s: TaskStatus, visible: Set<TabId>): TabId {
   if (s.replan?.open) return 'conversation'
   const stop = blockingStop(s)
   if (stop) return DECISION_STOPS.has(stop.code) ? pick('decisions', 'behaviour') : pick('behaviour', 'decisions')
+  // Approved, building, finishing, talking it over: the Chat, with what Flow is doing in the Next panel over it.
   switch (s.phase) {
-    case 'approved':
-    case 'building':
-    case 'finishing':
-      return 'activity'
     case 'ready_to_test':
       return pick('behaviour', 'evidence')
     case 'planning':
       return s.plan?.open_decisions?.some((d) => !d.answer) ? pick('decisions', 'conversation') : 'conversation'
     case 'finished':
       return pick('behaviour', 'pr', 'evidence')
-    case 'discussing':
-      return 'conversation'
     default:
-      return 'activity'
+      return 'conversation'
   }
 }
 
@@ -264,12 +261,22 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           .fix(name, key, () => (clearTimeout(t), started()), opts)
           .then((r) => {
             started()
-            if (!r.ok && !/already running/i.test(r.error ?? '')) toast(couldnt('make the fixes', r.error))
+            // Flow is busy on the card: the fixes start once it is free, if they are still due (below).
+            if (!r.ok && /already running/i.test(r.error ?? '')) waitingToFix.current = true
+            else if (!r.ok) toast(couldnt('make the fixes', r.error))
             refresh()
           })
       }),
     [name, toast, refresh]
   )
+  // Fixes that became due while Flow was busy (a decision saved meanwhile, or the card held when they were due) start
+  // once its work has ended and what was saved is applied, if they are still due. Once, then the wait is over.
+  const waitingToFix = useRef(false)
+  useEffect(() => {
+    if (!s || !waitingToFix.current || !waitOver(s)) return
+    waitingToFix.current = false
+    if (s.findings?.fixes_due) void fix(null)
+  }, [s, fix])
 
   if (!s || !primary)
     return (
@@ -295,16 +302,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     setPicked({ tab: t, phase: key })
   }
   openRef.current = (v, id) => (focusEntity(name, id), pick(v))
-  // Where Activity's rows go: the plan to read, Decisions (its questions, the plan review's points and the findings),
-  // the tests in Evidence, and the write-up in Behaviour.
-  const inTab = (t: TabId, label: string) => (visible.has(t) ? { label, open: () => pick(t) } : undefined)
-  const activityLinks: ActivityLinks = {
-    plan: s.plan?.exists ? { label: 'Read the plan', open: () => setReadPlan(true) } : undefined,
-    decisions: inTab('decisions', 'in Decisions'),
-    findings: inTab('decisions', 'in Decisions'),
-    tests: visible.has('evidence') ? { label: 'in Evidence', open: () => openView('evidence', 'tests') } : undefined,
-    writeup: inTab('behaviour', 'in Behaviour')
-  }
 
   const go = (p: Primary) => {
     if (p.kind === 'action') void act(p.action)
@@ -369,10 +366,24 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // Not followed: a Needs-you item each, from the record (the engine's decision_not_followed names the same ones).
   const notFollowed = record ? record.decisions.map((d) => ({ d, f: followedOf(record, d) })).filter((x): x is { d: RecDecision; f: FollowedView } => x.f?.state === 'not_followed') : []
 
-  const decide = async (k: string, choice: DecisionChoice, reason: string) => {
+  // A finding's decision records the choice only (design.md section 19, "Deciding never blocks"). The fixes start once
+  // every serious finding is decided and one is a fix: one pass for all of them. Saved while Flow is busy, it is
+  // applied when that work ends, and the fixes start then if they are due. False when it was not saved: the row keeps
+  // what was typed.
+  const decide = async (k: string, choice: DecisionChoice, reason: string): Promise<boolean> => {
     const r = await flow().decide(name, k, choice, reason)
-    if (!r.ok) toast(couldnt('save the decision', r.error))
+    if (!r.ok) {
+      toast(couldnt('save the decision', r.error))
+      refresh()
+      return false
+    }
+    const o = decideOutcome(r.value)
+    if (o.queued) {
+      toast(QUEUED_LINE, 'info')
+      waitingToFix.current = true
+    } else if (startFixesAfter(o, choice)) void fix(null)
     refresh()
+    return true
   }
 
   // A chat turn holds the task's lock; flow would refuse to start a run until it ends.
@@ -639,8 +650,13 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           }}
           onBehaviour={(id) => openView('evidence', id)}
           onShow={retest ? showIt : null} proving={proving.ids}
-          deciding={s.findings?.open?.length || s.findings?.error || s.run?.loop?.ledger?.length
-            ? <RunGate s={s} kind="build" tab="findings"><Findings s={s} onDecide={decide} onFix={(k, note) => fix(k, note ? { note } : undefined)} focus={null} decideAbove={false} /></RunGate> : undefined}
+          // A ledger of only screened entries is no finding to show (shared/ledger.ts).
+          deciding={s.findings?.open?.length || s.findings?.error || ledgerSummary(s.run?.loop?.ledger ?? []).rows.length
+            ? <RunGate s={s} kind="build" tab="findings"><Findings s={s} onDecide={decide} focus={null} decideAbove={false}
+              // Make the fixes now, while others still need a decision and nothing else holds the card; on the list
+              // only when the notice above offers no way to make them, so it shows once (shared/deciding.ts).
+              onFixNow={!(s.running ?? []).length && !s.findings?.fixes_due && fixNowOnList(ended ? null : next)
+                ? () => void fix(null) : undefined} /></RunGate> : undefined}
           footer={<RecordDecision task={name} session={sess} onRecorded={refresh} />}
           session={sess} onRecorded={refresh} />
       )}
@@ -666,7 +682,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           onCheck={() => flow().behaviourDoc(name).catch((e) => toast(couldnt('check the code again', e)))} checking={docRuns(s)} />
       )}
       {tab === 'built' && <HowBuilt task={name} kind="build" s={s} session={sess} record={record} />}
-      {tab === 'activity' && <Activity task={name} planReview={planReviewLine(s.plan)} rounds={s.run?.loop?.history} links={activityLinks} />}
       </InlineAsk>
       )}
     </Page>

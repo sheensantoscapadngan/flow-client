@@ -133,9 +133,10 @@ for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await openCard('build', 'Export members as CSV')
     // No count line (design.md section 24): the tabs in their order, a count only where something needs the person.
-    // Activity first, the tab a card opens on while Flow works on it; How it's built after Evidence (2026-12-14).
+    // The Chat first, the tab a card opens on while Flow works on it; How it's built after Evidence (2026-12-14); no
+    // Activity tab (2026-12-18).
     await expect(page.getByTestId('record-summary')).toHaveCount(0)
-    await expect(page.locator('.tabs .tab')).toHaveText([/^Activity/, /^Chat/, /^Behaviour/, /^Decisions/, /^Evidence/, /^How it’s built/])
+    await expect(page.locator('.tabs .tab')).toHaveText([/^Chat/, /^Behaviour/, /^Decisions/, /^Evidence/, /^How it’s built/])
     const notes = page.getByTestId('next').getByTestId('next-note')
     await notes.filter({ hasText: "isn't proven" }).click()
     await expect(page.getByTestId('evidence-view')).toBeVisible()
@@ -441,7 +442,7 @@ for (const theme of ['light', 'dark'] as const) {
   test(`${theme}: a review card's Findings: one row per problem, the tidy-ups folded at the end`, async () => {
     await setTheme(theme)
     await openCard('review', 'Fix average')
-    await expect(page.locator('.tabs .tab')).toHaveText([/^Pull request/, /^Chat/, /^Behaviour/, /^Findings/, /^Evidence/, /^How it’s built/, /^Activity/])
+    await expect(page.locator('.tabs .tab')).toHaveText([/^Pull request/, /^Chat/, /^Behaviour/, /^Findings/, /^Evidence/, /^How it’s built/])
     // No count line here either: the Next panel says what is left and the tab counts it.
     await expect(page.getByTestId('record-summary')).toHaveCount(0)
     await expect(page.getByTestId('next-says')).toHaveText(/^Your review so far: 1 comment · \d+ to go\.$/)

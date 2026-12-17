@@ -351,7 +351,7 @@ test('a split remembered at 1440 comes back as a sheet at 1100, with the card di
   await page.getByTestId('sheet-scrim').click({ position: { x: 40, y: 200 } })
   await expect(split).toHaveCount(0)
   await expect(page.locator('.browser-left')).toHaveCount(0)
-  await expect(page.getByTestId('tab-activity')).toBeVisible()
+  await expect(page.getByTestId('tab-conversation')).toBeVisible()
   await page.setViewportSize({ width: 1440, height: 900 })
 })
 

@@ -1,6 +1,6 @@
 // Progress, not half-made lists (design.md "Progress, not machinery"): while a review runs, Behaviour, Decisions and
 // Evidence wait for it with one calm state that says what Flow is doing (the Next panel's step and time left), and fill
-// in once it is done; Chat and Activity stay usable. A later round keeps the last round's content under one slim
+// in once it is done; the Chat stays usable. A later round keeps the last round's content under one slim
 // line. Demo data: FLOW_APP_DEMO_PROGRESS=review holds the reviewing card's `flow review` at the walkthrough step.
 // Shots in light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -68,7 +68,7 @@ async function setCard(title: string, to: { at?: number; busy?: string | null; e
 const gate = () => page.getByTestId('run-gate')
 const tab = (id: string) => page.getByTestId(`tab-${id}`)
 
-test('while the review runs, its record tabs say what Flow is doing, and Chat and Activity stay usable', async () => {
+test('while the review runs, its record tabs say what Flow is doing, and the Chat stays usable', async () => {
   await openReview('Add filters to search')
   // The Next panel's line, and the same step and time left on the tab.
   const line = page.getByTestId('next').getByTestId('progress-line')
@@ -96,12 +96,10 @@ test('while the review runs, its record tabs say what Flow is doing, and Chat an
   await expect(gate()).toHaveAttribute('data-tab', 'evidence')
   await shot('3-evidence-waiting')
 
-  // What is not the run's: the chat and what happened.
+  // What is not the run's: the chat.
   await tab('conversation').click()
   await expect(gate()).toHaveCount(0)
   await expect(page.getByTestId('chat')).toBeVisible()
-  await tab('activity').click()
-  await expect(gate()).toHaveCount(0)
 })
 
 test('once the review is done, the tabs fill in', async () => {

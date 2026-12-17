@@ -71,7 +71,8 @@ const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1).trim
  */
 export function replanStarts(s: Pick<TaskStatus, 'findings' | 'discuss'>): { label: string; message: string }[] {
   const points = (s.discuss?.points ?? []).filter((p) => p.decision === 'change' && p.status !== 'applied').map((p) => p.summary || p.note || '')
-  const findings = [...(s.findings?.open ?? [])].sort((a, b) => (RANK[a.severity] ?? 4) - (RANK[b.severity] ?? 4)).map((f) => f.title)
+  // A review's candidates not checked against the code yet are no finding to start from (shared/rungate.ts).
+  const findings = (s.findings?.open ?? []).filter((f) => f.confirmation_verdict !== 'unconfirmed').sort((a, b) => (RANK[a.severity] ?? 4) - (RANK[b.severity] ?? 4)).map((f) => f.title)
   const seen = new Set<string>()
   return [...points, ...findings].map((t) => t.trim().replace(/[.\s]+$/, '')).filter((t) => t && !seen.has(t) && seen.add(t)).slice(0, 3)
     .map((t) => ({ label: clip(t, 56), message: `Change the plan for this: ${t}. ` }))

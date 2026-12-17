@@ -148,11 +148,44 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   pending.
 - **How to fix it.** Fix it stays one click. **Say how** beside it opens the same one-line field Drop, Note and
   Later use for their reason, labelled **How to fix it** ("Keep the old flag working, say"); Enter, or its **Fix
-  it**, starts the fix with the line, and an empty line is the plain Fix it. The line goes as `note` on
-  `POST /api/tasks/<t>/fix` (`flow decide KEY fix --reason`) and is kept on the point as `note` and `said`. While
-  the fix waits, the open finding shows it under **How you want it fixed** (status `findings.open[].fix_note`);
-  once made, the decided row on Decisions says it as its title, with what changed under it. Make the fixes (every
-  fix decided) takes no line: each fix keeps its own.
+  it**, records the fix with the line, and an empty line is the plain Fix it. The line goes as `note` on
+  `POST /api/tasks/<t>/decisions` (`flow decide KEY fix --reason`) and is kept on the point as `note` and `said`.
+  While the fix waits, the open finding shows it under **How you want it fixed** (status `findings.open[].fix_how`,
+  below); once made, the decided row on Decisions says it as its title, with what changed under it. Make the fixes
+  (every fix decided) takes no line: each fix keeps its own.
+- **Deciding never blocks (2026-12-18).** Every button on a finding only records the choice (`flow decide`), Fix it
+  as much as Drop, Note and Later: the row then says **Fix pending**, and the person goes down the list. The fixes
+  start by themselves once every finding that needs the person (the high-severity ones the stop lists,
+  `blocking_findings`) is decided and at least one is a fix: `flow decide --json` answers `fixes_due: true` (bin/flow
+  `fixes_due`; status `findings.fixes_due` too), and the app then starts Fix it's stream with no key, one pass for all
+  of them (`POST …/fix`: the discussion turn that makes every pending fix, the check of its edits, then `flow next`).
+  Nothing a fix → the run goes on as before. While some still need a decision, the stop says so ("2 serious findings
+  need your decision. Flow makes the fix you chose once they are decided.") with **Make the fixes now** beside
+  **Decide**, which starts the same stream early. The button shows once on a screen: on the card's notice when the
+  notice offers it, and over the Decisions tab's Reviews section (**Make the fix now** / **Make the N fixes now**)
+  only when the notice says something else first (`fixNowOnList`, shared/deciding.ts). The `fixes_pending` stop stays
+  out of the way while the serious ones are still to decide.
+  The engine's own `flow next` makes no pending fix by itself, so the app's stream is the one path.
+  A decision is never refused for Flow being busy. While another process holds the discussion's lock (a turn that
+  may edit writes the notes, or the check of fixes runs), it is saved in `decisions-queue.json` (under the notes' file
+  lock, one per finding, the newest replacing an earlier one) and `flow decide` answers `queued: true`; it is written
+  into discuss-notes.md (`apply_queued_decisions`) when that work ends: at the end of a discussion turn and of the
+  check (`discuss_after`, a chat's turn and Done), before the next turn starts, and at the next decision. One whose
+  finding was fixed meanwhile, or is gone, is dropped. The status gives `findings.queued` (keys) and each open
+  finding's `queued` (its choice); the app toasts "Saved. Flow applies it when its current work ends.", the row says
+  **Saved** and "Saved: Drop. Flow applies it when its current work ends.", and the high-severity stop counts it as
+  decided. When the work ends and the queue is applied with the fixes due, the app starts them (Card.tsx
+  `waitingToFix`: only after a decision this window saved, or a fix it asked for while the card was held, and once).
+  Fixes saved while Fix it's own stream ran come out of its check's `done` line as `fixes_due`, and the stream makes
+  them in one more turn and check before `flow next` (once). A save that fails keeps the row's field open with what
+  was typed (shared/deciding.ts `rowDraft`, which also keeps it across a refresh). An engine older than this answers
+  without `fixes_due`; there Fix it starts the stream at once, as before.
+- **How it will be fixed, before the fixes start.** Each open finding gives `fix_how: {text, from: you|thread}`
+  (bin/flow `open_finding_view`, local files only): the person's Say how line, or the way the finding's thread
+  settled (the thread file's `agreed_fix`, below), the newer of the two. A fix that waits shows it under **How you want
+  it fixed**, with "As agreed in the thread below." when it came from the thread, and **Change** edits it in place: the
+  line saved is the fix's Say how line (`flow decide KEY fix --reason`, `said`). An undecided finding whose thread
+  settled a way shows it under **How it would be fixed**, and its Say how field starts with it.
 - **The fix follows the person, not the review.** The discuss turn that makes the pending fixes (`flow discuss`
   in a terminal too) is told each fix's line, and gets `decided-fixes.json` in the task folder: per fix being made,
   the line (`user_note`), the finding's own thread both sides (its newest turns within 6,000 characters, with
@@ -161,6 +194,18 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   read gathers nothing. The discuss-change skill's "Fixes decided in the app": the line and what the thread settled
   win over the finding's suggested fix, the newer word wins when they disagree, and a fix that cannot be made as
   asked, or not safely, is said in the reply and left pending, never swapped for the suggested one.
+- **The thread names the real buttons, and ends in a Say how line (2026-12-18).** A finding thread's opening on the
+  person's own change (`thread_prompt`, `FINDING_BUTTONS` in bin/flow) lists the finding's buttons as the app has
+  them, and only those: **Fix it** (follows what the thread settled), **Say how**, **Drop**, **Note**, **Later** (each
+  of the last three asks for a reason). It never sends the person anywhere else to say what they want. Once the
+  person and the agent settle on a way to fix it, the reply ends with one line, `Say how: <the way, short and
+  plain>`, ready to paste into Say how. After the turn Flow reads that line from the reply's own words (the last
+  `Say how:` line of the turn's transcript, `agreed_fix_line`; no model call) and keeps it in the thread file as
+  `agreed_fix` (one line, at most 300 characters) with `agreed_fix_at`; a reply without the line leaves the last one
+  standing, and a new thread starts without one. The turn's `result` event carries `agreed_fix` too, and
+  decided-fixes.json gives it to the turn that makes the fix (discuss-change skill, "Fixes decided in the app"). It
+  is what the app can show as how the finding will be fixed. On a review the thread names the review's two buttons,
+  **Comment on it** (a question for the author is a comment too) and **Drop it**.
 
 ## 3. The service (engine, grows out of flow home)
 
@@ -1785,33 +1830,38 @@ screen. Where it conflicts with an earlier section, it wins.
   decision chip: decisions, open or conflicting ones too, live on Decisions, which the Next panel and the tab's
   count lead to (QA fresh P4).
 - **Tabs, overriding earlier sections:**
-  - Build cards: **Activity, Chat, Behaviour, Decisions, Evidence**, How it's built, Pull request. The tab a card
-    opens on by default is the first in the row (a card once opened on Activity while Activity was last). A build card opens on Activity
-    while Flow works on it and whenever nothing waits on the person, so Activity leads; a stop opens Decisions or
-    Behaviour, planning and talking it over the chat, a built change Behaviour, as the Next panel says. A tab the
-    person picks holds while the card stays where it is (no memory across visits: each opens as above). Each card kind sets its own order (`TabRow` takes the list as given); a review card's is its own.
-    **Activity's times** say exactly when each action happened: every
-    row ends in a clock time in the person's locale and zone, "7:42 AM" today and "Dec 13, 7:42 AM" another day (the
-    year too in another year; shared/when.ts), in one right-aligned column as wide as the widest time so the rows
-    line up; a step's length sits before it, quieter ("took 10 min"). A stage's heading says when it began, "Discussion
-    · Dec 13, 6:10 PM", with the whole date and how long ago in its tooltip.
-    **Activity is a history of outcomes** (2026-12-16; `activity` and `activityGroups` in shared/logic.ts): one row
-    per thing that happened, said as how it went. A long command shows where it is while it runs ("Final checks · 2 of
-    3: check what changed"), then merges into the rows that say how it went ("Tested 1 case again: 1 passed · took 2
-    min"), never "· 3 steps" beside them; one that left no such row says what it did. Rows use the words of the tabs,
-    not Flow's: the walkthrough is "Updated Behaviour and How it's built", a test case goes by its title, and a
-    discussion's end says what came of it ("Checked what the chat changed: nothing to fix", "The chat changed no
-    code"). What the person did starts with "You" ("You approved the plan", "You reopened the plan to change it").
-    Work Flow does by itself that leaves nothing to read here (the write-up kept up to date, a run under a second
-    that changed nothing, a plan reopened and kept as it was) folds into one quiet line per stage group, "Flow kept
-    Behaviour up to date 3 times · Show", which opens in place; a failure or a stop never folds. A row links to where
-    its thing lives: the plan ("Read the plan"), Decisions (the plan's questions, the plan review, the findings;
-    Findings on a review), the tests in Evidence, the write-up in Behaviour. A stage shows once, as its end; its start
-    only while it runs. The stage headings stay.
+  - Build cards: **Chat, Behaviour, Decisions, Evidence**, How it's built, Pull request. The tab a card opens on by
+    default is the first in the row. A build card opens on the Chat while Flow works on it and whenever nothing waits
+    on the person, so the Chat leads; a stop opens Decisions or Behaviour, planning and talking it over the chat, a
+    built change Behaviour, as the Next panel says. A tab the person picks holds while the card stays where it is (no
+    memory across visits: each opens as above). Each card kind sets its own order (`TabRow` takes the list as given);
+    a review card's is its own.
+  - **No Activity tab** (2026-12-18). A card's history of everything Flow did was more to read than it was worth: what
+    needs the person, and what is going on, already has a home, so the tab is gone from both kinds of card, with its
+    component and the event-to-row wording behind it. Where its parts live now:
+    - What is running: the Next panel's sentence and its progress line, which opens to the steps with how long each
+      took, the current one's reviews or scenarios, and the agent's latest output (shared/progress.ts).
+    - A command that stopped: the Next panel's stopped state, "<command> stopped: <error>", with Try again and Ask Flow
+      (the error in the chat's box). A review that did not finish: its stop's Show details, each failed review's log.
+      A merge check or an update from the base branch that stopped is the command's stop; a merge left unchecked is
+      the "A merge from the base branch isn't checked yet" note with Check the merge.
+    - A stop the app has no words of its own for said Look and opened Activity; it now says Ask Flow and opens the
+      chat with "<what the stop says> What does this need from me?" ready in the box (Discuss when the engine says to
+      discuss it).
+    - What a test pass ran: Evidence, By test, its line over the list ("Tested 8 cases: 7 passed, 1 couldn't be
+      tested") and each test's result and when it ran; a test kept from an earlier pass says "Not tested again".
+    - The review rounds: Decisions' findings ledger ("N found, M fixed"). The plan review: Decisions, and the Next
+      panel's plan review line while it asks for changes.
+    - What the person did (approved the plan, reopened it, a step done, a comment edited): where it was done (the
+      stepper, the chat's dividers, Evidence's tests, Comments).
+    - A step that ran on another of the person's tools (section 33) is said in the terminal only.
+    The engine still writes every event (`events.jsonl`); a catch-up after sleep still reads them for the stops and the
+    boards. A tab remembered from before (a review card's stored tab, a link to `activity`) falls back to the card's
+    own tab: Behaviour on a review, the phase's tab on a change.
   - Over the chat the Next panel is compact (no notes; the tabs carry the counts), so the chat keeps the room. The plan
     document stays one click away ("Read the plan" in `⋯`). Its content already lives in Behaviour (intended) and Decisions (open).
   - Review cards: **Chat**, then **Behaviour, Decisions** (triage is deciding on findings, so it lives here, alongside discuss
-    decisions), **Evidence**, Comments, Follow-up, Pull request, and Activity; the one Chat is the review's
+    decisions), **Evidence**, Comments, Follow-up and Pull request; the one Chat is the review's
     discussion. A tab that means the same thing has the same name on both (QA fresh P13). How many judgment calls are
     left is the Next panel's to say; Apply's bar says only what Apply does.
 - **Evidence view:** one list by behaviour, the code checks its first line. It shows what proves each one, how fresh
@@ -1824,7 +1874,7 @@ it, can be talked about right there. The conversation opens over the page rather
 minimised and opened again.
 - **One step.** Every decision and evidence row (in Decisions and Evidence) shows **Ask** on
   hover and focus; `a` on the row in focus does the same, and ⌘K offers "Ask about this" for it. `j` and `k` move
-  between rows. Highlight any text on any tab of a card (Behaviour, Decisions, Evidence, Activity, the PR) and an
+  between rows. Highlight any text on any tab of a card (Behaviour, Decisions, Evidence, How it's built, the PR) and an
   **Ask** pill appears (and **Comment** on a review); `a` with a highlight does the same.
 - **A floating panel; nothing on the page moves.** The thread opens in a raised panel (about 450 px wide) anchored
   to its source: beside a passage when the card has room to its right, else below the row or highlight, above it when
@@ -1854,6 +1904,35 @@ minimised and opened again.
   marker in the margin beside it; either reopens the thread with what was said (status `threads` and `passages`).
 - **Findings, faster.** Opening a finding puts the cursor in its thread's box, `a` on its row opens it, and a finding
   whose thread has replies opens by itself.
+- **The Reviews label says what needs you, not the totals (2026-12-18).** A build card's Decisions tab heads the
+  findings with what is left for the person, from the rows' own split: "Reviews · 4 need you, 1 more to look at"
+  (the serious ones not decided yet, status `findings.blocking`, which carry the Needs you chip; then the other
+  undecided rows), "Reviews · 1 needs you", "Reviews · 2 to look at", or "Reviews · nothing needs you". A row whose
+  fix waits or whose decision is saved needs nothing. While the reviews still run, or their findings wait for the
+  check, it says only "Reviews" rather than "nothing needs you" too soon. Totals ("72 found, 13 fixed") weighed on
+  the person and are gone from the label (shared/ledger.ts `reviewsLabel`).
+- **What Flow's own rounds did, counted once, inside the fold.** Under the rows, **What happened to the rest**
+  (no number) opens to the totals in one muted line, "12 found by the reviews in all, 3 fixed by Flow.", then a row
+  per finding with what happened to it. The engine's ledger (`run.loop.ledger`) has an entry per finding per round
+  and keeps the candidates the confirmation threw out as `screened`; the fold counts and lists each finding once, by
+  its `key` (bin/flow `finding_key`, the same across rounds), with what happened to it last, and leaves out screened
+  entries. Under the rows, quietly, "4 more were raised and set aside: they did not hold up against the code" for
+  the ones only ever screened.
+- **Only checked findings, ever (2026-12-18).** A review's raw candidates (a dozen reviews, several naming the same
+  problem, some wrong) are never listed or counted, on either card, until confirm-findings has checked them against
+  the code and folded the repeats. The engine marks one nothing checked yet `confirmation_verdict: "unconfirmed"`:
+  current ones (cached_findings) and now stale ones too (stale_findings, a report on older code that no kept
+  confirmation covers). The status keeps them in `findings.open` and leaves them out of every count: a build's
+  `findings.blocking` (so no "serious findings need your decision" stop for them) and a review's `triage.groups`
+  and `triage.undecided` (its rows, its "to go" and the Next panel's "new findings"). The status starts no
+  confirmation; the run does. On a build, shared/rungate.ts `buildFindings` lists only the checked ones (a merge
+  check's findings, which no confirmation covers, count as checked) and puts one muted line in place of the rest:
+  "Reviewing. Findings show here once Flow has checked them against the code." while the build's run is in its
+  reviews or has candidates to check, else "Some of what the reviews found isn't checked against the code yet. It
+  shows here once Flow checks it." The tab waits whole (RunGate) only while there is nothing checked to show. A run
+  is the build's whether `flow run`, `flow next` or `flow approve` started it (the lock names the command the person
+  ran; before 2026-12-18 only `run` held the tab, so a build started from Next listed raw candidates). Changing the
+  plan's starting points (shared/replan.ts) skip them too.
 - The thread ends in the conversation's end slot, where the record's proposal ("Record this decision?") sits.
 - Kind icons say what evidence is and never look like an action: a flask for a test, not a play triangle.
 
@@ -1907,8 +1986,8 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   pane works as before. A review card runs them against the PR's slot; nothing goes to GitHub. With no stack the
   view says so plainly and offers to set it up; a library suite turns each added case into a small test in the
   suite copy.
-- **Activity** says what each pass ran, "Tested 8 cases: 7 passed, 1 couldn't be tested" ("Tested 1 case again: 1
-  failed" for a rerun), and links to the list ("in Evidence"). Engine: `flow test --add "words" [--check-of T2] [--correct H1]`,
+- The line over the list says how the tests stand, "Tested 8 cases: 7 passed, 1 couldn't be tested" (there is no
+  Activity tab since 2026-12-18; section 19). Engine: `flow test --add "words" [--check-of T2] [--correct H1]`,
   `--keep`, `--remove`; `POST /api/tasks/<id>/scenarios/draft`, `…/<id>/keep|remove` (API level 6); status
   `test.scenarios[]` carries steps, checks, mocks, proves, decisions, `added_by` and `ran_at`, with `test.added` and
   `test.running` (shapes in app/src/shared/tests.ts). Views: docs/ux/tests-*.png.
@@ -2060,7 +2139,7 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
 
 **How it's built, its own tab.** Behaviour's "How it's built · 5 choices" fold was unclear there. Implementation
 details are a section of their own, after Evidence, so Behaviour stays light.
-- Tabs: Chat, Behaviour, Decisions, Evidence, **How it's built**, (Pull request,) Activity, on build and review
+- Tabs: Chat, Behaviour, Decisions, Evidence, **How it's built**, (Pull request,) on build and review
   cards, shown on a review card only when it has something in it (What it touches counts, even its one "nothing
   changes" line), and on a build card from the approved plan on, saying when it will be written until it is. It
   opens with one line: "How the code does it: what it touches underneath, the choices made while building and why, and
@@ -2416,8 +2495,9 @@ round (`flow run`), a review run again after the author's new commits (`flow rev
   under any card says the same, with "the changes" (shared/progress.ts `retestWords`). A follow-up round now keeps
   progress of its own: "Check your comments against them", then "Try it end to end". While it runs, the status's
   `test.running.only` is the tests it chose (bin/flow `running_scoped`).
-- Activity's line for such a pass: "Tested 3 cases again: 3 passed; 56 others kept from earlier, as the changes
-  don't reach them" (stage event `tested.kept`).
+- The stage event still carries `tested.kept` ("Tested 3 cases again: 3 passed; 56 others kept from earlier, as the
+  changes don't reach them", shared/tests.ts `testedLine`); with no Activity tab (section 19) the app shows each kept
+  test's own "Not tested again" line instead.
 - **The person's own tests run everything.** `flow test`, `flow test --again` (Test everything again) and
   `flow review --force` run every test, as before. Test again on one test is `--only`, as before.
 
@@ -2842,9 +2922,10 @@ review card's security and usability reviews on the root refusal.
 Planning, and the Next panel saying what is happening (the clone with its bar, waiting for room with **Back to
 Build**, or why it wasn't made), until Claude's first turn opens the change itself.
 
-**Tabs** are Chat, Behaviour, Decisions, Evidence and Activity (PR when it has one; section 19 has the order); on a review, Overview, Decisions,
+**Tabs** are Chat, Behaviour, Decisions and Evidence (PR when it has one; section 19 has the order, and why there is
+no Activity tab); on a review, Overview, Decisions,
 Evidence, then Comments while something is still to post (what is posted is on GitHub, and its threads are on
-Conversation), Conversation and PR once they have something, and Activity. A tab carries a count only when
+Conversation), Conversation and PR once they have something. A tab carries a count only when
 something there needs the person.
 
 **Boards.** No Done column on either board. A quiet **Done · N** in the board's header opens a plain list of what
@@ -3213,7 +3294,7 @@ holds; `components/RunGate.tsx` wraps each tab's content and nothing inside it c
   cached_findings lists every candidate as a judgment call.
 - Waiting is one calm block: "Flow is reviewing the change", the Next panel's step and time left ("3 of 3: write the
   walkthrough (4 of 12 parts) · about 3 min left", its bar staying the panel's alone), and "This fills in when the
-  review is done. Nothing needed from you." Behaviour adds the PR in its author's words below. Chat, Activity, the
+  review is done. Nothing needed from you." Behaviour adds the PR in its author's words below. Chat, the
   PR, Comments and Do the step (above Evidence, it needs the person) never wait.
 - A later round (a follow-up round, or reviewing again after comments went up) keeps the last round's content with
   one slim line above it: "Reviewing the new commits. This updates when it's done."
@@ -3525,9 +3606,9 @@ fields and methods), add it to RUNNERS and TOOLS, its sign-in patterns to `lib/f
 Claude's commands are byte-for-byte what they were; the Codex review command too.
 
 **Capability fallback, never a refusal.** A step that needs what the chosen tool can't do runs on the primary tool if
-it can, else Claude, and says so once per step: in the terminal, and in Activity as a `notice` (`code:
-runner_fallback`) whose row is provider-neutral ("One step ran on another of your tools"); the tools are named only
-under the row's Details. Today that is the interactive planning and test sessions in Terminal (only Claude holds one
+it can, else Claude, and says so once per step: in the terminal, and as a `notice` event (`code: runner_fallback`,
+provider-neutral, "One step ran on another of your tools", the tools named only in its `detail`), which the app no
+longer shows since the card has no Activity tab (section 19). Today that is the interactive planning and test sessions in Terminal (only Claude holds one
 Flow can return to). A conversation stays on the tool it started on (`agent-sessions.json` in the task folder), so
 moving Building to another tool never breaks a resume.
 
@@ -3567,7 +3648,7 @@ Code: `lib/flowrunners.py` (roles, resolution, adapters, the Models view), `bin/
 `note_fallback`, `flow models`), `lib/flowops.py` (`check_agents_chosen`, tools in use), `lib/flowsignin.py` (Gemini),
 `lib/flowinbox.py` (the glance), `lib/flowapi.py`; app `shared/models.ts`, `components/Models.tsx`, `shared/setup.ts`
 (`agents`, `gemini` steps), `views/Setup.tsx` (AgentsStep), `main/setup.ts`/`setup-remote.ts` (`flow models set`),
-`shared/signins.ts`, `shared/logic.ts` (Activity `detail`). Demo: `main/fixtures-models.ts` from `fixtures/models.json`
+`shared/signins.ts`. Demo: `main/fixtures-models.ts` from `fixtures/models.json`
 (the engine's own answer). Tests: `tests/runners_test.py`, `tests/run.py agents_test`, `app/tests/unit/models.test.ts`,
 `setup.test.ts`, `app/tests/e2e/settings.spec.mts` (docs/ux/models-*.png), `setup.spec.mts` (the AI tools step).
 
@@ -3886,7 +3967,11 @@ no check. What the person settles is offered for the record after the turn, as f
 someone else's PR is `flow discuss` in a terminal. The main chat of a build card does the same while another process
 holds the card's run lock (`flow discuss --turn`, `discuss_busy_turn`; the app does not hold the main chat back while
 the build runs): the turn answers at once, reading only, told which command holds the card, and starts no
-confirmation and no check; the first turn after the work ends is told it may change the code again, with the
+confirmation and no check. It takes its own lock (`.lock-main-chat`, bin/flow `MAIN_CHAT_READ`), not the discussion's,
+so a decision on a finding made while it answers is written at once; the service counts that lock as the main chat's
+(lib/flowapi.py `session_locks`: Stop finds it, a second turn is refused as already running, Fix it waits for it), the
+status lists it under `running` (command `discuss`), and a turn that may edit waits for it to end. The first turn
+after the work ends is told it may change the code again, with the
 discussion's whole opening when the conversation began during the build. No chat or thread starts a confirmation of
 the findings: they read the confirmations already made. Only a turn that may edit has the findings confirmed first,
 and its chat then shows a line saying so while it waits. A confirmation that fails there (its agent stopped, or the

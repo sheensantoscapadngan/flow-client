@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { active, commandWords, duration, fraction, furthest, insideList, insideWords, progressLine, retestWords, stepList, timeLeft, timing, toWorking, whenWords } from '../../src/shared/progress'
-import { activity, primaryAction } from '../../src/shared/logic'
+import { primaryAction } from '../../src/shared/logic'
 import { toGlance, toInboxPr } from '../../src/shared/inbox'
 import { toAppLine } from '../../src/main/preview'
-import type { FlowEvent, TaskStatus } from '../../src/shared/types'
+import type { TaskStatus } from '../../src/shared/types'
 
 const local = (ms: number) => {
   const d = new Date(ms)
@@ -171,25 +171,6 @@ describe('inside a step', () => {
   })
 })
 
-describe('activity', () => {
-  it('a running command is one row with where it is, kept up to date; ended, it says what it did and how long it took', () => {
-    const ev = (seq: number, over: Record<string, unknown>) => ({ seq, at: ago(100 - seq), type: 'progress', ...raw(over) }) as unknown as FlowEvent
-    const running = activity([ev(1, { step: 1, label: 'Run the tests again', command_started: ago(400) }), ev(2, { command_started: ago(400) })])
-    expect(running.map((i) => [i.tone, i.text])).toEqual([['info', 'Final checks · 2 of 3: check what changed']])
-    const done = activity([ev(1, { step: 1, command_started: ago(400) }), ev(3, { step: 3, state: 'done', command_started: ago(400) })])
-    // With no rows of its own to merge into, it says what it did, where it ended, and no step count.
-    expect(done).toEqual([expect.objectContaining({ seq: 3, tone: 'good', text: 'Ran the final checks', took: 400 - 97 })])
-    // A command that failed says so in its own exit row; its progress row goes.
-    expect(activity([ev(1, { step: 1 }), ev(2, { state: 'failed' })])).toEqual([])
-  })
-  it('a stage that ended shows once, with how long it ran', () => {
-    const st = (seq: number, stage: string, status: string, at: string) => ({ seq, at, type: 'stage', stage, status }) as FlowEvent
-    const items = activity([st(1, 'implement', 'running', ago(600)), st(2, 'implement', 'done', ago(240))])
-    // Once, as its end.
-    expect(items).toEqual([expect.objectContaining({ text: 'Built', took: 360 })])
-  })
-})
-
 describe('the home server’s own long work', () => {
   it('a clone counts in percent, and each command has its words', () => {
     expect(progressLine(w({ command: 'review-start', step: 1, of: 2, label: 'Get the code', count: { done: 42, of: 100, unit: 'percent' }, estimate_s: null }), NOW))
@@ -236,7 +217,7 @@ describe('a test pass after the code changed', () => {
     expect(insideWords(retest({ unit: 'scenarios', now: 'done', listed: true, items: items(['pass', 'pass']), retest: { of: 9, rerun: 2 } })))
       .toBe('Tried 2 scenarios · 2 passed')
   })
-  it('a follow-up round has words of its own in Activity', () => {
+  it('a follow-up round has words of its own', () => {
     expect(commandWords('followup')).toBe('Checking the new commits')
   })
 })

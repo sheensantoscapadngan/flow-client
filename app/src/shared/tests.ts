@@ -3,8 +3,8 @@
 // with a result, its video and screenshots, the requests it made to mocks, its timings, and what it proves. The cases
 // the person added in plain words (status test.added, lib/flowscenarios.py) sit among them, marked "Added by you",
 // and the tests Flow wrote itself to show a behaviour working, kept in the same file, "Written by Flow" (`added_by`);
-// a case not run yet says so. Activity's line for a pass ("Tested 8 cases: 7 passed, 1 couldn't be tested")
-// comes from here too.
+// a case not run yet says so. The line over the list ("Tested 8 cases: 7 passed, 1 couldn't be tested") comes from
+// here too.
 import type { Scenario, TaskStatus } from './types'
 
 export interface ScenarioCheck {
@@ -227,7 +227,7 @@ function parts(c: Pick<TestedCounts, 'pass' | 'fail' | 'untestable' | 'needs_you
     c.needs_you && `${c.needs_you} need${c.needs_you === 1 ? 's' : ''} a step from you`].filter(Boolean).join(', ')
 }
 
-/** One pass in Activity: "Tested 8 cases: 7 passed, 1 couldn't be tested"; a rerun, "Tested 1 case again: 1 failed". */
+/** Tests in a line: "Tested 8 cases: 7 passed, 1 couldn't be tested"; a rerun, "Tested 1 case again: 1 failed". */
 export function testedLine(c: TestedCounts): string {
   const what = `Tested ${plural(c.cases, 'case')}${c.again ? ' again' : ''}`
   const rest = parts(c)

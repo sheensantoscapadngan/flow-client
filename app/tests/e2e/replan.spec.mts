@@ -94,7 +94,7 @@ test('Change the plan: what was built stays ticked, the banner says what to do, 
   await page.waitForTimeout(300)
   await shot('1-changing')
   // On every tab.
-  await page.getByTestId('tab-activity').click()
+  await page.getByTestId('tab-behaviour').click()
   await expect(banner).toBeVisible()
   await page.getByTestId('tab-conversation').click()
 })
