@@ -173,6 +173,8 @@ and never put field lists, endpoint paths, or function calls on arrows.
 
 **Writing:** write every part by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). Keep sentences short, with one fact each, in the active voice, and use one word for one thing. Keep code, file paths and ids out of the JSON fields the app shows as plain text (a statement, a title, a before or after); a paragraph renders code formatting, so a path in backticks is fine there.
 
+**Lines that stand alone:** the app shows every row of a JSON block on its own (a journey's or rule's `statement`, its `before` and `after`, an existing-users `situation`, a Feel row's step, place and what it shows), to a reviewer who has not read the code, the plan or the ticket, and often not the rest of this page. Write each by the writing rules' "Lines that stand alone": name the subject, say what happens in plain words, explain a setting the first time, give numbers their unit and meaning ("tries again within 10 seconds, not after an hour"), and use no formulas, test shorthand or code names. Never a bare "Nothing" or "No output": say what is true.
+
 - **Assume no context beyond the overview's Background.** Describe things by what they are, not by
   their names in the code: "the hourly job that asks the provider whether the invoice was delivered",
   not `processPendingDelivery`. Add the code name in parentheses only when the reader will need it
@@ -506,6 +508,10 @@ The app lists a rule's `statement` as a behaviour of its own, so write it as one
 rules' Behaviours section: never a screen, version or role and a colon in front ("Invite dialog v2,
 member: no Invite link"), and never a message from the screen alone. Write "A member on the Invite
 dialog sees no Invite link", and put the message in `after`.
+**A background job's timing is a rule of the job.** How often it runs, how long it waits between runs, and
+how soon it tries again are rules ("The sync checks for new orders once an hour, not every 5 minutes"),
+with before and after in words and units, never a Feel wait. A new rule's `before` is null, never
+"Nothing"; say what was true before when that helps ("No limit on how many invites an admin sends").
 
 End the part with its JSON block, after the code list:
 
@@ -594,7 +600,9 @@ everywhere except sending an invite, which waits about 2.4 s on a spinner"). The
 
 1. `### How long things take`: a table with columns Step, Took, What the user sees meanwhile, and
    Scenario, in journey order: every step over a second and every step the change adds; the rest
-   in a Details block. Step is said the way a user would ("send the invite"), Took is the observed
+   in a Details block. A step is one a person or a caller waits for. How often a background job runs,
+   or how long it waits between runs, is not a step: it is a rule of the job, in Rules ("The sync runs
+   once an hour"). Leave it out here; a row you keep for it carries `"background": true`. Step is said the way a user would ("send the invite"), Took is the observed
    time in seconds. Say once, under the table, what the times were measured against (a local slot,
    a fake standing in for a provider), when that changes what a user would see.
 2. `### When it waits, fails, is empty, or is not allowed`: a table with columns State, Where, What
@@ -604,6 +612,21 @@ everywhere except sending an invite, which waits about 2.4 s on a spinner"). The
 3. `### Words as shown`: the text the change adds or changes, exactly as a user or caller sees it:
    button labels, messages, errors, empty states, CLI output. A table of Where and Text; mark text
    that is a raw message from another system ("passed through from the provider").
+
+**A test that did not pass, or a staged test.** Read each scenario's `result` and `note` before you
+use its steps or states. A staged scenario makes a real-world condition by hand. Its setup edits data
+directly, turns a trigger off, or moves a clock or a date. Its note says what the setup stands in
+for. Keep every row from a scenario that failed, waits on the person (`needs-you`), or a staged one.
+Never let such a row read as a step that worked:
+
+- In Took, put the result after the time: "0.04 s, failed", "not timed, waits on you".
+- In What the user sees meanwhile, write what the test saw (its `seen`, else its `actual`). Never use
+  a default such as "a spinner" or "a plain API answer" for a step whose test did not pass.
+- Name the real-world condition, not the data you changed. Write "staged: a server clock running
+  behind the database", not "an order dated 8 days ahead".
+- In a states row, put that condition in Where ("Order page, when the server clock runs behind the
+  database"). Put the result in Seen in ("T2, failed").
+- Do not count a failed step as quick in the opening line. Name it there as a failure when it matters.
 
 When the test report has no `steps` or `states_seen` (a pass from before flow recorded them), say so
 in one line and write the part from what the scenarios observed. Never guess a duration.
@@ -617,6 +640,17 @@ End the part with its JSON block:
 - `waits`: the rows of How long things take, `ms` as observed; `slow` is true for a wait a user would
   notice (over about a second with nothing moving, or over about three seconds).
 - `states`: the rows of the states table; `scenario` is null for a state the test pass did not meet.
+  A state is one a person or caller meets on a screen, a command or a response. `shows` says what they
+  see in words ("The Orders page shows no list and no message"), never a bare "No output" or "Nothing".
+- `background`: `true` on a wait or state row about something no person waits for or sees (a job's
+  schedule, a worker between runs). Flow leaves such a row out of the change's behaviours, and so does
+  a wait of over 15 minutes. Say what changed about the job as a rule instead.
+- `result` on a wait or state row whose scenario did not pass: that scenario's `result` (`fail`,
+  `needs-you` or `untestable`). Leave it out for a passing scenario. `stands_in` on a row from a staged
+  scenario: the real-world condition of its setup, in a few words ("a server clock running behind the
+  database"). Flow also fills both from the test report. Flow also puts what the test saw in
+  the `shows` of each wait whose test did not pass. The app marks these rows, so they never look like
+  steps that worked.
 - `copy`: the rows of Words as shown, `text` exactly as shown.
 - `ref` on a copy or state row: the `path:line` of the code that says that text (the line with the literal
   string, the template, or the message's definition), checked against the code like any reference; leave it out
@@ -767,7 +801,22 @@ the part left something out until the code shows it did not.
      the diff changes that the part leaves out is always `missing`.
    - **Plan links:** each `criteria` id names a criterion, or a rule, the item really delivers or shows.
    - **Feel:** every duration and state matches the test report, and every text under Words as shown
-     matches what the code or the screenshot shows, character for character.
+     matches what the code or the screenshot shows, character for character. Read each row's scenario
+     in the test report: its `result` and its `note`. Take a timing or state row whose scenario did not
+     pass, or whose note says its setup stands in for a real-world condition. That row is `wrong` when
+     it reads as a normal outcome. It has no result beside it, or a default for what the user sees. Or
+     it names only the changed data, not the condition. The claim names the row. The fix gives the
+     result, what the test saw, and the condition. A wait for something no person waits on (a job's
+     interval, a worker between runs) is `wrong` as a wait: the fix moves it to Rules, worded as what
+     happens ("The sync runs once an hour, not every 5 minutes").
+   - **Lines that stand alone:** read every line the app shows on its own (each `statement`, `before`,
+     `after`, `situation`, title, and Feel row) as a reviewer who has read only that line. A line that
+     leans on context the page does not give is `wrong`: a formula or test shorthand (`min(10s, interval)`,
+     `now+1h`, "6 ticks"), a function, flag or field name the reader would not type, a setting or term
+     never explained, a number with no unit or meaning ("3600.0 s"), no subject ("all pass"), or a bare
+     "Nothing" or "No output". This is not style: the reader cannot judge the change from such a line.
+     The claim quotes the line. The fix is the line rewritten by the writing rules' "Lines that stand
+     alone", one plain sentence.
    - **The JSON block** (Contract, Under the hood, Rules, Feel): it is valid JSON, and it says what the Markdown says:
      a row, rule, contract, or screen in one and not the other, or with different values, is `wrong`,
      with the claim naming the item.
@@ -778,6 +827,8 @@ the part left something out until the code shows it did not.
    level of detail" and that a reviewer needs but the part does not mention.
 
 Report only problems. Do not report style, length, or code-level detail the part rightly leaves out.
+A line that leans on context the page does not give (step 3's Lines that stand alone) is a problem, not
+style.
 Report `missing` only for what would change a reviewer's judgment (a client-facing change, a risk, a
 step that changes the design, a wrong precedent), not for every edge case: the parts have word
 budgets, and edge cases belong in Details blocks.

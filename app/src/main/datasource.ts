@@ -2,6 +2,7 @@
 // captured fixtures and the real flow service changes nothing above this file.
 import type { MarkSet, MeaningAnswer, MeaningAsk, ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
+import type { TestingSettings } from '../shared/unblock'
 import type { ModelsPatch, ModelsView } from '../shared/models'
 import type {
   ActionName,
@@ -24,7 +25,7 @@ import type {
   TaskSummary
 } from '../shared/types'
 import type { Attachment } from '../shared/chat'
-import type { CardChat, ChatBrief, RepoChat } from '../shared/chats'
+import type { CardChat, ChatBranches, ChatBrief, ChatRepoRequest, RepoChat } from '../shared/chats'
 import type { Connection, TicketLookup } from '../shared/tickets'
 import type { Branches, MyTickets, RepoSearch } from '../shared/repos'
 import type { AppAction, EngineSlot } from '../shared/browser'
@@ -47,6 +48,12 @@ import type { SavedLogin, SavedLogins } from '../shared/test-logins'
  * and `repo` a repository chat, named by its id where a card's name goes. */
 export type SessionKind = 'plan' | 'discuss' | 'stack-init' | 'repair' | 'repo' | `chat:${string}`
 
+/** What a turn carries besides its message: `at`, the page the card's browser pane shows (a card's chat starts there
+ * when it drives the browser). */
+export interface TurnOptions {
+  at?: string
+}
+
 export interface DataSource {
   readonly kind: 'fixtures' | 'service' | 'none'
   machine(): Promise<Omit<MachineInfo, 'doctor' | 'engine'> & { doctor?: DoctorItem[] }>
@@ -56,9 +63,11 @@ export interface DataSource {
   transcript(name: string, session: SessionKind | `thread:${string}`): Promise<StreamLine[]>
   /**
    * Sends one message with the files uploaded for it (their ids); `onLine` gets each line of the turn as it streams.
-   * Resolves when the turn ends, stopped or not.
+   * Resolves when the turn ends, stopped or not. `opts.at`: the page the card's browser pane shows, where a card's chat
+   * starts when it drives the browser (design.md section 16); an older flow ignores it.
    */
-  turn(name: string, session: SessionKind | `thread:${string}`, message: string, attachments: string[], onLine: (l: StreamLine) => void): Promise<void>
+  turn(name: string, session: SessionKind | `thread:${string}`, message: string, attachments: string[], onLine: (l: StreamLine) => void,
+    opts?: TurnOptions): Promise<void>
   /** Stores a file for the task's next message; the agent sees an image as an image, other files by path. */
   upload(name: string, file: Upload): Promise<Attachment>
   /** Interrupts the session's running turn; the session survives and the next message resumes it. */
@@ -83,6 +92,12 @@ export interface DataSource {
    */
   lanes?(machine: string | null, repos: string[]): Promise<LanesView>
   setLanes?(machine: string | null, patch: LanesPatch, repos: string[]): Promise<LanesView>
+  /**
+   * How Flow tests there (GET/POST /api/machine/testing; design.md section 19, Flow sets it up by itself): null from a
+   * Flow too old to have it. `machine` as for models.
+   */
+  testing?(machine: string | null): Promise<TestingSettings | null>
+  setTesting?(machine: string | null, patch: TestingSettings): Promise<TestingSettings | null>
   /**
    * "Fix it" in one step: records a finding's fix when `key` is given, has Claude make every fix decided, checks its
    * edits, then resumes the run. Streams each step's lines.
@@ -291,9 +306,16 @@ export interface DataSource {
    * through transcript/turn/stopTurn as the session `repo`, the chat's id in the card's place.
    */
   repoChats?(): Promise<RepoChat[] | null>
-  repoChatNew?(repos: ({ repo: string } | { github: string })[]): Promise<RepoChat>
+  repoChatNew?(repos: ChatRepoRequest[]): Promise<RepoChat>
   /** Adds repositories to a chat (one that began with none, flow#7); its next turn reads them. */
-  repoChatAddRepos?(id: string, repos: ({ repo: string } | { github: string })[]): Promise<RepoChat>
+  repoChatAddRepos?(id: string, repos: ChatRepoRequest[]): Promise<RepoChat>
+  /**
+   * The branches a chat can read of a repository (GET /api/chats/branches; design.md section 38, "Reading a
+   * branch"): null where flow cannot read a chosen branch yet, and the app then offers none.
+   */
+  repoChatBranches?(repo: string): Promise<ChatBranches | null>
+  /** Which branch the chat reads of one of its repositories from its next turn on (`branch` absent: its checkout). */
+  repoChatSetBranch?(id: string, repo: ChatRepoRequest): Promise<RepoChat>
   repoChatUpload?(id: string, file: Upload): Promise<Attachment>
   /** What to build, drafted now from the conversation (Build this with nothing proposed). */
   repoChatBrief?(id: string): Promise<ChatBrief>

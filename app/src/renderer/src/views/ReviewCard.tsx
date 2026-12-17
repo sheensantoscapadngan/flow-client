@@ -151,7 +151,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   usePrRefresh(name, true, v?.stage)
   // A later round: a read row that changed, changed in the author's new commits (design.md section 31).
   useReadRounds(name, Boolean(v?.followup.rounds.length))
-  // Every finding decided: Flow drafts the comments by itself, and later only the drafts a changed decision touched. Once
+  // Every finding decided: Flow drafts the comments by itself, and later only the drafts a changed decision (or a new turn
+  // in their finding's thread) touched. Once
   // per set of drafts due, so one that fails waits for Draft again instead of starting over and over. Drafting is text
   // only: it starts at once, also while a test pass runs (commentsFree).
   const drafts = v && (v.stage === 'comments' || (v.stage === 'round' && !v.followup.author_pushed))

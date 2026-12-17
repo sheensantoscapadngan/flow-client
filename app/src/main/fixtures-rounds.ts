@@ -31,6 +31,8 @@ interface State {
   decision: 'comment' | 'drop' | null
   /** The words of the comment, when the person gave them (Comment on it sends Flow's suggested comment). */
   note: string | null
+  /** The person's own note on the decision (Add a note). */
+  said: string | null
   posted: boolean
 }
 
@@ -38,7 +40,7 @@ interface State {
 export const ROUND_FINDING_KEY = 'round1:UX-7@3c9e1a'
 
 export class DemoRounds {
-  private state: State = { replied: new Map(), decision: null, note: null, posted: false }
+  private state: State = { replied: new Map(), decision: null, note: null, said: null, posted: false }
 
   has(name: string) {
     return name === ROUND_CARD
@@ -80,11 +82,14 @@ export class DemoRounds {
       findings: after ? [{ id: 'UX-7', key: ROUND_FINDING_KEY, review: 'review-ux', title: 'The chart legend turns unreadable on hover in dark mode',
         file: 'src/charts/legend.css', line: 14, severity: 'medium', kind: 'defect', question: 'looks',
         failure_scenario: 'In dark mode, hovering a legend item turns its label dark grey on the dark background, so the series name can’t be read.',
-        trigger: 'Anyone using the dashboard in dark mode who points at the chart legend.',
+        context: 'The dashboard’s chart has a legend that names each line; pointing at a name picks out its line.',
+        who: 'Everyone who uses the dashboard in dark mode, each time they point at the legend',
+        trigger: 'Turn on dark mode and point at a name in the chart legend.',
         confirmation_verdict: 'valid', confirmation_reach: 'everyday', confirmation_reach_why: 'hovering the legend is how a series is picked out',
         confirmation_impact: 'minor', confirmation_evidence: 'legend.css:14 sets a fixed #333 on :hover, outside the theme tokens.',
-        fix: 'Use the theme’s text colour for the hovered legend item, as the axis labels do.', round: 1,
-        decision: this.state.decision, raised: this.state.decision === 'comment', point: this.state.decision ? 'D1' : null }] : []
+        fix: 'Give the name under the pointer the theme’s text colour, as the axis labels have. The fixed colour is in `legend.css`.', round: 1,
+        decision: this.state.decision, raised: this.state.decision === 'comment', point: this.state.decision ? 'D1' : null,
+        ...(this.state.decision && this.state.said ? { said: this.state.said } : {}) }] : []
     } }
     const kept = after && this.state.decision === 'comment'
     if (kept && out.comments) {
@@ -117,11 +122,18 @@ export class DemoRounds {
   }
 
   /** As `flow decide <round key> comment|drop|undecided`: the Findings tab's decision on the round's finding. */
-  decide(key: string, decision: string, note?: string) {
+  decide(key: string, decision: string, note?: string, said?: string) {
     if (key !== ROUND_FINDING_KEY) throw new Error(`no finding with key ${key} in this review's rounds`)
     if (this.state.posted) throw new Error(`your comment on ${key} is already on the pull request`)
+    const was = this.state.decision
+    // A note alone (Add a note) changes only the note on the decision already made, as bin/flow note_only.
+    if (said !== undefined && note === undefined && was && was === (decision === 'drop' ? 'drop' : 'comment')) {
+      this.state.said = said.trim() || null
+      return
+    }
     this.state.decision = decision === 'drop' ? 'drop' : decision === 'undecided' ? null : 'comment'
     this.state.note = this.state.decision ? note || null : null
+    this.state.said = this.state.decision ? (said !== undefined ? said.trim() || null : was === this.state.decision ? this.state.said : null) : null
   }
 
   owns(key: string) {

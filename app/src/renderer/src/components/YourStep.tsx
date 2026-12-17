@@ -10,15 +10,17 @@
 // full note behind Details. The box never names the AI underneath: Flow is the one doing it.
 // Let Flow set it up (2026-12-16, shared/unblock.ts) sits beside the other ways on every step but a judgement: it opens
 // the test's own chat, where Flow says what is missing and what it would add or run for this change only, the person
-// talks it through, and Go ahead has Flow set it up and test it again by itself.
-import { ArrowUpRight, Check, ChevronRight, CircleDashed, CircleX, Hand, MessageSquare, Play, Sparkles } from 'lucide-react'
+// talks it through, and Go ahead has Flow set it up and test it again by itself. Since 2026-12-17 Flow starts that by
+// itself after a pass when what the test lacks is something it can build (SelfSetupRow, status `self_setup`): the step
+// says what Flow is doing or built, with Stop, and its chat opens from Open its chat; checking it by hand stays.
+import{ ArrowUpRight, Check, ChevronRight, CircleDashed, CircleX, Hand, Loader2, MessageSquare, Play, Sparkles, Square } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { autoProveOf } from '../../../shared/autoprove'
 import { chatBusy, toChat } from '../../../shared/chat'
 import { couldnt } from '../../../shared/errors'
-import { yourSteps, type Unblock, type YourStep } from '../../../shared/step'
+import { pathEnds, yourSteps, type Unblock, type YourStep } from '../../../shared/step'
 import type { TaskStatus } from '../../../shared/types'
-import { canGoAhead, canSetUp, GO_AHEAD, SETUP_FIRST, SETUP_LABEL, setupLine, setupSession, setupState } from '../../../shared/unblock'
+import { canGoAhead, canSetUp, GO_AHEAD, selfSetupLine, selfSetupWorking, SETUP_FIRST, SETUP_LABEL, setupLine, setupSession, setupState } from '../../../shared/unblock'
 import { fileUrl, flow } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -27,6 +29,7 @@ import { Shot } from '../ui/shot'
 import { openInPane } from './BrowserPane'
 import { sendTurn, useChatSession } from './Chat'
 import { useInlineAsk } from './InlineAsk'
+import { CopyValue } from './TestLogins'
 import { MediaViewer, VideoTile, type Media, type Zoomed } from './Media'
 
 interface Pane {
@@ -183,6 +186,7 @@ function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
       <Part title="Why Flow couldn’t check it" testid="your-step-blocker">
         <p className="m-0 leading-5" data-testid="your-step-why">{st.blocker.why}</p>
       </Part>
+      {st.selfSetup && <SelfSetupRow task={task} st={st} onStopped={onMarked} />}
 
       {unblock && <UnblockRow u={unblock} busy={busy} onGo={(v) => void doUnblock(v)} onWalk={onWalk}
         setUp={canSetUp(st) ? <SetupButton task={task} st={st} disabled={Boolean(busy)} onDone={onMarked} /> : null} />}
@@ -232,12 +236,7 @@ function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
         <div className={cn('flex flex-col gap-3', unblock && 'border-l-2 border-border pl-3')} data-testid="your-step-manual">
           <Part title="How to check it" testid="your-step-todo">
             {st.todo && <p className="m-0 leading-5" data-testid="your-step-text"><RowText text={st.todo} /></p>}
-            {st.start && (
-              <button type="button" onClick={() => openInPane(task, st.start!)} data-testid="your-step-start"
-                className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-sm text-[13px] text-text underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
-                Start at <code className="rounded bg-surface-2 px-1 py-px font-mono text-[0.92em]">{st.start}</code> in the browser<ArrowUpRight className="size-3.5 text-muted" aria-hidden />
-              </button>
-            )}
+            {st.start && <StartAt task={task} path={st.start} />}
             {!st.todo && !st.start && <p className="m-0 leading-5 text-muted" data-testid="your-step-text">Walk through it with Flow to see what to do.</p>}
           </Part>
           {st.open.length > 0 && (
@@ -283,6 +282,30 @@ function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
         </div>
       )}
       {error && <p className="m-0 text-[12px] text-failed" role="alert" data-testid="your-step-error">{error}</p>}
+    </div>
+  )
+}
+
+/**
+ * Where the step starts, on one line however long its path: Start at and the path, cut in the middle when it does not
+ * fit (its start and its last part with the query stay, shared/step.ts pathEnds), the whole path on hover and to
+ * screen readers. A click opens it in the pane beside the card; the copy button copies the path.
+ */
+function StartAt({ task, path }: { task: string; path: string }) {
+  const { head, tail } = pathEnds(path)
+  const label = `Start at ${path} in the browser pane`
+  return (
+    <div className="flex min-w-0 items-center gap-1" data-testid="your-step-start-row">
+      <button type="button" onClick={() => openInPane(task, path)} title={label} aria-label={label} data-testid="your-step-start"
+        className="group inline-flex min-w-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm text-[13px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+        <span className="flex-none">Start at</span>
+        <code className="flex min-w-0 rounded bg-surface-2 px-1 py-px font-mono text-[0.92em] [&>span]:underline-offset-2 group-hover:[&>span]:underline">
+          <span className="min-w-0 truncate">{head}</span>
+          <span className="max-w-full flex-none truncate">{tail}</span>
+        </code>
+        <ArrowUpRight className="size-3.5 flex-none text-muted" aria-hidden />
+      </button>
+      <CopyValue text={path} label="Copy the path" testid="your-step-start-copy" />
     </div>
   )
 }
@@ -345,20 +368,60 @@ function SetupButton({ task, st, disabled, onDone, primary }: { task: string; st
   const snap = useChatSession(task, session)
   const state = setupState(snap.lines)
   if (!inline) return null
-  const working = state.phase === 'setting-up' || state.phase === 'testing'
+  const working = state.phase === 'planning' || state.phase === 'setting-up' || state.phase === 'testing' || selfSetupWorking(st.selfSetup)
   const open = (from: Element) => {
     inline.open(from, {
       key: `step:${st.id}`, task, quote: { text: st.name, where: 'Your step', about: null, item: null }, suggestions: [],
       source: SETUP_LABEL,
       conversation: { session, label: `${SETUP_LABEL}: ${st.name}`, end: <SetupEnd task={task} id={st.id} onDone={onDone} /> }
     })
-    if (snap.loaded && !snap.lines.length && !snap.running) void sendTurn(task, session, SETUP_FIRST)
+    // Flow's own attempt has its chat already: the person reads it, and never starts a second turn beside it.
+    if (snap.loaded && !snap.lines.length && !snap.running && !st.selfSetup) void sendTurn(task, session, SETUP_FIRST)
   }
   return (
     <Button variant={primary ? 'default' : 'outline'} size="sm" disabled={disabled} onClick={(e) => open(e.currentTarget)} data-testid="your-step-setup"
       data-phase={state.phase} title="Flow says what it would set up for this change only; you talk it through, and it sets it up and tests it again">
-      <Sparkles />{working ? 'Flow is setting it up…' : SETUP_LABEL}
+      <Sparkles />{working ? 'Flow is setting it up…' : st.selfSetup || snap.lines.length ? 'Open its chat' : SETUP_LABEL}
     </Button>
+  )
+}
+
+/**
+ * Flow setting the test up by itself, after its pass (status `self_setup`, shared/unblock.ts selfSetupLine): what it is
+ * doing or what it built, in a line, and Stop while it works. Its chat opens from the button beside the other ways,
+ * and checking it by hand stays below.
+ */
+function SelfSetupRow({ task, st, onStopped }: { task: string; st: YourStep; onStopped: () => void }) {
+  const [stopping, setStopping] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const self = st.selfSetup!
+  const working = selfSetupWorking(self)
+  const line = selfSetupLine(self)
+  if (!line) return null
+  const stop = async () => {
+    setStopping(true)
+    setError(null)
+    const r = await flow().stopTurn(task, setupSession(st.id))
+    setStopping(false)
+    if (!r.ok) return setError(couldnt('stop it', r.error))
+    onStopped()
+  }
+  return (
+    <div className="flex min-w-0 flex-col gap-1" data-testid="your-step-self-setup" data-state={self.state}>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md bg-surface-2 px-2.5 py-2">
+        {working
+          ? <Loader2 className="size-3.5 flex-none animate-spin text-muted motion-reduce:animate-none" aria-hidden />
+          : <Sparkles className={cn('size-3.5 flex-none', self.state === 'failed' ? 'text-failed' : 'text-muted')} aria-hidden />}
+        <span className="min-w-0 flex-1 text-[12px] leading-5" data-testid="your-step-self-setup-line">{line}</span>
+        {working && self.state !== 'queued' && (
+          <Button variant="outline" size="sm" loading={stopping} disabled={stopping} onClick={() => void stop()} data-testid="your-step-self-setup-stop"
+            title="Flow stops setting it up; the test stays yours to do, or to hand to Flow again">
+            <Square />Stop
+          </Button>
+        )}
+      </div>
+      {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
+    </div>
   )
 }
 

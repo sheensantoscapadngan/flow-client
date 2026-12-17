@@ -1712,11 +1712,70 @@ def review_tests_unit_test():
           "the failing scenario marks its behaviour (%r)" % b["R6"]["status"])
 
 
+def feel_outcome_unit_test():
+    """A Feel row from a test that did not pass, or was staged by hand, says so in its own words; one from a passing
+    test under real conditions reads as it always has."""
+    d, status = sample_task("feel-outcome")
+    path = os.path.join(d, "walkthrough.json")
+    walk = json.load(open(path))
+    feel = next(s for s in walk["sections"] if s["id"] == "feel")
+    feel["data"]["waits"] += [
+        {"id": "FW2", "step": "Re-check the average", "ms": 40, "shows": "the list shows NaN", "scenario": "T2",
+         "result": "fail", "stands_in": "a server clock running behind the database"},
+        {"id": "FW3", "step": "Average a long list", "ms": None, "shows": "", "scenario": "T3", "result": "needs-you"},
+        {"id": "FW4", "step": "Average with the cache off", "ms": 300, "shows": "the average", "scenario": "T1",
+         "stands_in": "the cache being down"}]
+    feel["data"]["states"] = [{"id": "FS1", "state": "error", "where": "Average page", "shows": "Not a number",
+                               "scenario": "T2", "result": "fail",
+                               "stands_in": "a server clock running behind the database"}]
+    json.dump(walk, open(path, "w"))
+    b = by_id(fr.build(d, status, diff_hash="abc", head="h1")["behaviours"])
+    check(b["FW1"]["statement"] == "show the average: 2.4 s" and b["FW1"]["after"] == "a spinner",
+          "a wait from a passing test reads as it always has")
+    check(b["FW2"]["statement"] == "Re-check the average: 0.0 s (failed in testing; set up to stand in for a server "
+          "clock running behind the database)" and b["FW2"]["after"] == "the list shows NaN",
+          "a wait from a failing, staged test says it failed and what its setup stood in for (%r)" % b["FW2"]["statement"])
+    check(b["FW3"]["statement"] == "Average a long list: not timed (waiting on your step)"
+          and b["FW4"]["statement"] == "Average with the cache off: 0.3 s (set up to stand in for the cache being down)",
+          "a wait that waits on the person says so, and a passing staged one names its condition")
+    check(b["FS1"]["statement"] == "error on Average page (failed in testing; set up to stand in for a server clock "
+          "running behind the database)", "a state met in a staged test names the condition it stands in for")
+
+
+def background_unit_test():
+    """A timing no person waits for (how often a job runs, how long a worker waits between runs) is never a behaviour:
+    not "Between runs takes 3600.0 s", whether the walkthrough marks it or only its length gives it away."""
+    d, status = sample_task("feel-background")
+    path = os.path.join(d, "walkthrough.json")
+    walk = json.load(open(path))
+    feel = next(s for s in walk["sections"] if s["id"] == "feel")
+    feel["data"]["waits"] += [
+        {"id": "FW2", "step": "Between sync runs", "ms": 3600000, "shows": "nothing between runs", "scenario": "T1"},
+        {"id": "FW3", "step": "Wait for the nightly sync", "ms": 1200, "shows": "", "scenario": "T1",
+         "background": True},
+        {"id": "FW4", "step": "Export the orders", "ms": 14 * 60 * 1000, "shows": "a progress bar", "scenario": "T1"}]
+    feel["data"]["states"] = [{"id": "FS1", "state": "other", "where": "Between sync runs", "shows": "No output",
+                               "scenario": "T1", "background": True},
+                              {"id": "FS2", "state": "empty", "where": "Orders page", "shows": "No orders yet",
+                               "scenario": "T1"}]
+    json.dump(walk, open(path, "w"))
+    b = by_id(fr.build(d, status, diff_hash="abc", head="h1")["behaviours"])
+    check("FW2" not in b and "FW3" not in b and "FS1" not in b,
+          "an hour between runs, and a row the walkthrough marks as background, are not behaviours (%r)" % sorted(b))
+    check(b["FW1"]["statement"] == "show the average: 2.4 s" and "FW4" in b and "FS2" in b,
+          "a step a person waits for, even a long one, and a state they see, stay as they were")
+    check(fr.unattended({"ms": fr.BACKGROUND_MS}, "waits") and not fr.unattended({"ms": fr.BACKGROUND_MS}, "states")
+          and not fr.unattended({"ms": None}, "waits") and not fr.unattended({"ms": True}, "waits"),
+          "only a wait's own length, or the walkthrough's word, makes a row background")
+
+
 def main():
     which = set(sys.argv[1:]) or {"unit", "cli", "api"}
     try:
         if "unit" in which:
             unit_test()
+            feel_outcome_unit_test()
+            background_unit_test()
             lineage_unit_test()
             recent_unit_test()
             facts_unit_test()

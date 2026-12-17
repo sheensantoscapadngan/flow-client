@@ -393,6 +393,22 @@ test('comments: edit a draft, hold one back, confirm, post', async () => {
   // The count is said once, on Post review, until something is held back.
   await expect(page.getByTestId('post-count')).toHaveCount(0)
 
+  // The person says more in two findings' threads after drafting: the draft Flow wrote is drafted again by itself, with
+  // what they said; the one they edited stays as they wrote it.
+  type T = { talkAbout: (n: string, i: number) => Promise<void> }
+  await app.evaluate(async () => {
+    const f = (globalThis as unknown as { __flowFixtures: T }).__flowFixtures
+    await f.talkAbout('review-fix-average', 1)
+    await f.talkAbout('review-fix-average', 3)
+  })
+  await expect(page.getByTestId('drafting-line')).toHaveText('Drafting 1 comment again…', { timeout: 5000 })
+  await expect(page.getByTestId('drafting')).toContainText('Only the drafts whose findings you said more about since.')
+  await expect(drafts.nth(2).getByTestId('draft-stale')).toHaveText('Drafting it again…')
+  await expect(drafts.first()).toHaveAttribute('data-stale', 'false')
+  await expect(page.getByTestId('drafting')).toHaveCount(0, { timeout: 10_000 })
+  await expect(drafts.nth(2)).toHaveAttribute('data-stale', 'false')
+  expect(await drafts.first().textContent()).toContain('Could it return 0 when')
+
   await drafts.nth(2).hover()
   await drafts.nth(2).getByTestId('hold').click()
   await expect(drafts.nth(2)).toHaveAttribute('data-held', 'true')

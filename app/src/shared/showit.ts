@@ -166,6 +166,10 @@ export function showWhy(error: string): ShowWhy {
 // What reads as code, a URL, markup or a test account rather than words: kept behind Details.
 const TECHNICAL = /[<>{}`$|\\]|=["']|https?:\/\/|(?:^|\s)\/[\w.-]+\/[\w.-]+|\?\w+=|%[0-9A-F]{2}|\b[A-Z]\d{2,}\b|\b\w+\(\)|\b\w+\.\w+\(|\.(?:js|ts|tsx|py|rb|go|java)\b|\b\d{3} (?:to|from) \/|^[1-5]\d\d\b|\b(?:HTTP|status) [1-5]\d\d\b|\b[a-z]\w*\.[a-z]+[A-Z]\w*/
 
+// Test shorthand a reader without the test cannot follow (lib/flowwriting.py's `context` check, the writing rules'
+// "Lines that stand alone"): a formula, "now+1h", "6 ticks", a time as code writes it ("10s").
+const SHORTHAND = /\b(?:min|max|avg|sum|abs|ceil|floor|clamp|len)\([^()\n]*\)|\bnow\s*[+-]\s*\d|\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(?:[a-z]+\s+)?ticks?\b|(?<![\w.])(?!\d{4}s\b)\d+(?:\.\d+)?(?:ms|s|h)\b/i
+
 /** Whether text reads as code, a URL, markup, a status line or a test account rather than words. */
 export const isTechnical = (s: string): boolean => TECHNICAL.test(s)
 
@@ -175,16 +179,23 @@ const clean = (s: string) => s.trim().replace(/[.\s]+$/, '')
 /**
  * What a test saw, in plain words, with what is technical kept for Details: the text itself when it reads as words;
  * else the test's checks ("Didn't hold: the heading escapes the term. Held: the search box escapes the term."); else,
- * for a failure, that it did not do what was expected.
+ * for a failure, that it did not do what was expected. `plainSaid` is what the test pass wrote in plain words (its
+ * `seen`): it leads when there is one. Test shorthand ("6 ticks, next check now+1h") is treated like the technical.
  */
-export function seenWords(observed: string, result: RecEvidence['result'], checks?: { what?: string | null; result?: string | null }[] | null): { plain: string | null; raw: string | null } {
+export function seenWords(observed: string, result: RecEvidence['result'], checks?: { what?: string | null; result?: string | null }[] | null, plainSaid?: string | null): { plain: string | null; raw: string | null } {
   const text = observed.trim()
+  // What the test pass said it saw in plain words (its `seen`) leads; what it measured stays under Details.
+  const own = plainSaid?.trim()
+  if (own && !TECHNICAL.test(own)) return { plain: own, raw: text && text !== own ? text : null }
   if (!text) return { plain: null, raw: null }
-  if (!TECHNICAL.test(text)) return { plain: text, raw: null }
-  const named = (checks ?? []).filter((c) => c.what?.trim() && !TECHNICAL.test(c.what))
+  const technical = TECHNICAL.test(text)
+  if (!technical && !SHORTHAND.test(text)) return { plain: text, raw: null }
+  const named = (checks ?? []).filter((c) => c.what?.trim() && !TECHNICAL.test(c.what) && !SHORTHAND.test(c.what))
   const failed = named.filter((c) => c.result === 'fail').map((c) => clean(c.what!))
   const held = named.filter((c) => c.result === 'pass').map((c) => clean(c.what!))
   const said = [failed.length && `Didn’t hold: ${failed.join('; ')}.`, held.length && `Held: ${held.join('; ')}.`].filter(Boolean).join(' ')
   if (said) return { plain: upper(said), raw: text }
+  // Shorthand with nothing plainer to say it with is still what the test saw: shown, not hidden.
+  if (!technical) return { plain: text, raw: null }
   return { plain: result === 'fails' ? 'It didn’t do what was expected.' : null, raw: text }
 }

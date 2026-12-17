@@ -968,7 +968,8 @@
    ],
    "result": "holds",
    "raw_result": "pass",
-   "observed": "The second was refused with the message; one file and one email went out.",
+   "observed": "2nd start within 0.5s refused (one at a time); files 1, emails 1; all pass",
+   "saw_plain": "The second was refused with the message; one file and one email went out.",
    "expected": "The second answers 409 export_running.",
    "media": {
     "video": null,

@@ -16,6 +16,7 @@ import {
   commentsFree,
   drafting,
   draftsDueKey,
+  redraftWhy,
   reviewPrimary,
   reviewStrip,
   reviewStripDetail,
@@ -114,6 +115,22 @@ describe('review board and card', () => {
     // Its own line, beside a test pass's: running says drafting; how the last drafting ended does not.
     expect(drafting({ ...posting, drafting: draftWorking }, reviewView(posting))).toBe(true)
     expect(drafting({ ...posting, drafting: { ...draftWorking, state: 'done' } }, reviewView(posting))).toBe(false)
+  })
+  it('drafts again a draft whose finding the person said more about, once per new turn, and says why', () => {
+    const s = snap('5-comments')
+    s.comments!.drafts[1] = { ...s.comments!.drafts[1], stale: true, stale_reason: 'conversation', stale_key: 'a1' }
+    const v = reviewView(s)
+    expect(draftsDueKey(v)).toBe('#2:a1')
+    expect(redraftWhy(v)).toBe('conversation')
+    // Another turn in the same thread after a failed redraft: a new key, so Flow drafts it again by itself.
+    s.comments!.drafts[1].stale_key = 'b2'
+    expect(draftsDueKey(reviewView(s))).toBe('#2:b2')
+    s.comments!.drafts[0] = { ...s.comments!.drafts[0], stale: true, stale_reason: 'decision', stale_key: 'c3' }
+    expect(redraftWhy(reviewView(s))).toBe('both')
+    // An older engine says no reason: its decision changed.
+    const old = snap('5-comments')
+    old.comments!.drafts[1].stale = true
+    expect(redraftWhy(reviewView(old))).toBe('decision')
   })
   it('drafts and posts the comments while a test pass runs: they are text only (issue: Comments empty during testing)', () => {
     const testing = (s: TaskStatus, ...more: string[]): TaskStatus => ({

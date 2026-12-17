@@ -63,7 +63,49 @@ making the same point about the same people and the same action, so the title a 
 line they read when they open it never differ. Both are statements; neither is a question. For a
 behavior change to confirm, the title may end in ": intended?" ("Guests can no longer archive shared
 boards: intended?"), never "Is it intended that ...?". When the review's title already is that short
-form, repeat it. No IDs, file names, or code in it.
+form, repeat it. No IDs, file names, or code in it. Then write the rest of what the person reads, by
+"Words a person reads" below.
+
+## Words a person reads
+
+You have the last word on what a finding says. The person who decides it may know little about this
+part of the product and nothing about its code. They should understand the finding from one read and
+decide, without asking anyone to explain or simplify it. The reviews write for someone who has the
+code open; rewrite their words for someone who has not. Each line stands alone, as
+"Lines that stand alone" in `writing-rules.md` says. For each `valid` or `unsure` candidate:
+
+- `title`: the consequence for a user or an operator, in plain words: what they lose, see, wait for,
+  or can no longer do. Not the mechanism in the code's terms.
+- `context`: one plain sentence on what this part of the product does: the one fact a reader needs
+  before the failure scenario makes sense ("At checkout, the shop adds up each line's price after its
+  discount, then rounds the total."). Leave it out only when the failure scenario already says it.
+- `failure_scenario`: what goes wrong, for whom, and when, as above, in the product's words.
+- `who`: who it hits and how often, in plain words: the people or setups it affects and how common
+  they are ("Shops that turn on per-line discounts, on any order with two or more discounted items").
+  Never the steps to reproduce it: those go in the evidence.
+- `fix`: what to change, in one plain sentence first ("Round each line's price after its discount,
+  not before."). After that sentence, name the code only when the reader needs it ("The rounding call
+  in `checkout.ts` moves below the discount step."). Keep the review's fix in mind: yours replaces it
+  on the card, and flow keeps the review's words for whoever makes the fix.
+
+For all of them:
+
+- Explain a setting, a flag, or a term the first time you use it, in a few words, or leave it out.
+  Name a setting by what it does ("the option to retry failed payments"), with its name after it only
+  when the reader will look for it.
+- No formulas, internal names, IDs, or code, except in `fix` after its plain sentence. Say what the
+  code does instead.
+- Short beats long: one or two short sentences each. A finding the reader has to read twice has
+  failed, however accurate it is.
+
+| Field | Not | Write |
+|---|---|---|
+| title | Discount rows skip rounding when `per_line` is set | Customers with a line discount can pay a cent more than the receipt shows |
+| who | Create an order with `per_line: true`, add two items at 15% off, and call checkout | Shops that turn on per-line discounts, on any order with two or more discounted items |
+| fix | Call `applyRounding` after `mergeDiscounts` in the `per_line` branch | Round each line's price after its discount, not before. The rounding call in `checkout.ts` moves below the discount step. |
+
+Give `context`, `who`, and `fix` for every `valid` or `unsure` candidate. A candidate whose review
+already wrote one of them this way may repeat it.
 
 Do not introduce new findings or change candidate IDs. Related candidates may share evidence, but
 each needs its own entry so flow can account for all of them. Whether a valid issue is worth raising
@@ -288,5 +330,5 @@ including rejected candidates. Flow retains this report and filters `not valid` 
 rendering or counting findings. It reuses results only for the same code, reports, and context.
 
 ```json
-{"confirmation":"findings","checks":[{"id":"BUG-1","verdict":"not valid","evidence":"The route at path/to/router.ts:42 rejects the claimed input before the service is called."},{"id":"SEC-1","verdict":"valid","evidence":"...","kind":"defect","reach":"everyday","reach_why":"any member opening the project's settings","impact":"serious","impact_why":"members see another project's secrets","question":"rules","failure_scenario":"Any member who opens another project's settings sees its secrets.","title":"Members see other projects' secrets in settings"},{"id":"ROB-2","verdict":"valid","evidence":"...","kind":"defect","same_as":"SEC-1"},{"id":"IMP-1","verdict":"valid","evidence":"...","kind":"judgment","origin":"pre_existing"},{"id":"UX-1","verdict":"valid","evidence":"...","kind":"cleanup","already_raised":"@reviewer asked for inline account creation"},{"id":"ROB-5","verdict":"valid","evidence":"...","kind":"defect","not_worth_raising":"nobody realistically hits it: needs an input within one entry of the 4,096-character limit"},{"id":"BUG-3","verdict":"valid","evidence":"...","kind":"defect","raise_on_fix":"breaks_working: the renamed flag no longer reaches the existing export command"}]}
+{"confirmation":"findings","checks":[{"id":"BUG-1","verdict":"not valid","evidence":"The route at path/to/router.ts:42 rejects the claimed input before the service is called."},{"id":"SEC-1","verdict":"valid","evidence":"...","kind":"defect","reach":"everyday","reach_why":"any member opening the project's settings","impact":"serious","impact_why":"members see another project's secrets","question":"rules","failure_scenario":"Any member who opens another project's settings sees its secrets.","title":"Members see other projects' secrets in settings","context":"Each project keeps its own secrets, such as API keys, and only its members should see them.","who":"Every member of more than one project, whenever they open settings","fix":"Show a project's secrets only to its own members. The settings route needs the same project check the secrets route has."},{"id":"ROB-2","verdict":"valid","evidence":"...","kind":"defect","same_as":"SEC-1"},{"id":"IMP-1","verdict":"valid","evidence":"...","kind":"judgment","origin":"pre_existing"},{"id":"UX-1","verdict":"valid","evidence":"...","kind":"cleanup","already_raised":"@reviewer asked for inline account creation"},{"id":"ROB-5","verdict":"valid","evidence":"...","kind":"defect","not_worth_raising":"nobody realistically hits it: needs an input within one entry of the 4,096-character limit"},{"id":"BUG-3","verdict":"valid","evidence":"...","kind":"defect","raise_on_fix":"breaks_working: the renamed flag no longer reaches the existing export command"}]}
 ```

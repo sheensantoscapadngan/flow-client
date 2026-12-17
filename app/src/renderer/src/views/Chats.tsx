@@ -4,9 +4,10 @@
 // proposes it above the box ("Ready to build: …", Build this or Not yet), and Build this is always in the chat's
 // header; Start building makes the card as New change does and opens it in Build. The chat stays, saying what it is
 // building, for more talk.
-import { ChevronDown, ChevronRight, FolderGit2, Hammer, Plus } from 'lucide-react'
+import { ChevronDown, ChevronRight, FolderGit2, GitBranch, Hammer, Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { REPO_CHAT_EMPTY, repoLabel, sameBrief, turnProposal, type ChatBrief, type RepoChat } from '../../../shared/chats'
+import { REPO_CHAT_EMPTY, repoChipLabel, repoLabel, sameBrief, turnProposal, type ChatBrief, type ChatRepo, type RepoChat } from '../../../shared/chats'
+import { ChatBranchSheet } from '../components/ChatBranch'
 import { couldnt } from '../../../shared/errors'
 import { flow, timeAgo } from '../api'
 import { Chat, useChatSession } from '../components/Chat'
@@ -101,7 +102,7 @@ function Row({ c, active, onOpen }: { c: RepoChat; active: boolean; onOpen: () =
         <span className={cn('min-w-0 flex-1 truncate text-[13px] text-text', active && 'font-medium')} data-testid="repo-chat-title">{c.title}</span>
       </span>
       <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted">
-        <span className="min-w-0 truncate">{c.repos.map(repoLabel).join(', ')}</span>
+        <span className="min-w-0 truncate">{c.repos.map(repoChipLabel).join(', ')}</span>
         <span className="-ml-1 flex-none" title={c.updated ?? c.created ?? undefined}>· {timeAgo(c.updated ?? c.created) || 'new'}</span>
       </span>
       {building && (
@@ -134,6 +135,8 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   const proposal = [sameBrief(live, before ?? null) ? null : live, chat.proposal].find((p) => p && !aside.some((x) => sameBrief(x, p))) ?? null
   const [sheet, setSheet] = useState<{ brief: ChatBrief | null } | null>(null)
   const [addingRepo, setAddingRepo] = useState(false)
+  // The repository whose branch is being picked from its chip.
+  const [branchOf, setBranchOf] = useState<ChatRepo | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -183,10 +186,18 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
               title={`${chat.title} · double-click to rename`} data-testid="repo-chat-heading">{chat.title}</h2>
           )}
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {chat.repos.map((r) => (
-              <span key={repoLabel(r)} className="inline-flex h-5 max-w-[220px] min-w-0 items-center gap-1 rounded-full border border-border px-1.5 text-[11px] text-muted"
-                title={r.repo ?? r.github ?? undefined} data-testid="repo-chat-repo">
+            {chat.repos.map((r) => chat.branches && !chat.closed ? (
+              // The branch it reads is changed from here: the next answer reads the one picked (section 37).
+              <button key={repoLabel(r)} type="button" onClick={() => setBranchOf(r)} data-testid="repo-chat-repo" data-branch={r.branch ?? ''}
+                title={`${r.branch ? `Reading ${r.branch} of ${repoLabel(r)}, from Flow's own copy` : `Reading ${r.repo ?? repoLabel(r)} as it is checked out`}. Click to read another branch.`}
+                className="inline-flex h-5 max-w-[280px] min-w-0 cursor-pointer items-center gap-1 rounded-full border border-border px-1.5 text-[11px] text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
                 <FolderGit2 className="size-3 flex-none" aria-hidden /><span className="truncate">{repoLabel(r)}</span>
+                {r.branch && <><span className="flex-none" aria-hidden>·</span><GitBranch className="size-3 flex-none" aria-hidden /><span className="min-w-0 truncate text-text" data-testid="repo-chat-branch">{r.branch}</span></>}
+              </button>
+            ) : (
+              <span key={repoLabel(r)} className="inline-flex h-5 max-w-[280px] min-w-0 items-center gap-1 rounded-full border border-border px-1.5 text-[11px] text-muted"
+                title={r.repo ?? r.github ?? undefined} data-testid="repo-chat-repo" data-branch={r.branch ?? ''}>
+                <FolderGit2 className="size-3 flex-none" aria-hidden /><span className="truncate">{repoChipLabel(r)}</span>
               </span>
             ))}
             {!chat.closed && chat.repos.length < 3 && (
@@ -251,6 +262,9 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
       )}
       {addingRepo && (
         <AddChatRepo chat={chat} onClose={() => setAddingRepo(false)} onAdded={() => (setAddingRepo(false), refresh())} />
+      )}
+      {branchOf && (
+        <ChatBranchSheet chat={chat} repo={branchOf} onClose={() => setBranchOf(null)} onSaved={() => (setBranchOf(null), refresh())} />
       )}
       {deleting && (
         <Confirm title="Delete this chat?" action="Delete" busy={busy} onConfirm={() => void remove()} onCancel={() => setDeleting(false)} testid="repo-chat-delete-confirm">

@@ -262,8 +262,10 @@ export function toPosted(raw: unknown): AddressPosted {
   }
 }
 
-/** "Fix it" for Reviewers said: what the discussion is told, and no run resumed after (the person pushes with Post). */
+/** "Fix it" for Reviewers said: what the discussion is told, and no run resumed after (the person pushes with Post).
+ * On a finding: `note`, how the person wants it fixed, in their words; kept on the decision, and the fix follows it. */
 export interface FixOptions {
   message?: string
   noNext?: boolean
+  note?: string
 }

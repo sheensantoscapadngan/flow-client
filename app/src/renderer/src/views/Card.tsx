@@ -634,7 +634,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           onBehaviour={(id) => openView('evidence', id)}
           onShow={retest ? showIt : null} proving={proving.ids}
           deciding={s.findings?.open?.length || s.findings?.error || s.run?.loop?.ledger?.length
-            ? <RunGate s={s} kind="build" tab="findings"><Findings s={s} onDecide={decide} onFix={fix} focus={null} decideAbove={false} /></RunGate> : undefined}
+            ? <RunGate s={s} kind="build" tab="findings"><Findings s={s} onDecide={decide} onFix={(k, note) => fix(k, note ? { note } : undefined)} focus={null} decideAbove={false} /></RunGate> : undefined}
           footer={<RecordDecision task={name} session={sess} onRecorded={refresh} />}
           session={sess} onRecorded={refresh} />
       )}

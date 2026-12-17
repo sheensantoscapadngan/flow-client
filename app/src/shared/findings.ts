@@ -8,7 +8,7 @@
 import type { ChangeChoice } from './behaviour'
 import { displayText } from './display'
 import { LIKELIHOOD_LABEL, type ReviewView } from './review'
-import type { DiscussPoint, Finding, FindingScenario, OwnFinding, RoundFinding } from './types'
+import type { CarriedDecision, DiscussPoint, Finding, FindingScenario, OwnFinding, RoundFinding } from './types'
 
 export type RowState = 'open' | 'comment' | 'drop'
 
@@ -19,7 +19,7 @@ export interface FindingRow {
   title: string
   /** What goes wrong, in plain words. */
   what: string | null
-  /** Who it hits, and when. */
+  /** Who it hits, and how often, in plain words (the confirmation's `who`); an older finding's trigger. */
   who: string | null
   severity: string | null
   /** everyday, realistic, contrived; null when not judged. */
@@ -48,6 +48,11 @@ export interface FindingRow {
   round: number
   /** What its comment's draft is under (the finding's id, or the discussion point a later round's finding is kept as). */
   draftId: string | null
+  /** The person's own note on their decision (Add a note): how the comment should read, or why they dropped it. */
+  said: string | null
+  /** It restates a finding dropped in an earlier round: that drop stands for it, with its note or reason. Kept as
+   * decided; nothing to undo or note on it. */
+  carried: CarriedDecision | null
 }
 
 export interface FindingsModel {
@@ -178,28 +183,41 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
     else alone.push(c)
   }
   const rows: FindingRow[] = []
-  const foundRow = (f: Finding, state: RowState, note: string | null | undefined, round: number, draftId: string): FindingRow => {
+  const foundRow = (f: Finding, state: RowState, note: string | null | undefined, round: number, draftId: string, said?: string | null): FindingRow => {
     const ps = under.get(f.key) ?? []
     return {
       key: f.key, source: 'found', title: f.title, what: f.failure_scenario || f.consequence || f.problem || null,
-      who: f.trigger || f.likelihood_why || null, severity: f.severity ?? null, likelihood: f.likelihood ?? null,
+      who: f.who || f.trigger || f.likelihood_why || null, severity: f.severity ?? null, likelihood: f.likelihood ?? null,
       tidy: f.kind === 'cleanup', unsure: Boolean(f.unsure), clear: f.kind === 'defect' && !f.unsure,
       finding: f, scenarios: f.scenarios ?? [], points: ps, choice: null, point: null, state,
       comment: state === 'comment' ? comment(draftId, note, f.title) : null,
-      suggested: suggestComment(f, ps, f.title), round, draftId
+      suggested: suggestComment(f, ps, f.title), round, draftId, said: said?.trim() || null, carried: null
     }
   }
-  // One that restates an earlier round's finding (`same_as`) is not new: the earlier decision stands, so it is not shown.
-  for (const f of found.filter((x) => !x.same_as)) {
+  // One that restates an earlier round's finding (`same_as`) is not new: the earlier decision stands, so it is not shown
+  // to decide. One whose earlier finding was dropped, and is not a row of its own any more, shows in Dropped with the
+  // drop's note or reason (`carried`), so the reason is not lost with the words it was first found in.
+  const restated: FindingRow[] = []
+  const carriedDrop = (f: Finding, round: number, draftId: string) => {
+    if (f.carried?.decision === 'drop') restated.push({ ...foundRow(f, 'drop', null, round, draftId), carried: f.carried })
+  }
+  for (const f of found) {
+    if (f.same_as) {
+      carriedDrop(f, f.round ?? 1, f.id)
+      continue
+    }
     const d = v.decisions.get(f.key)
     const state: RowState = !d ? 'open' : d.decision === 'drop' ? 'drop' : 'comment'
-    rows.push(foundRow(f, state, d?.note, f.round ?? 1, f.id))
+    rows.push(foundRow(f, state, d?.note, f.round ?? 1, f.id, d?.said))
   }
   // A follow-up round's own findings: the round after the one that found them, each decided as any other.
   for (const rf of laterFindings(v.followup?.findings ?? [])) {
     const state: RowState = rf.decision === 'drop' ? 'drop' : rf.decision || rf.raised ? 'comment' : 'open'
-    rows.push(foundRow(roundAsFinding(rf), state, null, rf.round + 1, rf.point ?? rf.id))
+    rows.push(foundRow(roundAsFinding(rf), state, null, rf.round + 1, rf.point ?? rf.id, rf.said))
   }
+  const latest = Math.max(0, ...(v.followup?.findings ?? []).map((f) => f.round))
+  for (const rf of (v.followup?.findings ?? []).filter((f) => f.same_as && f.round === latest)) carriedDrop(roundAsFinding(rf), rf.round + 1, rf.point ?? rf.id)
+  rows.push(...restated.filter((r) => !rows.some((x) => x.key === r.finding?.same_as)))
   // A comment you raised on a walkthrough point that stands alone is that point's: the row shows it.
   const ownPoints = points.filter(isOwn)
   const aboutChoice = (p: DiscussPoint, c: ChangeChoice) => p.about === c.id || (typeof p.about === 'object' && p.about?.quote === c.title)
@@ -211,14 +229,15 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
       key: c.id, source: 'point', title: c.title, what: c.detail, who: null, severity: null, likelihood: null, tidy: false,
       unsure: false, clear: false, finding: null, scenarios: [], points: [], choice: c, point: p, state,
       comment: state === 'comment' ? comment(p?.id ?? c.id, p?.note, c.title) : null,
-      suggested: suggestComment(null, [c], [c.title, c.detail].filter(Boolean).join('. ')), round: 1, draftId: p?.id ?? null
+      suggested: suggestComment(null, [c], [c.title, c.detail].filter(Boolean).join('. ')), round: 1, draftId: p?.id ?? null,
+      said: null, carried: null
     })
   }
   const mine: FindingRow[] = ownPoints.filter((p) => !alone.some((c) => aboutChoice(p, c))).map((p) => ({
     key: `own:${p.id}`, source: 'own', title: p.summary || p.note || 'Your finding', what: p.summary && p.note !== p.summary ? p.note ?? null : null,
     who: null, severity: null, likelihood: null, tidy: false, unsure: false, clear: false, finding: null, scenarios: [], points: [],
     choice: null, point: p, state: 'comment', comment: comment(p.id ?? '', p.note, p.summary ?? ''), suggested: p.note ?? '',
-    round: ownRound(p, v), draftId: p.id ?? null
+    round: ownRound(p, v), draftId: p.id ?? null, said: null, carried: null
   }))
   // The newest round first (what is new is what you go through), then severity and likelihood within it.
   const newest = (a: FindingRow, b: FindingRow) => b.round - a.round
@@ -234,6 +253,16 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
     total: all.length
   }
   return { rows: [...yours, ...sorted].sort(newest), tidy, folded, tally }
+}
+
+/** What a row restating an earlier finding says of the drop that stands for it, with the person's note or the reason:
+ * "Dropped in round 1: The author already said it's intended." Your first review is round 1; a follow-up round's own
+ * finding was decided in the round after it. */
+export function carriedLine(c: CarriedDecision): string {
+  const m = /^round(\d+)$/.exec(c.source ?? '')
+  const round = m ? Number(m[1]) + 1 : 1
+  const words = sentence(upperFirst((c.said || c.reason || '').trim()))
+  return `Dropped in round ${round}${words ? `: ${words}` : ''}`
 }
 
 /** A follow-up round's findings the Findings tab lists: each one decided, and the latest round's not decided yet (an
@@ -339,6 +368,13 @@ export function ownFindingOf(text: string): OwnFinding {
 export function sameAsTitle(title: string, what: string | null | undefined): boolean {
   const norm = (t: string) => displayText(t).toLowerCase().replace(/:\s*intended\?$/, '').replace(/[\s.!?:;,]+$/, '').replace(/\s+/g, ' ').trim()
   return Boolean(what) && norm(what ?? '') === norm(title)
+}
+
+/** The steps to reach a finding, as its review wrote them, for its Details: only when Who it hits says something else
+ * (the confirmation's plain `who`). An older finding shows them as Who it hits. */
+export function stepsToReach(f: Pick<Finding, 'who' | 'trigger'> | null | undefined): string | null {
+  const steps = f?.trigger?.trim()
+  return steps && f?.who?.trim() && steps !== f.who.trim() ? steps : null
 }
 
 /** The other places a merged finding was found (its repeats', bin/flow fold_findings), each once and none where the

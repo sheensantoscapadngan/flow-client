@@ -8,7 +8,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, us
 import { chatKey, turnFiles } from '../../../shared/chat-files'
 import { ChatFilesContext, FileChips, type ChatFilesValue } from './ChatFiles'
 import { MediaViewer, type Zoomed } from './Media'
-import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, workSummary, type Attachment, type ChatTurn, type Note, type Step } from '../../../shared/chat'
+import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, turnShots, workSummary, type Attachment, type ChatTurn, type Note, type Step } from '../../../shared/chat'
 import { chatTimeline, dividerText, type ChatSessionName, type TimelineEntry, type TimelineMarks } from '../../../shared/timeline'
 import type { StreamLine } from '../../../shared/types'
 import { answerMessage } from '../../../shared/display'
@@ -24,6 +24,7 @@ import { Reasoning } from '../ai-elements/reasoning'
 import { Shimmer } from '../ai-elements/shimmer'
 import { Tool } from '../ai-elements/tool'
 import { fileUrl, flow, timeAgo } from '../api'
+import { drivesBrowser, paneAddress, watchTurn } from '../chat-browser'
 import { prepare } from '../attach'
 import { onComposerFiles } from '../composer'
 import { Button } from '../ui/button'
@@ -125,7 +126,13 @@ async function runTurn(s: Session, q: Queued) {
   // The person's words show at once; flow's turn_start for them is folded into this one.
   s.lines = [...s.lines, { type: 'user_message', text: q.text, at: new Date().toISOString(), attachments: q.files }]
   s.stopped = false
-  const r = await stream(s, (onLine) => flow().turn(s.task, s.session, q.text, q.files.map((f) => f.id), onLine))
+  // A card's chat may drive Flow's browser: the pane's page goes with the turn, and its browser steps open the pane's
+  // live tab (chat-browser.ts).
+  const r = await stream(s, (onLine) => {
+    const turn = watchTurn(s.task, s.session, onLine)
+    const at = drivesBrowser(s.session) ? paneAddress(s.task) : undefined
+    return flow().turn(s.task, s.session, q.text, q.files.map((f) => f.id), turn.onLine, at).finally(turn.end)
+  })
   if (s.stopped) {
     // Stopped on purpose: what was queued goes back to the box, to send again or change.
     s.stopped = false
@@ -685,6 +692,7 @@ const Turn = memo(function Turn({ t, task, links, onLink, last, onView, failure,
       {(showWork || answer.length > 0 || made.length > 0 || t.notes.length > 0 || failed || t.state === 'stopped') && (
         <Message from="assistant">
           {showWork && <Work t={t} work={work} live={running && last} />}
+          <BrowserShots t={t} />
           {answer.map((s) =>
             s.type === 'text' ? (
               <MessageContent key={s.id} data-testid="answer">
@@ -803,6 +811,7 @@ function Work({ t, work, live }: { t: ChatTurn; work: Step[]; live: boolean }) {
   const stopped = t.state === 'stopped'
   // A thought Claude kept to itself says nothing; the row's words already count the time.
   const shown = work.filter((s) => s.type !== 'reasoning' || s.streaming || s.text.trim())
+  const view = useContext(ChatFilesContext)?.view
   return (
     <Collapsible.Root open={open && shown.length > 0} onOpenChange={setOpen} className="group/work" data-testid="work">
       <Collapsible.Trigger disabled={!shown.length}
@@ -815,7 +824,7 @@ function Work({ t, work, live }: { t: ChatTurn; work: Step[]; live: boolean }) {
         <div className="mt-1 flex flex-col gap-0.5 border-l border-border pl-2.5">
           {shown.map((s) =>
             s.type === 'tool' ? (
-              <Tool key={s.id} call={s.call} />
+              <Tool key={s.id} call={s.call} onImage={view ? (src) => view({ src, caption: s.call.title }) : undefined} />
             ) : s.type === 'reasoning' ? (
               <Reasoning key={s.id} text={s.text} streaming={s.streaming} className="px-1.5" />
             ) : (
@@ -827,6 +836,25 @@ function Work({ t, work, live }: { t: ChatTurn; work: Step[]; live: boolean }) {
         </div>
       </Collapsible.Content>
     </Collapsible.Root>
+  )
+}
+
+/** The screenshots a turn's browser steps took (a card's chat driving Flow's browser), small, under its work: one click
+ * shows one large, ←/→ the others. */
+function BrowserShots({ t }: { t: ChatTurn }) {
+  const view = useContext(ChatFilesContext)?.view
+  const shots = useMemo(() => turnShots(t), [t])
+  if (!shots.length) return null
+  const items = shots.map((s) => ({ src: s.src, caption: s.title }))
+  return (
+    <div className="flex flex-wrap gap-1.5" data-testid="browser-shots">
+      {shots.slice(-3).map((s) => (
+        <button key={s.id} type="button" disabled={!view} onClick={() => view?.({ src: s.src, caption: s.title, items })} title={s.title}
+          className="h-20 w-32 cursor-zoom-in overflow-hidden rounded-lg border border-border bg-surface-2 disabled:cursor-default" data-testid="browser-shot">
+          <img src={s.src} alt={s.title} className="size-full object-cover object-top" draggable={false} />
+        </button>
+      ))}
+    </div>
   )
 }
 

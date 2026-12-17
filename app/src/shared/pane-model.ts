@@ -157,14 +157,30 @@ export const isFileUrl = (url: string): boolean => url.startsWith(`${FILES_SCHEM
 
 // ------------------------------------------------------------------------------------------------ tabs
 
-/** What a tab shows, for its icon: the app, a page's kind, a chat's file, or the web. */
-export type TabIcon = StackPageKind | 'file' | 'web'
+/** What a tab shows, for its icon: the app, a page's kind, a chat's file, the web, or Flow's browser live. */
+export type TabIcon = StackPageKind | 'file' | 'web' | 'live'
 
 /** One key per thing a tab can show, so asking for it again switches to it. */
 export function targetKey(t: PaneTarget): string {
+  if (t.kind === 'live') return 'live'
   if (t.kind === 'page') return `page:${t.id}`
   if (t.kind === 'file') return `file:${t.chat}\n${t.path.replace(/^\/+/, '')}`
   return `web:${fullAddress(t.url) || t.url}`
+}
+
+/** Where Flow's browser's live tab goes when a chat opens it: after the card's own tabs (its apps and the stack's
+ * pages), before what else was opened, so it sits beside the app it drives. */
+export function placeLive<T extends { kind: string }>(tabs: T[], live: T): T[] {
+  const at = tabs.findIndex((t) => t.kind !== 'app' && t.kind !== 'page')
+  const i = at < 0 ? tabs.length : at
+  return [...tabs.slice(0, i), live, ...tabs.slice(i)]
+}
+
+/** Who drives Flow's browser, as its tab says it: Flow (a chat's turn is using it), the person (they took over), or
+ * nobody now (the turn ended; the page stays, and the person can take over). */
+export function liveDriver(chatDriving: boolean, takenOver: boolean): 'flow' | 'you' | 'idle' {
+  if (takenOver) return 'you'
+  return chatDriving ? 'flow' : 'idle'
 }
 
 /** The tab shown after one closes: the one shown before it (latest first in `shown`), else the one before it in the

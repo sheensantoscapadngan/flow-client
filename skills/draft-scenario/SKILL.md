@@ -5,6 +5,10 @@ description: Turn a test case a person describes in plain words ("a name with an
 
 # Draft a test case from the person's words
 
+**Writing:** write everything a person reads by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). It covers short sentences with one fact each, the active voice, one word for one thing, and no code or ids in plain text.
+
+**Lines that stand alone:** the app shows the name and each check on their own, as evidence, to a reviewer who has not read the code. Write them by the rules' "Lines that stand alone": name the subject, say what happens in plain words, give numbers their unit and meaning ("The sync tries again within 10 seconds"), and use no formulas, test shorthand or code names.
+
 People think of cases to try while they build or review a change. They should not have to write a
 test plan to have one run: they say it in a line, you write it as a scenario the test pass can run,
 and they keep it with one click. The test pass then runs it with every later pass, beside the plan's

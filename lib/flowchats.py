@@ -7,7 +7,8 @@ service's status stamp sees every change), their transcripts in conversations/ch
 chat's. Ids are c1, c2, ... per card.
 
 A repository chat has no card: it lives in the work folder's .chats/<id>/ (chat.json, conversations/, logs/,
-attachments/), never in the private folder. Ids are rc-<8 hex digits>.
+attachments/, and read/ for the worktrees it reads chosen branches from), never in the private folder. Ids are
+rc-<8 hex digits>.
 
 Each chat has a folder of its own for the files its agent makes for the person to look at (a page, a demo, an image, a
 chart), outside every repository: a card's chats in the task folder's chat-files/<id>/ (the main chat's is
@@ -39,6 +40,8 @@ REPO_TURN_LOCK = ".lock-chat"
 # repository chat's .chats/<id>/files/.
 CARD_FILES = "chat-files"
 REPO_FILES = "files"
+# A repository chat's own detached worktrees, one per repository it reads at a chosen branch: .chats/<id>/read/<key>/.
+REPO_READ = "read"
 MAIN = "main"
 TITLE_MAX = 60
 CARD_ID = re.compile(r"^c[1-9][0-9]{0,5}$")
@@ -294,8 +297,16 @@ def repo_running(work, cid):
     return lock_pid(repo_folder(work, cid) / REPO_TURN_LOCK) is not None
 
 
+def repo_read_path(work, cid, entry):
+    """Where a repository chat keeps its own worktree of `entry` (one of its repositories) while it reads a branch of
+    it: .chats/<id>/read/<owner-name, or the checkout's folder name>."""
+    key = entry.get("github") or os.path.basename(str(entry.get("repo") or "").rstrip("/")) or entry.get("name") or "repo"
+    return repo_folder(work, cid) / REPO_READ / (re.sub(r"[^A-Za-z0-9._-]+", "-", key).strip("-.") or "repo")
+
+
 def repo_public(work, c):
-    repos = [{"name": r.get("name"), "repo": r.get("repo"), "github": r.get("github")}
+    # `branch`: the branch the chat reads of that repository, or null for its checkout as it is (section 38).
+    repos = [{"name": r.get("name"), "repo": r.get("repo"), "github": r.get("github"), "branch": r.get("branch")}
              for r in c.get("repos") or [] if isinstance(r, dict)]
     proposal = c.get("proposal") if isinstance(c.get("proposal"), dict) else None
     return {"id": c["id"], "title": c.get("title") or ", ".join(r["name"] or "" for r in repos) or "New chat",

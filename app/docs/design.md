@@ -144,6 +144,21 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
 - Pending fixes are made by one discuss turn ("make the decided changes"), and `flow discuss --done` runs
   the fixes check, the same path walk fixes take today. `flow finish` already refuses while a change is
   pending.
+- **How to fix it.** Fix it stays one click. **Say how** beside it opens the same one-line field Drop, Note and
+  Later use for their reason, labelled **How to fix it** ("Keep the old flag working, say"); Enter, or its **Fix
+  it**, starts the fix with the line, and an empty line is the plain Fix it. The line goes as `note` on
+  `POST /api/tasks/<t>/fix` (`flow decide KEY fix --reason`) and is kept on the point as `note` and `said`. While
+  the fix waits, the open finding shows it under **How you want it fixed** (status `findings.open[].fix_note`);
+  once made, the decided row on Decisions says it as its title, with what changed under it. Make the fixes (every
+  fix decided) takes no line: each fix keeps its own.
+- **The fix follows the person, not the review.** The discuss turn that makes the pending fixes (`flow discuss`
+  in a terminal too) is told each fix's line, and gets `decided-fixes.json` in the task folder: per fix being made,
+  the line (`user_note`), the finding's own thread both sides (its newest turns within 6,000 characters, with
+  `earlier_turns_left_out`, lib/flowdraft.py `thread_turns`, which comment drafting shares), and `newer`, which
+  of the two the person said last. Only the fixes being made, read from local files when the turn starts; a status
+  read gathers nothing. The discuss-change skill's "Fixes decided in the app": the line and what the thread settled
+  win over the finding's suggested fix, the newer word wins when they disagree, and a fix that cannot be made as
+  asked, or not safely, is said in the reply and left pending, never swapped for the suggested one.
 
 ## 3. The service (engine, grows out of flow home)
 
@@ -269,6 +284,27 @@ stay as they are, with the person's edits, and a redrafted one keeps its place. 
 changing still redrafts all. The top bar's Draft again is for a draft that did not finish (the Comments tab says so,
 with Draft again beside it), and posting waits for it.
 
+**Drafts carry what the person settled in conversation (2026-12-17).** A person often talks a finding through before
+or after deciding on it: in its own thread (the finding's Ask, `thread:<key>`) or in the card's chat. Drafting reads
+those turns, for the findings it drafts only (lib/flowdraft.py `comment_conversations`, handed to the triage-findings
+skill as `review-comments.conversations.json`, removed once the drafts are saved): each finding's thread, both sides in
+order, its newest turns within about 6,000 characters (it says how many older turns it left out), and the card chat's
+turns that name a drafted finding by its file, ID or title (three per finding, from any of the card's chats) plus the
+main chat's last three, within about 6,000 characters for the batch. The skill lets what was settled there (the real
+point, how serious it is, the agreed fix, a question instead of a claim) beat the finding's first wording, in the
+reviewer's own voice: never "as discussed", never a quote, never Claude or Flow. When a finding's thread gets a new
+turn after its draft was written, status marks the draft stale (`stale_reason: "conversation"`) and the card drafts it
+again with the rest of what is due. The drafts file keeps what each thread held at drafting (`threads`: its session
+and finished turns, read from the thread's small info file, so a status read stays cheap and starts nothing) and what
+Flow wrote for each draft (`drafted`, a hash of the body). A draft whose body differs from that (edited in the app, in
+the terminal editor, by a revision the person asked for, in the file, or written by the person) is never drafted again
+because a conversation went on; a changed decision, or `--redraft`, still redrafts it as before. Each stale draft has a
+`stale_key` (what it is stale against), so a draft that goes stale again after a redraft is drafted again by itself,
+and one whose redraft failed waits for Draft again. The Comments tab says why: "You said more about it since" on the
+draft, and "Only the drafts whose findings you said more about since." while it redrafts. The person's own note on a
+decision (Add a note, section 32) counts the same way: it reaches the drafting with the decision (`said`), the draft
+follows it, and a changed note makes only that draft due again, unless the person edited it.
+
 **Comments never wait for the test pass (2026-12-16).** Drafting, editing and posting the comments are text only, so
 they run beside a test pass or anything else running on the card: `flow comments` holds a lock of its own
 (`.lock-comments`), never the card's run lock, and the service refuses `draft-comments` and `post-comments` only while
@@ -389,7 +425,8 @@ Read this before trusting the shapes above. The engine track's report, 2026-12-1
   go to `state.fix_check_report` and the stream's `done` line. The app's end-session button says **Done**.
 - **Review status:** `triage.groups` is `[{name, keys}]` (judgment, defect, cleanup, unsure; defect adds
   `by_likelihood`), plus `started`, `undecided`; triage decisions carry `key`, `verdict`. `comments` is
-  `{drafts: [{n, ids, file, line, body, posted, url, link}], posted: [...], posted_keys, to_draft, pr_moved}`.
+  `{drafts: [{n, ids, file, line, body, posted, url, link, stale, stale_reason?, stale_key?}], posted: [...],
+  posted_keys, to_draft, pr_moved}` (`stale_reason` is `decision | conversation`; both only on a stale draft).
   `followup.rounds` is `[{n, at, from, to, needs}]`; points have `thread_url` (always null for now) and
   `link`; followup has `author_pushed`. `pages` is `[{name, href}]`. `findings` is `{open, folded, stale,
   error}`. Phase `ready_to_read` covers both "triage not started" and "nothing to post". Review stops:
@@ -448,6 +485,18 @@ app says "This Mac" it says "This computer", "Terminal" becomes "a terminal", an
 Done when `flow doctor --json` has no `fail` and no `warn` in the required areas (tools, install, docker,
 GitHub/Claude/Codex sign-ins); warnings elsewhere stay visible on the Machine screen but do not block.
 
+**Which Python runs flow** (2026-12-17). Flow runs on Python 3.8 or newer (bin/flow `MIN_PYTHON`). The app starts flow
+as `<python> <engine>/bin/flow`, so the script's first line does not choose the Python: the first `python3` on the login
+PATH would, and a version manager's older one there ran flow on a Python it does not run on. The app tries, in order,
+the shell's `python3`, `/usr/bin/python3` (on a Mac only with the Command Line Tools there, since before them it is
+Apple's installer stub), then `python3.14` down to `python3.8` on PATH, and runs flow with the first one new enough,
+kept until Check again (src/main/python.ts). Flow runs everything it starts with that same Python. With none new
+enough, nothing runs flow: the app's message says which Python it found and what flow needs, and This Mac's page and
+setup show it on the Python row ("Python 3.7.9 is too old. Flow needs Python 3.8 or newer."). bin/flow itself refuses an
+older Python in one line naming the one it found (`doctor --json` answers with that as its one failing check, so
+another machine's setup, which runs flow there by its first line, shows the same row), and doctor names the Python
+in use on the row ("Python 3.9.6 runs Flow.").
+
 ### Engine work
 
 - **S1 doctor items as data.** Each item gains a stable `id` (e.g. `tool.codex`, `signin.gh`, `git.identity`,
@@ -498,6 +547,14 @@ design language is the common shadcn/Tailwind one.
   fact each, the active voice, one word per thing from its glossary, and numbers and names as the screen shows them.
   A behaviour (a row of What it does) is one sentence saying who does what and what happens, never a "Screen v2,
   role:" label in front of a fragment or a message from the screen alone; the writing check flags both (2026-12-17).
+  **Every line a reviewer reads stands alone** (issue 46, the rules' "Lines that stand alone"): a behaviour, its
+  before and now, a test's name, its checks and what it saw make sense to someone who has read neither the code, the
+  plan nor the ticket. They name the subject, say what happens, explain a setting the first time, give numbers their
+  unit and meaning, and use no formulas or test shorthand ("now+1h", "6 ticks", "min(10s, interval)"). Every writer
+  of such lines points at the rule: walkthrough-doc, implement-plan's test report, plan-task, draft-record,
+  draft-scenario, link-behaviours, and the findings' writers. The writing check's `context` kind flags formulas,
+  test shorthand, "10s", a long time in seconds ("3600.0 s") and a plain-text line that is only "Nothing" or "No
+  output", so the writers' one revision pass fixes them; the walkthrough's Codex check reports such a line as wrong.
   A row's label (the record's `where`, or a short "<label>: " lead-in an older record has) shows as a small muted tag
   before the sentence, in What it does, its facets, the rows around it and Evidence (`shared/rowlabel.ts`).
 - **Motion:** 120–160ms ease-out on hover, expand and panel changes; skeletons, not "Loading…" text; no layout
@@ -1057,6 +1114,52 @@ running until the card finishes or the user stops it.
   once and cuts at 40. Contract: `logins: [{where, user, password, role?, made_by, note?}]`,
   `values: [{label, value, used_in?, note?}]`, both optional. Shots: docs/ux/test-logins-*.png.
 
+**A chat drives the browser.** A card's chats (its main chat and the others, section 37) can use the card's app when
+asked: "click through checkout and tell me what breaks", and the person watches it happen in the pane.
+- *Which browser.* The agent browser Flow already shows live in the pane (the service's headless Chrome, section 4),
+  through the Playwright MCP (`config.playwright_mcp`, pinned) on its debugging port (`--cdp-endpoint`), the one the
+  tests use. Never Electron's own debugging port, and never the person's Chrome: the pane, its sign-ins and the
+  person's own accounts stay out of reach. The service starts the agent browser for the turn when the app runs and
+  its code may run (`chat_browser_up`). With the browser set to Claude in Chrome (`browser_mode() ==
+  "chrome-extension"`, a terminal's choice) there is no shared agent browser, so the chat gets an isolated headless
+  one that nobody watches.
+- *Where it starts.* A turn sends the page the pane shows (`at` in the turn's body, the app's or a stack page's
+  address; `--pane-url` on the command), and the agent opens its own tab there. An address that is not the card's
+  own is dropped.
+- *The live tab.* At the chat's first browser step (a `mcp__browser__*` tool call in the stream,
+  `shared/pane-tabs.ts startsBrowserStep`), the pane opens **Flow's browser** as a tab of its own, after the card's
+  app and pages (`placeLive`), and shows it (`chat-browser.ts watchTurn`, `openInPane(task, {kind: 'live'})`). While
+  the turn uses it, the tab pulses, the toolbar says "Flow is using it" and a ring goes round the page; when the turn
+  ends the pane says "Flow finished. The page stays here; Take over to use it." and the toolbar just names the tab.
+  **Take over** / **Hand back** work as during a test (Shift+Esc). The tab closes like a page opened beside the app;
+  a test pass still takes the app's own tab ("Flow is trying it").
+- *Limits.* The MCP gets `--allowed-origins` with the card's own origins only (`app_origins`: the app, its API, the
+  running apps and web apps of a card across repositories, and the stack's pages; never its mocks), joined with `;`.
+  In the pinned 0.0.86 it routes every request of the browser's contexts, subresources included, and blocks the
+  rest. It is not a security boundary (redirects are not checked), and an app that needs an outside page (a CDN, an
+  identity provider outside the stack) cannot load it in this chat. Claude goes without `browser_run_code_unsafe`
+  (`CHAT_BROWSER_OFF`); Codex and Gemini cannot be denied one MCP tool, so they keep it.
+- *Signing in.* With test accounts only, named to the agent in this order: the logins saved for the change, the
+  `logins` of its test report, then the stack's login file or accounts (`chat_login_lines`). Never a password in the
+  prompt, and never the person's own accounts.
+- *Told when it changes.* What the chat may do in the app is told on its first turn and again only when that changed
+  (the app stopped or started, the code became runnable); when only the pane's page changed, one line says where it
+  is now. Kept with the chat (`browser` on a chat's record and on the main chat's state).
+- *No app running.* The chat has no browser and is told to say the app is not running and to offer **Try it** at the
+  top of the card.
+- *Code that may not run.* A review of a PR whose author Flow does not trust gets no browser until Run their code
+  (section 6); the chat says so. Repository chats (section 37) and threads never get one.
+- *In the chat.* Each step reads as what was done, by path on the app's own pages ("Opened /orders/42", "Clicked
+  Pay", "Filled in 2 fields", `shared/chat.ts browserWords`), the work row counts them ("took 5 steps in the
+  browser"), the live status says what it is doing ("Clicking Pay…"), and a screenshot a step returned shows small
+  under the work row (the last three), opening full size on a click.
+- *Other machines.* The turn runs on the card's machine with that machine's agent browser and the slot's own
+  addresses, and the pane reaches it through the same forward as during a test, so nothing is left out.
+- No new route: `at` is an optional field of the existing turn bodies, noted with API level 16 (raised for
+  /api/machine/testing); an older engine ignores it. Demo: `src/main/fixtures-chat-browser.ts`. Tests:
+  `tests/chats_test.py` (browser), `tests/unit/chat-browser.test.ts`, `tests/e2e/chat-browser.spec.mts`. Shots:
+  `docs/ux/chat-browser-driving-*.png`, `docs/ux/chat-browser-done-*.png`.
+
 **Other machines (section 13), designed now and built with machines.**
 - The main process resolves a card's URL through its machine's SSH connection. It forwards the slot's web and
   API ports to local ephemeral ports. Hostnames, cookies and the agent's view stay identical, and the user never
@@ -1327,7 +1430,23 @@ Whatever needs deciding belongs in Decisions (2026-12-13).
   the end, one fold, closed: **Everything the tests captured** (behaviour/Captured.tsx), with a small switch, Screens ·
   Videos · Timings · States · Words (and Sent, what it sends), only the kinds with something in them, each counted.
   Details by area is How it's built's. Each behaviour's own share of the captures also opens from its row. Review cards
-  show the same Evidence.
+  show the same Evidence. A timing or state from a test that did not pass, or that was staged (data, a trigger or a
+  clock set by hand to stand in for a real-world condition), never reads as a step that worked: its row keeps its
+  place with a badge (**Failed in testing**, **Waiting on your step**, **Skipped in testing**, or **Staged**), what the
+  test saw in place of what it shows meanwhile, and "Set up to stand in for …" naming the condition; Timings' lead
+  counts them, and its slowest step is one that worked. The record's row says the same in its words ("Re-check the
+  order: 0.0 s (failed in testing; set up to stand in for a server clock running behind the database)"), and the HTML
+  page's table of timed steps shows a scenario's result beside its name when it did not pass. The walkthrough-doc
+  skill writes the Feel part the same way, and its Codex check flags a row that hides it (`feel_outcomes` in bin/flow
+  marks the rows from the test report, so this holds whatever the writer did).
+  A timing is a behaviour only when a person or a caller waits for it (issue 46). How often a background job runs, or
+  how long it waits between runs, is a rule of the job, which the walkthrough states in words ("The sync runs once an
+  hour, not every 5 minutes"); a Feel row the walkthrough marks `background`, or a wait of 15 minutes or more, is not
+  in the record at all. An older record's row of that kind reads "Between sync runs lasts about 1 hour", never "takes
+  3600.0 s", and a state whose words are only "No output" reads "<place> shows nothing", with when if the state says
+  it ("Orders page shows nothing when it is empty"); `behaviourTitle`. An opened behaviour shows Before and Now only
+  when it has both: a side that says only "Nothing" is no side, so a new rule shows only Now, and a wait or state
+  shows what it shows under "Meanwhile it shows" or "It shows", never "Before: Nothing" (record.ts `shownBeforeNow`).
 
 No count is said twice: no summary line on Decisions or Evidence (the group headings count), a decided decision's
 quote shows only when it adds to the answer (`quoteAdds`), and a proof row shows one result. The words are the
@@ -1365,7 +1484,8 @@ everything about that behaviour, so the same fact is never said in a row, a rule
 - **What proves it**, right under its before and now (issue 29): its proof in place, as the Evidence tab shows it on
   the same behaviour's row (shared/evidence.ts `rowEvidence`): each test and what the person saw, with its name and
   result, what it saw, each of the test's checks with its own result, its recording and screenshots (opening the
-  shared viewer) and what it sent (components/record/InlineEvidence.tsx, reusing Evidence's `ProofItem`); then its
+  shared viewer) and what it sent (components/record/InlineEvidence.tsx, reusing Evidence's `ProofItem`; here it has
+  no Ask of its own and is no ask row, so a highlight in it asks like any passage, in its behaviour's thread); then its
   code checks, contracts and CI a line each, and the code that enforces its rules. "Open in Evidence" is the full
   view, one link away. With no proof in the record, the walkthrough's own scenarios stand in;
 - its state diagram and who-can-do-what table when those are folded into it;
@@ -1440,6 +1560,20 @@ Flow waits to write it again. A review card's walkthrough is kept up the same wa
 walkthrough is being written and nothing else runs, the Next panel shows the person's own next
 step with no note. It shows "Writing the walkthrough. Nothing needed from you." only when there is nothing else to do
 (autodoc.spec; the demo's FLOW_APP_DEMO_STALE).
+
+**A walkthrough that could not be written whole says why.** Each part is written by its own writer, and one part's
+failure is that part's alone (2026-12-17): a writer that stops, gives back nothing, or whose output flow cannot save
+fails only its part, and flow goes on collecting the others, cuts them to their budgets and checks them against the
+code; an output that did not land is removed, never left as a `.tmp` file, and `skill.json` records every part that
+was written, so a rerun writes only what is missing. Flow keeps what the build left unwritten in the parts' folder
+(`build.json`: why the whole build stopped, if it did, and each part it could not write with why; bin/flow
+`doc_outcome`), and the walkthrough's data carries it as `stopped` ({reason, parts}), with `missing` on each chapter
+it could not write. The app says it once, above the reading and How it's built: one plain line, "The walkthrough
+stopped: <reason>." or "One part of the walkthrough could not be written: chapter 2, <title>.", with **Rerun** (flow
+doc, which writes what is missing; none on a done card), and a missing chapter under Details by area says its own
+reason in place of flow's placeholder ("This chapter could not be written. Flow could not save it: …"). The log path
+flow's reason ends with is for a terminal and stays off the page (Stopped.tsx, shared/behaviour.ts `stoppedLine`,
+doc-stopped.spec; the demo's FLOW_APP_DEMO_DOC_STOPPED).
 
 **A review keeps up with its PR by itself.** The person opens Flow and gets to work straight away, without
 triggering jobs by hand. When the author of a PR you are
@@ -1710,7 +1844,12 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   (components/YourStep.tsx, shared/step.ts): per scenario, what Flow did and saw (with its screenshots), what is left
   for you (the pass's `note`), **Start at /path in the browser** (the scenario's `start`; else the page its words send
   you to, "sign up at /admin/signup", "open", "go to", "start at", "visit"; never one named only as where something
-  ended, "landed on /admin/setup"; opens in the pane), and the checks still open. **Do the step** (Next panel, act `step`, on a change and a
+  ended, "landed on /admin/setup"; opens in the pane), and the checks still open. Start at is one line however long
+  the path (2026-12-17): **Start at** and the path, cut in the middle with an ellipsis when it does not fit, keeping its
+  start and its last part with the query (shared/step.ts `pathEnds`, at most 36 characters kept whole at the end), the
+  whole path in its title and accessible name, and a small copy button for the path (the Test logins one); it never
+  wraps into columns, in a narrow window too. Views: docs/ux/your-step-start-long-*.png (a review step starting at a
+  long invented path). **Do the step** (Next panel, act `step`, on a change and a
   review) opens Evidence, scrolls the panel into view and marks it, and opens the pane at the step's page when the pane
   is closed; with the pane already open it still visibly lands on the step. Ways to finish, one click each: **It
   worked** / **It didn't** with an optional line of what you saw (`flow test --mark ID pass|fail [--saw TEXT]`,
@@ -1806,6 +1945,42 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   **Remember this for the repository** keeps it (`flow test --remember <id>`, `POST /api/tasks/<id>/scenarios/<id>/remember`,
   API level 13), the files it replaced kept in `profile-before/`. Demo: `FLOW_APP_DEMO_STEP` (fixtures-step.ts
   `SETUPS`). Views: docs/ux/your-step-setup-{plan,tested}-*.png (your-step-setup.spec.mts).
+- **Flow sets up a blocked test by itself first** (2026-12-17, after a test that needed a protocol client to poll a
+  server was handed over as "a device only you have", when the stock client Flow tried only lacked a check of the
+  server's signed replies, and after people had to press Let Flow set it up and say go ahead on every blocked test).
+  The test pass (skills/implement-plan, test mode) now builds what it lacks before it calls a scenario blocked: another
+  client or library, a short script of its own, a stand-in for the outside service, seed data, a container, all within
+  the card's own scope. A scenario it still hands over says honestly what was missing ("Flow has no client that …"), and
+  `buildable` says whether that is something Flow can build (`true`) or only the person can do (`false`: their device
+  or key, a real account only they hold, a phone code, a judgement). The app takes the note's own reason for a
+  `buildable` one, never "a code from your phone", "a security key or device only you have" or "only you can judge"
+  (shared/step.ts `blockerOf`). After a pass that leaves tests waiting, Flow starts Let Flow set it up by itself, in the
+  background (bin/flow `set_up_later`, `flow test --set-up-blocked`, `flow thread step:<id> --turn --auto`,
+  `step_auto`), for each one that is `buildable` (an older pass's note that names only what the person has is not):
+  its plan as any planning turn makes it, told that Flow goes ahead alone only when it can be done here and needs
+  nothing from the person; when the plan says feasible `yes` with nothing under `needs` (lib/flowunblock.py `auto_go`),
+  Flow waits for the card to be free and sets it up and tests it again with no go ahead, under every limit of a go
+  ahead (this card only, `flow-unblock-<card>` names and the `flow.unblock` label, so Done still removes what it
+  started). Partly, no, or anything it needs from the person (their account, device or key, a secret, money, a call
+  only they should make) stays a plan that waits for their go ahead. Bounded: one attempt per test per pass (counted
+  against the last full pass, so neither its own rerun nor Try again starts another), at most four tests a pass, one at
+  a time, 45 minutes each; never on someone else's PR whose code Flow does not run, never from a status read, and not
+  when the person is at the terminal (`flow test` asks them at once). The attempt is kept in `unblock/<id>/auto.json`
+  and shown on the scenario in status as `self_setup` {state: queued | planning | setting-up | testing | waiting | done
+  | failed | stopped, summary, why, went_ahead, at} (one whose process is gone reads failed); the scenario carries
+  `buildable` too. Its turns in the test's chat are Flow's own (no words of the person's), their `step_setup` lines and
+  results marked `auto` ("Flow couldn't finish this test in its pass, so it is working out how to set it up by
+  itself…", "Flow's plan needs nothing from you, so it is going ahead by itself: …"). Your step shows it in one line
+  above the other ways (`SelfSetupRow`, shared/unblock.ts `selfSetupLine`): "Flow is setting this up by itself: a
+  stand-in inbox…", with **Stop** while it works (the thread's stop: the setup and its rerun stop, the step stays the
+  person's, and Flow won't try again until its next pass); "Flow set this up by itself (…) and tested it again. It
+  still needs you."; "Flow worked out a plan to set this up, but it needs … from you. Open its chat to go ahead.";
+  "Flow tried to set this up by itself and couldn't: …". Let Flow set it up reads **Open its chat** once the chat has
+  anything in it, and Or check it yourself stays. A setup that passes leaves Your step, its result on Evidence as any
+  rerun's. Off with `"auto_setup": false` (config.defaults.json, on by default), in Settings under **Testing** ("Set up
+  a blocked test by itself"), kept in each machine's machine.json (GET/POST `/api/machine/testing` {auto_setup}).
+  Demo: `FLOW_APP_DEMO_AUTOSETUP` with `FLOW_APP_DEMO_STEP` (fixtures.ts `autoSetup`). Views:
+  docs/ux/your-step-auto-{working,stopped,stopped-narrow,settings}-*.png (your-step-auto.spec.mts).
 - **Every piece of proof shows somewhere.** Proof of a facet only (what you saw of a route, a check of a rule
   underneath) shows By behaviour under the behaviour the facet belongs to, named by the facet, or in a group of its own
   when no behaviour counts it (`facetEvidence` in shared/record.ts).
@@ -1971,6 +2146,22 @@ as cryptic.
   - The words come from the test pass, once per test: the report's `seen` and `why` (skills/implement-plan), carried
     by the record as `saw_plain` and `why`.
   - Without them, the test's own expected outcome and checks are used, when they read as words.
+- **What a test saw leads in plain words, passing or not** (issue 46). The report's `seen` leads every test row, and
+  its `actual` goes behind Details; shorthand in `actual` ("2 fetches over 6 ticks, next run now+1h") is treated like
+  code, so the test's plain-worded checks stand in for it when there is no `seen` (`seenWords`).
+  - A test pass from before the writing rules' "Lines that stand alone" often wrote only shorthand. After a test pass,
+    and after `flow doc` rebuilds the walkthrough (the moment an older card's words are brought up to date), Flow
+    starts `flow record --plain` in the background, and only when a test with no `seen` wrote shorthand the writing
+    check flags. One cheap read-only pass (skills/plain-words, on the `check-decision` model setting) says what each
+    of up to 20 such tests saw in one plain sentence. Each answer is kept in the task folder's plain-seen.json per
+    the test as it was reported, so it is never asked twice and a rerun asks again; an answer that is still
+    shorthand is dropped. The record carries it as `saw_plain`, and the test's own words stay under Details, as
+    "As written" keeps the walkthrough's under the headline. A status read only reads the file; a pass that fails
+    leaves the test's words as they were (lib/flowplain.py).
+  - The walkthrough's own rows of an older card are brought up the same way: the skill's new rule marks the parts it
+    is about out of date, and Update writes them again, with the writing check's `context` flags in its one revision.
+    No separate rewrite of behaviour rows: a row's words are its identity in the record (matching, lineage, read
+    marks), and a second copy beside them would be said twice.
 - **A state is named by where it is and what it shows.** "Results page: Heading, search box, empty list, Back link",
   never "Results page: the empty state" or "the other state" (record.ts `behaviourTitle`, on Behaviour too).
 - Views: docs/ux/evidence-also-shown-by-*.png, docs/ux/evidence-failed-row-*.png.
@@ -2902,6 +3093,29 @@ clear of its text: Who it hits; Failing tests, each a small card with
 its name and what it Expected and Got, two lines each until More; Why (Flow's reading, three lines until More); The
 fix, its code as code. The file:line, the raw scenario lines and the confirmation are behind Details.
 
+**A finding reads on its own (2026-12-17).** Flow's point is that someone with little context can read a card and
+understand the change well enough to approve it. Findings assumed the context instead: a title that named the
+mechanism, a body in the code's own terms, a reproduction recipe under Who it hits, and a fix in internal names, so the
+person asked the chat to "simplify" nearly every one. The confirmation already reads every finding against the code
+with a model, so it now has the last word on the words too (skills/confirm-findings, "Words a person reads"), at no
+extra call: the `title` says the consequence for a user or an operator; `context` is one plain sentence on what this
+part of the product does; `failure_scenario` says what goes wrong; `who` says who it hits and how often, never the steps
+(those stay the review's `trigger`); `fix` is what to change in one plain sentence, naming code only after it. A setting
+or term is explained the first time, no formulas or internal names, short beats long. bin/flow `reader_fields` puts
+them on the finding (the review's own fix stays as `review_fix`, in findings.md for whoever makes the fix), the writing
+pass tidies `context` and `who` with the rest (`FINDING_WORDING`), and the status gives `context` and `who` with each
+finding (`compact_finding`). The reviews' output format (shared/review-common.md) and skills/explain-failure (a failing
+test's write-up, which gives `context` and a plain `who` too) follow the same rules. Opened, a row reads the context,
+then what goes wrong, in one paragraph; Who it hits shows `who` (an older finding's trigger or likelihood when it has
+none); the steps to reach it sit under Details ("To reach it: …", `stepsToReach`) when Who it hits says something else.
+A build card's finding shows the context before What goes wrong, and Who it hits. Findings already on a card keep their
+words: a confirmation made before has none of these fields, the confirmation cache is keyed by the candidates and the
+code, not the skill's text, and a status read never asks a model. The chats about one thing (a finding's Ask, a
+walkthrough item, a record entry, a passage, a reviewer's comment) and a review's chats answer that way by default
+(bin/flow `PLAIN_BY_DEFAULT`), so the person never has to ask for it simpler; "Can you explain it simply?" still says it
+again with an example. The demo's findings are in these words (app/src/main/fixtures-words.ts lays them over the status
+snapshots, which keep an earlier Flow's words).
+
 **A failing test no finding explains reads like a finding (2026-12-17).** A case the reviewer added that fails used
 to read "H3 <its name> fails end to end", and opened to one long "expected X, but Y": no fix, no one it hits, nothing to
 act on. After each test pass with failures (and a step marked failed), Flow runs `flow findings --explain-tests` in the
@@ -2944,6 +3158,38 @@ is no Apply. "Comment on all N clear defects" is one explicit click, then "Comme
 the person looks, at the top of the tab and in the Next panel: "Your review so far: 3 comments · 2 dropped · 6 to go".
 A row of the walkthrough's own, or yours, is kept as decided (the Comments tab holds a draft back).
 
+**A note with the decision (2026-12-17).** A reviewer often knows how the comment should read ("keep it as a
+question", "mention the retry setting too", "only a nit, say so"), or why they drop one ("the author already said
+it's intended"). The click stays one click: Comment on it and Drop it take effect at once, the row moves to its fold
+and the next one opens and takes the keyboard, as before. A line then sits at the top of Needs you: "Commented on
+<title>" (or "Dropped <title>") with a box, "Add a note: how the comment should read (optional)" or "Add a note: why
+you dropped it (optional)". Nothing waits for it: Enter keeps the note, Escape or × closes the line, and the next
+decision replaces it. The note shows on the decided row, under its title, as "Your note: …" with Edit and Clear
+(Edit opens the same box in place; Enter keeps, Escape leaves it as it was; an empty one clears it). A decided row
+without one has Add a note when opened. "Comment on all N clear defects" asks for none; each row takes one in its
+fold. A posted comment's note shows but cannot change. Only Flow's findings take a note: yours are your own words
+already. The engine keeps it on the decision as `said` (`flow decide KEY comment|drop|ask --said "…"`, and the app's
+`POST …/decisions` with `said`, alone or in a batch); given without words for the comment it changes only the note,
+and the decision, its words and when it was made stay as they were (bin/flow `note_only`). New words for the comment
+keep it; Undo takes it with the decision. A follow-up round's finding keeps it on its discussion point. The status
+gives it with each decision (`triage.decisions[].said`, `followup.findings[].said`), and `triage.notes: true` says the
+engine keeps notes: an older Flow on another machine does not send it, and the app then shows no Add a note.
+
+**The draft follows the note.** Drafting reads each decision's `said` with the decision (the skill's comment-drafts
+rules): an instruction the draft must follow, over the finding's first wording, in the reviewer's own voice, never
+quoted, never naming a note or Flow. A changed note counts with the conversations about the finding
+(`thread_prints`), not as a changed decision (`decision_print` leaves it out): the draft Flow wrote is due again
+(`stale_reason: "conversation"`, "You said more about it since") and only it is redrafted; one the person edited stays
+as they wrote it.
+
+**A drop's reason carries over.** The settled findings keep a drop's note and its recorded reason (not the app's own
+"dropped in the app"), so a later finding that restates it (`same_as`) carries the drop: the status gives it as
+`carried` {decision, source, said, reason}. Such a row shows in Dropped, with no Undo and no note of its own, under
+its title: "Dropped in round 1: The author already said it's intended." It is left out when the finding it restates
+is still a row of its own, and a carried comment is still not shown. In the terminal, `flow triage` folds it in
+findings.md ("dropped in an earlier round: …") instead of asking again; the triage-findings skill records the note
+as `said` when the person gives one, and keeps it when it carries a decision over from an earlier round.
+
 **What needs you, apart from what is decided (2026-12-16).** One long list of decided and undecided rows was too much
 to go through, so the tab is in parts (shared/findings.ts `findingSections`): **Needs you · N**, the rows not decided
 yet in their order, always open and first; then **Your comments · N**, **Dropped · N** and **Tidy-ups · N · M to go**,
@@ -2958,7 +3204,8 @@ Comments tab", the link opening that tab once the card has it (or "Only the tidy
 or a test failed after your review went up, each part (Needs you, Your comments, Dropped, Tidy-ups) is grouped by
 round, newest first ("Round 2 · 1 new", then "Round 1 · 3"); a review with one round has no groups. The rows are the
 same rows whatever their round, and the tab can be decided on at once after posting: there is no waiting for the
-author. A finding with `same_as` is not shown (the earlier decision stands). Section 31 has the engine side.
+author. A finding with `same_as` is not shown to decide (the earlier decision stands); one restating a drop shows in
+Dropped with the drop's note or reason (above). Section 31 has the engine side.
 
 **Next panel: one action, one path.** "6 findings to go through" with Go through findings, which opens the tab at the
 first one not decided (Start triage only ever switched tabs; the one-at-a-time judgment mode it led to is gone, as the
@@ -2985,11 +3232,14 @@ GitHub is "On GitHub".
 
 Code: `shared/findings.ts`, `components/record/Findings.tsx`, `views/ReviewCard.tsx`, `shared/stages.ts`
 (`reviewStageView`), `components/PrDetails.tsx`; engine `bin/flow` (`attach_scenarios`, `review_findings`, `own_item`,
-`TRIAGE_UNDO`, `explain_failures`, `match_earlier`, `remember_settled`), lib/flowexplain.py, skills/explain-failure,
-skills/same-finding, lib/flowapi.py. Tests: `tests/unit_test.py` (attach_scenarios), `tests/explain_test.py` (failing
-tests explained, later findings matched), `tests/run.py screen_comment_test`
-and `review_actions_test`, `app/tests/unit/findings.test.ts`, `app/tests/e2e/review.spec.mts` and `browser.spec.mts`
-(r3-findings-before/after-*.png).
+`TRIAGE_UNDO`, `explain_failures`, `match_earlier`, `remember_settled`, `note_only`, `carried_from`),
+lib/flowexplain.py, skills/explain-failure, skills/same-finding, lib/flowapi.py. Tests: `tests/unit_test.py`
+(attach_scenarios), `tests/explain_test.py` (failing tests explained, later findings matched, a drop's note carried),
+`tests/run.py screen_comment_test`, `review_actions_test` and `comments_note_test`,
+`app/tests/unit/findings.test.ts`, `app/tests/e2e/review.spec.mts`, `browser.spec.mts`
+(r3-findings-before/after-*.png), `findings-note.spec.mts` (docs/ux/findings-note-*.png) and `findings-plain.spec.mts`
+(docs/ux/findings-plain-*.png); `tests/unit_test.py reader_words_test` (the words a person reads, the rules in the
+skills and the chats' prompts).
 
 ## 33. Models per role: which AI runs what
 
@@ -3094,7 +3344,9 @@ Not every team weighs every review lane the same: a hackathon project may not ca
 review is tunable, and since it is the same configuration everywhere, it lives in Settings.
 
 **Settings** is a page of its own at the foot of the sidebar, under Machines (⌘, opens it, as in any Mac app; ⌘K
-lists it). It holds what is the same on every machine: Models (section 33) and Review lanes. Its line says so: "The
+lists it). It holds what is the same on every machine: Models (section 33), Review lanes and Testing (whether Flow sets
+up a blocked test by itself, section 19; given to a newly answering machine only when turned off, and skipped by a
+Flow too old to have it). Its line says so: "The
 same on every machine. Changes save at once and apply to This Mac and mini." Each change saves on This Mac and then
 goes to each other linked machine that answers (Models as the whole setting, `wholeModels`; lanes as `{"replace":
 stored}`); a machine that didn't take it is one line with Try again. A machine that answers for the first time in a
@@ -3251,7 +3503,9 @@ the turn's failure. The title comes from the first message (status `chats`), and
 double-click the chip, or ⋯ › Rename. × closes a chat; closed ones wait under **Closed (n)**, and a click there
 reopens it. The chat you were on is remembered per card (`flow.chat.<card>` in localStorage, read and written inside
 try/catch); something sent to the change's chat from elsewhere (Walk me through it, a step) goes to Main. An engine
-without chats gives the status no `chats`, and the row is not shown.
+without chats gives the status no `chats`, and the row is not shown. A card's chats, Main and the others, can use the
+card's running app in Flow's browser when asked, shown live in the card's pane (section 16, "A chat drives the
+browser"); a repository chat has no app and no browser.
 
 **Chat, beside Build and Review.** The sidebar reads Build, Review, Chat: the boards keep ⌘1 and ⌘2 as they always
 had, and ⌘3 opens Chat, so the shortcuts read top to bottom. The page lists the chats on the left (title,
@@ -3269,6 +3523,26 @@ shows New change's own progress page (the clone, the branch, the first planning 
 its chat. Back in Chat, the chat says "Building: <title>", which opens the card; it stays open for more talk and can
 start more than one card. A proposal already in the transcript when the chat opens is the chat's to say (answered
 since, or built), so a built idea is not offered again.
+
+**Another branch.** Beside each repository in New chat (and in Add a repository) is a branch picker. Left alone it
+reads the checkout as it is, and says so: the branch the checkout is on, tagged "default" or "checked out". Its list
+(`GET /api/chats/branches`) has the checkout's own branches and origin's, the default first, then the most recently
+committed, each with where it is ("on GitHub", "on this Mac only", "here and on GitHub") and when it last changed;
+typing narrows it, arrows and Enter pick, and a branch name nobody listed is offered as "Read <name>" (the engine
+checks it is there, and the dialog says why when it is not). The list box is wider than the field and opens to its
+left, so names fit at the window's narrowest. In the chat's header a repository read at a picked branch shows as
+`owner/name · branch`; a click on any repository chip opens **Branch to read** (the same picker, ⌘↵ saves), and the
+next answer reads the branch picked (picking the branch the checkout is on goes back to the checkout). The chat list
+names it the same way. **Build this** then starts from that branch: the base picker has it chosen, a line under it
+says "This chat read <branch>, so the change starts from it and its pull request goes into it. Pick <default> to
+start from the default branch instead.", the brief says which branch it builds on, and every other repository of the
+chat starts from the branch it read of it. An engine without the route (404) shows no picker, and its chips are plain
+labels (`RepoChat.branches` is false when the chat's repositories carry no `branch`). Code:
+`components/ChatBranch.tsx` (the picker, its list, the dialog), `shared/chats.ts` (`toChatBranches`,
+`branchChoices`, `chatBranchPick`, `repoChipLabel`), `RepoList`'s `side` and `Picker`'s `listClassName`. Tests:
+`app/tests/unit/chat-branch.test.ts`, `app/tests/e2e/chat-branch.spec.mts`. Shots: `docs/ux/chats-branch-new-*.png`
+(the picker open in New chat), `chats-branch-chip-*.png` (the header chip), `chats-branch-sheet-*.png` (Branch to
+read) and `chats-branch-build-*.png` (Build this starting from it).
 
 **Close and delete.** ⋯ › Close puts a chat under Closed, where it reads as it was with **Reopen** in its header.
 ⋯ › Delete asks first in the app's own dialog and removes it for good; the cards it started stay in Build. ⌘K lists
@@ -3388,12 +3662,39 @@ is drafted on demand) makes the card exactly as New change does (`create_card`, 
 and the title), and the card's first planning turn is told the chat's transcript: the card keeps a copy,
 `from-chat.md`, and planning starts from it. The chat then lists the card, and can start more over time.
 
+**Reading a branch.** A repository chat reads each repository's checkout as it is, unless the person picks a branch
+of it. Each of the chat's `repos` in chat.json is `{name, repo, github, branch, read?}`: `branch` is the branch it
+reads (null: the checkout as it is), checked when it is picked (on this machine or on origin, after a fetch of that
+branch; for a repository not cloned yet, on GitHub with `git ls-remote`, accepted when that cannot tell). `read`
+`{branch, ref, commit, path}` is what the last turn read, Flow's own. Before each turn (`repo_chat_reads`), each
+picked branch is fetched from origin and its newest commit checked out, detached, in a worktree of the chat's own,
+`.chats/<id>/read/<owner-name>` (lib/flowbranches.py: origin's commit, or the local branch when it holds origin's or
+origin has none). The same path is moved to a new branch with a forced detached checkout, and removed (with its entry
+in the repository, never a prune) when the chat goes back to the checkout or is deleted. The person's checkout, its
+branch, its uncommitted changes, and the repository's other worktrees never change; the only other change is the
+fetch, which moves remote-tracking branches as any fetch does. The opening names each repository's branch, commit and
+worktree, and says to read there rather than in the checkout; every later turn starts "(This turn reads <repo> at
+branch <b>, commit <sha>, in <path>.)", and the first turn after a change of branch says which changed (`switched`,
+as `added` for a repository added). A chat whose repositories are all read at a picked branch runs in its own folder
+(its session's folder must stay put while branches change). The stream has a `read_branch` line per branch (not kept
+in the transcript). The draft-build pass gets each repository's `branch` and says in the notes which branch the
+change builds on; `flow repo-chat --build` without `--base` starts from the first repository's branch, and each other
+repository's card worktree starts from the branch the chat read of it. A branch gone from origin and from the checkout
+fails the turn, saying to pick another.
+
 **API.** Card chats, under `/api/tasks/<task>`: `GET /chats` (oldest first), `POST /chats {title?}` (201),
-`GET /chats/<id>` ({chat, lines}), `POST /chats/<id>/turn {message, attachments?}` (a stream like the discussion's,
-409 while the chat or, for one that may edit, another editing turn runs), `/stop`, `/rename {title}`, `/close`,
-`/reopen`, and `/done` (the check of the edits). `POST /record/draft` takes `"session": "chat:<id>"`, and `flow status
+`GET /chats/<id>` ({chat, lines}), `POST /chats/<id>/turn {message, attachments?, at?}` (a stream like the
+discussion's, 409 while the chat or, for one that may edit, another editing turn runs; `at` is the page the card's pane
+shows, where a turn that uses the app starts, section 16, and the main chat's turn takes it too), `/stop`, `/rename
+{title}`, `/close`, `/reopen`, and `/done` (the check of the edits). `POST /record/draft` takes `"session": "chat:<id>"`, and `flow status
 --json` carries `chats`. Repository chats: `GET /api/chats` (most recently active first), `POST /api/chats {repos:
-[{repo}|{github}], title?}` (1 to 3, 201), `GET /api/chats/<id>`, `POST /api/chats/<id>/turn`, `/stop`,
+[{repo, branch?}|{github, branch?}], title?}` (1 to 3, 201; a branch that is nowhere is 400), `POST
+/api/chats/<id>/repos {repos}` (the same shape), `POST /api/chats/<id>/branch {repo|github, branch}` (the branch the
+chat reads of one of its repositories from its next turn on; null: the checkout), `GET /api/chats/branches?repo=&q=`
+(`{repo, default_branch, checked_out, branches: [{name, committed_at, default, local, remote}], via, error}`: a
+checkout's own branches and origin's, origin fetched first when the checkout last fetched over ten minutes ago; a
+repository not here lists GitHub's; an older engine answers 404, and the app shows no branch picker),
+`GET /api/chats/<id>`, `POST /api/chats/<id>/turn`, `/stop`,
 `/attachments`, `/brief`, `/proposal/dismiss`, `/build {title, notes, base?}` (the stream of POST /api/cards; at
 card_ready the chat lists the card and its proposal clears), `/rename`, `/close`, `/reopen`, and `DELETE
 /api/chats/<id>` (409 while a turn runs). `POST /api/cards` takes `title` and `from_chat` (a repository chat's id)
@@ -3402,10 +3703,13 @@ repo-chat`, so another machine's service answers the same. The routes' level is 
 
 **From a terminal.** `flow chat` in the card's worktree: `--list`, `--new [--title]`, `<id> --turn --message ...`,
 `--rename`, `--close`, `--reopen`, `--done`. `flow repo-chat`: `--list`, `--new --repo PATH | --github OWNER/NAME`,
-`<id> --turn --message ...`, `--brief`, `--dismiss`, `--build` (through this machine's flow home), `--rename`,
+each optionally followed by `--branch BRANCH`, `<id> --add ...` (the same), `<id> --read --repo PATH [--branch
+BRANCH]`, `<id> --turn --message ...`, `--brief`, `--dismiss`, `--build` (through this machine's flow home), `--rename`,
 `--close`, `--reopen`, `--delete`.
 
 Code: `lib/flowchats.py` (the files), `bin/flow` (`cmd_chat`, `chat_powers`, `chat_turn`, `chat_done`, `RepoChat`,
-`cmd_repo_chat`, `repo_chat_draft`, `plan_started_from`), `lib/flowapi.py` (`card_chats_route`, `repo_chats_route`,
-`repo_chat_build`, `create_card`'s `title` and `from_chat`), `lib/flowdraft.py` (`chat:<id>`), `lib/flowdone.py`
-(the scratch step), `skills/draft-build`. Tests: `tests/chats_test.py`.
+`cmd_repo_chat`, `repo_chat_draft`, `plan_started_from`, `repo_chat_reads`, `repo_chat_read`), `lib/flowapi.py`
+(`card_chats_route`, `repo_chats_route`, `chat_branches`, `repo_chat_build`, `create_card`'s `title` and
+`from_chat`), `lib/flowbranches.py` (the branch list, a branch's commit, the worktree), `lib/flowdraft.py`
+(`chat:<id>`), `lib/flowdone.py` (the scratch step), `skills/draft-build`. Tests: `tests/chats_test.py`,
+`tests/repo_chat_branch_test.py`.

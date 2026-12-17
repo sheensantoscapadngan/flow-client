@@ -56,9 +56,29 @@ async function openCard(board: 'build' | 'review', title: string) {
   await expect(page.getByTestId('head-row')).toBeVisible()
 }
 
+// The review's step starts at a long path (fixtures-step.ts), cut to one line on the card.
+const LONG = '/acme/reports/average/monthly/breakdown?month=2026-03&team=shop&compare=previous-quarter'
 const item = (id: string) => page.getByTestId('your-step-item').and(page.locator(`[data-id="${id}"]`))
 const row = (id: string) => page.getByTestId('test-row').and(page.locator(`[data-id="${id}"]`))
 const toggle = () => page.getByTestId('try-it-header')
+
+/** The step's Start at row is one line however long its path: one line high, nothing overflowing, the whole path in
+ * its title and its name, and a copy button for it. */
+async function expectOneLine(step: ReturnType<typeof item>, path: string) {
+  const start = step.getByTestId('your-step-start')
+  await expect(start).toBeVisible()
+  await expect(start).toHaveAttribute('title', `Start at ${path} in the browser pane`)
+  await expect(start).toHaveAccessibleName(`Start at ${path} in the browser pane`)
+  await expect(step.getByTestId('your-step-start-copy')).toHaveAccessibleName('Copy the path')
+  const m = await start.evaluate((el) => {
+    const code = el.querySelector('code')!
+    const line = parseFloat(getComputedStyle(el).lineHeight) || 20
+    return { height: el.getBoundingClientRect().height, line, button: [el.scrollWidth, el.clientWidth], code: [code.scrollWidth, code.clientWidth],
+      row: [el.parentElement!.scrollWidth, el.parentElement!.clientWidth] }
+  })
+  expect(m.height, 'one line high').toBeLessThan(m.line * 1.6)
+  for (const [scroll, client] of [m.button, m.code, m.row]) expect(scroll).toBeLessThanOrEqual(client + 1)
+}
 
 test('a step Flow can do itself, Flow does by itself: it is never asked of the person', async () => {
   await openCard('build', 'Export members as CSV')
@@ -119,7 +139,9 @@ test('with the pane already open, See what it needs shows why, what lets Flow ta
   await panel.evaluate((el) => el.scrollIntoView({ block: 'start' }))
   await shot('by-hand')
 
-  // The start link opens the page in the pane beside the card.
+  // The start link is one line, the path whole on hover, and opens the page in the pane beside the card.
+  await expectOneLine(t1, '/members')
+  await expect(t1.getByTestId('your-step-start')).toContainText('/members')
   await t1.getByTestId('your-step-start').click()
   await expect(page.getByTestId('browser-pane').getByTestId('address')).toHaveValue('/members', { timeout: 15_000 })
 })
@@ -171,7 +193,8 @@ test('on a review, a login only the person has: Give Flow one, or check it yours
   const panel = page.getByTestId('your-step')
   await expect(panel).toBeInViewport()
   await expect(toggle()).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.getByTestId('browser-pane').getByTestId('address')).toHaveValue('/reports/average?month=2026-03', { timeout: 15_000 })
+  // The address bar fits a long path to its width; its title is the whole path.
+  await expect(page.getByTestId('browser-pane').getByTestId('address')).toHaveAttribute('title', LONG, { timeout: 15_000 })
   const t1 = item('T1')
   await expect(t1.getByTestId('your-step-why')).toHaveText('Flow has no login for staging.')
   await expect(t1.getByTestId('your-step-unblock')).toHaveText('Give Flow a staging login')
@@ -186,6 +209,33 @@ test('on a review, a login only the person has: Give Flow one, or check it yours
   await expect(panel).not.toContainText(/Claude|Codex/)
   await t1.getByTestId('your-step-manual-toggle').click()
   await expect(t1.getByTestId('your-step-check')).toHaveText(['The average matches the spreadsheet'])
+  // A long start path stays on one line, cut in the middle: its start and its last part with the query show.
+  await expectOneLine(t1, LONG)
+  const code = t1.getByTestId('your-step-start').locator('code > span')
+  await expect(code.last()).toHaveText('/breakdown?month=2026-03&team=shop&compare=previous-quarter'.slice(-36))
+  expect(await code.first().evaluate((el) => el.scrollWidth > el.clientWidth), 'the middle is cut').toBe(true)
+  expect(await code.last().evaluate((el) => el.scrollWidth <= el.clientWidth), 'the end shows whole').toBe(true)
+  await panel.evaluate((el) => el.scrollIntoView({ block: 'start' }))
+  await shot('start-long')
+  // In a narrow window too (the card is about 490px wide beside the pane).
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(760, 900))
+  await page.setViewportSize({ width: 760, height: 900 })
+  await expectOneLine(t1, LONG)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900))
+  await page.setViewportSize({ width: 1440, height: 900 })
+  // Copy copies the whole path; a click opens it in the pane.
+  await t1.getByTestId('your-step-start-copy').click()
+  await expect(t1.getByTestId('your-step-start-copy')).toHaveAccessibleName('Copied')
+  expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe(LONG)
+  const address = page.getByTestId('browser-pane').getByTestId('address')
+  // Away from it first (the address selects itself on focus), so the click is what opens it.
+  await address.click()
+  await expect(address).toHaveValue(LONG)
+  await address.fill('/')
+  await address.press('Enter')
+  await expect(address).toHaveValue('/')
+  await t1.getByTestId('your-step-start').click()
+  await expect(address).toHaveAttribute('title', LONG, { timeout: 15_000 })
   await t1.getByTestId('your-step-saw').fill('41.7 here and in the spreadsheet')
   await t1.getByTestId('your-step-worked').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0)

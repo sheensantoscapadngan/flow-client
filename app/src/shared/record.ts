@@ -1546,6 +1546,43 @@ export interface RecordHit {
 /** The kinds of state a person would name themselves; "other" and "partial" are not among them. */
 const STATE_WORDS = new Set(['empty', 'error', 'loading', 'success', 'no permission', 'disabled', 'offline'])
 
+/** When a place shows nothing, by the kind of state it is in: "Orders page shows nothing when it is empty". */
+const STATE_WHEN: Record<string, string> = {
+  empty: 'when it is empty', error: 'when it fails', loading: 'while it loads', success: 'when it succeeds',
+  'no permission': 'to someone without permission', disabled: 'while it is turned off', offline: 'while offline'
+}
+
+/** Whether a line says only that there is nothing ("No output", "Nothing", "none"): never a sentence of its own. */
+export const saysNothing = (t: string | null | undefined): boolean => /^\W*(?:nothing|no output|none|n\/?a|empty|—|-)?\W*$/i.test(t ?? '')
+
+/** What a row's `after` is, by its kind, where it is not the "now" of a change: what a wait or a state shows, the
+ * words themselves, a sample of what it sends, what a contract answers. */
+const AFTER_LABEL: Record<string, string> = { waits: 'Meanwhile it shows', states: 'It shows', copy: 'Words as shown', outputs: 'Sample', contracts: 'Answers' }
+
+/**
+ * The before and now an opened behaviour shows. A side that says only "Nothing" is no side: a row never reads
+ * "Before: Nothing" beside a change, nor "Now: nothing …". Only a row with both shows them as a change; one with only
+ * an `after` shows it under what it is (`kind`: the record's kind, AFTER_LABEL), else "Now", and not at all when the
+ * row's own sentence already says it.
+ */
+export function shownBeforeNow(title: string, before: string | null, after: string | null, kind?: string | null): { before: string | null; after: string | null; label: string } {
+  const words = (t: string) => plainText(t).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  const b = before?.trim() && !saysNothing(before) ? before : null
+  // What a wait or a state shows, when it is "nothing between runs", is no more than nothing.
+  let a = after?.trim() && !saysNothing(after) && !((kind === 'waits' || kind === 'states') && /^nothing\b/i.test(after.trim())) ? after : null
+  if (a && !b && words(title).includes(words(a))) a = null
+  return { before: b, after: a, label: b ? 'Now' : AFTER_LABEL[kind ?? ''] ?? 'Now' }
+}
+
+/** A long time in words: "about 1 hour", "12 minutes", never "3600.0 s". */
+export function longTime(secs: number): string {
+  if (secs < 60) return `${secs.toFixed(1)} s`
+  const unit = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+  if (secs < 3600) return unit(Math.round(secs / 60), 'minute')
+  if (secs < 86400) return unit(Math.round(secs / 360) / 10, 'hour')
+  return unit(Math.round(secs / 8640) / 10, 'day')
+}
+
 export function behaviourTitle(b: Pick<RecBehaviour, 'statement' | 'kind'> & { after?: string | null; where?: string }): string {
   // A row's label (`where`) leads its title, as a record from before the label was its own field says it: where only
   // text fits, the label stays with the sentence; a row shows it as a tag (behaviourParts).
@@ -1565,13 +1602,23 @@ function titleSentence(b: Pick<RecBehaviour, 'statement' | 'kind'> & { after?: s
   let m: RegExpExecArray | null
   if (b.kind === 'outputs' && (m = /^([a-z][\w-]*) (.+)$/.exec(t))) return plainText(`${cap(m[1])}: ${m[2]}`)
   if (b.kind === 'contracts' && t.split(/\s+/).length <= 4 && !/[.!?]$/.test(t)) return plainText(`What ${t} accepts and answers`)
-  if (b.kind === 'waits' && (m = /^(.+): ([\d.]+ s|not timed)$/.exec(t)))
+  // A Feel row from a test that did not pass, or was staged, ends with how it went: " (failed in testing; …)".
+  if (b.kind === 'waits' && (m = /^(.+): ([\d.]+ s|not timed)( \(.+\))?$/.exec(t))) {
+    const how = m[3] ?? ''
     // The engine writes an untimed step as 0.0 s.
-    return plainText(m[2] === 'not timed' || /^0(\.0)? s$/.test(m[2]) ? `${cap(m[1])} (not timed)` : `${cap(m[1])} takes ${m[2]}`)
+    if (m[2] === 'not timed' || /^0(\.0)? s$/.test(m[2])) return plainText(`${cap(m[1])} (not timed)${how}`)
+    const secs = parseFloat(m[2])
+    // An interval no one sits through (records from before the engine left these out) says how long it lasts, in
+    // words, never "takes 3600.0 s".
+    return plainText(secs >= 60 ? `${cap(m[1])} lasts about ${longTime(secs)}${how}` : `${cap(m[1])} takes ${m[2]}${how}`)
+  }
   if (b.kind === 'states' && !/^The states /.test(t) && (m = /^(\S+(?: \S+)?) on (.+)$/.exec(t))) {
     const shows = b.after?.trim()
+    const state = m[1].toLowerCase()
+    // "No output" is not a sentence: the place shows nothing, and when, where the state says.
+    if (shows && saysNothing(shows)) return plainText(`${cap(m[2])} shows nothing${STATE_WHEN[state] ? ` ${STATE_WHEN[state]}` : ''}`)
     if (shows) return plainText(`${cap(m[2])}: ${shows}`)
-    return plainText(STATE_WORDS.has(m[1].toLowerCase()) ? `${cap(m[2])}, ${m[1].toLowerCase()}` : cap(m[2]))
+    return plainText(STATE_WORDS.has(state) ? `${cap(m[2])}, ${state}` : cap(m[2]))
   }
   if (b.kind === 'scenario' && t.split(/\s+/).length < 3 && b.after?.trim()) return plainText(cap(b.after.trim()))
   // An API route by what it is to the person: "New API endpoint POST /api/members/export" (QA fresh P7).

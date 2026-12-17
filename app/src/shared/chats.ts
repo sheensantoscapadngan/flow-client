@@ -16,11 +16,13 @@ export interface CardChat {
   running: boolean
 }
 
-/** A repository a repo chat is about: its name, the checkout on this Mac, and its GitHub `owner/name`. */
+/** A repository a repo chat is about: its name, the checkout on this Mac, its GitHub `owner/name`, and the branch the
+ * chat reads of it (null: its checkout as it is; design.md section 38, "Reading a branch"). */
 export interface ChatRepo {
   name: string
   repo: string | null
   github: string | null
+  branch: string | null
 }
 
 /** What a repo chat proposes to build: the card's title and the notes New change takes. */
@@ -42,6 +44,9 @@ export interface RepoChat {
   /** The cards it started, oldest first. */
   cards: { task: string; title: string }[]
   proposal: ChatBrief | null
+  /** Its engine reads a chosen branch of each repository (its repositories carry `branch`); an older one cannot, and
+   * the chips offer none. */
+  branches: boolean
 }
 
 /** The card's main chat in the strip; every other chat is named by its id. */
@@ -92,10 +97,12 @@ export function toRepoChat(v: unknown): RepoChat | null {
   const o = obj(v)
   const id = str(o?.id)
   if (!o || !id) return null
-  const repos = (Array.isArray(o.repos) ? o.repos : []).map(obj).filter((r): r is Raw => Boolean(r)).map((r) => ({
+  const raw = (Array.isArray(o.repos) ? o.repos : []).map(obj).filter((r): r is Raw => Boolean(r))
+  const repos = raw.map((r) => ({
     name: str(r.name) ?? str(r.github) ?? (str(r.repo)?.split('/').pop() || 'repository'),
     repo: str(r.repo),
-    github: str(r.github)
+    github: str(r.github),
+    branch: str(r.branch)
   }))
   const cards = (Array.isArray(o.cards) ? o.cards : []).map(obj).filter((c): c is Raw => Boolean(c && str(c.task)))
     .map((c) => ({ task: String(c.task), title: str(c.title) ?? String(c.task) }))
@@ -109,7 +116,8 @@ export function toRepoChat(v: unknown): RepoChat | null {
     running: o.running === true,
     closed: o.closed === true,
     cards,
-    proposal: toBrief(o.proposal)
+    proposal: toBrief(o.proposal),
+    branches: raw.length > 0 && raw.every((r) => 'branch' in r)
   }
 }
 
@@ -119,14 +127,82 @@ export function toRepoChats(v: unknown): RepoChat[] {
   return list.map(toRepoChat).filter((c): c is RepoChat => Boolean(c))
 }
 
-/** The repositories as POST /api/chats takes them: a checkout by its path, else GitHub's `owner/name`. */
-export type ChatRepoRequest = { repo: string } | { github: string }
-export function chatRepoRequest(repos: { path: string | null; github: string | null }[]): ChatRepoRequest[] {
-  return repos.flatMap((r): ChatRepoRequest[] => (r.path ? [{ repo: r.path }] : r.github ? [{ github: r.github }] : [])).slice(0, MAX_CHAT_REPOS)
+/** The repositories as POST /api/chats takes them: a checkout by its path, else GitHub's `owner/name`; `branch` when
+ * the chat reads a chosen branch of it (sent only to an engine that lists chat branches). */
+export type ChatRepoRequest = ({ repo: string } | { github: string }) & { branch?: string }
+export function chatRepoRequest(repos: { path: string | null; github: string | null; branch?: string | null }[]): ChatRepoRequest[] {
+  return repos.flatMap((r): ChatRepoRequest[] => {
+    const one: ChatRepoRequest[] = r.path ? [{ repo: r.path }] : r.github ? [{ github: r.github }] : []
+    return r.branch ? one.map((x) => ({ ...x, branch: r.branch! })) : one
+  }).slice(0, MAX_CHAT_REPOS)
 }
 
-/** How a chat's repository reads on its chip: GitHub's `owner/name`, else its folder's name. */
+/** How a chat's repository reads in the list: GitHub's `owner/name`, else its folder's name. */
 export const repoLabel = (r: ChatRepo) => r.github ?? r.name
+
+/** Its header chip: `owner/name · branch` when the chat reads a chosen branch of it, else as repoLabel. */
+export const repoChipLabel = (r: ChatRepo) => (r.branch ? `${repoLabel(r)} · ${r.branch}` : repoLabel(r))
+
+/** One branch a repo chat can read (GET /api/chats/branches): where it is, and its last commit's time. */
+export interface ChatBranch {
+  name: string
+  at: string | null
+  /** A branch of the checkout on this Mac. */
+  local: boolean
+  /** A branch on origin (GitHub). */
+  remote: boolean
+}
+
+/** The branches a repo chat can read of a repository, the default first, then the most recently committed. */
+export interface ChatBranches {
+  default: string | null
+  /** The branch the checkout on this Mac is on now, which a chat reads when no branch is picked; null: none here
+   * (a repository Flow clones gets its default branch) or a detached checkout. */
+  current: string | null
+  branches: ChatBranch[]
+  /** Why the list may be old (origin could not be fetched); the list still shows. */
+  error: string | null
+}
+
+/** GET /api/chats/branches, read tolerantly. */
+export function toChatBranches(v: unknown): ChatBranches {
+  const o = obj(v) ?? {}
+  const branches = (Array.isArray(o.branches) ? o.branches : []).map(obj).filter((b): b is Raw => Boolean(b && str(b.name)))
+    .map((b) => ({ name: String(b.name), at: str(b.committed_at), local: b.local === true, remote: b.remote !== false }))
+  const def = str(o.default_branch)
+  return {
+    default: def,
+    current: str(o.checked_out),
+    branches: def ? [...branches.filter((b) => b.name === def), ...branches.filter((b) => b.name !== def)] : branches,
+    error: str(o.error)
+  }
+}
+
+/** What the chat reads of a repository when no branch is picked: its checkout as it is, on `current` (else the
+ * default branch, for one Flow clones). */
+export const unpickedBranch = (list: ChatBranches | null): string | null => list?.current ?? list?.default ?? null
+
+/**
+ * What the branch picker lists for `query`: the branches whose name holds it (up to `limit`), and `typed`, the query
+ * itself when it is a branch name nobody listed, which the person may still pick (the engine checks it is on origin).
+ */
+export function branchChoices(list: ChatBranches | null, query: string, limit = 200): { items: ChatBranch[]; typed: string | null } {
+  const q = query.trim()
+  const lower = q.toLowerCase()
+  const all = list?.branches ?? []
+  const items = all.filter((b) => !lower || b.name.toLowerCase().includes(lower)).slice(0, limit)
+  const typed = q && okBranchName(q) && !all.some((b) => b.name === q) ? q : null
+  return { items, typed }
+}
+
+/** A branch name flow accepts (lib/flowapi.py BRANCH, as shared/repos.ts okBranch). */
+function okBranchName(name: string): boolean {
+  return /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._/-]{1,100}$/.test(name) && !/[./]$/.test(name)
+}
+
+/** The branch a pick means for the engine: the branch the checkout is on reads the checkout as it is (null); any other
+ * is read from Flow's own copy of it. */
+export const chatBranchPick = (list: ChatBranches | null, name: string): string | null => (name === unpickedBranch(list) ? null : name)
 
 /** A chat's title from its first message, as the engine makes it: the first line, cut to about 60 characters. */
 export function titleFrom(message: string): string {

@@ -6,6 +6,7 @@ import type { OwnFinding } from '../shared/types'
 import type { DataSource } from './datasource'
 import { drop } from './http'
 import { staleDemo } from './fixtures-autodoc'
+import { stoppedDemo } from './fixtures-docstopped'
 import { demoFile } from './fixtures-diff'
 
 async function text(ds: DataSource, name: string, path: string): Promise<string | null> {
@@ -25,7 +26,7 @@ export async function readBehaviour(ds: DataSource, name: string, want: { walkth
     const json = await text(ds, name, 'walkthrough.json')
     if (json) {
       try {
-        out.walkthrough = JSON.parse(json)
+        out.walkthrough = stoppedDemo(name, JSON.parse(json), Boolean(standIn.docs.get(name)?.done))
         out.from = 'json'
       } catch {
         // A half-written file: fall through to the page.

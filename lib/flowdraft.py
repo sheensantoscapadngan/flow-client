@@ -63,7 +63,7 @@ def transcript_name(task_dir, state, session):
         return "chat-%s" % sid if sid else None
     m = re.match(r"^thread:(.+)$", session)
     if m:
-        path = Path(task_dir) / "threads" / ("%s.json" % re.sub(r"[^A-Za-z0-9._-]", "_", m.group(1)))
+        path = _thread_path(task_dir, m.group(1))
         try:
             sid = (json.loads(path.read_text()) or {}).get("session_id")
         except (OSError, ValueError, AttributeError):
@@ -377,3 +377,142 @@ def pending_view(task_dir, session):
     return {"proposals": [{k: v for k, v in p.items() if k != "from_turn"} for p in data["proposals"]],
             "from_turn": max([p.get("from_turn") or 0 for p in data["proposals"]] or [0]),
             "conversation": data.get("conversation"), "pending": True}
+
+
+# ------------------------------------------------------------------------------- conversations behind review comments
+# `flow comments` drafts the comments a reviewer chose to raise (skills/triage-findings, "Comment drafts"). What the
+# person settled about a finding in a conversation - its framing, its severity, the fix they agreed, a question they
+# chose to ask instead of an assertion - wins over the finding's first words, so the drafting reads those turns: each
+# drafted finding's own thread (the Findings tab's Ask, `thread:<key>`), its newest turns kept, and the card chat's
+# turns that name it, with the main chat's last few. Everything here reads local files; nothing starts an agent, so a
+# status read may call thread_print.
+
+THREAD_CHARS = 6000  # a finding's thread, per drafted comment: its newest turns that fit
+CHAT_CHARS = 6000  # the card chat's turns, for the whole batch
+CHAT_PER_FINDING = 3  # of the card chat's turns that name one finding, the newest
+CHAT_RECENT = 3  # the main chat's newest turns, whatever they name
+TURN_CHARS = 1500  # what the person said in one turn (Claude's reply is cut at REPLY)
+TITLE_MIN = 12  # a title this long or longer names its finding when a turn quotes it
+
+
+def _thread_path(task_dir, key):
+    return Path(task_dir) / "threads" / ("%s.json" % re.sub(r"[^A-Za-z0-9._-]", "_", key))
+
+
+def thread_print(task_dir, key):
+    """What a finding's thread holds now, from its small info file only: its session and how many turns finished
+    ("" when it has none). A draft written before the thread's latest turn is behind it."""
+    try:
+        info = json.loads(_thread_path(task_dir, key).read_text()) if key else None
+        turns_done = int(info.get("turns") or 0) if isinstance(info, dict) else 0
+    except (OSError, ValueError, TypeError, AttributeError):
+        return ""
+    return "%s:%d" % (str(info.get("session_id") or "")[:8], turns_done) if turns_done else ""
+
+
+def _cut(text, limit):
+    text = str(text or "").strip()
+    return text if len(text) <= limit else text[:limit].rstrip() + "..."
+
+
+def _size(turn):
+    return len(turn["person"]) + len(turn["claude"])
+
+
+def _newest(said, limit):
+    """The newest turns whose words fit in `limit` characters (the newest one always), and how many earlier turns
+    were left out."""
+    kept, used = [], 0
+    for turn in reversed(said):
+        if kept and used + _size(turn) > limit:
+            break
+        kept.insert(0, turn)
+        used += _size(turn)
+    return kept, len(said) - len(kept)
+
+
+def _said(task_dir, name):
+    return [{"turn": t["turn"], "person": _cut(t["person"], TURN_CHARS), "claude": t["claude"]}
+            for t in turns(task_dir, name)]
+
+
+def _names(turn, finding):
+    """Whether a turn names a finding: its ID or key, its file (the path, or a file name of five characters or more),
+    or its whole title."""
+    text = "%s\n%s" % (turn["person"], turn["claude"])
+    low = text.lower()
+    for fid in finding.get("ids") or []:
+        if fid and re.search(r"(?<![A-Za-z0-9-])%s(?![A-Za-z0-9-])" % re.escape(fid), text):
+            return True
+    path = str(finding.get("file") or "")
+    base = path.rsplit("/", 1)[-1]
+    title = str(finding.get("title") or "").strip().lower()
+    return bool((finding.get("key") and finding["key"] in text) or (path and path in text)
+                or (len(base) >= 5 and "." in base and base.lower() in low) or (len(title) >= TITLE_MIN and title in low))
+
+
+def _card_chats(task_dir, state):
+    """The card's conversations, main chat first: [(label, transcript name)]."""
+    out = [("main", transcript_name(task_dir, state, "discuss"))]
+    try:
+        import flowchats
+        chats = flowchats.card_load(task_dir)
+    except Exception:  # a missing or unreadable chats file leaves only the main chat
+        chats = []
+    out += [(c["id"], "chat-%s" % c["session_id"]) for c in chats if c.get("session_id")]
+    return [(label, name) for label, name in out if name]
+
+
+def thread_turns(task_dir, state, key, limit=THREAD_CHARS):
+    """A finding's own thread (the Findings tab's Ask, `thread:<key>`), both sides: {turns, earlier_turns_left_out},
+    its newest turns within `limit` characters, or None when it has none. Reads local files only. Used by the drafting
+    of review comments and by the discussion that makes the fixes the person decided (bin/flow fix_conversations)."""
+    if not key:
+        return None
+    try:
+        name = transcript_name(task_dir, state, "thread:%s" % key)
+    except DraftError:
+        return None
+    said = _said(task_dir, name)
+    if not said:
+        return None
+    kept, cut = _newest(said, limit)
+    return {"turns": kept, "earlier_turns_left_out": cut}
+
+
+def comment_conversations(task_dir, state, findings):
+    """What the drafting of review comments reads of the person's conversations, for the findings being drafted only.
+    `findings`: [{ids, key, file, title}], one per drafted decision (`key` names its thread). Returns
+    {threads: [{ids, turns, earlier_turns_left_out}], card_chat: {turns: [{chat, turn, about, person, claude}],
+    left_out}}, or None when no conversation touches them. Each thread keeps its newest turns within THREAD_CHARS; the
+    card chat keeps the turns that name a finding (CHAT_PER_FINDING each, newest) and the main chat's last
+    CHAT_RECENT turns, within CHAT_CHARS, preferring the ones that name a finding."""
+    threads = []
+    for f in findings:
+        thread = thread_turns(task_dir, state, f.get("key"))
+        if thread:
+            threads.append(dict({"ids": list(f.get("ids") or [])}, **thread))
+    picked, order = {}, []
+    for n, (label, name) in enumerate(_card_chats(task_dir, state)):
+        said = _said(task_dir, name)
+        for f in findings:
+            for t in [t for t in said if _names(t, f)][-CHAT_PER_FINDING:]:
+                entry = picked.get((label, t["turn"]))
+                if entry is None:
+                    entry = picked[(label, t["turn"])] = dict(t, chat=label, about=[], rank=(n, t["turn"]))
+                entry["about"] += [i for i in f.get("ids") or [] if i not in entry["about"]]
+        if label == "main":
+            for t in said[-CHAT_RECENT:]:
+                picked.setdefault((label, t["turn"]), dict(t, chat=label, about=[], rank=(n, t["turn"])))
+    # Within the budget, the turns that name a finding first, the newest of each kind first.
+    kept, used = [], 0
+    for entry in sorted(picked.values(), key=lambda e: (not e["about"], -e["turn"])):
+        if kept and used + _size(entry) > CHAT_CHARS:
+            continue
+        kept.append(entry)
+        used += _size(entry)
+    kept.sort(key=lambda e: e["rank"])
+    chat = [{k: e[k] for k in ("chat", "turn", "about", "person", "claude")} for e in kept]
+    if not threads and not chat:
+        return None
+    return {"threads": threads, "card_chat": {"turns": chat, "left_out": len(picked) - len(kept)}}

@@ -142,8 +142,14 @@ export interface Finding {
   title: string
   problem?: string
   consequence?: string
+  /** What this part of the product does, in one plain sentence: what a reader with no context needs before
+   * failure_scenario makes sense (confirm-findings, "Words a person reads"). Absent on older findings. */
+  context?: string
   /** What goes wrong, for whom and when: what a finding leads with (design.md section 17). */
   failure_scenario?: string
+  /** Who it hits and how often, in plain words; absent on older findings, which show `trigger` instead. */
+  who?: string
+  /** The steps to reach it, as the review wrote them. */
   trigger?: string
   fix?: string
   fix_size?: string
@@ -164,6 +170,8 @@ export interface Finding {
   // build findings: a thread exists; a fix was decided and waits for a discussion turn to make it
   thread?: boolean
   pending_fix?: boolean
+  /** How the person wants the pending fix made, in their words (Fix it's line). */
+  fix_note?: string
   // review findings
   unsure?: boolean
   link?: string | null // the PR's code at file:line
@@ -177,6 +185,11 @@ export interface Finding {
   scenario?: string
   /** It restates a finding of an earlier round (that one's key), whose decision stands: not shown as new. */
   same_as?: string
+  /** With `same_as`: the decision that stands for it, with the person's note on it or the reason it was dropped
+   * (bin/flow carried_from). A drop shows in Dropped with its reason. */
+  carried?: CarriedDecision
+  /** On a follow-up round's finding: the person's own note on their decision (`flow decide --said`). */
+  said?: string
   // filled in by reviewView() from confirmation_reach / _impact (the app's names)
   likelihood?: 'everyday' | 'realistic' | 'contrived' | null
   likelihood_why?: string
@@ -247,6 +260,24 @@ export interface Scenario {
   start?: string | null
   /** "you": the person did the step it was waiting on and said how it went (`flow test --mark`). */
   by?: string
+  /** A step waiting on the person: true when what was missing is something Flow can build itself (a client, a
+   * stand-in, a script, seed data, a container), false when only the person can do it; absent from older passes. */
+  buildable?: boolean
+  /** Flow setting this waiting test up by itself after its pass (shared/unblock.ts, lib/flowunblock.py auto_view). */
+  self_setup?: SelfSetup
+}
+
+/** Flow setting a blocked test up by itself, as status gives it (`test.scenarios[].self_setup`). */
+export interface SelfSetup {
+  /** queued, planning, setting-up, testing, waiting (its plan waits for the person's go ahead), done, failed, stopped. */
+  state: 'queued' | 'planning' | 'setting-up' | 'testing' | 'waiting' | 'done' | 'failed' | 'stopped'
+  /** What Flow set up (or is setting up), in a line. */
+  summary: string | null
+  /** Why it waits for the person, failed or stopped, in a line. */
+  why: string | null
+  /** Flow went ahead with its plan by itself. */
+  went_ahead: boolean
+  at: string | null
 }
 
 export interface DiscussPoint {
@@ -446,6 +477,9 @@ export interface TaskSummary {
   phase: Phase
   needsYou: number
   running: boolean
+  /** How many blocked tests Flow is setting up by itself now (a step stop with only those does not count in
+   * needsYou); the tile shows it working. */
+  settingUp?: number
   progress: number // 0..1 through the stages
   /** The ticket the card was started from, if any. */
   ticket?: TicketRef | null
@@ -528,6 +562,10 @@ export interface BatchDecision {
   key: string
   decision: TriageChoice | 'undecided'
   note?: string
+  /** The person's own note on the decision (how the comment should read, why it was dropped); "" clears it. Given
+   * without `note`, only the note on the decision already made changes. Only for an engine whose status says
+   * `triage.notes`. */
+  said?: string
 }
 
 export interface Slot {
@@ -583,9 +621,22 @@ export interface TriageDecision {
   decision: TriageChoice
   note?: string
   reason?: string
+  /** The person's own note on it, in a line: how the comment should read, or why they dropped it. */
+  said?: string
   verdict?: string
   file?: string | null
   line?: number | null
+}
+
+/** The decision that stands for a later finding restating one already decided (bin/flow carried_from). */
+export interface CarriedDecision {
+  decision: TriageChoice | 'posted'
+  /** Where it was decided: "review" (your first review) or "round<n>". */
+  source?: string
+  /** The person's own note on it. */
+  said?: string
+  /** Why it was dropped, as recorded (never the app's own "dropped in the app"). */
+  reason?: string
 }
 
 export type TriageGroupName = 'judgment' | 'defect' | 'cleanup' | 'unsure'
@@ -598,6 +649,8 @@ export interface Triage {
   undecided: string[]
   /** The round what is decided now goes up in (bin/flow open_round): 1 until your first comments are up. */
   round?: number
+  /** The engine keeps the person's own note on a decision (`said`); absent from an older one, which has no Add a note. */
+  notes?: boolean
 }
 
 export interface Draft {
@@ -607,8 +660,13 @@ export interface Draft {
   line: number | null
   body: string
   posted: boolean
-  /** Written for a decision that changed or went since (flow status): the app drafts it again, and only it. */
+  /** Written for a decision that changed or went since, or before the person said more in its finding's thread (and
+   * not edited since) (flow status): the app drafts it again, and only it. */
   stale?: boolean
+  /** With `stale`: what moved, its decision or its finding's conversation. */
+  stale_reason?: 'decision' | 'conversation'
+  /** With `stale`: names what it is stale against, so it is drafted again once per change (draftsDueKey). */
+  stale_key?: string
   url?: string | null // the posted comment on GitHub
   link?: string | null // the PR's code at file:line
   /** A comment made on a screen of the PR's running app: the page's path, and its screenshot in the task's attachments

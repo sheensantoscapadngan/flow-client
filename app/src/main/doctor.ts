@@ -5,6 +5,7 @@
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { doctorEnv, flowRun, installedBins, loginEnv, type RunResult } from './flow'
+import { findPython, forgetPython, pythonItem, pythonProblem } from './python'
 
 /** How long an answer is kept: a Docker started elsewhere or a sign-in done in Terminal shows within this. */
 export const DOCTOR_MAX_AGE = 30_000
@@ -51,10 +52,18 @@ export async function checkEnv(): Promise<NodeJS.ProcessEnv> {
 
 /** Doctor's answer for the engine at `root`, run with checkEnv. */
 export function localDoctor(root: string, fresh = false): Promise<RunResult> {
-  return doctor.get(root, async () => flowRun(join(root, 'bin', 'flow'), ['doctor', '--json', '--offline'], undefined, await checkEnv()), fresh)
+  return doctor.get(root, async () => {
+    const env = await checkEnv()
+    // No Python new enough to run flow: doctor's one answer is the Python row saying so, as bin/flow says it when
+    // it is started on an older one, so This Mac's page and setup show why rather than "doctor did not answer".
+    const py = await findPython({ ...(await loginEnv()), ...env })
+    if (!py.python) return { code: 1, stdout: JSON.stringify([pythonItem(py.tried)]), stderr: pythonProblem(py.tried) }
+    return flowRun(join(root, 'bin', 'flow'), ['doctor', '--json', '--offline'], undefined, env)
+  }, fresh)
 }
 
 /** The next ask runs doctor again: something on the Mac changed (a setup step, a repair, Check again). */
 export function forgetDoctor(): void {
   doctor.forget()
+  forgetPython()
 }

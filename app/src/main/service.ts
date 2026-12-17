@@ -2,6 +2,7 @@
 // carries the token. The endpoints follow app/docs/design.md section 3. The token stays in the main process.
 import { toMarkSet, toMeaningAnswer, type MeaningAsk, type ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
+import type { TestingSettings } from '../shared/unblock'
 import type { ModelsPatch, ModelsView } from '../shared/models'
 import { runs, settleStops, summarize } from '../shared/logic'
 import { apiError, FLOW_BUSY } from '../shared/errors'
@@ -26,8 +27,8 @@ import type { RetestAnswer, RetestQueue } from '../shared/retest'
 import type { CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
 import { toRepliesPosted, type RoundReply } from '../shared/rounds'
-import { ServiceUnavailable, type ChatOp, type DataSource, type SessionKind, type Upload } from './datasource'
-import { toCardChat, toCardChats, toRepoChat, toRepoChats, type CardChat, type ChatBrief, type RepoChat } from '../shared/chats'
+import { ServiceUnavailable, type ChatOp, type DataSource, type SessionKind, type TurnOptions, type Upload } from './datasource'
+import { toCardChat, toCardChats, toChatBranches, toRepoChat, toRepoChats, type CardChat, type ChatBranches, type ChatBrief, type ChatRepoRequest, type RepoChat } from '../shared/chats'
 import { serviceMachines, type MachinesApi } from './machines'
 import { drop, httpFetch, type HttpInit } from './http'
 import { toAddress, toPosted, type AddressDecision, type AddressView, type FixOptions } from '../shared/address'
@@ -238,8 +239,10 @@ export class ServiceSource implements DataSource {
     return (Array.isArray(data) ? data : ((data as { lines?: StreamLine[] }).lines ?? [])) as StreamLine[]
   }
 
-  async turn(name: string, session: SessionKind | `thread:${string}`, message: string, attachments: string[], onLine: (l: StreamLine) => void) {
-    await this.stream(`${this.sessionPath(name, session)}/turn`, attachments.length ? { message, attachments } : { message }, onLine)
+  async turn(name: string, session: SessionKind | `thread:${string}`, message: string, attachments: string[], onLine: (l: StreamLine) => void,
+    opts?: TurnOptions) {
+    const at = opts?.at && /^https?:\/\//.test(opts.at) ? { at: opts.at } : {}
+    await this.stream(`${this.sessionPath(name, session)}/turn`, { message, ...(attachments.length ? { attachments } : {}), ...at }, onLine)
   }
 
   /** A file for a task's next message; with no task yet (New card), for the card's first message. */
@@ -310,15 +313,30 @@ export class ServiceSource implements DataSource {
     return v === null ? null : toRepoChats(v)
   }
 
-  async repoChatNew(repos: ({ repo: string } | { github: string })[]): Promise<RepoChat> {
+  async repoChatNew(repos: ChatRepoRequest[]): Promise<RepoChat> {
     const c = toRepoChat(await this.json<unknown>('/api/chats', this.post({ repos })))
     if (!c) throw new Error('Flow did not start the chat.')
     return c
   }
 
-  async repoChatAddRepos(id: string, repos: ({ repo: string } | { github: string })[]): Promise<RepoChat> {
+  async repoChatAddRepos(id: string, repos: ChatRepoRequest[]): Promise<RepoChat> {
     const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/repos`, this.post({ repos })))
     if (!c) throw new Error('Flow did not add the repository.')
+    return c
+  }
+
+  async repoChatBranches(repo: string): Promise<ChatBranches | null> {
+    const r = await this.request(`/api/chats/branches?repo=${encodeURIComponent(repo)}`)
+    if (r.ok) return toChatBranches(await r.json())
+    const why = await r.text()
+    // An engine from before chats read branches: "no such endpoint", or "no chat branches" from GET /api/chats/<id>.
+    if (r.status === 404 && /no such endpoint|no chat branches|"no_chat"/.test(why)) return null
+    throw new Error(apiError(r.status, why))
+  }
+
+  async repoChatSetBranch(id: string, repo: ChatRepoRequest): Promise<RepoChat> {
+    const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/branch`, this.post({ branch: null, ...repo })))
+    if (!c) throw new Error('Flow did not change the branch.')
     return c
   }
 
@@ -372,6 +390,16 @@ export class ServiceSource implements DataSource {
     return this.json<LanesView>(`/api/machine/lanes?${new URLSearchParams(repos.map((r) => ['repo', r]))}`)
   }
 
+  /** How Flow tests here (Flow sets a blocked test up by itself); null from a Flow without the route. */
+  async testing(_machine: string | null) {
+    return this.maybe<TestingSettings>('/api/machine/testing')
+  }
+
+  async setTesting(_machine: string | null, patch: TestingSettings) {
+    // A Flow without the route has nothing to change: null, so giving every machine the setting skips it.
+    return this.maybe<TestingSettings>('/api/machine/testing', { method: 'POST', body: JSON.stringify(patch) })
+  }
+
   async setLanes(_machine: string | null, patch: LanesPatch, repos: string[]) {
     return this.json<LanesView>(`/api/machine/lanes?${new URLSearchParams(repos.map((r) => ['repo', r]))}`, { method: 'POST', body: JSON.stringify(patch) })
   }
@@ -412,7 +440,7 @@ export class ServiceSource implements DataSource {
 
   fix(name: string, key: string | null, onLine: (l: StreamLine) => void, opts: FixOptions = {}) {
     return this.stream(`${this.t(name)}/fix`, { ...(key ? { key } : {}), ...(opts.message ? { message: opts.message } : {}),
-      ...(opts.noNext ? { no_next: true } : {}) }, onLine)
+      ...(key && opts.note?.trim() ? { note: opts.note.trim() } : {}), ...(opts.noNext ? { no_next: true } : {}) }, onLine)
   }
 
   async decide(name: string, subject: string, choice: DecisionChoice, reason: string) {
@@ -959,6 +987,8 @@ function boardItem(x: Record<string, unknown>): TaskSummary {
     phase: (x.phase as TaskSummary['phase']) ?? 'planning',
     needsYou: needs,
     running,
+    // A blocked test Flow is setting up by itself (lib/flowunblock.py setting_up; its stop is already left out).
+    settingUp: Number(x.setting_up) || 0,
     progress: progressFrom(x.progress),
     next: (x.next as TaskSummary['next']) ?? null,
     done: toDone(x.done),

@@ -40,6 +40,16 @@ export interface DocChapter {
   files: string[]
   md: string
   check: PartCheck | null
+  /** The last build could not write it: `md` is flow's placeholder, and `stopped` says why. */
+  missing: boolean
+}
+
+/** What the last build of the walkthrough left unwritten (bin/flow doc_outcome): why the whole build stopped (null
+ * when only some parts failed), and each part it could not write with why, by the part's key (a chapter's id, a
+ * section's key, overview, testing). */
+export interface DocStopped {
+  reason: string | null
+  parts: Record<string, string>
 }
 
 export interface DocVersion {
@@ -81,6 +91,8 @@ export interface Walkthrough {
   versions: DocVersion[]
   followupPages: { round: number; href: string; needs: number }[]
   verify: boolean
+  /** Null when the last build wrote every part (or predates flow keeping track). */
+  stopped: DocStopped | null
   chapters: DocChapter[]
   tests: ProofScenario[]
   files: string[]
@@ -98,6 +110,39 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 /** A block's `criteria`: the ids it names, or undefined when it gives no list (an older walkthrough). */
 const criteriaOf = (v: unknown): { criteria?: string[] } => (Array.isArray(v) ? { criteria: v.map(str).filter(Boolean) } : {})
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+
+function toStopped(v: unknown): DocStopped | null {
+  const s = obj(v)
+  const parts = Object.fromEntries(Object.entries(obj(s.parts)).filter((e): e is [string, string] => typeof e[1] === 'string' && Boolean(e[1])))
+  const reason = strOrNull(s.reason)
+  return reason || Object.keys(parts).length ? { reason, parts } : null
+}
+
+/**
+ * What the walkthrough says when its last build left parts unwritten, in plain words: why it stopped, or which parts
+ * could not be written and why (each part by its title on the page). Null when it wrote everything.
+ */
+export function stoppedLine(w: Walkthrough): string | null {
+  const s = w.stopped
+  if (!s) return null
+  if (s.reason) return sentence(plainReason(s.reason))
+  const title = (key: string) => {
+    const ch = w.chapters.findIndex((c) => c.id === key)
+    if (ch >= 0) return `chapter ${ch + 1}, ${w.chapters[ch].title}`
+    return w.sections.find((x) => x.id === key)?.title ?? (key === 'overview' ? 'the overview' : key === 'testing' ? 'the manual tests' : key)
+  }
+  const keys = Object.keys(s.parts)
+  return `${keys.length === 1 ? 'One part' : `${keys.length} parts`} of the walkthrough could not be written: ${keys.map(title).join('; ')}.`
+}
+
+/** Why one part could not be written, for its own place on the page; null when it was written. */
+export function partStopped(w: Walkthrough, key: string): string | null {
+  const why = w.stopped?.parts[key] ?? w.stopped?.reason
+  return why ? sentence(plainReason(why)) : null
+}
+
+// flow's reasons end with the log to read in a terminal ("; see <path>"): the page leaves the path out.
+const plainReason = (s: string) => s.replace(/;\s*see \S+/g, '').trim().replace(/[.\s]+$/, '')
 
 function toCheck(v: unknown): PartCheck | null {
   if (!v || typeof v !== 'object') return null
@@ -153,8 +198,10 @@ export function toWalkthrough(raw: unknown): Walkthrough | null {
     })),
     followupPages: arr(d.followupPages).map(obj).filter((f) => num(f.round) != null).map((f) => ({ round: num(f.round)!, href: str(f.href), needs: num(f.needs) ?? 0 })),
     verify: d.verify !== false,
+    stopped: toStopped(d.stopped),
     chapters: arr(d.chapters).map(obj).filter((c) => typeof c.id === 'string').map((c) => ({
-      id: c.id as string, title: str(c.title) || (c.id as string), files: arr(c.files).filter((f): f is string => typeof f === 'string'), md: str(c.md), check: toCheck(c.check)
+      id: c.id as string, title: str(c.title) || (c.id as string), files: arr(c.files).filter((f): f is string => typeof f === 'string'), md: str(c.md), check: toCheck(c.check),
+      missing: c.missing === true
     })),
     tests: arr(d.tests).map(obj).filter((t) => typeof t.id === 'string').map((t) => ({
       ...(t as unknown as ProofScenario),
@@ -1061,6 +1108,10 @@ export interface Wait {
   shows: string
   scenario: string | null
   slow: boolean
+  /** Its scenario's result when that did not pass (fail, needs-you, untestable); `shows` is then what the test saw. */
+  result?: string | null
+  /** The real-world condition a setup made by hand stood in for ("a server clock running behind the database"). */
+  standsIn?: string | null
 }
 
 export interface StateMet {
@@ -1072,6 +1123,25 @@ export interface StateMet {
   shows: string | null
   /** The scenario that met it; null when the test pass never did. */
   scenario: string | null
+  /** As a wait's: its scenario's result when that did not pass. */
+  result?: string | null
+  /** As a wait's: what a staged setup stood in for. */
+  standsIn?: string | null
+}
+
+/**
+ * How a Feel row's test went, when it is not a step that worked under real conditions: the words for its result
+ * ("Failed in testing") and their tone, and the condition its setup stood in for. Null for a passing, unstaged row,
+ * which shows as it always has.
+ */
+export function feelOutcome(x: { result?: string | null; standsIn?: string | null }): { label: string; tone: 'failed' | 'needs' | 'neutral'; standsIn: string | null } | null {
+  const standsIn = x.standsIn?.trim() || null
+  const result = x.result?.trim() || null
+  if (!result && !standsIn) return null
+  if (result === 'fail') return { label: 'Failed in testing', tone: 'failed', standsIn }
+  if (result === 'needs-you') return { label: 'Waiting on your step', tone: 'needs', standsIn }
+  if (result) return { label: result === 'untestable' ? 'Skipped in testing' : `Not passed: ${result}`, tone: 'neutral', standsIn }
+  return { label: 'Staged', tone: 'neutral', standsIn }
 }
 
 export interface Feel {
@@ -1092,6 +1162,13 @@ export const stateName = (s: string) => {
   return /^(forbidden|unauthori[sz]ed|no access|permission denied|not allowed)$/.test(n) ? 'no permission' : n
 }
 
+/** A Feel row's `result` and `stands_in` (bin/flow `feel_outcomes`), only when it has them. */
+function outcomeOf(x: Record<string, unknown>): { result?: string; standsIn?: string } {
+  const result = strOrNull(x.result)
+  const standsIn = strOrNull(x.stands_in)
+  return { ...(result && result !== 'pass' ? { result } : {}), ...(standsIn ? { standsIn } : {}) }
+}
+
 /**
  * How it feels: the `feel` part's block (waits, states, words as shown) when the walkthrough has one, and the test
  * pass's journeys as videos with each step's time (test-report.md's `steps`) and the states it met (`states_seen`).
@@ -1106,12 +1183,12 @@ export function feelOf(w: Walkthrough): Feel {
   })
   const seen: StateMet[] = w.tests.flatMap((t) => (t.states_seen ?? []).map((x) => ({ state: stateName(x), where: null, shows: null, scenario: t.id })))
   const states: StateMet[] = Array.isArray(j.states)
-    ? arr(j.states).map(obj).map((x) => ({ id: strOrNull(x.id), state: stateName(str(x.state)), where: strOrNull(x.where), shows: strOrNull(x.shows), scenario: strOrNull(x.scenario) }))
+    ? arr(j.states).map(obj).map((x) => ({ id: strOrNull(x.id), state: stateName(str(x.state)), where: strOrNull(x.where), shows: strOrNull(x.shows), scenario: strOrNull(x.scenario), ...outcomeOf(x) }))
     : seen
   return {
     summary: strOrNull(j.summary),
     journeys,
-    waits: arr(j.waits).map(obj).map((x) => ({ id: strOrNull(x.id), step: str(x.step), ms: num(x.ms), shows: str(x.shows), scenario: strOrNull(x.scenario), slow: x.slow === true })),
+    waits: arr(j.waits).map(obj).map((x) => ({ id: strOrNull(x.id), step: str(x.step), ms: num(x.ms), shows: str(x.shows), scenario: strOrNull(x.scenario), slow: x.slow === true, ...outcomeOf(x) })),
     states,
     copy: arr(j.copy).map(obj).map((c) => ({ id: strOrNull(c.id), where: str(c.where), text: str(c.text) })).filter((c) => c.text),
     md: sec && !sec.json && sec.md.trim() ? sec.md : null

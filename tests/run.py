@@ -84,6 +84,9 @@ for name in ("claude", "codex", "gh", "flow-stack", "curl", "pbcopy", "chrome"):
     path = os.path.join(BIN, name)
     open(path, "w").write('#!/bin/sh\nexec /usr/bin/python3 %s %s "$@"\n' % (os.path.join(HERE, "fake_agent.py"), name))
     os.chmod(path, 0o755)
+# Never the real Chrome: any flow home serve this run starts runs its agent browser on the stand-in (a card's chat
+# turn starts it while the app runs), so no Chrome opens under the throwaway HOME (and asks for a keychain).
+os.environ["FLOW_AGENT_CHROME"] = os.path.join(BIN, "chrome")
 # Gemini's stand-in lives outside PATH: doctor looks for gemini on PATH, and only agents_test puts it there.
 GEMINI = os.path.join(TMP, "gemini-bin", "gemini")
 os.makedirs(os.path.dirname(GEMINI))
@@ -2667,6 +2670,215 @@ def comments_redraft_test():
           "--redraft still writes every draft again")
 
 
+def comments_conversation_test():
+    print("== comments: drafts read what the person said in their conversations, and follow a thread's new turns")
+    e = Env("comments-talk")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 31)))
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    lines = open(e.repo + "/calc.js").read().splitlines()
+    lines[1], lines[24] = "two", "twenty-five"
+    open(e.repo + "/calc.js", "w").write("\n".join(lines) + "\n")
+    e.commit("change")
+    task = e.work + "/review-feature"
+    drafts = task + "/review-comments.md"
+    e.flow("review", "--no-triage", "--no-test", "--no-doc")
+    e.flow("triage", env={"FAKE_TRIAGE_RAISE": "2,12,0"})
+    st = json.loads(e.flow("status", "--json"))
+    raised = [d["id"] for d in st["triage"]["decisions"] if d["decision"] in ("comment", "ask")]
+    key = {f["id"]: f["key"] for f in st["findings"]["open"]}
+    dropped = [f["key"] for f in st["findings"]["open"] if f["id"] not in raised]
+
+    def talk(k, words):
+        r = subprocess.run([FLOW, "thread", k, "--turn", "--message", words], cwd=e.repo, env=e.env,
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            check(False, "a thread turn runs: %s" % r.stderr[-300:])
+
+    def saved():
+        return json.loads(re.findall(r"```json\n(.*?)\n```", open(drafts).read(), re.S)[-1])
+
+    talk(key[raised[1]], "This is really about the order total rounding twice, not the label.")
+    talk(key[raised[1]], "Ask the author whether the shop rounds per line on purpose, don't assert it.")
+    if dropped:
+        talk(dropped[0], "Not worth raising, the shop never shows this value.")
+    e.flow("comments", "--draft-only")
+    prompt = open(e.count + "/comment-drafts-prompt").read()
+    given = json.loads(open(e.count + "/comment-drafts-conversations").read())
+    thread = given["threads"][0]
+    check("What the user said about these findings in their conversations" in prompt and len(given["threads"]) == 1
+          and thread["ids"] == [raised[1]] and thread["earlier_turns_left_out"] == 0
+          and [t["person"] for t in thread["turns"]] == [
+              "This is really about the order total rounding twice, not the label.",
+              "Ask the author whether the shop rounds per line on purpose, don't assert it."]
+          and all(t["claude"] for t in thread["turns"]),
+          "the drafting gets the thread of each finding it drafts, both sides in order, and no other finding's thread")
+    check(not os.path.exists(task + "/review-comments.conversations.json"),
+          "the conversations file is the drafting's input only, removed once the drafts are saved")
+    st = json.loads(e.flow("status", "--json"))
+    check(not any(d["stale"] for d in st["comments"]["drafts"]), "fresh drafts are not stale")
+    talk(key[raised[1]], "Actually call it a question about the refund total too.")
+    st = json.loads(e.flow("status", "--json"))
+    stale = [d for d in st["comments"]["drafts"] if d["stale"]]
+    check(len(stale) == 1 and stale[0]["ids"] == [raised[1]] and stale[0]["stale_reason"] == "conversation"
+          and stale[0]["stale_key"], "a new turn in a finding's thread makes its draft stale, and only its draft")
+    first_key = stale[0]["stale_key"]
+    out = e.flow("comments", "--draft-only")
+    asked = json.loads(open(e.count + "/comment-drafts-decisions").read())
+    given = json.loads(open(e.count + "/comment-drafts-conversations").read())
+    check(e.n("comment-drafts") == 2 and [d["id"] for d in asked] == [raised[1]] and "keeping the other 2" in out
+          and "conversations about the findings changed" in out
+          and given["threads"][0]["turns"][-1]["person"] == "Actually call it a question about the refund total too.",
+          "only that draft is written again, with the thread's newest turn")
+    st = json.loads(e.flow("status", "--json"))
+    check(not any(d["stale"] for d in st["comments"]["drafts"]), "once drafted again, nothing is stale")
+    out = e.flow("comments", "--draft-only")
+    check(e.n("comment-drafts") == 2, "with nothing new said, drafting again reuses the drafts")
+    # The person's own words win: an edited draft is never written again because its thread went on.
+    n = next(d["n"] for d in st["comments"]["drafts"] if d["ids"] == [raised[1]])
+    body = os.path.join(TMP, "talk-edit.md")
+    open(body, "w").write("Is rounding per line on purpose here?")
+    e.flow("comments", "--set", str(n), "--body-file", body)
+    talk(key[raised[1]], "One more thought on the rounding.")
+    st = json.loads(e.flow("status", "--json"))
+    e.flow("comments", "--draft-only")
+    check(not any(d["stale"] for d in st["comments"]["drafts"]) and e.n("comment-drafts") == 2
+          and saved()["comments"][n - 1]["body"] == "Is rounding per line on purpose here?",
+          "a draft edited in the app stays as the person wrote it when its thread gets new turns")
+    other = next(d for d in st["comments"]["drafts"] if d["ids"] != [raised[1]])
+    text = open(drafts).read().replace("Draft for %s." % other["ids"][0], "Edited by hand in the file.")
+    open(drafts, "w").write(text)
+    talk(key[other["ids"][0]], "This one should mention the empty cart.")
+    st = json.loads(e.flow("status", "--json"))
+    e.flow("comments", "--draft-only")
+    check(not any(d["stale"] for d in st["comments"]["drafts"]) and e.n("comment-drafts") == 2
+          and "Edited by hand in the file." in [c["body"] for c in saved()["comments"]],
+          "so does one edited in the drafts file")
+    e.flow("decide", key[raised[1]], "comment", "--note", "Ask about rounding per line.")
+    st = json.loads(e.flow("status", "--json"))
+    check([d.get("stale_reason") for d in st["comments"]["drafts"] if d["stale"]] == ["decision"]
+          and next(d for d in st["comments"]["drafts"] if d["stale"])["stale_key"] != first_key,
+          "a changed decision still redrafts its draft, and says so")
+
+
+def comments_note_test():
+    print("== comments: the person's note on Comment on it or Drop it is kept, and the drafts follow it")
+    e = Env("comments-note")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 31)))
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    lines = open(e.repo + "/calc.js").read().splitlines()
+    lines[1], lines[24] = "two", "twenty-five"
+    open(e.repo + "/calc.js", "w").write("\n".join(lines) + "\n")
+    e.commit("change")
+    task = e.work + "/review-feature"
+    drafts = task + "/review-comments.md"
+    e.flow("review", "--no-triage", "--no-test", "--no-doc")
+    e.flow("triage", env={"FAKE_TRIAGE_RAISE": "2,12,0"})
+    st = json.loads(e.flow("status", "--json"))
+    raised = [d["id"] for d in st["triage"]["decisions"] if d["decision"] in ("comment", "ask")]
+    dropped = [d["id"] for d in st["triage"]["decisions"] if d["decision"] == "drop"]
+    key = {f["id"]: f["key"] for f in st["findings"]["open"]}
+    check(st["triage"].get("notes") is True and len(raised) >= 2,
+          "the status says this engine keeps a note on a decision, for the app to offer Add a note")
+
+    def triage_notes():
+        return {d["id"]: d for d in json.loads(re.findall(r"```json\n(.*?)\n```", open(task + "/triage-notes.md").read(),
+                                                         re.S)[-1])["decisions"]}
+
+    def saved():
+        return json.loads(re.findall(r"```json\n(.*?)\n```", open(drafts).read(), re.S)[-1])
+
+    before = triage_notes()[raised[0]]
+    e.flow("decide", key[raised[0]], "comment", "--said", "Keep it as a question.")
+    after = triage_notes()[raised[0]]
+    check(after.get("said") == "Keep it as a question." and after["note"] == before["note"]
+          and after.get("decided") == before.get("decided") and after["decision"] == "comment",
+          "a note on a decision already made is kept with it; the decision, its words and when it was made stay")
+    st = json.loads(e.flow("status", "--json"))
+    check(next(d for d in st["triage"]["decisions"] if d["id"] == raised[0]).get("said") == "Keep it as a question.",
+          "the status gives the note with the decision")
+    e.flow("comments", "--draft-only")
+    asked = {d["id"]: d for d in json.loads(open(e.count + "/comment-drafts-decisions").read())}
+    check(asked[raised[0]].get("said") == "Keep it as a question." and not asked[raised[1]].get("said"),
+          "the drafting gets the person's note with the decision it is on")
+    st = json.loads(e.flow("status", "--json"))
+    check(not any(d["stale"] for d in st["comments"]["drafts"]), "fresh drafts are not stale")
+
+    ask = triage_notes()[raised[1]]["decision"]
+    e.flow("decide", key[raised[1]], ask, "--said", "Only a nit, say so.")
+    st = json.loads(e.flow("status", "--json"))
+    stale = [d for d in st["comments"]["drafts"] if d["stale"]]
+    check(len(stale) == 1 and stale[0]["ids"] == [raised[1]] and stale[0]["stale_reason"] == "conversation",
+          "a new note makes its own draft stale, and only that one")
+    out = e.flow("comments", "--draft-only")
+    asked = json.loads(open(e.count + "/comment-drafts-decisions").read())
+    check(e.n("comment-drafts") == 2 and [d["id"] for d in asked] == [raised[1]]
+          and asked[0].get("said") == "Only a nit, say so." and "keeping the other" in out,
+          "only that draft is written again, with the note")
+    st = json.loads(e.flow("status", "--json"))
+    check(not any(d["stale"] for d in st["comments"]["drafts"]), "once drafted again, nothing is stale")
+
+    # The person's own words win: a draft they edited stays when its note changes.
+    n = next(d["n"] for d in st["comments"]["drafts"] if d["ids"] == [raised[0]])
+    body = os.path.join(TMP, "note-edit.md")
+    open(body, "w").write("Is rounding per line on purpose here?")
+    e.flow("comments", "--set", str(n), "--body-file", body)
+    e.flow("decide", key[raised[0]], "comment", "--said", "Mention the retry setting too.")
+    st = json.loads(e.flow("status", "--json"))
+    e.flow("comments", "--draft-only")
+    check(not any(d["stale"] for d in st["comments"]["drafts"]) and e.n("comment-drafts") == 2
+          and saved()["comments"][n - 1]["body"] == "Is rounding per line on purpose here?",
+          "a draft the person edited stays as they wrote it when its note changes")
+    e.flow("decide", key[raised[1]], ask, "--said", "")
+    st = json.loads(e.flow("status", "--json"))
+    check("said" not in triage_notes()[raised[1]]
+          and [d["ids"] for d in st["comments"]["drafts"] if d["stale"]] == [[raised[1]]],
+          "clearing a note takes it off, and a draft Flow wrote with it is due again")
+    e.flow("comments", "--draft-only")
+    e.flow("decide", key[raised[0]], "comment", "--note", "Ask about rounding per line.")
+    kept = triage_notes()[raised[0]]
+    check(kept.get("said") == "Mention the retry setting too." and kept["note"] == "Ask about rounding per line.",
+          "new words for the comment keep the note on it")
+
+    # A drop's own reason, through the app's route.
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test",
+                      env={k: v for k, v in e.env.items() if os.environ.get(k) != v})
+    if dropped:
+        # As Drop it does: the decision at once, then the note on it.
+        api.route("POST", "/api/tasks/review-feature/decisions", {},
+                  {"key": key[dropped[0]], "decision": "drop", "note": "dropped in the app"})
+        reason = triage_notes()[dropped[0]].get("reason")
+        code, _ = api.route("POST", "/api/tasks/review-feature/decisions", {},
+                            {"batch": [{"key": key[dropped[0]], "decision": "drop",
+                                        "said": "The author already said it's intended."}]})
+        d = triage_notes()[dropped[0]]
+        check(code == 200 and d.get("said") == "The author already said it's intended." and d.get("reason") == reason
+              and d["decision"] == "drop", "Drop it takes a note through the app's route, and keeps its reason")
+        settled = json.load(open(task + "/settled-findings.json"))["findings"]
+        check(any(x.get("id") == dropped[0] and x.get("said") == "The author already said it's intended."
+                  and "reason" not in x for x in settled),
+              "the drop is kept with its note for a later round that restates it (the app's default reason is not)")
+    code, _ = api.route("POST", "/api/tasks/review-feature/decisions", {},
+                        {"key": key[raised[1]], "decision": ask, "said": "Keep it short."})
+    check(code == 200 and triage_notes()[raised[1]].get("said") == "Keep it short.",
+          "one decision's note goes through the same route")
+    try:
+        api.route("POST", "/api/tasks/review-feature/decisions", {}, {"key": key[raised[1]], "decision": "comment",
+                                                                      "said": 3})
+        check(False, "a note that is not text is refused")
+    except flowapi.ApiError as x:
+        check(x.code == 400, "a note that is not text is refused")
+
+
 def comments_while_testing_test():
     print("== comments: drafted, edited and posted while the review's test pass runs, which then finishes as usual")
     e = Env("comments-testing")
@@ -4488,9 +4700,15 @@ def api_sessions_test():
                   "a decision that is not one of the four, or on no finding, is refused with the reason")
             code, point = api_call(base, token, "/api/tasks/%s/decisions" % task, "POST",
                                    {"key": key, "decision": "fix", "reason": "guard it"})
-            check(code == 200 and point["status"] == "pending" and point["note"] == "guard it",
-                  "a Fix button records a pending fix")
+            check(code == 200 and point["status"] == "pending" and point["note"] == "guard it"
+                  and point.get("said") == "guard it",
+                  "a Fix button records a pending fix, with the user's line on how to fix it")
             code, lines = api_stream(base, token, "/api/tasks/%s/sessions/discuss/turn" % task, {"message": "go"})
+            prompt = json.loads(open(e.count + "/discuss-turn-prompts").read().splitlines()[-1])["prompt"]
+            told = os.path.join(e.work, task, "decided-fixes.json")
+            check("the user's note on how to fix it: guard it" in prompt and told in prompt
+                  and [x.get("person") for x in json.load(open(told))[0]["thread"]["turns"]] == ["is this real?"],
+                  "the discussion turn that makes it is told the line, and reads the finding's thread")
             check(code == 200 and flow_events(lines, "exit")[-1]["code"] == 0
                   and key not in flow_events(lines, "result")[-1]["open_findings"],
                   "the discussion turn makes the pending fix")
@@ -4597,6 +4815,8 @@ def browser_test():
                                                           a.endswith(os.path.join("agent-browser", "profile"))
                                                           for a in chrome_args),
                   "it runs headless with its own profile under flow's cache")
+            check("--use-mock-keychain" in chrome_args and "--password-store=basic" in chrome_args,
+                  "its throwaway profile never asks for the macOS keychain or the OS password store")
             code, again = api_call(base, token, "/api/browser", "POST", {})
             check(again["pid"] == st["pid"] and e.n("chrome") == 1, "asking again reuses the running browser")
             code, out = api_call(base, token, "/api/tasks/TEST-70/actions/test", "POST",
@@ -5222,8 +5442,10 @@ def thread_decide_test():
           and any(x.get("type") == "assistant" for x in lines), "a thread turn streams its conversation")
     check("Finding thread" in prompts[0]["prompt"] and title in prompts[0]["prompt"]
           and prompts[0]["prompt"].rstrip().endswith("does this hold?") and "Do not edit any file" in prompts[0]["prompt"]
-          and "explain it simply, or say they don't get it" in prompts[0]["prompt"],
-          "the first turn carries the finding, the no-edit rule, how to say it in plain words, and the user's question")
+          and "explain it simply, or say they don't get it" in prompts[0]["prompt"]
+          and "has not read the code" in prompts[0]["prompt"],
+          "the first turn carries the finding, the no-edit rule, plain words by default and when asked, and the user's "
+          "question")
     check("--disallowedTools Edit,Write" in open(e.count + "/thread-turn-args").read(),
           "a thread's Claude cannot use the editing tools")
     info = json.load(open(os.path.join(folder, "threads", re.sub(r"[^A-Za-z0-9._-]", "_", key) + ".json")))
@@ -5248,12 +5470,28 @@ def thread_decide_test():
     os.remove(os.path.join(folder, ".lock-discuss"))
     point = json.loads(e.flow("decide", key, "fix", "--reason", "guard the empty list", "--json"))
     check(point["decision"] == "change" and point["status"] == "pending" and point["finding"] == key
-          and point["note"] == "guard the empty list" and point["thread"].startswith("threads/"),
-          "fix is recorded as a pending change on the finding, linked to its thread")
+          and point["note"] == "guard the empty list" and point["thread"].startswith("threads/")
+          and point["said"] == "guard the empty list",
+          "fix is recorded as a pending change on the finding, linked to its thread, with the user's note on how")
     events = [json.loads(l) for l in open(os.path.join(folder, "events.jsonl"))]
     check([x for x in events if x["type"] == "decision" and x["subject"] == key and x["pending"]],
           "the decision is an event")
+    # Another finding's thread, not decided: the fix never reads it.
+    other = [f["key"] for f in json.loads(e.flow("status", "--json"))["findings"]["open"] if f["key"] != key]
+    if other:
+        subprocess.run([FLOW, "thread", other[0], "--turn", "--message", "is this one about the totals?"], cwd=e.repo,
+                       env=e.env, capture_output=True, text=True)
+    # The decision's own check (check-decision, `record-pass`) runs in the background, whenever it gets to it; every
+    # Claude call also notes its wait ceiling (`bg-wait-ceilings`). Any other call is counted under its own kind.
+    calls = {n: open(os.path.join(e.count, n), "rb").read() for n in os.listdir(e.count)}
     status = json.loads(e.flow("status", "--json"))
+    moved = [n for n in os.listdir(e.count) if calls.get(n) != open(os.path.join(e.count, n), "rb").read()
+             and n not in ("record-pass", "bg-wait-ceilings")]
+    check(not moved and not os.path.exists(os.path.join(folder, "decided-fixes.json")),
+          "a status read starts no agent and gathers nothing for the fix (%s)" % (", ".join(moved) or "nothing ran"))
+    check([f for f in status["findings"]["open"] if f["key"] == key and f.get("fix_note") == "guard the empty list"]
+          and not [f for f in status["findings"]["open"] if f["key"] != key and f.get("fix_note")],
+          "the status shows the note on the finding whose fix waits")
     still = [f for f in status["findings"]["open"] if f["key"] == key]
     check(still and still[0]["pending_fix"] and still[0]["thread"], "a fix not made yet leaves the finding open")
     check([x for x in status["needs_you"] if x["code"] == "fixes_pending" and x["action"] == "discuss"],
@@ -5266,6 +5504,18 @@ def thread_decide_test():
     check(r.returncode == 0 and "Decided as `change` in the app" in prompts[0]["prompt"] and point["id"] in prompts[0]["prompt"]
           and "read the notes file again" in prompts[0]["prompt"],
           "the discussion is told to make the pending fix and to keep what the app recorded")
+    told = os.path.join(folder, "decided-fixes.json")
+    check("the user's note on how to fix it: guard the empty list" in prompts[0]["prompt"] and told in prompts[0]["prompt"]
+          and "Fixes decided in the app" in prompts[0]["prompt"],
+          "the fixing turn carries the user's note, and names where their note and thread are")
+    fixes = json.load(open(told))
+    thread = fixes[0].get("thread") or {}
+    check(len(fixes) == 1 and fixes[0]["point"] == point["id"] and fixes[0]["finding"] == key
+          and fixes[0]["user_note"] == "guard the empty list" and fixes[0]["title"] == title
+          and fixes[0]["newer"] == "user_note"
+          and [t["person"] for t in thread.get("turns", [])] == ["does this hold?", "what would the fix take?"]
+          and all(t["claude"] for t in thread["turns"]) and thread["earlier_turns_left_out"] == 0,
+          "the fix reads the user's note and its finding's thread, both sides, and no other finding's")
     status = json.loads(e.flow("status", "--json"))
     check(key not in [f["key"] for f in status["findings"]["open"]]
           and not [x for x in status["needs_you"] if x["code"] == "fixes_pending"],
@@ -6906,7 +7156,7 @@ def update_base_multi_test():
 
 suites = (agents_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_while_testing_test, comments_later_batch_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, e2e_test, show_test)
+          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, e2e_test, show_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

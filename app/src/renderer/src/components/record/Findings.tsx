@@ -13,7 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { behaviourModel, changeChoices, type ChangeChoice } from '../../../../shared/behaviour'
 import { displayText, displayTitle } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
-import { byRound, clearDefects, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, sameAsTitle, scenarioParts, sectionOf, tallyLine, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
+import { byRound, carriedLine, clearDefects, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
 import { decisionRequest, EXPLAIN_SIMPLY, repliesLine, type CardRecord } from '../../../../shared/record'
 import { codeLink, type ReviewView } from '../../../../shared/review'
 import type { FindingScenario, TaskStatus } from '../../../../shared/types'
@@ -26,7 +26,7 @@ import { useWalkthrough } from '../behaviour/Behaviour'
 import { useFocus } from './Decisions'
 import { Chat } from '../Chat'
 import { cardEnded } from '../Done'
-import { FileChip, Fold, Severity } from '../panels'
+import { CodeText, FileChip, Fold, Severity } from '../panels'
 import { openGithub } from '../PrChip'
 import { useRowKeys } from './Ask'
 import { peekFocus, setFocus as focusEntity, watchFocus } from './store'
@@ -61,6 +61,10 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments }: 
   // Decided at any step once Flow's review is in: what comes after your review is up is decided at once, without
   // waiting for the author (a posted comment keeps its decision).
   const editable = !cardEnded(s) && v.stage !== 'reviewing'
+  // An older Flow (on another machine) does not keep a note on a decision: no Add a note there.
+  const notes = editable && Boolean(v.triage.notes)
+  // The row just commented on or dropped, for the line that offers a note on it.
+  const [just, setJust] = useState<{ key: string; choice: 'comment' | 'drop'; title: string } | null>(null)
   const rounds = hasRounds(model)
   // The row open now: the first one not decided, until the person opens or closes another (Go through findings sends
   // it to the first one again).
@@ -90,6 +94,8 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments }: 
     if (r.source === 'found') {
       const res = await flow().decide(task, r.key, choice, note)
       if (!res.ok) return toast(couldnt(choice === 'undecided' ? 'undo it' : 'save the decision', res.error))
+      // The one-click path stays one click: the row moves on at once, and a line to add a note waits at the top.
+      setJust(choice === 'undecided' || !notes || r.carried ? null : { key: r.key, choice, title: r.title })
     } else if (r.source === 'point' && r.choice) {
       const c = r.choice
       if (choice === 'comment') {
@@ -109,7 +115,16 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments }: 
       }
     }
     onChanged()
-  }, [task, toast, onChanged])
+  }, [task, toast, onChanged, notes])
+
+  // The person's own note on a decision (Add a note): kept with it, only the note changes (`flow decide --said`).
+  const saveNote = useCallback(async (r: Pick<FindingRow, 'key' | 'state'>, said: string) => {
+    const decision = v.decisions.get(r.key)?.decision ?? v.followup.findings?.find((f) => f.key === r.key)?.decision ?? (r.state === 'drop' ? 'drop' : 'comment')
+    const res = await flow().decideBatch(task, [{ key: r.key, decision, said }])
+    if (!res.ok) return (toast(couldnt('save the note', res.error)), false)
+    onChanged()
+    return true
+  }, [task, v, toast, onChanged])
 
   // Where to land once a decision shows: a row decided leaves Needs you, and the next one not decided opens in its
   // place and takes the keyboard (going through the list is one click per row, the page left where it is); a row
@@ -133,6 +148,7 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments }: 
   const commentAll = async () => {
     const items = clear.map((r) => ({ key: r.key, decision: 'comment' as const, note: r.suggested }))
     setBulk({ keys: items.map((i) => i.key), busy: true })
+    setJust(null)
     const res = await flow().decideBatch(task, items)
     if (!res.ok) (toast(couldnt('comment on them', res.error)), setBulk(null))
     else setBulk({ keys: items.map((i) => i.key), busy: false })
@@ -149,9 +165,12 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments }: 
 
   const tally = tallyLine(model.tally)
   const sections = findingSections(model)
+  // Gone once it is taken back (Undo) or no longer on the list.
+  const justRow = just ? [...model.rows, ...model.tidy].find((r) => r.key === just.key && r.state !== 'open') ?? null : null
   const tidyLeft = model.tidy.filter((r) => r.state === 'open').length
   const row = (mixed: boolean) => (r: FindingRow) => (
     <Row key={r.key} task={task} r={r} v={v} editable={editable} mixed={mixed} open={open === r.key} asking={asking === r.key} replies={s.threads?.[threadKey(r)]}
+      canNote={notes && r.source === 'found' && !r.carried && !r.comment?.posted} onNote={(said) => saveNote(r, said)}
       onToggle={() => setOpen((o) => (o === r.key ? null : r.key))} onAsk={() => setAsking((a) => (a === r.key ? null : r.key))}
       onDecide={async (c, note) => {
         landing.current = c === 'undecided' ? { key: r.key, until: 'open', go: null } : r.state === 'open' ? { key: r.key, until: 'decided', go: nextOpen(model, r.key)?.key ?? null } : null
@@ -190,6 +209,10 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments }: 
       {model.rows.length > 0 && (
         <div className="flex flex-col gap-4" data-testid="findings-list">
           <section className="flex flex-col gap-2" data-testid="findings-needs">
+            {justRow && just && (
+              <NoteStrip key={just.key} choice={just.choice} title={justRow.title} said={justRow.said}
+                onSave={async (said) => (await saveNote(justRow, said)) && setJust(null)} onClose={() => setJust(null)} />
+            )}
             {sections.needs.length > 0 ? (
               <>
                 <h3 className="m-0 text-[12px] font-medium text-muted" data-testid="findings-needs-label">Needs you · {sections.needs.length}</h3>
@@ -260,7 +283,7 @@ const STATE_LABEL: Record<FindingRow['state'], string> = { open: '', comment: 'Y
 
 /** A row: open, what goes wrong and Comment on it or Drop it; decided, one line with Undo, and opened, the comment
  * that goes up with Edit. `mixed`: decided and undecided rows share its list (the tidy-ups), so a decided one says how. */
-function Row({ task, r, v, editable, mixed, open, asking, replies, onToggle, onAsk, onDecide, toast, onChanged }: {
+function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNote, onToggle, onAsk, onDecide, toast, onChanged }: {
   task: string
   r: FindingRow
   v: ReviewView
@@ -269,6 +292,9 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, onToggle, onA
   open: boolean
   asking: boolean
   replies?: number
+  /** Its decision takes a note of the person's own (the engine keeps them, and the row is Flow's, not posted). */
+  canNote: boolean
+  onNote: (said: string) => Promise<boolean>
   onToggle: () => void
   onAsk: () => void
   onDecide: (c: 'comment' | 'drop' | 'undecided', note?: string) => Promise<void>
@@ -277,6 +303,8 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, onToggle, onA
 }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
+  const [noting, setNoting] = useState(false)
+  const noted = r.state !== 'open' && canNote
   const go = async (c: 'comment' | 'drop' | 'undecided', note?: string) => {
     setBusy(c)
     await onDecide(c, note)
@@ -306,7 +334,7 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, onToggle, onA
             {(mixed || r.comment?.posted) && (
               <Badge tone={r.state === 'comment' ? 'running' : 'neutral'} className="flex-none" data-testid="finding-state">{r.comment?.posted ? 'Posted' : STATE_LABEL[r.state]}</Badge>
             )}
-            {editable && undoable && !r.comment?.posted && (
+            {editable && undoable && !r.comment?.posted && !r.carried && (
               <Button variant="ghost" size="sm" className="flex-none text-muted" disabled={busy !== null} loading={busy === 'undecided'} onClick={() => void go('undecided')}
                 title="Back to Needs you" data-testid="finding-undo">Undo</Button>
             )}
@@ -320,6 +348,32 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, onToggle, onA
         <Button variant="ghost" size="sm" onClick={onAsk} title="Ask about this (a)" data-testid="finding-ask"
           className={cn('flex-none', !asking && 'text-muted')}>{asking ? 'Close' : 'Ask'}</Button>
       </div>
+      {/* The drop an earlier round made, standing for this one, with why. */}
+      {r.carried && (
+        <p className="m-0 -mt-1 px-4 pb-2 pl-10 text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="finding-carried">{displayText(carriedLine(r.carried))}</p>
+      )}
+      {/* Your note on the decision, on the row as it is decided: Edit and Clear while it can change. */}
+      {r.state !== 'open' && (noting ? (
+        <div className="-mt-1 flex px-4 pb-2 pl-10">
+          <NoteInput value={r.said ?? ''} placeholder={notePlaceholder(r.state)} autoFocus onCancel={() => setNoting(false)}
+            onSave={async (said) => void ((await onNote(said)) && setNoting(false))} />
+        </div>
+      ) : r.said && (
+        <div className="-mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 px-4 pb-2 pl-10 text-[12px] text-muted" data-testid="finding-note">
+          <span className="min-w-0 [overflow-wrap:anywhere]">Your note: <span className="text-text" data-testid="finding-note-text">{displayText(r.said)}</span></span>
+          {noted && (
+            <span className="inline-flex flex-none items-center gap-1">
+              <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setNoting(true)} data-testid="finding-note-edit">Edit</Button>
+              <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => void onNote('')} data-testid="finding-note-clear">Clear</Button>
+            </span>
+          )}
+        </div>
+      ))}
+      {r.state === 'drop' && open && noted && !r.said && !noting && (
+        <div className="px-4 pb-2 pl-10" data-testid="finding-dropped">
+          <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setNoting(true)} data-testid="finding-note-add">Add a note</Button>
+        </div>
+      )}
       {r.state === 'comment' && open && (
         <div className="flex min-w-0 flex-col gap-1.5 px-4 pb-3 pl-10" data-testid="finding-decided">
           {r.comment && !editing && (
@@ -341,6 +395,7 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, onToggle, onA
             <div className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted">
               {!r.comment?.posted && <span>{r.comment?.drafted ? 'Drafted. It goes up when you post your review.' : r.source === 'found' ? 'Flow drafts it with your other comments.' : 'Flow drafts it with your other comments; you read them all before anything goes up.'}</span>}
               {canEdit && <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setEditing(true)} data-testid="finding-edit">Edit</Button>}
+              {noted && !r.said && !noting && <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setNoting(true)} data-testid="finding-note-add">Add a note</Button>}
             </div>
           )}
         </div>
@@ -366,13 +421,24 @@ function RowDetail({ task, r, v }: { task: string; r: FindingRow; v: ReviewView 
   const f = r.finding
   const reasons = r.points.map((p) => [p.title, p.body || p.detail].filter(Boolean).join('. ')).filter(Boolean)
   const url = f ? f.link ?? codeLink(v.pr, f.file, f.line) : null
-  const raw = Boolean(f?.file || f?.confirmation_evidence || r.scenarios.some((x) => x.did) || r.point?.page)
+  // What this part of the product does, before what goes wrong: the one sentence a reader with no context lacks.
+  const context = f?.context?.trim() || null
+  const whatShown = Boolean(r.what) && !sameAsTitle(r.title, r.what)
+  // The review's steps to reach it, when Who it hits says who and how often instead.
+  const steps = stepsToReach(f)
+  const raw = Boolean(f?.file || f?.confirmation_evidence || steps || r.scenarios.some((x) => x.did) || r.point?.page)
   // A merged finding's other places: where the other reviews found the same problem.
   const also = f ? otherPlaces(f) : []
   const parts = Boolean(r.who || r.scenarios.length || reasons.length || f?.fix)
   return (
     <div className="flex min-w-0 flex-col gap-3.5 px-4 pb-4 pl-10 text-[13px]" data-testid="finding-detail">
-      {r.what && !sameAsTitle(r.title, r.what) && <p className="m-0 leading-relaxed" data-testid="finding-what">{displayText(r.what)}</p>}
+      {(context || whatShown) && (
+        <p className="m-0 leading-relaxed" data-testid="finding-what">
+          {context && <span data-testid="finding-context">{displayText(context)}</span>}
+          {context && whatShown && ' '}
+          {whatShown && displayText(r.what ?? '')}
+        </p>
+      )}
       {parts && (
         <dl className="m-0 grid min-w-0 grid-cols-[96px_minmax(0,1fr)] gap-x-5 gap-y-3.5 border-t border-border pt-3.5 max-[640px]:grid-cols-1 max-[640px]:gap-y-1">
           {r.who && <Line label="Who it hits" testid="finding-who">{displayText(r.who)}</Line>}
@@ -409,6 +475,7 @@ function RowDetail({ task, r, v }: { task: string; r: FindingRow; v: ReviewView 
                   {also.map((p) => <FileChip key={`${p.file}:${p.line}`} file={p.file} line={p.line ?? undefined} />)}
                 </div>
               )}
+              {steps && <p className="m-0" data-testid="finding-steps">To reach it: {displayText(steps)}</p>}
               {r.scenarios.filter((x) => x.did).map((x) => <code key={x.key} className="font-mono text-[11px] [overflow-wrap:anywhere]">{x.id}: {x.did}</code>)}
               {f?.confirmation_evidence && <p className="m-0">{displayText(f.confirmation_evidence)}</p>}
               {r.point?.page && <p className="m-0">On {r.point.page}</p>}
@@ -456,17 +523,6 @@ function TestCard({ s }: { s: FindingScenario }) {
   )
 }
 
-/** Text whose `code` reads as code. */
-function CodeText({ text }: { text: string }) {
-  return (
-    <>
-      {text.split(/(`[^`]+`)/).map((part, i) => part.length > 2 && part.startsWith('`') && part.endsWith('`')
-        ? <code key={i} className="rounded bg-surface-2 px-1 py-px font-mono text-[12px] [overflow-wrap:anywhere]">{part.slice(1, -1)}</code>
-        : part)}
-    </>
-  )
-}
-
 /** A long paragraph shows three lines until More. */
 function Clamped({ text }: { text: string }) {
   const [all, setAll] = useState(false)
@@ -478,6 +534,64 @@ function Clamped({ text }: { text: string }) {
         <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setAll((x) => !x)} aria-expanded={all}>{all ? 'Less' : 'More'}</Button>
       )}
     </li>
+  )
+}
+
+/** What the note box asks for: how the comment should read, or why it was dropped. */
+const notePlaceholder = (state: FindingRow['state']) =>
+  state === 'drop' ? 'Add a note: why you dropped it (optional)' : 'Add a note: how the comment should read (optional)'
+
+/** Your note on a decision, in a line: Enter keeps it, Escape leaves it as it was; an empty one clears it. */
+function NoteInput({ value, placeholder, autoFocus, onSave, onCancel }: {
+  value: string
+  placeholder: string
+  autoFocus?: boolean
+  onSave: (said: string) => Promise<void>
+  onCancel: () => void
+}) {
+  const [text, setText] = useState(value)
+  const [busy, setBusy] = useState(false)
+  const changed = text.trim() !== value.trim()
+  const save = async () => {
+    if (busy || !changed) return
+    setBusy(true)
+    await onSave(text.trim())
+    setBusy(false)
+  }
+  return (
+    <form className="flex min-w-0 flex-1 basis-56 items-center gap-1.5" data-testid="finding-note-form" onSubmit={(e) => (e.preventDefault(), void save())}>
+      <input value={text} onChange={(e) => setText(e.target.value)} disabled={busy} autoFocus={autoFocus} maxLength={500}
+        aria-label="Your note on the decision" placeholder={placeholder} data-testid="finding-note-input"
+        onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), onCancel())}
+        className="h-7 w-full min-w-0 flex-1 rounded-md border border-border bg-bg px-2.5 text-[12px] text-text outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60" />
+      {changed && <Button type="submit" variant="outline" size="sm" loading={busy} kbd="↵" data-testid="finding-note-save">{text.trim() ? 'Keep' : 'Clear'}</Button>}
+    </form>
+  )
+}
+
+/** Right after Comment on it or Drop it: the row has moved on, and this line offers a note on it without asking for
+ * one. Gone once kept, closed, or the next row is decided. */
+function NoteStrip({ choice, title, said, onSave, onClose }: {
+  choice: 'comment' | 'drop'
+  title: string
+  said: string | null
+  onSave: (said: string) => Promise<unknown>
+  onClose: () => void
+}) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-[10px] border border-border bg-surface px-3 py-2 text-[12px]" data-testid="finding-note-strip" data-choice={choice}>
+      {/* In a narrow window the box goes under the title rather than squeezing both. */}
+      <span className="min-w-0 flex-1 basis-56 truncate text-muted">
+        {choice === 'comment' ? 'Commented on ' : 'Dropped '}<span className="text-text">{displayTitle(title)}</span>
+      </span>
+      <div className="flex min-w-0 flex-1 basis-72 items-center gap-1.5">
+        <NoteInput value={said ?? ''} placeholder={notePlaceholder(choice)} onCancel={onClose} onSave={async (x) => void (await onSave(x))} />
+        <button type="button" onClick={onClose} aria-label="No note" title="No note" data-testid="finding-note-strip-close"
+          className="inline-flex size-6 flex-none cursor-pointer items-center justify-center rounded-md text-faint outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+          <X className="size-3.5" aria-hidden />
+        </button>
+      </div>
+    </div>
   )
 }
 

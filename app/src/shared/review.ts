@@ -91,7 +91,8 @@ export interface ReviewView {
   findings: Map<string, Finding>
   groups: Record<TriageGroupName, string[]>
   byLikelihood: { likelihood: string; keys: string[] }[] | null
-  triage: { started: boolean; complete: boolean }
+  /** `notes`: the engine keeps the person's own note on a decision (Add a note); false with an older one. */
+  triage: { started: boolean; complete: boolean; notes?: boolean }
   decisions: Map<string, TriageDecision> // by finding key
   drafts: Draft[]
   posted: PostedComment[]
@@ -195,7 +196,7 @@ export function reviewView(s: TaskStatus): ReviewView {
     findings,
     groups,
     byLikelihood,
-    triage: { started: Boolean(s.triage?.started), complete: Boolean(s.triage?.complete) },
+    triage: { started: Boolean(s.triage?.started), complete: Boolean(s.triage?.complete), notes: Boolean(s.triage?.notes) },
     decisions,
     drafts: s.comments?.drafts ?? [],
     posted: s.comments?.posted ?? [],
@@ -281,16 +282,28 @@ export type ReviewTab = 'pr' | 'triage' | 'read' | 'comments' | 'followup' | 'de
 
 /**
  * What is left to draft once triage is applied: the findings raised with no draft yet, and the drafts whose decision
- * changed or went since they were written. Claude drafts these by itself (ReviewCard), and only these.
+ * changed or went since they were written, or whose finding the person said more about in its thread. Claude drafts
+ * these by itself (ReviewCard), and only these.
  */
 export function draftsDue(v: ReviewView): { ids: string[]; stale: number[] } {
   return { ids: v.toDraft, stale: v.drafts.filter((d) => d.stale && !d.posted).map((d) => d.n) }
 }
 
-/** One key per set of drafts due, so drafting starts once for it (a failed attempt waits for Draft again). */
+/** One key per set of drafts due, so drafting starts once for it (a failed attempt waits for Draft again). A draft
+ * that goes stale again later (another turn in its thread) has a new `stale_key`, so it is drafted again by itself. */
 export function draftsDueKey(v: ReviewView): string {
   const due = draftsDue(v)
-  return due.ids.length || due.stale.length ? [...due.ids, ...due.stale.map((n) => `#${n}`)].join(' ') : ''
+  const key = (n: number) => {
+    const k = v.drafts.find((d) => d.n === n)?.stale_key
+    return k ? `#${n}:${k}` : `#${n}`
+  }
+  return due.ids.length || due.stale.length ? [...due.ids, ...due.stale.map(key)].join(' ') : ''
+}
+
+/** Why the drafts due again are due: their decisions changed, their findings were talked about since, or both. */
+export function redraftWhy(v: ReviewView): 'decision' | 'conversation' | 'both' {
+  const why = new Set(v.drafts.filter((d) => d.stale && !d.posted).map((d) => d.stale_reason ?? 'decision'))
+  return why.size > 1 ? 'both' : why.has('conversation') ? 'conversation' : 'decision'
 }
 
 /** The progress of drafting the comments, running or how it last ended: the engine's own line for it (`drafting`),

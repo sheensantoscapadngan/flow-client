@@ -3,6 +3,7 @@ import { execFile, spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { findPython, pythonProblem } from './python'
 
 const run = promisify(execFile)
 
@@ -69,13 +70,17 @@ export async function doctorEnv(): Promise<NodeJS.ProcessEnv> {
   return { FLOW_USER_PATH: [join(process.env.HOME || homedir(), 'bin'), env.PATH].filter(Boolean).join(':') }
 }
 
-/** Runs flow (`python3 <engine>/bin/flow`) to completion with the login environment, in `cwd`. */
+/** Runs flow (`<python> <engine>/bin/flow`, a Python new enough for it: python.ts) to completion with the login
+ * environment, in `cwd`. With none new enough, it fails at once with why, in one line. */
 export async function flowRun(flow: string, args: string[], cwd?: string, extraEnv: NodeJS.ProcessEnv = {}): Promise<RunResult> {
   // No terminal reminders (`run flow sync push`, `run flow update`): they are commands for a terminal, and the app
   // showed one in place of why a command failed. `flow home start` passes this on to what the service runs.
   const env = { ...(await loginEnv()), FLOW_NO_UPDATE_NOTICE: '1', ...extraEnv }
+  const py = await findPython(env)
+  if (!py.python) return { code: 1, stdout: '', stderr: pythonProblem(py.tried) }
+  const python = py.python
   return new Promise((done) => {
-    const child = spawn('python3', [flow, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(python, [flow, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (d) => (stdout += d))

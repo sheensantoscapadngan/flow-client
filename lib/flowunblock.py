@@ -16,6 +16,20 @@ Everything the setup starts outside the slot is named after the card (prefix: `f
 lets the agent stop and remove only its own) and labelled `flow.unblock=<card>`, so Done removes exactly it
 (cleanup). It never touches the person's own machine config beyond those containers and clusters, never production
 or shared resources, and never reads a secret it was not given.
+
+Flow sets it up by itself (2026-12-17): after a test pass that left tests waiting on the person, Flow starts this same
+path on its own, in the background (bin/flow set_up_later, `flow test --set-up-blocked`), for each one whose blocker
+is something Flow can build (`buildable`: a mock of an outside service, another client for a protocol, a short script,
+seed data, a local container), never for one only the person can do (their device or key, their own account, a
+judgement). Its plan is made as any planning turn's; when the plan can be done here and needs nothing from the person
+(`auto_go`: feasible "yes", nothing under needs), Flow goes ahead with no go ahead, under the same limits; otherwise
+the plan waits for the person's go ahead as before. One attempt per scenario per test pass (`pass_key`: the last full
+pass), a time limit (AUTO_MINUTES), and a setup that fails leaves the person's step as it was. Off with
+`"auto_setup": false`. What it did is in
+
+  auto.json         {pass, state, summary?, why?, went_ahead?, at, driver?}: the attempt for this pass. `state` is
+                    queued, planning, setting-up, testing, waiting (its plan waits for the person), done, failed or
+                    stopped (the person stopped it).
 """
 import json
 import os
@@ -34,6 +48,23 @@ SUMMARY_MAX = 600
 # short message that asks nothing. "Go ahead, but use k3d" is a go ahead with a condition, which the setup follows.
 GO = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|yep|yeah|sure|great|sounds good|perfect|please|alright|right)\b[\s,.!:-]*)*"
                 r"(?:go ahead|go for it|do it|set it up|let'?s do it|let'?s go|proceed|go)\b", re.I)
+
+
+# Flow setting it up by itself: what the attempt file is, how many tests one pass tries, and how long one may take
+# (its plan, the setup and the rerun). A go ahead waits this long for the card to be free (a run or review going on).
+AUTO = "auto.json"
+AUTO_MOST = 4
+AUTO_MINUTES = 45
+LOCK_WAIT_S = 900
+AUTO_STATES = ("queued", "planning", "setting-up", "testing", "waiting", "done", "failed", "stopped")
+WORKING = ("queued", "planning", "setting-up", "testing")
+# What only the person can do, in an older pass's note that does not say `buildable`: a code on their phone, a device
+# or key, their own account or inbox, a judgement (as lib/flowscenarios.py PERSON_STEP, without "device" alone, which a
+# note about a client Flow lacks may say too).
+PERSON = re.compile(
+    r"\b(?:phone|sms|text message|authenticator|2fa|two-factor|hardware|security key|yubikey|passkey|physical device"
+    r"|device only you|your own|their own|own (?:inbox|account|phone|email|login)|real (?:account|provider|inbox|email)"
+    r"|judge|decide|looks right to you)\b", re.I)
 
 
 class UnblockError(Exception):
@@ -186,3 +217,131 @@ def cleanup(task_name, run=None, which=shutil.which):
             if name.startswith(mine) and out(delete(name)) is not None:
                 gone["clusters"].append(name)
     return gone
+
+
+# ------------------------------------------------------------------------------------- Flow sets it up by itself
+
+def buildable(sc):
+    """Whether what a waiting test lacks is something Flow can build itself: the pass says so (`buildable`, true or
+    false); an older pass's note that names only what the person has (their phone, a key, their own account, a
+    judgement) is not. A test the person chose to leave untested never is."""
+    if not isinstance(sc, dict) or sc.get("by") == "you":
+        return False
+    if isinstance(sc.get("buildable"), bool):
+        return sc["buildable"]
+    return not PERSON.search(str(sc.get("note") or ""))
+
+
+def auto_go(plan):
+    """Whether Flow goes ahead with its plan by itself: it can be done here (feasible "yes") and needs nothing from the
+    person. Partly or no, or anything the plan lists under needs (their account, device, secret, money, or a call
+    only they should make), waits for their go ahead."""
+    return bool(plan) and plan.get("feasible") == "yes" and not plan.get("needs")
+
+
+def waits_why(plan):
+    """Why a plan waits for the person's go ahead, in a line."""
+    if not plan:
+        return "Flow couldn't work out a plan"
+    if plan.get("feasible") == "no":
+        return "Flow can't set it up here"
+    if plan.get("needs"):
+        return "it needs %s from you" % "; ".join(n[:1].lower() + n[1:] for n in plan["needs"])
+    return "it can set up only part of it"
+
+
+def read_auto(task_dir, sid):
+    data = read_json(folder(task_dir, sid) / AUTO)
+    return data if data and data.get("state") in AUTO_STATES else None
+
+
+def write_auto(task_dir, sid, **fields):
+    """Updates this test's attempt (auto.json): the fields given, and when."""
+    path = folder(task_dir, sid) / AUTO
+    data = read_json(path) or {}
+    data.update({k: v for k, v in fields.items()}, at=now())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.%d.tmp" % os.getpid())
+    tmp.write_text(json.dumps(data, indent=1) + "\n")
+    os.replace(str(tmp), str(path))
+    return data
+
+
+def tried(task_dir, sid, pass_key):
+    """Whether Flow already tried to set this test up by itself for this pass."""
+    rec = read_auto(task_dir, sid)
+    return bool(rec) and rec.get("pass") == pass_key
+
+
+def candidates(scenarios, task_dir, pass_key, waiting, most=AUTO_MOST):
+    """The ids of the waiting tests Flow tries to set up by itself after this pass: `waiting(sc)` (the person's
+    step), what they lack is buildable, and not tried for this pass yet; at most `most`."""
+    out = []
+    for sc in scenarios or []:
+        sid = str(sc.get("id") or "") if isinstance(sc, dict) else ""
+        if KEY.match("step:" + sid) and waiting(sc) and buildable(sc) and not tried(task_dir, sid, pass_key):
+            out.append(sid)
+    return out[:most]
+
+
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except (TypeError, ValueError, ProcessLookupError):
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def auto_view(task_dir, sid, pass_key, working):
+    """What the app shows of Flow setting this test up by itself, for this pass: {state, summary, why, went_ahead, at},
+    or None. `working`: whether the test's chat is running a turn now. An attempt that says it is working while
+    nothing runs it stopped before it finished; a queued one whose runner is gone is not shown. Reads only."""
+    rec = read_auto(task_dir, sid)
+    if not rec or rec.get("pass") != pass_key:
+        return None
+    state, why = rec["state"], rec.get("why")
+    if state == "queued" and not alive(rec.get("driver")):
+        return None
+    if state in WORKING[1:] and not working:
+        state, why = "failed", why or "it stopped before it finished"
+    return {"state": state, "summary": line(rec.get("summary")) or None, "why": line(why) or None,
+            "went_ahead": bool(rec.get("went_ahead")), "at": rec.get("at")}
+
+
+def setting_up(status):
+    """The tests the card's step stop lists that Flow is setting up by itself now (status `self_setup`), from a status
+    the engine already built. The app's Next panel counts them the same way (app/src/shared/unblock.ts settingUp)."""
+    stop = next((n for n in status.get("needs_you") or []
+                 if isinstance(n, dict) and n.get("code") == "test_needs_you"), None)
+    if not stop:
+        return []
+    by_id = {str(sc.get("id")): sc for sc in (status.get("test") or {}).get("scenarios") or [] if isinstance(sc, dict)}
+    return [sid for sid in stop.get("scenarios") or []
+            if ((by_id.get(str(sid)) or {}).get("self_setup") or {}).get("state") in WORKING]
+
+
+def board_stops(status):
+    """The card's stops as the board counts them: the step stop goes while Flow is setting up every test it lists, as
+    nothing is asked of the person until an attempt ends."""
+    busy = set(setting_up(status))
+    return [n for n in status.get("needs_you") or []
+            if not (isinstance(n, dict) and n.get("code") == "test_needs_you" and busy
+                    and set(n.get("scenarios") or []) <= busy)]
+
+
+def set_setting(config_dir, on):
+    """Turns Flow setting blocked tests up by itself on or off for this machine (machine.json `auto_setup`), keeping
+    the file's other settings. Returns the setting."""
+    path = Path(config_dir) / "machine.json"
+    data = read_json(path) if path.exists() else {}
+    if data is None:
+        raise UnblockError("%s is not a JSON object; fix it first (flow fix)" % path)
+    data["auto_setup"] = bool(on)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.%d.tmp" % os.getpid())
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.chmod(str(tmp), 0o600)
+    os.replace(str(tmp), str(path))
+    return {"auto_setup": bool(on)}

@@ -4,8 +4,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ChangeChoice } from '../../src/shared/behaviour'
-import { byRound, clearDefects, findingSections, findingsModel, hasRounds, laterFindings, likelihoodWord, matchChoice, nextOpen, openRound, ownFindingOf, rowOrder, scenarioParts, sectionOf, suggestComment, tallyLine } from '../../src/shared/findings'
+import { byRound, carriedLine, clearDefects, findingSections, findingsModel, hasRounds, laterFindings, likelihoodWord, matchChoice, nextOpen, openRound, ownFindingOf, rowOrder, scenarioParts, sectionOf, stepsToReach, suggestComment, tallyLine } from '../../src/shared/findings'
 import { DemoLater, LATER_KEY } from '../../src/main/fixtures-later'
+import { READER_WORDS, withReaderWords } from '../../src/main/fixtures-words'
 import { reviewView } from '../../src/shared/review'
 import type { DiscussPoint, Finding, RoundFinding, TaskStatus, TriageDecision } from '../../src/shared/types'
 
@@ -203,5 +204,85 @@ describe('findings across rounds (design.md section 31)', () => {
     const rf = (round: number, id: string, more: Partial<RoundFinding> = {}): RoundFinding =>
       ({ id, key: `round${round}:${id}@0`, title: id, file: null, line: null, round, raised: false, decision: null, ...more })
     expect(laterFindings([rf(1, 'A'), rf(1, 'B', { decision: 'drop' }), rf(2, 'C'), rf(2, 'D', { same_as: 'round1:B@0' })]).map((f) => f.id)).toEqual(['B', 'C'])
+  })
+})
+
+describe('your note on Comment on it or Drop it', () => {
+  it('shows on the decided row, from the decision or a round’s finding, and only where the engine keeps notes', () => {
+    const s = snap('3-triage')
+    const bug = s.triage!.decisions.find((d) => d.key.startsWith('BUG-1'))!
+    bug.said = '  Keep it as a question. '
+    expect(reviewView(s).triage.notes).toBe(false)
+    s.triage!.notes = true
+    const v = reviewView(s)
+    expect(v.triage.notes).toBe(true)
+    const m = findingsModel({ v })
+    expect(m.rows.find((r) => r.key === bug.key)).toMatchObject({ state: 'comment', said: 'Keep it as a question.', carried: null })
+    expect(m.rows.filter((r) => r.key !== bug.key).every((r) => r.said === null)).toBe(true)
+    const d = new DemoLater()
+    d.decide('review-csv-import', LATER_KEY, 'drop', 'dropped in the app')
+    d.decide('review-csv-import', LATER_KEY, 'drop', undefined, 'The import page already warns about this.')
+    const row = findingsModel({ v: reviewView(d.over('review-csv-import', snap('6-waiting'))) }).rows.find((r) => r.key === LATER_KEY)!
+    expect(row).toMatchObject({ state: 'drop', said: 'The import page already warns about this.' })
+    d.decide('review-csv-import', LATER_KEY, 'drop', undefined, '')
+    expect(findingsModel({ v: reviewView(d.over('review-csv-import', snap('6-waiting'))) }).rows.find((r) => r.key === LATER_KEY)!.said).toBeNull()
+  })
+
+  it('a finding restating one dropped earlier shows in Dropped with the drop’s note, unless the earlier one is still a row', () => {
+    const s = snap('3-triage')
+    const v = reviewView(s)
+    const [first, second] = [...v.findings.values()]
+    v.findings.set(second.key, { ...second, same_as: 'BUG-0@gone', carried: { decision: 'drop', source: 'review', said: 'the author already said it’s intended' } })
+    let m = findingsModel({ v })
+    const row = m.rows.find((r) => r.key === second.key)!
+    expect(row).toMatchObject({ state: 'drop', carried: { said: 'the author already said it’s intended' } })
+    expect(findingSections(m).dropped.map((r) => r.key)).toContain(second.key)
+    expect(m.tally.left).toBe(findingsModel({ v: reviewView(s) }).tally.left - 1)
+    // Still listed in its own words: the restated one is not shown twice.
+    v.findings.set(second.key, { ...second, same_as: first.key, carried: { decision: 'drop', source: 'review' } })
+    m = findingsModel({ v })
+    expect(m.rows.some((r) => r.key === second.key)).toBe(false)
+    // A comment that stands is not shown again.
+    v.findings.set(second.key, { ...second, same_as: 'BUG-0@gone', carried: { decision: 'posted', source: 'review' } })
+    expect(findingsModel({ v }).rows.some((r) => r.key === second.key)).toBe(false)
+  })
+
+  it('says where the drop was made, with the note or else the reason', () => {
+    expect(carriedLine({ decision: 'drop', source: 'review', said: 'the author already said it’s intended' })).toBe('Dropped in round 1: The author already said it’s intended.')
+    expect(carriedLine({ decision: 'drop', source: 'round1', reason: 'cleanup, not picked from the list' })).toBe('Dropped in round 2: Cleanup, not picked from the list.')
+    expect(carriedLine({ decision: 'drop', said: 'Icons only.', reason: 'not picked' })).toBe('Dropped in round 1: Icons only.')
+    expect(carriedLine({ decision: 'drop', source: 'round2' })).toBe('Dropped in round 3')
+  })
+})
+
+describe('a finding that reads on its own (confirm-findings, "Words a person reads")', () => {
+  const base = reviewView(snap('3-triage'))
+  const bug = base.findings.get('BUG-1@69097f')!
+  const withWords = (f: Partial<Finding>) => findingsModel({ v: { ...base, findings: new Map([...base.findings, [bug.key, { ...bug, ...f }]]) } })
+    .rows.find((r) => r.key === bug.key)!
+
+  it('says who it hits and how often in plain words, and keeps the steps to reach it for Details', () => {
+    const row = withWords({ who: 'Every new account, until its first order', trigger: 'Sign up, skip the sample orders, open the dashboard' })
+    expect(row.who).toBe('Every new account, until its first order')
+    expect(stepsToReach(row.finding)).toBe('Sign up, skip the sample orders, open the dashboard')
+  })
+
+  it('an older finding, with no plain who, shows its trigger or likelihood as before, and nothing more in Details', () => {
+    const row = withWords({ trigger: 'Any account without orders' })
+    expect(row.who).toBe('Any account without orders')
+    expect(stepsToReach(row.finding)).toBeNull()
+    expect(stepsToReach({ who: 'Every new account', trigger: 'Every new account' })).toBeNull()
+    expect(withWords({}).who).toBe('any account without orders opens the dashboard')
+  })
+
+  it('the demo writes its findings that way: context and who in plain words, the fix plain before any code', () => {
+    for (const [key, w] of Object.entries(READER_WORDS)) {
+      expect(w.context, key).toMatch(/^[A-Z][^`]*\.$/)
+      expect(w.who, key).not.toMatch(/`|^(?:Create|Open|Click|Run|Call|Set|Import|Turn)\b/)
+      expect(w.failure_scenario ?? '', key).not.toMatch(/`/)
+      expect(w.fix?.split(/(?<=\.)\s/)[0], key).not.toMatch(/`/)
+    }
+    const s = withReaderWords(snap('3-triage'))
+    expect(s.findings!.open.find((f) => f.key === 'BUG-1@69097f')).toMatchObject(READER_WORDS['BUG-1@69097f'])
   })
 })

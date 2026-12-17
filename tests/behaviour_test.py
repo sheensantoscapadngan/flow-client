@@ -671,9 +671,65 @@ def compatibility_test():
           "Rules, What changed underneath and Feel have word budgets like the other parts")
 
 
+def feel_outcomes_test():
+    """Feel's rows carry how their scenario went: a failing, needs-you or staged test never reads as a step that
+    worked, and a passing one reads exactly as written."""
+    flow = load_flow()
+    tests = [
+        {"id": "T1", "name": "refund a paid order", "result": "pass", "seen": "The order shows Refunded."},
+        {"id": "T2", "name": "re-check an old order", "result": "fail", "seen": "The refund was issued a second time.",
+         "actual": "two refunds on /orders/42",
+         "note": "The order's date was set 8 days ahead by hand to stand in for a server clock running behind the "
+                 "database. Checks failed."},
+        {"id": "T3", "name": "refund over the limit", "result": "needs-you", "note": "Sign in as the shop's owner."},
+        {"id": "T4", "name": "refund with the mailer off", "result": "pass",
+         "note": "The mail trigger was turned off by hand, standing in for the mail provider being down; the "
+                 "fake mailer (a stand-in for the provider) took no mail."},
+        {"id": "T5", "name": "refund through the fake bank", "result": "pass",
+         "note": "A stand-in for the bank answered every request."}]
+    passing = {"id": "FW1", "step": "Refund the order", "ms": 820, "shows": "a spinner on Refund", "scenario": "T1",
+               "slow": False, "criteria": ["A1"]}
+    data = {"part": "feel", "waits": [
+        dict(passing),
+        {"id": "FW2", "step": "Re-check the order", "ms": 40, "shows": "A plain API answer", "scenario": "T2",
+         "slow": False, "result": "pass"},
+        {"id": "FW3", "step": "Refund over the limit", "ms": None, "shows": "a spinner", "scenario": "T3"},
+        {"id": "FW4", "step": "Refund without mail", "ms": 300, "shows": "the order page", "scenario": "T4"},
+        {"id": "FW5", "step": "Refund through the bank", "ms": 500, "shows": "a spinner", "scenario": "T5",
+         "stands_in": "a bank that answers slowly"},
+        {"id": "FW6", "step": "Open the orders", "ms": 200, "shows": "the list", "scenario": None}],
+        "states": [{"id": "FS1", "state": "error", "where": "Order page", "shows": "Refund already issued",
+                    "scenario": "T2"},
+                   {"id": "FS2", "state": "empty", "where": "Orders", "shows": "No orders yet", "scenario": "T1"}]}
+    out = flow.section_data("feel", data, [], tests)
+    waits = {w["id"]: w for w in out["waits"]}
+    check(waits["FW1"] == passing and out["states"][1] == {"id": "FS2", "state": "empty", "where": "Orders",
+                                                           "shows": "No orders yet", "scenario": "T1"},
+          "a row of a passing test under real conditions stays exactly as written")
+    check(waits["FW2"]["result"] == "fail" and waits["FW2"]["shows"] == "The refund was issued a second time."
+          and waits["FW2"]["stands_in"] == "a server clock running behind the database",
+          "a failing, staged test's wait says it failed, what the test saw (never a default) and what it stood in for")
+    check(out["states"][0]["result"] == "fail" and out["states"][0]["shows"] == "Refund already issued"
+          and out["states"][0]["stands_in"] == "a server clock running behind the database",
+          "a state met in a staged test names the real-world condition it stands in for, and keeps its words")
+    check(waits["FW3"]["result"] == "needs-you" and waits["FW3"]["shows"] == "" and "stands_in" not in waits["FW3"],
+          "a wait whose test waits on the person says so, and shows nothing it did not see")
+    check("result" not in waits["FW4"] and waits["FW4"]["stands_in"] == "the mail provider being down",
+          "a passing test staged by hand keeps its result, with the condition its setup stood in for")
+    check(waits["FW6"] == {"id": "FW6", "step": "Open the orders", "ms": 200, "shows": "the list", "scenario": None}
+          and waits["FW5"]["stands_in"] == "a bank that answers slowly",
+          "the writer's own trigger wins, and a row tied to no test is left as written")
+    check(flow.section_data("feel", {"part": "feel", "waits": [dict(passing)]}, []) == {"part": "feel", "waits": [passing]}
+          and flow.section_data("feel", {"part": "feel", "waits": "junk"}, [], tests) == {"part": "feel", "waits": "junk"},
+          "without a test pass, or with a malformed block, Feel is left as written")
+    check(flow.stands_in_for("Set by hand to stand in for an expired card (a fake). Then refunded.") == "an expired card"
+          and flow.stands_in_for("Flow used a stand-in for the bank.") is None and flow.stands_in_for(None) is None,
+          "the condition is read from the note's own words")
+
+
 try:
     selected = set(sys.argv[1:])
-    for suite in (compatibility_test, walkthrough_test, walkthrough_skill_test, underneath_test, findings_test, plan_test, before_shots_test, items_listing_test,
+    for suite in (compatibility_test, feel_outcomes_test, walkthrough_test, walkthrough_skill_test, underneath_test, findings_test, plan_test, before_shots_test, items_listing_test,
                   tested_since_test, commits_since_test, items_api_test):
         if not selected or suite.__name__ in selected:
             suite()

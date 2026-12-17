@@ -28,6 +28,7 @@ import { BackTo } from '../record/BackTo'
 import { Cluster, Shell, unchecked, useUpdate, useWalkthrough } from './Behaviour'
 import { DetailsByArea } from './DetailsByArea'
 import { StaleMark } from './StaleMark'
+import { Stopped } from './Stopped'
 import { Askable, rowAttrs, useBehaviour } from './context'
 import { BuiltReads, builtRowAttrs, useBuiltRow, type BuiltReadsValue } from './BuiltRead'
 import { CrossRepoContracts } from './CrossRepo'
@@ -125,6 +126,7 @@ export function HowBuilt({ task, kind, s, session, record }: {
           {/* Sent here from a Behaviour row (Request and response): the way back to it. */}
           <BackTo task={task} here="built" />
           {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
+          {w && <Stopped w={w} writing={update.writing} ended={ended} onRerun={update.run} className="mb-3" />}
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
             <p className="m-0 max-w-[68ch] text-[13px] text-muted" data-testid="how-built-lead">{HOW_BUILT_LEAD}</p>
             {mark}

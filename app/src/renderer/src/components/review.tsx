@@ -9,6 +9,7 @@ import {
   drafting,
   draftsDue,
   draftWork,
+  redraftWhy,
   type ReviewView
 } from '../../../shared/review'
 import { currentRound, repliesToPost, repliesUndecided, reviewConversations, reviewSince, roundLine, type Conversation, type ReplyChoice } from '../../../shared/rounds'
@@ -62,13 +63,14 @@ export function CommentsPanel({ s, v, toast, onChanged, onPost, onDraft, acting,
   useEffect(() => {
     if (postAsked) ask.current?.()
   }, [postAsked])
-  // Claude drafts by itself once triage is applied, and again for the drafts a change to triage touched (only those).
+  // Claude drafts by itself once triage is applied, and again for the drafts a change to triage, or a new turn in their
+  // finding's thread, touched (only those, never one the person edited).
   // While a test pass runs too: drafting is text only (design.md section 6). Starting it counts as drafting, so the
   // tab never shows the raised findings with nothing said about them.
   const due = draftsDue(v)
   const owed = due.ids.length + due.stale.length > 0
   const writing = drafting(s, v) || (acting && owed)
-  const note = writing ? <DraftingNote s={s} count={due.ids.length + due.stale.length} again={due.stale.length > 0} />
+  const note = writing ? <DraftingNote s={s} count={due.ids.length + due.stale.length} again={due.stale.length > 0 ? redraftWhy(v) : null} />
     : owed ? <DraftFailed s={s} onDraft={onDraft} /> : null
   if (!drafts.length)
     return v.toDraft.length && v.stage === 'comments' ? (
@@ -163,7 +165,14 @@ function ConfirmItem({ d }: { d: Draft }) {
  * Claude drafting the comments, where they will appear: "Drafting 3 comments… about 1 min left", with the bar of
  * `flow comments --draft-only`'s progress. Nothing goes to GitHub from here.
  */
-function DraftingNote({ s, count, again }: { s: TaskStatus; count: number; again: boolean }) {
+/** What a redraft writes again, by why it is due (redraftWhy); a first drafting says what happens next. */
+const AGAIN = {
+  decision: 'Only the drafts whose decision changed.',
+  conversation: 'Only the drafts whose findings you said more about since.',
+  both: 'Only the drafts whose decision changed, or whose findings you said more about since.'
+}
+
+function DraftingNote({ s, count, again }: { s: TaskStatus; count: number; again: 'decision' | 'conversation' | 'both' | null }) {
   const w = draftWork(s)
   const on = active(w) ? w : null
   const now = useNow(Boolean(on))
@@ -176,7 +185,7 @@ function DraftingNote({ s, count, again }: { s: TaskStatus; count: number; again
       </div>
       {on && <ProgressBar w={on} now={now} testid="drafting-bar" />}
       <p className="m-0 text-[12px] text-muted">
-        {again ? 'Only the drafts whose decision changed. Your other drafts, and your edits to them, stay as they are.'
+        {again ? `${AGAIN[again]} Your other drafts, and your edits to them, stay as they are.`
           : 'They appear here for you to read and edit. Nothing goes to GitHub until you post them.'}
       </p>
     </div>
@@ -222,7 +231,7 @@ function DraftCard({ task, d, v, editable, canHold, held, onHold, onSave, redraf
         <span className="min-w-0 flex-1 truncate text-[12px] text-muted" title={about}>{about || (d.page ? `A comment on ${d.page}` : d.file ? 'A comment on the code' : 'A general comment')}</span>
         {d.posted && (link ? <button type="button" className="cursor-pointer" onClick={() => openGithub(link)}><Badge tone="ready">Posted</Badge></button> : <Badge tone="ready">Posted</Badge>)}
         {held && <span className="text-[12px] text-muted">Held back</span>}
-        {d.stale && !d.posted && <span className="text-[12px] text-muted" data-testid="draft-stale">{redrafting ? 'Drafting it again…' : 'Its decision changed'}</span>}
+        {d.stale && !d.posted && <span className="text-[12px] text-muted" data-testid="draft-stale">{redrafting ? 'Drafting it again…' : d.stale_reason === 'conversation' ? 'You said more about it since' : 'Its decision changed'}</span>}
         {/* Where it goes, beside Edit and Hold back: always there, quiet until the draft is hovered. */}
         {d.file && !editing && (
           <button type="button" onClick={() => link && openGithub(link)} disabled={!link} title={link ? 'Open on GitHub' : undefined} data-testid="draft-where"

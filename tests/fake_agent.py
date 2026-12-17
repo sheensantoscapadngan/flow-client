@@ -599,12 +599,15 @@ def fake_turn():
         open("calc.js", "a").write("thread edit\n")
     # A blocked test's own chat (Let Flow set it up): a turn writes Flow's plan; the go ahead "sets it up" (a marker in
     # its folder) and says how it went (FAKE_SETUP=fail: not ready; =edit: it edits the change's code too), and may
-    # propose keeping it for the repository (FAKE_SETUP_REMEMBER=1).
+    # propose keeping it for the repository (FAKE_SETUP_REMEMBER=1). FAKE_PLAN: fields of the plan to say instead (JSON,
+    # `{"feasible": "partly"}`); a turn Flow started by itself (its plan line) records its prompt in auto-plan-prompt.
     plan_at = re.search(r"write the plan as it stands then to (\S+?/plan\.json)", prompt)
     if kind == "thread" and plan_at:
-        json.dump({"feasible": "yes", "summary": "A payments-worker container beside the app", "missing":
-                   "The stack runs no payments-worker", "steps": ["Start payments-worker", "Point the app at it"],
-                   "needs": []}, open(plan_at.group(1), "w"))
+        json.dump(dict({"feasible": "yes", "summary": "A payments-worker container beside the app", "missing":
+                        "The stack runs no payments-worker", "steps": ["Start payments-worker", "Point the app at it"],
+                        "needs": []}, **json.loads(os.environ.get("FAKE_PLAN") or "{}")), open(plan_at.group(1), "w"))
+    if kind == "thread" and "Flow opened this chat by itself" in prompt:
+        open(os.path.join(C, "auto-plan-prompt"), "w").write(prompt)
     setup_at = re.search(r"When you finish, write (\S+?/setup\.json)", prompt)
     if kind == "thread" and setup_at:
         folder = os.path.dirname(setup_at.group(1))
@@ -827,6 +830,18 @@ def fake_claude():
     if "-p" in args and "skills/draft-build/SKILL.md" in prompt:
         fake_draft_build()
         return
+    if "-p" in args and "skills/plain-words/SKILL.md" in prompt:
+        # What each test saw in plain words (flow record --plain): nothing unless FAKE_PLAIN=1, which says each one
+        # plainly; FAKE_PLAIN=fail fails the pass.
+        bump("plain-words")
+        given = json.load(open(re.search(r"The tests: (\S+?)\. ", prompt).group(1)))
+        open(os.path.join(C, "plain-words-given.json"), "w").write(json.dumps(given))
+        if os.environ.get("FAKE_PLAIN") == "fail":
+            sys.exit(1)
+        out = [{"id": s["id"], "seen": "The sync fetched new orders twice and set its next run for an hour later."}
+               for s in given["scenarios"]] if os.environ.get("FAKE_PLAIN") == "1" else []
+        print("Said plainly.\n\n```json\n%s\n```" % json.dumps({"seen": out}))
+        return
     if "-p" in args and "skills/explain-failure/SKILL.md" in prompt:
         # The write-up of failing tests (flow findings --explain-tests): nothing unless FAKE_EXPLAIN=1, which explains
         # each failure; FAKE_EXPLAIN=fail fails the pass.
@@ -972,6 +987,9 @@ def fake_claude():
         open(os.path.join(C, "comment-drafts-prompt"), "w").write(prompt)
         decisions = json.load(open(re.search(r"The decisions to draft are in (\S+)\.", prompt).group(1)))
         open(os.path.join(C, "comment-drafts-decisions"), "w").write(json.dumps(decisions))
+        # What the user said in their conversations about these findings, when flow gives it (kept for the test).
+        talk = re.search(r"in their conversations \(each one's own thread, and the card's chat\): (\S+)\.", prompt)
+        open(os.path.join(C, "comment-drafts-conversations"), "w").write(open(talk.group(1)).read() if talk else "")
         existing = json.load(open(re.search(r"already have on the PR, the user's and others' \(\d+\): (\S+)\.", prompt).group(1)))
         # A decision counts as already raised when one of the user's PR comments names its ID.
         seen = {d["id"]: c["url"] for d in decisions for c in existing if d["id"] in c["body"]}

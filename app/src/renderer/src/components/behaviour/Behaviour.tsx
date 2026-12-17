@@ -38,6 +38,7 @@ import { Banner, EmptyState, Skeleton } from '../../ui/feedback'
 import { usePublished } from '../record/store'
 import { InlineEvidenceProvider } from '../record/InlineEvidence'
 import { StaleMark } from './StaleMark'
+import { Stopped } from './Stopped'
 import { Askable, BehaviourProvider, type AskKind, type BehaviourCtx, type Quote } from './context'
 import { MediaViewer, type Zoomed } from '../Media'
 import { askChapter } from './DetailsByArea'
@@ -286,6 +287,8 @@ function Reading({ task, kind, s, session, w, plan }: BehaviourProps & { w: Walk
   return (
     <Shell task={task} kind={kind} session={session} w={w} ended={ended}>
       {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
+      {/* The last build left parts unwritten: why, with Rerun (Stopped.tsx). */}
+      <Stopped w={w} writing={update.writing} ended={Boolean(ended)} onRerun={update.run} className="mt-3" />
       <div className="pt-4" data-testid="first-screen">
         <Lead m={m} mark={mark} written={m.inputs || m.story || m.overview.rest || m.overview.glance.length ? <AsWritten m={m} /> : null} />
         {/* Each row's proof, in place: its tests' checks come from the card's test pass. */}

@@ -240,7 +240,8 @@ tests.forEach(s => (s.states_seen || []).forEach(st => { (met[st] = met[st] || [
 const strip = Object.keys(met).length ? `<p class="states"><span class="muted">States the test pass met:</span> ` +
   Object.keys(met).map(st => `<span class="state" title="${esc(met[st].join(", "))}">${esc(st)} <span class="muted">${esc(met[st].join(", "))}</span></span>`).join("") + "</p>" : "";
 const stepTable = timed.length ? `<details><summary>Details: every step the test pass timed</summary><table><tr><th>Scenario</th><th>Step</th><th>Took</th></tr>` +
-  timed.map(s => steps(s).map((x, i) => `<tr><td>${i ? "" : esc(s.id + " " + (s.name || ""))}</td><td>${esc(x.name)}</td><td class="num">${secs(x.ms)}</td></tr>`).join("")).join("") +
+  // A scenario that did not pass says so beside its name, so its steps never read as steps that worked.
+  timed.map(s => steps(s).map((x, i) => `<tr><td>${i ? "" : esc(s.id + " " + (s.name || "")) + (s.result && s.result !== "pass" ? ` <span class="res ${resClass(s.result)}">${esc(s.result)}</span>` : "")}</td><td>${esc(x.name)}</td><td class="num">${secs(x.ms)}</td></tr>`).join("")).join("") +
   "</table></details>" : "";
 question("feels", "Feels", "How it feels", "",
   [feel && `<div class="part" id="feel">` + checkLine(feel.check) + partBox("feel") + lead(md(textFor(feel))) + "</div>",

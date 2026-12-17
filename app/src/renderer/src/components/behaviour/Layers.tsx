@@ -8,7 +8,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { behaviourRef, type BehaviourModel, type BehaviourRef, type ContractCard, type Criterion, type Facet } from '../../../../shared/behaviour'
 import { displayText, plainText } from '../../../../shared/display'
 import { rowKey, UNCONFIRMED_NOTE, type Folded, type RowFold } from '../../../../shared/fold'
-import { behaviourFor, evidenceFor, evidenceState, type CardRecord, type EvidenceKind, type RecBehaviour, type RecEvidence } from '../../../../shared/record'
+import { behaviourFor, evidenceFor, evidenceState, shownBeforeNow, type CardRecord, type EvidenceKind, type RecBehaviour, type RecEvidence } from '../../../../shared/record'
 import { Badge, type Tone } from '../../ui/badge'
 import { cn } from '../../ui/cn'
 import { AroundIt } from './Around'
@@ -272,15 +272,16 @@ function BehaviourDetail({ c, b, fold, record, m }: { c: Criterion; b: Behaviour
   }).map((f) => f.ref.id)].filter(Boolean) as string[])
   const listed = inline.length ? [] : tests
   const proof = inline.length > 0 || listed.length > 0 || checks.length > 0 || code.length > 0 || unconfirmed
-  const empty = !before && !after && !screens.length && !shotFrom && !sentFrom && !proof && !all.length && !looseExisting.length && !contracts.length &&
+  const shown = shownBeforeNow(c.text, before, after, promoted ? null : rec?.kind)
+  const empty = !shown.before && !shown.after && !screens.length && !shotFrom && !sentFrom && !proof && !all.length && !looseExisting.length && !contracts.length &&
     !changes.length && !fold?.states.length && !fold?.permissions
   return (
     <div className="flex flex-col gap-3 pb-4 pl-5" data-testid="behaviour-detail">
       {/* Asked about, or raised, with the row's own Ask and Raise just above it: their quote carries it. */}
-      {(before || after) && (
-        <div {...(promotedRef ? rowAttrs(promotedRef) : {})} data-testid="before-after" className="grid grid-cols-1 gap-3 pr-[var(--ask-gutter,4rem)] text-[13px] sm:grid-cols-2">
-          <div><Label>Before</Label><Inline text={clean(before ?? 'Nothing')} /></div>
-          <div><Label>Now</Label><Inline text={clean(after ?? 'Nothing')} /></div>
+      {(shown.before || shown.after) && (
+        <div {...(promotedRef ? rowAttrs(promotedRef) : {})} data-testid="before-after" className={cn('grid grid-cols-1 gap-3 pr-[var(--ask-gutter,4rem)] text-[13px]', shown.before && shown.after && 'sm:grid-cols-2')}>
+          {shown.before && <div><Label>Before</Label><Inline text={clean(shown.before)} /></div>}
+          {shown.after && <div><Label>{shown.label}</Label><Inline text={clean(shown.after)} /></div>}
         </div>
       )}
       {/* Its screens, else the first test's pictures or what it sent: just under it, where its proof is not. */}

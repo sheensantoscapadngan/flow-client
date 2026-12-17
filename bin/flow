@@ -32,6 +32,35 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 
+# The oldest Python flow runs on (README, Requirements). The app looks for one at least this new to run flow with
+# (app/src/main/python.ts), and doctor says which one runs it. Raising it is a decision: macOS's own python3 is 3.9,
+# and a version manager's older python3 may be first on PATH. Everything here must also run on it.
+MIN_PYTHON = (3, 8)
+
+
+def python_refusal(version, executable, argv):
+    """What flow says, and its exit code, when it was started on a Python older than MIN_PYTHON; None when it is new
+    enough. One line, naming the Python it found and what it needs. `doctor --json` answers with that line as its one
+    failing check, so the app and a remote machine's setup show it where they show doctor's other checks."""
+    if tuple(version[:2]) >= MIN_PYTHON:
+        return None
+    found = "Python %s" % ".".join(str(n) for n in version[:3])
+    need = "Python %d.%d or newer" % MIN_PYTHON
+    line = ("flow needs %s, and it was started with %s (%s). Install a newer Python, or put one first on PATH as "
+            "python3." % (need, found, executable or "python3"))
+    if argv[:1] == ["doctor"] and "--json" in argv:
+        return json.dumps([{"level": "fail", "area": "tools", "message": "%s runs flow, and flow needs %s" % (found, need),
+                            "fix": "Install %s, or put one first on PATH as python3." % need, "id": "tool.python3",
+                            "required": True}], indent=2), 1
+    return line, 1
+
+
+if __name__ == "__main__":
+    _refused = python_refusal(sys.version_info, sys.executable, sys.argv[1:])
+    if _refused:
+        print(_refused[0], file=sys.stderr if _refused[0].startswith("flow needs") else sys.stdout)
+        sys.exit(_refused[1])
+
 ROOT = Path(__file__).resolve().parent.parent
 # Agents run `flow stack ...` and other flow commands by name. Putting this checkout first on PATH makes those reach
 # this flow even when it is installed under another name beside an older `flow`.
@@ -3725,7 +3754,7 @@ def turn_attachments(t, args):
 
 
 def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None, extra=(), attachments=(), env=None,
-             files=None):
+             files=None, browser=()):
     """One turn of a session: Claude's events stream as they arrive. Attached images go to Claude as image blocks in
     a stream-json message on standard input; other attached files are named by path. Ctrl+C (or the app's Stop)
     interrupts Claude, ends the stream with a stopped turn_end, and leaves the session to resume. Returns Claude's
@@ -3735,7 +3764,10 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     `files`: a chat's own folder for what its agent makes for the person (lib/flowchats.py card_files, repo_files).
     The agent is told about it on a session's first turn (and on the first turn after the folder was made), and may
     write there even in a chat that edits nothing else: Claude keeps its file tools, which the guard holds to that
-    folder (FLOW_EDIT_ONLY). Codex in a read-only chat stays read-only, so it is not told."""
+    folder (FLOW_EDIT_ONLY). Codex in a read-only chat stays read-only, so it is not told.
+
+    `browser`: Claude's browser arguments for a card's chat (chat_browser), the Playwright MCP held to the card's app;
+    Claude then goes without CHAT_BROWSER_OFF, and another tool gets the same MCP server."""
     fr = runners_lib()
     step = label or ("%s-turn" % kind)
     choice = choose_runner(t, step, legacy_models=False,
@@ -3755,6 +3787,14 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
             env = dict(env or t.env(), FLOW_EDIT_ONLY=str(files))
         if first or not told:
             prompt = chats_lib().files_line(files) + "\n\n" + prompt
+    if browser and claude:
+        extra = list(extra)
+        if "--disallowedTools" in extra:
+            at = extra.index("--disallowedTools") + 1
+            extra[at] = ",".join([extra[at]] + CHAT_BROWSER_OFF)
+        else:
+            extra = ["--disallowedTools", ",".join(CHAT_BROWSER_OFF)] + extra
+        extra += list(browser)
     images = [a["path"] for a in attachments if a["kind"] == "image"] if not claude else []
     prompt, blocks = attach_lib().message(prompt, [a for a in attachments if claude or a["kind"] != "image"]) \
         if attachments else (prompt, None)
@@ -3767,7 +3807,7 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                  extra=list(extra) if claude else (),
                  guard=guard_settings() if claude else None, scratch=t.logs if hasattr(t, "logs") else None,
                  legacy={"blocks": json.dumps({"type": "user", "message": {"role": "user", "content": blocks}}) + "\n"}
-                 if blocks else {}, untrusted=untrusted_code(t))
+                 if blocks else {}, untrusted=untrusted_code(t), mcp=None if claude else mcp_servers(browser))
     if not claude and not first and not native:
         raise FlowError("this conversation's %s session can't be found; start a new one" % r.title)
     command = r.command(run)
@@ -4469,7 +4509,7 @@ def cmd_triage(t, args):
         st["rounds"] = rounds
     st.update({"status": "in_progress", "inputs": None})
     t.save()
-    findings = collect_findings(t)
+    findings = with_same_as(t, collect_findings(t))
     write_findings_file(t, findings)
     inputs = ["- Findings to go through: %s" % t.p("findings.md"),
               "- This list has passed finding confirmation. Raw reports are context only; do not reintroduce "
@@ -4499,7 +4539,8 @@ def cmd_triage(t, args):
     t.save()
     data = last_json(notes)
     decided = {d.get("id"): d for d in data.get("decisions", []) if d.get("decision") in ("comment", "drop", "ask")}
-    undecided = [f["id"] for f in findings if f["id"] not in decided]
+    # One that restates an earlier round's finding (`same_as`) is not new: the earlier decision stands.
+    undecided = [f["id"] for f in findings if f["id"] not in decided and not f.get("same_as")]
     if undecided:
         print("\nTriage paused: %d of %d findings decided. `%s` continues with %s."
               % (len(findings) - len(undecided), len(findings), t.command("triage"), undecided[0]))
@@ -4517,7 +4558,9 @@ def print_triage_checklist(t, decided, in_flight=()):
     for d in sorted(raise_, key=lambda d: (d.get("file") or "~", d.get("line") or 0)):
         where = "%s:%s" % (d.get("file"), d.get("line")) if d.get("line") else (d.get("file") or "general")
         kind = "ask" if d["decision"] == "ask" else "comment"
-        print("  - [%s] %s  %s" % (kind, where, (d.get("note") or "").splitlines()[0][:100] if d.get("note") else ""))
+        print("  - [%s] %s  %s%s" % (kind, where, (d.get("note") or "").splitlines()[0][:100] if d.get("note") else "",
+                                     "  (your note: %s)" % d["said"][:100] if isinstance(d.get("said"), str)
+                                     and d["said"].strip() else ""))
     pr = t.state["review"].get("pr")
     print("Checklist: %s" % t.p("triage-notes.md"))
     if raise_ and pr:
@@ -4579,45 +4622,116 @@ def comments_on_pr(t, targets):
 
 
 def decision_print(d):
-    """What a comment or ask decision says, to tell which drafts a change to triage touched."""
-    return short_hash(json.dumps(d, sort_keys=True).encode())
+    """What a comment or ask decision says, to tell which drafts a change to triage touched. The person's note on it
+    (`said`) is left out: it counts with their conversations (thread_prints), so a draft they edited keeps their words."""
+    return short_hash(json.dumps({k: v for k, v in d.items() if k != "said"}, sort_keys=True).encode())
 
 
-def stale_draft(c, prints, sources):
-    """Whether a draft no longer matches its decisions: one is gone, or (when the drafts file knows what each said)
-    one says something else now."""
+def thread_keys(t, decisions, known=None):
+    """{decision id: the key of the thread the person had on what it raises}: a finding's Ask thread (its finding key,
+    or `round<n>:<key>` for a follow-up round's own finding), or a walkthrough item's. `known`: {finding id: key} when
+    the caller has the findings already; else they are read from disk, only when a decision does not name its key."""
+    out, rounds = {}, {}
+    for d in decisions:
+        key = d.get("key") if isinstance(d.get("key"), str) else None
+        finding = str(d.get("finding") or "")
+        if not key and "@" in finding:
+            key = finding
+        if not key and finding and isinstance(d.get("round"), int):
+            if d["round"] not in rounds:
+                try:
+                    rounds[d["round"]] = {f["id"]: round_key(d["round"], f) for f in round_file_findings(t, d["round"])}
+                except (FlowError, KeyError, TypeError):
+                    rounds[d["round"]] = {}
+            key = rounds[d["round"]].get(finding)
+        if not key and isinstance(d.get("about"), str):
+            key = d["about"]
+        if not key and not finding and not d.get("source") and not re.match(r"D\d+$", str(d.get("id"))):
+            # A decision triage's own session wrote, by finding ID.
+            if known is None:
+                try:
+                    known = {f["id"]: finding_key(f) for f in cached_findings(t)}
+                except FlowError:
+                    known = {}
+            key = known.get(d.get("id"))
+        if key:
+            out[d["id"]] = key
+    return out
+
+
+def thread_prints(t, decisions, known=None):
+    """{decision id: what its thread holds now ("" with none)}, from the threads' info files only (no transcript, no
+    agent), so a status read can tell a draft written before the latest turn. The person's note on the decision
+    (`said`) counts as part of what they said about it: a new or changed note makes a draft Flow wrote due again."""
+    fd, keys = draft_lib(), thread_keys(t, decisions, known)
+    return {d["id"]: fd.thread_print(t.dir, keys.get(d["id"])) + said_print(d) for d in decisions}
+
+
+def said_print(d):
+    """What the person's note on a decision says, for thread_prints ("" with none, so a print without one is as before)."""
+    said = (d.get("said") or "").strip() if isinstance(d.get("said"), str) else ""
+    return "|said:%s" % short_hash(said.encode())[:12] if said else ""
+
+
+def edited_draft(c):
+    """A draft the person changed after Flow wrote it (in the app, in their editor, by asking Claude, or in the file),
+    or wrote themselves: Flow never writes it again because its conversation went on."""
+    return c.get("drafted") != short_hash((c.get("body") or "").strip().encode())
+
+
+def talked_since(c, threads, talked):
+    """Whether a draft Flow wrote, and nobody edited since, is behind its findings' conversations: one of their threads
+    has turns that came after it was drafted. `talked`: what each thread held then (the drafts file's `threads`)."""
     ids = c.get("ids") or []
-    return any(i not in prints for i in ids) or (sources is not None and any(sources.get(i) != prints[i] for i in ids))
+    return talked is not None and bool(ids) and all(i in threads for i in ids) and not edited_draft(c) \
+        and any(talked.get(i, "") != threads[i] for i in ids)
+
+
+def stale_draft(c, prints, sources, threads=None, talked=None):
+    """Whether a draft no longer matches its decisions: one is gone, or (when the drafts file knows what each said)
+    one says something else now, or (talked_since) the person said more about it in its thread."""
+    ids = c.get("ids") or []
+    return any(i not in prints for i in ids) or (sources is not None and any(sources.get(i) != prints[i] for i in ids)) \
+        or (threads is not None and talked_since(c, threads, talked))
 
 
 def draft_comments(t, raise_, triage_hash, redraft=False, existing=(), on_pr=None):
     """Returns (comments, already_posted): the drafts, and the decisions a comment already on the PR raises. When the
     decisions change, only the drafts of the decisions that changed are written again (unless `redraft`); the others
-    stay as they were, with the user's edits. `on_pr` (the other people's comments on the PR) changing redrafts all."""
+    stay as they were, with the user's edits. `on_pr` (the other people's comments on the PR) changing redrafts all.
+
+    The drafting reads what the person settled in their conversations about the findings it drafts (their threads and
+    the card chat, lib/flowdraft.py comment_conversations). A draft Flow wrote is written again once its finding's
+    thread has a turn that came after it (talked_since); one the person edited never is, by that."""
     drafts = t.p("review-comments.md")
     existing = list(existing)
     prints = {d["id"]: decision_print(d) for d in raise_}
+    threads = thread_prints(t, raise_)
     keep, kept_already, was = [], [], {}
     if drafts.exists() and redraft:
         os.replace(str(drafts), str(drafts.with_name("review-comments.previous.md")))
         print("Drafting the comments again; the previous drafts are in %s." % drafts.with_name("review-comments.previous.md"))
     elif drafts.exists():
         data = last_json(drafts)
-        if data.get("triage") == triage_hash:
+        talked = data.get("threads") if isinstance(data.get("threads"), dict) else None
+        moved = [c for c in data.get("comments") or [] if isinstance(c, dict) and talked_since(c, threads, talked)]
+        decided = data.get("triage") != triage_hash
+        if not decided and not moved:
             return data.get("comments") or [], data.get("already_posted") or []
         if isinstance(data.get("sources"), dict) and on_pr is not None and data.get("on_pr") == list(on_pr):
             # Where each decision's draft was, so one drafted again takes its old place.
             was = {i: n for n, c in enumerate(data.get("comments") or []) if isinstance(c, dict) for i in c.get("ids") or []}
-            keep = [c for c in data.get("comments") or []
-                    if isinstance(c, dict) and c.get("ids") and not stale_draft(c, prints, data["sources"])]
+            keep = [c for c in data.get("comments") or [] if isinstance(c, dict) and c.get("ids")
+                    and not stale_draft(c, prints, data["sources"], threads, talked)]
             kept_already = [a for a in data.get("already_posted") or []
                             if isinstance(a, dict) and a.get("ids") and not stale_draft(a, prints, data["sources"])]
-            print("Your decisions changed since the drafts in %s were written; drafting the ones they touch again "
-                  "and keeping the other %d." % (drafts, len(keep)))
+            print("Your %s changed since the drafts in %s were written; drafting the ones they touch again and keeping "
+                  "the other %d." % ("decisions or conversations" if decided and moved else "decisions" if decided
+                                     else "conversations about the findings", drafts, len(keep)))
         else:
             print("Your decisions, or your comments on the PR, changed since the drafts in %s were written; drafting "
                   "them again." % drafts)
-    provenance = {"sources": prints, "on_pr": list(on_pr)} if on_pr is not None else {}
+    provenance = {"sources": prints, "on_pr": list(on_pr), "threads": threads} if on_pr is not None else {}
     done_ids = {i for c in keep + kept_already for i in c["ids"]}
     whole, raise_ = raise_, [d for d in raise_ if d["id"] not in done_ids]
     order = {d["id"]: n for n, d in enumerate(whole)}
@@ -4631,13 +4745,19 @@ def draft_comments(t, raise_, triage_hash, redraft=False, existing=(), on_pr=Non
     source.write_text(json.dumps(raise_, indent=1))
     on_pr = t.p("review-comments.existing.json")
     on_pr.write_text(json.dumps(existing, indent=1))
+    talk = t.p("review-comments.conversations.json")
+    said = draft_conversations(t, raise_)
+    if said:
+        talk.write_text(json.dumps(said, indent=1))
     out = t.pending / ("review-comments-%s.md" % uuid.uuid4().hex)
     body = ("Mode: comment drafts. Follow the skill's section on comment drafts. The decisions to draft are in %s. "
             "Comments reviewers already have on the PR, the user's and others' (%d): %s. "
             "Findings: %s. Triage notes: %s. Discussion notes (points the user raised themselves, IDs D1, D2, ...): "
-            "%s. Review reports: %s. Return only the drafts file the skill describes; flow saves it."
+            "%s. Review reports: %s. %sReturn only the drafts file the skill describes; flow saves it."
             % (source, len(existing), on_pr, t.p("findings.md"), t.p("triage-notes.md"), t.p("discuss-notes.md"),
-               ", ".join(str(t.p(f)) for f in report_files(t))))
+               ", ".join(str(t.p(f)) for f in report_files(t)),
+               "What the user said about these findings in their conversations (each one's own thread, and the "
+               "card's chat): %s. " % talk if said else ""))
     print("Drafting %d review comment%s with Claude..." % (len(raise_), "" if len(raise_) == 1 else "s"))
     proc, log = claude_exec(t, "comment-drafts", unattended_prompt(t, "triage-findings", body), out)
     wait_all([(proc, log)])
@@ -4655,6 +4775,8 @@ def draft_comments(t, raise_, triage_hash, redraft=False, existing=(), on_pr=Non
         src = next((screens[i] for i in c["ids"] if i in screens), None)
         if src:
             c.update({k: src[k] for k in ("page", "screenshot") if src.get(k)})
+        # What Flow wrote, so an edit to it shows (edited_draft).
+        c["drafted"] = short_hash(c["body"].strip().encode())
     covered = [i for c in comments for i in c["ids"]] + [i for a in already for i in a["ids"]]
     if set(covered) != wanted or len(covered) != len(set(covered)):
         raise FlowError("the drafts do not cover each decision exactly once, as a draft or as already on the PR "
@@ -4663,18 +4785,40 @@ def draft_comments(t, raise_, triage_hash, redraft=False, existing=(), on_pr=Non
     write_drafts(drafts, comments, triage_hash, already, provenance)
     out.unlink()
     source.unlink()
+    if talk.exists():
+        talk.unlink()
     return comments, already
 
 
+def draft_conversations(t, decisions):
+    """What the person said in their conversations about the findings being drafted (lib/flowdraft.py
+    comment_conversations), or None. Read from disk only; a finding's title helps find the card chat's turns about
+    it."""
+    try:
+        found = cached_findings(t)
+    except FlowError:
+        found = []
+    known = {f["id"]: finding_key(f) for f in found}
+    titles = dict([(f["id"], f.get("title")) for f in found] + [(finding_key(f), f.get("title")) for f in found])
+    keys = thread_keys(t, decisions, known)
+    about = [{"ids": [d["id"]], "key": keys.get(d["id"]), "file": d.get("file"),
+              "title": d.get("summary") or titles.get(keys.get(d["id"])) or titles.get(d["id"])} for d in decisions]
+    try:
+        return draft_lib().comment_conversations(t.dir, t.state, about)
+    except (OSError, ValueError, TypeError, draft_lib().DraftError) as e:
+        print("note: could not read your conversations about the findings (%s); drafting from the decisions alone." % e)
+        return None
+
+
 def write_drafts(drafts, comments, triage_hash, already=(), provenance=None):
-    """`provenance`: what each decision said when its draft was written, and the PR's other comments then
-    (draft_comments); left out, the file's own carries over through an edit or a post."""
+    """`provenance`: what each decision said when its draft was written, the PR's other comments then, and what each
+    decision's thread held then (draft_comments); left out, the file's own carries over through an edit or a post."""
     if provenance is None and drafts.exists():
         try:
             old = last_json(drafts)
         except FlowError:
             old = {}
-        provenance = {k: old[k] for k in ("sources", "on_pr") if k in old}
+        provenance = {k: old[k] for k in ("sources", "on_pr", "threads") if k in old}
     head = ["# Review comment drafts", "", "Change a comment's wording in the `body` fields of the JSON block; flow posts "
             "what is there. The text above the block is only for reading.", ""]
     for c in comments:
@@ -5260,6 +5404,8 @@ class DocBuilder:
 
     def __init__(self, t, force=False, verbose=False):
         self.t, self.verbose, self.error, self.warning = t, verbose, None, None
+        # Why the whole build stopped, and each part it could not write with why (record_outcome).
+        self.stopped, self.failed = None, {}
         self.edit_dir = None
         # In a follow-up round, the per-part scope of Codex's check: the passages the round changed, and its diff.
         self.check_scope = {}
@@ -5302,12 +5448,19 @@ class DocBuilder:
         return None
 
     def collect(self, job):
+        """Moves a finished job's output into place. Returns None, or that part's failure as "<part> (<why>)". A
+        failure here is that part's alone, never the build's: run_jobs goes on collecting the others, and an output
+        that did not land is removed rather than left as a .tmp file nothing collects."""
         proc, log, out = job
         tmp = part_tmp(out)
         if proc in CHILDREN:
             CHILDREN.remove(proc)
         sid, label = self.started.pop(out, (None, ""))
-        if proc.returncode == 0 and tmp.exists() and tmp.read_text().strip():
+        try:
+            if proc.returncode != 0:
+                return "%s (its writer stopped before it finished; see %s)" % (out.stem, log)
+            if not (tmp.exists() and tmp.read_text().strip()):
+                return "%s (its writer gave back nothing; see %s)" % (out.stem, log)
             if (out.parent == self.dir and out.name != ILLUSTRATIONS) or out == self.outline:
                 tmp.write_text(extract_part(tmp.read_text()))
             os.replace(str(tmp), str(out))
@@ -5322,7 +5475,14 @@ class DocBuilder:
                 sigs[out.stem] = doc_skill_sig(out.stem)
                 (self.dir / DOC_SKILL_SIGS).write_text(json.dumps(sigs, indent=1))
             return None
-        return "%s (see %s)" % (out.stem, log)
+        except Exception as e:  # one part's trouble (unreadable output, a full disk, a bug) is that part's alone
+            return "%s (flow could not save it: %s)" % (out.stem, doc_failure_words(e))
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
 
     def skill_sigs(self):
         try:
@@ -5363,15 +5523,37 @@ class DocBuilder:
                 self.say("Writing %d part%s of the walkthrough with Claude..." % (len(todo), "" if len(todo) == 1 else "s"))
             failures = self.run_jobs([(label, self.prompt(body + PART_OUTPUT), self.dir / brief_name(key), False)
                                       for key, label, body in todo])
+            for f in failures:
+                stem, _, why = f.partition(" (")
+                self.failed[stem] = why[:-1] if why.endswith(")") else why
+            # The parts that were written still get cut to their budgets and checked: one part's failure never
+            # costs the others theirs. Every part, not only the ones just written, so `flow doc` also cuts a page
+            # written before the budgets.
+            for doing, step in (("cutting the parts to their budgets",
+                                 lambda: self.fit_budgets([p.stem for p in sorted(self.dir.glob("*.md"))
+                                                           if p.name != ILLUSTRATIONS])),
+                                ("checking the parts against the code", self.check)):
+                try:
+                    step()
+                except Exception as e:  # noqa: BLE001 - the next step and the page still run
+                    self.stopped = self.stopped or "the walkthrough stopped while %s: %s" % (doing, doc_failure_words(e))
             if failures:
-                raise FlowError("some walkthrough parts could not be written: %s" % ", ".join(failures))
-            # Every part, not only the ones just written, so `flow doc` also cuts a page written before the budgets.
-            self.fit_budgets([p.stem for p in sorted(self.dir.glob("*.md")) if p.name != ILLUSTRATIONS])
-            self.check()
+                self.error = "some walkthrough parts could not be written: %s" % ", ".join(failures)
         except FlowError as e:
-            self.error = str(e)
+            self.stopped = str(e)
         except Exception as e:  # a failed page must never take down a review
-            self.error = "the walkthrough stopped: %r" % e
+            self.stopped = "the walkthrough stopped: %s" % doc_failure_words(e)
+        finally:
+            self.error = self.stopped or self.error
+            self.record_outcome()
+
+    def record_outcome(self):
+        """What this build left unwritten, for the page (assemble_doc's `stopped`): why the whole build stopped, if
+        it did, and each part that could not be written with why. A build that wrote everything clears it."""
+        try:
+            (self.dir / DOC_OUTCOME).write_text(json.dumps({"stopped": self.stopped, "parts": self.failed}, indent=1))
+        except OSError:
+            pass
 
     def start(self):
         holder = lock_holder(self.t, "doc")
@@ -5392,11 +5574,14 @@ class DocBuilder:
             while todo and len(running) < limit:
                 job = todo.pop(0)
                 label, prompt, out, on_codex = job[:4]
-                if on_codex:
-                    proc, log = codex_exec(self.t, label, prompt, part_tmp(out), web=True)
-                    running.append((proc, log, out))
-                else:
-                    running.append(self.spawn(label, prompt, out, resume=job[4] if len(job) > 4 else None))
+                try:
+                    if on_codex:
+                        proc, log = codex_exec(self.t, label, prompt, part_tmp(out), web=True)
+                        running.append((proc, log, out))
+                    else:
+                        running.append(self.spawn(label, prompt, out, resume=job[4] if len(job) > 4 else None))
+                except Exception as e:  # a writer that cannot start fails its part; the others still run
+                    failures.append("%s (its writer could not start: %s)" % (out.stem, doc_failure_words(e)))
             for job in [j for j in running if j[0].poll() is not None]:
                 running.remove(job)
                 failed = self.collect(job)
@@ -5694,6 +5879,29 @@ DOC_AFTER_TEST = {"feel"}
 DOC_PART_SKILL = dict(DOC_SECTION_SKILL, overview="Overview", testing="Manual tests", illustrations="Illustrations")
 # The hash of the skill each part was last written under, per part, in its folder (see `doc_skill_sig`).
 DOC_SKILL_SIGS = "skill.json"
+# What the last build left unwritten, in the parts' folder: {stopped, parts} (DocBuilder.record_outcome).
+DOC_OUTCOME = "build.json"
+
+
+def doc_failure_words(e):
+    """An error as a short reason for the page and the terminal: flow's own errors say it in words already; anything
+    else is a fault in flow, named with its kind so a report of it can be found."""
+    if isinstance(e, FlowError):
+        return str(e)
+    return "%s: %s" % (type(e).__name__, e) if str(e) else type(e).__name__
+
+
+def doc_outcome(folder):
+    """The page's `stopped`: {reason, parts: {part: why}} from the last build's record, or None when it wrote
+    everything (or predates the record). `reason` is why the whole build stopped, None when only some parts failed."""
+    try:
+        data = json.loads((folder / DOC_OUTCOME).read_text())
+    except (OSError, ValueError):
+        return None
+    parts = {k: v for k, v in (data.get("parts") or {}).items()
+             if isinstance(v, str) and not (folder / brief_name(k)).exists()} if isinstance(data, dict) else {}
+    reason = data.get("stopped") if isinstance(data, dict) and isinstance(data.get("stopped"), str) else None
+    return {"reason": reason, "parts": parts} if reason or parts else None
 # Parts that end with a JSON block for the app (the skill gives each shape), and a key only that shape has.
 DOC_DATA_PARTS = {"surface": "inventory", "flows": "journeys", "rules": "rules", "underneath": "migrations",
                   "feel": "waits"}
@@ -5706,7 +5914,7 @@ def doc_skill_sig(key):
     # Without the line that points the writer at the writing rules (see `skill_text_hash`), so adding it rewrites nothing.
     text = WRITING_POINTER.sub("", (SKILLS / "walkthrough-doc" / "SKILL.md").read_text(), count=1)
     shared = text.split("\n## Outline\n", 1)[0]
-    name = DOC_PART_SKILL.get(key.removesuffix(".md"), "Chapter")
+    name = DOC_PART_SKILL.get(key[:-3] if key.endswith(".md") else key, "Chapter")
     own = re.search(r"^## %s\n.*?(?=^## |\Z)" % re.escape(name), text, re.M | re.S)
     return short_hash((shared + (own.group(0) if own else "")).encode())
 
@@ -5746,8 +5954,9 @@ def part_data(key, text):
     return text[:i].rstrip() + "\n", data
 
 
-def section_data(key, data, shots):
-    """The part's JSON block for the app, with the screenshots placed on each screen of the Contract part."""
+def section_data(key, data, shots, tests=()):
+    """The part's JSON block for the app, with the screenshots placed on each screen of the Contract part, and Feel's
+    rows marked with how their scenario went (`feel_outcomes`)."""
     if data is None:
         return None
     if key == "surface" and isinstance(data.get("screens"), list):
@@ -5755,7 +5964,49 @@ def section_data(key, data, shots):
             if isinstance(screen, dict):
                 screen["shots"] = [{"shot": it["shot"], "caption": it.get("caption") or "", "state": it.get("state")}
                                    for it in shots if it.get("screen") == screen.get("id")]
+    if key == "feel":
+        feel_outcomes(data, tests)
     return data
+
+
+# What a staged setup stands in for, as a scenario's note says it: "the order's date was set 8 days ahead by hand to
+# stand in for a server clock running behind the database". The noun ("a stand-in for the mail provider") is a fake
+# the stack runs, not a setup made by hand, so it does not count.
+STANDS_IN = re.compile(r"\b(?:to stand|stands|standing|stood) in for\s+(.+?)\s*(?:[.;!?](?:\s|$)|\(|$)", re.I | re.S)
+
+
+def stands_in_for(note):
+    """The real-world condition a scenario's note says its setup stands in for, or None."""
+    m = STANDS_IN.search(" ".join(str(note or "").split()))
+    return m.group(1).strip(" ,:") or None if m else None
+
+
+def feel_outcomes(data, tests):
+    """Marks each of Feel's waits and states with how its scenario went, from the test report, so a failing or staged
+    test never reads as a step that worked: `result` when the scenario did not pass (fail, needs-you, untestable), and
+    a wait's `shows` then what the test saw instead of what it would show meanwhile; `stands_in`, the real-world
+    condition a staged setup stood in for, as the writer gave it or the scenario's note says it. A row of a passing,
+    unstaged scenario stays exactly as written."""
+    by_id = {str(sc.get("id")): sc for sc in tests if isinstance(sc, dict) and sc.get("id")}
+    for field in ("waits", "states"):
+        for row in data.get(field) or [] if isinstance(data.get(field), list) else []:
+            sc = by_id.get(str(row.get("scenario"))) if isinstance(row, dict) and row.get("scenario") else None
+            if sc is None:
+                continue
+            result = str(sc.get("result") or "").strip()
+            if result and result != "pass":
+                row["result"] = result
+                if field == "waits":
+                    # Never a default such as "a spinner" for a step that did not work: what the test saw, or nothing.
+                    row["shows"] = " ".join(str(sc.get("seen") or sc.get("actual") or "").split())
+            else:
+                row.pop("result", None)
+            given = row.get("stands_in")
+            trigger = given.strip() if isinstance(given, str) and given.strip() else stands_in_for(sc.get("note"))
+            if trigger:
+                row["stands_in"] = trigger
+            else:
+                row.pop("stands_in", None)
 
 
 def agent_json(path):
@@ -5945,8 +6196,15 @@ def assemble_doc(t):
         path = folder / brief_name(key)
         return place_illustrations(part_data(key, path.read_text())[0], shots.get(key, [])) if path.exists() else None
     raw = lambda key: (folder / brief_name(key)).read_text() if (folder / brief_name(key)).exists() else ""
+    # What the last build could not write, and why: on the page in place of each missing part, and for the app.
+    stopped = doc_outcome(folder)
+
+    def missing(key):
+        why = (stopped or {}).get("parts", {}).get(Path(brief_name(key)).stem) or (stopped or {}).get("reason")
+        return "_This chapter could not be written%s. Rerun `%s` to try again._" % (
+            ": %s" % why if why else "", t.command("doc"))
     chapters = [{"id": g["id"], "title": g.get("title") or g["id"], "files": g.get("files") or [], "raw": raw(g["id"]),
-                 "md": part(g["id"]) or "_This chapter could not be written. Rerun `%s` to try again._" % t.command("doc"),
+                 "md": part(g["id"]) or missing(g["id"]), "missing": not (folder / brief_name(g["id"])).exists(),
                  "check": doc_check_status(folder, g["id"])} for g in groups]
     tests = []
     if t.p("test-report.md").exists() and fresh(t, "test"):
@@ -5984,13 +6242,14 @@ def assemble_doc(t):
         "testing": part("testing") or "",
         "sections": [{"id": key, "title": title, "md": part(key) or "", "raw": raw(key),
                       "check": doc_check_status(folder, key),
-                      "data": section_data(key, part_data(key, raw(key))[1], shots.get(key, []))}
+                      "data": section_data(key, part_data(key, raw(key))[1], shots.get(key, []), tests)}
                      for key, title in DOC_SECTIONS],
         "reviews": doc_reviews_line(t),
         "versions": doc_versions(t, folder) if t.kind == "review" else None,
         "followupPages": followup_pages(t) if t.kind == "review" else [],
         "testingCheck": doc_check_status(folder, "testing"),
         "verify": CONFIG.get("doc_verify", True),
+        "stopped": stopped,
         "chapters": chapters,
         "tests": tests,
         "files": [f["path"] for f in t.manifest()],
@@ -6107,6 +6366,8 @@ def cmd_doc(t, args):
     ensure_slot(t, reset=False, start=False)
     builder = DocBuilder(t, force=args.force, verbose=True).start()
     path = builder.finish()
+    # Rebuilding the walkthrough is when an older card's words are brought up to date: its tests' too (record_plain).
+    plain_later(t)
     return 0 if path and not builder.error else 1
 
 
@@ -7189,8 +7450,9 @@ def discuss_lines(t, review, left, fixes, notes):
                          "or left stale. Their details are in %s, not findings.md." % ", ".join(merged))
     if fixes:
         extra.append(walk_fixes_line(t, fixes))
-    if not review and pending_changes_line(notes):
-        extra.append("- " + pending_changes_line(notes))
+    pending = "" if review else pending_changes_line(t, notes)
+    if pending:
+        extra.append("- " + pending)
     if t.slot:
         extra += slot_lines(t, t.slot)
     lines = ["Use the discuss-change skill: %s" % (SKILLS / "discuss-change" / "SKILL.md"), mode,
@@ -7266,22 +7528,26 @@ def review_chat_turn(t, args):
     if first:
         st["session_id"] = str(uuid.uuid4())
     was_running, st["review_running"] = st.get("review_running"), bool(running)
+    # The PR's app, in the browser the pane shows, while it runs and Flow may run its code (chat_browser).
+    browser, st["browser"], note = chat_browser_note(t, "discuss", st.get("browser"), first,
+                                                     getattr(args, "pane_url", None))
+    told = [note] if note else []
     t.save()
     said = words or ATTACHED_ONLY
     if first:
         prompt = "\n\n".join([REVIEW_CHAT_HEAD, review_pr_line(t)] + chat_context(t, "review")
                              + [chat_rules(t, "review"), REVIEW_CHAT_RAISE]
-                             + ([review_running_line(t, running)] if running else []) + ["The user: " + said])
+                             + ([review_running_line(t, running)] if running else []) + told + ["The user: " + said])
     elif running:
-        prompt = review_running_line(t, running) + "\n\nThe user: " + said
+        prompt = "\n\n".join([review_running_line(t, running)] + told + ["The user: " + said])
     elif was_running:
-        prompt = ("The review has finished since your last reply; its findings are in %s.\n\nThe user: %s"
-                  % (t.p("findings.md"), said))
+        prompt = "\n\n".join(["The review has finished since your last reply; its findings are in %s."
+                              % t.p("findings.md")] + told + ["The user: " + said])
     else:
-        prompt = said
+        prompt = "\n\n".join(told + [said])
     stream = TurnStream(t, "discuss", st["session_id"], sys.stdout)
     code = run_turn(t, "discuss", st["session_id"], prompt, first, stream, shown=(words or None) if first else words,
-                    extra=EDITS_NOTHING, attachments=attached, files=main_chat_files(t))
+                    extra=EDITS_NOTHING, attachments=attached, files=main_chat_files(t), browser=browser)
     stream.flow("result")
     return 0 if code == 0 else 1
 
@@ -7294,7 +7560,7 @@ def discuss_resume_message(t, left, fixes, words):
                % (len(left), "" if len(left) == 1 else "s", ", ".join(f["key"] for f in left), t.p("findings.md")))
               if left else "")
     return "\n\n".join(m for m in (agenda, walk_fixes_line(t, fixes) if fixes else "",
-                                   pending_changes_line(t.p("discuss-notes.md")), words) if m)
+                                   pending_changes_line(t, t.p("discuss-notes.md")), words) if m)
 
 
 def discuss_app(t, args, st, lines, left, fixes, words, notes):
@@ -7305,20 +7571,26 @@ def discuss_app(t, args, st, lines, left, fixes, words, notes):
     real = sys.stdout
     if args.turn:
         attached = turn_attachments(t, args)
-        if st.get("session_id") and not args.new:
+        # The card's app, in the browser the pane shows, while it runs (chat_browser).
+        resumed = bool(st.get("session_id") and not args.new)
+        browser, st["browser"], note = chat_browser_note(t, "discuss", st.get("browser"), not resumed,
+                                                         getattr(args, "pane_url", None))
+        told = [note] if note else []
+        if resumed:
             message = discuss_resume_message(t, left, fixes, words) or (ATTACHED_ONLY if attached else "")
             if not message:
                 raise FlowError("a discussion turn needs a message (--message)")
+            t.save()
             stream = TurnStream(t, "discuss", st["session_id"], real)
-            code = run_turn(t, "discuss", st["session_id"], message + "\n\n" + kept_notes_line(), False, stream,
-                            shown=words, attachments=attached, files=main_chat_files(t))
+            code = run_turn(t, "discuss", st["session_id"], "\n\n".join(told + [message, kept_notes_line()]), False,
+                            stream, shown=words, attachments=attached, files=main_chat_files(t), browser=browser)
         else:
             st["session_id"] = str(uuid.uuid4())
             t.save()
             stream = TurnStream(t, "discuss", st["session_id"], real)
-            first = lines + [kept_notes_line(), app_session_line("discuss")]
+            first = lines[:-1] + told + lines[-1:] + [kept_notes_line(), app_session_line("discuss")]
             code = run_turn(t, "discuss", st["session_id"], "\n\n".join(first), True, stream, shown=words or None,
-                            attachments=attached, files=main_chat_files(t))
+                            attachments=attached, files=main_chat_files(t), browser=browser)
         points = notes_json(notes, "points") if notes.exists() else []
         stream.flow("result", points=len(points), open_findings=[f["key"] for f in open_findings(t)])
         return 0 if code == 0 else 1
@@ -7489,6 +7761,10 @@ def decide(t, key, decision, reason="", source="app"):
                  "note": note, "source": source, "decided": now()}
         if decision == "fix":
             point["status"] = "pending"
+            # How the person wants it fixed, in their words (Fix it's line): the discussion that makes the fix follows
+            # it over the finding's suggested fix (fix_conversations).
+            if reason.strip():
+                set_said(point, reason)
         if decision == "defer":
             point["deferred"] = True
         if thread_file(t, key).exists():
@@ -7505,6 +7781,25 @@ def decide(t, key, decision, reason="", source="app"):
 TRIAGE_DECISIONS = ("comment", "drop", "ask")
 # Takes a review decision back (the app's Undo): the finding is undecided again, and triage with it.
 TRIAGE_UNDO = "undecided"
+# The person's own note on a review decision (`said`), in a line: how the comment should read, or why they dropped it.
+SAID_CHARS = 500
+
+
+def set_said(d, said):
+    """Keeps the person's note on decision `d`, or takes it off when the note is empty."""
+    said = re.sub(r"\s+", " ", str(said or "")).strip()[:SAID_CHARS]
+    if said:
+        d["said"] = said
+    else:
+        d.pop("said", None)
+    return d
+
+
+def note_only(item, earlier):
+    """Whether a decision item only adds, changes or clears the person's note on the decision already made (the app's
+    Add a note): it names the same decision, gives `said`, and no words for the comment."""
+    return bool(earlier) and "said" in item and "note" not in item and "reason" not in item \
+        and earlier.get("decision") == item.get("decision")
 
 
 def round_decide(t, items):
@@ -7535,7 +7830,16 @@ def round_decide(t, items):
                     points.remove(point)
                 recorded.append({"id": f["id"], "key": item["key"], "decision": TRIAGE_UNDO})
                 continue
+            if note_only(item, point):
+                # Only the person's note changes: the decision, its words and when it was made stay as they were.
+                set_said(point, item["said"])
+                sections.append("## %s (note changed in the app)\n\n%s" % (point["id"], point.get("said") or "No note."))
+                recorded.append({"id": f["id"], "key": item["key"], "decision": item["decision"],
+                                 "note": point.get("note"), "point": point["id"], "said": point.get("said")})
+                continue
             text = (item.get("note") or "").strip()
+            if point and point.get("decision") != item["decision"]:
+                point.pop("said", None)
             if not point:
                 numbers = [int(m.group(1)) for m in (re.match(r"D(\d+)$", str(p.get("id") or "")) for p in points) if m]
                 point = {k: v for k, v in {"id": "D%d" % (max(numbers or [0]) + 1), "file": f.get("file"),
@@ -7545,10 +7849,13 @@ def round_decide(t, items):
             note = text or (" ".join(x.strip() for x in (f.get("title"), f.get("fix")) if x)
                             if item["decision"] != "drop" else "dropped in the app")
             point.update(decision=item["decision"], status="recorded", note=note, decided=now())
-            sections.append("## %s (new in follow-up round %d, decided in the app)\n\n%s\n\nDecision: %s."
-                            % (point["id"], n, note, item["decision"]))
-            recorded.append({"id": f["id"], "key": item["key"], "decision": item["decision"], "note": note,
-                             "point": point["id"]})
+            if "said" in item:
+                set_said(point, item["said"])
+            sections.append("## %s (new in follow-up round %d, decided in the app)\n\n%s\n\nDecision: %s.%s"
+                            % (point["id"], n, note, item["decision"],
+                               " Your note: %s" % point["said"] if point.get("said") else ""))
+            recorded.append(dict({"id": f["id"], "key": item["key"], "decision": item["decision"], "note": note,
+                                  "point": point["id"]}, **({"said": point["said"]} if point.get("said") else {})))
         write_notes_points(notes, points, "\n\n".join(sections) or None)
     for d in recorded:
         emit(t, "decision", subject=d["key"], decision=d["decision"], recorded=d["decision"], point=d.get("point"),
@@ -7574,6 +7881,8 @@ def triage_decide(t, items):
             raise FlowError("no finding with key %s in this review (`flow status --json` lists them)" % item.get("key"))
     from_rounds = round_decide(t, later) if later else []
     if not items:
+        # A round's decision, and the note on it, kept for a later round that restates it (remember_settled).
+        keep_settled(t, findings)
         return from_rounds, (t.state["stages"].get("triage") or {}).get("status") == "done" and fresh(t, "triage")
     st = t.stage("triage")
     notes = t.p("triage-notes.md")
@@ -7603,6 +7912,13 @@ def triage_decide(t, items):
             decisions = [x for x in decisions if x.get("id") not in merged_ids(f)]
             recorded.append({"id": f["id"], "key": f["key"], "decision": TRIAGE_UNDO})
             continue
+        mine = [x for x in decisions if x.get("id") in merged_ids(f)]
+        earlier = next((x for x in reversed(mine) if x.get("id") == f["id"]), mine[-1] if mine else None)
+        if note_only(item, earlier):
+            # Only the person's note changes: the decision, the comment's words and when it was made stay as they were.
+            set_said(earlier, item["said"])
+            recorded.append(dict(earlier, key=f["key"]))
+            continue
         text = (item.get("note") or "").strip()
         d = {"id": f["id"], "key": f["key"], "decision": item["decision"], "file": f.get("file"),
              "line": f.get("line"), "verdict": "unsure" if f.get("confirmation_verdict") == "unsure" else "valid",
@@ -7612,6 +7928,9 @@ def triage_decide(t, items):
         else:
             d["note"] = text or f.get("title") or f["id"]
         d = {k: v for k, v in d.items() if v not in (None, "")}
+        # The person's note: the one given, else the one already on the same decision (new words for the comment keep it).
+        if "said" in item or (earlier and earlier.get("decision") == item["decision"] and earlier.get("said")):
+            set_said(d, item["said"] if "said" in item else earlier["said"])
         decisions = [x for x in decisions if x.get("id") not in merged_ids(f)] + [d]
         recorded.append(dict(d, key=f["key"]))
     decided = {d.get("id") for d in carry_decisions(decisions, findings) if d.get("decision") in TRIAGE_DECISIONS}
@@ -7620,6 +7939,8 @@ def triage_decide(t, items):
     lines = ["# Triage notes", ""]
     for d in decisions:
         lines += ["## %s: %s" % (d.get("id"), d.get("decision")), "", d.get("note") or d.get("reason") or "", ""]
+        if d.get("said"):
+            lines += ["Your note: %s" % d["said"], ""]
     notes.write_text("\n".join(lines) + "```json\n%s\n```\n" % json.dumps(
         {"triage": "triage", "complete": complete, "decisions": decisions}, indent=1))
     if complete:
@@ -7644,8 +7965,16 @@ def cmd_decide(t, args):
     elif args.key and args.decision:
         text = Path(args.reason_file).read_text().strip() if args.reason_file else (args.note or args.reason or "")
         items = [{"key": args.key, "decision": args.decision, "note": text}]
+        said = Path(args.said_file).read_text() if getattr(args, "said_file", None) else getattr(args, "said", None)
+        if said is not None:
+            # With no words for the comment, only the person's note on the decision already made changes (note_only).
+            items = [dict({"key": args.key, "decision": args.decision}, said=said,
+                          **({"note": text} if args.reason_file or args.note is not None or args.reason is not None
+                             else {}))]
     else:
         raise FlowError("name a finding key and a decision, or pass --batch")
+    if any("said" in i for i in items) and t.kind != "review":
+        raise FlowError("a note on the decision is for a review's findings")
     if t.kind == "review":
         recorded, complete = triage_decide(t, items)
         check_later(t, [d["key"] for d in recorded if d["decision"] != TRIAGE_UNDO])
@@ -7675,8 +8004,8 @@ def cmd_decide(t, args):
 
 
 def thread_prompt(t, f):
-    keep = {k: f.get(k) for k in ("key", "review", "severity", "title", "question", "failure_scenario", "problem",
-                                  "consequence", "trigger", "fix",
+    keep = {k: f.get(k) for k in ("key", "review", "severity", "title", "question", "context", "failure_scenario",
+                                  "problem", "consequence", "who", "trigger", "fix", "review_fix",
                                   "file", "line", "confirmation_verdict", "confirmation_evidence") if f.get(k)}
     return "\n\n".join([
         "Finding thread: the user wants to talk through one finding from the reviews of their change, in the Flow "
@@ -7831,6 +8160,15 @@ def stage_done(t, name):
     return (t.state.get("stages", {}).get(name) or {}).get("status") in ("done", "stale")
 
 
+# How a reply on a finding, a walkthrough item, a record entry, a passage or a review reads by default: for a person
+# who may know little about this part of the product and has not read the code, so they never have to ask for it
+# simpler.
+PLAIN_BY_DEFAULT = (
+    "Write every reply for someone who may know little about this part of the product and has not read the code. "
+    "Start with one plain sentence on what this part of the product does, when they may not know it. Then say what "
+    "happens, to whom, and how often, in plain words. Explain a setting or a term the first time you use it. Name code "
+    "(a function, a flag, a file) only after the plain sentence, when it helps them check or decide. No formulas or "
+    "internal names they would have to look up. Keep it short: a few short lines beat a long answer.")
 # Every thread's last instruction: the app's "Can you explain it simply?" (shared/record.ts EXPLAIN_SIMPLY), or the user
 # saying in their own words that they do not follow.
 PLAIN_WORDS = (
@@ -7919,15 +8257,21 @@ def step_thread_prompt(t, sid, sc, folder):
         "are Flow: never name the AI underneath." % (folder / "plan.json")] if x)
 
 
-def step_go_rules(t, sid, folder):
-    """What a setup for one blocked test may do, once the person said go ahead."""
+def step_go_rules(t, sid, folder, auto=False):
+    """What a setup for one blocked test may do, once the person said go ahead (or, `auto`, Flow went ahead by
+    itself because its plan needs nothing from them)."""
     fu = unblock_lib()
     mine, label = fu.prefix(t.dir.name), "%s=%s" % (fu.LABEL, t.dir.name)
     stack_dir = stack_location(slot_worktree(t) or t.worktree)[0]
     project = t.env().get("FLOW_SLOT_PROJECT")
     return "\n\n".join([
-        "The user said go ahead: set up what the test %s lacks now, by yourself, then stop. Flow runs the test again "
-        "when you finish. These limits are hard:" % sid,
+        ("Flow is going ahead by itself, because your plan can be done here and needs nothing from the user: set up "
+         "what the test %s lacks now, as the plan says, then stop. If it turns out to need anything from the user "
+         "after all (their account, device or key, a secret Flow was not given, money, or a call only they should "
+         "make), stop there and say so: it is theirs to give. Flow runs the test again when you finish. These limits "
+         "are hard:" if auto else
+         "The user said go ahead: set up what the test %s lacks now, by yourself, then stop. Flow runs the test again "
+         "when you finish. These limits are hard:") % sid,
         "\n".join([
             "- This change only. Work against this change's own copy of the app%s and what you start yourself. Name "
             "every container you start %s-<what it is> and label it %s (`docker run -d --name %s-payments-worker "
@@ -7961,9 +8305,11 @@ def step_go_rules(t, sid, folder):
 
 
 def step_note(stream, t, key, sid, state, message, **step):
-    """One of a setup's lines in its chat (a `step_setup` note), and the turn's result with its state."""
+    """One of a setup's lines in its chat (a `step_setup` note), and the turn's result with its state. `auto`: Flow
+    started it by itself, after its test pass (step_auto)."""
     stream.flow("step_setup", state=state, scenario=sid, message=message,
-                **({"result": step["result"]} if step.get("result") else {}))
+                **dict({"result": step["result"]} if step.get("result") else {}, **({"auto": True} if step.get("auto")
+                                                                                     else {})))
     stream.flow("result", thread=key, step=dict({"phase": state, "scenario": sid}, **step))
 
 
@@ -7971,10 +8317,13 @@ SETUP_RESULT = {"pass": "it passed", "fail": "it failed; Evidence has what it sa
                 "needs-you": "it still couldn't finish by itself", "untestable": "it still couldn't run"}
 
 
-def step_go(t, key, sid, sc, info, first, words, attached, stream, folder):
-    """The person's go ahead: refused plainly when Flow may not run the code, the test no longer waits, or something
-    else is working on the change; else the setup turn, then that one test again."""
+def step_go(t, key, sid, sc, info, first, words, attached, stream, folder, auto=False):
+    """The person's go ahead (or, `auto`, Flow going ahead by itself: step_auto): refused plainly when Flow may not run
+    the code, the test no longer waits, or something else is working on the change; else the setup turn, then that one
+    test again. On its own, Flow keeps how it went in the test's attempt (lib/flowunblock.py auto.json)."""
     fu, fs = unblock_lib(), scenarios_lib()
+    mark = {"auto": True} if auto else {}
+    keep = (lambda **f: fu.write_auto(t.dir, sid, **f)) if auto else (lambda **f: None)
     trust = code_trust(t)
     holder = lock_holder(t)
     setting = lock_holder(t, "unblock")
@@ -7986,30 +8335,36 @@ def step_go(t, key, sid, sc, info, first, words, attached, stream, folder):
            "Flow is already setting up another test on this change. Say go ahead again once it finishes."
            if setting and setting["pid"] != str(os.getpid()) else None)
     if why:
-        stream.flow("turn_start", first=first, text=words)
+        stream.flow("turn_start", first=first, text="" if auto else words)
         stream.flow("turn_end", code=0)
-        step_note(stream, t, key, sid, "refused", why, why=why)
+        keep(state="waiting", why=why)
+        step_note(stream, t, key, sid, "refused", why, why=why, **mark)
         return 0
     acquire_lock(t, "unblock")
     for name in ("setup.json",):
         if (folder / name).exists():
             (folder / name).unlink()
+    keep(state="setting-up", went_ahead=now())
     stream.flow("step_setup", state="setting-up", scenario=sid,
-                message="Setting it up for this change only…")
+                message="Setting it up by itself, for this change only…" if auto else
+                "Setting it up for this change only…", **mark)
     try:
         if slot_worktree(t):
             with contextlib.redirect_stdout(sys.stderr):
                 ensure_slot(t, reset=False, start=True)
     except FlowError as e:
         why = "this change's app didn't start (%s)" % str(e).strip().splitlines()[0]
+        keep(state="failed", why=why)
         step_note(stream, t, key, sid, "failed", "Flow couldn't set it up: %s. You can still give Flow what it asks "
-                  "for, or check it yourself." % why, why=why)
+                  "for, or check it yourself." % why, why=why, **mark)
         return 1
     opening = step_thread_prompt(t, sid, sc, folder) + "\n\n" + PLAIN_WORDS if first else ""
-    prompt = "\n\n".join(x for x in [opening, step_go_rules(t, sid, folder), "The user: " + (words or ATTACHED_ONLY)] if x)
+    said = ("Nobody said go ahead: Flow went ahead by itself, so set it up as your plan says." if auto
+            else "The user: " + (words or ATTACHED_ONLY))
+    prompt = "\n\n".join(x for x in [opening, step_go_rules(t, sid, folder, auto=auto), said] if x)
     env = dict(t.env(), FLOW_EDIT_ONLY=str(folder), FLOW_UNBLOCK=fu.prefix(t.dir.name))
     before = t.diff_hash(fresh=True)
-    code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
+    code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown="" if auto else words,
                     label="thread-step-%s" % sid, attachments=attached, env=env)
     setup = fu.read_setup(t.dir, sid)
     why = ("the setup stopped before it finished" if code != 0 else
@@ -8018,35 +8373,205 @@ def step_go(t, key, sid, sc, info, first, words, attached, stream, folder):
            "it didn't say what it set up" if not setup else
            (setup["why"] or "what the test lacked still isn't there") if not setup["ready"] else None)
     if why:
-        emit(t, "notice", message="Flow couldn't set up what %s (%s) needed: %s." % (sid, sc.get("name") or sid, why))
+        emit(t, "notice", message="Flow couldn't set up what %s (%s) needed%s: %s." % (
+            sid, sc.get("name") or sid, " by itself" if auto else "", why))
+        keep(state="failed", why=why, summary=(setup or {}).get("summary"))
         step_note(stream, t, key, sid, "failed", "Flow couldn't set it up: %s. You can still give Flow what it asks "
-                  "for, or check it yourself." % why.rstrip("."), why=why, summary=(setup or {}).get("summary"))
+                  "for, or check it yourself." % why.rstrip("."), why=why, summary=(setup or {}).get("summary"), **mark)
         return 0 if code == 0 else 1
     summary = setup["summary"] or "what the test lacked"
     fs.unblock(t.dir, sid, fs.SETUP, summary=summary)
-    stream.flow("step_setup", state="testing", scenario=sid, message="Set up: %s. Testing it again…" % summary.rstrip("."))
-    # The rerun is the card's own (`flow test --only`), under its own lock, its output in a log of its own.
+    keep(state="testing", summary=summary)
+    stream.flow("step_setup", state="testing", scenario=sid, summary=summary,
+                message="Set up%s: %s. Testing it again…" % (" by itself" if auto else "", summary.rstrip(".")), **mark)
+    # The rerun is the card's own (`flow test --only`), under its own lock, its output in a log of its own. Stopping
+    # the setup (Ctrl+C, the app's Stop) stops it too, as main's handler stops every child.
     log = log_path(t, "thread-step-%s-test" % sid)
     with open(str(log), "w") as out:
-        r = subprocess.run([sys.executable, str(ROOT / "bin" / "flow"), "test", "--only", sid], cwd=str(t.worktree),
-                           stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "test", "--only", sid],
+                                cwd=str(t.worktree), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+        CHILDREN.append(proc)
+        try:
+            proc.wait()
+        finally:
+            if proc.poll() is not None and proc in CHILDREN:
+                CHILDREN.remove(proc)
     remember = fu.proposal(t.dir, sid)
-    if r.returncode != 0:
+    if proc.returncode != 0:
         tail = [l for l in log.read_text(errors="replace").splitlines() if l.strip()]
         why = (tail[-1] if tail else "the test run stopped").replace("flow: ", "", 1)[:300]
         emit(t, "notice", message="Flow set up what %s needed, but couldn't test it again: %s" % (sid, why))
+        keep(state="done", why=why)
         step_note(stream, t, key, sid, "set-up", "Set up, but Flow couldn't test it again: %s Try again on the test "
-                  "runs it." % why, why=why, summary=summary, remember=remember)
+                  "runs it." % why, why=why, summary=summary, remember=remember, **mark)
         return 0
     try:
         result = step_scenario(t, sid).get("result")
     except FlowError:
         result = None
     said = SETUP_RESULT.get(result, "see Evidence")
-    emit(t, "notice", message="Flow set up what %s (%s) needed and tested it again: %s." % (sid, sc.get("name") or sid,
-                                                                                         said))
+    emit(t, "notice", message="Flow set up what %s (%s) needed%s and tested it again: %s." % (
+        sid, sc.get("name") or sid, " by itself" if auto else "", said))
+    keep(state="done", why=None)
     step_note(stream, t, key, sid, "tested", "Tested it again: %s." % said, result=result, summary=summary,
-              remember=remember)
+              remember=remember, **mark)
+    return 0
+
+
+# Flow setting a blocked test up by itself after its pass (lib/flowunblock.py, set_up_later): the line that opens its
+# turn in the test's chat, and what the planning turn is told besides the usual opening.
+AUTO_SETUP_ENV = "FLOW_AUTO_SETUP"
+AUTO_SETUP_START = "Flow couldn't finish this test in its pass, so it is working out how to set it up by itself…"
+AUTO_PLAN = (
+    "Nobody has asked yet: Flow opened this chat by itself, right after its test pass, to set up what the test lacks "
+    "without the user when it can. Plan as above. Flow goes ahead with your plan by itself, with no go ahead, only "
+    "when feasible is \"yes\" and needs is empty, so put under needs anything that needs the user: their own account, "
+    "device or security key, a secret Flow was not given, spending money, a change outside this card's own resources, "
+    "or a call only they should make. What Flow can build itself is not a need: another client or library for a "
+    "protocol, a short script of its own, a stand-in for an outside service, seed data, a container beside this "
+    "change's copy of the app. Write your reply for the user, who will read it later: what was missing, and what Flow "
+    "will set up by itself, or what it needs from them before it can.")
+
+
+def step_auto(t, key, sid):
+    """`flow thread step:<id> --turn --auto`: Flow sets up a blocked test by itself after its pass (set_up_later). A
+    planning turn makes its plan, as the person's first click would; when the plan can be done here and needs nothing
+    from them (lib/flowunblock.py auto_go), Flow goes ahead with no go ahead, waiting for the card to be free first,
+    and the setup and the rerun run as the person's go ahead runs them; otherwise the plan waits for their go ahead.
+    Each turn is Flow's own in the test's chat, and the attempt is kept in auto.json. Stopping it (the app's Stop)
+    leaves the person's step as it was."""
+    global HEADLESS_SESSIONS
+    HEADLESS_SESSIONS = True
+    fu = unblock_lib()
+    sc = step_scenario(t, sid)
+    if not your_step(sc):
+        fu.write_auto(t.dir, sid, state="done", why="it no longer waits on the person")
+        return 0
+    path = thread_file(t, key)
+    acquire_lock(t, "thread-" + path.stem)
+    info = json.loads(path.read_text()) if path.exists() else None
+    first = not info
+    if first:
+        info = {"key": key, "session_id": str(uuid.uuid4()), "created": now()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(info, indent=1) + "\n")
+    folder = fu.folder(t.dir, sid)
+    folder.mkdir(parents=True, exist_ok=True)
+    stream = TurnStream(t, "thread", info["session_id"])
+    keep = lambda **f: fu.write_auto(t.dir, sid, **f)  # noqa: E731
+    try:
+        keep(state="planning", driver=None)
+        stream.flow("step_setup", state="planning", scenario=sid, message=AUTO_SETUP_START, auto=True)
+        prompt = (step_thread_prompt(t, sid, sc, folder) + "\n\n" + PLAIN_WORDS + "\n\n" if first else "") + AUTO_PLAN
+        code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown="", label="thread-step-%s" % sid,
+                        extra=CHAT_FILES_ONLY, env=dict(t.env(), FLOW_EDIT_ONLY=str(folder)))
+        info.update({"updated": now(), "turns": info.get("turns", 0) + 1})
+        path.write_text(json.dumps(info, indent=1) + "\n")
+        plan = fu.read_plan(t.dir, sid) if code == 0 else None
+        if not fu.auto_go(plan):
+            why = fu.waits_why(plan)
+            keep(state="waiting" if plan else "failed", why=why, summary=(plan or {}).get("summary"))
+            stream.flow("result", thread=key, step={"phase": "planned", "scenario": sid, "waiting": True, "plan": plan,
+                                                    "remember": fu.proposal(t.dir, sid), "auto": True, "why": why})
+            return 0
+        # Going ahead: once the card is free, as a go ahead would wait to be said again.
+        deadline = time.time() + fu.LOCK_WAIT_S
+        while time.time() < deadline and (lock_holder(t) or lock_holder(t, "unblock")):
+            time.sleep(5)
+        keep(summary=plan["summary"])
+        stream.flow("step_setup", state="going-ahead", scenario=sid, auto=True, summary=plan["summary"],
+                    message="Flow's plan needs nothing from you, so it is going ahead by itself: %s." % (
+                        (plan["summary"] or "setting up what the test lacks").rstrip(".")))
+        code = step_go(t, key, sid, step_scenario(t, sid), info, False, None, [], stream, folder, auto=True)
+        info.update({"updated": now(), "turns": info.get("turns", 0) + 1})
+        path.write_text(json.dumps(info, indent=1) + "\n")
+        return code
+    except KeyboardInterrupt:
+        keep(state="stopped", why="you stopped it")
+        step_note(stream, t, key, sid, "stopped", "Stopped. Flow won't try to set this test up by itself again until "
+                  "its next test pass; Let Flow set it up, or check it yourself.", auto=True)
+        raise
+
+
+def setup_pass(t):
+    """What one automatic attempt per test is counted against: the last full test pass (a rerun of some tests, Flow's
+    own setup's included, is the same pass)."""
+    full = (t.state.get("stages", {}).get("test") or {}).get("full")
+    return (full.get("at") if isinstance(full, dict) else None) or "first"
+
+
+def self_setup_view(t, sid):
+    """What status shows of Flow setting test `sid` up by itself for this pass (lib/flowunblock.py auto_view), or
+    None. Reads only: a status read never starts one."""
+    fu = unblock_lib()
+    if not fu.KEY.match("step:" + sid) or not (fu.folder(t.dir, sid) / fu.AUTO).is_file():
+        return None
+    working = bool(lock_holder(t, "thread-" + thread_file(t, "step:" + sid).stem))
+    return fu.auto_view(t.dir, sid, setup_pass(t), working)
+
+
+def set_up_later(t, waiting):
+    """After a test pass that left tests waiting on the person: Flow sets up by itself, in the background (`flow test
+    --set-up-blocked`, auto_setup_cmd), what each one whose blocker it can build lacks. Off with "auto_setup": false;
+    never from a setup's own rerun, on a PR whose code Flow does not run, or for a test already tried this pass.
+    Returns the ids it will try."""
+    fu = unblock_lib()
+    if not CONFIG.get("auto_setup", True) or os.environ.get(AUTO_SETUP_ENV) or not code_trust(t)["allowed"]:
+        return []
+    ids = fu.candidates(waiting, t.dir, setup_pass(t), your_step)
+    if not ids:
+        return []
+    logs = t.p("logs")
+    logs.mkdir(exist_ok=True)
+    with open(str(logs / ("set-up-blocked-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
+        proc = subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "test", "--set-up-blocked"],
+                                cwd=str(t.worktree), env=dict(os.environ, FLOW_APP_TASK=t.dir.name, **{AUTO_SETUP_ENV: "1"}),
+                                start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    for sid in ids:
+        fu.write_auto(t.dir, sid, state="queued", **{"pass": setup_pass(t), "driver": proc.pid, "summary": None,
+                                                     "why": None, "went_ahead": None})
+    return ids
+
+
+def auto_setup_cmd(t):
+    """`flow test --set-up-blocked`: one automatic attempt at each blocked test set_up_later queued for this pass, one
+    after the other (a setup holds the card's `unblock` lock), each its own `flow thread step:<id> --turn --auto` so the
+    app's Stop stops it as any of the test's turns, within AUTO_MINUTES. One runs at a time per card."""
+    t.require()
+    fu = unblock_lib()
+    key = setup_pass(t)
+    with open(str(t.dir / ".auto-setup.lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("Flow is already setting up this card's blocked tests.")
+            return 0
+        for sid in fu.candidates(waiting_on_you(t), t.dir, "-", your_step):
+            rec = fu.read_auto(t.dir, sid)
+            if not rec or rec.get("pass") != key or rec.get("state") != "queued":
+                continue
+            if not CONFIG.get("auto_setup", True):
+                fu.write_auto(t.dir, sid, state="failed", why="setting tests up by itself was turned off")
+                continue
+            print("Setting up %s by itself" % sid, flush=True)
+            proc = subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "thread", "step:%s" % sid, "--turn",
+                                     "--auto"], cwd=str(t.worktree), stdin=subprocess.DEVNULL,
+                                    env=dict(os.environ, FLOW_APP_TASK=t.dir.name, **{AUTO_SETUP_ENV: "1"}))
+            try:
+                proc.wait(timeout=fu.AUTO_MINUTES * 60)
+            except subprocess.TimeoutExpired:
+                # As the app's Stop: the setup and its rerun stop, the chat keeps what they did.
+                proc.send_signal(signal.SIGINT)
+                try:
+                    proc.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                fu.write_auto(t.dir, sid, state="failed", why="it took longer than %d minutes" % fu.AUTO_MINUTES)
+                continue
+            rec = fu.read_auto(t.dir, sid) or {}
+            if rec.get("state") in fu.WORKING:
+                fu.write_auto(t.dir, sid, state="failed", why="it stopped before it finished")
     return 0
 
 
@@ -8054,6 +8579,8 @@ def step_thread(t, args):
     """`flow thread step:<id> [--turn --message ... [--go]]`: a blocked test's own chat (see above)."""
     fu = unblock_lib()
     sid = fu.scenario_of(args.key)
+    if args.turn and getattr(args, "auto", False):
+        return step_auto(t, args.key, sid)
     path = thread_file(t, args.key)
     info = json.loads(path.read_text()) if path.exists() else None
     if not args.turn:
@@ -8150,7 +8677,7 @@ def cmd_thread(t, args):
     before = t.diff_hash(fresh=True)
     opening = item_thread_prompt(t, item) if item else record_thread_prompt(t, *entity) if entity \
         else passage_thread_prompt(t) if passage else review_thread_prompt(t, *review) if review else thread_prompt(t, f)
-    opening += "\n\n" + PLAIN_WORDS
+    opening += "\n\n" + PLAIN_BY_DEFAULT + "\n\n" + PLAIN_WORDS
     prompt = opening + "\n\nThe user: " + (words or ATTACHED_ONLY) if first else (words or ATTACHED_ONLY)
     code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
                     label="thread-%s" % path.stem, extra=["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit"],
@@ -8216,7 +8743,7 @@ def chat_rules(t, powers):
         return ("Answer the user's questions about the PR and its code: read the code before you answer, and answer "
                 "plainly. Do not edit any file, and do not record anything yourself (no notes, no decisions, no "
                 "comments): this chat only helps the user think. Deciding findings and drafting comments happen on "
-                "the card itself.")
+                "the card itself. " + PLAIN_BY_DEFAULT)
     if powers == "busy":
         return ("Something else is changing this code right now (the main discussion, another chat, or Flow checking "
                 "and testing fixes), so for now this chat only reads. Answer the user's questions about the change, "
@@ -8330,6 +8857,135 @@ def cmd_logins(t, args):
     return 0
 
 
+# ------------------------------------------------------------------------------ a card's chat drives the browser
+# A card's chats (its main chat and the others) get a browser for the card's own app while it runs (design.md section
+# 16, "A chat drives the browser"): the Playwright MCP attached to Flow's browser, the agent browser the pane shows
+# live (the one the test pass uses, with Take over), held to the app's and its stack's pages by --allowed-origins.
+# Never Claude in Chrome (the person's own Chrome and accounts), and never on a PR whose code Flow does not run.
+
+# Playwright code with the whole browser in reach, past --allowed-origins: a chat does without it.
+CHAT_BROWSER_OFF = ["mcp__browser__browser_run_code_unsafe"]
+
+
+def origin_of(url):
+    """`scheme://host[:port]` of an http(s) address, lowercased; None for anything else."""
+    from urllib.parse import urlsplit
+    try:
+        p = urlsplit(str(url or "").strip())
+        p.port
+    except ValueError:
+        return None
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return None
+    return "%s://%s" % (p.scheme, p.netloc.rsplit("@", 1)[-1].lower())
+
+
+def app_origins(slot):
+    """The origins the card's running app answers on (the pane's app state, lib/flowmulti.py Group.state): its
+    address, its API's, each repository's app on a card across several, its other web apps, and the stack's pages
+    (STACK.md, "Pages"). [] while it is not running. The stack's mocks are not pages and stay out."""
+    if not isinstance(slot, dict) or slot.get("state") != "running":
+        return []
+    urls = [slot.get("url"), slot.get("api"), slot.get("home")]
+    for a in slot.get("apps") or []:
+        if isinstance(a, dict) and a.get("state", "running") == "running":
+            urls += [a.get("url"), a.get("api")]
+    urls += [w.get("url") for w in slot.get("web_apps") or [] if isinstance(w, dict)]
+    urls += [p.get("url") for p in slot.get("pages") or [] if isinstance(p, dict)]
+    out = []
+    for u in urls:
+        o = origin_of(u)
+        if o and o not in out:
+            out.append(o)
+    return out
+
+
+def card_app_state(t):
+    """The card's app as the browser pane has it, read without starting anything; None when it can't be told."""
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowmulti
+    import flowpreview
+    try:
+        return flowmulti.Group(flowpreview.Preview([sys.executable, str(ROOT / "bin" / "flow")], WORK),
+                               CONFIG_DIR).state(t.dir, emit_changes=False)
+    except (flowpreview.PreviewError, OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def chat_login_lines(t):
+    """Which accounts a chat signs in to the card's app with: test accounts only, the person's saved ones first."""
+    stack_dir, _ = stack_location(t.worktree)
+    try:
+        profile = json.loads((stack_dir / "stack.json").read_text()) if stack_dir else {}
+    except (OSError, ValueError):
+        profile = {}
+    saved = saved_logins_line(t.worktree)
+    report = t.p("test-report.md")
+    stack = ([("the stack's login file %s (never print it)" % (stack_dir / profile["login_file"]))]
+             if profile.get("login_file") else []) + \
+        (["the dev accounts in `accounts` of %s" % (stack_dir / "stack.json")] if profile.get("accounts") else [])
+    return ["- Sign in with test accounts only, never the user's own and never one you make up for a real person. "
+            "In this order: the logins the user saved for this repository%s; then the `logins` in the JSON block at "
+            "the end of %s (the accounts Flow's tests used)%s; then %s. Never print a password in the chat."
+            % (" (below)" if saved else " (none yet)", report, "" if report.exists() else ", once there is one",
+               " or ".join(stack) or "a new account you make in the app itself, saying so")] + ([saved] if saved else [])
+
+
+def chat_browser(t, label, pane_url=None):
+    """What a card's chat gets this turn to drive the browser in the card's pane: (args, record, lines). `args` are
+    Claude's browser arguments (a --mcp-config for the Playwright MCP, held to the app's origins), [] when it gets
+    none. `record` says what the chat was told ({state, pane}), so a later turn is told again only when it changed.
+    `lines` tell the agent what it has, or why it has no browser and what to offer instead. `pane_url`: the page the
+    person's pane shows now (the app sends it), where the agent starts when it is one of the app's own."""
+    if untrusted_code(t):
+        why = code_trust(t)["why"] or "Flow hasn't run this PR's code"
+        return [], {"state": "untrusted"}, [
+            "- Browser: none in this chat. %s If the user asks you to do something in the app, say so: Run their "
+            "code on the card lets Flow run it, and then you can." % why]
+    origins = app_origins(card_app_state(t))
+    if not origins:
+        return [], {"state": "no-app"}, [
+            "- Browser: none this turn, because the card's app isn't running. If the user asks you to do something "
+            "in the app (click through it, check a page), don't try another way: say it isn't running and offer to "
+            "start it with Try it at the top of the card, then they can ask again."]
+    watched = browser_mode() != "chrome-extension"
+    where = ["--cdp-endpoint", cdp_endpoint()] if watched else ["--isolated", "--headless", "--viewport-size",
+                                                                "1280x800"]
+    name = "chat-browser-%s.json" % re.sub(r"[^A-Za-z0-9_-]", "_", label)
+    args = playwright_mcp_args(t, name, where + ["--allowed-origins", ";".join(origins), "--file-paths", "absolute"])
+    start = pane_url if origin_of(pane_url) in origins else None
+    record = {"state": "on %s%s" % (";".join(origins), "" if watched else " headless"), "pane": start}
+    lines = [
+        "- Browser: the Playwright MCP (the mcp__browser__* tools) drives %s. Use it only when the user asks you to "
+        "do something in the app: click through a flow, check that a page or a setting is there, reproduce what they "
+        "saw. Say in a line what you are about to do before you start, keep to what they asked, and after it say what "
+        "you saw: what worked, what broke and where." % (
+            "Flow's browser, which the user watches live in the card's pane and can take over at any moment (take a "
+            "new snapshot before your next step if the page changed under you)" if watched else
+            "a headless browser of its own that nobody watches"),
+        "- It reaches only the card's app and its stack's pages (%s); anything else is blocked, so don't try other "
+        "sites. Don't change or delete data you didn't make." % ", ".join(origins),
+        "- %s. A screenshot (`browser_take_screenshot`) shows in the chat: take one where it shows what you found. "
+        "Files you save from it land under %s." % (
+            "Open your own tab (`browser_tabs` new) at %s and work there; leave the other tabs alone" % (
+                start or "the app's first page") if watched else "Start at %s" % (start or "the app's first page"),
+            t.p("browser-output"))] + chat_login_lines(t)
+    return args, record, lines
+
+
+def chat_browser_note(t, label, told, first, pane_url=None):
+    """chat_browser for one turn: (args, record, note), `note` the words to add to the turn's prompt, None when the
+    chat was told the same already (`told`, the record of its last turn; a session's first turn is always told)."""
+    args, record, lines = chat_browser(t, label, pane_url)
+    told = told if isinstance(told, dict) and not first else {}
+    if told.get("state") != record["state"]:
+        return args, record, "\n".join(["What you can do in the app in this chat:"] + lines)
+    if record.get("pane") and told.get("pane") != record["pane"]:
+        return args, record, "The user's pane shows %s now; start there if they ask you to do something in the app." \
+            % record["pane"]
+    return args, dict(record, pane=told.get("pane") or record.get("pane")), None
+
+
 def chat_turn(t, cid, args):
     """`flow chat <id> --turn`: one turn of a chat on the card, streamed as the main chat's are."""
     global HEADLESS_SESSIONS
@@ -8367,8 +9023,12 @@ def chat_turn(t, cid, args):
             session_id=sid, powers=powers, title=c.get("title") or fc.title_from(words) or None))
     sid = chat["session_id"]
     stream = TurnStream(t, "chat", sid, real)
+    # The card's app, in the browser the pane shows, while it runs (chat_browser); told again only when that changed.
+    browser, seen, note = chat_browser_note(t, "chat-%s" % cid, chat.get("browser"), first,
+                                            getattr(args, "pane_url", None))
+    told = [note] if note else []
     if first:
-        prompt = chat_opening(t, powers) + "\n\nThe user: " + (words or ATTACHED_ONLY)
+        prompt = "\n\n".join([chat_opening(t, powers)] + told + ["The user: " + (words or ATTACHED_ONLY)])
     elif chat.get("powers") != powers:
         # The card moved on since this chat's last turn (its plan was approved, or opened to change): the chat is told
         # what it may do now, with what it needs for it.
@@ -8376,13 +9036,14 @@ def chat_turn(t, cid, args):
                               chat_rules(t, powers)]
                              + (discuss_lines(t, False, open_findings(t), walk_fixes(t), t.p("discuss-notes.md"))
                                 + [kept_notes_line()] if powers == "edit" else chat_context(t, powers))
-                             + ["The user: " + (words or ATTACHED_ONLY)])
+                             + told + ["The user: " + (words or ATTACHED_ONLY)])
     else:
-        prompt = (words or ATTACHED_ONLY) + ("\n\n" + kept_notes_line() if powers == "edit" else "")
+        prompt = "\n\n".join(told + [(words or ATTACHED_ONLY)]) + ("\n\n" + kept_notes_line() if powers == "edit" else "")
+    fc.card_update(t.dir, cid, lambda c: c.update(browser=seen))
     before = t.diff_hash(fresh=True)
     code = run_turn(t, "chat", sid, prompt, first, stream, shown=words, label="chat-%s" % cid,
                     extra=[] if powers == "edit" else EDITS_NOTHING, attachments=attached,
-                    files=fc.card_files(t.dir, cid))
+                    files=fc.card_files(t.dir, cid), browser=browser)
     edited = t.diff_hash(fresh=True) != before
     if edited and powers not in ("edit", "busy"):
         stream.flow("warning", message="the code changed during this chat's turn; flow reviews such edits only in a "
@@ -12176,19 +12837,25 @@ def run_test(t, hand_off=False, only=None, anew=False):
     if suites and st["has_app"]:
         emit(t, "needs_you", **no_stack_stop(t))
     waiting = waiting_on_you(t)
+    # What Flow can build for a blocked test, it sets up by itself first, in the background (the person in this
+    # terminal is asked at once instead).
+    setting_up = [] if hand_off and sys.stdin.isatty() and sys.stdout.isatty() else set_up_later(t, waiting)
     if waiting and hand_off:
         hand_off_test(t)
     elif waiting:
         # Only `flow test` hands the session over: a run or review goes on, and the user does those steps when they
         # choose to, instead of being pulled into a session they then have to exit.
-        notify("%s: %d test scenario%s need%s a step only you can do (%s). Run `flow test` when you're ready to do "
+        notify("%s: %d test scenario%s need%s a step only you can do (%s).%s Run `flow test` when you're ready to do "
                "%s." % (t.state.get("ticket") or t.branch, len(waiting), "" if len(waiting) == 1 else "s",
                         "s" if len(waiting) == 1 else "", ", ".join(str(sc.get("id")) for sc in waiting),
+                        " Flow is setting up %s by itself first." % ", ".join(setting_up) if setting_up else "",
                         "it" if len(waiting) == 1 else "them"),
                t, "needs_you", code="test_needs_you", scenarios=[str(sc.get("id")) for sc in waiting])
     print_test_summary(t)
     # A failure no finding explains is written up as one, in the background (explain_failures).
     explain_later(t)
+    # A test that said what it saw in shorthand is said again in plain words, in the background (record_plain).
+    plain_later(t)
 
 
 def merge_test_report(t, new, only):
@@ -12710,6 +13377,75 @@ def explain_later(t):
         findings_later(t, "--explain-tests")
 
 
+def plain_lib():
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowplain
+    return flowplain
+
+
+def report_scenarios(t):
+    """The last test pass's scenarios, as its report gives them; none without one."""
+    try:
+        found = last_json(t.p("test-report.md")).get("scenarios") if t.p("test-report.md").exists() else None
+    except FlowError:
+        return []
+    return [sc for sc in found or [] if isinstance(sc, dict) and sc.get("id")]
+
+
+def plain_later(t):
+    """After a test pass, or a rebuilt walkthrough: `flow record --plain` in the background, only when a test said
+    what it saw in shorthand that has no plain words kept yet (a cheap read of the report, no model call)."""
+    if not CONFIG.get("plain_words", True) or not plain_lib().todo(t.dir, report_scenarios(t)):
+        return
+    logs = t.p("logs")
+    logs.mkdir(exist_ok=True)
+    with open(str(logs / ("record-plain-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
+        subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "record", "--plain"], cwd=str(t.worktree),
+                         env=dict(os.environ, FLOW_APP_TASK=t.dir.name), start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+
+
+def record_plain(t):
+    """`flow record --plain`: each test of the last pass that said what it saw only in shorthand (lib/flowplain.py) is
+    said again in plain words by one cheap Claude pass (skills/plain-words), BATCH at a time, and kept in the task
+    folder per scenario as it was reported, so it is never asked again; the record shows them as what the test saw,
+    with the test's own words under Details. A pass that fails leaves the evidence as the test wrote it. Returns how
+    many it put into plain words."""
+    fp = plain_lib()
+    with open(str(t.dir / ".plain.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        scenarios = report_scenarios(t)
+        todo = fp.todo(t.dir, scenarios)
+        found = {}
+        if todo:
+            folder = t.p("record-checks")
+            folder.mkdir(exist_ok=True)
+            try:
+                about = tickets().card_title(t.state, t.dir) if t.state else None
+            except Exception:  # the change's title only helps the words name their subject
+                about = None
+            given = fp.plain_input(todo, about)
+            source, out = folder / "plain.json", folder / "plain.md"
+            source.write_text(json.dumps(given, indent=1) + "\n")
+            if out.exists():
+                out.unlink()
+            body = ("Say what each test saw in plain words, following the skill. The tests: %s. Your final message "
+                    "ends with the JSON block." % source)
+            # Named after the conflict check, so it runs on that cheap model setting unless the settings name its own.
+            proc, log = claude_exec(t, "check-decision-plain", unattended_prompt(t, "plain-words", body), out,
+                                    extra=READ_ONLY_PASS)
+            wait_all([(proc, log)])
+            keys = {str(sc["id"]): fp.key(sc) for sc in todo}
+            try:
+                if proc.returncode != 0 or not out.exists():
+                    raise FlowError("the plain-words pass failed; see %s" % log)
+                found = {keys[i]: words for i, words in fp.parse(agent_json(out), given).items()}
+            except (FlowError, fp.PlainError) as e:
+                print("note: the tests' words stay as the test pass wrote them: %s" % e, file=sys.stderr)
+        fp.keep(t.dir, found, {fp.key(sc) for sc in scenarios})
+    return len(found)
+
+
 def same_as_later(t):
     """After a review or a follow-up round on someone else's PR: match_earlier in the background, once there is
     anything decided or posted for a later finding to restate."""
@@ -12757,7 +13493,8 @@ def remember_settled(t, findings=None):
             d = None
         p = posted.get(comment_key(f))
         if d or p:
-            live.append(fe.settled_entry(key, f, "posted" if p else d["decision"], "review", (p or {}).get("body")))
+            live.append(fe.settled_entry(key, f, "posted" if p else d["decision"], "review", (p or {}).get("body"),
+                                         **drop_words(d)))
     points = round_points(t)
     for r in (review.get("followup") or {}).get("rounds") or []:
         n = r.get("round")
@@ -12766,8 +13503,23 @@ def remember_settled(t, findings=None):
             considered.add(key)
             p = points.get((n, f["id"]))
             if p and p.get("decision") in ("comment", "drop"):
-                live.append(fe.settled_entry(key, f, p["decision"], "round%d" % n))
+                live.append(fe.settled_entry(key, f, p["decision"], "round%d" % n,
+                                             **drop_words(dict(p, reason=p.get("note")) if p["decision"] == "drop" else p)))
     return fe.remember(t.dir, live, considered)
+
+
+# What the app records as a drop's reason when the person gave none: not a reason worth carrying to a later round.
+APP_DROP = "dropped in the app"
+
+
+def drop_words(d):
+    """The words a settled decision keeps for a later finding that restates it (settled_entry): the person's own note,
+    and a drop's recorded reason when it is more than the app's default."""
+    if not d:
+        return {}
+    reason = d.get("reason") if d.get("decision") == "drop" and isinstance(d.get("reason"), str) else None
+    return {"said": d.get("said") if isinstance(d.get("said"), str) else None,
+            "reason": reason if reason and reason.strip() != APP_DROP else None}
 
 
 def keep_settled(t, findings=None):
@@ -13147,6 +13899,18 @@ def headline_fields(f, check):
     return {} if title == review else {"title": title, "review_title": f.get("review_title") or review}
 
 
+def reader_fields(f, check):
+    """The words the confirmation wrote for a person with no context (confirm-findings, "Words a person reads"):
+    `context`, what this part of the product does; `who`, who it hits and how often; and `fix`, what to change in
+    plain words first. The review's own fix stays in `review_fix`, for whoever makes it. A confirmation an earlier Flow
+    made has none of them, and the finding keeps the review's words: nothing asks again."""
+    text = lambda k: check.get(k).strip() if isinstance(check.get(k), str) else ""
+    out = {k: text(k) for k in ("context", "who") if text(k)}
+    if text("fix") and text("fix") != (f.get("fix") or "").strip():
+        out.update(fix=text("fix"), review_fix=f.get("review_fix") or f.get("fix") or "")
+    return out
+
+
 def confirmation_checks(path, candidates):
     checks = last_json(path).get("checks")
     if not isinstance(checks, list):
@@ -13334,7 +14098,7 @@ def confirmed_findings(t):
     shown = [dict(f, confirmation_verdict=checks[f["id"]]["verdict"], confirmation_evidence=checks[f["id"]]["evidence"],
                   confirmation_kind=checks[f["id"]].get("kind"), confirmation_origin=checks[f["id"]].get("origin"),
                   **likelihood_fields(checks[f["id"]]), **behaviour_fields(f, checks[f["id"]]),
-                  **headline_fields(f, checks[f["id"]]))
+                  **headline_fields(f, checks[f["id"]]), **reader_fields(f, checks[f["id"]]))
              for f in candidates if checks[f["id"]]["verdict"] != "not valid"]
     if checked_now:
         findings_writing_pass(t, cache, shown)
@@ -13344,7 +14108,7 @@ def confirmed_findings(t):
 # The words of a finding a person reads that the writing pass may reword. The title is not one: a finding's key is
 # made from it, and decisions on the finding are kept by that key.
 FINDING_WORDING = ("problem", "consequence", "fix", "failure_scenario", "confirmation_reach_why",
-                   "confirmation_impact_why")
+                   "confirmation_impact_why", "context", "who")
 
 
 def with_wording(findings, cache):
@@ -13569,8 +14333,9 @@ def findings_lines(t, findings, level="##"):
                 out.append("- **Origin:** %s%s" % (f["confirmation_origin"].replace("_", " "),
                                                    " (the problem predates this change)"
                                                    if f["confirmation_origin"] == "pre_existing" else ""))
-            for label, key in (("Problem", "problem"), ("Why it matters", "consequence"),
-                               ("Ordinary trigger", "trigger"), ("Fix", "fix"), ("Fix size", "fix_size"),
+            for label, key in (("Context", "context"), ("Problem", "problem"), ("Why it matters", "consequence"),
+                               ("Who it hits", "who"), ("Ordinary trigger", "trigger"), ("Fix", "fix"),
+                               ("Fix in the review's words", "review_fix"), ("Fix size", "fix_size"),
                                ("What you have to decide", "deferred_reason")):
                 if f.get(key):
                     out.append("- **%s:** %s" % (label, f[key]))
@@ -13590,6 +14355,12 @@ def findings_lines(t, findings, level="##"):
 def write_findings_file(t, findings, stale=None, folded=None):
     stale = stale_findings(t) if stale is None else stale
     folded = folded_findings(t) if folded is None else folded
+    # One that restates a finding already decided (`same_as`) is not triaged again: its earlier decision stands, with
+    # the person's note or the reason it was dropped.
+    again = [f for f in findings if f.get("same_as")]
+    if again:
+        findings = [f for f in findings if not f.get("same_as")]
+        folded = list(folded) + [dict(f, folded=restated_line(t, f)) for f in again]
     out = ["# Findings", ""]
     deferred = loop_deferred(t)
     if deferred:
@@ -13738,7 +14509,7 @@ def cached_findings(t):
                         confirmation_kind=check.get("kind") if check else None,
                         confirmation_origin=check.get("origin") if check else None,
                         **(likelihood_fields(check) if check else {}), **behaviour_fields(f, check or {}),
-                        **headline_fields(f, check or {})))
+                        **headline_fields(f, check or {}), **reader_fields(f, check or {})))
     if checks:
         out = with_wording(out, cache)
     return with_same_as(t, review_findings(t, fold_findings(out, checks)[0]))
@@ -13795,15 +14566,65 @@ def pending_change(point):
     return isinstance(point, dict) and point.get("decision") == "change" and point.get("status") == "pending"
 
 
-def pending_changes_line(notes):
-    """Tells a discussion to make the changes the user decided in the app, which are recorded but not made."""
+def pending_changes_line(t, notes):
+    """Tells a discussion to make the changes the user decided in the app, which are recorded but not made, with how
+    the user wants each made: their note on Fix it, and the finding's own thread (fix_conversations)."""
     todo = [p for p in notes_json(notes, "points") if pending_change(p)] if notes.exists() else []
     if not todo:
         return ""
+    said = fix_conversations(t, todo)
     return ("Decided as `change` in the app and not made yet (%d): %s. Make each now, as an agreed change (the skill's "
-            "\"Act on it\"), then set its status to `applied` with a summary." % (
+            "\"Act on it\"), then set its status to `applied` with a summary.%s" % (
                 len(todo), "; ".join("%s%s: %s" % (p.get("id"), " (finding %s)" % p["finding"] if p.get("finding") else "",
-                                                 p.get("note") or "") for p in todo)))
+                                                 "the user's note on how to fix it: %s" % p["said"] if p.get("said")
+                                                 else p.get("note") or "") for p in todo),
+                " What the user said about how to make them (their note, and each finding's own thread) is in %s. It "
+                "wins over a finding's suggested fix: follow the skill's \"Fixes decided in the app\"." % said
+                if said else ""))
+
+
+DECIDED_FIXES = "decided-fixes.json"
+
+
+def fix_conversations(t, todo):
+    """What the user said about how to make the fixes they decided and nobody has made yet (`todo`, pending `change`
+    points), for the discussion that makes them: per fix, their note on Fix it (`said`) and the finding's own thread,
+    both sides, its newest turns within a bound and how many earlier ones were left out (lib/flowdraft.py
+    thread_turns). Kept in decided-fixes.json; returns its path, or None (and no file) when they said nothing about
+    any of them. Only the fixes in `todo`, from local files: no agent, no model."""
+    path = t.p(DECIDED_FIXES)
+    keys = thread_keys(t, todo)
+    try:
+        found = {f["key"]: f for f in open_findings(t, include_decided=True)}
+    except FlowError:
+        found = {}
+    out = []
+    for p in todo:
+        try:
+            thread = draft_lib().thread_turns(t.dir, t.state, keys.get(p.get("id")))
+        except (OSError, ValueError, TypeError) as e:
+            print("note: could not read the thread on %s (%s); the fix follows the decision alone." % (p.get("id"), e))
+            thread = None
+        if not p.get("said") and not thread:
+            continue
+        f = found.get(p.get("finding")) or {}
+        newer = None
+        if p.get("said") and thread:
+            # Which the user said last: the note (written as they chose Fix it), or a thread turn after it.
+            try:
+                talked = json.loads(thread_file(t, keys[p["id"]]).read_text()).get("updated") or ""
+            except (OSError, ValueError, AttributeError, KeyError):
+                talked = ""
+            newer = "thread" if str(talked) > str(p.get("decided") or "") else "user_note"
+        out.append({k: v for k, v in {"point": p.get("id"), "finding": p.get("finding"), "title": f.get("title"),
+                                      "suggested_fix": f.get("fix"), "user_note": p.get("said"),
+                                      "thread": thread, "newer": newer}.items() if v})
+    if not out:
+        if path.exists():
+            path.unlink()
+        return None
+    path.write_text(json.dumps(out, indent=1))
+    return path
 
 
 def kept_notes_line():
@@ -14399,6 +15220,8 @@ def cmd_test(t, args):
         return mark_step_cmd(t if t and t.state and t.kind == "build" else Task(kind="review"), args)
     if getattr(args, "remember", None):
         return remember_setup_cmd(t if t and t.state and t.kind == "build" else Task(kind="review"), args)
+    if getattr(args, "set_up_blocked", False):
+        return auto_setup_cmd(t if t and t.state and t.kind == "build" else Task(kind="review"))
     if not (t and t.state and t.kind == "build"):
         t = Task(kind="review")
         t.init_review()
@@ -14669,8 +15492,8 @@ def plan_view(t):
 
 
 def compact_finding(f):
-    keep = ("key", "id", "review", "severity", "title", "question", "failure_scenario", "problem", "consequence",
-            "trigger", "fix", "fix_size", "file",
+    keep = ("key", "id", "review", "severity", "title", "question", "context", "failure_scenario", "problem",
+            "consequence", "who", "trigger", "fix", "fix_size", "file",
             "line", "stale", "round", "deferred_reason", "confirmation_verdict", "confirmation_evidence",
             "confirmation_reach", "confirmation_reach_why", "confirmation_impact", "confirmation_impact_why")
     out = {k: f.get(k) for k in keep if f.get(k) not in (None, "")}
@@ -14697,7 +15520,7 @@ def test_view(t):
         if not isinstance(sc, dict):
             continue
         fields = ("id", "name", "via", "did", "expected", "actual", "seen", "why", "result", "note", "file", "line",
-                  "start", "by")
+                  "start", "by", "buildable")
         item = {k: sc.get(k) for k in fields if sc.get(k) not in (None, "")}
         item["screenshots"] = [p for p in sc.get("screenshots") or [] if isinstance(p, str) and (t.dir / p).is_file()]
         before = [p for p in sc.get("before_screenshots") or [] if isinstance(p, str) and (t.dir / p).is_file()]
@@ -14712,8 +15535,12 @@ def test_view(t):
         if str(sc.get("id")) in added:
             item["added_by"] = "you"
         if your_step(sc):
-            # Waiting on the person: `needs-you`, or an older pass's `untestable` that is now their step.
+            # Waiting on the person: `needs-you`, or an older pass's `untestable` that is now their step; and Flow
+            # setting it up by itself, while it does and after (self_setup).
             item["your_step"] = True
+            setup = self_setup_view(t, str(sc.get("id")))
+            if setup:
+                item["self_setup"] = setup
         item["ran_at"] = (st.get("scenario_ran") or {}).get(str(sc.get("id"))) or st.get("finished")
         diffs = st.get("scenario_diffs")
         item["fresh"] = (diffs.get(str(sc.get("id"))) == t.diff_hash()) if isinstance(diffs, dict) and diffs \
@@ -15100,10 +15927,13 @@ def status_snapshot(t):
     points = [p for p in notes_json(t.p("discuss-notes.md"), "points") if isinstance(p, dict)] \
         if t.p("discuss-notes.md").exists() else []
     stops = needs_you_view(t, plan, run, findings, blocking)
+    # A fix decided and not made yet, by finding, with the person's note on how to make it.
+    pending = {p.get("finding"): p for p in points if pending_change(p)}
     out.update({"phase": task_phase(t, plan, stops, locks), "needs_you": stops, "plan": plan, "run": run,
                 "findings": {"open": [dict(compact_finding(f), thread=thread_file(t, f["key"]).exists(),
-                                           pending_fix=f["key"] in {p.get("finding") for p in points
-                                                                    if pending_change(p)})
+                                           pending_fix=f["key"] in pending,
+                                           **({"fix_note": pending[f["key"]]["said"]}
+                                              if pending.get(f["key"], {}).get("said") else {}))
                                       for f in findings], "blocking": [f["key"] for f in blocking],
                              "error": findings_error},
                 "test": test_view(t), "discuss": {"points": points},
@@ -15431,6 +16261,7 @@ def record_check(t, subjects):
 
 RECORD_USAGE = """Usage: flow record [--repo OWNER/NAME] [--here] [--json] [QUERY...]
        flow record --link [--again] [--json]
+       flow record --plain [--json]
        flow record --draft TASK --session SESSION [--hint TEXT] [--json]
        flow record --recent [--since TIME] [--limit N] [--repo OWNER/NAME] [--here] [--json]
 
@@ -15442,6 +16273,10 @@ in none). Without a query, everything, newest first.
 --link, in a task, keeps its record now and links its behaviours to the earlier cards' behaviours they continue,
 change or replace (this also happens when a card finishes, opens its PR, or its review is done). --again judges
 every behaviour anew, not only those that changed.
+
+--plain, in a task, says again in plain words what each test of the last pass saw, where the test wrote it only in
+shorthand ("6 ticks, next run now+1h"), so the evidence reads on its own; the test's own words stay under Details.
+Each test is asked about once. This also happens in the background after a test pass and after `flow doc`.
 
 --draft reads one of a card's conversations (plan, discuss, thread:<key> or chat:<id>) and proposes what it settled
 for the record - a decision the person made, a finding they raised on a PR under review, evidence a behaviour holds -
@@ -15481,6 +16316,7 @@ def cmd_record(argv):
     p.add_argument("--hint")
     p.add_argument("--draft-body", metavar="FILE", help=argparse.SUPPRESS)
     p.add_argument("--meaning", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--plain", action="store_true")
     args = p.parse_args(argv)
     fr = record_lib()
     if args.draft:
@@ -15489,6 +16325,15 @@ def cmd_record(argv):
         t = Task()
         t.require()
         return record_meaning(t, args.json)
+    if args.plain:
+        t = Task()
+        t.require()
+        n = record_plain(t)
+        if args.json:
+            print(json.dumps({"plain": n}))
+        else:
+            print("Put %d test%s' words into plain words." % (n, "" if n == 1 else "s"))
+        return 0
     if args.check:
         t = Task()
         t.require()
@@ -15937,8 +16782,30 @@ def round_findings(t, rounds):
             for k in ("scenarios", "scenario", "merged", "also_found_by", "same_as"):
                 if f.get(k):
                     item[k] = f[k]
+            if p and p.get("said"):
+                item["said"] = p["said"]
+            if item.get("same_as") and carried_from(t, item["same_as"]):
+                item["carried"] = carried_from(t, item["same_as"])
             out.append(item)
     return out
+
+
+def restated_line(t, f):
+    """Why a finding restating an earlier one is folded in findings.md: the decision that stands, and the person's
+    note or drop reason, so terminal triage shows it as the app does."""
+    c = carried_from(t, f["same_as"]) or {}
+    words = c.get("said") or c.get("reason")
+    how = {"drop": "dropped", "posted": "commented on", "comment": "commented on", "ask": "asked about"}.get(
+        c.get("decision"), "decided")
+    return "%s in an earlier round%s" % (how, ": %s" % words if words else "")
+
+
+def carried_from(t, key):
+    """The decision that stands for a later finding restating the settled finding `key` (lib/flowexplain.py carried):
+    its decision and the person's note or drop reason. Read from settled-findings.json, only for a finding with
+    `same_as`; never starts a pass."""
+    fe = explain_lib()
+    return fe.carried(next((e for e in fe.settled(t.dir) if e.get("key") == key), None))
 
 
 def open_round(review):
@@ -15986,6 +16853,8 @@ def review_status(t, out, locks):
         for k in ("also_found_by", "merged", "scenarios", "scenario", "same_as"):
             if f.get(k):
                 item[k] = f[k]
+        if item.get("same_as") and carried_from(t, item["same_as"]):
+            item["carried"] = carried_from(t, item["same_as"])
         shown.append(item)
         # The failing scenarios that went under it are listed as folded, so nothing found is out of sight.
         folded += [{"id": x["key"].split("@")[0], "key": x["key"], "title": "%s %s fails end to end" % (x["id"], x["name"]),
@@ -16013,7 +16882,7 @@ def review_status(t, out, locks):
     except FlowError:
         tdata = {}
     tdecisions = [dict({k: d.get(k) for k in ("id", "decision", "note", "reason", "file", "line", "verdict")},
-                       key=keys.get(d.get("id")))
+                       key=keys.get(d.get("id")), **({"said": d["said"]} if d.get("said") else {}))
                   for d in carry_decisions([d for d in tdata.get("decisions") or [] if isinstance(d, dict)], findings)]
     decided = {d["id"] for d in tdecisions if d["decision"] in ("comment", "drop", "ask")}
     # Each finding's round (design.md section 31): the one it went up with, else the one being decided now. Before
@@ -16025,9 +16894,11 @@ def review_status(t, out, locks):
     # One that restates a finding of an earlier round (`same_as`) is not new: the earlier decision stands.
     undecided = [f["key"] for f in shown if f["id"] not in decided and not f.get("same_as")]
     # A finding that turns up after triage was done (a failing case added later) leaves it incomplete again.
+    # `notes`: this engine keeps the person's own note on a decision (`said`, `flow decide --said`); an app talking to an
+    # older one hides Add a note.
     triage = {"groups": groups, "decisions": tdecisions, "started": notes.exists(),
               "complete": t.state["stages"].get("triage", {}).get("status") == "done" and fresh(t, "triage")
-              and not undecided, "undecided": undecided, "round": now_round}
+              and not undecided, "undecided": undecided, "round": now_round, "notes": True}
     posted_keys = set(review.get("posted_comments") or [])
     try:
         cdata = last_json(t.p("review-comments.md")) if t.p("review-comments.md").exists() else {}
@@ -16035,9 +16906,12 @@ def review_status(t, out, locks):
         cdata = {}
     posted_records = review.get("posted") or []
     todo = [d for d in to_post(t) if comment_key(d) not in posted_keys]
-    # A draft whose decision changed or went since it was written: the app drafts those again (only those).
+    # A draft whose decision changed or went since it was written, or that Flow wrote before the latest turn of its
+    # finding's thread (and nobody edited since): the app drafts those again (only those), once per `stale_key`.
     prints = {d["id"]: decision_print(d) for d in todo}
     sources = cdata.get("sources") if isinstance(cdata.get("sources"), dict) else None
+    threads = thread_prints(t, todo, keys)
+    talked = cdata.get("threads") if isinstance(cdata.get("threads"), dict) else None
     drafts = []
     for n, c in enumerate(cdata.get("comments") or [], 1):
         if not isinstance(c, dict):
@@ -16045,9 +16919,14 @@ def review_status(t, out, locks):
         done = [p for p in posted_records if set(p.get("ids") or []) == set(c.get("ids") or [])
                 and p.get("file") == c.get("file") and p.get("line") == c.get("line")]
         shot = c.get("screenshot") if isinstance(c.get("screenshot"), dict) else None
-        drafts.append({"n": n, "ids": c.get("ids") or [], "file": c.get("file"), "line": c.get("line"),
+        stale = not done and stale_draft(c, prints, sources, threads, talked)
+        ids = c.get("ids") or []
+        drafts.append({"n": n, "ids": ids, "file": c.get("file"), "line": c.get("line"),
                        "body": c.get("body"), "posted": bool(done), "url": done[-1].get("url") if done else None,
-                       "stale": not done and stale_draft(c, prints, sources),
+                       "stale": stale,
+                       **({"stale_reason": "decision" if stale_draft(c, prints, sources) else "conversation",
+                           "stale_key": short_hash(json.dumps([[prints.get(i), threads.get(i)] for i in ids]).encode())[:8]}
+                          if stale else {}),
                        "link": link(c.get("file"), c.get("line")),
                        # A comment made on a screen of the app: its page and screenshot (in the task's attachments).
                        **({"page": c.get("page"), "screenshot": {"id": shot.get("id"), "name": shot.get("name")}}
@@ -16405,7 +17284,7 @@ def ops_context():
     state, _ = stack_dirs()
     return {"root": ROOT, "config": CONFIG, "config_dir": CONFIG_DIR, "work_dir": WORK,
             "state_dir": state.parent, "browser_ports": browser_ports(),
-            "known_keys": set(defaults) | set(KNOWN_SETTINGS)}
+            "known_keys": set(defaults) | set(KNOWN_SETTINGS), "min_python": MIN_PYTHON}
 
 
 def cmd_capacity(argv):
@@ -18713,7 +19592,10 @@ class RepoChat:
         self.worktree = Path(began) if began and os.path.isdir(began) else self.checkout() or self.dir
 
     def checkout(self):
-        here = next((r.get("repo") for r in self.state.get("repos") or [] if r.get("repo")), None)
+        # A repository read at a chosen branch is read from the chat's own worktree, never from its checkout; a chat
+        # whose repositories are all read so begins in its own folder, which stays put while branches change.
+        here = next((r.get("repo") for r in self.state.get("repos") or [] if r.get("repo") and not r.get("branch")),
+                    None)
         return Path(here) if here and os.path.isdir(here) else None
 
     def p(self, name):
@@ -18735,15 +19617,51 @@ class RepoChat:
         return chats_lib().repo_public(WORK, self.state)
 
 
+def repo_chat_given(argv):
+    """The repositories --repo and --github name, in the order given, each (kind, value, branch): a --branch right
+    after one is the branch the chat reads of it (repo_chat_branch)."""
+    out, i = [], 0
+    while i < len(argv):
+        flag, eq, value = argv[i].partition("=")
+        if flag in ("--repo", "--github", "--branch"):
+            if not eq:
+                i += 1
+                value = argv[i] if i < len(argv) else None
+            if value is None:
+                raise FlowError("%s takes a value" % flag)
+            if flag != "--branch":
+                out.append((flag[2:], value, None))
+            elif not out or out[-1][2] is not None:
+                raise FlowError("--branch comes right after the --repo or --github it is for")
+            else:
+                out[-1] = out[-1][:2] + (value,)
+        i += 1
+    return out
+
+
+def repo_chat_branch(entry, branch):
+    """Checks that the repository `entry` {name, repo, github} has `branch`, here or on its origin (a GitHub repository
+    not on this machine: on GitHub, when it can tell), so a chat reads only a branch that is there."""
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowbranches
+    if not flowbranches.ok_name(branch):
+        raise FlowError("%r is not a branch name" % branch)
+    if entry.get("repo") and os.path.isdir(entry["repo"]):
+        if not flowbranches.resolve(entry["repo"], branch):
+            raise FlowError("%s has no branch %s, on this machine or on its origin" % (entry["name"], branch))
+    elif flowbranches.on_remote(entry.get("github"), branch) is False:
+        raise FlowError("%s has no branch %s on GitHub" % (entry.get("github") or entry["name"], branch))
+
+
 def repo_chat_repos(given):
-    """[{name, repo, github}] for the repositories a new chat names: ("repo", a checkout's path) or ("github",
-    owner/name or its URL). A GitHub repository with no checkout on this machine has repo null: its first turn clones
-    it, as New change does."""
+    """[{name, repo, github, branch}] for the repositories a new chat names: ("repo", a checkout's path) or ("github",
+    owner/name or its URL), each with the branch it reads or None (its checkout as it is). A GitHub repository with no
+    checkout on this machine has repo null: its first turn clones it, as New change does."""
     sys.path.insert(0, str(ROOT / "lib"))
     import flowmulti
     import flowrepos
     out, seen, known = [], set(), None
-    for kind, value in given:
+    for kind, value, branch in [tuple(g) + (None,) * (3 - len(g)) for g in given]:
         if kind == "repo":
             main = flowrepos.main_checkout(os.path.abspath(os.path.expanduser(value)))
             if not main:
@@ -18761,6 +19679,9 @@ def repo_chat_repos(given):
         if key in seen:
             raise FlowError("%s is named twice" % value)
         seen.add(key)
+        if branch is not None:
+            repo_chat_branch(entry, branch)
+            entry["branch"] = branch
         out.append(entry)
     return out
 
@@ -18788,9 +19709,72 @@ def repo_chat_clone(r, put):
         r.worktree = r.checkout() or r.dir
 
 
+def repo_chat_reads(r, put):
+    """Before a turn: each repository the chat reads at a chosen branch gets that branch's newest commit (origin's,
+    fetched first) checked out in the chat's own detached worktree (lib/flowbranches.py), its `read` {branch, ref,
+    commit, path} kept on the chat; a repository back on its checkout loses its worktree. The person's checkout and
+    the repository's other worktrees never change. A line per branch goes in the turn's stream (not the transcript)."""
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowbranches
+    fc = chats_lib()
+    for entry in list(r.state.get("repos") or []):
+        key, branch, read = entry.get("github") or entry.get("repo"), entry.get("branch"), entry.get("read")
+        if not branch:
+            if read:
+                flowbranches.drop(entry.get("repo"), read.get("path") or fc.repo_read_path(WORK, r.id, entry))
+                r.update(lambda c: [x.pop("read", None) for x in c["repos"] if (x.get("github") or x.get("repo")) == key])
+            continue
+        main = entry.get("repo")
+        found = flowbranches.resolve(main, branch) if main and os.path.isdir(main) else None
+        if not found:
+            raise FlowError("%s has no branch %s any more, on this machine or on its origin; pick another branch "
+                            "for it" % (entry.get("name"), branch))
+        path = str(fc.repo_read_path(WORK, r.id, entry))
+        put({"type": "flow", "event": "read_branch", "repo": entry.get("github") or entry.get("name"),
+             "branch": branch, "commit": found[1][:12],
+             "message": "Reading %s of %s" % (branch, entry.get("github") or entry.get("name"))})
+        try:
+            flowbranches.worktree(main, found[1], path)
+        except flowbranches.BranchError as e:
+            raise FlowError(str(e))
+        now_read = {"branch": branch, "ref": found[0], "commit": found[1], "path": path}
+        r.update(lambda c: [x.update(read=now_read) for x in c["repos"] if (x.get("github") or x.get("repo")) == key])
+
+
+def repo_chat_drop_reads(r):
+    """Every worktree the chat reads branches from, removed with its entry in the repository (a chat deleted)."""
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowbranches
+    fc = chats_lib()
+    for entry in r.state.get("repos") or []:
+        path = (entry.get("read") or {}).get("path") or fc.repo_read_path(WORK, r.id, entry)
+        if entry.get("read") or os.path.exists(str(path)):
+            flowbranches.drop(entry.get("repo"), path)
+
+
+def repo_chat_repo_line(x):
+    name = "%s%s" % (x["name"], " (github.com/%s)" % x["github"] if x.get("github") else "")
+    read = x.get("read") if x.get("branch") else None
+    if not read:
+        return "- %s: %s" % (name, x["repo"])
+    return ("- %s: branch %s (commit %s), read from Flow's own copy of that branch at %s. Read it there, not in the "
+            "checkout at %s, which may be on another branch." % (name, read["branch"], read["commit"][:12],
+                                                                 read["path"], x["repo"]))
+
+
 def repo_chat_repo_lines(repos):
-    return "\n".join("- %s%s: %s" % (x["name"], " (github.com/%s)" % x["github"] if x.get("github") else "", x["repo"])
-                     for x in repos)
+    return "\n".join(repo_chat_repo_line(x) for x in repos)
+
+
+def repo_chat_reading(repos):
+    """The line each turn of a chat that reads a chosen branch starts with: which branch of which repository, at which
+    commit (it may have moved since the last turn), and where."""
+    reads = [(x, x["read"]) for x in repos if x.get("branch") and x.get("read")]
+    if not reads:
+        return ""
+    return "(This turn reads %s.)\n\n" % "; ".join(
+        "%s at branch %s, commit %s, in %s" % (x.get("github") or x["name"], read["branch"], read["commit"][:12],
+                                              read["path"]) for x, read in reads)
 
 
 def repo_chat_opening(r):
@@ -18812,7 +19796,10 @@ def repo_chat_opening(r):
         "works, or explore an idea, before there is any change to build. This is a brainstorming and exploring "
         "conversation. Each of your replies ends the turn; they answer in the app."
         % ("this repository" if len(repos) == 1 else "these %d repositories" % len(repos)),
-        "The repositories, each as it is checked out on this machine (its default branch as checked out here):\n"
+        ("The repositories, each as it is checked out on this machine (its default branch as checked out here):\n"
+         if not any(x.get("branch") for x in repos) else
+         "The repositories, and where to read each: a repository the user picked a branch of is read at that branch, "
+         "from Flow's own copy of it; any other as it is checked out on this machine:\n")
         + repo_chat_repo_lines(repos),
         "You are in %s. Read the code, and run read-only commands (git log, git show, git grep, ls, reading files) to "
         "answer from what is really there; say which files your answer rests on. Edit nothing: no file in any "
@@ -18887,11 +19874,12 @@ def repo_chat_turn(r, args):
         raise FlowError("chat %s is closed; reopen it (`flow repo-chat %s --reopen`) to carry on" % (r.id, r.id))
     acquire_lock(r, "chat")
     repo_chat_clone(r, lambda line: TurnStream(r, "chat", "clone", real).write(line, keep=False))
+    repo_chat_reads(r, lambda line: TurnStream(r, "chat", "read", real).write(line, keep=False))
     first = not r.state.get("session_id") or args.new
     if first:
         sid = str(uuid.uuid4())
         began = str(r.worktree)
-        r.update(lambda c: c.update(session_id=sid, cwd=began, added=None,
+        r.update(lambda c: c.update(session_id=sid, cwd=began, added=None, switched=None,
                                     title=c.get("title") or chats_lib().title_from(words) or None))
     sid = r.state["session_id"]
     stream = TurnStream(r, "chat", sid, real)
@@ -18899,13 +19887,23 @@ def repo_chat_turn(r, args):
         prompt = repo_chat_opening(r) + "\n\nThe user: " + (words or ATTACHED_ONLY)
     else:
         added = [x for x in r.state.get("repos") or [] if (x.get("github") or x.get("repo")) in (r.state.get("added") or [])]
-        prompt = (("The user added %s to this chat, each as it is checked out on this machine (its default branch as "
-                   "checked out here):\n%s\nRead the code there to answer from what is really there, and say which "
-                   "files your answer rests on; edit nothing in it, as before.\n\n"
-                   % ("a repository" if len(added) == 1 else "%d repositories" % len(added), repo_chat_repo_lines(added)))
-                  if added else "") + (words or ATTACHED_ONLY)
-        if added:
-            r.update(lambda c: c.update(added=None))
+        # A repository whose branch the user changed since the last turn (`flow repo-chat --read`), unless just added.
+        switched = [x for x in r.state.get("repos") or [] if x not in added
+                    and (x.get("github") or x.get("repo")) in (r.state.get("switched") or [])]
+        prompt = (("The user added %s to this chat (%s):\n%s\nRead the code there to answer from what is really there, "
+                   "and say which files your answer rests on; edit nothing in it, as before.\n\n"
+                   % ("a repository" if len(added) == 1 else "%d repositories" % len(added),
+                      "each as it is checked out on this machine, its default branch as checked out here"
+                      if not any(x.get("branch") for x in added) else "a picked branch is read from Flow's own copy",
+                      repo_chat_repo_lines(added)))
+                  if added else "") + \
+            (("The user changed which branch this chat reads; from now on read these there, not where you read them "
+              "before:\n%s\nWhat you said earlier about them may describe the other branch: say so where it matters."
+              "\n\n" % repo_chat_repo_lines(switched)) if switched else "") + \
+            repo_chat_reading([x for x in r.state.get("repos") or [] if x not in added and x not in switched]) + \
+            (words or ATTACHED_ONLY)
+        if added or r.state.get("switched"):
+            r.update(lambda c: c.update(added=None, switched=None))
     # A repository chat plans with the person: it runs on the model chosen for planning.
     code = run_turn(r, "chat", sid, prompt, first, stream, shown=words, label="plan-chat", extra=EDITS_NOTHING,
                     attachments=attached, env=r.env(), files=chats_lib().repo_files(WORK, r.id))
@@ -18920,8 +19918,9 @@ def repo_chat_turn(r, args):
 
 
 REPO_CHAT_USAGE = """Usage: flow repo-chat --list [--json]
-       flow repo-chat --new [--repo PATH | --github OWNER/NAME]... [--title TITLE] [--json]
-       flow repo-chat <id> --add (--repo PATH | --github OWNER/NAME)... [--json]
+       flow repo-chat --new [(--repo PATH | --github OWNER/NAME) [--branch BRANCH]]... [--title TITLE] [--json]
+       flow repo-chat <id> --add ((--repo PATH | --github OWNER/NAME) [--branch BRANCH])... [--json]
+       flow repo-chat <id> --read (--repo PATH | --github OWNER/NAME) [--branch BRANCH] [--json]
        flow repo-chat <id> [--json]
        flow repo-chat <id> --turn (--message TEXT | --message-file FILE) [--attach FILE]...
        flow repo-chat <id> --brief [--json]
@@ -18932,20 +19931,24 @@ REPO_CHAT_USAGE = """Usage: flow repo-chat --list [--json]
 Chats about up to three repositories before there is a card: brainstorm, ask how something works, explore an idea.
 A chat may start with none and add them later (--add); Build this needs one.
 Flow reads the code and runs read-only commands in each repository's checkout (a GitHub repository not on this
-machine is cloned first, as New change does); it edits nothing. After each turn Flow says when the conversation has
-settled something to build (--brief drafts that now); --build makes it a build card, as New change does, whose
-planning starts from the chat. Chats are kept in the work folder's .chats/, never in the private folder.
+machine is cloned first, as New change does); it edits nothing. A --branch after a repository has the chat read that
+branch instead (here or on origin), from a detached worktree of Flow's own in the chat's folder, so the checkout and
+the repository's other worktrees never change; --read changes it later (without --branch: back to the checkout), and
+the next turn reads it. After each turn Flow says when the conversation has settled something to build (--brief
+drafts that now); --build makes it a build card, as New change does, whose planning starts from the chat. Chats are
+kept in the work folder's .chats/, never in the private folder.
 """
 
 
 def cmd_repo_chat(argv):
     p = argparse.ArgumentParser(prog="flow repo-chat", usage=REPO_CHAT_USAGE, add_help=False)
     p.add_argument("id", nargs="?")
-    for flag in ("--list", "--new", "--add", "--turn", "--brief", "--dismiss", "--build", "--close", "--reopen",
-                 "--delete", "--transcript", "--json", "--help", "-h"):
+    for flag in ("--list", "--new", "--add", "--read", "--turn", "--brief", "--dismiss", "--build", "--close",
+                 "--reopen", "--delete", "--transcript", "--json", "--help", "-h"):
         p.add_argument(flag, action="store_true")
     p.add_argument("--repo", action="append", default=[])
     p.add_argument("--github", action="append", default=[])
+    p.add_argument("--branch", action="append", default=[])
     for flag in ("--title", "--message", "--message-file", "--notes", "--notes-file", "--base", "--rename", "--built"):
         p.add_argument(flag)
     p.add_argument("--attach", action="append", metavar="FILE")
@@ -18965,9 +19968,8 @@ def cmd_repo_chat(argv):
                 print("%s  %-50s %s%s" % (c["id"], c["title"], ", ".join(x["name"] for x in c["repos"]),
                                           ", closed" if c["closed"] else ""))
             return 0
-        # The order the person named them in: --repo and --github as given on the command line.
-        given = [(a[2:], v) for a, v in zip(argv, argv[1:]) if a in ("--repo", "--github")] + \
-            [tuple(a[2:].split("=", 1)) for a in argv if a.startswith(("--repo=", "--github="))]
+        # The order the person named them in: --repo and --github as given on the command line, each with its --branch.
+        given = repo_chat_given(argv)
         if args.new:
             # None named: a chat before the person knows which repository it is about (--add names them later).
             chat = fc.repo_new(WORK, repo_chat_repos(given), args.title)
@@ -18992,6 +19994,8 @@ def cmd_repo_chat(argv):
             print(json.dumps(out) if args.json else "Chat %s is now about %s." % (
                 r.id, ", ".join(x["name"] for x in out["repos"])))
             return 0
+        if args.read:
+            return repo_chat_read(r, given, args.json)
         if args.turn:
             return repo_chat_turn(r, args)
         if args.brief:
@@ -19008,6 +20012,7 @@ def cmd_repo_chat(argv):
         if args.delete:
             if fc.repo_running(WORK, r.id):
                 raise FlowError("chat %s is working; stop it first, then delete it" % r.id)
+            repo_chat_drop_reads(r)
             shutil.rmtree(str(r.dir))
             print(json.dumps({"deleted": r.id}) if args.json else "Deleted chat %s." % r.id)
             return 0
@@ -19044,6 +20049,43 @@ def cmd_repo_chat(argv):
         raise FlowError(str(e))
 
 
+def repo_chat_read(r, given, as_json):
+    """`flow repo-chat <id> --read (--repo PATH | --github OWNER/NAME) [--branch BRANCH]`: which branch the chat reads
+    of one of its repositories from its next turn on; no --branch: its checkout as it is again. The chat is told on
+    that turn. A worktree no longer read is removed now, unless a turn is running (the next turn removes it)."""
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowbranches
+    import flowrepos
+    if len(given) != 1:
+        raise FlowError("name one of the chat's repositories: --repo PATH or --github OWNER/NAME")
+    kind, value, branch = given[0]
+    if kind == "repo":
+        want = flowrepos.main_checkout(os.path.abspath(os.path.expanduser(value))) or os.path.abspath(value)
+        entry = next((x for x in r.state.get("repos") or [] if x.get("repo") and
+                      os.path.realpath(x["repo"]) == os.path.realpath(want)), None)
+    else:
+        found = flowrepos.parse(value)
+        want = ("%s/%s" % found[:2]).lower() if found else value.lower()
+        entry = next((x for x in r.state.get("repos") or [] if (x.get("github") or "").lower() == want), None)
+    if not entry:
+        raise FlowError("%s is not one of this chat's repositories" % value)
+    if branch is not None:
+        repo_chat_branch(entry, branch)
+    key = entry.get("github") or entry.get("repo")
+    if (entry.get("branch") or None) != branch:
+        told = r.state.get("session_id")
+        r.update(lambda c: ([x.update(branch=branch) for x in c["repos"] if (x.get("github") or x.get("repo")) == key],
+                            c.update(switched=list(dict.fromkeys((c.get("switched") or []) + [key])) if told else None)))
+        read = entry.get("read")
+        if branch is None and read and not chats_lib().repo_running(WORK, r.id):
+            flowbranches.drop(entry.get("repo"), read.get("path"))
+            r.update(lambda c: [x.pop("read", None) for x in c["repos"] if (x.get("github") or x.get("repo")) == key])
+    out = r.public()
+    print(json.dumps(out) if as_json else "Chat %s reads %s %s from its next answer on." % (
+        r.id, entry.get("github") or entry.get("name"), "at branch %s" % branch if branch else "as it is checked out"))
+    return 0
+
+
 def repo_chat_build(r, args):
     """`flow repo-chat <id> --build`: the chat becomes a build card, as New change makes one (POST
     /api/chats/<id>/build on this machine's flow home, started when it is not running). Without --title and --notes,
@@ -19053,7 +20095,9 @@ def repo_chat_build(r, args):
     if not (title and notes and notes.strip()):
         brief = repo_chat_draft(r, "brief")
         title, notes = title or brief["title"], notes if notes and notes.strip() else brief["notes"]
-    body = dict({"title": title, "notes": notes}, **({"base": args.base} if args.base else {}))
+    # Without --base, the card starts from the branch the chat read of its first repository, as the app offers.
+    base = args.base or next((x.get("branch") for x in (r.state.get("repos") or [])[:1]), None)
+    body = dict({"title": title, "notes": notes}, **({"base": base} if base else {}))
     r_ = subprocess.run([sys.executable, str(ROOT / "bin" / "flow"), "home", "call", "POST",
                          "/api/chats/%s/build" % r.id], input=json.dumps(body).encode(), stdout=subprocess.PIPE)
     task = None
@@ -19796,6 +20840,7 @@ def main():
     p.add_argument("--message", help=argparse.SUPPRESS)
     p.add_argument("--message-file", help=argparse.SUPPRESS)
     p.add_argument("--attach", action="append", metavar="FILE", help=argparse.SUPPRESS)
+    p.add_argument("--pane-url", help=argparse.SUPPRESS)
     p = sub.add_parser("decide", help="record your decision on one finding: on your own change fix, drop, note, or "
                                       "defer (a fix is made by the next `flow discuss`); on a review comment, drop, "
                                       "or ask (triage)")
@@ -19804,7 +20849,11 @@ def main():
     p.add_argument("--reason", help="why, in a line (kept with the decision)")
     p.add_argument("--note", help="for a review: the point to raise, in a line (default: the finding's title)")
     p.add_argument("--batch", metavar="FILE", help="a JSON list of {key, decision, note} (- reads standard input)")
+    p.add_argument("--said", metavar="TEXT",
+                   help="for a review: your own note on the decision, in a line (how the comment should read, or why "
+                        "you dropped it); kept with it, and the comment's draft follows it. An empty one clears it")
     p.add_argument("--reason-file", help=argparse.SUPPRESS)
+    p.add_argument("--said-file", help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true", help="print the recorded point as JSON")
     p = sub.add_parser("diff", help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true")
@@ -19826,6 +20875,8 @@ def main():
     p.add_argument("--new", action="store_true")
     # A blocked test's own chat (`step:<id>`, Let Flow set it up): this turn is the person's go ahead, whatever it says.
     p.add_argument("--go", action="store_true")
+    # Flow setting that test up by itself after its pass (step_auto): no message, no go ahead.
+    p.add_argument("--auto", action="store_true")
     p.add_argument("--message")
     p.add_argument("--message-file")
     p.add_argument("--attach", action="append", metavar="FILE")
@@ -19842,6 +20893,8 @@ def main():
     p.add_argument("--message", help="what you say, with --turn")
     p.add_argument("--message-file", help="what you say, read from a file, with --turn")
     p.add_argument("--attach", action="append", metavar="FILE", help="a file or image to send with the turn")
+    p.add_argument("--pane-url", metavar="URL", help="with --turn: the page the card's browser pane shows, where the "
+                                                    "chat starts when it drives the browser")
     p.add_argument("--rename", metavar="TITLE", help="rename the chat")
     p.add_argument("--close", action="store_true", help="close the chat (it is kept; --reopen brings it back)")
     p.add_argument("--reopen", action="store_true", help="reopen a closed chat")
@@ -19978,6 +21031,8 @@ def main():
                                                     "could run (Let Flow set it up): its proposed change to the stack "
                                                     "profile, so the next card's tests do not block on the same thing")
     p.add_argument("--add-file", help=argparse.SUPPRESS)
+    # Flow setting up the tests a pass left waiting on the person by itself, in the background (set_up_later).
+    p.add_argument("--set-up-blocked", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("status", help="show stage status and the next step")
     p.add_argument("--json", action="store_true", help="everything about the task as one JSON object, for apps")
@@ -20056,11 +21111,14 @@ def main():
                 raise
             t = None
         # Drafting, keeping or removing a case the person added is not a test pass: Activity does not show it.
+        # Nor is Flow setting blocked tests up by itself in the background (each setup's rerun is a test pass of its own).
         logged = args.command in EVENT_COMMANDS and not (args.command == "test" and (
             getattr(args, "add", None) or getattr(args, "add_file", None) or getattr(args, "keep", None)
-            or getattr(args, "remove", None))) and not (args.command == "update-base" and getattr(args, "check", False))
+            or getattr(args, "remove", None) or getattr(args, "set_up_blocked", False))) \
+            and not (args.command == "update-base" and getattr(args, "check", False))
         # Looking at the base, or the person's Push or Undo, is quick: no steps to show.
-        quick = args.command == "update-base" and any(getattr(args, k, False) for k in ("check", "push", "undo"))
+        quick = args.command == "update-base" and any(getattr(args, k, False) for k in ("check", "push", "undo")) \
+            or args.command == "test" and getattr(args, "set_up_blocked", False)
         if logged:
             emit(t, "command", command=args.command, status="start", pid=os.getpid())
         # A setup's Done only checks for the profile: not long, and not how long setting up takes.

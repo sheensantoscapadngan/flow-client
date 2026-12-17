@@ -234,8 +234,11 @@ test('each test scenario says which apps it exercised, under the behaviour it pr
   const more = view.getByTestId('what-it-does').getByTestId('show-more')
   if (await more.count()) await more.click()
   for (const id of ['A1', 'A7']) await row(id).getByTestId('behaviour-open').click()
-  await expect(row('A1').locator('.scenario[data-behaviour-id="T1"]').getByTestId('repo-tag')).toHaveText(['app', 'dashboard'])
-  await expect(row('A7').locator('.scenario[data-behaviour-id="T5"]').getByTestId('repo-tag')).toHaveText(['app', 'cli'])
+  // Under What proves it, each test as the record has it (design.md: its proof in place, as in Evidence).
+  const proof = (id: string, test: string) => row(id).getByTestId('behaviour-detail').locator(`[data-testid=evidence-item][data-kind=scenario][data-entity$="test:${test}"]`)
+  await expect(proof('A1', 'T1').getByTestId('repo-tag')).toHaveText(['app', 'dashboard'])
+  await expect(proof('A1', 'T1').getByTestId('ran-against')).toHaveAttribute('title', 'Ran against app and dashboard')
+  await expect(proof('A7', 'T5').getByTestId('repo-tag')).toHaveText(['app', 'cli'])
   await page.getByTestId('tab-evidence').click()
   const evidence = page.getByTestId('evidence-view')
   const tests = evidence.locator('[data-testid=evidence-item][data-kind=scenario]')

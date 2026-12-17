@@ -322,7 +322,8 @@ export class RemoteSetup extends SetupRunner {
       case 'agents': {
         const args = toolsArgs(input.tools)
         if (!args) return { ok: false, error: 'Choose at least one AI tool.' }
-        const res = await this.exec(['python3', '~/flow/bin/flow', ...args], log)
+        // By its own first line (/usr/bin/python3), as the probe's doctor and version run it there.
+        const res = await this.exec(['~/flow/bin/flow', ...args], log)
         return res.code === 0 ? { ok: true } : { ok: false, error: `Couldn't save your AI tools on ${this.host}; see Details.` }
       }
       case 'gemini': {
@@ -386,7 +387,7 @@ export class RemoteSetup extends SetupRunner {
       let error: string | null = null
       let ended = false
       let buf = ''
-      const res = await this.local(['python3', join(root, 'bin', 'flow'), 'machine', 'update', this.host, '--json'], (t) => {
+      const res = await this.local(await this.flowArgv(root, ['machine', 'update', this.host, '--json']), (t) => {
         buf += t
         let i: number
         while ((i = buf.indexOf('\n')) >= 0) {
@@ -418,7 +419,7 @@ export class RemoteSetup extends SetupRunner {
   /** The machine on This Mac's list (`flow machines remember`); the list is checked again when the setup closes. */
   private async remember(root: string) {
     this.listed = true
-    await this.local(['python3', join(root, 'bin', 'flow'), 'machines', 'remember', this.host, '--json'])
+    await this.local(await this.flowArgv(root, ['machines', 'remember', this.host, '--json']))
     await this.remote.added?.(this.host).catch(() => {})
   }
 
@@ -429,7 +430,7 @@ export class RemoteSetup extends SetupRunner {
     if (!localSettings()) return { ok: true }
     if (!root) return { ok: false, error: 'This copy of the app has no Flow in it.' }
     emit({ type: 'status', text: `Sending your settings to ${this.host}…` })
-    const res = await this.local(['python3', join(root, 'bin', 'flow'), 'sync', 'push', this.host, '--yes', '--data'], log)
+    const res = await this.local(await this.flowArgv(root, ['sync', 'push', this.host, '--yes', '--data']), log)
     return res.code === 0 ? { ok: true } : { ok: false, error: `Couldn't send your settings to ${this.host}: ${lastLine(res.out) ?? 'see Details'}` }
   }
 

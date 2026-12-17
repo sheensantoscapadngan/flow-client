@@ -7,6 +7,7 @@ import { useState, type HTMLAttributes, type ReactNode } from 'react'
 import {
   behaviourRef,
   CRITERION_LABEL,
+  feelOutcome,
   lineDiff,
   seconds,
   STATES,
@@ -378,10 +379,23 @@ function journeysLine(js: Feel['journeys']): string {
   return `${js.length}${videos ? `, ${videos === js.length ? 'each' : videos} with a video` : ''}`
 }
 
-/** "3 steps, the slowest 3.6 s" */
+/** "3 steps, the slowest 3.6 s", and how many came from a test that did not pass or was staged ("1 failed in testing"). */
 function waitsLine(waits: Feel['waits']): string {
-  const slowest = Math.max(...waits.map((w) => w.ms ?? 0))
-  return `${waits.length} step${waits.length === 1 ? '' : 's'}${slowest ? `, the slowest ${seconds(slowest)}` : ''}`
+  // The slowest of the steps that worked: a failed step's time says nothing about how it feels.
+  const slowest = Math.max(0, ...waits.filter((w) => !w.result).map((w) => w.ms ?? 0))
+  const off = waits.filter((w) => w.result).length
+  const staged = waits.filter((w) => !w.result && w.standsIn).length
+  return `${waits.length} step${waits.length === 1 ? '' : 's'}${slowest ? `, the slowest ${seconds(slowest)}` : ''}` +
+    (off ? `, ${off} from a test that did not pass` : '') + (staged ? `, ${staged} staged` : '')
+}
+
+/** A Feel row's test outcome, when it did not pass or was staged: a badge, and the condition its setup stood in for. */
+function OutcomeBadge({ o }: { o: NonNullable<ReturnType<typeof feelOutcome>> }) {
+  return <Badge tone={o.tone} className="flex-none" data-testid="feel-outcome">{o.label}</Badge>
+}
+
+function StandsIn({ o }: { o: ReturnType<typeof feelOutcome> }) {
+  return o?.standsIn ? <div className="text-[12px] text-muted" data-testid="feel-stands-in">Set up to stand in for {displayText(o.standsIn)}</div> : null
 }
 
 /** The test scenario's name, for a scenario id the walkthrough names ("T2"); null when there is none. */
@@ -398,18 +412,25 @@ export function Waits({ f, tests }: { f: Feel; tests: ProofScenario[] }) {
     <div data-testid="waits">
       <Lead>{waitsLine(f.waits)}</Lead>
       <Panel className="divide-y divide-border">
-        {f.waits.map((w, i) => (
-          <div key={i} className="flex items-start gap-3 px-4 py-2.5 text-[13px]" {...rowAttrs(behaviourRef('wait', 'feels', w.step, w.id))}
-            title={scenarioName(tests, w.scenario) ? `Timed in “${scenarioName(tests, w.scenario)}”` : undefined}>
-            <div className="min-w-0 flex-1">
-              <div className="font-medium">{displayText(w.step)}</div>
-              {w.shows && <div className="text-[12px] text-muted">{displayText(w.shows)}</div>}
+        {f.waits.map((w, i) => {
+          // A step whose test failed, waits on the person or was staged never reads as one that worked.
+          const o = feelOutcome(w)
+          return (
+            <div key={i} className="flex items-start gap-3 px-4 py-2.5 text-[13px]" {...rowAttrs(behaviourRef('wait', 'feels', w.step, w.id))}
+              data-outcome={o ? w.result ?? 'staged' : undefined}
+              title={scenarioName(tests, w.scenario) ? `Timed in “${scenarioName(tests, w.scenario)}”` : undefined}>
+              <div className="min-w-0 flex-1">
+                <div className="font-medium">{displayText(w.step)}</div>
+                {w.shows && <div className="text-[12px] text-muted">{w.result ? 'The test saw: ' : ''}{displayText(w.shows)}</div>}
+                <StandsIn o={o} />
+              </div>
+              <Trailing b={behaviourRef('wait', 'feels', w.step, w.id)} />
+              {o && <OutcomeBadge o={o} />}
+              {w.slow && !w.result && <Badge tone="needs" className="flex-none">Noticeable</Badge>}
+              <div className={cn('w-16 flex-none text-right tabular-nums', w.result && 'text-muted')}>{seconds(w.ms)}</div>
             </div>
-            <Trailing b={behaviourRef('wait', 'feels', w.step, w.id)} />
-            {w.slow && <Badge tone="needs" className="flex-none">Noticeable</Badge>}
-            <div className="w-16 flex-none text-right tabular-nums">{seconds(w.ms)}</div>
-          </div>
-        ))}
+          )
+        })}
       </Panel>
     </div>
   )
@@ -438,18 +459,20 @@ export function States({ f, tests }: { f: Feel; tests: ProofScenario[] }) {
           const s = met.get(st)
           const where = scenarioName(tests, s?.scenario)
           const b = behaviourRef('feel-state', 'feels', st, s?.id)
+          const o = s ? feelOutcome(s) : null
           return (
             <Askable key={st} about={b} quote={() => ({ text: `${st}: ${s?.shows ?? 'not met in the test pass'}${s?.where ? ` (${s.where})` : ''}`, where: 'States' })}>
               <Panel className={cn('h-full px-3 py-2.5', !s?.scenario && 'border-dashed')}>
                 <div className="flex items-center gap-2 pr-14 text-[12px] font-medium">
-                  <Dot tone={s?.scenario ? 'ready' : 'neutral'} />
+                  <Dot tone={o && s?.result ? o.tone : s?.scenario ? 'ready' : 'neutral'} />
                   <span className="first-letter:uppercase">{st}</span>
                   <span className="flex-1" />
-                  <span className="truncate font-normal text-muted" title={where ?? undefined}>{s?.scenario ? 'Seen in testing' : 'Not met in testing'}</span>
+                  {o ? <OutcomeBadge o={o} /> : <span className="truncate font-normal text-muted" title={where ?? undefined}>{s?.scenario ? 'Seen in testing' : 'Not met in testing'}</span>}
                   <Trailing b={b} />
                 </div>
                 {s?.shows && <div className="mt-1 text-[13px]">“{s.shows}”</div>}
                 {s?.where && <div className="mt-0.5 text-[11px] text-muted">{s.where}</div>}
+                <StandsIn o={o} />
                 <RowFacets b={b} className="mt-1.5" />
               </Panel>
             </Askable>

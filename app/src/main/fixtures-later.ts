@@ -21,8 +21,10 @@ const FINDING: Finding = {
   key: LATER_KEY, id: 'TEST-3', review: 'test', severity: 'high', kind: 'defect', scenario: 'H1', round: 2, question: 'behaves',
   title: 'A member whose name has an emoji is skipped on import',
   failure_scenario: 'Importing members.csv with “Zoë 🌱 Park” on row 4 ends with 41 of 42 imported, and no message says which row was left out.',
-  trigger: 'Any team whose member list has a name with an emoji or another character outside Latin-1.',
-  fix: 'Read the file as UTF-8 in `parseRows`, and list each row that could not be imported with its reason.',
+  context: 'Admins can add many members at once by importing a CSV file, one member on each row.',
+  who: 'Any team with a member whose name has an emoji or a letter from outside Western European alphabets',
+  trigger: 'Import a members file with an emoji in one name.',
+  fix: 'Import every name as written, and say which rows were left out and why. `parseRows` should read the file as UTF-8.',
   file: 'src/members/import.ts', line: 57, confirmation_verdict: 'valid', confirmation_reach: 'realistic',
   confirmation_reach_why: 'names with emoji are common in team directories',
   confirmation_evidence: 'Observed in the running app; see the test report.',
@@ -35,6 +37,8 @@ const BODY = 'Importing a CSV with an emoji in a name (row 4 of my test file) im
 interface State {
   decision: 'comment' | 'drop' | null
   note: string | null
+  /** The person's own note on the decision (Add a note). */
+  said?: string | null
   drafted: boolean
   posted: boolean
 }
@@ -59,7 +63,8 @@ export class DemoLater {
     const posted = out.comments?.posted ?? []
     if (out.findings) out.findings = { ...out.findings, open: [...out.findings.open.map((f) => ({ ...f, round: f.round ?? 1 })), FINDING] }
     if (out.triage) {
-      const decided = st.decision ? [{ id: 'TEST-3', key: LATER_KEY, decision: st.decision, note: st.note ?? '', reason: st.note ?? '', file: FINDING.file ?? null, line: FINDING.line ?? null }] : []
+      const decided = st.decision ? [{ id: 'TEST-3', key: LATER_KEY, decision: st.decision, note: st.note ?? '', reason: st.note ?? '', file: FINDING.file ?? null, line: FINDING.line ?? null,
+        ...(st.said ? { said: st.said } : {}) }] : []
       // A clear defect, in the defects' group as bin/flow lists it.
       const groups = out.triage.groups.map((g) => (g.name === 'defect' ? { ...g, keys: [LATER_KEY, ...g.keys] } : g))
       out.triage = { ...out.triage, groups, decisions: [...out.triage.decisions, ...decided], undecided: st.decision ? [] : [LATER_KEY], round: st.posted ? 3 : 2, complete: Boolean(st.decision) }
@@ -85,10 +90,16 @@ export class DemoLater {
   }
 
   /** As `flow decide`: TEST-3 decided, or taken back while its comment is not up. */
-  decide(name: string, key: string, decision: string, note?: string): boolean {
+  decide(name: string, key: string, decision: string, note?: string, said?: string): boolean {
     if (key !== LATER_KEY) return false
     const st = this.of(name)
     if (st.posted) throw new Error(`your comment on ${key} is already on the pull request`)
+    // A note alone (Add a note) changes only the note on the decision already made, as bin/flow note_only.
+    if (said !== undefined && note === undefined && st.decision && st.decision === (decision === 'drop' ? 'drop' : 'comment')) {
+      st.said = said.trim() || null
+      return true
+    }
+    if (said !== undefined || decision === 'undecided' || st.decision !== (decision === 'drop' ? 'drop' : 'comment')) st.said = said?.trim() || null
     st.decision = decision === 'undecided' ? null : decision === 'drop' ? 'drop' : 'comment'
     st.note = st.decision ? note || null : null
     st.drafted = false

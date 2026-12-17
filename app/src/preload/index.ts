@@ -1,10 +1,11 @@
 // The renderer's only door to the app: named calls over IPC. No Node, no token, no file system.
 import type { MarkSet, MeaningAnswer, MeaningAsk, ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
+import type { TestingSettings } from '../shared/unblock'
 import type { UpdateView } from '../shared/update'
 import type { ModelsPatch, ModelsView } from '../shared/models'
 import type { Attachment } from '../shared/chat'
-import type { CardChat, ChatBrief, RepoChat } from '../shared/chats'
+import type { CardChat, ChatBranches, ChatBrief, ChatRepoRequest, RepoChat } from '../shared/chats'
 import type { Connection, TicketLookup } from '../shared/tickets'
 import type { Branches, MyTickets, RepoSearch } from '../shared/repos'
 import { contextBridge, ipcRenderer } from 'electron'
@@ -63,9 +64,10 @@ const api = {
   onCaughtUp: (cb: (c: { cards: { task: string; events: FlowEvent[] }[]; unreachable: { machine: string; error: string }[] }) => void) =>
     listen('caught-up', cb),
   transcript: (name: string, session: string): Promise<StreamLine[]> => polled('transcript', name, session),
-  /** Sends a message with the attachments uploaded for it; `onLine` receives the turn as it streams. */
-  turn: (name: string, session: string, message: string, attachments: string[], onLine: (l: StreamLine) => void): Promise<Result> =>
-    streamed((id) => ipcRenderer.invoke('turn', id, name, session, message, attachments), onLine),
+  /** Sends a message with the attachments uploaded for it; `onLine` receives the turn as it streams. `at`: the page the
+   * card's browser pane shows, for a card's chat that drives the browser. */
+  turn: (name: string, session: string, message: string, attachments: string[], onLine: (l: StreamLine) => void, at?: string): Promise<Result> =>
+    streamed((id) => ipcRenderer.invoke('turn', id, name, session, message, attachments, at), onLine),
   /** Interrupts the running turn; the next message resumes the session. */
   stopTurn: (name: string, session: string): Promise<Result> => ipcRenderer.invoke('stop-turn', name, session),
   /** Stores a file for the next message: an image Claude sees, or a file it reads by path. */
@@ -85,9 +87,14 @@ const api = {
   repoChats: {
     list: (): Promise<RepoChat[] | null> => polled('repo-chats'),
     /** None is fine: a chat may start before the person knows which repository it is about. */
-    create: (repos: ({ repo: string } | { github: string })[]): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-new', repos),
+    create: (repos: ChatRepoRequest[]): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-new', repos),
     /** Adds repositories to the chat; its next turn reads them. */
-    addRepos: (id: string, repos: ({ repo: string } | { github: string })[]): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-repos', id, repos),
+    addRepos: (id: string, repos: ChatRepoRequest[]): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-repos', id, repos),
+    /** The branches a chat can read of a repository (its GitHub owner/name or checkout path); value null where this
+     * Flow cannot read a chosen branch, and the picker is not shown. */
+    branches: (repo: string): Promise<Result & { value?: ChatBranches | null }> => ipcRenderer.invoke('repo-chat-branches', repo),
+    /** Which branch the chat reads of one of its repositories from its next turn on; no `branch`: its checkout. */
+    setBranch: (id: string, repo: ChatRepoRequest): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-branch', id, repo),
     upload: (id: string, file: { name: string; type: string; bytes: ArrayBuffer }): Promise<Result & { value?: Attachment }> =>
       ipcRenderer.invoke('repo-chat-upload', id, file),
     /** What to build, drafted now from the conversation. */
@@ -112,6 +119,9 @@ const api = {
   lanes: (machine: string | null, repos: string[]): Promise<Result & { value?: LanesView }> => ipcRenderer.invoke('lanes', machine, repos),
   setLanes: (machine: string | null, patch: LanesPatch, repos: string[]): Promise<Result & { value?: LanesView }> =>
     ipcRenderer.invoke('set-lanes', machine, patch, repos),
+  /** How Flow tests on a machine: whether it sets up a blocked test by itself (null value: a Flow without it). */
+  testing: (machine: string | null): Promise<Result & { value?: TestingSettings | null }> => ipcRenderer.invoke('testing', machine),
+  setTesting: (machine: string | null, patch: TestingSettings): Promise<Result & { value?: TestingSettings | null }> => ipcRenderer.invoke('set-testing', machine, patch),
   action: (name: string, action: ActionName, opts?: ActionOptions): Promise<Result> => ipcRenderer.invoke('action', name, action, opts),
   /** "Fix it": the fix recorded (with a finding's key), made, checked, and the run resumed, as one stream. */
   fix: (name: string, key: string | null, onLine: (l: StreamLine) => void, opts?: FixOptions): Promise<Result> =>

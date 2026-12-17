@@ -24,6 +24,7 @@ import {
   disputedClaims,
   embeddedData,
   feelOf,
+  feelOutcome,
   flowsOf,
   fileDiff,
   freshness,
@@ -211,6 +212,29 @@ describe('flows, rules and feel', () => {
     expect(old.journeys.map((j) => [j.id, j.total])).toEqual([['T1', null]])
     expect(old.states).toEqual([])
     expect(feelAnswer(old)).toBe('1 journey recorded; no timings yet.')
+  })
+
+  it('marks a Feel row whose test failed, waits on the person or was staged, and leaves a passing one as it was', () => {
+    const f = feelOf(members)
+    // The demo's failed export was staged: its row names the condition, and the passing rows carry nothing new.
+    expect(f.waits.map((w) => [w.step, w.result, w.standsIn])).toEqual([
+      ['Confirm the export', undefined, undefined], ['Wait for the file', undefined, undefined],
+      ['See a failed export', undefined, 'the file store being down']])
+    expect(f.states.find((s) => s.state === 'error')!.standsIn).toBe('the file store being down')
+    expect(Object.keys(f.waits[0])).toEqual(['id', 'step', 'ms', 'shows', 'scenario', 'slow'])
+    expect(feelOutcome(f.waits[0])).toBeNull()
+    expect(feelOutcome(f.waits[2])).toEqual({ label: 'Staged', tone: 'neutral', standsIn: 'the file store being down' })
+    const block = { part: 'feel', waits: [
+      { id: 'FW1', step: 'Re-check the order', ms: 40, shows: 'The refund was issued a second time.', scenario: 'T2', result: 'fail', stands_in: 'a server clock running behind the database' },
+      { id: 'FW2', step: 'Refund over the limit', ms: null, shows: '', scenario: 'T3', result: 'needs-you' },
+      { id: 'FW3', step: 'Refund the order', ms: 800, shows: 'a spinner', scenario: 'T1', result: 'pass' }] }
+    const w = { ...members, sections: members.sections.map((s) => (s.id === 'feel' ? { ...s, json: block } : s)) }
+    const [failed, yours, passed] = feelOf(w).waits
+    expect(feelOutcome(failed)).toEqual({ label: 'Failed in testing', tone: 'failed', standsIn: 'a server clock running behind the database' })
+    expect(feelOutcome(yours)).toEqual({ label: 'Waiting on your step', tone: 'needs', standsIn: null })
+    expect(passed.result).toBeUndefined()
+    expect(feelOutcome(passed)).toBeNull()
+    expect(feelOutcome({ result: 'untestable' })!.label).toBe('Skipped in testing')
   })
 
   it('reads the D2 surface block, keeping the Markdown screens for their screenshots', () => {

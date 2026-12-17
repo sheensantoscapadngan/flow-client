@@ -165,6 +165,12 @@ test('the round’s new finding: a whole row of Findings in round 2, Comment on 
   await expect(row.getByTestId('finding-ask')).toBeVisible()
   await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveText('1')
   await shoot('findings')
+  // What this part does comes first; the steps to reach it wait under Details, apart from who it hits.
+  await expect(row.getByTestId('finding-context')).toContainText('legend that names each line')
+  await expect(row.getByTestId('finding-steps')).toHaveCount(0)
+  await row.getByTestId('finding-details').click()
+  await expect(row.getByTestId('finding-steps')).toHaveText('To reach it: Turn on dark mode and point at a name in the chart legend.')
+  await row.getByTestId('finding-details').click()
   await row.getByTestId('finding-comment').click()
   await expect(page.getByTestId('findings-needs-none')).toBeVisible()
   await page.getByTestId('findings-comments-toggle').click()

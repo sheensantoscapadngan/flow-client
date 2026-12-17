@@ -166,7 +166,7 @@ def parse_explanations(obj, given):
         if not title or not what:
             continue
         e = {"title": title, "failure_scenario": what}
-        for k in ("who", "cause", "fix", "reach_why", "impact_why"):
+        for k in ("context", "who", "cause", "fix", "reach_why", "impact_why"):
             if _text(x.get(k)):
                 e[k] = _text(x.get(k))
         place = _place(x.get("file"))
@@ -193,14 +193,17 @@ def keep_explanations(task_dir, found, current):
 
 def as_finding(f, e):
     """A failing scenario's finding (bin/flow scenario_findings) told as a review's finding: the explanation's title,
-    what goes wrong, who it hits, the cause and where, the fix, and how likely and how bad. What the test saw stays as
+    what this part of the product does (context), what goes wrong, who it hits, the cause and where, the fix, and how
+    likely and how bad. What the test saw stays as
     the evidence; its own title and file stay in review_title and review_file, which its key is made from, so a
     decision made on it before it was explained stays on it."""
     out = dict(f, title=e["title"], review_title=f.get("review_title") or f.get("title"), review_file=f.get("file"),
                failure_scenario=e["failure_scenario"], explained=True,
                confirmation_evidence="Seen in the running app: %s" % (f.get("failure_scenario") or f.get("problem")))
     if e.get("who"):
-        out["trigger"] = e["who"]
+        out.update(who=e["who"], trigger=e["who"])
+    if e.get("context"):
+        out["context"] = e["context"]
     if e.get("fix"):
         out["fix"] = e["fix"]
     if e.get("cause"):
@@ -218,16 +221,27 @@ def as_finding(f, e):
 
 # ---------------------------------------------------------------------------------------------- later findings
 
-def settled_entry(key, f, decision, source, comment=None):
+def settled_entry(key, f, decision, source, comment=None, said=None, reason=None):
     """One finding the person decided or posted, with its words as they are now. `source`: "review" for the review's
-    own findings, "round<n>" for a follow-up round's."""
+    own findings, "round<n>" for a follow-up round's. `said`: the person's own note on the decision; `reason`: why it
+    was dropped, as recorded. A later finding that restates it carries both over (carried)."""
     where = f.get("file")
     e = {"key": key, "id": f.get("id"), "title": _text(f.get("title"), 300),
          "what": _text(f.get("failure_scenario") or f.get("consequence") or f.get("problem")),
          "fix": _text(f.get("fix"), 600), "file": where if isinstance(where, str) else None,
          "line": f.get("line") if isinstance(f.get("line"), int) else None, "decision": decision, "source": source,
-         "comment": _text(comment)}
+         "comment": _text(comment), "said": _text(said, 500), "reason": _text(reason, 300)}
     return {k: v for k, v in e.items() if v not in (None, "")}
+
+
+def carried(entry):
+    """What a later finding that restates `entry` (a settled one) shows of the decision that stands for it: the
+    decision, where it was made, and the person's note on it or the reason it was dropped."""
+    if not isinstance(entry, dict) or not entry.get("decision"):
+        return None
+    out = {"decision": entry["decision"], "source": entry.get("source"), "said": entry.get("said"),
+           "reason": entry.get("reason")}
+    return {k: v for k, v in out.items() if v}
 
 
 def settled(task_dir):

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Tests chats (lib/flowchats.py, app/docs/design.md section 37): python3 tests/chats_test.py [unit|card|repo]
+"""Tests chats (lib/flowchats.py, app/docs/design.md section 37): python3 tests/chats_test.py [unit|card|browser|repo]
 
 More chats on a card beside its main one, each with its own history: read-only while the card plans, a discussion of
 its own once the plan is approved (its edits checked by Done discussing, one editing turn at a time), and on a
@@ -289,7 +289,7 @@ def card_test():
     check(r.returncode == 0 and res.get("can_edit") is True and res.get("edited") is True and res.get("check_due")
           and res.get("points", 0) >= 1 and not events(lines, "warning"),
           "after approval, a chat edits the branch, records its point in the discussion's notes, and owes the check")
-    check("--disallowedTools" not in open(e.count + "/chat-turn-args").read()
+    check("Edit," not in open(e.count + "/chat-turn-args").read()
           and "chat edit" in open(os.path.join(e.repo, "calc.js")).read() != calc
           and json.load(open(e.count + "/chat-turn-cwd"))["FLOW_EDIT_ONLY"] is None,
           "its agent may use the editing tools")
@@ -354,6 +354,96 @@ def card_test():
           and fc.card_list(task) == [], "Done's cleanup removes the card's chats and keeps their transcripts")
 
 
+def browser_test():
+    print("== a card's chat drives the browser in the card's pane: only while the card's app runs, held to its "
+          "origins, never on a PR whose code Flow does not run; repository chats have none")
+    e = rt.Env("chats-browser")
+    rt.new_card(e, "TEST-81")
+    task = os.path.join(e.work, "TEST-81")
+    api = api_for(e)
+    app = "http://slot1.localhost:8201"
+    watched = {"FLOW_BROWSER": "cdp-local", "FLOW_CDP_ENDPOINT": "http://127.0.0.1:9333"}
+
+    e.json("chat", "--new", "--json")
+    r = e.run("chat", "c1", "--turn", "--message", "Click through checkout and tell me what breaks",
+              "--pane-url", app + "/orders/42", env=watched)
+    args = open(e.count + "/chat-turn-args").read()
+    config = os.path.join(task, "chat-browser-chat-c1.json")
+    server = json.load(open(config))["mcpServers"]["browser"] if os.path.exists(config) else {}
+    sa = server.get("args") or []
+    check(r.returncode == 0 and "--mcp-config %s" % config in args
+          and sa[sa.index("--allowed-origins") + 1] == app and sa[sa.index("--cdp-endpoint") + 1] == "http://127.0.0.1:9333"
+          and "--isolated" not in sa, "with the card's app running, the chat's turn gets the Playwright MCP on Flow's "
+                                     "browser, held to the app's origin (%r)" % sa)
+    check("--disallowedTools NotebookEdit,mcp__browser__browser_run_code_unsafe" in args,
+          "the chat goes without the tool that runs Playwright code past the allowed origins")
+    first = prompts(e, "chat")[0]["prompt"]
+    check("What you can do in the app in this chat:" in first and "watches live in the card's pane" in first
+          and "at %s/orders/42 and work there" % app in first and "Sign in with test accounts only" in first
+          and "never the user's own" in first and first.rstrip().endswith("what breaks"),
+          "its first turn says what it can do, to say what it is doing, where the pane is, and which accounts to use")
+    e.run("chat", "c1", "--turn", "--message", "thanks", "--pane-url", app + "/orders/42", env=watched)
+    check(prompts(e, "chat")[-1]["prompt"] == "thanks", "a later turn with nothing changed is not told again")
+    code, lines = stream(api, "/api/tasks/TEST-81/chats/c1/turn", {"message": "and the settings?", "at": app + "/settings"})
+    # The API's commands here have no Flow's browser open, so the chat is told again, of a headless browser of its own.
+    said = prompts(e, "chat")[-1]["prompt"]
+    check(code == 200 and "at %s/settings" % app in said and "a headless browser of its own" in said,
+          "the page the pane shows (the turn's `at`) reaches the chat, and a change of browser is told")
+    e.run("chat", "c1", "--turn", "--message", "now billing", "--pane-url", app + "/billing")
+    check(prompts(e, "chat")[-1]["prompt"].startswith("The user's pane shows %s/billing now" % app),
+          "only the page is told again when only it changed")
+    stream(api, "/api/tasks/TEST-81/chats/c1/turn", {"message": "elsewhere?", "at": "https://example.com/x"})
+    check("example.com" not in prompts(e, "chat")[-1]["prompt"], "a pane page outside the app's origins is not offered")
+
+    r = e.run("chat", "c1", "--turn", "--message", "Open the admin", env=dict(watched, FAKE_SLOT_BUSY="1"))
+    args = open(e.count + "/chat-turn-args").read()
+    said = prompts(e, "chat")[-1]["prompt"]
+    check(r.returncode == 0 and "--mcp-config" not in args and "mcp__browser" not in args
+          and "isn't running" in said and "Try it" in said,
+          "without a running app the chat gets no browser, and is told to say so and offer Try it")
+
+    e.run("approve")
+    r = e.run("discuss", "--turn", "--message", "check the new setting is there", env=watched)
+    args = open(e.count + "/discuss-turn-args").read()
+    check(r.returncode == 0 and "--mcp-config %s" % os.path.join(task, "chat-browser-discuss.json") in args
+          and "--disallowedTools mcp__browser__browser_run_code_unsafe" in args
+          and "What you can do in the app in this chat:" in prompts(e, "discuss")[-1]["prompt"],
+          "the card's main chat drives it too, editing as before")
+
+    out = e.json("repo-chat", "--new", "--repo", e.repo, "--json")
+    e.run("repo-chat", out.get("id", ""), "--turn", "--message", "How does it start?", env=watched)
+    check("--mcp-config" not in open(e.count + "/repochat-turn-args").read()
+          and "What you can do in the app" not in prompts(e, "repochat")[-1]["prompt"],
+          "a repository chat has no card and no app: no browser")
+
+    # In-process: the decisions themselves.
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("flow_browser_test", rt.FLOW)
+    flow = importlib.util.module_from_spec(importlib.util.spec_from_loader("flow_browser_test", loader))
+    loader.exec_module(flow)
+    check(flow.origin_of("http://Slot1.localhost:8201/orders?x=1") == "http://slot1.localhost:8201"
+          and flow.origin_of("javascript:alert(1)") is None and flow.origin_of("http://x:99999") is None
+          and flow.origin_of(None) is None, "an origin is an http(s) scheme, host and port, nothing else")
+    slot = {"state": "running", "url": app, "api": "http://localhost:8201", "home": app + "/start",
+            "apps": [{"state": "running", "url": "http://slot1.localhost:8301"}, {"state": "stopped", "url": "http://x:1"}],
+            "pages": [{"id": "mail", "url": "http://127.0.0.1:8025/"}, {"id": "bad", "url": "file:///etc"}]}
+    check(flow.app_origins(slot) == [app, "http://localhost:8201", "http://slot1.localhost:8301", "http://127.0.0.1:8025"]
+          and flow.app_origins(dict(slot, state="stopped")) == [] and flow.app_origins(None) == [],
+          "the origins are the running app's, its API's, each running repository's app and the stack's pages")
+
+    class Review:
+        kind = "review"
+        state = {"kind": "review", "review": {"pr": {"author": "someone", "association": "NONE"}}}
+    args, record, lines = flow.chat_browser(Review(), "discuss")
+    check(args == [] and record == {"state": "untrusted"} and "Run their code" in lines[0],
+          "a PR whose code Flow does not run gives its chats no browser, and says how to allow it")
+    Review.state = dict(Review.state, review=dict(Review.state["review"], run_code=True))
+    flow.card_app_state = lambda t: None
+    args, record, lines = flow.chat_browser(Review(), "discuss")
+    check(args == [] and record == {"state": "no-app"}, "once its code may run, it is the app's state that decides")
+
+
 def repo_test():
     print("== chats about repositories: read-only in the checkout, a build card proposed, Build this, close and "
           "delete")
@@ -372,7 +462,7 @@ def repo_test():
     out = e.json("repo-chat", "--new", "--repo", e.repo, "--json")
     cid = out.get("id", "")
     folder = os.path.join(e.work, ".chats", cid)
-    check(fc.REPO_ID.match(cid) and out["repos"] == [{"name": "repo", "repo": repo, "github": None}]
+    check(fc.REPO_ID.match(cid) and out["repos"] == [{"name": "repo", "repo": repo, "github": None, "branch": None}]
           and os.path.isfile(os.path.join(folder, "chat.json"))
           and not os.path.exists(os.path.join(rt.CONFIG, ".chats")),
           "flow repo-chat --new opens a chat in the work folder, never the private folder")
@@ -496,7 +586,7 @@ def repo_test():
     r = e.run("repo-chat", "--new", "--github", "acme/nothing-here", "--json")
     out = ndjson(r.stdout)
     check(r.returncode == 0 and out and out[-1]["repos"][0] == {"name": "nothing-here", "repo": None,
-                                                                "github": "acme/nothing-here"},
+                                                                "github": "acme/nothing-here", "branch": None},
           "a GitHub repository not on this machine is named now and cloned on the first turn")
     check(e.run("repo-chat", "--new", "--repo", "/nope", expect=1).returncode == 1,
           "a folder that is not a checkout is refused")
@@ -528,14 +618,16 @@ def repo_test():
 
 
 def main():
-    which = sys.argv[1:] or ["unit", "card", "repo"]
+    which = sys.argv[1:] or ["unit", "card", "browser", "repo"]
     try:
         if "unit" in which:
             unit_test()
-        if "card" in which or "repo" in which:
+        if "card" in which or "repo" in which or "browser" in which:
             rt.setup_home()
         if "card" in which:
             card_test()
+        if "browser" in which:
+            browser_test()
         if "repo" in which:
             repo_test()
     finally:

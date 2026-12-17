@@ -3,18 +3,18 @@
 // ToolCall (src/shared/chat.ts) instead of the AI SDK's parts; one quiet row per call with a kind icon, the call in
 // words, and its status; open, it shows the command, the edit as a diff, and the result.
 import * as Collapsible from '@radix-ui/react-collapsible'
-import { Bot, ChevronRight, FilePen, FileText, Globe, LoaderCircle, Search, Terminal, Wrench, X } from 'lucide-react'
+import { Bot, ChevronRight, FilePen, FileText, Globe, LoaderCircle, MousePointer2, Search, Terminal, Wrench, X } from 'lucide-react'
 import { memo } from 'react'
 import type { FileDiff, ToolCall, ToolKind } from '../../../shared/chat'
 import { cn } from '../ui/cn'
 import { CodeBlock, languageOf } from './code-block'
 
-const ICONS: Record<ToolKind, typeof FileText> = { read: FileText, search: Search, edit: FilePen, run: Terminal, web: Globe, agent: Bot, other: Wrench }
+const ICONS: Record<ToolKind, typeof FileText> = { read: FileText, search: Search, edit: FilePen, run: Terminal, web: Globe, agent: Bot, browser: MousePointer2, other: Wrench }
 const MAX_OUTPUT = 6000
 
-export const Tool = memo(({ call, className }: { call: ToolCall; className?: string }) => {
+export const Tool = memo(({ call, className, onImage }: { call: ToolCall; className?: string; onImage?: (src: string) => void }) => {
   const Icon = ICONS[call.kind]
-  const hasBody = Boolean(call.diff?.length || call.output || (call.kind === 'run' && call.target) || call.kind === 'other')
+  const hasBody = Boolean(call.diff?.length || call.output || call.image || (call.kind === 'run' && call.target) || call.kind === 'other')
   const row = (
     <>
       <Icon className="text-muted" />
@@ -41,6 +41,12 @@ export const Tool = memo(({ call, className }: { call: ToolCall; className?: str
             <CodeBlock code={JSON.stringify(call.input, null, 2)} language="json" className="max-h-[200px] rounded-md bg-surface-2 px-2.5 py-1.5" />
           )}
           {call.diff?.map((d) => <Diff key={d.path} diff={d} />)}
+          {call.image && (
+            <button type="button" onClick={() => onImage?.(call.image!)} disabled={!onImage} title="Show it large"
+              className="w-fit cursor-zoom-in overflow-hidden rounded-md border border-border bg-surface-2 disabled:cursor-default" data-testid="tool-shot">
+              <img src={call.image} alt={call.title} className="block max-h-[160px] max-w-[260px] object-contain object-top" draggable={false} />
+            </button>
+          )}
           {call.output && (
             <pre className={cn('m-0 max-h-[220px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-2 px-2.5 py-1.5 font-mono text-[11.5px] leading-[1.5]',
               call.status === 'error' ? 'text-failed' : 'text-muted')}>

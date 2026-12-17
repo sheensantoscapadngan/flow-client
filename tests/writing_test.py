@@ -19,7 +19,11 @@ failures = []
 # Every skill whose output a person reads, which must point at the writing rules.
 READ_BY_PEOPLE = ("plan-task", "confirm-findings", "triage-findings", "draft-record", "glance-pr", "address-comments",
                   "raise-pr", "walk-review", "discuss-change", "link-behaviours", "draft-build",
-                  "same-meaning", "explain-failure")
+                  "same-meaning", "explain-failure", "walkthrough-doc", "implement-plan", "draft-scenario", "plain-words")
+# Every skill that writes a line the app shows a reviewer on its own (a behaviour, its before and after, a test's name,
+# check or what it saw, a link's why), which must name the rules' "Lines that stand alone" (issue 46).
+STANDS_ALONE = ("walkthrough-doc", "implement-plan", "plan-task", "draft-record", "draft-scenario", "link-behaviours",
+                "plain-words", "confirm-findings", "explain-failure")
 
 
 def check(cond, msg):
@@ -134,6 +138,31 @@ def label_test():
           "a plan criterion's text is a behaviour too")
 
 
+def context_test():
+    print("== a line stands alone: no formulas, test shorthand, or a bare Nothing")
+    bad = ["The sync takes 3600.0 s between runs", "2 fetches over six runner ticks, next run now+1h",
+           "The sync tries an overdue order again within min(10s, interval)", "The sync waits 10s",
+           "The job waited 900000 ms"]
+    for text in bad:
+        check(kinds(fw.lint_plain(text)) == ["context"], "flagged: %r (%r)" % (text, fw.lint_plain(text)))
+    check(kinds(fw.lint_plain(["No output", "Nothing", "none."])) == ["context"] * 3,
+          "a plain-text line that is only Nothing or No output is flagged")
+    good = ["The sync checks for new orders once an hour, not every 5 minutes", "Sending the invite takes 2.4 s",
+            "The request took 2400 ms", "The sync tries an order that missed its check again within 10 seconds",
+            "It works on iOS and macOS, and on an iPhone", "Prices from the 1990s still show",
+            "The link at https://example.com/orders_42 opens for tester@example.com",
+            "The page shows nothing while the list loads", "The backfill sets empty_value on every average"]
+    for text in good:
+        check(fw.lint_plain(text) == [], "not flagged: %r (%r)" % (text, fw.lint_plain(text)))
+    check(fw.lint_markdown("The sync reads `retry_after` and calls `min(10, interval)`.") == [],
+          "a name or a formula in a code span is code, not prose")
+    check(fw.lint_markdown("| Step | Took |\n|---|---|\n| Load the list | None |\n") == [],
+          "a table cell of None in a walkthrough's Markdown is not a line of its own")
+    rules = fw.rules_text()
+    check("## Lines that stand alone" in rules and "now+1h" in rules and "No output" in rules,
+          "the rules say what the check counts, with the shorthand it flags")
+
+
 def two_names_test():
     print("== one thing, two names")
     flags = fw.lint_markdown("Open the card. The task shows its plan.")
@@ -149,7 +178,8 @@ def output_test():
     print("== counts, the summary line, and the writer's feedback")
     flags = fw.lint_markdown("The header is dropped. This ensures it. " + " ".join(["word"] * 30) + ".")
     c = fw.counts(flags)
-    check(c == {"long": 1, "passive": 1, "vague": 1, "leak": 0, "two-names": 0, "label": 0}, "counts by kind (%r)" % c)
+    check(c == {"long": 1, "passive": 1, "vague": 1, "leak": 0, "two-names": 0, "label": 0, "context": 0},
+          "counts by kind (%r)" % c)
     check(fw.summary(flags) == "1 long, 1 passive, 1 vague" and fw.summary([]) == "nothing flagged",
           "a one-line summary")
     many = flags * 20
@@ -174,6 +204,14 @@ def skills_test():
     for name in READ_BY_PEOPLE:
         text = (ROOT / "skills" / name / "SKILL.md").read_text()
         check(len(pointer.findall(text)) == 1, "%s points at skills/writing-rules.md once" % name)
+    for name in STANDS_ALONE:
+        text = (ROOT / "skills" / name / "SKILL.md").read_text()
+        check("Lines that stand alone" in text, "%s writes each line the app shows by the rules' Lines that stand "
+                                                "alone" % name)
+    walk = (ROOT / "skills" / "walkthrough-doc" / "SKILL.md").read_text()
+    check(re.search(r"\*\*Lines that stand alone:\*\* read every line the app shows", walk) is not None
+          and '"background": true' in walk,
+          "the walkthrough's Codex check flags a line that leans on context, and Feel leaves a background job out")
     flow = (ROOT / "bin" / "flow").read_text()
     check('skill_text_hash("address-comments")' not in flow and "file_hash(SKILLS / \"confirm-findings\"" not in flow
           and 'for rules in (skill_text_hash("confirm-findings"),) + EARLIER_CONFIRM_RULES' in flow,
@@ -197,7 +235,8 @@ def cli_test():
               "`flowwriting.py --json FILE` gives counts and flags per file")
 
 
-for suite in (rules_test, length_test, passive_test, vague_test, leak_test, label_test, two_names_test, output_test,
+for suite in (rules_test, length_test, passive_test, vague_test, leak_test, label_test, context_test, two_names_test,
+              output_test,
               clean_text_test, skills_test, cli_test):
     if len(sys.argv) < 2 or suite.__name__ in sys.argv[1:]:
         suite()

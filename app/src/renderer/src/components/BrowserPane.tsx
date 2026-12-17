@@ -10,9 +10,9 @@ import {
   claudeDriving, displayAddress, dragTo, elapsed, readMemory, stopNote, SHEET_BELOW, stepRows, toggleDot, toggleLayout,
   type AppLine, type AppState, type PaneLayout, type PaneMemory
 } from '../../../shared/browser'
-import type { PaneTarget, StackPage } from '../../../shared/pane-tabs'
+import { LIVE_TAB, type PaneTarget, type StackPage } from '../../../shared/pane-tabs'
 import {
-  appName, fileName, fullAddress, pageAt, pageTabs, paneFor, pathOf, routeTyped, suggest, targetKey, toRequest, webName,
+  appName, fileName, fullAddress, liveDriver, pageAt, pageTabs, paneFor, pathOf, placeLive, routeTyped, suggest, targetKey, toRequest, webName,
   type OpenDetail, type PaneRequest, type Route, type Suggestion
 } from '../../../shared/pane-model'
 import type { LiveFrame, LiveStatus, TaskStatus } from '../../../shared/types'
@@ -35,6 +35,7 @@ import { fillScript } from '../../../shared/test-logins'
 import { ownPane, startsOnTry, TryPane } from './TryIt'
 import { active, whenWords, type Working } from '../../../shared/progress'
 import { keys, mod, thisMachine } from '../os'
+import { setPaneAddress, useChatDriving } from '../chat-browser'
 
 // ------------------------------------------------------------------------------------------------ layout and ⌘B
 
@@ -444,6 +445,8 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     }
   }, [testing, task])
   const driving = claudeDriving(status, agent)
+  // A card's chat is using Flow's browser now (chat-browser.ts): its live tab says so, with Take over.
+  const chatDriving = useChatDriving(task)
 
   // ---------------------------------------------------------------------------------------------- the pane's own tabs
   // One app tab per app (a card across repositories has several), then the stack's pages, then whatever opened.
@@ -539,6 +542,17 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     return () => clearTimeout(t)
   }, [driving]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // When a chat stops using Flow's browser, its tab says so and stays, for the person to look at or take over.
+  const wasChatDriving = useRef(false)
+  useEffect(() => {
+    const was = wasChatDriving.current
+    wasChatDriving.current = chatDriving
+    if (!was || chatDriving) return
+    setNote({ text: 'Flow finished. The page stays here; Take over to use it.', ok: true, testid: 'chat-finished' })
+    const t = setTimeout(() => setNote((n) => (n?.testid === 'chat-finished' ? null : n)), 6000)
+    return () => clearTimeout(t)
+  }, [chatDriving])
+
   // A page whose server is not answering yet: the main process asks again and reloads it once it answers
   // (main/unanswered.ts); meanwhile the pane says so, instead of leaving the page's own spinner to explain it.
   const [unanswered, setUnanswered] = useState<{ wc: number; gaveUp: boolean } | null>(null)
@@ -604,6 +618,15 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     if (blank) ops.settleNew(blank.id, null)
   }
 
+  /** Flow's browser as a tab of its own, beside the card's app, shown: what a card's chat drives (chat-browser.ts). */
+  const showLive = () => {
+    const open = tabs.find((t) => t.kind === 'live')
+    if (open) return setActive(open.id)
+    const t = makeTab('live')
+    setTabs((ts) => (ts.some((x) => x.kind === 'live') ? ts : placeLive(ts, t)))
+    setActive(t.id)
+  }
+
   // ---------------------------------------------------------------------------------------------- open requests
   // openInPane: a file or an address opens at once; a path or a page starts the app if it is not running (once per
   // request) and opens once it is up.
@@ -611,7 +634,8 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   const waiting = wanted.find((w) => w.req.kind === 'path' || w.req.kind === 'page') ?? null
   useEffect(() => {
     for (const w of wanted) {
-      if (w.req.kind === 'file') (ops.openFile(w.req.chat, w.req.path), opened(w.n))
+      if (w.req.kind === 'live') (showLive(), opened(w.n))
+      else if (w.req.kind === 'file') (ops.openFile(w.req.chat, w.req.path), opened(w.n))
       else if (w.req.kind === 'url') {
         const r = routeTyped(w.req.url, { inApp: false, apps: loadedApps, pages: shownPages })
         if (r) follow(r, null)
@@ -706,15 +730,23 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     }
     if (t.kind === 'file') return { id: t.id, name: fileName(t.file?.path ?? ''), icon: 'file', closable: true }
     if (t.kind === 'new') return { id: t.id, name: 'New tab', icon: 'web', closable: true }
+    if (t.kind === 'live')
+      return { id: t.id, name: LIVE_TAB, icon: 'live', closable: true,
+        ...(chatDriving ? { state: { tone: 'running' as Tone, word: 'Flow is using it', pulse: true } } : {}) }
     return { id: t.id, name: webName(t.title, t.url), icon: 'web', favicon: t.favicon, closable: true }
   })
   const extra = tabs.some((t) => t.kind !== 'app' && t.kind !== 'page')
   const onApp = tab?.kind === 'app'
-  const live = driving && onApp
+  // Flow's browser shows live: in the app's own tab while Flow tests the change, or in its own tab (a chat drives it).
+  const testLive = driving && onApp
+  const onLive = tab?.kind === 'live'
+  const live = testLive || onLive
+  // Whoever drives it now: Flow while it tests or a chat uses it, the person once they take over.
+  const who = liveDriver(testLive || chatDriving, taken)
   const appUp = onApp && readyOf(tab.repo) && Boolean(tab.src)
   // The shown tab has a page of its own (not the app's empty state, not the new tab's suggestions).
   const showPage = !live && tab != null && tab.kind !== 'new' && (onApp ? appUp : Boolean(tab.src))
-  const showStrip = !live && (appTabs.length > 1 || anyReady || extra)
+  const showStrip = !testLive && (appTabs.length > 1 || anyReady || extra)
   const address = live
     ? { path: livePath, outside: null }
     : !tab || tab.kind === 'new'
@@ -728,6 +760,13 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
             ? displayAddress(tab.url, tab.base)
             : { path: fullAddress(tab.url), outside: null }
   const readOnly = live ? !taken : !tab || tab.kind === 'file' || ((tab.kind === 'app' || tab.kind === 'page') && !showPage)
+  // The page a card's chat starts at when it drives the browser: the app's or a stack page's the pane shows (the live
+  // tab keeps the one before it; anything else, the app's first page).
+  const shownUrl = (onApp || tab?.kind === 'page') && showPage ? tab!.url : onLive ? undefined : null
+  useEffect(() => {
+    if (shownUrl !== undefined) setPaneAddress(task, shownUrl)
+  }, [task, shownUrl])
+  useEffect(() => () => setPaneAddress(task, null), [task])
 
   const shotLabel = kind === 'review' ? 'Raise a finding' : 'Screenshot to chat'
   const capture = async () => {
@@ -793,11 +832,13 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
       )}
       {!(tryPane && onApp) && (
       <div className="flex h-9 flex-none items-center gap-1 border-b border-border px-2" data-testid="browser-toolbar">
-        {live && !taken ? (
+        {live && who === 'flow' ? (
           <span className="flex flex-none items-center gap-1.5 px-1.5 text-xs text-text" data-testid="claude-driving">
             <span className="size-1.5 rounded-full bg-running animate-[pulse_2s_ease-in-out_infinite]" />
-            Flow is trying it
+            {testLive ? 'Flow is trying it' : 'Flow is using it'}
           </span>
+        ) : live && who === 'idle' ? (
+          <span className="flex-none px-1.5 text-xs text-muted" data-testid="live-idle">{LIVE_TAB}</span>
         ) : (
           <>
             {live && <span className="flex-none px-1.5 text-xs text-text" data-testid="you-driving">You're in control</span>}
@@ -891,7 +932,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
             onRef={(el) => (el ? views.current.set(t.id, el) : views.current.delete(t.id))} onPatch={(p) => patch(t.id, p)} />
         ))}
         {live ? (
-          <LiveView task={task} taken={taken} onTaken={setTaken} onPath={setLivePath} base={appTab?.base ?? null} />
+          <LiveView task={task} taken={taken} onTaken={setTaken} onPath={setLivePath} base={appTab?.base ?? null} driving={who === 'flow'} />
         ) : onApp && tryPane ? (
           <div className="absolute inset-0 flex [&>[data-testid=try-pane]]:border-l-0"><TryPane task={task} status={status} app={appState} /></div>
         ) : tab?.kind === 'new' ? (
@@ -1093,7 +1134,15 @@ const modifiers = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shi
 const BUTTONS = ['left', 'middle', 'right'] as const
 
 /** Claude's browser, streamed; input reaches it only after Take over. */
-export function LiveView({ task, taken, onTaken, onPath, base }: { task: string; taken: boolean; onTaken: (on: boolean) => void; onPath: (p: string) => void; base: string | null }) {
+export function LiveView({ task, taken, onTaken, onPath, base, driving = true }: {
+  task: string
+  taken: boolean
+  onTaken: (on: boolean) => void
+  onPath: (p: string) => void
+  base: string | null
+  /** Flow is the one driving it now: a ring round the page says so. */
+  driving?: boolean
+}) {
   const [status, setStatus] = useState<LiveStatus>({ state: 'connecting', takenOver: false })
   const [frame, setFrame] = useState<LiveFrame | null>(null)
   const img = useRef<HTMLImageElement>(null)
@@ -1174,7 +1223,7 @@ export function LiveView({ task, taken, onTaken, onPath, base }: { task: string;
       )}
     </div>
     {/* Claude is driving: a ring over the frame, never under it. */}
-    {!taken && <div className="pointer-events-none absolute inset-0 z-10 shadow-[inset_0_0_0_2px_var(--running)]" aria-hidden />}
+    {!taken && driving && <div className="pointer-events-none absolute inset-0 z-10 shadow-[inset_0_0_0_2px_var(--running)]" aria-hidden data-testid="live-ring" />}
     </>
   )
 }

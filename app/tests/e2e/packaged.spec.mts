@@ -36,6 +36,9 @@ test('a packaged app notices its app.asar changing under it', async () => {
   // A copy (an APFS clone, so quick), so the real package is left alone.
   const dir = mkdtempSync(join(tmpdir(), 'flow-app-packaged-'))
   execFileSync('cp', ['-cR', join(exe, '..', '..', '..'), join(dir, 'Flow.app')])
+  // Signed ad hoc: a copy of a release (signed with a Developer ID) is guarded by macOS's App Management once it has
+  // run, so this test could not change its app.asar (EPERM); an updater or the person replacing the app can.
+  execFileSync('codesign', ['--force', '--deep', '--sign', '-', join(dir, 'Flow.app')], { stdio: 'pipe' })
   const app = await electron.launch({ executablePath: join(dir, 'Flow.app', 'Contents', 'MacOS', 'Flow'),
     env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: join(dir, 'user-data'), FLOW_APP_UPDATE_POLL_MS: '150' } as Record<string, string> })
   try {

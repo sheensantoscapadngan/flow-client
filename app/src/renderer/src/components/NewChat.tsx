@@ -2,8 +2,8 @@
 // with the same picker New change uses (the one used last comes first). Build this: what the chat settled as a
 // change's title and notes, editable, and the base branch; Start building makes the card the way New change does.
 import { GitBranch, Hammer, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { chatRepoRequest, MAX_CHAT_REPOS, repoLabel, type ChatBrief, type RepoChat } from '../../../shared/chats'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { chatRepoRequest, MAX_CHAT_REPOS, repoChipLabel, repoLabel, type ChatBrief, type RepoChat } from '../../../shared/chats'
 import { couldnt } from '../../../shared/errors'
 import type { RepoEntry } from '../../../shared/multi'
 import type { Branches, Repo, RepoSearch } from '../../../shared/repos'
@@ -13,6 +13,7 @@ import { useEscape } from '../ui/escape'
 import { Shimmer } from '../ai-elements/shimmer'
 import { Picker, type PickerSection } from './Picker'
 import { RepoList, repoSections, RepoValue } from './RepoList'
+import { ChatBranchPicker, useChatBranches } from './ChatBranch'
 import { mod } from '../os'
 
 /** ⌘↵ anywhere in a dialog runs its action. */
@@ -63,8 +64,9 @@ function useRepoSearch(preselect: boolean) {
   return { repo, setRepo, query, setQuery, search, home, searching, all }
 }
 
-/** One repository picker over useRepoSearch, with a way to take the pick back when it is optional. */
-function RepoField({ s, taken, testid, optional }: { s: ReturnType<typeof useRepoSearch>; taken: Set<string>; testid: string; optional?: boolean }) {
+/** One repository picker over useRepoSearch, with a way to take the pick back when it is optional; `side` goes beside
+ * it (a chat's branch picker). */
+function RepoField({ s, taken, testid, optional, side }: { s: ReturnType<typeof useRepoSearch>; taken: Set<string>; testid: string; optional?: boolean; side?: ReactNode }) {
   const sections = useMemo(() => repoSections(s.search, s.query, s.home, taken), [s.search, s.query, s.home, taken])
   return (
     <div className="flex min-w-0 items-center gap-1.5">
@@ -77,6 +79,7 @@ function RepoField({ s, taken, testid, optional }: { s: ReturnType<typeof useRep
             if (r) s.setRepo(r)
           }} />
       </div>
+      {side}
       {optional && s.repo && (
         <Button variant="ghost" size="sm" className="w-8 flex-none px-0" aria-label="No repository" title="Start without a repository"
           onClick={() => s.setRepo(null)} data-testid={`${testid}-clear`}><X /></Button>
@@ -85,18 +88,28 @@ function RepoField({ s, taken, testid, optional }: { s: ReturnType<typeof useRep
   )
 }
 
-const request = (r: Repo) => chatRepoRequest([r])
+/** The branch a chat reads of `repo`, beside it: nothing until a repository is picked, or where this Flow cannot read
+ * a chosen branch. */
+function RepoBranch({ repo, value, onChange, testid, disabled }: { repo: Repo | null; value: string | null; onChange: (b: string | null) => void; testid: string; disabled?: boolean }) {
+  const list = useChatBranches(repo ? repo.path ?? repo.github : null)
+  if (!repo || list === null) return null
+  return <ChatBranchPicker list={list} value={value} onChange={onChange} testid={testid} disabled={disabled} className="w-[176px] flex-none" />
+}
 
 export function NewChat({ onClose, onStarted }: { onClose: () => void; onStarted: (chat: RepoChat) => void }) {
   // No repository is picked for the person: a chat may start before they know which one it is about (flow#7).
   const s = useRepoSearch(false)
+  // The branch the chat reads of the first repository (null: its checkout as it is); the others keep theirs in `base`.
+  const [branch, setBranch] = useState<string | null>(null)
+  useEffect(() => setBranch(null), [s.repo?.key])
   const [others, setOthers] = useState<RepoEntry[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEscape(onClose)
 
   const taken = useMemo(() => new Set(others.map((e) => e.repo?.key).filter((k): k is string => Boolean(k))), [others])
-  const chosen = [s.repo, ...others.map((e) => e.repo)].filter((r): r is Repo => Boolean(r))
+  const chosen = [s.repo && { ...s.repo, branch }, ...others.map((e) => e.repo && { ...e.repo, branch: e.base })]
+    .filter((r): r is Repo & { branch: string | null } => Boolean(r))
   const clones = chosen.filter((r) => !r.path)
   const ready = !busy
 
@@ -121,8 +134,10 @@ export function NewChat({ onClose, onStarted }: { onClose: () => void; onStarted
         </div>
         <div className="flex min-w-0 flex-col gap-2">
           <div className="text-[12px] font-medium text-text">{others.length ? 'Repositories' : 'Repository'} <span className="font-normal text-muted">optional</span></div>
-          <RepoField s={s} taken={taken} testid="chat-repo" optional />
-          {s.repo && <RepoList entries={others} onChange={setOthers} taken={[s.repo.key]} max={MAX_CHAT_REPOS} bases={false} disabled={busy} />}
+          <RepoField s={s} taken={taken} testid="chat-repo" optional
+            side={<RepoBranch repo={s.repo} value={branch} onChange={setBranch} testid="chat-branch" disabled={busy} />} />
+          {s.repo && <RepoList entries={others} onChange={setOthers} taken={[s.repo.key]} max={MAX_CHAT_REPOS} bases={false} disabled={busy}
+            side={(e, set, n) => <RepoBranch repo={e.repo} value={e.base} onChange={(b) => set({ ...e, base: b })} testid={`chat-branch-${n}`} disabled={busy} />} />}
         </div>
         {clones.length > 0 && (
           <p className="-my-1 m-0 text-[12px] text-muted" data-testid="chat-clones">Flow clones {clones.map((r) => r.github ?? r.name).join(' and ')} first.</p>
@@ -140,6 +155,8 @@ export function NewChat({ onClose, onStarted }: { onClose: () => void; onStarted
 /** Add a repository to a chat that has fewer than three: Flow reads its code from the next answer on (flow#7). */
 export function AddChatRepo({ chat, onClose, onAdded }: { chat: RepoChat; onClose: () => void; onAdded: (chat: RepoChat) => void }) {
   const s = useRepoSearch(!chat.repos.length)
+  const [branch, setBranch] = useState<string | null>(null)
+  useEffect(() => setBranch(null), [s.repo?.key])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEscape(onClose)
@@ -148,7 +165,7 @@ export function AddChatRepo({ chat, onClose, onAdded }: { chat: RepoChat; onClos
     if (!s.repo || busy) return
     setBusy(true)
     setError(null)
-    const r = await flow().repoChats.addRepos(chat.id, request(s.repo))
+    const r = await flow().repoChats.addRepos(chat.id, chatRepoRequest([{ ...s.repo, branch }]))
     setBusy(false)
     if (!r.ok || !r.value) return setError(couldnt('add the repository', r.error))
     onAdded(r.value)
@@ -160,9 +177,10 @@ export function AddChatRepo({ chat, onClose, onAdded }: { chat: RepoChat; onClos
         className="flex w-[520px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-visible rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
         <div className="flex flex-col gap-1">
           <h1 className="m-0 text-[15px] font-semibold">Add a repository</h1>
-          <p className="m-0 text-[12px] text-muted">Flow reads its code as it is checked out from its next answer on, and changes nothing.</p>
+          <p className="m-0 text-[12px] text-muted">Flow reads its code from its next answer on, and changes nothing.</p>
         </div>
-        <RepoField s={s} taken={taken} testid="chat-add-repo-pick" />
+        <RepoField s={s} taken={taken} testid="chat-add-repo-pick"
+          side={<RepoBranch repo={s.repo} value={branch} onChange={setBranch} testid="chat-add-branch" disabled={busy} />} />
         {s.repo && !s.repo.path && <p className="-my-1 m-0 text-[12px] text-muted">Flow clones {s.repo.github ?? s.repo.name} first.</p>}
         {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
         <div className="flex justify-end gap-2">
@@ -215,25 +233,32 @@ export function BuildSheet({ chat, brief, onClose, onStart }: {
   const first = chat.repos[0]
   const ref = first ? first.github ?? first.repo ?? '' : pick.repo ? pick.repo.github ?? pick.repo.path ?? '' : ''
   const [branches, setBranches] = useState<Branches | null>(null)
-  const [base, setBase] = useState<string | null>(null)
+  // A chat that read a branch of its first repository builds on it: that branch is the base, the default one pick away.
+  const read = first?.branch ?? null
+  const [base, setBase] = useState<string | null>(read)
   const [branchQuery, setBranchQuery] = useState('')
   const [adding, setAdding] = useState(false)
   useEffect(() => {
     setBranches(null)
-    setBase(null)
+    setBase(read)
     if (!ref) return
     let live = true
     void flow().branches(ref).then((r) => live && setBranches(r.ok && r.value ? r.value : { default: null, branches: [] }))
     return () => {
       live = false
     }
-  }, [ref])
+  }, [ref, read])
   const baseName = base ?? branches?.default ?? null
   const branchSections = useMemo<PickerSection[]>(() => {
     const q = branchQuery.trim().toLowerCase()
-    const list = (branches?.branches ?? []).filter((b) => !q || b.toLowerCase().includes(q)).slice(0, 200)
-    return [{ title: 'Branches', items: list.map((b) => ({ key: b, icon: <GitBranch />, label: b, trail: b === branches?.default ? 'default' : undefined })) }]
-  }, [branches, branchQuery])
+    // The branch the chat read is offered even when GitHub's list lacks it (a branch on this Mac only).
+    const all = read && branches && !branches.branches.includes(read) ? [read, ...branches.branches] : branches?.branches ?? []
+    const list = all.filter((b) => !q || b.toLowerCase().includes(q)).slice(0, 200)
+    return [{ title: 'Branches', items: list.map((b) => ({ key: b, icon: <GitBranch />, label: b,
+      trail: b === branches?.default ? 'default' : b === read ? 'this chat read it' : undefined })) }]
+  }, [branches, branchQuery, read])
+  // The other repositories start from the branch the chat read of each, if any (the engine does it).
+  const othersRead = chat.repos.slice(1).filter((r) => r.branch)
 
   const ready = !drafting && Boolean(title.trim()) && (!needsRepo || Boolean(pick.repo)) && !adding
   const start = async () => {
@@ -247,7 +272,7 @@ export function BuildSheet({ chat, brief, onClose, onStart }: {
     onStart({ title: title.trim(), notes: notes.trim(), ...(base && base !== branches?.default ? { base } : {}) })
   }
   useCmdEnter(() => void start())
-  const where = chat.repos.map(repoLabel).join(', ')
+  const where = chat.repos.map(repoChipLabel).join(', ')
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -291,6 +316,14 @@ export function BuildSheet({ chat, brief, onClose, onStart }: {
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button variant="default" disabled={!ready} loading={adding} onClick={() => void start()} kbd="⌘↵" data-testid="build-start"><Hammer />Start building</Button>
         </div>
+        {(read || othersRead.length > 0) && (
+          <p className="-mt-2 m-0 text-[12px] text-muted" data-testid="build-base-note">
+            {read && (baseName === read
+              ? `This chat read ${read}, so the change starts from it and its pull request goes into it. Pick ${branches?.default ?? 'the default branch'} to start from the default branch instead.`
+              : `This chat read ${read}; the change starts from ${baseName ?? 'the default branch'} instead.`)}
+            {othersRead.map((r) => ` ${repoLabel(r)} starts from ${r.branch}, the branch this chat read of it.`).join('')}
+          </p>
+        )}
         {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
       </div>
     </div>

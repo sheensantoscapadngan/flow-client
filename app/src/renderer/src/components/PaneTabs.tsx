@@ -2,7 +2,7 @@
 // a tab's webview, the address field, and what a card's pane (BrowserPane.tsx) and a repository chat's (ChatPane.tsx)
 // share. The decisions (what a typed address opens, what "+" offers, the mail count) are shared/pane-model.ts's.
 import {
-  AppWindow, Check, Copy, ExternalLink, FileText, FolderGit2, Globe, Mail, MoreHorizontal, Plus, SquareTerminal, Wrench, X
+  AppWindow, Check, Copy, ExternalLink, FileText, FolderGit2, Globe, Mail, MoreHorizontal, MousePointer2, Plus, SquareTerminal, Wrench, X
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { fitPath } from '../../../shared/browser'
@@ -33,10 +33,10 @@ export type WebviewEl = HTMLElement & {
 }
 
 /** One tab of a pane. The app's and the pages' tabs are the pane's own and always there while the stack runs; the
- * rest open and close. */
+ * rest open and close. `live` is Flow's browser, streamed, while a card's chat drives it (no webview of its own). */
 export interface Tab {
   id: number
-  kind: 'app' | 'page' | 'file' | 'web' | 'new'
+  kind: 'app' | 'page' | 'file' | 'web' | 'new' | 'live'
   /** app: the repository's (undefined: the card's one app). */
   repo?: string
   /** page: its StackPage id. */
@@ -71,6 +71,7 @@ export function makeTab(kind: Tab['kind'], patch: Partial<Tab> = {}): Tab {
 /** A tab's key, so asking for the same thing again switches to it. */
 export function tabKey(t: Tab): string | null {
   if (t.kind === 'app') return `app:${t.repo ?? ''}`
+  if (t.kind === 'live') return targetKey({ kind: 'live' })
   if (t.kind === 'page') return `page:${t.page}`
   if (t.kind === 'file' && t.file) return targetKey({ kind: 'file', ...t.file })
   if (t.kind === 'web' && !t.base && t.url) return targetKey({ kind: 'url', url: t.url })
@@ -241,7 +242,7 @@ export interface StripTab {
   terminal?: boolean
 }
 
-const ICONS: Record<TabIcon, typeof AppWindow> = { app: AppWindow, mail: Mail, tool: Wrench, file: FileText, web: Globe }
+const ICONS: Record<TabIcon, typeof AppWindow> = { app: AppWindow, mail: Mail, tool: Wrench, file: FileText, web: Globe, live: MousePointer2 }
 
 export function TabGlyph({ icon, favicon, repo, terminal, onBroken }: { icon: TabIcon; favicon?: string | null; repo?: boolean; terminal?: boolean; onBroken?: () => void }) {
   if (favicon) return <img src={favicon} alt="" className="size-3.5 flex-none" onError={onBroken} />

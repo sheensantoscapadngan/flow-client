@@ -3,7 +3,7 @@
 // card. Turns stream the way the stand-in agent streams: a look at the code, then the answer word by word. A repo
 // chat proposes what to build once the talk lands on something ("let's build it", or by its third turn), and Build
 // this makes the card through New change's own stand-in (fixtures.ts createCard).
-import type { CardChat, ChatBrief, ChatRepo, RepoChat } from '../shared/chats'
+import type { CardChat, ChatBranches, ChatBrief, ChatRepo, ChatRepoRequest, RepoChat } from '../shared/chats'
 import { NEW_CHAT_TITLE, titleFrom } from '../shared/chats'
 import type { StreamLine } from '../shared/types'
 
@@ -12,8 +12,33 @@ const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOSt
 const now = () => new Date().toISOString()
 
 /** The fixture repository: acme/app, checked out at /fixture/repo (fixtures.ts repos()). */
-const APP: ChatRepo = { name: 'app', repo: '/fixture/repo', github: 'acme/app' }
-const API: ChatRepo = { name: 'api', repo: null, github: 'acme/api' }
+const APP: ChatRepo = { name: 'app', repo: '/fixture/repo', github: 'acme/app', branch: null }
+const API: ChatRepo = { name: 'api', repo: null, github: 'acme/api', branch: null }
+
+/** FLOW_APP_DEMO_OLD_CHATS=1: the demo's engine is one from before chats read a chosen branch (no `branch` on a
+ * chat's repositories, no GET /api/chats/branches), so the app offers no branch. */
+const oldChats = () => process.env.FLOW_APP_DEMO_OLD_CHATS === '1'
+
+/** A repository as the demo's engine keeps it on a chat, from the app's request: /fixture/repo is acme/app. */
+export function demoChatRepo(r: ChatRepoRequest): ChatRepo {
+  const branch = r.branch ?? null
+  return 'repo' in r
+    ? { name: r.repo.split('/').pop() || r.repo, repo: r.repo, github: r.repo === '/fixture/repo' ? 'acme/app' : null, branch }
+    : { name: r.github.split('/').pop() || r.github, repo: null, github: r.github, branch }
+}
+
+/** The branches a demo chat can read, as GET /api/chats/branches lists them: the default first, then the newest;
+ * the checkout /fixture/repo is on main. */
+export function demoChatBranches(repo: string): ChatBranches | null {
+  if (oldChats()) return null
+  const app = repo === '/fixture/repo' || repo === 'acme/app'
+  const b = (name: string, minutes: number, local: boolean, remote: boolean) => ({ name, at: ago(minutes), local, remote })
+  return app
+    ? { default: 'main', current: repo === '/fixture/repo' ? 'main' : null, error: null, branches: [
+        b('main', 50, true, true), b('feature/refunds', 95, false, true), b('release/2.4', 60 * 20, false, true),
+        b('feature/invoice-pdf', 60 * 30, true, true), b('spike/totals', 60 * 24 * 3, true, false), b('release/2.3', 60 * 24 * 12, false, true)] }
+    : { default: 'main', current: null, error: null, branches: [b('main', 30, false, true), b('feature/refunds', 60 * 3, false, true), b('release/1.8', 60 * 24 * 6, false, true)] }
+}
 
 let msg = 0
 
@@ -64,7 +89,7 @@ function madeFiles(question: string, at: string, made: Made[], answer: string): 
   ]
 }
 
-interface RepoChatRec extends RepoChat {
+interface RepoChatRec extends Omit<RepoChat, 'branches'> {
   lines: StreamLine[]
   /** Proposals Not yet set aside: the next turn may propose again. */
   dismissed: number
@@ -251,6 +276,18 @@ export class DemoChats {
     return publicChat(c)
   }
 
+  /** Which branch the chat reads of one of its repositories from its next turn on; null: its checkout as it is. */
+  repoSetBranch(id: string, key: string, branch: string | null): RepoChat {
+    const c = this.repo(id)
+    const r = c.repos.find((x) => x.repo === key || x.github === key)
+    if (!r) throw new Error(`${key} is not one of this chat's repositories`)
+    if (branch && !demoChatBranches(r.github ?? r.repo ?? '')?.branches.some((b) => b.name === branch) && !/^(feature|fix|release)\//.test(branch)) {
+      throw new Error(`${r.github ?? r.name} has no branch ${branch}, on this machine or on its origin`)
+    }
+    r.branch = branch
+    return publicChat(c)
+  }
+
   dismiss(id: string): RepoChat {
     const c = this.repo(id)
     c.proposal = null
@@ -275,7 +312,8 @@ export class DemoChats {
     keep({ type: 'flow', event: 'turn_start', at: now(), text: message })
     try {
       const first = c.repos[0]
-      const reply = streamText(`${repoAnswer(message, c.turns)} (Demo data: the stand-in answers every chat this way.)`,
+      const reading = c.repos.filter((r) => r.branch).map((r) => `${r.branch} of ${r.github ?? r.name}`)
+      const reply = streamText(`${reading.length ? `Reading ${reading.join(' and ')}: ` : ''}${repoAnswer(message, c.turns)} (Demo data: the stand-in answers every chat this way.)`,
         `${first?.github ?? first?.name ?? 'app'}/src/routes.ts`)
       for (const l of reply) {
         if (stopped()) {
@@ -326,7 +364,8 @@ const pdfNotes = [
 
 function publicChat(c: RepoChatRec): RepoChat {
   const { lines: _lines, dismissed: _dismissed, ...rest } = c
-  return { ...rest, repos: [...rest.repos], cards: [...rest.cards] }
+  const old = oldChats()
+  return { ...rest, repos: rest.repos.map((r) => ({ ...r, branch: old ? null : r.branch })), cards: [...rest.cards], branches: !old && rest.repos.length > 0 }
 }
 
 /** The brief from what the person said: the first message as the title, every message as what was asked. */
@@ -338,6 +377,7 @@ function briefOf(c: RepoChatRec): ChatBrief {
   return {
     title: t,
     notes: [`${t}.`, '', 'From the chat:', ...said.map((s) => `- ${s.split('\n')[0]}`), '',
+      ...c.repos.filter((r) => r.branch).map((r) => `Builds on ${r.branch}, the branch this chat read${c.repos.length > 1 ? ` of ${r.github ?? r.name}` : ''}.`),
       c.repos.length ? `Leave alone: anything outside ${c.repos.map((r) => r.github ?? r.name).join(' and ')}.` : 'Leave alone: anything the chat did not ask for.'].join('\n')
   }
 }

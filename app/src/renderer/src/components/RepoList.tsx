@@ -48,15 +48,17 @@ export function RepoValue({ repo, testid = 'repo-value' }: { repo: Repo; testid?
  * The rows after the card's own repository, and "Add another repository". `taken` are the keys already chosen
  * elsewhere (the card's own repository), so no repository is picked twice.
  */
-export function RepoList({ entries, onChange, taken, disabled, max = MAX_REPOS, bases = true }: {
+export function RepoList({ entries, onChange, taken, disabled, max = MAX_REPOS, bases = true, side }: {
   entries: RepoEntry[]
   onChange: (entries: RepoEntry[]) => void
   taken: string[]
   disabled?: boolean
   /** How many repositories in all, the first row's included (a chat takes three). */
   max?: number
-  /** Each row picks its base branch (a change); a chat reads each repository as it is checked out, so it has none. */
+  /** Each row picks its base branch (a change); a chat has none, and picks the branch it reads with `side`. */
   bases?: boolean
+  /** Beside each row's repository, in place of the base branch: a chat's branch picker (`n` is the row's number). */
+  side?: (entry: RepoEntry, onChange: (e: RepoEntry) => void, n: number) => ReactNode
 }) {
   const set = (i: number, e: RepoEntry | null) => onChange(e ? entries.map((x, j) => (j === i ? e : x)) : entries.filter((_, j) => j !== i))
   const keys = (except: number) => new Set([...taken, ...entries.filter((_, j) => j !== except).map((x) => x.repo?.key).filter((k): k is string => Boolean(k))])
@@ -64,7 +66,8 @@ export function RepoList({ entries, onChange, taken, disabled, max = MAX_REPOS, 
   return (
     <div className="flex flex-col gap-2" data-testid="repo-rows">
       {entries.map((e, i) => (
-        <RepoRow key={i} n={i + 2} entry={e} taken={keys(i)} disabled={disabled} bases={bases} onChange={(x) => set(i, x)} onRemove={() => set(i, null)} />
+        <RepoRow key={i} n={i + 2} entry={e} taken={keys(i)} disabled={disabled} bases={bases} onChange={(x) => set(i, x)} onRemove={() => set(i, null)}
+          side={side && side(e, (x) => set(i, x), i + 2)} />
       ))}
       {room && (
         <div>
@@ -80,9 +83,10 @@ export function RepoList({ entries, onChange, taken, disabled, max = MAX_REPOS, 
 }
 
 /** One more repository: the same picker and base branch as the card's own, and a way to take it out again. */
-function RepoRow({ n, entry, onChange, onRemove, taken, disabled, bases }: {
+function RepoRow({ n, entry, onChange, onRemove, taken, disabled, bases, side }: {
   n: number
   bases: boolean
+  side?: ReactNode
   entry: RepoEntry
   onChange: (e: RepoEntry) => void
   onRemove: () => void
@@ -151,6 +155,7 @@ function RepoRow({ n, entry, onChange, onRemove, taken, disabled, bases }: {
         value={base && <><GitBranch className="size-3.5 flex-none text-muted" /><span className="truncate" data-testid="extra-base-value">{base}</span></>}
         query={branchQuery} onQuery={setBranchQuery} sections={branchSections} onPick={(b) => onChange({ ...entry, base: b })}
         loading={!branches && Boolean(entry.repo)} empty="No branches match" />}
+      {side}
       <Button variant="ghost" size="sm" className="size-8 flex-none p-0 text-muted hover:text-text" aria-label={`Remove repository ${n}`} title="Remove"
         onClick={onRemove} disabled={disabled} data-testid="remove-repo">
         <X className="size-3.5" aria-hidden />

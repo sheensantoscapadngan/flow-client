@@ -7,6 +7,7 @@ import-time state of its own.
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import socket
@@ -184,6 +185,18 @@ def agent_tool_status(config):
     return out
 
 
+def check_python(report, ctx, meta):
+    """The Python running flow, which is the one that matters (the app picks one new enough, app/src/main/python.ts),
+    with its version. bin/flow refuses an older one before it gets here; this says the same if it ever does not."""
+    need = tuple(ctx.get("min_python") or (3, 8))
+    here = "Python %s" % platform.python_version()
+    if sys.version_info[:2] >= need:
+        report.ok("tools", "%s runs flow (%s)" % (here, sys.executable), **meta)
+    else:
+        report.fail("tools", "%s runs flow, and flow needs Python %d.%d or newer" % ((here,) + need),
+                    "Install Python %d.%d or newer, or put one first on PATH as python3." % need, **meta)
+
+
 def check_tools(report, ctx):
     used = flowrunners.used_tools(ctx.get("config") or {})
     required = [("git", "the version control flow is built on")] + [
@@ -195,7 +208,9 @@ def check_tools(report, ctx):
                 ("ffmpeg", "cutting the pauses out of `flow test` videos")]
     for name, why in required:
         meta = {"id": "tool.%s" % name, "required": True, "action": setup_action(ctx, TOOL_STEPS[name])}
-        if shutil.which(name):
+        if name == "python3":
+            check_python(report, ctx, meta)
+        elif shutil.which(name):
             report.ok("tools", "%s found" % name, **meta)
         else:
             report.fail("tools", "%s is not installed (%s)" % (name, why), **meta)
@@ -756,7 +771,10 @@ def bundled(root):
 # test's own chat (the thread step:<id>) and keeping its setup for the repository (.../scenarios/<id>/remember). 14:
 # deleting a card (GET and POST /api/tasks/<task>/delete). 15: read marks by meaning (/api/tasks/<task>/read/meaning),
 # and a follow-up round's own findings decided like any other (/api/tasks/<task>/decisions takes their `round<n>:` keys).
-API_LEVEL = 15
+# 16: how Flow tests on a machine (GET and POST /api/machine/testing {auto_setup}, whether it sets up a blocked test by
+# itself); with it, a card chat's turn (/api/tasks/<task>/chats/<id>/turn, and the main chat's) takes `at`, the page the
+# pane shows, for a chat that drives the browser, which an older flow ignores.
+API_LEVEL = 16
 
 
 def version(root):

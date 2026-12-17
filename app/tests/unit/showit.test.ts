@@ -102,4 +102,17 @@ describe('what a test saw', () => {
     expect(seenWords('the error under the field; no /api/ request', 'holds').raw).toBeNull()
     expect(seenWords('', 'holds')).toEqual({ plain: null, raw: null })
   })
+
+  it('leads with what the test pass said in plain words, and keeps its shorthand under Details', () => {
+    const terse = '2 fetches over six runner ticks, next run now+1h; all pass'
+    const plain = 'The sync fetched new orders twice in six runs and set its next run for an hour later.'
+    expect(seenWords(terse, 'holds', null, plain)).toEqual({ plain, raw: terse })
+    expect(seenWords(plain, 'holds', null, plain)).toEqual({ plain, raw: null })
+    // Without plain words of its own, its named checks say it, when they read as words.
+    expect(seenWords(terse, 'holds', [{ what: 'the sync fetches new orders on each run', result: 'pass' }, { what: 'retried within min(10s, interval)', result: 'pass' }]))
+      .toEqual({ plain: 'Held: the sync fetches new orders on each run.', raw: terse })
+    // Shorthand with nothing plainer is still what the test saw: shown as it is.
+    expect(seenWords(terse, 'holds')).toEqual({ plain: terse, raw: null })
+    expect(seenWords('the list loads in 2.4 s', 'holds')).toEqual({ plain: 'the list loads in 2.4 s', raw: null })
+  })
 })

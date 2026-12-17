@@ -693,7 +693,8 @@ export { MediaViewer as Zoom, VideoTile, posterOf, type Zoomed } from '../Media'
 /** `soon`: Flow tests its behaviour again by itself, so out of date is quiet here, not amber (design.md section 30).
  * `printed`: one of the project's own checks, opened from their line: what it printed is the point, shown as is.
  * Shown in a Behaviour row (behaviour/Layers.tsx), it says its result even when it holds (`result`), with what it
- * checked under what it saw (`below`); there the row's own Ask is the one, so it has none (no AskCtx). */
+ * checked under what it saw (`below`); there the row's own Ask is the one, so it has none (no AskCtx), and it is no
+ * ask row either: a highlight in it opens the thread of the behaviour it sits in (InlineAsk), as any passage would. */
 export function ProofItem({ task, e, onZoom, soon = false, printed, result = false, below }: { task: string; e: RecEvidence; onZoom: (z: Zoomed) => void; soon?: boolean; printed?: boolean; result?: boolean; below?: ReactNode }) {
   const images = e.media.filter((m) => m.kind === 'image')
   const video = e.media.find((m) => m.kind === 'video')
@@ -706,7 +707,7 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
   const failed = !printed && e.kind === 'scenario' && e.result === 'fails' && e.fresh
   return (
     <div className="group/ask flex min-w-0 gap-2.5 px-4 py-2.5 outline-none transition-colors duration-150 focus-visible:bg-hover data-[focused=true]:bg-hover" data-testid="evidence-item" data-kind={e.kind} data-fresh={e.fresh}
-      tabIndex={0} data-ask-row={e.id} data-entity={e.id}>
+      tabIndex={0} data-ask-row={ask ? e.id : undefined} data-entity={e.id}>
       <span className={cn('mt-0.5 flex size-4 flex-none items-center justify-center text-muted [&_svg]:size-3.5', e.result === 'fails' && 'text-failed')} title={KIND_LABEL[e.kind]} aria-label={KIND_LABEL[e.kind]}>{KIND_ICON[e.kind]}</span>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[13px]">

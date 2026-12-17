@@ -290,11 +290,222 @@ def cli_test():
           "the go ahead is refused before anything runs: their code is not run, nor anything set up for it")
 
 
+CLIENT_NOTE = ("Flow has no client that checks the server's signed replies, so it couldn't poll /orders/42 for the "
+               "new status. Poll /orders/42 with a client that checks the signature and confirm it says shipped.")
+
+
+def auto_unit_test():
+    print("== unblock by itself: what Flow sets up alone, what waits for the person, once per pass, and the setting")
+    check(fu.buildable({"note": CLIENT_NOTE, "buildable": True}) and fu.buildable({"note": CLIENT_NOTE})
+          and fu.buildable({"note": "The app's own device list needs a stand-in", "buildable": True}),
+          "a client, script or stand-in Flow lacks is something it can build, whatever words the note uses")
+    check(not fu.buildable({"note": "This needs a code from your phone."})
+          and not fu.buildable({"note": "Sign in with the security key only you have."})
+          and not fu.buildable({"note": "Only you can judge whether the chart looks right."})
+          and not fu.buildable({"note": CLIENT_NOTE, "buildable": False})
+          and not fu.buildable({"note": CLIENT_NOTE, "by": "you"}),
+          "a phone code, a key, a judgement, or what the pass says only the person can do, is never Flow's to set up")
+    check(fu.auto_go({"feasible": "yes", "needs": []})
+          and not fu.auto_go({"feasible": "yes", "needs": ["a test key for the shop provider"]})
+          and not fu.auto_go({"feasible": "partly", "needs": []}) and not fu.auto_go({"feasible": "no", "needs": []})
+          and not fu.auto_go(None),
+          "Flow goes ahead by itself only on a plan it can do here that needs nothing from the person")
+    check(fu.waits_why({"feasible": "yes", "needs": ["A test key"]}) == "it needs a test key from you"
+          and fu.waits_why({"feasible": "no", "needs": []}) == "Flow can't set it up here",
+          "a plan that waits says why in a line")
+    d = os.path.join(rt.TMP, "unblock-auto-unit")
+    os.makedirs(d)
+    waiting = [{"id": "T1", "result": "needs-you", "note": CLIENT_NOTE},
+               {"id": "T2", "result": "needs-you", "note": "This needs a code from your phone."},
+               {"id": "T3", "result": "pass"}, {"id": "X1", "result": "needs-you", "note": CLIENT_NOTE},
+               {"id": "../x", "result": "needs-you", "note": CLIENT_NOTE}]
+    check(fu.candidates(waiting, d, "2026-12-17T10:00:00", fs.your_step) == ["T1", "X1"],
+          "after a pass, Flow tries the waiting tests whose blocker it can build, and only those")
+    fu.write_auto(d, "T1", state="done", **{"pass": "2026-12-17T10:00:00"})
+    check(fu.candidates(waiting, d, "2026-12-17T10:00:00", fs.your_step) == ["X1"]
+          and fu.candidates(waiting, d, "2026-12-17T11:00:00", fs.your_step) == ["T1", "X1"],
+          "one attempt per test per pass: a rerun in the same pass does not try again, the next pass may")
+    many = [{"id": "T%d" % i, "result": "needs-you", "note": CLIENT_NOTE} for i in range(10, 20)]
+    check(len(fu.candidates(many, d, "p", fs.your_step)) == fu.AUTO_MOST, "and at most a few tests per pass")
+    fu.write_auto(d, "T4", state="queued", driver=999999, **{"pass": "p"})
+    fu.write_auto(d, "T5", state="planning", **{"pass": "p"})
+    fu.write_auto(d, "T6", state="setting-up", summary="a  stand-in   server", went_ahead="x", **{"pass": "p"})
+    check(fu.auto_view(d, "T4", "p", False) is None and fu.auto_view(d, "T5", "p", False)["state"] == "failed"
+          and fu.auto_view(d, "T5", "p", False)["why"] == "it stopped before it finished"
+          and fu.auto_view(d, "T6", "p", True) == {"state": "setting-up", "summary": "a stand-in server", "why": None,
+                                                   "went_ahead": True, "at": fu.read_auto(d, "T6")["at"]}
+          and fu.auto_view(d, "T6", "another pass", True) is None,
+          "status shows an attempt of this pass as it stands; one whose process is gone stopped before it finished")
+    step = {"code": "test_needs_you", "scenarios": ["T1", "T2"]}
+    other = {"code": "fixes_pending"}
+
+    def board(a, b, stops=None):
+        st = {"needs_you": stops or [step], "test": {"scenarios": [
+            {"id": "T1", "self_setup": a and {"state": a}}, {"id": "T2", "self_setup": b and {"state": b}}]}}
+        return fu.setting_up(st), [n["code"] for n in fu.board_stops(st)]
+    check(board("setting-up", "queued") == (["T1", "T2"], [])
+          and board("testing", None) == (["T1"], ["test_needs_you"])
+          and board("done", "stopped") == ([], ["test_needs_you"])
+          and board("planning", "planning", [step, other]) == (["T1", "T2"], ["fixes_pending"]),
+          "the board leaves out a step stop only while Flow is setting up every test it lists, never another stop")
+    conf = os.path.join(rt.TMP, "unblock-auto-conf")
+    os.makedirs(conf)
+    open(os.path.join(conf, "machine.json"), "w").write('{"browser": "chrome-extension"}\n')
+    check(fu.set_setting(conf, False) == {"auto_setup": False}
+          and json.load(open(os.path.join(conf, "machine.json"))) == {"browser": "chrome-extension", "auto_setup": False},
+          "the setting is kept in this machine's settings beside the others")
+    open(os.path.join(conf, "machine.json"), "w").write("{broken")
+    try:
+        fu.set_setting(conf, True)
+        broken = None
+    except fu.UnblockError as e:
+        broken = str(e)
+    check(broken and open(os.path.join(conf, "machine.json")).read() == "{broken",
+          "a settings file that isn't JSON is never overwritten")
+    api = flowapi.Api([sys.executable, rt.FLOW], rt.TMP, "t", "test", config_dir=conf,
+                      settings=lambda: {"auto_setup": False})
+    open(os.path.join(conf, "machine.json"), "w").write("{}\n")
+    check(api.route("GET", "/api/machine/testing", {}, None) == (200, {"auto_setup": False})
+          and api.route("POST", "/api/machine/testing", {}, {"auto_setup": True}) == (200, {"auto_setup": True})
+          and json.load(open(os.path.join(conf, "machine.json"))) == {"auto_setup": True},
+          "the app reads and changes it (GET/POST /api/machine/testing)")
+    try:
+        api.route("POST", "/api/machine/testing", {}, {"auto_setup": "yes"})
+        code = 200
+    except flowapi.ApiError as x:
+        code = x.code
+    check(code == 400, "and only as true or false")
+
+
+def wait_auto(task, sid, most=60):
+    """The attempt once it is no longer working (lib/flowunblock.py WORKING), waiting for the background run."""
+    import time
+    for _ in range(most * 10):
+        rec = fu.read_auto(task, sid)
+        if rec and rec.get("state") not in fu.WORKING:
+            return rec
+        time.sleep(0.1)
+    return fu.read_auto(task, sid)
+
+
+def transcript(task, key="step_T2"):
+    info = json.load(open(os.path.join(task, "threads", "%s.json" % key)))
+    return [json.loads(l) for l in open(os.path.join(task, "conversations", "thread-%s.jsonl" % info["session_id"]))]
+
+
+def auto_cli_test():
+    print("== unblock by itself: after a pass, Flow plans, goes ahead alone when it needs nothing, and tests again")
+    fu.set_setting(rt.CONFIG, True)
+    fields = json.dumps({"proves": ["A1"], "buildable": True})
+    try:
+        e = rt.Env("unblock-auto")
+        rt.new_card(e, "TEST-82")
+        e.run("approve")
+        task = os.path.join(e.work, "TEST-82")
+        before = e.n("test")
+        e.run("test", env={"FAKE_T2": "needs-you", "FAKE_T2_NOTE": CLIENT_NOTE, "FAKE_T2_FIELDS": fields})
+        rec = wait_auto(task, "T2")
+        check(rec and rec["state"] == "done" and rec["went_ahead"] and rec["pass"]
+              and rec["summary"] == "payments-worker runs beside the app",
+              "a test whose blocker Flow can build is set up by Flow itself, with no go ahead, and kept as done")
+        auto = open(os.path.join(e.count, "auto-plan-prompt")).read()
+        go = json.loads(open(os.path.join(e.count, "thread-turn-prompts")).read().splitlines()[-1])["prompt"]
+        env = json.load(open(os.path.join(e.count, "setup-turn-env")))
+        check(auto.startswith("Step thread:") and "Do not set anything up yet" in auto and "needs is empty" in auto
+              and "another client or library" in auto,
+              "it plans first, as a person's click would, told that it goes ahead only on a plan that needs nothing")
+        check("Flow is going ahead by itself" in go and "--label flow.unblock=TEST-82" in go
+              and "never write the profile's" in go and "Nobody said go ahead" in go
+              and env == {"FLOW_UNBLOCK": fu.prefix("TEST-82"), "FLOW_EDIT_ONLY": fu.folder(task, "T2").as_posix(),
+                          "FLOW_TASK_DIR": task},
+              "going ahead by itself keeps every limit of a go ahead: this card only, named and labelled for cleanup")
+        lines = transcript(task)
+        states = [(x.get("state"), x.get("auto")) for x in lines if x.get("event") == "step_setup"]
+        starts = [x.get("text") for x in lines if x.get("event") == "turn_start"]
+        check(states[:4] == [("planning", True), ("going-ahead", True), ("setting-up", True), ("testing", True)]
+              and states[-1] == ("tested", True) and all(not t for t in starts),
+              "the test's chat shows each step as Flow's own, never as words the person said")
+        check(e.n("test") == before + 2 and open(os.path.join(e.count, "test-only")).read() == "T2"
+              and len([x for x in os.listdir(os.path.join(task, "logs")) if x.startswith("set-up-blocked")]) == 1
+              and e.n("thread-turn") == 2,
+              "it tests that one test again, and its rerun, still blocked, starts no second attempt")
+        sc = next(s for s in e.json("status", "--json")["test"]["scenarios"] if s["id"] == "T2")
+        check(sc.get("buildable") is True and sc.get("self_setup", {}).get("state") == "done"
+              and sc["self_setup"]["went_ahead"] and sc["self_setup"]["summary"] == "payments-worker runs beside the app",
+              "status says Flow set it up by itself, and what it built")
+
+        print("== unblock by itself: a plan that needs the person waits for their go ahead; status never starts one")
+        e = rt.Env("unblock-auto-wait")
+        rt.new_card(e, "TEST-83")
+        e.run("approve")
+        task = os.path.join(e.work, "TEST-83")
+        e.run("test", env={"FAKE_T2": "needs-you", "FAKE_T2_NOTE": CLIENT_NOTE, "FAKE_T2_FIELDS": fields,
+                           "FAKE_PLAN": json.dumps({"needs": ["a test key for the shop provider"]})})
+        rec = wait_auto(task, "T2")
+        last = [x for x in transcript(task, "step_T2") if x.get("event") == "result"][-1]["step"]
+        check(rec["state"] == "waiting" and rec["why"] == "it needs a test key for the shop provider from you"
+              and not os.path.exists(os.path.join(e.count, "setup-turn-env")) and not fs.unblocked(task).get("T2")
+              and last["phase"] == "planned" and last["auto"] and last["waiting"],
+              "nothing is set up: the plan waits for the person's go ahead, as before")
+        sc = next(s for s in e.json("status", "--json")["test"]["scenarios"] if s["id"] == "T2")
+        check(sc["self_setup"]["state"] == "waiting" and sc.get("your_step"), "and the step is still theirs")
+        out = e.run("thread", "step:T2", "--turn", "--message", "Go ahead.", env={"FAKE_T2": "pass"}).stdout
+        check(notes(out)[-1][0] == "tested" and result(out).get("result") == "pass" and not result(out).get("auto"),
+              "their go ahead sets it up, as before")
+
+        e = rt.Env("unblock-auto-person")
+        rt.new_card(e, "TEST-84")
+        e.run("approve")
+        task = os.path.join(e.work, "TEST-84")
+        e.run("test", env={"FAKE_T2": "needs-you", "FAKE_T2_NOTE": "This needs a code from your phone.",
+                           "FAKE_T2_FIELDS": json.dumps({"proves": ["A1"]})})
+        threads = e.n("thread-turn")
+        for _ in range(3):
+            e.json("status", "--json")
+        check(not os.path.exists(fu.folder(task, "T2") / fu.AUTO) and e.n("thread-turn") == threads
+              and waiting(e) and waiting(e)[0]["scenarios"] == ["T2"],
+              "a step only the person can do is theirs at once, and a status read starts nothing")
+
+        print("== unblock by itself: the person can stop it, and the setting turns it off")
+        e = rt.Env("unblock-auto-stop")
+        rt.new_card(e, "TEST-85")
+        e.run("approve")
+        task = os.path.join(e.work, "TEST-85")
+        fu.set_setting(rt.CONFIG, False)
+        e.run("test", env={"FAKE_T2": "needs-you", "FAKE_T2_NOTE": CLIENT_NOTE, "FAKE_T2_FIELDS": fields})
+        check(not os.path.exists(fu.folder(task, "T2") / fu.AUTO) and not os.path.exists(os.path.join(task, "threads")),
+              "with the setting off, a blocked test is the person's step as before")
+        fu.write_auto(task, "T2", state="queued", **{"pass": "first"})
+        proc = subprocess.Popen([sys.executable, rt.FLOW, "thread", "step:T2", "--turn", "--auto"], cwd=e.repo,
+                                env=dict(e.env, FAKE_TURN_SLEEP="30"), stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        started = os.path.join(e.count, "turn-started")
+        import time
+        for _ in range(200):
+            if os.path.exists(started):
+                break
+            time.sleep(0.1)
+        api = flowapi.Api([sys.executable, rt.FLOW], e.work, "t", "test",
+                          env={k: v for k, v in e.env.items() if k.startswith(("FLOW_", "FAKE_")) or k in ("PATH", "HOME")})
+        code, stopped = api.route("POST", "/api/tasks/TEST-85/threads/step%3AT2/stop", {}, {})
+        proc.wait(timeout=30)
+        rec = fu.read_auto(task, "T2")
+        lines = transcript(task)
+        check(stopped == {"stopped": True} and rec["state"] == "stopped"
+              and [x.get("state") for x in lines if x.get("event") == "step_setup"][-1] == "stopped"
+              and not os.path.exists(os.path.join(e.count, "setup-turn-env")) and waiting(e),
+              "Stop ends it as any of the test's turns; nothing is set up and the step stays the person's")
+    finally:
+        fu.set_setting(rt.CONFIG, False)
+
+
 def main():
     try:
         rt.setup_home()
         unit_test()
         cli_test()
+        auto_unit_test()
+        auto_cli_test()
     finally:
         import shutil
         shutil.rmtree(rt.TMP, ignore_errors=True)

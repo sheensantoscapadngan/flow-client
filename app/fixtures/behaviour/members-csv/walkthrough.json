@@ -565,7 +565,8 @@
       "ms": 1200,
       "shows": "a red banner with Try again",
       "scenario": "T2",
-      "slow": false
+      "slow": false,
+      "stands_in": "the file store being down"
      }
     ],
     "states": [
@@ -588,7 +589,8 @@
       "state": "error",
       "where": "Members, banner",
       "shows": "The export failed. Nothing was sent. Try again",
-      "scenario": "T2"
+      "scenario": "T2",
+      "stands_in": "the file store being down"
      },
      {
       "id": "FS4",

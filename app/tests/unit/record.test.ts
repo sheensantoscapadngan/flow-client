@@ -16,6 +16,9 @@ import {
   behaviourFor,
   behaviourName,
   behaviourTitle,
+  longTime,
+  saysNothing,
+  shownBeforeNow,
   cardRecord,
   chipNames,
   chipsFor,
@@ -494,6 +497,26 @@ describe('the Record page', () => {
     expect(behaviourTitle({ statement: 'show the average: 2.4 s', kind: 'waits' })).toBe('Show the average takes 2.4 s')
     expect(behaviourTitle({ statement: 'save: not timed', kind: 'waits' })).toBe('Save (not timed)')
     expect(behaviourTitle({ statement: 'Submit an empty name (v1): 0.0 s', kind: 'waits' })).toBe('Submit an empty name (v1) (not timed)')
+    // A newcomer reads each row alone (issue 46): a long time in words, never "takes 3600.0 s", and how a test that
+    // did not pass went stays at its end.
+    expect(behaviourTitle({ statement: 'Between sync runs: 3600.0 s', kind: 'waits' })).toBe('Between sync runs lasts about 1 hour')
+    expect(behaviourTitle({ statement: 'export the orders: 720.0 s', kind: 'waits' })).toBe('Export the orders lasts about 12 minutes')
+    expect(behaviourTitle({ statement: 'Re-check the order: 0.4 s (failed in testing)', kind: 'waits' })).toBe('Re-check the order takes 0.4 s (failed in testing)')
+    expect(behaviourTitle({ statement: 'Refund over the limit: not timed (waiting on your step)', kind: 'waits' })).toBe('Refund over the limit (not timed) (waiting on your step)')
+    // "No output" is never a sentence: the place shows nothing, and when.
+    expect(behaviourTitle({ statement: 'other on Between sync runs', kind: 'states', after: 'No output' })).toBe('Between sync runs shows nothing')
+    expect(behaviourTitle({ statement: 'empty on Orders page', kind: 'states', after: 'Nothing' })).toBe('Orders page shows nothing when it is empty')
+    expect(longTime(5400)).toBe('1.5 hours')
+    expect(longTime(172800)).toBe('2 days')
+    // A side that says only "Nothing" is no side: no "Before: Nothing" beside a change.
+    expect(shownBeforeNow('Members can export the list', 'Nothing', 'Admins and members can export', 'rules')).toEqual({ before: null, after: 'Admins and members can export', label: 'Now' })
+    expect(shownBeforeNow('An empty list averages to 0', 'NaN', '0', 'journeys')).toEqual({ before: 'NaN', after: '0', label: 'Now' })
+    expect(shownBeforeNow('Between sync runs lasts about 1 hour', null, 'nothing between runs', 'waits')).toEqual({ before: null, after: null, label: 'Meanwhile it shows' })
+    expect(shownBeforeNow('Send the invite takes 2.4 s', null, 'a spinner on Send', 'waits')).toEqual({ before: null, after: 'a spinner on Send', label: 'Meanwhile it shows' })
+    expect(shownBeforeNow('Orders page: No orders yet', null, 'No orders yet', 'states').after).toBeNull()
+    expect(shownBeforeNow('Nothing limits invites before', 'Nothing limits how many invites an admin sends', 'At most 50 a day', 'rules').before).toBe('Nothing limits how many invites an admin sends')
+    expect(['No output', 'none', '—', ''].every(saysNothing)).toBe(true)
+    expect(saysNothing('No orders yet')).toBe(false)
     // A state by where it is and what it shows, never "the other state": the kind of state is the engine's word
     // (2026-12-14).
     expect(behaviourTitle({ statement: 'empty on v1, before submit', kind: 'states' })).toBe('v1, before submit, empty')

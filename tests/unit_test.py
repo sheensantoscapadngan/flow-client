@@ -1022,6 +1022,131 @@ def doc_budget_test():
           "manual tests have no budget, and chapters get 20 percent of slack over 250 words")
 
 
+def doc_part_failure_test():
+    print("== walkthrough: one part flow cannot save never stops the others, and nothing is left as .tmp")
+    flow = load_flow()
+    groups = [{"id": "G1", "title": "Checkout"}, {"id": "G2", "title": "Orders"}]
+    real = flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig
+
+    def builder(name):
+        folder, outline = TMP / name / "parts", TMP / name / "outline.md"
+        folder.mkdir(parents=True)
+        outline.write_text("# Outline\n")
+        b = flow.DocBuilder.__new__(flow.DocBuilder)
+        b.t, b.verbose, b.error, b.warning, b.stopped, b.failed, b.edit_dir = None, False, None, None, None, {}, None
+        b.check_scope, b.outline, b.dir, b.sessions, b.started, b.steps = {}, outline, folder, {}, {}, []
+        b.prompt = lambda body: body
+
+        class Done:
+            returncode = 0
+
+            def poll(self):
+                return 0
+
+        def spawn(label, prompt, out, resume=None):
+            flow.part_tmp(out).write_text("<part>\n%s as written\n</part>\n" % out.stem)
+            b.started[out] = ("sid-%s" % out.stem, label)
+            return Done(), "/logs/%s.log" % label, out
+        b.spawn = spawn
+        b.fit_budgets = lambda keys: b.steps.append(("fit", sorted(keys)))
+        b.check = lambda only=None: b.steps.append(("check",))
+        return b
+
+    def sig(key):
+        # As on a Python without str.removesuffix: the sig of the first part collected raises.
+        if key == "G1":
+            raise AttributeError("'str' object has no attribute 'removesuffix'")
+        return "sig-" + key
+    try:
+        flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig = (lambda p: groups), (lambda t: ""), sig
+        b = builder("doc-collect")
+        b.build()
+        written = sorted(p.stem for p in b.dir.glob("*.md"))
+        expected = sorted(["overview", "testing", "G1", "G2"] + [k for k, _ in flow.DOC_SECTIONS
+                                                                 if k not in flow.DOC_AFTER_TEST])
+        check(written == expected, "every part was collected though saving one of them failed: %s" % written)
+        check(not list(b.dir.glob("*.tmp")), "no part is left as <part>.md.<pid>.tmp")
+        check(list(b.failed) == ["G1"] and "AttributeError" in b.failed["G1"],
+              "the failure is reported on that part alone, with what went wrong: %s" % b.failed)
+        check(b.stopped is None and "G1" in (b.error or ""), "the build did not stop; its error names the part")
+        check([s[0] for s in b.steps] == ["fit", "check"] and "G2" in b.steps[0][1],
+              "the parts are still cut to their budgets and checked against the code")
+        sigs = json.loads((b.dir / flow.DOC_SKILL_SIGS).read_text())
+        check(sorted(sigs) == [k for k in expected if k != "G1"], "skill.json holds every part that succeeded: %s" % sorted(sigs))
+        outcome = json.loads((b.dir / flow.DOC_OUTCOME).read_text())
+        check(outcome == {"stopped": None, "parts": b.failed}, "the build's outcome is kept for the page")
+        check(flow.doc_outcome(b.dir) is None, "a part that landed anyway is not shown as missing on the page")
+        (b.dir / "G1.md").unlink()
+        shown = flow.doc_outcome(b.dir)
+        check(shown and shown["reason"] is None and "AttributeError" in shown["parts"]["G1"],
+              "a missing part shows on the page with its reason: %s" % shown)
+
+        # A writer that gives back nothing, and a check that raises: the rest still run, and the page says why.
+        b = builder("doc-check")
+        real_spawn = b.spawn
+
+        def spawn(label, prompt, out, resume=None):
+            job = real_spawn(label, prompt, out, resume)
+            if out.stem == "G2":
+                flow.part_tmp(out).write_text("  \n")
+            return job
+        b.spawn = spawn
+
+        def check_fails(only=None):
+            raise RuntimeError("codex went away")
+        b.check = check_fails
+        b.build()
+        check("G2" in b.failed and "nothing" in b.failed["G2"], "a writer that gives back nothing fails its part only")
+        check(not list(b.dir.glob("*.tmp")), "its empty output is not left behind as .tmp either")
+        check(b.steps and b.steps[0][0] == "fit", "the parts are still cut to their budgets when the check fails")
+        check((b.stopped or "").startswith("the walkthrough stopped while checking the parts against the code: "
+                                           "RuntimeError: codex went away"),
+              "a step that fails says the walkthrough stopped, and while doing what: %s" % b.stopped)
+        check(flow.doc_outcome(b.dir)["reason"] == b.stopped, "and the page gets that reason")
+
+        # A build that writes everything clears what an earlier one left.
+        flow.doc_skill_sig = lambda key: "sig-" + key
+        b.check = lambda only=None: None
+        b.stopped, b.failed, b.error = None, {}, None
+        b.spawn = real_spawn
+        b.build()
+        check(b.error is None and flow.doc_outcome(b.dir) is None, "a later build that writes everything clears it")
+    finally:
+        flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig = real
+
+
+def python_version_test():
+    print("== flow runs on Python %d.%d or newer and says so in one line on an older one" % (3, 8))
+    flow = load_flow()
+    check(flow.MIN_PYTHON == (3, 8), "the minimum is Python 3.8 (README, Requirements)")
+    check(flow.python_refusal((3, 8, 0, "final", 0), "/usr/bin/python3", ["doc"]) is None
+          and flow.python_refusal((3, 13, 1), "/usr/bin/python3", []) is None, "3.8 and newer run")
+    said, code = flow.python_refusal((3, 7, 9, "final", 0), "/opt/acme/py37/bin/python3", ["doc"])
+    check(code == 1 and "\n" not in said and said.startswith("flow needs Python 3.8 or newer")
+          and "Python 3.7.9 (/opt/acme/py37/bin/python3)" in said,
+          "an older Python is refused in one line naming the one found and what flow needs: %s" % said)
+    said, code = flow.python_refusal((3, 7, 9), "/opt/acme/py37/bin/python3", ["doctor", "--json", "--offline"])
+    items = json.loads(said)
+    check(code == 1 and len(items) == 1 and items[0]["level"] == "fail" and items[0]["id"] == "tool.python3"
+          and "Python 3.7.9" in items[0]["message"], "doctor --json answers with it as its one failing check")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowops
+    import platform
+    report = flowops.Report()
+    flowops.check_python(report, {"min_python": (3, 8)}, {"id": "tool.python3", "required": True})
+    item = report.items[0]
+    check(item["level"] == "ok" and item["message"].startswith("Python %s runs flow (" % platform.python_version()),
+          "doctor names the Python running flow: %s" % item["message"])
+    report = flowops.Report()
+    flowops.check_python(report, {"min_python": (99, 0)}, {"id": "tool.python3", "required": True})
+    check(report.failed and "flow needs Python 99.0 or newer" in report.items[0]["message"],
+          "and fails on one older than flow needs")
+    # Running it, on this Python: nothing is refused.
+    r = REAL_RUN([sys.executable, os.path.join(os.path.dirname(HERE), "bin", "flow"), "version", "--json"],
+                 capture_output=True, text=True, env=dict(os.environ, FLOW_NO_UPDATE_NOTICE="1"))
+    check(r.returncode == 0 and "commit" in r.stdout, "flow runs on this Python (%s)" % platform.python_version())
+
+
 def project_suites_test():
     print("== a repository's own test commands, read from its manifests")
     flow = load_flow()
@@ -1077,8 +1202,8 @@ def test_extras_test():
         values=[value, {"label": "Invite code", "value": 482913, "used_in": ["T3", 4]}, {"label": "no value"}])
     data, missing, failed = flow.validate_test_report(path, ["T1"])
     on_disk = flow.last_json(path)
-    check(data["logins"] == [login, {k: v for k, v in login.items() if k != "role"}
-                             | {"user": "flow-test-member@example.com", "made_by": "seeded"}]
+    check(data["logins"] == [login, dict({k: v for k, v in login.items() if k != "role"},
+                                         user="flow-test-member@example.com", made_by="seeded")]
           and data["values"] == [value, {"label": "Invite code", "value": "482913", "used_in": ["T3"]}]
           and on_disk == data and "T1 passed." in path.read_text() and not missing and not failed,
           "a malformed entry is dropped and a bad field left out, without failing the pass; the block is rewritten")
@@ -1369,6 +1494,49 @@ def headline_test():
           and not flow.asks("Totals drop a row"), "a question is told from a statement with a closing check")
 
 
+def reader_words_test():
+    print("== a finding reads on its own for someone with no context (confirm-findings, \"Words a person reads\")")
+    flow = load_flow()
+    f = {"id": "BUG-1", "review": "review-bugs", "file": "src/checkout.ts", "severity": "medium",
+         "title": "Discount rows skip rounding when per_line is set",
+         "trigger": "Create an order with per_line on, add two items at 15% off, and check out",
+         "fix": "Call applyRounding after mergeDiscounts in the per_line branch."}
+    check_ = {"context": " At checkout, the shop adds up each line's price after its discount. ",
+              "who": "Shops that turn on per-line discounts, on any order with two or more discounted items",
+              "fix": "Round each line's price after its discount, not before."}
+    r = flow.reader_fields(f, check_)
+    check(r == {"context": "At checkout, the shop adds up each line's price after its discount.",
+                "who": check_["who"], "fix": check_["fix"], "review_fix": f["fix"]},
+          "the confirmation's context, who it hits and plain fix go on the finding; the review's fix is kept (%r)" % r)
+    shown = dict(f, **r)
+    check(shown["trigger"] == f["trigger"] and flow.finding_key(shown) == flow.finding_key(f),
+          "the review's steps to reach it stay, and the key the decisions are kept by does not change")
+    check(flow.reader_fields(f, {}) == {} and flow.reader_fields(f, {"fix": f["fix"], "who": " "}) == {},
+          "an earlier confirmation, with none of them, leaves the review's words: nothing is asked again")
+    check({"context", "who"} <= set(flow.FINDING_WORDING),
+          "the writing pass tidies the new words too, in the same pass it already makes")
+    ROOT = Path(HERE).parent
+    skill =(ROOT / "skills" / "confirm-findings" / "SKILL.md").read_text()
+    words = skill.split("## Words a person reads", 1)[-1].split("\n## ", 1)[0]
+    check(all(x in words for x in ("`context`", "`who`", "`fix`", "consequence for a user or an operator",
+                                   "Never the steps to reproduce", "the first time you use it",
+                                   "No formulas, internal names", "Short beats long", "Lines that stand"))
+          and '"context":' in skill and '"who":' in skill,
+          "confirm-findings says how a finding's title, context, who and fix read for someone with no context")
+    explain = (ROOT / "skills" / "explain-failure" / "SKILL.md").read_text()
+    common = (ROOT / "shared" / "review-common.md").read_text()
+    check("`context`" in explain and "Not the steps to reproduce" in explain and "Words a person reads" in explain
+          and "may not know this part of the product" in common and "Words a person reads" in common,
+          "a failing test's write-up and every review's output follow the same rules")
+    src = (ROOT / "bin" / "flow").read_text()
+    plain = flow.PLAIN_BY_DEFAULT
+    check("has not read the code" in plain and "first time" in plain and "Keep it short" in plain
+          and 'opening += "\\n\\n" + PLAIN_BY_DEFAULT + "\\n\\n" + PLAIN_WORDS' in src
+          and plain in flow.chat_rules(None, "review"),
+          "every thread (a finding, a walkthrough item, a record entry, a passage, a review comment) and a review's "
+          "chats answer in plain words by default, without being asked to simplify")
+
+
 def possible_repeats_test():
     print("== candidates close in place or wording are listed for the confirmation to settle")
     flow = load_flow()
@@ -1544,8 +1712,8 @@ def run_out(fn):
 
 
 try:
-    for t in (attach_scenarios_test, fold_repeats_test, headline_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
-              project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test):
+    for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
+              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

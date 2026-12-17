@@ -69,6 +69,8 @@ beforeAll(async () => {
     if (req.url === '/api/machine/repair/undo') return json({ restored: '20261213-093000-fix' })
     if (req.url === '/api/machine/repair/stop') return json({ stopped: false })
     if (req.url === '/api/tasks/a/actions/merge-check') return res.writeHead(202, { 'Content-Type': 'application/json' }).end('{"started": "merge-check"}')
+    if (req.url === '/api/tasks/a/fix')
+      return res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }).end(JSON.stringify({ type: 'flow', event: 'exit', code: 0, step: 'next' }) + '\n')
     if (req.url === '/api/cards') {
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
       res.write(JSON.stringify({ type: 'flow', event: 'card_created', branch: 'b' }) + '\n')
@@ -107,6 +109,15 @@ describe('service client', () => {
   it('starts Check the merge as flow merge-check', async () => {
     await svc.action('a', 'merge-check')
     expect(seen.at(-1)).toMatchObject({ method: 'POST', url: '/api/tasks/a/actions/merge-check', body: {} })
+  })
+  it('sends Fix it with the person\'s line on how to fix it, and none when it is blank or nothing names a finding', async () => {
+    await svc.fix('a', 'BUG-1@x', () => {}, { note: '  keep the old flag working ' })
+    expect(seen.at(-1)).toMatchObject({ method: 'POST', url: '/api/tasks/a/fix', body: { key: 'BUG-1@x', note: 'keep the old flag working' } })
+    await svc.fix('a', 'BUG-1@x', () => {}, { note: '  ' })
+    expect(seen.at(-1)!.body).toEqual({ key: 'BUG-1@x' })
+    // Make the fixes: every fix decided, with the notes each already has.
+    await svc.fix('a', null, () => {}, { note: 'ignored' })
+    expect(seen.at(-1)!.body).toEqual({})
   })
   it('posts a decision with the finding key', async () => {
     await svc.decide('a', 'BUG-1@x', 'drop', 'callers check first')

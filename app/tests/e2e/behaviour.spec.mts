@@ -288,6 +288,19 @@ test('a behaviour opens to its before and now, who it affects and its proof, and
   await expect(a8.getByTestId('before-after')).toContainText('7 days, as for invoices.')
   await expect(a8.locator('[data-behaviour-id="R4"]')).toHaveCount(0)
   await expect(a8.getByTestId('behaviour-code')).toContainText('not confirmed in the code')
+  // Each line reads alone (issue 46): a rule the change adds has no "Before: Nothing", only what it does now.
+  await expect(detail.getByTestId('before-after')).not.toContainText('Nothing')
+  await expect(detail.getByTestId('before-after')).not.toContainText('Before')
+  await expect(detail.getByTestId('before-after')).toContainText('Now')
+  // A7: its test said what it saw in shorthand; the plain words lead, and the shorthand stays under Details.
+  const a7 = view.getByTestId('behaviour-item').filter({ has: page.locator('[data-testid="criterion"][data-behaviour-id="A7"]') })
+  await a7.getByTestId('behaviour-open').click()
+  const seen = a7.getByTestId('behaviour-proof').getByTestId('evidence-seen').first()
+  await expect(seen).toContainText('The second was refused with the message; one file and one email went out.')
+  await expect(seen).not.toContainText('0.5s')
+  await seen.getByTestId('evidence-details').click()
+  await expect(seen.getByTestId('evidence-raw')).toContainText('2nd start within 0.5s refused')
+  await a7.getByTestId('behaviour-open').click()
   await item.scrollIntoViewIfNeeded()
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
@@ -382,6 +395,34 @@ test('every proof item opens from a behaviour row or from Evidence', async () =>
 })
 
 // Ask works on every row: a behaviour, a facet, a behaviour's proof, and on Decisions a risk.
+test('a timing from a staged test says so and names what it stood in for; the others read as before', async () => {
+  await openCard('build', 'Export members as CSV')
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(theme)
+    const panel = await captured('timings')
+    const waits = panel.getByTestId('waits')
+    // The demo's failed export was staged (file storage made to refuse the write): never a step that just worked.
+    await expect(waits.getByTestId('captured-lead')).toHaveText('3 steps, the slowest 3.6 s, 1 staged')
+    const staged = waits.locator('[data-outcome]')
+    await expect(staged).toHaveCount(1)
+    await expect(staged).toHaveAttribute('data-outcome', 'staged')
+    await expect(staged).toContainText('See a failed export')
+    await expect(staged.getByTestId('feel-outcome')).toHaveText('Staged')
+    await expect(staged.getByTestId('feel-stands-in')).toHaveText('Set up to stand in for the file store being down')
+    // The steps from tests that passed under real conditions carry no mark.
+    await expect(waits.getByTestId('feel-outcome')).toHaveCount(1)
+    await waits.screenshot({ path: join(shots, `feel-staged-${theme}.png`), animations: 'disabled' })
+  }
+  // Narrow, beside the browser pane: the mark stays inside its row, and the row does not scroll sideways.
+  const fold = page.getByTestId('evidence-captured')
+  await fold.evaluate((el) => (el.style.maxWidth = '380px'))
+  const row = fold.locator('[data-outcome="staged"]')
+  const [box, mark] = [await row.boundingBox(), await row.getByTestId('feel-outcome').boundingBox()]
+  expect(mark!.x + mark!.width).toBeLessThanOrEqual(box!.x + box!.width + 1)
+  expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  await fold.evaluate((el) => (el.style.maxWidth = ''))
+})
+
 test('every kind of row can be asked about', async () => {
   await setTheme('light')
   await openCard('build', 'Export members as CSV')

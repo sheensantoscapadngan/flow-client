@@ -1,5 +1,6 @@
 // Settings (design.md section 34): one setup for every machine. Models (which AI runs each step) and Review lanes
-// (which reviews run on a change, for every repository or one, and lanes of one's own); then Troubleshooting (Flow's own
+// (which reviews run on a change, for every repository or one, and lanes of one's own); Testing (whether Flow sets up a
+// blocked test by itself, design.md section 19); then Troubleshooting (Flow's own
 // logs for its developer, components/Troubleshooting.tsx); last, About Flow (this app's version and its update, section 35). Each change saves on This Mac
 // at once and goes to every other machine that answers, so a card runs the same wherever it runs; a machine that
 // didn't take it says so here, with Try again. A machine's own page keeps only what is about that machine: its checks,
@@ -9,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { choiceFor, choiceLine, laneRepos, toggled, type Lane, type LaneScope, type LanesPatch, type LanesView } from '../../../shared/lanes'
 import { wholeModels, type ModelsView } from '../../../shared/models'
 import type { MachineEntry } from '../../../shared/machines'
+import type { TestingSettings } from '../../../shared/unblock'
 import type { TaskSummary } from '../../../shared/types'
 import { flow } from '../api'
 import { useMachines } from '../components/Machines'
@@ -31,7 +33,7 @@ export function otherMachines(list: MachineEntry[] | undefined): { id: string; n
 
 /** Gives every other machine This Mac's whole setting: Models and Review lanes, as they are. Returns the machines that
  * didn't take it, with why. */
-export async function giveEveryMachine(others: { id: string; name: string }[], what: { models?: ModelsView; lanes?: LanesView }) {
+export async function giveEveryMachine(others: { id: string; name: string }[], what: { models?: ModelsView; lanes?: LanesView; testing?: TestingSettings }) {
   const failed: { name: string; error: string }[] = []
   await Promise.all(others.map(async (m) => {
     const errors: string[] = []
@@ -42,6 +44,10 @@ export async function giveEveryMachine(others: { id: string; name: string }[], w
     if (what.lanes) {
       const r = await flow().setLanes(m.id, { replace: what.lanes.stored }, [])
       if (!r.ok) errors.push(r.error ?? 'Review lanes were not saved.')
+    }
+    if (what.testing) {
+      const r = await flow().setTesting(m.id, what.testing)
+      if (!r.ok) errors.push(r.error ?? 'Testing was not saved.')
     }
     if (errors.length) failed.push({ name: m.name, error: errors[0] })
   }))
@@ -63,13 +69,15 @@ export function useSettingsEverywhere(enabled: boolean) {
     if (!enabled || !due.length) return
     due.forEach((m) => given.current.add(m.id))
     void (async () => {
-      const [models, lanes] = await Promise.all([flow().models(null), flow().lanes(null, [])])
-      // Only what This Mac has set: a Mac with nothing chosen never wipes what a server was given by hand.
+      const [models, lanes, testing] = await Promise.all([flow().models(null), flow().lanes(null, []), flow().testing(null)])
+      // Only what This Mac has set: a Mac with nothing chosen never wipes what a server was given by hand. Testing is
+      // on unless someone turned it off, so only off is given.
       const what = {
         models: models.ok && models.value && (models.value.used_set || models.value.roles.some((r) => r.set)) ? models.value : undefined,
-        lanes: lanes.ok && lanes.value && Object.keys(lanes.value.stored ?? {}).length ? lanes.value : undefined
+        lanes: lanes.ok && lanes.value && Object.keys(lanes.value.stored ?? {}).length ? lanes.value : undefined,
+        testing: testing.ok && testing.value && !testing.value.auto_setup ? testing.value : undefined
       }
-      if (!what.models && !what.lanes) return
+      if (!what.models && !what.lanes && !what.testing) return
       // One that didn't take it is asked again when it next answers.
       const failed = new Set((await giveEveryMachine(due, what)).map((f) => f.name))
       due.filter((m) => failed.has(m.name)).forEach((m) => given.current.delete(m.id))
@@ -84,15 +92,16 @@ export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
   const others = useMemo(() => otherMachines(machines), [machines])
   const [failed, setFailed] = useState<{ name: string; error: string }[]>([])
   const [retrying, setRetrying] = useState(false)
-  const latest = useRef<{ models?: ModelsView; lanes?: LanesView }>({})
-  const give = useCallback(async (what: { models?: ModelsView; lanes?: LanesView }) => {
+  const latest = useRef<{ models?: ModelsView; lanes?: LanesView; testing?: TestingSettings }>({})
+  const give = useCallback(async (what: { models?: ModelsView; lanes?: LanesView; testing?: TestingSettings }) => {
     latest.current = { ...latest.current, ...what }
     if (others.length) setFailed(await giveEveryMachine(others, what))
   }, [others])
   const retry = async () => {
     setRetrying(true)
-    const [models, lanes] = await Promise.all([flow().models(null), flow().lanes(null, [])])
-    setFailed(await giveEveryMachine(others, { models: models.ok ? models.value : undefined, lanes: lanes.ok ? lanes.value : undefined }))
+    const [models, lanes, testing] = await Promise.all([flow().models(null), flow().lanes(null, []), flow().testing(null)])
+    setFailed(await giveEveryMachine(others, { models: models.ok ? models.value : undefined, lanes: lanes.ok ? lanes.value : undefined,
+      testing: testing.ok && testing.value ? testing.value : undefined }))
     setRetrying(false)
   }
   // "This Mac and mini", "This Mac, mini and build-box", or a count past three.
@@ -116,9 +125,55 @@ export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
       )}
       <ModelsSection machine={null} where={THIS_MACHINE} onSaved={(models) => void give({ models })} />
       <LanesSection tasks={tasks} onSaved={(lanes) => void give({ lanes })} />
+      <TestingSection onSaved={(testing) => void give({ testing })} />
       <Troubleshooting />
       <AboutFlow />
     </Page>
+  )
+}
+
+/**
+ * Testing: whether Flow sets up a blocked test by itself after a pass (a stand-in, a client or script of its own, a
+ * container) before it becomes the person's step. Hidden when This Mac's Flow is too old to have it.
+ */
+function TestingSection({ onSaved }: { onSaved: (testing: TestingSettings) => void }) {
+  const [value, setValue] = useState<TestingSettings | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    flow().testing(null).then((r) => alive && r.ok && r.value && setValue(r.value), () => {})
+    return () => { alive = false }
+  }, [])
+  if (!value) return null
+  const toggle = async (on: boolean) => {
+    setSaving(true)
+    setError(null)
+    const r = await flow().setTesting(null, { auto_setup: on })
+    setSaving(false)
+    if (r.ok && r.value) {
+      setValue(r.value)
+      onSaved(r.value)
+    } else setError(r.error ?? 'That was not saved.')
+  }
+  return (
+    <Section title="Testing" testid="testing">
+      <ul className={PANEL}>
+        <li className="flex min-w-0 items-start gap-3 px-4 py-2.5 text-[13px]" data-testid="testing-auto-setup">
+          <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
+            <Checkbox className="mt-0.5" checked={value.auto_setup} disabled={saving} onChange={(e) => void toggle(e.target.checked)}
+              data-testid="testing-auto-setup-toggle" />
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="font-medium">Set up a blocked test by itself</span>
+              <span className="text-[12px] text-muted">
+                When a test needs something Flow can build, such as a stand-in service, a client or a container, Flow sets it up for that change and tests again before asking you. It still asks first when it needs your account, a device, a secret or a decision.
+              </span>
+            </span>
+          </label>
+        </li>
+      </ul>
+      {error && <p className="mt-2 mb-0 px-1 text-[12px] text-failed" role="alert" data-testid="testing-error">{error}</p>}
+    </Section>
   )
 }
 

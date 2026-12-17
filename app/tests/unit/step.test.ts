@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { blockerOf, flowCanDo, plainTodo, startPath, stepMessage, triedBlocker, triedForYou, yourSteps } from '@shared/step'
+import { blockerOf, flowCanDo, pathEnds, plainTodo, startPath, stepMessage, triedBlocker, triedForYou, yourSteps } from '@shared/step'
 import { testRows } from '@shared/tests'
 import type { AutoProve } from '@shared/autoprove'
 import { nextView, reviewNextView } from '@shared/stages'
+import { summarize } from '@shared/logic'
 import { reviewView } from '@shared/review'
 import type { Scenario, TaskStatus } from '@shared/types'
 
@@ -115,6 +116,23 @@ describe('your step', () => {
     expect(startPath('It landed on /admin/setup, as expected.')).toBeNull()
   })
 
+  it('splits a start path for one line, keeping its last part and query whole when short, and both ends when long', () => {
+    expect(pathEnds('/members')).toEqual({ head: '', tail: '/members' })
+    expect(pathEnds('/reports/average?month=2026-03')).toEqual({ head: '/reports', tail: '/average?month=2026-03' })
+    expect(pathEnds('/acme/settings/workspaces/42/members/invitations?tab=pending&sort=newest'))
+      .toEqual({ head: '/acme/settings/workspaces/42/members', tail: '/invitations?tab=pending&sort=newest' })
+    // A last part longer than `keep` is cut to its end.
+    expect(pathEnds('/shop/orders?status=open&sort=newest&page=2&per=50').tail).toBe('?status=open&sort=newest&page=2&per=50'.slice(-36))
+    // A slash in the query is not the last part's start.
+    expect(pathEnds('/orders/42?next=/home')).toEqual({ head: '/orders', tail: '/42?next=/home' })
+    expect(pathEnds('/a/bc', 2)).toEqual({ head: '/a/', tail: 'bc' })
+    for (const p of ['/', '', '/orders/42#notes', '/x'.repeat(40)]) {
+      const { head, tail } = pathEnds(p)
+      expect(head + tail).toBe(p)
+      expect(tail.length).toBeLessThanOrEqual(36)
+    }
+  })
+
   it('offers Let Flow do it only for what Flow can do with its own stack, never for a person-only step', () => {
     expect(flowCanDo(T1.note)).toBe(true)
     expect(flowCanDo('Reset the database and seed the data, then export again.')).toBe(true)
@@ -197,6 +215,36 @@ describe('your step', () => {
     expect(nextView(s, {})).toMatchObject({ says: 'Flow needs you to try a test yourself.', primary: { kind: 'step', label: 'See what it needs' } })
     const both = { ...s, needs_you: [{ ...stop, scenarios: ['T1', 'T4'] }], test: test([T1, T4]) } as TaskStatus
     expect(nextView(both, {}).says).toBe('Flow needs you to finish 2 tests.')
+  })
+
+  it('says Flow is setting a test up by itself while it does, counting only the ones it is on, and needs you again once it ended', () => {
+    const self = (state: NonNullable<Scenario['self_setup']>['state']) => ({ state, summary: 'A stand-in mail server', why: null, went_ahead: true, at: '2026-12-17T10:00:00Z' })
+    const stop = { code: 'test_needs_you', title: 'Test scenarios need a step only you can do', action: 'test', scenarios: ['T1', 'T4'] }
+    const on = (a: Scenario['self_setup'], b: Scenario['self_setup']) =>
+      ({ ...status('6-ready-to-test'), phase: 'needs_you', needs_you: [stop], test: test([{ ...T1, self_setup: a }, { ...T4, self_setup: b }]) }) as TaskStatus
+    // Every listed test: Flow is working, nothing is asked of the person yet.
+    expect(nextView(on(self('setting-up'), self('queued')), {})).toMatchObject({ state: 'running', says: "Flow is setting up 2 tests it couldn't finish by itself.", primary: { kind: 'step', label: 'See how it goes' } })
+    const one = { ...on(self('planning'), undefined), needs_you: [{ ...stop, scenarios: ['T1'] }] } as TaskStatus
+    expect(nextView(one, {})).toMatchObject({ state: 'running', says: "Flow is setting up a test it couldn't finish by itself." })
+    // Only some: the rest are the person's, counted on their own (T4 is one Flow ran and couldn't).
+    expect(nextView(on(undefined, self('testing')), {})).toMatchObject({ state: 'needs_you', says: 'Flow needs you to finish a test, and is setting up another by itself.', primary: { label: 'See what it needs' } })
+    expect(nextView(on(self('testing'), undefined), {}).says).toBe('Flow needs you to try a test yourself, and is setting up another by itself.')
+    // The attempt ended (done, waiting on a go ahead, failed, stopped): the test waits on the person again.
+    for (const ended of ['done', 'waiting', 'failed', 'stopped'] as const)
+      expect(nextView(on(self(ended), self(ended)), {})).toMatchObject({ state: 'needs_you', says: 'Flow needs you to finish 2 tests.' })
+    // Another stop holding the card as well: still needs you.
+    const more = { ...on(self('setting-up'), self('setting-up')), needs_you: [stop, { code: 'fixes_pending', title: 'Fixes pending', action: 'run' }] } as TaskStatus
+    expect(nextView(more, {}).state).toBe('needs_you')
+    // On a review too.
+    const r = JSON.parse(readFileSync(join(FIX, 'review', 'status', '5-comments.json'), 'utf8')) as TaskStatus
+    const rs = { ...r, needs_you: [stop], test: test([{ ...T1, self_setup: self('setting-up') }, { ...T4, self_setup: self('planning') }]) } as TaskStatus
+    expect(reviewNextView(rs, reviewView(rs))).toMatchObject({ state: 'running', says: "Flow is setting up 2 tests it couldn't finish by itself." })
+    // The board and the sidebar count it the same way: Flow working, not the person's, until the attempt ends.
+    const tile = (x: TaskStatus) => { const t = summarize({ ...x, record: undefined } as TaskStatus)!; return { needsYou: t.needsYou, settingUp: t.settingUp } }
+    expect(tile(on(self('setting-up'), self('queued')))).toEqual({ needsYou: 0, settingUp: 2 })
+    expect(tile(on(undefined, self('testing')))).toEqual({ needsYou: 1, settingUp: 1 })
+    expect(tile(on(self('done'), self('stopped')))).toEqual({ needsYou: 1, settingUp: 0 })
+    expect(tile(more)).toEqual({ needsYou: 1, settingUp: 2 })
   })
 
   it("on a review, a case you added that fails is a note that opens its finding, and what doesn't hold in the running app is a note, never the sentence", () => {

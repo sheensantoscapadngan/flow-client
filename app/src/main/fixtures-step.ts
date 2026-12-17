@@ -9,8 +9,13 @@
 // as CSV", T2 (A2, a failed export tells the admin), with the kind of note a real pass writes - code, file paths and the
 // dev server in it. As the engine lists it, it is in the card's test_needs_you stop; a card named with ":older" (e.g.
 // "members-csv:older") leaves it out, as an older engine does, so the Next panel's note says it instead.
+// FLOW_APP_DEMO_AUTOSETUP names cards (with FLOW_APP_DEMO_STEP) where Flow sets up a blocked test by itself after its
+// pass, as the engine does (lib/flowunblock.py): on "Export members as CSV", T1 is one Flow can build (a stand-in inbox),
+// so Flow plans, goes ahead by itself, sets it up and tests it again, each step in the test's chat and in status's
+// `self_setup` (src/main/fixtures.ts autoSetup); the person can stop it. The review's T1 (a staging login only the
+// person has) is never tried.
 import { flowCanDo, type StepMark, type StepUnblock } from '../shared/step'
-import type { NeedsYou, Scenario, TaskStatus } from '../shared/types'
+import type { NeedsYou, Scenario, SelfSetup, TaskStatus } from '../shared/types'
 
 const STEPS: Record<string, Record<string, Partial<Scenario>>> = {
   'members-csv': {
@@ -39,7 +44,9 @@ const STEPS: Record<string, Record<string, Partial<Scenario>>> = {
     T1: {
       result: 'needs-you',
       actual: 'The page showed 41.7 for the stand-in data.',
-      note: 'Only the staging account has March’s real numbers, and Flow can’t sign in to it. Sign in to staging, open /reports/average?month=2026-03, and compare the average with the finance spreadsheet.',
+      note: 'Only the staging account has March’s real numbers, and Flow can’t sign in to it. Sign in to staging, open March’s average for the shop team, and compare it with the finance spreadsheet.',
+      // A long start path, so the step card shows it cut to one line (Start at, design.md section 19).
+      start: '/acme/reports/average/monthly/breakdown?month=2026-03&team=shop&compare=previous-quarter',
       checks: [
         { what: 'The page shows an average, not NaN', result: 'pass' },
         { what: 'The average matches the spreadsheet', result: 'needs-you' }
@@ -94,13 +101,28 @@ export class DemoSteps {
   private selfDone = new Set<string>()
   private doing = new Map<string, string[]>()
   private unblocked = new Map<string, StepUnblock>()
+  /** FLOW_APP_DEMO_AUTOSETUP's cards, and where Flow setting each step up by itself stands (status `self_setup`). */
+  private auto = new Set((process.env.FLOW_APP_DEMO_AUTOSETUP ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+  private selfSetups = new Map<string, SelfSetup>()
+
+  /** Where Flow setting a step up by itself stands now (fixtures.ts autoSetup). */
+  setSelf(name: string, id: string, st: SelfSetup) {
+    this.selfSetups.set(`${name}/${id}`, st)
+  }
+
+  /** The steps of an auto card Flow can build for (they have a demo setup of their own), not tried yet. */
+  private autoDue(name: string, waiting: Scenario[]): string[] {
+    if (!this.auto.has(name)) return []
+    return waiting.filter((x) => x.result === 'needs-you' && SETUPS[name]?.[x.id] && !this.selfSetups.has(`${name}/${x.id}`)).map((x) => x.id)
+  }
 
   /**
    * The card's status with its waiting steps laid over, and the stop they make; `ran` says a rerun settled one (or
    * runs it now). On a build card, a step Flow can do itself is started at once (`start`, a test --only run; false
    * when the card is busy), shown as Flow testing it, and never asked of the person.
    */
-  over(name: string, s: TaskStatus, ran: (id: string) => boolean, start?: (only: string[]) => boolean, running?: () => boolean): TaskStatus {
+  over(name: string, s: TaskStatus, ran: (id: string) => boolean, start?: (only: string[]) => boolean, running?: () => boolean,
+    autoStart?: (id: string) => void): TaskStatus {
     const steps = { ...(this.cards.has(name) ? STEPS[name] : {}), ...(this.tried.has(name) ? TRIED[name] : {}) }
     if (!Object.keys(steps).length || !s.test?.scenarios?.length) return s
     const older = this.tried.get(name) === true
@@ -120,7 +142,9 @@ export class DemoSteps {
       if (!step || ran(sc.id)) return sc
       const mark = this.marks.get(`${name}/${sc.id}`)
       if (!mark) {
-        const out = { ...sc, ...step } as Scenario
+        const self = this.selfSetups.get(`${name}/${sc.id}`)
+        const own = this.auto.has(name) && SETUPS[name]?.[sc.id] ? { buildable: true } : {}
+        const out = { ...sc, ...step, ...own, ...(self ? { self_setup: self } : {}) } as Scenario
         if (!doing.includes(sc.id) && !(older && out.result === 'untestable')) waiting.push(out)
         return out
       }
@@ -138,6 +162,12 @@ export class DemoSteps {
         ran_at: new Date().toISOString(), fresh: true
       } as Scenario
     })
+    // As the engine after its pass: Flow sets up by itself what it can build for a waiting step, once.
+    const due = autoStart ? this.autoDue(name, waiting) : []
+    for (const id of due) {
+      this.selfSetups.set(`${name}/${id}`, { state: 'queued', summary: null, why: null, went_ahead: false, at: new Date().toISOString() })
+      autoStart!(id)
+    }
     const stop: NeedsYou | null = waiting.length ? {
       code: 'test_needs_you', title: 'Test scenarios need a step only you can do', action: 'test',
       detail: waiting.map((x) => x.id).join(', '), scenarios: waiting.map((x) => x.id),

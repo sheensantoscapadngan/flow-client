@@ -12,6 +12,7 @@ import type { DoctorAction, DoctorItem } from '../shared/types'
 import { terminalCheckout } from './engine'
 import { installedBins, loginEnv } from './flow'
 import { forgetDoctor, localDoctor } from './doctor'
+import { findPython } from './python'
 
 export interface SetupInput {
   name?: string
@@ -100,6 +101,13 @@ export class SetupRunner {
     const more = installedBins(home())
     const path = [env.PATH, ...more].filter(Boolean).join(':')
     return { ...env, PATH: path, NONINTERACTIVE: '1', SUDO_ASKPASS: this.opts.askpass, GH_PROMPT_DISABLED: '1', ...extra }
+  }
+
+  /** flow at `root` on this Mac, run with a Python new enough for it (python.ts); with none, python3, so flow's own
+   * one-line refusal says why. */
+  protected async flowArgv(root: string, args: string[]): Promise<string[]> {
+    const py = await findPython(await this.env())
+    return [py.python ?? 'python3', join(root, 'bin', 'flow'), ...args]
   }
 
   /** Runs a command to its end; `onText` gets its output as it comes. `input` is written to it first, and its stdin
@@ -250,7 +258,7 @@ export class SetupRunner {
       case 'agents': {
         const args = toolsArgs(input.tools)
         if (!args || !p.engine) return { ok: false, error: 'Choose at least one AI tool.' }
-        const r = await this.exec(['python3', join(p.engine, 'bin', 'flow'), ...args], log)
+        const r = await this.exec(await this.flowArgv(p.engine, args), log)
         forgetDoctor()
         return r.code === 0 ? { ok: true } : { ok: false, error: "Couldn't save your AI tools; see Details." }
       }

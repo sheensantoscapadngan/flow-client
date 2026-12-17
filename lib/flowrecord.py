@@ -70,9 +70,10 @@ BUILT = [
     ("rules", "rules", "rules", lambda i: i.get("statement"), "before", "after"),
     ("rules", "states", "rules", lambda i: "The states %s moves through" % (i.get("thing") or "it"), None, None),
     ("feel", "waits", "feels",
-     lambda i: "%s: %s" % (i.get("step"), "%.1f s" % (i["ms"] / 1000.0) if isinstance(i.get("ms"), (int, float))
-                           else "not timed"), None, "shows"),
-    ("feel", "states", "feels", lambda i: "%s on %s" % (i.get("state"), i.get("where")), None, "shows"),
+     lambda i: "%s: %s%s" % (i.get("step"), "%.1f s" % (i["ms"] / 1000.0) if isinstance(i.get("ms"), (int, float))
+                             else "not timed", feel_outcome(i)), None, "shows"),
+    ("feel", "states", "feels", lambda i: "%s on %s%s" % (i.get("state"), i.get("where"), feel_outcome(i)), None,
+     "shows"),
     ("feel", "copy", "feels", lambda i: shows_words(i.get("text")) or i.get("where"), None, "text"),
     ("underneath", "schema", "rules", lambda i: " ".join(str(x) for x in (
         (i.get("change") or "").capitalize(), i.get("object"), i.get("name")) if x), "before", "after"),
@@ -89,6 +90,35 @@ BUILT = [
 # recorded before this say both as "<label>: <sentence>" in their statement; the app splits those when it shows them.
 WHERE = {("surface", "screens"): lambda i: i.get("screen"), ("feel", "copy"): lambda i: i.get("where"),
          ("underneath", "json_keys"): lambda i: json_key(i), ("underneath", "also"): lambda i: i.get("name")}
+
+
+# A timing past this is how often something runs in the background, or how long it waits between runs, never a step
+# a person sits through: "Between checks: 3600.0 s" is not something anyone waits for.
+BACKGROUND_MS = 15 * 60 * 1000
+
+
+def unattended(item, field):
+    """Whether a Feel row is about something no person waits for or sees: the walkthrough marks it `background` (a
+    job's schedule, a worker between runs), or it is a wait longer than anyone sits through. Such a row is not a
+    behaviour: what changed about the job is a rule of it, and the walkthrough's Rules say that in plain words."""
+    ms = item.get("ms")
+    return item.get("background") is True or (field == "waits" and isinstance(ms, (int, float))
+                                               and not isinstance(ms, bool) and ms >= BACKGROUND_MS)
+
+
+# How a Feel row's scenario went when it did not pass, as bin/flow's `feel_outcomes` marks it in the walkthrough.
+FEEL_RESULT = {"fail": "failed in testing", "needs-you": "waiting on your step", "untestable": "skipped in testing"}
+
+
+def feel_outcome(i):
+    """What a Feel row says after its own words when its scenario did not pass or was staged by hand, so it never
+    reads as a step that worked: " (failed in testing; set up to stand in for a server clock running behind)". Empty
+    for a row of a passing test under real conditions, which reads as it always has."""
+    said = [FEEL_RESULT.get(str(i.get("result")), "not passed: %s" % i.get("result")) if i.get("result") else None,
+            "set up to stand in for %s" % i["stands_in"] if isinstance(i.get("stands_in"), str)
+            and i["stands_in"].strip() else None]
+    said = [s for s in said if s]
+    return " (%s)" % "; ".join(said) if said else ""
 
 
 def shows_words(text):
@@ -821,7 +851,7 @@ def build_behaviours(task_dir, status, walk):
         if key == "flows" and field == "journeys" and not isinstance(items, list):
             items = flow_headings(section)
         for item in items if isinstance(items, list) else []:
-            if not isinstance(item, dict) or not item.get("id"):
+            if not isinstance(item, dict) or not item.get("id") or (key == "feel" and unattended(item, field)):
                 continue
             evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
             linked = ids(evidence.get("scenarios")) + ([str(item["scenario"])] if item.get("scenario") else [])
@@ -908,6 +938,10 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head):
     shown = {str(s.get("id")): s for s in test.get("scenarios") or [] if isinstance(s, dict)}
     test_at = next((s.get("finished") for s in status.get("stages") or [] if s.get("name") == "test"), None)
     planned = {str(s.get("id")): s for s in plan_data(task_dir).get("test_scenarios") or [] if isinstance(s, dict)}
+    # Plain words a later pass wrote for a test that said what it saw only in shorthand (lib/flowplain.py): read from
+    # the task folder, never asked for here.
+    import flowplain
+    plain_kept = flowplain.kept(task_dir)
     for sc in test_scenarios(task_dir) or list(shown.values()):
         sid = str(sc["id"])
         view = shown.get(sid, {})
@@ -930,7 +964,9 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head):
                     "observed": sc.get("actual") or sc.get("note") or "", "expected": sc.get("expected"),
                     # What it saw, and why it failed, in plain words, as the test pass wrote them once: the app leads
                     # a failing test with these, and keeps `observed`'s detail for Details.
-                    "saw_plain": plain_words(sc.get("seen")), "why": plain_words(sc.get("why")) if result == "fails"
+                    "saw_plain": plain_words(sc.get("seen")) or (flowplain.seen_for(task_dir, sc, plain_kept)
+                                                                 if plain_kept else None),
+                    "why": plain_words(sc.get("why")) if result == "fails"
                     else None,
                     "media": {"video": view.get("video"), "screenshots": view.get("screenshots") or [
                         p for p in sc.get("screenshots") or [] if isinstance(p, str)

@@ -34,6 +34,7 @@
   "plan_review": true,
   "writing_check": true,
   "explain_failures": true,
+  "auto_setup": true,
   "merge_check_hook": true,
   "walk_lookahead": 3,
   "address_auto": true,

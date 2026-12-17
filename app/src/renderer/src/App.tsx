@@ -170,7 +170,9 @@ export function App() {
   // Build counts the cards that need you; Review counts its "Your turn" column, as the board shows it,
   // and the PRs waiting for you.
   // Cards whose command is working now, for the sidebar's running mark, and the Dock's bar for the furthest along.
-  const working = (kind: BoardKind) => (tasks ?? []).filter((t) => (t.kind ?? 'build') === kind && active(t.working) && t.working.state !== 'stopped').length
+  // A blocked test Flow is setting up by itself counts as working too (its stop is left out of needsYou meanwhile).
+  const working = (kind: BoardKind) => (tasks ?? []).filter((t) => (t.kind ?? 'build') === kind
+    && ((active(t.working) && t.working.state !== 'stopped') || (t.settingUp ?? 0) > 0)).length
   useEffect(() => {
     const show = () => flow().dockProgress(furthest((tasks ?? []).map((t) => t.working)))
     show()

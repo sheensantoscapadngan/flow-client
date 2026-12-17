@@ -270,7 +270,9 @@ A plain `flow discuss` on a branch with its own task always uses that task, even
 without a session, as a point in `discuss-notes.md` (keys as `flow status --json` lists them). A later
 decision on the same finding replaces the earlier one. `drop`, `note`, and `defer` settle the finding
 at once; `fix` is recorded as a pending change and keeps the finding open, so `flow finish` still waits,
-until the next `flow discuss` makes it and the fixes check reviews it. `--batch FILE` (or `-` for
+until the next `flow discuss` makes it and the fixes check reviews it. On `fix`, `--reason` says how you want
+it fixed; the discussion follows that line, and what you settled in the finding's thread, over the review's
+suggested fix. `--batch FILE` (or `-` for
 standard input) takes a JSON list of `{key, decision, note}`; `--json` prints what was recorded. It
 waits while a discussion is writing the notes.
 
@@ -531,13 +533,21 @@ with a link to the line. flow refuses while the PR has commits you did not triag
 what it posted, so a rerun posts only what is left. UI feedback from `flow ui` is still yours to
 post.
 
+What you settled about a finding in a conversation counts too: Claude reads each drafted finding's
+own thread (the app's Ask on a finding) and the card chat's turns about it, and what you agreed there
+(the real point, how serious it is, the fix, a question instead of a claim) wins over the finding's
+first wording, written as your own comment. A draft Flow wrote is drafted again once you say more in
+its finding's thread; a draft you edited is kept as you wrote it.
+
 Without a prompt, for scripts and the desktop app: `flow comments --draft-only` writes the drafts and
 stops; `flow comments --yes` posts every draft as it stands; `flow comments --set N --body-file FILE`
 replaces draft N's text with the file's (standard input without `--body-file`). Triage decisions can be
 recorded the same way: `flow decide <key> comment|drop|ask [--note "..."]` writes one to
 `triage-notes.md` as a triage session would (the note is the point to raise; for `drop`, the reason),
-and `--batch FILE` takes a JSON list of `{key, decision, note}`. Once every finding has a decision,
-triage is complete and `flow comments` drafts from it.
+and `--batch FILE` takes a JSON list of `{key, decision, note}`. `--said "..."` adds your own note to
+the decision ("keep it as a question", "the author already said it's intended"): the draft follows it,
+and a later round that restates a dropped finding shows the drop with its note. Once every finding has
+a decision, triage is complete and `flow comments` drafts from it.
 
 Before showing a findings list or issue count, flow runs a separate Claude confirmation pass. It
 checks the reported triggers against callers, validation, shared helpers, and the review scope.
@@ -933,8 +943,12 @@ or `high_findings`), "ready for you", the PR, and each command's start and exit.
 
 ## Setup
 
-You need git, Python 3.9+, [Claude Code](https://docs.anthropic.com/en/docs/claude-code), the
+You need git, Python 3.8 or newer, [Claude Code](https://docs.anthropic.com/en/docs/claude-code), the
 [Codex CLI](https://github.com/openai/codex) and the [GitHub CLI](https://cli.github.com/), each signed in.
+A Mac's own `/usr/bin/python3` (from the Command Line Tools) is new enough. `flow` refuses an older Python in one
+line saying which one it found, and `flow doctor` names the Python that runs it. The app runs flow with the first
+Python 3.8 or newer it finds (`python3`, then `/usr/bin/python3`, then `python3.14` down to `python3.8`), so an
+older `python3` a version manager puts first on PATH does not stop it.
 Containers run `flow stack` and the shared browser: [OrbStack](https://orbstack.dev) or Docker Desktop on a
 Mac, whichever answers `docker`, and Docker Engine on Linux. rsync is needed for `flow sync`, and Node.js 20+ and ffmpeg for the test pass's browser and videos
 (plus the Playwright MCP's own ffmpeg, which the setup script installs).
@@ -1099,7 +1113,7 @@ Over SSH, `flow replies` copies through the terminal (OSC 52).
 | Path | What |
 |---|---|
 | `app/` | the desktop app (Electron, React, TypeScript); see [app/README.md](app/README.md) |
-| `bin/flow` | the driver (Python 3.9, standard library only) |
+| `bin/flow` | the driver (Python 3.8 or newer, standard library only) |
 | `lib/flowstack.py`, `lib/flowops.py` | `flow stack`; `doctor`, `update`, `sync`, and the fix backups |
 | `skills/` | the stage skills (`plan-task`, `implement-plan`, `simplicity-gate`, the `review-*` lenses, `confirm-findings`, `triage-findings`, `walk-review`, `walkthrough-doc`, `discuss-change`, `review-merge`, `address-comments`, `ui-review`, `raise-pr`, `stack-init`, `flow-repair`) |
 | `shared/review-common.md` | scope, finding rules, and output format shared by the reviews |
@@ -1123,6 +1137,11 @@ python3 tests/unit_test.py  # browser modes, clipboard, no desktop notifications
 ```
 
 None of them call real agents, GitHub, or Docker, and each runs with a throwaway home folder.
+
+Flow's code must run on its oldest supported Python, 3.8: nothing newer than it (`str.removeprefix`/`removesuffix`,
+`dict | dict`, `list[str]` and `X | None` evaluated at runtime, `match`, `functools.cache`, `zoneinfo`, ...). To check,
+run the suites with a Python 3.8 (`uv python install 3.8` gives one) on a copy whose `#!/usr/bin/python3` lines point
+at it, since flow and the stand-ins run by their first line.
 
 The app has its own unit and end-to-end tests: see [app/README.md](app/README.md#test-it).
 

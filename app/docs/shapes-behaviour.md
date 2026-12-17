@@ -10,6 +10,13 @@ skills.
 - Each part is `{id, title, md, raw, check, data}`. `md` never contains the JSON block; `raw` does.
 - `data` is null for risk and raise, and for any part written before D2.
 - When there was no test pass, feel's `data` is null and its `md` is "".
+- A feel wait or state whose scenario did not pass has `result` (`fail`, `needs-you`, `untestable`), and a wait's
+  `shows` is then what the test saw. A row from a staged scenario (data, a trigger or a clock set by hand) has
+  `stands_in`, the real-world condition it stood in for. Flow fills both from the test report (bin/flow
+  `feel_outcomes`); a row from a passing, unstaged scenario has neither.
+- A feel wait or state about something no person waits for or sees (a job's schedule, a worker between runs) has
+  `background: true`. The record leaves it out of the behaviours, and so a wait of 15 minutes or more
+  (lib/flowrecord.py `unattended`); the walkthrough says what changed about the job as a rule instead.
 
 ```
 surface.data = {part:"surface", summary,
@@ -36,10 +43,19 @@ rules.data = {part:"rules", summary:"2 new, 1 changed: ...",
  states:[{id:"ST1", thing, diagram: mermaid stateDiagram-v2 text|null, moves:[{move, when, before}]}]}
 
 feel.data = {part:"feel", summary,                       // written after the test pass, rewritten when it changes
- waits:[{id:"FW1", step, ms, shows, scenario:"T1", slow: bool, criteria:[..]}],
- states:[{id:"FS1", state, where, shows, scenario:"T2"|null (null = not met in the test pass), criteria:[..]}],
+ waits:[{id:"FW1", step, ms, shows, scenario:"T1", slow: bool, criteria:[..], result?, stands_in?, background?}],
+ states:[{id:"FS1", state, where, shows, scenario:"T2"|null (null = not met in the test pass), criteria:[..],
+          result?, stands_in?, background?}],
  copy:[{id:"FC1", where, text}]}
 ```
+
+## What the last build left unwritten
+
+- `stopped`: `{reason, parts: {<part key>: why}}`, or null when the last build wrote every part (or predates flow
+  keeping track). `reason` is why the whole build stopped ("the walkthrough stopped: ..."), null when only some parts
+  failed; `parts` holds each part still missing, by its key (a chapter's id, a section's key, `overview`,
+  `testing`). Kept in the parts' folder as `build.json` (bin/flow `doc_outcome`).
+- Each chapter carries `missing: true` when its part was not written; its `md` is then flow's placeholder.
 
 ## Tests
 
@@ -67,17 +83,27 @@ feel.data = {part:"feel", summary,                       // written after the te
   failure scenario states, else that question put as "<statement>: intended?" or the scenario's first sentence
   (bin/flow headline_fields). The finding's `key` is made from the review's own title, so decisions keep their
   finding.
+- `context`, `who` (2026-12-17): the confirmation's words for a reader with no context (skills/confirm-findings,
+  "Words a person reads", bin/flow reader_fields): one plain sentence on what this part of the product does, and who
+  it hits and how often. Where the confirmation gave a plain `fix`, it replaces the review's, which findings.md keeps
+  as `review_fix`. `trigger` stays the review's steps to reach it. All absent on a finding confirmed before.
 - `also_found_by` and `merged` (`[{id, key, review, title, file, line}]`): the repeats merged under a finding,
   with where each was found; a decision made on one of them counts for the finding (bin/flow carry_decisions).
 - A failing test scenario gets `question` "behaves" (or its plan scenario's question) and `failure_scenario`
   "<did>: expected <x>, but <y>." Once the explain-failure pass has read it (lib/flowexplain.py, design.md section
-  32), it has the pass's `title` and `failure_scenario` instead, `trigger` (who it hits), `problem` (the likely
+  32), it has the pass's `title` and `failure_scenario` instead, `context` when given, `who` and `trigger` (who it
+  hits), `problem` (the likely
   cause), `fix`, `file`/`line` where the cause is, `confirmation_reach`/`_impact` with their `_why` when the pass
   could tell, and `confirmation_evidence` "Seen in the running app: <did>: expected <x>, but <y>." Its `key` is
   still made from the test's own title and file.
 - `same_as: "<key>"` (on a review): the finding restates an earlier one the reviewer already decided or posted
   (that one's key; a follow-up round's as `round<n>:<key>`), and the earlier decision stands for it. A follow-up
-  round's findings (status followup.findings) carry it the same way.
+  round's findings (status followup.findings) carry it the same way. With it, `carried: {decision, source, said?,
+  reason?}`: that decision, where it was made (`review` or `round<n>`), the person's own note on it and a drop's
+  recorded reason (bin/flow carried_from, from settled-findings.json).
+- `said` (on a review's triage decision, `triage.decisions[]`, and on a follow-up round's finding): the person's own
+  note on their decision, in a line (`flow decide --said`). `triage.notes: true` says the engine keeps it; an older
+  engine has no `notes`, and the app offers no Add a note.
 
 ## Ids (per task, stable)
 

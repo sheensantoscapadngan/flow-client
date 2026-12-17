@@ -22,6 +22,7 @@ import type {
   FlowEvent,
   OwnFinding,
   ReviewRequest,
+  SelfSetup,
   StreamLine,
   TaskStatus,
   TaskSummary,
@@ -48,7 +49,7 @@ import { ChatDemo, DemoPending } from './fixtures-chat'
 import { DemoBase } from './fixtures-base'
 import type { TryAsk } from '../shared/tryit'
 import type { Attachment } from '../shared/chat'
-import type { DataSource, SessionKind, Upload } from './datasource'
+import type { DataSource, SessionKind, TurnOptions, Upload } from './datasource'
 import { cardRecord, historyOf, intoRepo, recentOf, toRepoRecord, type DecisionRequest, type EvidenceRequest } from '../shared/record'
 import { toDraft, type DraftAsk } from '../shared/draft'
 import { fixtureDraft } from './fixtures-draft'
@@ -69,6 +70,7 @@ import { DemoDone } from './fixtures-done'
 import { withDemoChecks } from './fixtures-checks'
 import { DemoRounds } from './fixtures-rounds'
 import { DemoLater } from './fixtures-later'
+import { withReaderWords } from './fixtures-words'
 import type { RoundReply } from '../shared/rounds'
 import { toDeleteCheck, toMerge, type MergeMethod } from '../shared/done'
 import { toChat } from '../shared/chat'
@@ -76,8 +78,9 @@ import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
 import { DemoRetest, retestDemo } from './fixtures-retest'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
-import { DemoChats } from './fixtures-chats'
-import type { ChatRepo } from '../shared/chats'
+import { DemoChats, demoChatBranches, demoChatRepo } from './fixtures-chats'
+import { browserTurn, HOLD } from './fixtures-chat-browser'
+import type { ChatRepo, ChatRepoRequest } from '../shared/chats'
 import { thisMachine } from '../shared/platform'
 
 const SNAPSHOTS = ['1-planning-open-decision', '2-plan-ready', '3-approved', '4-building', '5-needs-you',
@@ -103,6 +106,8 @@ interface Card {
   own?: DiscussPoint[] // findings the person raised themselves (Add a finding, a highlight, the pane)
   edits?: Map<number, string> // edited drafts
   stale?: Set<number> // drafts whose decision changed after they were written (changeDecision)
+  talked?: Set<number> // of those, the ones stale because their finding's thread went on (talkAbout)
+  staleSeq?: number // counts what made drafts stale, for their stale_key
   held?: number[] // drafts held back when the review was posted
   busy?: string | null // a command running for the card
   created?: string // a card made in the app: now, not the recording's time
@@ -126,8 +131,10 @@ const DEMO_MERGE = '3f2a9c1d7e05b8a4c6d2e1f09a8b7c6d5e4f3a2b'
 const DEMO_MERGE_FINDING: Finding = {
   key: 'merge:MRG-1@5b1e07', id: 'MRG-1', review: `review-merge@${DEMO_MERGE.slice(0, 12)}`, severity: 'medium',
   title: 'The CSV export lists the columns main renamed under their old names',
-  failure_scenario: 'Main renamed `joined` to `joined_at`; the export still writes the old header, so a spreadsheet built on the new name comes out empty.',
-  fix: 'Take the header from the renamed field list, as main does now.', file: 'src/members/export.ts', line: 18, kind: 'bug'
+  context: 'The members page can export its list as a CSV file, with one column for each field.',
+  failure_scenario: 'The base branch renamed the date a member joined. The export still writes the old column name, so a spreadsheet that reads the new name finds that column empty.',
+  who: 'Every team that downloads the members export after this merges',
+  fix: 'Name the export’s columns from the current field list, as the base branch does now. The header comes from `memberFields`.', file: 'src/members/export.ts', line: 18, kind: 'bug'
 }
 
 /** The cards FLOW_APP_DEMO_STOPS (comma-separated) gives a test step only the person can do. */
@@ -293,8 +300,9 @@ export class FixtureSource implements DataSource {
   readonly sent: { session: string; message: unknown }[] = []
 
   constructor(private dir: string, private speed = 1) {
-    this.snapshots = SNAPSHOTS.map((s) => JSON.parse(readFileSync(join(dir, 'status', `${s}.json`), 'utf8')))
-    this.reviewSnapshots = REVIEW_SNAPSHOTS.map((s) => JSON.parse(readFileSync(join(dir, 'review', 'status', `${s}.json`), 'utf8')))
+    // The findings in today's words (fixtures-words.ts): what a confirmation writes for a reviewer with no context.
+    this.snapshots = SNAPSHOTS.map((s) => withReaderWords(JSON.parse(readFileSync(join(dir, 'status', `${s}.json`), 'utf8'))))
+    this.reviewSnapshots = REVIEW_SNAPSHOTS.map((s) => withReaderWords(JSON.parse(readFileSync(join(dir, 'review', 'status', `${s}.json`), 'utf8'))))
     this.allEvents = this.jsonl('task/events.jsonl') as FlowEvent[]
     this.reviewEvents = this.jsonl('review/task/events.jsonl') as FlowEvent[]
     this.turnLines = this.jsonl('turn.jsonl') as StreamLine[]
@@ -380,7 +388,7 @@ export class FixtureSource implements DataSource {
     const flaky = c.kind === 'build' ? retestDemo(c.name, proving, c.proved) : proving
     // A step Flow can do itself, Flow does at once (fixtures-step.ts): a test run of just that scenario.
     const stepped = this.steps.over(c.name, withDemoChecks(c.name, { ...flaky, threads, passages }), (id) => this.tests.ran(c.name, id),
-      (only) => this.startTest(c, only), () => this.tests.running(c.name))
+      (only) => this.startTest(c, only), () => this.tests.running(c.name), (id) => void this.autoSetup(c, id))
     // What waited for the card goes once it is free (lib/flowapi.py queue_next): Show it working, then Test again.
     const out = this.retests.over(c.name, this.show.over(c.name, this.multi.status(c.name, this.tests.status(c.name, c.kind, stepped)), !c.busy && !this.tests.running(c.name)),
       () => !this.busy(c), (ids) => void this.action(c.name, 'test', ids ? { only: ids } : {}).catch(() => {}))
@@ -451,7 +459,7 @@ export class FixtureSource implements DataSource {
     if (c.merge === 'checked' && s.findings) s.findings = { ...s.findings, open: [...(s.findings.open ?? []), DEMO_MERGE_FINDING] }
     // The card that set its app up says what the setup left for the person (the profile's left_for_you).
     if (c.setupDone) s.stack_setup = { left: ['Sign-in with Google needs real keys in the env file'], summary: c.setup?.summary ?? null }
-    return s
+    return fixedHere(c, s)
   }
 
   /** A review card: its snapshot, renamed to its own PR, with the person's decisions, edits and holds laid over. */
@@ -471,6 +479,8 @@ export class FixtureSource implements DataSource {
       s.decisions = (s.decisions ?? []).filter((d) => !(d.source === 'triage' && c.undone!.has(d.subject)))
     }
     if (c.own?.length) s.discuss = { points: [...(s.discuss?.points ?? []), ...c.own] }
+    // The stand-in keeps a note on a decision, as this Flow does.
+    if (s.triage) s.triage.notes = true
     if (s.triage && c.triaged?.size) {
       const mine = [...c.triaged.values()]
       s.triage.decisions = [...s.triage.decisions.filter((d) => !c.triaged!.has(d.key)), ...mine]
@@ -496,7 +506,11 @@ export class FixtureSource implements DataSource {
     for (const d of s.comments?.drafts ?? []) {
       const body = c.edits?.get(d.n)
       if (body !== undefined) d.body = body
-      if (c.stale?.has(d.n)) d.stale = true
+      if (c.stale?.has(d.n)) {
+        d.stale = true
+        d.stale_reason = c.talked?.has(d.n) ? 'conversation' : 'decision'
+        d.stale_key = `${d.n}-${c.staleSeq ?? 0}`
+      }
       if (c.held?.includes(d.n)) d.posted = false
     }
     if (c.held?.length) {
@@ -515,7 +529,17 @@ export class FixtureSource implements DataSource {
 
   /** Records triage decisions, as `flow decide` does; once every finding has one, triage is done and the raised
    * findings wait for their drafts. */
-  private triage(c: Card, items: { key: string; decision: TriageChoice | 'undecided'; note?: string }[]) {
+  private triage(c: Card, items: { key: string; decision: TriageChoice | 'undecided'; note?: string; said?: string }[]) {
+    // A note alone (Add a note) changes only the note on the decision already made, at any step (bin/flow note_only).
+    const earlier = (key: string) => c.triaged!.get(key) ?? (c.undone?.has(key) ? undefined : this.reviewSnapshots[c.at].triage?.decisions.find((d) => d.key === key))
+    if (items.length && items.every((i) => i.said !== undefined && i.note === undefined && earlier(i.key)?.decision === i.decision)) {
+      for (const it of items) {
+        const { said: _was, ...d } = earlier(it.key)!
+        const said = it.said!.trim()
+        c.triaged!.set(it.key, said ? { ...d, said } : d)
+      }
+      return
+    }
     // Undo right after the last decision: the drafts have not started in the stand-in, so the review is back in triage.
     if (c.at === RAT['4-to-draft'] && items.some((i) => i.decision === 'undecided')) c.at = RAT['3-triage']
     if (c.at !== RAT['2-ready-to-read'] && c.at !== RAT['3-triage']) throw new Error('This review is past its findings.')
@@ -529,7 +553,10 @@ export class FixtureSource implements DataSource {
         continue
       }
       c.undone?.delete(it.key)
-      c.triaged!.set(it.key, { id: f.id, key: it.key, decision: it.decision, note: it.note ?? '', reason: it.note ?? '', file: f.file ?? null, line: f.line ?? null })
+      // New words for the comment keep the note on the same decision; a note given with the decision is kept.
+      const was = earlier(it.key)
+      const said = it.said !== undefined ? it.said.trim() : was?.decision === it.decision ? was.said ?? '' : ''
+      c.triaged!.set(it.key, { id: f.id, key: it.key, decision: it.decision, note: it.note ?? '', reason: it.note ?? '', file: f.file ?? null, line: f.line ?? null, ...(said ? { said } : {}) })
     }
     const snap = this.reviewSnapshots[c.at].triage
     const decided = new Set([...(snap?.decisions ?? []).map((d) => d.key).filter((k) => !c.undone?.has(k)), ...c.triaged!.keys()])
@@ -580,6 +607,17 @@ export class FixtureSource implements DataSource {
 
   async setModels(machine: string | null, patch: ModelsPatch) {
     return (this.demoModels ??= new DemoModels(this.dir)).set(machine, patch)
+  }
+
+  // How the demo tests (Settings, Testing): Flow sets up a blocked test by itself, the same on every demo machine.
+  private demoTesting = { auto_setup: true }
+  async testing(_machine: string | null) {
+    return { ...this.demoTesting }
+  }
+
+  async setTesting(_machine: string | null, patch: { auto_setup: boolean }) {
+    this.demoTesting = { auto_setup: patch.auto_setup }
+    return { ...this.demoTesting }
   }
 
   private demoLanes: DemoLanes | null = null
@@ -678,7 +716,8 @@ export class FixtureSource implements DataSource {
     this.stops.add(`${name}\u0000${session}`)
   }
 
-  async turn(name: string, session: SessionKind | `thread:${string}`, message: string, attachments: string[], onLine: (l: StreamLine) => void) {
+  async turn(name: string, session: SessionKind | `thread:${string}`, message: string, attachments: string[], onLine: (l: StreamLine) => void,
+    opts?: TurnOptions) {
     if (session === 'repair') return this.repairDemo.turn(name, message, onLine)
     const stopKey = `${name}\u0000${session}`
     if (session === 'repo') {
@@ -699,8 +738,11 @@ export class FixtureSource implements DataSource {
       finished = this.chatsDemo.begin(name, session, message, c.kind === 'build' && !planning)
       c.transcript[session] ??= this.chatsDemo.seed(name, session.slice('chat:'.length)) ?? []
     }
+    // A card's chat asked to do something in the app drives Flow's browser (fixtures-chat-browser.ts).
+    const drives = session === 'discuss' || session.startsWith('chat:')
+      ? browserTurn(this.dir, message, opts?.at, (c.transcript[session] ?? []).length) : null
     try {
-      await this.turnOn(c, session, message, attachments, onLine, finished ? this.chatsDemo.reply(c.kind, planning, message) : null)
+      await this.turnOn(c, session, message, attachments, onLine, drives ?? (finished ? this.chatsDemo.reply(c.kind, planning, message) : null))
     } finally {
       finished?.()
     }
@@ -751,6 +793,10 @@ export class FixtureSource implements DataSource {
           push({ type: 'flow', event: 'turn_end', code: 143, at: new Date().toISOString() })
           push({ type: 'flow', event: 'exit', code: 143, stopped: true, at: new Date().toISOString() })
           return false
+        }
+        if (l.type === HOLD) {
+          for (let waited = 0; waited < Number(l.ms ?? 0) && !this.stops.has(stopKey); waited += 50) await sleep(50)
+          continue
         }
         if (l.type === 'stream_event') await sleep(pause / this.speed)
         push(l)
@@ -825,6 +871,73 @@ export class FixtureSource implements DataSource {
     const said = sc?.result === 'pass' ? 'it passed' : sc?.result === 'fail' ? 'it failed; Evidence has what it saw' : 'see Evidence'
     note('tested', `Tested it again: ${said}.`, sc?.result ? { result: sc.result } : {})
     result({ phase: 'tested', result: sc?.result ?? null, summary: setup.summary, remember: null })
+  }
+
+  /**
+   * Flow setting a blocked test up by itself after its pass (FLOW_APP_DEMO_AUTOSETUP, as bin/flow step_auto): its plan
+   * in the test's chat as Flow's own turn, then, since the plan needs nothing from the person, the setup and the rerun
+   * with no go ahead, status's `self_setup` following along. The chat's Stop ends it, and the step stays the person's.
+   */
+  private async autoSetup(c: Card, id: string) {
+    const session = `thread:step:${id}` as const
+    const stopKey = `${c.name}\u0000${session}`
+    const lines = (c.transcript[session] ??= [])
+    const key = `step:${id}`
+    const setup = this.steps.setup(c.name, await this.task(c.name), id)
+    const at = () => new Date().toISOString()
+    const push = (l: StreamLine) => lines.push({ ...l, at: at() })
+    const self = (state: SelfSetup['state'], more: Partial<SelfSetup> = {}) =>
+      this.steps.setSelf(c.name, id, { state, summary: setup.summary, why: null, went_ahead: state !== 'planning', at: at(), ...more })
+    const note = (state: string, message: string, more: Record<string, unknown> = {}) =>
+      push({ type: 'flow', event: 'step_setup', state, scenario: id, message, auto: true, ...more })
+    const say = (text: string, n: string) => push({ type: 'assistant', message: { id: n, content: [{ type: 'text', text }] } })
+    // Waits `ms`, false when the person stopped it meanwhile. Not sped up: a setup takes a while, and the card's status
+    // (what Your step shows of it) is read only every few seconds.
+    const hold = async (ms: number) => {
+      for (let waited = 0; waited < ms; waited += 100) {
+        if (this.stops.delete(stopKey)) return false
+        await sleep(100)
+      }
+      return !this.stops.delete(stopKey)
+    }
+    const stopped = () => {
+      push({ type: 'flow', event: 'turn_end', code: 130, stopped: true })
+      note('stopped', 'Stopped. Flow won’t try to set this test up by itself again until its next test pass; Let Flow set it up, or check it yourself.')
+      push({ type: 'flow', event: 'result', thread: key, step: { phase: 'stopped', scenario: id, auto: true } })
+      self('stopped', { why: 'you stopped it', went_ahead: false })
+    }
+    self('planning', { summary: null })
+    note('planning', 'Flow couldn’t finish this test in its pass, so it is working out how to set it up by itself…')
+    push({ type: 'flow', event: 'turn_start', text: '' })
+    if (!(await hold(3000))) return stopped()
+    say(setup.plan.replace('Talk it through, or say go ahead and Flow sets it up and runs the test again.', 'It needs nothing from you, so Flow sets it up by itself now.'), `msg_auto_${id}_plan`)
+    push({ type: 'flow', event: 'turn_end', code: 0 })
+    note('going-ahead', `Flow’s plan needs nothing from you, so it is going ahead by itself: ${setup.summary}.`, { summary: setup.summary })
+    self('setting-up')
+    push({ type: 'flow', event: 'turn_start', text: '' })
+    note('setting-up', 'Setting it up by itself, for this change only…')
+    if (!(await hold(25_000))) return stopped()
+    say(setup.did, `msg_auto_${id}_did`)
+    push({ type: 'flow', event: 'turn_end', code: 0 })
+    // The rerun waits for the card, as a go ahead does.
+    let started = false
+    for (let waited = 0; waited < 30_000 && !(started = !c.busy && this.startTest(c, [id])); waited += 200) {
+      if (!(await hold(200))) return stopped()
+    }
+    if (!started) {
+      const why = 'Flow was busy with this change'
+      note('failed', `Flow couldn’t set it up: ${why}. You can still give Flow what it asks for, or check it yourself.`)
+      push({ type: 'flow', event: 'result', thread: key, step: { phase: 'failed', scenario: id, why, auto: true } })
+      return self('failed', { why })
+    }
+    self('testing')
+    note('testing', `Set up by itself: ${setup.summary}. Testing it again…`, { summary: setup.summary })
+    for (let waited = 0; waited < 30_000 && (this.tests.running(c.name) || !this.tests.ran(c.name, id)); waited += 100) await sleep(100)
+    const sc = (await this.task(c.name)).test?.scenarios?.find((x) => x.id === id)
+    const said = sc?.result === 'pass' ? 'it passed' : sc?.result === 'fail' ? 'it failed; Evidence has what it saw' : 'see Evidence'
+    note('tested', `Tested it again: ${said}.`, sc?.result ? { result: sc.result } : {})
+    push({ type: 'flow', event: 'result', thread: key, step: { phase: 'tested', scenario: id, result: sc?.result ?? null, summary: setup.summary, auto: true } })
+    self('done')
   }
 
   /** As POST /api/tasks/<id>/scenarios/<id>/remember: the demo's setups propose nothing to keep. */
@@ -1041,6 +1154,7 @@ export class FixtureSource implements DataSource {
         c.busy = null
         for (const n of c.stale ?? []) c.edits?.delete(n)
         c.stale?.clear()
+        c.talked?.clear()
         c.at = RAT['5-comments']
       }, 2500)
     } else if (action === 'post' && c.at === RAT['5-comments']) {
@@ -1110,19 +1224,19 @@ export class FixtureSource implements DataSource {
 
   async decideBatch(name: string, items: BatchDecision[]) {
     const c = this.card(name)
-    const rest = items.filter((i) => !this.laterDecide(c, i.key, i.decision, i.note))
+    const rest = items.filter((i) => !this.laterDecide(c, i.key, i.decision, i.note, i.said))
     if (rest.length) this.triage(c, rest)
   }
 
   /** A decision on a finding that came after the first review went up: a follow-up round's own (fixtures-rounds.ts),
    * or a failing case added after posting (fixtures-later.ts). False for any other finding. */
-  private laterDecide(c: Card, key: string, decision: string, note?: string): boolean {
+  private laterDecide(c: Card, key: string, decision: string, note?: string, said?: string): boolean {
     if (this.rounds.has(c.name) && this.rounds.owns(key)) {
       if (c.at !== RAT['8-followup']) throw new Error(`no finding with key ${key} in this review's rounds`)
-      this.rounds.decide(key, decision, note)
+      this.rounds.decide(key, decision, note, said)
       return true
     }
-    return this.later.has(c.name) && c.at === RAT['6-waiting'] && this.later.decide(c.name, key, decision, note)
+    return this.later.has(c.name) && c.at === RAT['6-waiting'] && this.later.decide(c.name, key, decision, note, said)
   }
 
   /** As `flow comment-draft` with {own: true}: the person's words kept as a comment to draft, as a discussion point. */
@@ -1156,6 +1270,19 @@ export class FixtureSource implements DataSource {
     const c = this.card(name)
     if (c.at !== RAT['5-comments']) throw new Error('No drafts to change a decision under.')
     ;(c.stale ??= new Set()).add(n)
+    c.talked?.delete(n)
+    c.staleSeq = (c.staleSeq ?? 0) + 1
+  }
+
+  /** As a new turn in the thread of draft `n`'s finding, after drafting (tests and the demo): Flow drafts it again with
+   * what was said, unless the person edited it, which stays as they wrote it. */
+  async talkAbout(name: string, n: number) {
+    const c = this.card(name)
+    if (c.at !== RAT['5-comments']) throw new Error('No drafts to talk about.')
+    if (c.edits?.has(n)) return
+    if (!c.stale?.has(n)) (c.talked ??= new Set()).add(n)
+    ;(c.stale ??= new Set()).add(n)
+    c.staleSeq = (c.staleSeq ?? 0) + 1
   }
 
   async editDraft(name: string, n: number, body: string) {
@@ -1324,7 +1451,8 @@ export class FixtureSource implements DataSource {
 
   async fix(name: string, key: string | null, onLine: (l: StreamLine) => void, opts: FixOptions = {}) {
     const c = this.card(name)
-    if (key) c.decided.push({ subject: key, choice: 'fix', reason: '' })
+    // Fix it on a finding, with the person's line on how to fix it when they gave one (fixedHere shows it after).
+    if (key) c.decided.push({ subject: key, choice: 'fix', reason: opts.note?.trim() ?? '' })
     // Reviewers said's fixes (design.md section 21): made and checked, and no run after; the e2e spec reads what was asked.
     if (opts.message) (globalThis.__flowFixes ??= []).push({ name, message: opts.message, noNext: Boolean(opts.noNext) })
     const steps = opts.noNext ? ['discuss', 'check'] : ['discuss', 'check', 'next']
@@ -1447,17 +1575,18 @@ export class FixtureSource implements DataSource {
   async repoChats() {
     return this.chatsDemo.repoList()
   }
-  async repoChatNew(repos: ({ repo: string } | { github: string })[]) {
-    const known = (r: { repo: string } | { github: string }): ChatRepo => 'repo' in r
-      ? { name: r.repo.split('/').pop() || r.repo, repo: r.repo, github: r.repo === '/fixture/repo' ? 'acme/app' : null }
-      : { name: r.github.split('/').pop() || r.github, repo: null, github: r.github }
-    return this.chatsDemo.repoNew(repos.map(known))
+  async repoChatNew(repos: ChatRepoRequest[]) {
+    return this.chatsDemo.repoNew(repos.map(demoChatRepo))
   }
-  async repoChatAddRepos(id: string, repos: ({ repo: string } | { github: string })[]) {
-    const known = (r: { repo: string } | { github: string }): ChatRepo => 'repo' in r
-      ? { name: r.repo.split('/').pop() || r.repo, repo: r.repo, github: r.repo === '/fixture/repo' ? 'acme/app' : null }
-      : { name: r.github.split('/').pop() || r.github, repo: null, github: r.github }
-    return this.chatsDemo.repoAdd(id, repos.map(known))
+  async repoChatAddRepos(id: string, repos: ChatRepoRequest[]) {
+    return this.chatsDemo.repoAdd(id, repos.map(demoChatRepo))
+  }
+  async repoChatBranches(repo: string) {
+    await sleep(150 / this.speed)
+    return demoChatBranches(repo)
+  }
+  async repoChatSetBranch(id: string, repo: ChatRepoRequest) {
+    return this.chatsDemo.repoSetBranch(id, 'repo' in repo ? repo.repo : repo.github, repo.branch ?? null)
   }
   repoChatUpload(_id: string, file: Upload) {
     return this.upload('', file)
@@ -1476,7 +1605,7 @@ export class FixtureSource implements DataSource {
     const chat = this.chatsDemo.repo(id)
     if (!chat.repos.length) throw new Error('pick the repository to build in first')
     const one = (r: ChatRepo, base?: string) => ({ ...(r.repo ? { repo: r.repo } : { github: r.github ?? r.name }), ...(base ? { base } : {}) })
-    const where: CardRequest = chat.repos.length > 1 ? { repos: chat.repos.map((r, i) => one(r, i === 0 ? body.base : undefined)) } : one(chat.repos[0], body.base)
+    const where: CardRequest = chat.repos.length > 1 ? { repos: chat.repos.map((r, i) => one(r, i === 0 ? body.base : r.branch ?? undefined)) } : one(chat.repos[0], body.base)
     const branch = body.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'from-chat'
     const name = await this.createCard({ ...where, branch, description: body.notes.trim() || body.title }, onLine)
     this.card(name).title = body.title
@@ -1649,6 +1778,32 @@ export class FixtureSource implements DataSource {
     if (!this.rounds.has(name)) throw new Error(`round 1 found nothing with id ${id}`)
     this.rounds.raise(id)
   }
+}
+
+/**
+ * Fix it on a build card's finding, over the snapshot it moved to: the finding fixed, as the discussion that made it
+ * records it (bin/flow `decide`, then the turn sets the point `applied`). The point's note is the person's line on how
+ * to fix it when they gave one (Say how), else what `flow decide` writes; the newest decision on a finding wins.
+ */
+function fixedHere(c: Card, s: TaskStatus): TaskStatus {
+  const fixes = [...new Map(c.decided.map((d) => [d.subject, d])).values()].filter((d) => d.choice === 'fix')
+  if (!fixes.length) return s
+  const keys = new Set(fixes.map((d) => d.subject))
+  // The finding's title, as the fix loop's decision on it words it.
+  const titles = new Map((s.decisions ?? []).filter((d) => d.source === 'review_fix_loop').map((d) => [d.subject, d.question]))
+  const points: DiscussPoint[] = (s.discuss?.points ?? []).filter((p) => !keys.has(p.finding ?? ''))
+  // The snapshot's own discussion point on it (a drop) stands for the person's decision, so it goes.
+  const decisions: Decision[] = (s.decisions ?? []).filter((d) => !(keys.has(d.subject) && d.source === 'discuss'))
+    .map((d) => (keys.has(d.subject) && d.status === 'current' ? { ...d, status: 'superseded' as const } : d))
+  for (const [i, d] of fixes.entries()) {
+    const id = `D${points.length + i + 1}`
+    const note = d.reason.trim() || `fix it: ${titles.get(d.subject) ?? 'the finding'}`
+    const summary = 'Made in the code and checked.'
+    points.push({ id, decision: 'change', status: 'applied', finding: d.subject, note, summary })
+    decisions.push({ subject: d.subject, source: 'discuss', question: note, answer: 'change', reason: summary,
+      ref: { file: 'discuss-notes.md', anchor: id }, at: new Date().toISOString(), status: 'current' })
+  }
+  return { ...s, discuss: { ...s.discuss, points }, decisions }
 }
 
 /** A triage decision's `from`: the finding's thread and the person's last words in it, when they said any. */

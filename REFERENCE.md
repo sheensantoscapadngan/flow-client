@@ -168,19 +168,30 @@ does.
   makes it); on a review `comment`, `drop`, or `ask` (a decision in `triage-notes.md`). A follow-up round's own
   finding takes its round key, `round<n>:<key>` (`followup.findings` in `flow status --json`), and is kept as a point
   in `discuss-notes.md` that `flow comments` drafts and posts. `undecided` takes a decision back while its comment is
-  not up. `--reason` / `--note`, `--batch FILE|-` (a JSON list of `{key, decision, note}`), `--json`.
+  not up. `--reason` / `--note`, `--batch FILE|-` (a JSON list of `{key, decision, note}`), `--json`. On a review,
+  `--said "..."` keeps your own note on the decision (how the comment should read, or why you dropped it; `said` in
+  a batch item); without `--note` it changes only the note on the decision already made, and an empty one clears it.
+  `flow comments` follows the note when it drafts, and a later round that restates a drop carries its note over.
 - `flow chat`: more chats on a card beside its main one, each with its own history (app/docs/design.md section
   37). `--list [--json]`, `--new [--title T] [--json]`, `<id> --turn --message TEXT` (or `--message-file`,
   `--attach FILE`), `<id> --rename T`, `--close`, `--reopen`, and `<id> --done`, which checks a chat's edits as Done
   discussing does. While the card plans a chat edits nothing; once its plan is approved one may edit the branch, one
-  editing turn at a time per card, checked with the discussion's edits; on a review it is read-only.
+  editing turn at a time per card, checked with the discussion's edits; on a review it is read-only. A card's chat
+  (and its main discussion) can use the card's running app in Flow's agent browser when asked, held to the card's own
+  addresses and its test logins; `--pane-url URL` with `--turn` says which page to start on (the app's pane sends
+  the one it shows). With no app running it says so and offers Try it; a review of code Flow may not run gets no
+  browser (app/docs/design.md section 16, "A chat drives the browser").
 - `flow repo-chat`: chats about up to three repositories before there is a card, kept in the work folder's
   `.chats/`. `--list`, `--new [--repo PATH | --github OWNER/NAME]` (repeatable; a chat may start with none),
   `<id> --add --repo PATH | --github OWNER/NAME` (a repository added later; the next turn is told),
-  `<id> --turn --message TEXT`, `<id> --brief` (what to build, drafted from the chat), `--dismiss`,
-  `--build [--title T] [--notes TEXT]` (a build card made as New change makes one, through this machine's flow
-  home; it needs a repository), `--rename`, `--close`, `--reopen`, `--delete`. A turn reads the code and runs
-  read-only commands; it edits nothing.
+  `--branch BRANCH` right after a repository (the chat reads that branch, here or on origin, from a detached
+  worktree of Flow's own in the chat's folder; the checkout and its other worktrees never change),
+  `<id> --read --repo PATH [--branch BRANCH]` (another branch from the next turn on; no `--branch`: the checkout
+  again), `<id> --turn --message TEXT`, `<id> --brief` (what to build, drafted from the chat), `--dismiss`,
+  `--build [--title T] [--notes TEXT] [--base BRANCH]` (a build card made as New change makes one, through this
+  machine's flow home, starting from the branch the chat read unless `--base` says otherwise; it needs a
+  repository), `--rename`, `--close`, `--reopen`, `--delete` (its worktrees go with it). A turn reads the code and
+  runs read-only commands; it edits nothing.
 - `flow logins`: the test logins you saved for the card's repository (the app's Test logins, Saved for), kept in
   its repo settings as `logins.json`, readable only by you. `--json` prints them; `--set-file FILE` replaces them
   with a JSON list of `{where, user, password, note}`. The test pass and `flow ui` are told to sign in with them
@@ -192,6 +203,10 @@ does.
   that came after you posted) that restates a finding you already decided or posted with `same_as`
   (skills/same-finding); the earlier decision stands for it. Flow runs both in the background after a test pass, a
   review and a follow-up round.
+- `flow record --plain`: says again in one plain sentence what each test of the last pass saw, where the test wrote
+  it only in shorthand ("6 ticks, next run now+1h") and gave no `seen` (skills/plain-words). Kept in the task
+  folder's `plain-seen.json` per test as reported; the record shows it as what the test saw, the test's own words
+  under Details. Flow runs it in the background after a test pass and after `flow doc`, only when such a test exists.
 - A review that did not finish: `flow status` shows why beside it, in plain words, and where its log is; `flow
   status --json` lists each on the `review_failed` stop as `{lane, name, line, cause, says, log}` (on a review card
   with action `review`, on a build with action `run`). Running `flow review` or `flow run` again reruns only the

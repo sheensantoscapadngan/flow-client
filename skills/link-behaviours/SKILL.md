@@ -7,6 +7,8 @@ description: Say how each of a change's behaviours relates to the earlier behavi
 
 **Writing:** write everything a person reads by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). It covers short sentences with one fact each, the active voice, one word for one thing, and no code or ids in plain text.
 
+**Lines that stand alone:** each `why` shows beside the behaviour, to a reader who has read neither change. Write it by the rules' "Lines that stand alone": name the behaviour's subject, say what stayed or changed in plain words, and give numbers their unit ("expire after 7 days, not never").
+
 Flow keeps a living record of how the system behaves, change by change. When a change says "invites
 expire after 7 days" and an earlier change said "invites never expire", the record should show that
 the second changed the first, so whoever reads either one sees the whole story.

@@ -554,6 +554,22 @@ class Api:
         except ValueError:
             raise ApiError(500, "flow models answered in an unexpected form")
 
+    def testing(self, patch=None):
+        """GET /api/machine/testing: how Flow tests here, {auto_setup}: whether it sets up a blocked test by itself
+        after a test pass (lib/flowunblock.py, machine.json `auto_setup`, on unless set false). POST {"auto_setup":
+        bool} changes it for this machine."""
+        import flowunblock
+        if patch is not None:
+            if not isinstance(patch, dict) or not isinstance(patch.get("auto_setup"), bool):
+                raise ApiError(400, "send {\"auto_setup\": true} or {\"auto_setup\": false}")
+            if not self.config_dir:
+                raise ApiError(500, "this Flow has no settings folder to keep it in")
+            try:
+                return flowunblock.set_setting(self.config_dir, patch["auto_setup"])
+            except (flowunblock.UnblockError, OSError) as e:
+                raise ApiError(500, str(e))
+        return {"auto_setup": (self.settings() or {}).get("auto_setup", True) is not False}
+
     # ---------------------------------------------------------------------------------------- repair with Claude
 
     def repair_dir(self):
@@ -679,10 +695,30 @@ class Api:
         if what == "done":
             return 200, self.stream(["chat", cid, "--done"], wt, name, self.app_log(d, "chat-done"))
         attached = self.turn_attachments(d, body)
+        pane = self.chat_browser_up(d, body)
         msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
         args = ["chat", cid, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) \
-            + attached
+            + attached + pane
         return 200, self.stream(args, wt, name, self.app_log(d, "chat-turn"), [msg])
+
+    def chat_browser_up(self, d, body):
+        """Before a turn of a card's chat: Flow's browser open while the card's app runs and Flow may run its code, so
+        the chat drives the browser the pane shows live (bin/flow chat_browser, design.md section 16). Returns the
+        turn's --pane-url arguments for the page the pane shows (`at` in the body). A browser that does not open
+        leaves the chat without one, never the turn failed."""
+        import flowpreview
+        import flowtrust
+        at = (body or {}).get("at")
+        pane = ["--pane-url", at] if isinstance(at, str) and re.match(r"^https?://", at) and len(at) <= 2048 else []
+        if not self.browser_dir:
+            return pane
+        try:
+            if flowtrust.verdict(self.task_state(d))["allowed"] and \
+                    self.apps().state(d, emit_changes=False).get("state") == "running":
+                self.browser_start()
+        except (ApiError, flowpreview.PreviewError, OSError, ValueError):
+            pass
+        return pane
 
     def repo_chat_dir(self, cid):
         import flowchats
@@ -697,8 +733,9 @@ class Api:
         return self.work if self.work.is_dir() else Path.home()
 
     def repo_chats_route(self, method, rest, body):
-        """/api/chats[/<id>[/turn|/stop|/attachments|/brief|/proposal/dismiss|/build|/rename|/close|/reopen]]: chats
-        about one to three repositories before there is a card."""
+        """/api/chats[/<id>[/turn|/stop|/attachments|/brief|/proposal/dismiss|/build|/repos|/branch|/rename|/close|
+        /reopen]]: chats about one to three repositories before there is a card. GET /api/chats/branches is
+        chat_branches."""
         import flowchats
         cwd = self.repo_chat_cwd()
         if not rest and method == "GET":
@@ -709,7 +746,8 @@ class Api:
             title = (body or {}).get("title")
             if isinstance(title, str) and title.strip():
                 args += ["--title=" + title]
-            return 201, self.flow_out(args, cwd)
+            # A branch named is looked up first (a fetch per repository), so this may take a while.
+            return 201, self.flow_out(args, cwd, timeout=300)
         cid = rest[0]
         d = self.repo_chat_dir(cid)
         running = [h for h in self.lock_holders(d) if h["lock"] == flowchats.REPO_TURN_LOCK]
@@ -743,7 +781,14 @@ class Api:
             # Add a repository to a chat that has none yet, or another (up to three); the chat reads it from its next
             # turn on.
             return 200, self.flow_out(["repo-chat", cid, "--add", "--json"]
-                                      + self.repo_chat_args((body or {}).get("repos"), 1), cwd)
+                                      + self.repo_chat_args((body or {}).get("repos"), 1), cwd, timeout=300)
+        if what == "branch":
+            # {repo | github, branch}: the branch the chat reads of one of its repositories from its next turn on;
+            # branch null reads its checkout as it is again (`flow repo-chat --read`).
+            item = {k: v for k, v in (body or {}).items() if k in ("repo", "github", "branch")} \
+                if isinstance(body, dict) else None
+            return 200, self.flow_out(["repo-chat", cid, "--read", "--json"] + self.repo_chat_args([item], 1), cwd,
+                                      timeout=300)
         if what != "turn":
             raise ApiError(404, "no such endpoint")
         if running:
@@ -759,7 +804,8 @@ class Api:
     @staticmethod
     def repo_chat_args(repos, least):
         """--repo=/--github= for a chat's repositories as the app sends them: each {repo} (a checkout's absolute path)
-        or {github} (owner/name or its URL), `least` to REPO_MAX of them."""
+        or {github} (owner/name or its URL), `least` to REPO_MAX of them, each with `branch`, the branch the chat
+        reads of it (absent or null: its checkout as it is)."""
         import flowchats
         if not isinstance(repos, list) or not least <= len(repos) <= flowchats.REPO_MAX:
             raise ApiError(400, "repos lists %d to %d repositories, each {repo} or {github}" % (least, flowchats.REPO_MAX),
@@ -775,7 +821,27 @@ class Api:
             else:
                 raise ApiError(400, "each repository is {repo} (a checkout's absolute path) or {github} "
                                     "(owner/name or its URL)", "bad_repo")
+            branch = item.get("branch")
+            if branch is not None:
+                if not isinstance(branch, str) or not BRANCH.match(branch):
+                    raise ApiError(400, "%r is not a branch name flow accepts" % (branch,), "bad_branch")
+                args.append("--branch=" + branch)
         return args
+
+    def chat_branches(self, repo, query=None):
+        """GET /api/chats/branches?repo=&q=: the branches a repository chat can read of a repository (a checkout's
+        path, owner/name or a GitHub URL), lib/flowbranches.py listing: {repo, default_branch, branches: [{name,
+        committed_at, default, local, remote}], via, error}. A checkout here lists its own and origin's (fetched first
+        when its last fetch is old); one not here, GitHub's. An engine without it answers 404, and the app then offers
+        no branch."""
+        import flowbranches
+        if not isinstance(repo, str) or not repo.strip():
+            raise ApiError(400, "give the repository as ?repo=<owner/name, GitHub URL or checkout path>", "bad_repo")
+        try:
+            return flowbranches.listing(repo.strip(), query, work_dir=self.work, config=self.settings(),
+                                        config_dir=self.config_dir)
+        except flowbranches.BranchError as e:
+            raise ApiError(REPO_STATUS.get(e.reason, 502), str(e), e.reason)
 
     def repo_chat_build(self, cid, d, body):
         """POST /api/chats/<id>/build {title, notes, base?}: the chat becomes a build card exactly as New change makes
@@ -791,8 +857,11 @@ class Api:
         if not isinstance(notes, str) or not notes.strip():
             raise ApiError(400, "notes say what to build")
         chat = flowchats.repo_load(self.work, cid)
-        repos = [{"repo": x["repo"]} if x.get("repo") and os.path.isdir(x["repo"]) else {"github": x.get("github")}
-                 for x in chat.get("repos") or []]
+        # Each repository after the first starts from the branch the chat read of it, if any; the first from `base`
+        # (the app offers the chat's branch there, section 37).
+        repos = [dict({"repo": x["repo"]} if x.get("repo") and os.path.isdir(x["repo"]) else {"github": x.get("github")},
+                      **({"base": x["branch"]} if i and x.get("branch") else {}))
+                 for i, x in enumerate(chat.get("repos") or [])]
         if not repos:
             raise ApiError(409, "pick the repository to build in first", "no_repo")
         if any(r.get("github") is None and "repo" not in r for r in repos):
@@ -1645,8 +1714,11 @@ class Api:
                     out.append(item)
                     return item
                 s = self.status(d.name, max_age=30)
+                import flowunblock
+                # A test Flow is setting up by itself is Flow's work, not the person's, until the attempt ends.
                 item.update({"phase": s.get("phase"), "running": s.get("running") or [],
-                             "needs_you": [x.get("code") for x in s.get("needs_you") or []],
+                             "needs_you": [x.get("code") for x in flowunblock.board_stops(s)],
+                             "setting_up": len(flowunblock.setting_up(s)),
                              "next": s.get("next"), "pr": board_pr(s.get("pr")), "done": s.get("done"),
                              "repos": flowmulti.board(s.get("repos"), board_pr),
                              "ticket": board_ticket(s.get("ticket")),
@@ -1957,8 +2029,11 @@ class Api:
         if busy:
             raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
         attached = self.turn_attachments(d, body)
+        # The card's main chat drives the browser too (chat_browser_up); planning has none.
+        pane = self.chat_browser_up(d, body) if kind == "discuss" else []
         msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
-        args = [kind, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached
+        args = [kind, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached \
+            + pane
         return self.stream(args, wt, name, self.app_log(d, "%s-turn" % kind), [msg])
 
     def stop_turn(self, d, lock, command):
@@ -2331,27 +2406,37 @@ class Api:
             items = body["batch"]
             if not items or not all(isinstance(i, dict) and isinstance(i.get("key"), str) and i.get("decision") in
                                     DECISIONS and isinstance(i.get("note", i.get("reason", "")) or "", str)
-                                    for i in items):
-                raise ApiError(400, "batch is a list of {key, decision, note}")
-            path = self.message_file(json.dumps([{"key": i["key"], "decision": i["decision"],
-                                                  "note": i.get("note") or i.get("reason") or ""} for i in items]))
+                                    and isinstance(i.get("said", ""), str) for i in items):
+                raise ApiError(400, "batch is a list of {key, decision, note, said?}")
+            # `said`: the person's own note on the decision; given without a note, only the note changes.
+            path = self.message_file(json.dumps([dict(
+                {"key": i["key"], "decision": i["decision"]},
+                **({"note": i.get("note") or i.get("reason") or ""} if "note" in i or "reason" in i or "said" not in i
+                   else {}), **({"said": i["said"]} if "said" in i else {})) for i in items]))
             args = ["decide", "--json", "--batch", path]
+            said_path = None
         else:
             key, decision = body.get("key"), body.get("decision")
             reason = body.get("note") or body.get("reason") or ""
-            if not isinstance(key, str) or not key or decision not in DECISIONS or not isinstance(reason, str):
-                raise ApiError(400, "the body needs a finding key, a decision (%s) and an optional note"
-                               % ", ".join(DECISIONS))
+            said = body.get("said")
+            if not isinstance(key, str) or not key or decision not in DECISIONS or not isinstance(reason, str) \
+                    or not isinstance(said, (str, type(None))):
+                raise ApiError(400, "the body needs a finding key, a decision (%s), an optional note and an optional "
+                               "said" % ", ".join(DECISIONS))
             args = ["decide", "--json", key, decision]
-            path = None
+            path = said_path = None
             if reason.strip():
                 path = self.message_file(reason)
                 args += ["--reason-file", path]
+            if said is not None:
+                said_path = self.message_file(said.strip(), allow_empty=True)
+                args += ["--said-file", said_path]
         try:
             r = self.flow(args, wt, name)
         finally:
-            if path:
-                os.unlink(path)
+            for p in (path, said_path):
+                if p:
+                    os.unlink(p)
         if r.returncode != 0:
             raise ApiError(409, flow_error(r) or "flow decide failed")
         try:
@@ -3742,6 +3827,9 @@ class Api:
             proc = subprocess.Popen([exe, "--headless=new", "--remote-debugging-address=127.0.0.1",
                                      "--remote-debugging-port=%d" % port, "--user-data-dir=%s" % profile,
                                      "--no-first-run", "--no-default-browser-check", "--window-size=1280,800",
+                                     # A throwaway profile: never the macOS keychain (no "Keychain Not Found" or
+                                     # "wants to use your confidential information" prompts) and no OS password store.
+                                     "--use-mock-keychain", "--password-store=basic",
                                      "about:blank"], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                     start_new_session=True)
             threading.Thread(target=proc.wait, daemon=True).start()
@@ -4138,12 +4226,16 @@ class Api:
             return 200, self.machine()
         if parts[:2] == ["machine", "repair"]:
             return self.repair_route(method, parts[2:], body)
+        if method == "GET" and parts == ["chats", "branches"]:
+            return 200, self.chat_branches(query.get("repo", [None])[0], query.get("q", [None])[0])
         if parts[:1] == ["chats"]:
             return self.repo_chats_route(method, [unquote(p) for p in parts[1:]], body)
         if parts == ["machine", "lanes"] and method in ("GET", "POST"):
             return 200, self.lanes(body if method == "POST" else None, query.get("repo") or [])
         if parts == ["machine", "models"] and method in ("GET", "POST"):
             return 200, self.models(body if method == "POST" else None)
+        if parts == ["machine", "testing"] and method in ("GET", "POST"):
+            return 200, self.testing(body if method == "POST" else None)
         if method == "GET" and parts == ["tasks"]:
             return 200, {"tasks": self.tasks()}
         if parts == ["browser"] and method == "GET":

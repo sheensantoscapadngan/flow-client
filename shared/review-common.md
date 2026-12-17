@@ -216,7 +216,7 @@ Your whole output is one markdown document:
 - **Problem:** what is wrong.
 - **Consequence:** the concrete failure scenario.
 - **Trigger:** the most ordinary way a regular user reaches it.
-- **Fix:** the smallest change that resolves it.
+- **Fix:** the smallest change that resolves it: one plain sentence on what changes, then the code.
 - **Fix size:** one line in an existing check, a small local change, a new helper or file, or a
   redesign; and whether it sits before anything the operation changes or sends.
 
@@ -251,7 +251,13 @@ Your whole output is one markdown document:
     name."). With `question` null, what the next change to this area will trip over.
   - `title`: the short form of `failure_scenario`, the same point as a statement ("Renaming a project
     during a sync loses the new name"), since the user reads the title in the list and the failure
-    scenario first when they open it.
+    scenario first when they open it. It says the consequence for a user or an operator in plain
+    words, not the mechanism in the code's terms.
+- **The person who reads a finding may not know this part of the product or its code.** Write the
+  title, the failure scenario, and the first sentence of **Fix** for them: plain words, a setting or
+  term explained the first time, no formulas or internal names. **Trigger** is the steps to reach
+  it, for whoever checks it; who it hits and how often is a separate thing, which the confirmation
+  writes. The confirm-findings skill has the last word on these words ("Words a person reads").
 - `line` is the line in the new version of the file. Use `null` for a deleted file or a finding
   about the change as a whole, with `file` set to the most relevant file.
 - Never use em dashes.

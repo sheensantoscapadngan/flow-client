@@ -166,6 +166,7 @@ function Tile({ t, needs, showRepo, machine, reviewers, onOpen }: {
   reviewers: string | null; onOpen: () => void
 }) {
   const meta = [showRepo ? t.repo : null, t.created ? timeAgo(t.created) : null].filter(Boolean).join(' · ')
+  const settingUp = (t.settingUp ?? 0) > 0
   return (
     <div
       role="button"
@@ -183,11 +184,12 @@ function Tile({ t, needs, showRepo, machine, reviewers, onOpen }: {
           {meta && <span className="min-w-0 truncate">{meta}</span>}
         </div>
       )}
-      {(t.pr || t.ticket || t.running || needs || reviewers || spansRepos(t.repos)) && (
+      {(t.pr || t.ticket || t.running || settingUp || needs || reviewers || spansRepos(t.repos)) && (
         <div className="tile-meta flex min-w-0 flex-wrap items-center gap-1.5">
           {needs && !t.running && <Badge tone="needs" data-testid="tile-needs">Needs you</Badge>}
           {reviewers && <Badge tone="needs" data-testid="tile-reviewers">{reviewers}</Badge>}
-          {t.running && <Badge tone="running" pulse>Running</Badge>}
+          {/* Flow setting up a blocked test by itself is Flow working, shown as a running card is. */}
+          {(t.running || settingUp) && <Badge tone="running" pulse data-testid="tile-running">Running</Badge>}
           <TicketChip ticket={t.ticket} inert />
           {/* A card across repositories: a chip per repository, each with its PR (design.md section 20). */}
           {spansRepos(t.repos) ? <RepoChips repos={t.repos} inert max={2} /> : <PrChip pr={t.pr} inert />}

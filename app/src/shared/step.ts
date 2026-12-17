@@ -16,7 +16,7 @@
 import type { AutoProve } from './autoprove'
 import { plainReason } from './display'
 import { testRows, type TestRow } from './tests'
-import type { Scenario, TaskStatus } from './types'
+import type { Scenario, SelfSetup, TaskStatus } from './types'
 
 /** Why Flow couldn't finish the step. */
 export type BlockerKind = 'flow' | 'inbox' | 'login' | 'code' | 'device' | 'judge' | 'other'
@@ -66,6 +66,8 @@ export interface YourStep {
   video: string | null
   /** Flow's own words for the step, unedited (for the chat, which can explain them). */
   note: string | null
+  /** Flow setting it up by itself after its pass, while it does and after; null when it hasn't (shared/unblock.ts). */
+  selfSetup: SelfSetup | null
 }
 
 type TestView = NonNullable<TaskStatus['test']>
@@ -102,7 +104,7 @@ function toStep(r: TestRow, sc: Scenario | undefined, auto: boolean): YourStep {
   const how = r.steps.length ? r.steps.map((x, i) => (i ? lowerFirst(x.text) : x.text)).join('; ') : r.did
   const start = startPath(sc?.start) ?? (tried ? startPath(how) ?? startPath(note) : startPath(note) ?? startPath(r.did))
   const done = r.checks.filter((c) => c.result === 'pass' || c.result === 'fail').map((c) => ({ what: c.what, result: c.result as 'pass' | 'fail' }))
-  const blocker = tried ? triedBlocker(note) : blockerOf(note, auto)
+  const blocker = tried ? triedBlocker(note, sc?.buildable) : blockerOf(note, auto, sc?.buildable)
   return {
     id: r.id,
     name: r.name,
@@ -123,7 +125,8 @@ function toStep(r: TestRow, sc: Scenario | undefined, auto: boolean): YourStep {
     done,
     shots: r.shots,
     video: r.video,
-    note
+    note,
+    selfSetup: sc?.self_setup ?? null
   }
 }
 
@@ -147,27 +150,29 @@ const LOGIN = /\b(sign(ed)?[ -]?in|log(ged)?[ -]?in|login|account|credentials?|a
 const JUDGE = /\b(judge|decide|looks? right|by eye|visual(ly)?|how it (looks|feels))\b/i
 
 /** Why Flow couldn't finish the step, in one plain line. `auto`: Flow proves this card by itself, so a step it could do
- * and still left has been tried by it already. */
-export function blockerOf(note: string | null | undefined, auto = false): Blocker {
+ * and still left has been tried by it already. `buildable`: the pass said what was missing is something Flow can build
+ * (a client, a stand-in, a script), so the note's own reason is the line, never a phone code, a device or a judgement
+ * only the person has (2026-12-17: a client Flow lacked read as "a device only you have"). */
+export function blockerOf(note: string | null | undefined, auto = false, buildable?: boolean): Blocker {
   const text = note ?? ''
   if (flowCanDo(text))
     return { kind: 'flow', why: auto ? 'Flow tried this step itself and couldn’t finish it.' : 'Flow can do this step itself.' }
-  if (CODE.test(text)) return { kind: 'code', why: 'This needs a code from your phone.' }
-  if (DEVICE.test(text)) return { kind: 'device', why: 'This needs a security key or device only you have.' }
+  if (!buildable && CODE.test(text)) return { kind: 'code', why: 'This needs a code from your phone.' }
+  if (!buildable && DEVICE.test(text)) return { kind: 'device', why: 'This needs a security key or device only you have.' }
   if (INBOX.test(text)) return { kind: 'inbox', why: 'Flow can’t reach a real inbox to read the email.' }
   if (LOGIN.test(text)) {
     const where = serviceOf(text)
     return { kind: 'login', why: where ? `Flow has no login for ${where}.` : 'Flow has no login for this.' }
   }
-  if (JUDGE.test(text)) return { kind: 'judge', why: 'Only you can judge this.' }
+  if (!buildable && JUDGE.test(text)) return { kind: 'judge', why: 'Only you can judge this.' }
   const first = sentences(text).find((x) => !MACHINERY.test(x))
   return { kind: 'other', why: plainReason(first) ?? 'Flow couldn’t finish this step by itself.' }
 }
 
 /** Why Flow couldn't run a test (`untestable`), in one plain line: what only the person has (a code, a device, an
  * inbox, a login, a judgement), else the note's own reason without its code and machinery (display.ts plainReason). */
-export function triedBlocker(note: string | null | undefined): Blocker {
-  const b = blockerOf(note)
+export function triedBlocker(note: string | null | undefined, buildable?: boolean): Blocker {
+  const b = blockerOf(note, false, buildable)
   if (b.kind !== 'flow' && b.kind !== 'other') return b
   return { kind: 'other', why: plainReason(note) ?? 'Flow had no way to run it here.' }
 }
@@ -288,6 +293,20 @@ export function startPath(text: string | null | undefined): string | null {
   const before = (at: number) => text.slice(Math.max(0, at - 40), at)
   const starts = found.filter((f) => !ENDED.test(before(f.at)))
   return (starts.find((f) => GO.test(before(f.at))) ?? starts[0])?.path ?? null
+}
+
+/**
+ * A start path split for one line that keeps both ends: `tail` is its last part with the query ("/invitations?tab=
+ * pending"), at most `keep` characters, and `head` the rest, which the line cuts in the middle with an ellipsis when
+ * the whole path does not fit ("/acme/settings/wo…/invitations?tab=pending"). A short path is all tail. The line cuts
+ * with CSS, so it fits any width without measuring (the pane's address bar measures, and uses browser.ts fitPath,
+ * which drops the query first: a step's query often names what to check, so here it stays).
+ */
+export function pathEnds(path: string, keep = 36): { head: string; tail: string } {
+  const q = path.search(/[?#]/)
+  const slash = path.lastIndexOf('/', (q < 0 ? path.length : q) - 1)
+  const cut = Math.max(slash, 0, path.length - keep)
+  return { head: path.slice(0, cut), tail: path.slice(cut) }
 }
 
 // ------------------------------------------------------------------------------------------------ what the person sends

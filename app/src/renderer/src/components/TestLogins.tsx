@@ -265,7 +265,8 @@ function Field({ label, text, copy, copyLabel, masked, quiet, wideLabel, testid,
   )
 }
 
-function CopyValue({ text, label, testid }: { text: string; label: string; testid: string }) {
+/** A small copy button: the value to the clipboard, Copied for a moment (also the step card's start path, YourStep.tsx). */
+export function CopyValue({ text, label, testid }: { text: string; label: string; testid: string }) {
   const [done, setDone] = useState(false)
   useEffect(() => {
     if (!done) return

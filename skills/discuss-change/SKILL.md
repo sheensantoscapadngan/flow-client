@@ -62,6 +62,24 @@ are decided, so do not reopen them: apply each instruction as written, the same 
 out impossible or wrong, say so and let the user decide; record what they choose. `flow finish` never
 edits code, so every fix is made here or in another session flow reviews.
 
+## Fixes decided in the app
+
+When your prompt lists changes decided in the app and not made yet, make them before anything else.
+The user chose Fix it on each one, so do not reopen the decision. Your prompt may name a file of
+what the user said about how to make them. It has one entry per fix: `user_note` is the line the
+user wrote with Fix it, and `thread` is their conversation about that finding, both sides, newest
+turns last. Flow keeps only the newest turns of a long thread. `earlier_turns_left_out` says how
+many it left out.
+
+- Read the entry before you edit. Follow the user's note and what they settled in the thread over
+  the finding's suggested fix. The suggested fix is only the review's idea.
+- When the note and the thread disagree, follow the newer word. The entry's `newer` says which
+  one the user said last: `user_note` or `thread`.
+- When following them is impossible or unsafe, do not make the suggested fix instead. Make no
+  edit for that fix. Say in the reply what stops it and what you would do, and keep the point
+  `pending` so the user decides.
+- When a fix has a note, say in its point's summary how you followed the note, in one line.
+
 ## A thought that changes the plan
 
 On the user's own branch, some thoughts are not points about the code but a different plan: dropping a part of the

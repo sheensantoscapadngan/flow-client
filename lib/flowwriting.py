@@ -1,10 +1,13 @@
 """Flow's writing check (skills/writing-rules.md): a cheap count of what the writing rules can count, with no
 dependencies and no model.
 
-It flags six things: a sentence that is too long, passive voice (a heuristic), a vague word from the rules' list,
+It flags seven things: a sentence that is too long, passive voice (a heuristic), a vague word from the rules' list,
 code or an engine id in prose (`A1`, `test:T1`, `Q1:`, or backticks in text the app shows as plain text), one
-thing called by two names from the rules' glossary, and a behaviour that is not a sentence (`label`: it opens with a
-short label and a colon, "Invite dialog, member: ...", or it is mostly a message quoted from the screen). Flow gives
+thing called by two names from the rules' glossary, a behaviour that is not a sentence (`label`: it opens with a
+short label and a colon, "Invite dialog, member: ...", or it is mostly a message quoted from the screen), and a line
+that leans on context the reader lacks (`context`: a formula, test shorthand, "10s" or "3600.0 s", or a plain-text
+line that is only "Nothing" or "No output"; the rules' "Lines that stand alone"). Names from the code are left to
+the writer and the walkthrough's Codex check: a column or a setting is often the name a reader needs. Flow gives
 a writer one revision pass with what it flags. A second miss is a note, never a stop, so a false alarm costs one
 short pass and nothing more.
 
@@ -23,7 +26,17 @@ from pathlib import Path
 RULES = Path(__file__).resolve().parent.parent / "skills" / "writing-rules.md"
 STEP_WORDS = 20
 DESCRIPTION_WORDS = 25
-KINDS = ("long", "passive", "vague", "leak", "two-names", "label")
+KINDS = ("long", "passive", "vague", "leak", "two-names", "label", "context")
+# A line that leans on context the reader does not have (the rules' "Lines that stand alone"): a formula, test
+# shorthand, a time written the way code writes it, a long time in seconds.
+FORMULA = re.compile(r"\b(?:min|max|avg|sum|abs|ceil|floor|clamp|len)\([^()\n]*\)|\bnow\s*[+-]\s*\d+[a-z]*", re.I)
+TICKS = re.compile(r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(?:[a-z]+\s+)?ticks?\b", re.I)
+CODE_UNIT = re.compile(r"(?<![\w.])(?!\d{4}s\b)\d+(?:\.\d+)?(?:ms|s|h)\b")
+SECONDS = re.compile(r"(?<![\w.])(?!\d{4}s\b)(\d+(?:\.\d+)?)\s?(ms|s|sec|secs|seconds)\b", re.I)
+# Seconds past this read better in minutes or hours.
+LONG_SECONDS = 600
+# A whole line that says only that there is nothing: not a sentence about anything.
+NOTHING = re.compile(r"^\W*(?:nothing|no output|none|n/?a|empty)\W*$", re.I)
 # Fields of Flow's JSON that the app shows as plain text, without code formatting.
 PLAIN_KEYS = {"statement", "title", "text", "summary", "why", "caption", "label", "before", "after", "question",
               "answer", "chosen", "reason", "failure_scenario", "reach_why", "impact_why", "story", "subtitle",
@@ -127,7 +140,27 @@ def check_sentence(s, limit, plain, vague):
         flags.append({"kind": "leak", "text": clip(s), "note": "engine id %s: say what it is" % ", ".join(ids[:3])})
     if plain and "`" in s:
         flags.append({"kind": "leak", "text": clip(s), "note": "backticks show as backticks here: say it in words"})
+    note = needs_context(s)
+    if note:
+        flags.append({"kind": "context", "text": clip(s), "note": note})
     return flags
+
+
+def needs_context(s):
+    """Why a sentence leans on context a reader without the code, the plan or the ticket lacks, or None: a formula
+    (min(10s, interval), now+1h), test shorthand (6 ticks), a time as code writes it (10s), or a long time in seconds
+    (3600.0 s)."""
+    m = FORMULA.search(s) or TICKS.search(s)
+    if m:
+        return "“%s” is shorthand: say what it means in words, with its unit" % m.group(0)
+    m = CODE_UNIT.search(s)
+    if m:
+        return "“%s”: write the unit as a word (10 seconds, 1 hour)" % m.group(0)
+    for m in SECONDS.finditer(s):
+        secs = float(m.group(1)) / (1000.0 if m.group(2).lower() == "ms" else 1.0)
+        if secs >= LONG_SECONDS:
+            return "“%s”: say a long time in minutes or hours, and what it is the time of" % m.group(0)
+    return None
 
 
 def prose_units(markdown):
@@ -236,6 +269,11 @@ def lint_units(units, plain=False, rules=None):
     vague, gloss = vague_words(rules), glossary(rules)
     flags = []
     for text, limit in units:
+        if plain and NOTHING.match(text):
+            flags.append({"kind": "context", "text": clip(text),
+                          "note": "a bare “%s” says nothing on its own: say what is true (\"The job prints nothing "
+                                  "when it succeeds\")" % text.strip()})
+            continue
         for s in sentences(text):
             flags += check_sentence(s, limit, plain, vague)
     flags += two_names("\n".join(t for t, _ in units), gloss)

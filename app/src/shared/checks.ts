@@ -122,6 +122,18 @@ function linkProblem(d: DoctorItem): { text: string; detail?: string } | null {
   return null
 }
 
+/**
+ * Python: the version that runs Flow, or that the newest one here is older than Flow runs on (flowops.check_python,
+ * bin/flow's refusal, src/main/python.ts), rather than "Installed." beside a Python Flow cannot run on.
+ */
+function pythonWords(d: DoctorItem): { text: string; detail?: string } | null {
+  if (d.id !== 'tool.python3') return null
+  const old = d.message.match(/^Python ([\d.]+) runs flow, and flow needs (Python [\d.]+ or newer)/)
+  if (old) return { text: `Python ${old[1]} is too old. Flow needs ${old[2]}.`, detail: 'Install a newer Python, then check again.' }
+  const runs = d.level === 'ok' ? d.message.match(/^Python ([\d.]+) runs flow/) : null
+  return runs ? { text: `Python ${runs[1]} runs Flow.` } : null
+}
+
 /** A check as the app says it. */
 export function describe(d: DoctorItem): CheckText {
   const w = d.id ? words(d.id) : null
@@ -132,7 +144,7 @@ export function describe(d: DoctorItem): CheckText {
   const text = ending ?? (runtime ? `Running in ${runtime}.` : d.level === 'ok' ? w?.ok : w?.problem)
   // An app whose setup left the person something to do says so under its row, quietly.
   const detail = ending && d.id === 'signin.claude' ? UNATTENDED : d.level === 'ok' ? leftForYou(d.notes) : w?.detail
-  const settings = w ? settingsProblem(d) ?? linkProblem(d) : null
+  const settings = w ? settingsProblem(d) ?? linkProblem(d) ?? pythonWords(d) : null
   if (w && settings) return { title: w.title, text: settings.text, group, own: true, ...(settings.detail ? { detail: settings.detail } : {}) }
   if (w && text) return { title: w.title, text, group, own: true, ...(detail ? { detail } : {}) }
   // An id the app knows, but a problem only doctor can put into words (a file's mistake, a firewall setting).

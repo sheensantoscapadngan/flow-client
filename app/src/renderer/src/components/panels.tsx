@@ -237,45 +237,54 @@ export const hasTests = (s: TaskStatus) => Boolean(s.test && s.test.status !== '
 
 // ------------------------------------------------------------------------------------------------ findings
 
-const REASON: Record<string, { label: string; placeholder: string }> = {
-  drop: { label: 'Drop', placeholder: "Why you're dropping it" },
-  note: { label: 'Note', placeholder: "Why it's only a note" },
-  defer: { label: 'Later', placeholder: 'Why it can wait' }
+const REASON: Record<string, { label: string; placeholder: string; field: string; save: string }> = {
+  fix: { label: 'Say how', placeholder: 'Keep the old flag working, say', field: 'How to fix it', save: 'Fix it' },
+  drop: { label: 'Drop', placeholder: "Why you're dropping it", field: 'Reason', save: 'Save' },
+  note: { label: 'Note', placeholder: "Why it's only a note", field: 'Reason', save: 'Save' },
+  defer: { label: 'Later', placeholder: 'Why it can wait', field: 'Reason', save: 'Save' }
 }
 
 /**
  * A finding's decision: Fix it, then Drop, Note and Later. Those three ask for a reason first, in a field
- * that appears only once one is chosen.
+ * that appears only once one is chosen. Fix it stays one click; Say how beside it opens the same field for a line on
+ * how to fix it, which the fix follows (design.md section 19), and Enter starts the fix with it.
  */
 export function DecideRow({ onDecide, onFix, onAsk }: {
   onDecide: (choice: DecisionChoice, reason: string) => Promise<unknown>
-  /** Fix it in one step (decided, made, checked); without it, Fix it only records the decision. */
-  onFix?: () => Promise<unknown>
+  /** Fix it in one step (decided, made, checked), with the person's note on how; without it, Fix it only records
+   * the decision. */
+  onFix?: (note?: string) => Promise<unknown>
   onAsk?: () => void
 }) {
-  const [choice, setChoice] = useState<'drop' | 'note' | 'defer' | null>(null)
+  const [choice, setChoice] = useState<'fix' | 'drop' | 'note' | 'defer' | null>(null)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const run = (what: string, p: Promise<unknown>) => {
     setBusy(what)
     void p.finally(() => setBusy(null))
   }
-  const save = () => choice && reason.trim() && run(choice, onDecide(choice, reason.trim()))
+  const fix = (note: string) => run('fix', onFix ? onFix(note || undefined) : onDecide('fix', note))
+  // How to fix it may be left empty: it is then the plain Fix it.
+  const save = () => choice === 'fix' ? fix(reason.trim()) : choice && reason.trim() && run(choice, onDecide(choice, reason.trim()))
   if (choice)
     return (
-      <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="decide-reason">
-        <label className="text-[12px] font-medium text-muted" htmlFor="decide-reason">Reason</label>
+      <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="decide-reason" data-choice={choice}>
+        <label className="text-[12px] font-medium text-muted" htmlFor="decide-reason">{REASON[choice].field}</label>
         <input id="decide-reason" type="text" autoFocus value={reason} placeholder={REASON[choice].placeholder} className="h-7 min-w-[200px] flex-1 text-[13px]"
-          onChange={(e) => setReason(e.target.value)}
+          onChange={(e) => setReason(e.target.value)} disabled={Boolean(busy)}
           onKeyDown={(e) => (e.key === 'Enter' ? save() : e.key === 'Escape' ? (e.stopPropagation(), setChoice(null)) : undefined)} />
-        <Button variant="outline" size="sm" disabled={!reason.trim()} loading={busy === choice} onClick={save} data-testid="decide-save">Save</Button>
-        <Button variant="ghost" size="sm" onClick={() => setChoice(null)}>Cancel</Button>
+        <Button variant="outline" size="sm" disabled={choice !== 'fix' && !reason.trim()} loading={busy === choice} onClick={save}
+          data-testid="decide-save">{REASON[choice].save}</Button>
+        <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => setChoice(null)}>Cancel</Button>
       </div>
     )
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="decide">
       <Button variant="outline" size="sm" loading={busy === 'fix'} disabled={Boolean(busy)}
-        onClick={() => run('fix', onFix ? onFix() : onDecide('fix', ''))} data-testid="decide-fix">Fix it</Button>
+        onClick={() => fix('')} data-testid="decide-fix">Fix it</Button>
+      <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => setChoice('fix')} title="Fix it, with a line on how you want it fixed"
+        data-testid="decide-fix-how">{REASON.fix.label}</Button>
+      <span aria-hidden className="mx-1 h-4 w-px bg-border" />
       {(['drop', 'note', 'defer'] as const).map((c) => (
         <Button key={c} variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => setChoice(c)} data-testid={`decide-${c}`}>{REASON[c].label}</Button>
       ))}
@@ -300,6 +309,17 @@ const LEDGER: Record<string, { tone: Tone; label: string }> = {
 
 /** A finding's behavioural consequence: what goes wrong, for whom and when; the problem only when flow has no more. */
 export const consequence = (f: Finding) => f.failure_scenario || f.consequence || f.problem || ''
+
+/** Text whose `code` reads as code: a finding's fix, plain first, may name code after its plain sentence. */
+export function CodeText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(`[^`]+`)/).map((part, i) => part.length > 2 && part.startsWith('`') && part.endsWith('`')
+        ? <code key={i} className="rounded bg-surface-2 px-1 py-px font-mono text-[12px] [overflow-wrap:anywhere]">{part.slice(1, -1)}</code>
+        : part)}
+    </>
+  )
+}
 
 /** Where in the code, folded: the place and the engine's account of the problem (design.md section 17). */
 export function ShowCode({ f, url }: { f: Pick<Finding, 'file' | 'line' | 'problem'> & Partial<Finding>; url?: string | null }) {
@@ -336,7 +356,7 @@ function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies,
   replies?: number
   decideAbove: boolean
   onDecide: (key: string, c: DecisionChoice, r: string) => Promise<unknown>
-  onFix: (key: string) => Promise<unknown>
+  onFix: (key: string, note?: string) => Promise<unknown>
 }) {
   // The finding the stop card on top asks about: one row here, pointing up; open, only its thread.
   const above = decideAbove && !f.pending_fix
@@ -380,13 +400,30 @@ function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies,
           {!above && consequence(f) && (
             <div>
               <div className="mb-0.5 text-[12px] font-medium text-muted">What goes wrong</div>
-              <p className="m-0 text-[13px]">{displayText(consequence(f))}</p>
+              {/* What this part of the product does first, for a reader with no context (confirm-findings). */}
+              <p className="m-0 text-[13px]">
+                {f.context && <span data-testid="finding-context">{displayText(f.context)} </span>}
+                {displayText(consequence(f))}
+              </p>
+            </div>
+          )}
+          {!above && f.who && (
+            <div data-testid="finding-who">
+              <div className="mb-0.5 text-[12px] font-medium text-muted">Who it hits</div>
+              <p className="m-0 text-[13px]">{displayText(f.who)}</p>
             </div>
           )}
           {f.fix && (
             <div>
               <div className="mb-0.5 text-[12px] font-medium text-muted">Suggested fix</div>
-              <p className="m-0 text-[13px]">{displayText(f.fix)}</p>
+              <p className="m-0 text-[13px]"><CodeText text={displayText(f.fix)} /></p>
+            </div>
+          )}
+          {/* A fix decided and not made yet: the line the person gave on how, which the fix follows. */}
+          {f.pending_fix && f.fix_note && (
+            <div data-testid="fix-note">
+              <div className="mb-0.5 text-[12px] font-medium text-muted">How you want it fixed</div>
+              <p className="m-0 text-[13px]">{f.fix_note}</p>
             </div>
           )}
           <ShowCode f={f} />
@@ -394,7 +431,7 @@ function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies,
             <Chat key={String(typing)} task={task} session={`thread:${f.key}`} empty="" compact chipsFirst autoFocus={typing} className="border-0 bg-transparent"
               suggestions={['Is this real?', 'How would you fix it?', 'What breaks if we leave it?', EXPLAIN_SIMPLY]} />
           </div>
-          {!f.pending_fix && !above && <DecideRow onDecide={(c, r) => onDecide(f.key, c, r)} onFix={() => onFix(f.key)} />}
+          {!f.pending_fix && !above && <DecideRow onDecide={(c, r) => onDecide(f.key, c, r)} onFix={(note) => onFix(f.key, note)} />}
         </div>
       )}
     </div>
@@ -413,7 +450,8 @@ function toStop() {
 export function Findings({ s, onDecide, onFix, focus, decideAbove }: {
   s: TaskStatus
   onDecide: (key: string, c: DecisionChoice, r: string) => Promise<unknown>
-  onFix: (key: string) => Promise<unknown>
+  /** Fix it on a finding, with the person's note on how when they gave one. */
+  onFix: (key: string, note?: string) => Promise<unknown>
   /** A finding to open (Ask Claude on a stop card). */
   focus?: string | null
   /** The stop card on top already decides the serious ones. */

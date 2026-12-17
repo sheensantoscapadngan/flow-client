@@ -19,6 +19,7 @@ import { runs } from './running'
 import { commandWords, stepLabel, toWorking } from './progress'
 import { cardRecord, recordNeeds } from './record'
 import { testedLine } from './tests'
+import { boardStops, settingUp } from './unblock'
 export { runs }
 
 // ------------------------------------------------------------------------------------------------ board
@@ -150,8 +151,10 @@ export function summarize(s: TaskStatus): TaskSummary | null {
     // A done card waits on no one (design.md section 23).
     // So does what its record waits on (open or conflicting decisions), as the page's Next panel says (QA fresh P3).
     needsYou: isDone({ pr: prRef(s.pr), repos: s.repos ? toCardRepos(s.repos) : undefined, done: toDone(s.done) }) ? 0
-      : (s.needs_you?.filter((n) => n.blocks !== false).length ?? 0) + (review ? 0 : recordNeeds(cardRecord(s).summary)),
+      : boardStops(s).filter((n) => n.blocks !== false).length + (review ? 0 : recordNeeds(cardRecord(s).summary)),
     running: runs(s).length > 0,
+    // A blocked test Flow is setting up by itself: Flow's work, not the person's, until the attempt ends.
+    settingUp: settingUp(s).length,
     progress: view ? reviewProgress(view) : progressOf(s.stages),
     ticket: ticketRef(s.ticket),
     created: s.task.created ?? null,

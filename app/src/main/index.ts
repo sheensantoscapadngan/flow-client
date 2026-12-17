@@ -9,8 +9,10 @@ import { partitionFor } from '../shared/browser'
 import { METHODS, type MergeMethod } from '../shared/done'
 import type { ActionName, ActionOptions, BatchDecision, CardRequest, DecisionChoice, DoctorItem, MachineInfo, OwnFinding, ReviewRequest, StreamLine } from '../shared/types'
 import type { LanesPatch } from '../shared/lanes'
+import type { TestingSettings } from '../shared/unblock'
 import type { SavedLogin } from '../shared/test-logins'
 import type { ModelsPatch } from '../shared/models'
+import type { ChatRepoRequest } from '../shared/chats'
 import { installWebviewRules, LocalResolver, paneFavicon, Previews, registerPreviewIpc } from './preview'
 import { chatFileRequest, chatFileResponse, lockDownFiles } from './chat-files'
 import { FILES_PARTITION } from '../shared/pane-tabs'
@@ -446,10 +448,10 @@ app.whenReady().then(() => {
   polled('task', async (name: string) => (await ds()).task(name))
   polled('events', async (name: string, after: number) => (await ds()).events(name, after))
   polled('transcript', async (name: string, session: string) => (await ds()).transcript(name, session as SessionKind))
-  ipcMain.handle('turn', (e, id: string, name: string, session: string, message: string, attachments: unknown) =>
+  ipcMain.handle('turn', (e, id: string, name: string, session: string, message: string, attachments: unknown, at?: unknown) =>
     streamed(e.sender, id, async (onLine) => {
       const ids = Array.isArray(attachments) ? attachments.filter((a): a is string => typeof a === 'string') : []
-      await (await ds()).turn(name, session as SessionKind, message, ids, onLine)
+      await (await ds()).turn(name, session as SessionKind, message, ids, onLine, typeof at === 'string' && at ? { at } : undefined)
       return {}
     }))
   ipcMain.handle('copy-text', (_e, text: unknown) => clipboard.writeText(String(text ?? '')))
@@ -481,6 +483,18 @@ app.whenReady().then(() => {
       const s = await ds()
       if (!s.setLanes) throw new Error("This Flow can't choose review lanes yet.")
       return s.setLanes(machine || null, patch, strings(repos))
+    }))
+  ipcMain.handle('testing', (_e, machine: string | null) =>
+    result(async () => {
+      const s = await ds()
+      return s.testing ? s.testing(machine || null) : null
+    }))
+  ipcMain.handle('set-testing', (_e, machine: string | null, patch: TestingSettings) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.setTesting) throw new Error("This Flow can't change how it tests yet.")
+      if (typeof patch?.auto_setup !== 'boolean') throw new Error('auto_setup is true or false')
+      return s.setTesting(machine || null, { auto_setup: patch.auto_setup })
     }))
   ipcMain.handle('repair-undo', (_e, name: string) =>
     result(async () => {
@@ -527,12 +541,14 @@ app.whenReady().then(() => {
     const d = await ds()
     return d.repoChats ? d.repoChats() : null
   })
-  const chatRepoList = (repos: unknown) => (Array.isArray(repos) ? repos : []).flatMap((r): ({ repo: string } | { github: string })[] => {
+  const chatRepoList = (repos: unknown) => (Array.isArray(repos) ? repos : []).flatMap((r): ChatRepoRequest[] => {
     const o = r && typeof r === 'object' ? (r as Record<string, unknown>) : {}
-    return typeof o.repo === 'string' && o.repo ? [{ repo: o.repo }] : typeof o.github === 'string' && o.github ? [{ github: o.github }] : []
+    // `branch`: the branch the chat reads of it (design.md section 38, "Reading a branch").
+    const branch = typeof o.branch === 'string' && o.branch.trim() ? { branch: o.branch.trim() } : {}
+    return typeof o.repo === 'string' && o.repo ? [{ repo: o.repo, ...branch }] : typeof o.github === 'string' && o.github ? [{ github: o.github, ...branch }] : []
   }).slice(0, 3)
   // The repositories picked come first next time, in Chat and in New change.
-  const rememberRepos = (list: ({ repo: string } | { github: string })[]) => {
+  const rememberRepos = (list: ChatRepoRequest[]) => {
     const s = readSettings()
     const paths = list.flatMap((r) => ('repo' in r ? [r.repo] : []))
     if (paths.length) writeSettings({ ...s, repos: [...paths, ...(s.repos ?? []).filter((r) => !paths.includes(r))].slice(0, 12) })
@@ -550,6 +566,18 @@ app.whenReady().then(() => {
     const chat = await (await repoChats()).repoChatAddRepos(String(id), list)
     rememberRepos(list)
     return chat
+  }))
+  // The branches a chat can read of a repository; null where this Flow cannot read a chosen branch (no picker then).
+  ipcMain.handle('repo-chat-branches', (_e, repo: unknown) => result(async () => {
+    const d = await ds()
+    return d.repoChatBranches && typeof repo === 'string' && repo ? d.repoChatBranches(repo) : null
+  }))
+  ipcMain.handle('repo-chat-branch', (_e, id: string, repo: unknown) => result(async () => {
+    const d = await ds()
+    if (!d.repoChatSetBranch) throw new Error("This Flow can't read another branch yet. Update Flow.")
+    const [one] = chatRepoList([repo])
+    if (!one) throw new Error('Name the repository whose branch to read.')
+    return d.repoChatSetBranch(String(id), one)
   }))
   ipcMain.handle('repo-chat-upload', (_e, id: string, file: { name?: unknown; type?: unknown; bytes?: unknown }) =>
     result(async () => (await repoChats()).repoChatUpload(String(id), toUpload(file))))

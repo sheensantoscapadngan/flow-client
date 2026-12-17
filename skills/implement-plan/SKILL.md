@@ -9,6 +9,8 @@ Your prompt names a mode and the paths to use. Work only in the worktree. Write 
 the paths in your prompt (the task folder's `.pending/` directory); flow validates them and moves
 them into place.
 
+**Writing:** write everything a person reads (deviations, the test report's names, outcomes, checks and notes) by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). The app shows each line of the test report on its own, as evidence, to a reviewer who has not read the code, the plan or the ticket, so follow its "Lines that stand alone" there.
+
 ## Rules for every mode
 
 - Implement the chosen approach in `plan.md`, using the code in its reuse section. Do not switch
@@ -382,6 +384,13 @@ short and concrete:
 - `seen`: what happened, once more in the words a person would use, with no status codes, function names, ids,
   offsets or markup ("The page showed no results and no Older or Newer links"). The app leads with it and keeps
   `actual` under Details. Leave it out when `actual` already reads that way.
+- **Every line stands alone** (the writing rules' "Lines that stand alone"). The app shows `name`, `seen` (else
+  `actual`) and each check's `what` as evidence, one line each, to someone who knows neither the code nor the test.
+  Name the subject. Say what happened, not how the test measured it. Give each number its unit and meaning. Write
+  no formulas, test shorthand or code names. Not "2 fetches over 6 ticks, next run now+1h; all pass" but "The
+  sync fetched new orders twice in six runs and set its next run for an hour later". Not "retried within
+  min(10s, interval)" but "an order that missed its check is tried again within 10 seconds". Keep the terse form in
+  `actual`, and always give `seen` when `actual` has it, for a pass too.
 - `why` (a failing scenario only, when you can tell): one plain sentence on what in the change makes it fail ("Page 1
   skips the first ten matches, so a search with 3 matches shows nothing"); leave it out when you can't tell.
 - `screenshots`: paths relative to the task folder, in the order taken; empty when there are none.
@@ -430,6 +439,11 @@ short and concrete:
   you lifted, bypassed or faked and what that leaves unexercised. flow turns each failing scenario into a
   finding.
 - `by`: `"you"` on a scenario the person told you to skip (`untestable`); leave it out otherwise.
+- `buildable` (on a `needs-you` scenario): `true` when what is missing is something Flow could build
+  itself with more work (a client, a stand-in, a script, seed data, a container). `false` when only
+  the person can do it (their own device or security key, a real account only they hold, a code on
+  their phone, a judgement). After the pass, Flow tries to set up each `true` one by itself. It
+  asks the person first only when its plan needs something from them.
 
 Every scenario ID from the plan must appear. `result` is `pass`, `fail`, `needs-you`, or (only for one the person
 said to skip) `untestable`. Scenarios
@@ -543,6 +557,17 @@ plan (the user's own build) or `pr-context.md` (a PR or branch under review).
      redirect itself was not tested").
    - **Say what was faked.** A scenario run against a fake says so in its note, with what the fake
      stood in for, so the user knows which provider behavior was not exercised for real.
+   - **Build what you lack before you call it blocked.** When a tool you tried cannot do the job, the
+     scenario is not blocked yet. A client may not check a server's signed replies, a library may lack
+     a call, or a CLI may not speak the protocol. Try the other ways, within this card's own scope:
+     - another client or library for the same protocol, or a small client of your own (a short
+       script in the progress file's folder that sends the request and checks the reply itself);
+     - a stand-in for the outside service, from the stack's recipes or a small server of your own;
+     - seed data, or an account the scenario needs, made in this change's copy of the app;
+     - a container beside the slot for a missing service.
+     Stay inside the card's limits. Use only what is named or labelled for this card. Never change
+     the person's own machine settings, production or anything shared. Never look for a secret you
+     were not given. Say in `note` what you built and what it leaves unchecked.
    - **Still blocked: the person's step, `needs-you`.** Use it for a step a person must do and that
      no fake or lifted gate can stand in for: a sign-in on a real third-party account when the scenario is about that
      provider's real behavior, a code sent to their own phone, a hardware key or other physical
@@ -567,7 +592,9 @@ plan (the user's own build) or `pr-context.md` (a PR or branch under review).
      inbox to read the sign-up email.", "This needs a code from your phone.", "Flow has no login
      for Stripe's test mode.", "This page only opens once v2 sign-up is switched on.", "Flow has no
      running payments-worker to check the refund through."; name the missing piece, so the app's
-     Let Flow set it up can plan from it), then the
+     Let Flow set it up can plan from it). Say honestly what was missing. When Flow lacked a tool,
+     say so ("Flow has no client that checks the server's signed replies."). Never write "a device
+     only you have" unless the person really holds that device. Then the
      step in plain words: where to go (the page, or the address of the place it does run), what to
      do, and what to check. Never name the
      slot, a pass, a command, a request you intercepted, a flag you overrode, or a scenario id
@@ -615,7 +642,8 @@ gives way. There is no browser, and no screenshots or videos.
 5. **Map the results to the scenarios** you built in step 1. For each, find the tests that exercise it: the tests
    the change adds or edits first, then those that call the changed code on the scenario's path. A covered
    scenario is `via: suite`, with `did` naming the tests, `actual` what they showed (`4 passed`, or the failing
-   assertion), and their result. When no test covers a scenario but a short one could (a call through the public
+   assertion), `seen` what that means for the scenario in plain words ("An order that missed its check is tried
+   again within 10 seconds, in each of the four cases"), never only a count, and their result. When no test covers a scenario but a short one could (a call through the public
    API with the scenario's input), write it in the copy, run it, and report what it showed. Otherwise the scenario
    is `needs-you`: its note says no test covers it and there is no app here to run, then gives the person the step
    to see it themselves (the command or call to make, or where to try it, and what to check). The whole suite

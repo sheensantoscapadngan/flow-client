@@ -187,9 +187,10 @@ export function Seen({ e, printed }: { e: RecEvidence; printed?: boolean }) {
     return <pre className="m-0 mt-0.5 whitespace-pre-wrap break-words font-mono text-[11px] text-muted" data-testid="evidence-printed">{e.observed.trim()}</pre>
   const [open, setOpen] = useState(false)
   // What a person saw is their own words: shown as they wrote them, never tucked under Details.
+  // A test's own plain words (the pass's `seen`) lead, and its shorthand stays under Details (seenWords).
   const { plain, raw } = e.kind === 'observation'
     ? { plain: e.observed.trim() || null, raw: null }
-    : seenWords(e.observed, e.result, e.kind === 'scenario' ? checks : null)
+    : seenWords(e.observed, e.result, e.kind === 'scenario' ? checks : null, e.sawPlain)
   if (!plain && !raw) return null
   return (
     <div className="mt-0.5 text-[12px] text-muted" data-testid="evidence-seen">

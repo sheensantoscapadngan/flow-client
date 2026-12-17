@@ -283,9 +283,73 @@ def pr_additions_test():
     check(e.json("status", "--json").get("pr_additions") == [], "once posted, nothing waits")
 
 
+def comment_talk_test():
+    print("== draft: what review comment drafting reads of the person's conversations, bounded")
+    d = os.path.join(rt.TMP, "draft-talk")
+    os.makedirs(os.path.join(d, "threads"))
+    long_reply = "Checked the cart code. " * 40
+    turns = [("Turn %d: the order total rounds twice in cart.js." % n, long_reply) for n in range(1, 21)]
+    turns[-1] = ("Ask the author whether per-line rounding is on purpose. " + "x" * 3000, "Agreed, a question fits.")
+    json.dump({"key": "BUG-1@aaaaaa", "session_id": "s-bug1", "turns": 20},
+              open(os.path.join(d, "threads", "BUG-1_aaaaaa.json"), "w"))
+    transcript(d, "thread-s-bug1", turns)
+    json.dump({"key": "IMP-2@bbbbbb", "session_id": "s-imp2", "turns": 1},
+              open(os.path.join(d, "threads", "IMP-2_bbbbbb.json"), "w"))
+    transcript(d, "thread-s-imp2", [("Drop this one.", "Fine.")])
+    state = {"kind": "review", "stages": {"discuss": {"session_id": "main1"}}}
+    transcript(d, "discuss-main1", [("What does SEC-10 mean?", "It is about tokens."),
+                                    ("Look at checkout/cart.js again", "It rounds per line."),
+                                    ("Unrelated: what is the PR about?", "Discounts."),
+                                    ("The Discount applies twice on refunds finding matters most", "Yes."),
+                                    ("Thanks", "Sure."), ("One more", "Ok."), ("Last", "Done.")])
+    json.dump({"chats": [{"id": "c1", "title": "Side", "session_id": "side1", "turns": 2}]},
+              open(os.path.join(d, "chats.json"), "w"))
+    transcript(d, "chat-side1", [("Is SEC-1 real?", "Yes, the token leaks."), ("ok", "ok")])
+    findings = [{"ids": ["BUG-1"], "key": "BUG-1@aaaaaa", "file": "checkout/cart.js", "title": "Rounds twice"},
+                {"ids": ["SEC-1"], "key": "SEC-1@cccccc", "file": "auth/token.js",
+                 "title": "Discount applies twice on refunds"}]
+    given = fd.comment_conversations(d, state, findings)
+    thread = given["threads"][0]
+    size = sum(len(t["person"]) + len(t["claude"]) for t in thread["turns"])
+    check(len(given["threads"]) == 1 and thread["ids"] == ["BUG-1"] and thread["turns"][-1]["turn"] == 20
+          and thread["earlier_turns_left_out"] == 20 - len(thread["turns"]) > 0 and size <= fd.THREAD_CHARS
+          and [t["turn"] for t in thread["turns"]] == sorted(t["turn"] for t in thread["turns"]),
+          "a long thread keeps its newest turns within the bound, in order, and says how many it left out")
+    check(thread["turns"][-1]["person"].endswith("...") and len(thread["turns"][-1]["person"]) <= fd.TURN_CHARS + 3,
+          "a very long message is cut")
+    check(not any(t["ids"] == ["IMP-2"] for t in given["threads"]),
+          "only the findings being drafted have their threads read")
+    chat = given["card_chat"]["turns"]
+    where = [(t["chat"], t["turn"], t["about"]) for t in chat]
+    check(("main", 2, ["BUG-1"]) in where and ("main", 4, ["SEC-1"]) in where and ("c1", 1, ["SEC-1"]) in where
+          and not any(w[:2] == ("main", 1) for w in where) and not any(w[:2] == ("main", 3) for w in where)
+          and [w[:2] for w in where if not w[2]] == [("main", 5), ("main", 6), ("main", 7)],
+          "the card chat gives the turns that name a drafted finding by file, ID or title, in any chat, and the main "
+          "chat's last few; SEC-10 is not SEC-1")
+    check(fd.comment_conversations(d, {"kind": "review", "stages": {}},
+                                   [{"ids": ["NEW-1"], "key": "NEW-1@dddddd", "file": None, "title": None}]) is None,
+          "with no conversation about them there is nothing to give")
+    check(fd.thread_print(d, "BUG-1@aaaaaa") == "s-bug1:20" and fd.thread_print(d, "NONE-1@x") == ""
+          and fd.thread_print(d, None) == "", "a thread's print is its session and its finished turns, from its info file")
+    one = fd.thread_turns(d, state, "BUG-1@aaaaaa", limit=200)
+    check(one["turns"][-1]["turn"] == 20 and len(one["turns"]) == 1 and one["earlier_turns_left_out"] == 19
+          and one["turns"][0]["person"] and one["turns"][0]["claude"] == "Agreed, a question fits.",
+          "one finding's thread, as the fix of it reads it: both sides, the newest turn always, and how many were cut")
+    check(fd.thread_turns(d, state, "NONE-1@x") is None and fd.thread_turns(d, state, None) is None,
+          "a finding with no thread has none to give")
+    fd.CHAT_CHARS, was = 60, fd.CHAT_CHARS
+    try:
+        small = fd.comment_conversations(d, state, findings)["card_chat"]
+    finally:
+        fd.CHAT_CHARS = was
+    check(small["left_out"] > 0 and all(t["about"] for t in small["turns"]),
+          "the card chat stays within its bound, keeping the turns that name a finding first")
+
+
 def main():
     try:
         unit_test()
+        comment_talk_test()
         rt.setup_home()
         cli_test()
         pr_additions_test()

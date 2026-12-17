@@ -64,6 +64,26 @@ export type PaneTarget =
   | { kind: 'file'; chat: string; path: string }
   /** Any address the person typed or a chat linked to. */
   | { kind: 'url'; url: string }
+  /** Flow's browser, live: the agent browser a card's chat drives (design.md section 16, "A chat drives the
+   * browser"), with Take over. A card's pane only. */
+  | { kind: 'live' }
+
+/** The live tab's name: what the person sees Flow's chat driving. */
+export const LIVE_TAB = 'Flow’s browser'
+
+/** The tools a chat's agent drives that browser with (the Playwright MCP Flow attaches as `browser`). */
+export const BROWSER_TOOL = 'mcp__browser__'
+
+/** Whether one line of a chat's stream starts a browser step: a tool call of the Playwright MCP, streamed or whole. */
+export function startsBrowserStep(line: unknown): boolean {
+  if (!line || typeof line !== 'object') return false
+  const l = line as Record<string, any>
+  const named = (b: unknown) => Boolean(b && typeof b === 'object' && (b as Record<string, unknown>).type === 'tool_use'
+    && String((b as Record<string, unknown>).name ?? '').startsWith(BROWSER_TOOL))
+  if (l.type === 'stream_event') return l.event?.type === 'content_block_start' && named(l.event?.content_block)
+  if (l.type === 'assistant') return Array.isArray(l.message?.content) && l.message.content.some(named)
+  return false
+}
 
 /** The scheme files from a chat's folder are served on, only to the `FILES_PARTITION` session. */
 export const FILES_SCHEME = 'flow-file'

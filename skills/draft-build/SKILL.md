@@ -17,8 +17,9 @@ You get one JSON file (its path is in your prompt):
 
 - `mode`: `propose` (after a turn: propose only when the conversation has settled something to build)
   or `brief` (the person pressed Build this: always write the best brief the conversation allows).
-- `repos`: the repositories the chat is about, each with its `name`, its checkout (`repo`) and its
-  GitHub name (`github`).
+- `repos`: the repositories the chat is about, each with its `name`, its checkout (`repo`), its
+  GitHub name (`github`), and `branch`: the branch the chat read of it, or null when it read the
+  checkout as it is.
 - `turns`, oldest first, each with its `turn` number, what the `person` said, and Flow's reply
   (`flow`, shortened). Only the last turns are given.
 - `cards`: the build cards this chat already started, each with its `task` and `title`.
@@ -50,6 +51,9 @@ even when it is not settled yet. Say what is still open in the notes.
   - what the person decided, each as one short line;
   - what to leave alone, when they said;
   - what is still open, when anything is (always in `brief` mode when the talk did not settle it).
+
+  - which branch the change builds on, when the chat read a repository at a `branch`: one line,
+    such as "Builds on feature/refunds, the branch this chat read." The card starts from that branch.
 
   Plain sentences and short bullet lines. Name files or functions only where the conversation did.
   Never add a requirement nobody said, and never invent a reason.

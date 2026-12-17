@@ -8,6 +8,7 @@ import { InChapter } from './context'
 import { Fold, Md } from './Md'
 import { ShowRow, ShowRows } from './More'
 import { Unchecked } from './Parts'
+import { MissingPart } from './Stopped'
 
 // The chapter a link asked for, per card, until this section shows it.
 const asked = new Map<string, string>()
@@ -50,8 +51,12 @@ export function DetailsByArea({ task, w }: { task: string; w: Walkthrough | null
                       {ch.files.map((x) => <span key={x} className="rounded-md bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-muted">{x}</span>)}
                     </div>
                   )}
-                  {!ch.check && unchecked && <Unchecked />}
-                  <Md text={ch.md} where={ch.title} />
+                  {ch.missing && w ? <MissingPart w={w} id={ch.id} /> : (
+                    <>
+                      {!ch.check && unchecked && <Unchecked />}
+                      <Md text={ch.md} where={ch.title} />
+                    </>
+                  )}
                 </InChapter>
               </Fold>
             </div>

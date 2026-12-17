@@ -23,7 +23,7 @@ export interface PickerSection {
   note?: ReactNode
 }
 
-export function Picker({ label, value, placeholder, query, onQuery, sections, onPick, loading, empty, footer, disabled, testid, className }: {
+export function Picker({ label, value, placeholder, query, onQuery, sections, onPick, loading, empty, footer, disabled, testid, className, listClassName }: {
   label: string
   /** What is chosen, as the closed field shows it; nothing shows the placeholder. */
   value: ReactNode
@@ -39,6 +39,8 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
   disabled?: boolean
   testid: string
   className?: string
+  /** The open list's box, for a field narrower than its rows (a branch beside a repository): its width, its side. */
+  listClassName?: string
 }) {
   const [open, setOpen] = useState(false)
   const [chosenIndex, setActive] = useState(0)
@@ -119,7 +121,7 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
       )}
       {open && (
         <div id={id} ref={list} role="listbox" aria-label={label}
-          className="absolute top-[calc(100%+4px)] right-0 left-0 z-30 max-h-[300px] overflow-y-auto rounded-lg border border-border-strong bg-surface p-1 shadow-xl"
+          className={cn('absolute top-[calc(100%+4px)] right-0 left-0 z-30 max-h-[300px] overflow-y-auto rounded-lg border border-border-strong bg-surface p-1 shadow-xl', listClassName)}
           data-testid={`${testid}-list`}>
           {sections.map((s) => (s.items.length || s.note ? (
             <div key={s.title} className="py-0.5" data-testid={`${testid}-section`} data-title={s.title}>

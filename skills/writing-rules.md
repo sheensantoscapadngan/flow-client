@@ -72,6 +72,38 @@ is a plan's acceptance criterion, or a walkthrough's journey, rule or existing-u
 
 The check flags a behaviour that opens with a short label and a colon, or that is mostly a quoted message.
 
+## Lines that stand alone
+
+A reviewer may know nothing about the change. They have not read the code, the plan or the ticket. The app shows
+each line on its own: a behaviour, its before and after, a test's name, its checks and what it saw, a finding. So
+every line a reviewer reads must make sense by itself.
+
+- **Name the subject.** Say who or what acts: "the nightly sync", "an admin", "the export". Not "it", and not a
+  bare result such as "all pass".
+- **Say what happens, in plain words.** Write what the product does or what the test saw, not how the test
+  measured it.
+- **Explain a setting or a term the first time.** Give its meaning in a few words: "the retry limit (how many
+  times Flow tries again)". Do not assume the reader knows the plan's or the code's words.
+- **Give each number its unit and its meaning.** Write "retries within 10 seconds, not after an hour", not "10s",
+  "3600.0 s" or "now+1h". Say a long time in minutes or hours.
+- **Write no formulas and no test shorthand.** Not `min(10s, interval)`, `now+1h`, "6 ticks", "x2", "4 cases
+  pass". Say what they mean.
+- **Name no function, flag or field** unless the reader must type it. Say what it does instead.
+- **Never write a bare "Nothing" or "No output" as a line.** Say what is true: "The page shows no list", or "The
+  job prints nothing when it succeeds".
+- **Keep it short.** One clear sentence beats a paragraph. Add only the words that a newcomer needs.
+
+| Not | Write |
+|---|---|
+| Between checks takes 3600.0 s | The sync checks for new orders once an hour, not every 5 minutes |
+| 2 fetches over 6 ticks, next run now+1h; all pass | The sync fetched new orders twice in six runs and set its next run for an hour later |
+| an overdue item is retried within min(10s, interval) | The sync tries an order that missed its check again within 10 seconds |
+
+A timing is a behaviour only when a person or a caller waits for it. How often a background job runs, or how long
+it waits between runs, is a rule of the job: write what happens ("The sync runs once an hour"). The check flags
+formulas, test shorthand, times written as code writes them ("10s"), long times in seconds, and a bare "Nothing" or
+"No output". It does not count names from the code, so leave those out yourself.
+
 ## Words to leave out
 
 Each of these words hides what happens. Use the plain word after the arrow, or say the specific thing.

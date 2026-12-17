@@ -68,7 +68,7 @@ def unit_test():
     answer = {"explanations": [
         {"id": "H3", "title": "H3 A cancelled order still shows as active fails end to end",
          "failure_scenario": "A customer cancels an order. The list still shows it as active.", "who": "every customer",
-         "cause": "The list keeps its first answer.", "file": "./src/OrderList.tsx", "line": 42, "fix": "Refetch.",
+         "context": "The orders list shows each of a customer's orders with its status.", "cause": "The list keeps its first answer.", "file": "./src/OrderList.tsx", "line": 42, "fix": "Refetch.",
          "reach": "everyday", "impact": "huge", "kind": "defect"},
         {"id": "H3", "title": "a second answer for H3", "failure_scenario": "ignored"},
         {"id": "T9", "title": "Not given", "failure_scenario": "x"}]}
@@ -110,6 +110,9 @@ def unit_test():
           "the finding says what goes wrong, who it hits, why, where and the fix; what the test saw is its evidence")
     check(flow.finding_key(told) == flow.finding_key(f),
           "its key stays the one it had before it was explained, so a decision made on it stays on it")
+    check(told["context"] == "The orders list shows each of a customer's orders with its status."
+          and told["who"] == "every customer",
+          "it says what this part of the product does, and who it hits in plain words, for a reader with no context")
 
 
 def same_unit_test():
@@ -378,6 +381,74 @@ def same_engine_test():
           "nothing is marked, and it is asked again next time")
 
 
+def drop_note_test():
+    print("== same-as: a drop and the person's note on it carry over to a later finding that restates it")
+    flow = load_flow()
+    t = FakeTask("drop-note", kind="review")
+    review = t.state["review"]
+    bug2 = {"id": "BUG-2", "review": "review-bugs", "severity": "low", "title": "The order list is slow",
+            "file": "orders.js", "line": 9, "failure_scenario": "A shop with many orders waits for the list."}
+    sec3 = {"id": "SEC-3", "review": "review-security", "severity": "low", "title": "Order ids are guessable",
+            "file": "orders.js", "line": 12}
+    current = {"list": [bug2, sec3]}
+    flow.cached_findings = lambda task: list(current["list"])
+    t.p("triage-notes.md").write_text("# Triage notes\n\n```json\n%s\n```\n" % json.dumps({"triage": "triage",
+        "decisions": [{"id": "BUG-2", "decision": "drop", "file": "orders.js", "line": 9,
+                       "reason": "dropped in the app", "said": "The author already said it's intended."},
+                      {"id": "SEC-3", "decision": "drop", "file": "orders.js", "line": 12,
+                       "reason": "uncertain, not picked from the list"}]}))
+    calls = stub(flow, lambda skill, given: (0, {"matches": [
+        {"key": x["key"], "same_as": flow.finding_key(bug2) if x["key"].startswith("BUG-8") else
+         flow.finding_key(sec3) if x["key"].startswith("SEC-9") else None} for x in given["later"]]}))
+    flow.match_earlier(t)
+    settled = {e["id"]: e for e in fe.settled(t.dir)}
+    check(settled["BUG-2"].get("said") == "The author already said it's intended." and "reason" not in settled["BUG-2"]
+          and settled["SEC-3"].get("reason") == "uncertain, not picked from the list" and not calls,
+          "a drop is kept with the person's note, and with its reason when it is more than the app's default")
+    # The reviews run again on new code and raise both in other words.
+    bug8 = {"id": "BUG-8", "review": "review-bugs", "severity": "low", "title": "Listing orders is slow for big shops",
+            "file": "orders.js", "line": 10}
+    sec9 = {"id": "SEC-9", "review": "review-security", "severity": "low", "title": "Order numbers can be guessed",
+            "file": "orders.js", "line": 14}
+    current["list"] = [bug8, sec9]
+    flow.match_earlier(t)
+    marked = flow.with_same_as(t, current["list"])
+    carried = {f["id"]: flow.carried_from(t, f["same_as"]) for f in marked if f.get("same_as")}
+    check(carried == {"BUG-8": {"decision": "drop", "source": "review", "said": "The author already said it's intended."},
+                      "SEC-9": {"decision": "drop", "source": "review", "reason": "uncertain, not picked from the list"}},
+          "the later finding carries the drop over, with the note or the reason")
+    flow.write_findings_file(t, marked, stale=[], folded=[])
+    text = t.p("findings.md").read_text()
+    check("dropped in an earlier round: The author already said it's intended." in text
+          and "## Folded" in text and "### BUG-8" not in text.split("## Folded")[0],
+          "findings.md folds it for terminal triage, with the note, instead of asking again")
+
+    # A follow-up round's finding dropped with a note in the app; the next round restates it.
+    rdir = t.p("followup") / "round-1"
+    rdir.mkdir(parents=True)
+    ux1 = {"id": "UX-1", "review": "review-usability", "severity": "low", "title": "The Cancel button has no label",
+           "file": "view.js", "line": 1}
+    (rdir / "findings.json").write_text(json.dumps([ux1]))
+    review["followup"] = {"rounds": [{"round": 1}]}
+    t.p("discuss-notes.md").write_text("# Discussion\n\n```json\n%s\n```\n" % json.dumps({"points": [
+        {"id": "D1", "decision": "drop", "finding": "UX-1", "round": 1, "note": "dropped in the app",
+         "said": "Icons only is the shop's style."}]}))
+    r2 = t.p("followup") / "round-2"
+    r2.mkdir()
+    ux4 = {"id": "UX-4", "review": "review-usability", "severity": "low", "title": "Cancel is an unlabeled icon",
+           "file": "view.js", "line": 2}
+    (r2 / "findings.json").write_text(json.dumps([ux4]))
+    review["followup"]["rounds"].append({"round": 2})
+    stub(flow, lambda skill, given: (0, {"matches": [{"key": x["key"], "same_as": flow.round_key(1, ux1)
+                                                      if "UX-4" in x["key"] else None} for x in given["later"]]}))
+    flow.match_earlier(t)
+    shown = {f["id"]: f for f in flow.round_findings(t, review["followup"]["rounds"])}
+    check(shown["UX-1"].get("said") == "Icons only is the shop's style."
+          and shown["UX-4"].get("carried") == {"decision": "drop", "source": "round1",
+                                               "said": "Icons only is the shop's style."},
+          "a round's drop shows its note, and the next round's finding that restates it carries both")
+
+
 def cli_test():
     print("== cli: a test pass's failure is written up in the background, and kept")
     e = rt.Env("explain-cli")
@@ -411,6 +482,7 @@ def main():
         same_unit_test()
         explain_engine_test()
         same_engine_test()
+        drop_note_test()
         os.environ.pop("FLOW_CONFIG_DIR", None)
         rt.setup_home()
         cli_test()

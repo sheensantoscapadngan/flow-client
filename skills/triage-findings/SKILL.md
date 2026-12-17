@@ -47,7 +47,9 @@ same line, or clearly about the same issue, are one item: present them together 
 together. A finding with no Kind counts as a judgment call. If the progress file already has
 decisions, continue with the first undecided finding in this order. If your prompt names an earlier
 round, carry over decisions for findings that are clearly the same issue, and say so in one line at
-the start.
+the start. A carried decision keeps its `said` and its `reason`. When you carry over a drop with
+`said`, give that note in the same line ("BUG-7 dropped again: the author already said it's
+intended").
 
 `findings.md` may end with a `Folded` section: repeats of a finding above, points already made in
 the PR discussion, or findings set aside as not worth raising. They are not findings to triage. Never present them, count them, or record
@@ -83,7 +85,8 @@ contrived ones, say you'd drop them unless their fix is a line or two.
 - The user approves the batch (or says nothing against it): record every one not named as `comment`,
   with its file and line and, as the note, the finding's point in one plain sentence, in one
   progress-file write.
-- Numbers the user drops: record `drop` with their reason, or `dropped from the defect batch`.
+- Numbers the user drops: record `drop` with their reason, or `dropped from the defect batch`. A
+  reason the user gave goes in `said` too.
 - Numbers the user wants to discuss: take each through "Each finding" before recording the rest.
 
 ## Lists
@@ -134,6 +137,13 @@ which numbers to raise; any number of them, or none, is a fine answer.
    - `drop`: not valid or not worth raising. Record the reason in a few words.
    - `ask`: a question for the author. Record the file, line, and the question in their words.
 
+   When the user says how the comment should read ("keep it as a question", "only a nit, say so"),
+   or gives their own reason to drop it ("the author already said it's intended"), record it as
+   `said` too, in their words and in one line. Do not ask for one. Do not write it yourself: your
+   verdict and evidence are not the user's note. `flow comments` follows a `comment` or `ask`
+   decision's `said` when it drafts. A later round shows a drop's `said` beside a finding that
+   restates it.
+
    If the user just says "next", ask for the decision once.
 
 ## Prepared steps
@@ -171,6 +181,26 @@ the user would post at that decision's file and line:
   the comment on it. Use the finding in `findings.md` and its review report to understand the point
   and to check it against the code; never state something you did not verify. Those reports are your
   evidence, not the comment's content.
+- **The user's own note is an instruction. Follow it.** A decision can have `said`: a line the user
+  added when they decided ("keep it as a question", "mention the retry setting too", "only a nit, say
+  so"). It tells you how to write this comment. It beats the finding's first wording and the
+  decision's `note`. A question stays a question. A nit says that it is minor, in a few words. A
+  thing that the note names goes into the comment. Check a fact that it adds against the code first.
+  Write the comment in the user's voice, as their own words to the author. Never quote the note.
+  Never mention a note, an instruction, Claude, or Flow. When the note and a conversation below
+  disagree, follow the note: the user can change it at any time, so it is their latest word.
+- **What the user settled in a conversation wins.** When your prompt names a conversations file,
+  read it first. `threads` holds the user's own thread on each finding you draft (`ids` says which),
+  oldest turn first; `earlier_turns_left_out` counts the older turns cut to keep it short.
+  `card_chat` holds turns of the card's chats: those that name a finding (`about`), and the main
+  chat's last few (`about` empty), which count only when they are plainly about one of these
+  findings. What the user settled there beats the finding's first wording: what the point is really
+  about, how serious it is, the fix they agreed, a question they chose to ask instead of a claim. A
+  `comment` they decided to ask about becomes a question. When the conversation and the decision's
+  `note` disagree, the newer word wins, and a later turn wins over an earlier one. Count only what the user
+  said or agreed to; Claude's replies are context, not their view. Write it as the user's own
+  comment to the author: never "as discussed", never a quote from the chat, never a mention of
+  Claude, Flow, a thread, or a chat. A conversation that settled nothing changes nothing.
 - **Situation first, then what happens, then the ask.** The author reads the comment cold, with only
   the diff line and the PR description, so set the scene before the problem. Open with the case that
   triggers it, in product terms a user would recognize, stated directly as a fact or a short `When`
@@ -249,8 +279,10 @@ block, which flow reads (`already_posted` may be empty):
 Rewrite the progress file after each decision so triage can resume:
 
 ```json
-{"triage": "triage", "complete": false, "decisions": [{"id": "SEC-1", "decision": "comment", "file": "path/to/file.ts", "line": 189, "note": "...", "verdict": "valid"}, {"id": "BUG-3", "decision": "drop", "reason": "...", "verdict": "not valid"}, {"id": "IMP-2", "decision": "ask", "file": "path/to/other.ts", "line": 489, "note": "...", "verdict": "unsure"}]}
+{"triage": "triage", "complete": false, "decisions": [{"id": "SEC-1", "decision": "comment", "file": "path/to/file.ts", "line": 189, "note": "...", "said": "keep it as a question", "verdict": "valid"}, {"id": "BUG-3", "decision": "drop", "reason": "...", "verdict": "not valid"}, {"id": "IMP-2", "decision": "ask", "file": "path/to/other.ts", "line": 489, "note": "...", "verdict": "unsure"}]}
 ```
+
+`said` is there only when the user gave a note of their own (see "Each finding", step 4).
 
 Above the JSON block, keep one short line per decided finding, so the file reads as a checklist.
 Findings decided together each get their own entry with the same decision. Set `complete` to true

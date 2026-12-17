@@ -324,6 +324,22 @@ test('a passage on the Behaviour tab: highlight, Ask, close, reopen from its mar
   await page.keyboard.press('Escape')
 })
 
+test('a highlight in a behaviour’s proof asks about it, in line', async () => {
+  await setTheme('light')
+  await openCard('Export members as CSV')
+  await page.getByTestId('tab-behaviour').click()
+  const row = page.getByTestId('criterion').first()
+  if (!(await page.getByTestId('inline-evidence').first().isVisible())) await row.click()
+  // One of the test's checks, shown under the proof: the row's own Ask is the one there, but a highlight still asks.
+  const check = page.getByTestId('inline-evidence').getByTestId('test-check').first()
+  await highlight(check)
+  await page.getByTestId('selection-ask').getByRole('button', { name: 'Ask' }).click()
+  await expect(thread()).toHaveAttribute('data-thread', /^ask:/)
+  await expect(thread().getByTestId('inline-quote')).toContainText('The export is queued at once')
+  await thread().getByTestId('inline-close').click()
+  await expect(thread()).toHaveCount(0)
+})
+
 test('the evidence kind icons read as labels, not buttons', async () => {
   await openCard('Export members as CSV')
   await page.getByTestId('tab-evidence').click()

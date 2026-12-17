@@ -3,6 +3,7 @@
 // attached, the agent's steps in order (text, thinking, tool calls with their results and edits as diffs), and
 // flow's notes (the plan was updated, a review started). Claude's stream-json is the one agent read today; another
 // agent adds its own reader beside `claudeLine` and the same model holds it.
+import { BROWSER_TOOL } from './pane-tabs'
 
 export interface Attachment {
   id: string
@@ -13,7 +14,7 @@ export interface Attachment {
   preview?: string
 }
 
-export type ToolKind = 'read' | 'search' | 'edit' | 'run' | 'web' | 'agent' | 'other'
+export type ToolKind = 'read' | 'search' | 'edit' | 'run' | 'web' | 'agent' | 'browser' | 'other'
 
 export interface Hunk {
   removed: string[]
@@ -38,6 +39,10 @@ export interface ToolCall {
   status: 'running' | 'done' | 'error'
   output?: string
   diff?: FileDiff[]
+  /** A browser step while it runs, in words ("Clicking Pay"); its title says it done ("Clicked Pay"). */
+  doing?: string
+  /** A browser step's screenshot, as the tool returned it (a data: URL). */
+  image?: string
 }
 
 export type Step =
@@ -119,9 +124,119 @@ function diffOf(name: string, input: Raw): FileDiff[] | undefined {
   return undefined
 }
 
+// ------------------------------------------------------------------------------------------------ the browser
+
+/** The prefix of the browser's tools: the Playwright MCP Flow gives a card's chat (bin/flow chat_browser). */
+const BROWSER = `${BROWSER_TOOL}browser_`
+
+/** A browser step's address as the chat shows it: the path on this computer's own addresses (the card's app and its
+ * pages; ports never show), the host before the path elsewhere. */
+function pageWords(url: string): string {
+  try {
+    const u = new URL(url)
+    const path = `${u.pathname}${u.search}${u.hash}` || '/'
+    return /^(localhost$|127\.|\[::1\]$|[^.]+\.localhost$)/.test(u.hostname) ? path : `${u.hostname}${path === '/' ? '' : path}`
+  } catch {
+    return url
+  }
+}
+
+/** A browser step in plain words, done and doing: "Opened /orders" while "Opening /orders", "Clicked Pay"... The
+ * element words are the agent's own description of what it acts on (the tool's `element`). */
+export function browserWords(tool: string, i: Raw): { done: string; doing: string } {
+  const s = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+  const what = clip(s(i.element) || 'an element', 60)
+  const said = (done: string, doing: string) => ({ done, doing })
+  switch (tool) {
+    case 'navigate': {
+      const at = clip(pageWords(s(i.url)) || 'a page', 70)
+      return said(`Opened ${at}`, `Opening ${at}`)
+    }
+    case 'navigate_back':
+      return said('Went back', 'Going back')
+    case 'click':
+      return i.doubleClick ? said(`Double-clicked ${what}`, `Double-clicking ${what}`) : said(`Clicked ${what}`, `Clicking ${what}`)
+    case 'type':
+      return said(`Typed in ${what}`, `Typing in ${what}`)
+    case 'fill_form': {
+      const n = Array.isArray(i.fields) ? i.fields.length : 0
+      const fields = n === 1 ? (s(i.fields[0]?.name) || '1 field') : `${n || 'the'} fields`
+      return said(`Filled in ${clip(fields, 60)}`, `Filling in ${clip(fields, 60)}`)
+    }
+    case 'select_option': {
+      const v = Array.isArray(i.values) ? i.values.filter((x: unknown) => typeof x === 'string').join(', ') : ''
+      return said(v ? `Chose ${clip(v, 40)} in ${what}` : `Chose in ${what}`, `Choosing in ${what}`)
+    }
+    case 'press_key':
+      return said(`Pressed ${clip(s(i.key) || 'a key', 30)}`, `Pressing ${clip(s(i.key) || 'a key', 30)}`)
+    case 'hover':
+      return said(`Pointed at ${what}`, `Pointing at ${what}`)
+    case 'drag':
+      return said(`Dragged ${clip(s(i.startElement) || 'an element', 40)} to ${clip(s(i.endElement) || 'another', 40)}`, 'Dragging')
+    case 'take_screenshot':
+      return said('Took a screenshot', 'Taking a screenshot')
+    case 'snapshot':
+      return said('Read the page', 'Reading the page')
+    case 'find':
+      return said(`Looked for “${clip(s(i.text) || s(i.regex) || 'text', 40)}”`, 'Looking on the page')
+    case 'wait_for': {
+      const text = s(i.text) || s(i.textGone)
+      return text ? said(`Waited for “${clip(text, 40)}”${s(i.textGone) ? ' to go' : ''}`, `Waiting for “${clip(text, 40)}”`)
+        : said('Waited', 'Waiting')
+    }
+    case 'tabs': {
+      const a = s(i.action)
+      if (a === 'new') return said(i.url ? `Opened a tab at ${clip(pageWords(s(i.url)), 60)}` : 'Opened a tab', 'Opening a tab')
+      if (a === 'close') return said('Closed a tab', 'Closing a tab')
+      if (a === 'select') return said('Switched tabs', 'Switching tabs')
+      return said('Listed the tabs', 'Listing the tabs')
+    }
+    case 'evaluate':
+      return said('Ran a script on the page', 'Running a script on the page')
+    case 'console_messages':
+      return said('Read the console', 'Reading the console')
+    case 'network_requests':
+    case 'network_request':
+      return said('Read the network requests', 'Reading the network requests')
+    case 'file_upload':
+      return said('Chose a file to upload', 'Choosing a file')
+    case 'handle_dialog':
+      return said(i.accept ? 'Accepted a dialog' : 'Dismissed a dialog', 'Answering a dialog')
+    case 'resize':
+      return said('Resized the page', 'Resizing the page')
+    case 'close':
+      return said('Closed the page', 'Closing the page')
+    default: {
+      const words = tool.replace(/_/g, ' ')
+      return said(`Used the browser: ${words}`, `Using the browser: ${words}`)
+    }
+  }
+}
+
+/** The screenshot a browser step returned, as a data: URL; none past a few megabytes. */
+function imageOf(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined
+  for (const c of content) {
+    const src = c && typeof c === 'object' && (c as Raw).type === 'image' ? (c as Raw).source : null
+    if (src?.type === 'base64' && typeof src.data === 'string' && /^image\/(png|jpeg|webp|gif)$/.test(String(src.media_type))
+      && src.data.length < 4_000_000)
+      return `data:${src.media_type};base64,${src.data}`
+  }
+  return undefined
+}
+
+/** The screenshots a turn's browser steps returned, oldest first. */
+export function turnShots(t: ChatTurn): { id: string; src: string; title: string }[] {
+  return t.steps.flatMap((s) => (s.type === 'tool' && s.call.kind === 'browser' && s.call.image ? [{ id: s.id, src: s.call.image, title: s.call.title }] : []))
+}
+
 /** A Claude tool call in plain words. */
 export function claudeTool(id: string, name: string, input: unknown): ToolCall {
   const i: Raw = input && typeof input === 'object' ? (input as Raw) : {}
+  if (name.startsWith(BROWSER)) {
+    const w = browserWords(name.slice(BROWSER.length), i)
+    return { id, name, kind: 'browser', title: w.done, doing: w.doing, target: typeof i.url === 'string' ? i.url : undefined, input, status: 'running' }
+  }
   const kind = CLAUDE_TOOLS[name] ?? 'other'
   const file = String(i.file_path ?? i.notebook_path ?? i.path ?? '')
   const s = (v: unknown) => (typeof v === 'string' ? v : '')
@@ -388,6 +503,7 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
         if (!call) continue
         call.output = resultText(c.content)
         call.status = c.is_error ? 'error' : 'done'
+        if (call.kind === 'browser') call.image = imageOf(c.content) ?? call.image
       }
       return
     }
@@ -453,6 +569,7 @@ export function workCounts(steps: Step[]): string {
   if (files('edit')) parts.push(`edited ${plural(files('edit'), 'file', 'files')}`)
   if (count('web')) parts.push(`read ${plural(count('web'), 'web page', 'web pages')}`)
   if (count('agent')) parts.push(`ran ${plural(count('agent'), 'helper agent', 'helper agents')}`)
+  if (count('browser')) parts.push(`took ${plural(count('browser'), 'step', 'steps')} in the browser`)
   if (count('other')) parts.push(`used ${plural(count('other'), 'other tool', 'other tools')}`)
   return parts.join(', ')
 }
@@ -466,7 +583,8 @@ export function workSummary(t: ChatTurn, work: Step[]): string {
 }
 
 const LIVE: Record<ToolKind, string> = {
-  read: 'Reading', search: 'Searching', edit: 'Editing', run: 'Running', web: 'Reading the web', agent: 'Running a helper agent', other: 'Using'
+  read: 'Reading', search: 'Searching', edit: 'Editing', run: 'Running', web: 'Reading the web', agent: 'Running a helper agent',
+  browser: 'Using the browser', other: 'Using'
 }
 
 /** One line while the agent works: what it is doing now. */
@@ -485,6 +603,8 @@ export function liveStatus(t: ChatTurn): string {
       return `${c.title.replace(/\.$/, '')}…`
     case 'search':
       return c.target ? `Searching for ${clip(c.target, 40)}…` : 'Searching…'
+    case 'browser':
+      return `${c.doing ?? c.title}…`
     case 'other':
       return `${c.title}…`
     default:

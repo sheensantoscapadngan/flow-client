@@ -7,6 +7,8 @@ description: Turn a ticket or problem description into an approved implementatio
 
 **Writing:** write everything a person reads by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). It covers short sentences with one fact each, the active voice, one word for one thing, and no code or ids in plain text.
 
+**Lines that stand alone:** the app shows each acceptance criterion, scenario name, check and expected outcome on its own, to a reviewer who has not read the code, the plan or the ticket. Write each one by the rules' "Lines that stand alone": name the subject, say what happens in plain words, explain a setting the first time, give numbers their unit and meaning ("retries within 10 seconds, not after an hour"), and use no formulas, test shorthand or code names.
+
 You are planning with the user, not implementing. Do not change code.
 
 ## 1. Understand the problem

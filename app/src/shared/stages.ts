@@ -16,6 +16,7 @@ import { stopText } from './signins'
 import { tallyLine, type Tally } from './findings'
 import { baseLine, toBase } from './base'
 import { failedReviews, failedSays } from './failed'
+import { settingUp } from './unblock'
 
 // ------------------------------------------------------------------------------------------------ stages
 
@@ -191,6 +192,21 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 const stepSays = (n: number, tried = false) =>
   tried ? (n === 1 ? 'Flow needs you to try a test yourself.' : `Flow needs you to try ${n} tests yourself.`)
     : n === 1 ? 'Flow needs you to finish a test.' : `Flow needs you to finish ${n} tests.`
+
+/**
+ * A step stop's sentence, counting the tests Flow is setting up by itself now (status `self_setup`, shared/unblock.ts):
+ * while it works on every one, nothing is asked of the person yet (`working`); once an attempt ends and the test still
+ * waits on them, it is theirs again.
+ */
+function stepStopSays(s: TaskStatus, ids: string[] | undefined, n: number): { says: string; working: boolean } {
+  const busy = settingUp(s, ids ?? [])
+  const rest = (ids ?? []).filter((id) => !busy.includes(id))
+  if (!busy.length) return { says: stepSays(n, allTried(s, ids)), working: false }
+  if (!rest.length)
+    return { says: busy.length === 1 ? "Flow is setting up a test it couldn't finish by itself." : `Flow is setting up ${busy.length} tests it couldn't finish by itself.`, working: true }
+  const others = busy.length === 1 ? 'another' : `${busy.length} others`
+  return { says: `${stripEnd(stepSays(rest.length, allTried(s, rest)))}, and is setting up ${others} by itself.`, working: false }
+}
 const lowerFirst = (s: string) => s.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())
 const stripEnd = (s: string) => s.trim().replace(/[.\s]+$/, '')
 const conflictAt = (focus: string | undefined): NextAct =>
@@ -239,7 +255,7 @@ export function reviewReading(s: TaskStatus) {
 /** Show details, beside Try again on a review that did not finish: its log under the panel. */
 const SHOW_DETAILS = { kind: 'details', label: 'Show details' } as const
 
-function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string; act: NextAct | null; second?: NextAct | null } | null {
+function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string; act: NextAct | null; second?: NextAct | null; working?: boolean } | null {
   const n = (s.needs_you ?? []).find((x) => x.code === code)
   if (!n) return null
   const many = (k: string[] | undefined) => k?.length ?? n.items?.length ?? 1
@@ -267,10 +283,12 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
     case 'review_failed':
       // Try again is `flow run`: it reruns only the reviews that are not current, then goes on.
       return { says: failedSays(failedReviews(n)), act: { kind: 'action', label: 'Try again', action: 'run' }, second: SHOW_DETAILS }
-    case 'test_needs_you':
+    case 'test_needs_you': {
       // A step Flow does itself never gets here (lib/flowautoprove.py leaves it out of the stop): this one needs the
-      // person, at least to unblock it (shared/step.ts).
-      return { says: stepSays(many(n.scenarios), allTried(s, n.scenarios)), act: { kind: 'step', label: 'See what it needs' } }
+      // person, at least to unblock it (shared/step.ts), unless Flow is setting it up by itself now.
+      const x = stepStopSays(s, n.scenarios, many(n.scenarios))
+      return { ...x, act: { kind: 'step', label: x.working ? 'See how it goes' : 'See what it needs' } }
+    }
     case 'verify_failed':
       // The checks ran and found problems: what failed is the one place to go (QA L8).
       return { says: 'Final checks found problems.', act: { kind: 'tab', label: 'See what failed', tab: 'evidence' } }
@@ -414,7 +432,8 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
   if (state === 'needs_you' && blocking.length) {
     const first = blocking.map((n) => stopSays(n.code, s, ctx)).find(Boolean) ?? null
     const more = blocking.length - 1
-    return { ...base, state, notes: more > 0 ? [{ text: `${plural(more, 'other thing')} also need${more === 1 ? 's' : ''} you`, tab: 'decisions', needs: true }, ...notes] : notes,
+    // Flow setting up every blocked test by itself, and nothing else holding the card: it is working, not waiting.
+    return { ...base, state: first?.working && more === 0 ? 'running' : state, notes: more > 0 ? [{ text: `${plural(more, 'other thing')} also need${more === 1 ? 's' : ''} you`, tab: 'decisions', needs: true }, ...notes] : notes,
       says: first?.says ?? 'Flow needs you before it can go on.', primary: first?.act ?? null, secondary: first?.second ?? null }
   }
   if (ctx.notFollowed?.length && stage !== 'planning') {
@@ -564,14 +583,14 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
   // What the running app does against what the change sets out to do is something to read, never what holds a review:
   // a note to Behaviour, as is a case you added that fails, which opens the finding it shows (`scenario:<id>`).
   const notes = stops.filter((n) => n.blocks === false || n.code === 'decision_not_followed').flatMap((n): NextNote[] => {
-    const x = reviewStopSays(n)
+    const x = reviewStopSays(n, s)
     const failed = n.code === 'added_test_failed' ? n.scenarios?.[0] : undefined
     return x ? [{ text: stripEnd(x.says), tab: x.act?.kind === 'tab' ? x.act.tab as TabId : 'evidence', needs: true, ...(failed ? { focus: `scenario:${failed}` } : {}) }] : []
   })
   const holding = stops.find((n) => n.blocks !== false && n.code !== 'decision_not_followed')
   if (holding) {
-    const x = reviewStopSays(holding)
-    return { ...base, state: 'needs_you', notes, says: x?.says ?? 'Flow needs you before it can go on.', primary: x?.act ?? null, secondary: x?.second ?? null }
+    const x = reviewStopSays(holding, s)
+    return { ...base, state: x?.working && stops.filter((n) => n.blocks !== false && n.code !== 'decision_not_followed').length === 1 ? 'running' : 'needs_you', notes, says: x?.says ?? 'Flow needs you before it can go on.', primary: x?.act ?? null, secondary: x?.second ?? null }
   }
   const out = reviewStageView(v, primary, author, ctx.merge, ctx.findings ?? null, ctx.unread ?? 0)
   // One path through a review (2026-12-14): the findings first, as they are what you post; then what is left to
@@ -590,7 +609,7 @@ function findingsSays(t: Tally): string {
 }
 
 /** A review's stop: its sentence and the button that settles it. */
-function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number]): { says: string; act: ReviewAct | null; second?: ReviewAct | null } {
+function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number], s: TaskStatus): { says: string; act: ReviewAct | null; second?: ReviewAct | null; working?: boolean } {
   const many = n.items?.length ?? 1
   switch (n.code) {
     case 'review_failed':
@@ -598,8 +617,10 @@ function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number]): { says
       return { says: failedSays(failedReviews(n)), act: { kind: 'action', label: 'Try again', action: 'review' }, second: SHOW_DETAILS }
     case 'pr_moved':
       return { says: 'The pull request moved past the code you went through. Review the new commits before posting.', act: { kind: 'action', label: 'Review them', action: 'review' } }
-    case 'test_needs_you':
-      return { says: stepSays(many), act: { kind: 'step', label: 'See what it needs' } }
+    case 'test_needs_you': {
+      const x = stepStopSays(s, n.scenarios, many)
+      return { ...x, act: { kind: 'step', label: x.working ? 'See how it goes' : 'See what it needs' } }
+    }
     case 'app_not_started':
       return { says: "It didn't start for the tests, so only the code was reviewed.", act: { kind: 'action', label: 'Try again', action: 'test' } }
     case 'untrusted_author':
