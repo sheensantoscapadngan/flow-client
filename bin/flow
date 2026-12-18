@@ -4595,7 +4595,7 @@ def plan_app(t, args):
             told = "\n\n".join(x for x in (words or ATTACHED_ONLY, decided_before(t)) if x)
             if replanning(t):
                 told = replan_told(t, told)
-            told = plan_review_told(t, plan_history_told(t, told)) + "\n\n" + NO_IDS_SHORT
+            told = plan_review_told(t, plan_history_told(t, told))
             code = run_turn(t, "plan", st["session_id"], told, False, stream, shown=words,
                             attachments=attached, files=main_chat_files(t))
         else:
@@ -10343,7 +10343,7 @@ def discuss_busy_turn(t, args, holder):
     rules = "%s Right now that is `flow %s`." % (chat_rules(t, "busy"), holder["command"])
     prompt = "\n\n".join(([MAIN_CHAT_HEAD] + chat_context(t, "busy", found) if first else []) + [rules]
                          + ([note] if note else []) + ([update] if update else [])
-                         + ["The user: " + (words or ATTACHED_ONLY)] + ([] if first else [NO_IDS_SHORT]))
+                         + ["The user: " + (words or ATTACHED_ONLY)])
     stream = TurnStream(t, "discuss", st["session_id"], sys.stdout)
     code = run_turn(t, "discuss", st["session_id"], prompt, first, stream, shown=(words or None) if first else words,
                     extra=EDITS_NOTHING, attachments=attached, files=main_chat_files(t), browser=browser,
@@ -10421,7 +10421,7 @@ def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, 
             stream = TurnStream(t, "discuss", st["session_id"], real)
             code = run_turn(t, "discuss", st["session_id"],
                             "\n\n".join(([MAIN_CHAT_BACK] if was_busy else []) + told + ([update] if update else [])
-                                        + [message, kept_notes_line(), NO_IDS_SHORT]),
+                                        + [message, kept_notes_line()]),
                             False, stream, shown=words, attachments=attached, files=main_chat_files(t), browser=browser,
                             meanwhile=meanwhile, browser_later=stage_browser_follow(t, st, args))
         else:
@@ -11356,10 +11356,6 @@ NO_IDS = (
     "happened, say how long ago (\"about a minute ago\", \"2 hours ago\") or relate it to something the user saw, never "
     "a clock time from this machine, whose clock may be in another time zone; give a clock time only when the user "
     "asks for one, and then say which time zone it is in.")
-# NO_IDS again, in a line, on every later turn of a conversation that was told it in its opening: a long conversation
-# drifts back to the ids its notes and files use.
-NO_IDS_SHORT = ("As always: name no internal id to the user (D3, T1, RK1, a finding's key); name each thing by its "
-                "title or a short quote.")
 
 
 # ------------------------------------------------------------------------------------ let Flow set it up
@@ -11875,8 +11871,7 @@ def cmd_thread(t, args):
         else passage_thread_prompt(t) if passage else review_thread_prompt(t, *review) if review \
         else plan_review_thread_prompt(t, plan_f) if plan_f else thread_prompt(t, f)
     opening += "\n\n" + PLAIN_BY_DEFAULT + "\n\n" + NO_IDS + "\n\n" + PLAIN_WORDS
-    prompt = opening + "\n\nThe user: " + (words or ATTACHED_ONLY) if first \
-        else (words or ATTACHED_ONLY) + "\n\n" + NO_IDS_SHORT
+    prompt = opening + "\n\nThe user: " + (words or ATTACHED_ONLY) if first else (words or ATTACHED_ONLY)
     code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
                     label="thread-%s" % path.stem, extra=["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit"],
                     attachments=attached)
@@ -12381,7 +12376,7 @@ def chat_turn(t, cid, args):
                              + told + ["The user: " + (words or ATTACHED_ONLY)])
     else:
         prompt = "\n\n".join(told + ([update] if update else []) + [(words or ATTACHED_ONLY)]) + (
-            "\n\n" + kept_notes_line() if powers == "edit" else "") + "\n\n" + NO_IDS_SHORT
+            "\n\n" + kept_notes_line() if powers == "edit" else "")
     fc.card_update(t.dir, cid, lambda c: c.update(browser=seen, told_findings=kept["told_findings"],
                                                   told_answers=kept.get("told_answers")))
     # The code as this turn found it: worked out once already in this process when the findings were read.

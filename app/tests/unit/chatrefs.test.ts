@@ -1,7 +1,7 @@
 // A reply that still names one of Flow's ids shows the thing's name (issue 51): shared/chatrefs.ts makes the names,
 // shared/chat.ts linkIds puts them in the Markdown.
 import { describe, expect, it } from 'vitest'
-import { linkIds } from '@shared/chat'
+import { isFlowId, linkIds } from '@shared/chat'
 import { chatRefs } from '@shared/chatrefs'
 import type { CardRecord, RecBehaviour, RecDecision, RecEvidence } from '@shared/record'
 import type { TaskStatus } from '@shared/types'
@@ -73,5 +73,35 @@ describe('the discussion’s points and the walkthrough’s choices', () => {
   it('names a risk and a point worth raising by their titles', () => {
     const refs = chatRefs(status, record, [{ id: 'risk:RK1', title: 'Big exports time out' }, { id: 'raise:RP2', title: 'The link lasts a day' }])
     expect(linkIds('RK1 and raise:RP2', refs)).toBe('[Big exports time out](#flow/decisions/RK1 "Big exports time out") and [The link lasts a day](#flow/decisions/raise%3ARP2 "The link lasts a day")')
+  })
+})
+
+// A reply's ordinary prose is never rewritten: "Paragraph 1 of answer 2." once read "Paragraph <a point's title> of
+// answer <a risk's title>", because a positional item (raise:1) put its bare number among the ids.
+describe('only id-shaped words are ever named', () => {
+  const choices = [{ id: 'raise:1', title: 'Changes what people rely on' }, { id: 'raise:2', title: 'Reaches outside the feature' },
+    { id: 'risk:1', title: 'Big exports time out' }, { id: 'risk:RK2', title: 'The link lasts a day' }]
+  const numbered = { ...record, decisions: [...record.decisions, { id: 'rec:2', title: 'Two' } as RecDecision], evidence: [...record.evidence, { id: 'obs:3', title: 'Three' } as RecEvidence] }
+  const withPoints = { ...status, discuss: { points: [{ id: 'D1', summary: 'Keep refunds out', decision: 'drop' }] } } as unknown as TaskStatus
+
+  it('leaves prose full of numbers as written', () => {
+    const refs = chatRefs(withPoints, numbered, choices)
+    const prose = 'Paragraph 1 of answer 2. Step 3 of 4: 1, 2, 3 and 10 out of 100 orders; version 2.1 on 1 May; 1st, 2nd, #2, (1), 2x, 1-2.'
+    expect(linkIds(prose, refs)).toBe(prose)
+    // The same card still names its ids, raise:1 by its title.
+    expect(linkIds('This is raise:1 and RK2.', refs)).toBe('This is [Changes what people rely on](#flow/decisions/raise%3A1 "Changes what people rely on") and '
+      + '[The link lasts a day](#flow/decisions/RK2 "The link lasts a day").')
+  })
+
+  it('names nothing that is not shaped like an id, whatever a card holds', () => {
+    const refs = chatRefs(withPoints, numbered, [...choices, { id: 'note:x', title: 'A word' }, { id: '7', title: 'Seven' }])
+    expect(Object.keys(refs).filter((k) => !isFlowId(k))).toEqual([])
+    // And the rewrite itself refuses a key that is a bare number or a word, wherever the keys come from.
+    expect(linkIds('Answer 2 is the word', { 2: { panel: 'decisions', name: 'X' }, word: { panel: 'decisions', name: 'Y' } })).toBe('Answer 2 is the word')
+  })
+
+  it('knows an id from a number or a word', () => {
+    for (const id of ['A4', 'Q2', 'T1', 'D12', 'X3', 'RK2', 'RP1', 'PLAN-3', 'BUG-1', 'plan:Q2', 'risk:RK2', 'raise:1', 'rec:4']) expect(isFlowId(id), id).toBe(true)
+    for (const word of ['1', '42', '2.1', 'answer', 'Paragraph', 'raise', 'a1', 'Q', '1st', 'raise:', ':1', 'rec:x']) expect(isFlowId(word), word).toBe(false)
   })
 })

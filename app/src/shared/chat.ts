@@ -653,6 +653,16 @@ export interface ChatRef {
   title?: string
 }
 
+/**
+ * Whether `token` is shaped like one of Flow's own ids, the only words a reply's text may have replaced: a short
+ * upper-case prefix and a number (A4, Q2, T1, D12, X3, RK2, RP1, PLAN-3, BUG-1), optionally after a lower-case source
+ * ("plan:Q2", "risk:RK2", "test:T1"), or a source and a bare number ("raise:1", "rec:4"). Never a bare number or an
+ * ordinary word: "Paragraph 1 of answer 2" stays as written whatever the card's items are numbered.
+ */
+export function isFlowId(token: string): boolean {
+  return /^(?:[a-z][a-z_-]*:)?[A-Z]{1,5}-?\d+$/.test(token) || /^[a-z][a-z_-]*:\d+$/.test(token)
+}
+
 // What would end or break a link's text or its title in Markdown.
 const linkText = (s: string) => s.replace(/[\\[\]*_`<>~|]/g, '\\$&')
 const linkTitle = (s: string) => s.replace(/["\\]/g, '\\$&')
@@ -663,7 +673,8 @@ const linkTitle = (s: string) => s.replace(/["\\]/g, '\\$&')
  * with it): Flow never shows its own IDs (design.md section 12). Code spans are left alone.
  */
 export function linkIds(text: string, known: Record<string, string | ChatRef>): string {
-  const ids = Object.keys(known)
+  // Only id-shaped keys: a key that is a bare number or a word would rewrite ordinary prose.
+  const ids = Object.keys(known).filter(isFlowId)
   if (!ids.length) return text
   const pattern = new RegExp(`(^|[^\\w\`/[-])(${ids.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).sort((a, b) => b.length - a.length).join('|')})(@[0-9a-f]{4,40})?(?![\\w-])`, 'g')
   const link = (_m: string, pre: string, key: string, version?: string) => {

@@ -718,7 +718,9 @@ test('a point worth raising and a disputed claim each have their own thread', as
   await expect(thread).toHaveAttribute('data-thread', 'raise:1')
   await thread.locator('textarea').fill('Why does this matter?')
   await thread.locator('textarea').press('Enter')
-  await expect(thread).toContainText('This is raise:1 on the walkthrough', { timeout: 10_000 })
+  // The reply names the point by its title (its claim, not the stake it opens with), never by its key.
+  await expect(thread).toContainText('On the walkthrough this is “The invoices export queues a second export', { timeout: 10_000 })
+  await expect(thread).not.toContainText('raise:1')
   await page.screenshot({ path: join(shots, 'behaviour-thread-light.png') })
   await page.keyboard.press('Escape')
   // Raised, it is recorded, and says so in place.

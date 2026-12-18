@@ -276,6 +276,11 @@ describe('risks and worth raising', () => {
     expect(p[0]).toMatchObject({ stake: 'Changes what people rely on', ask: 'should both exports agree, and which way?', ref: 'api/members/export.ts:24' })
     expect(p[0].body).not.toContain('Ask:')
     expect(p[2].claim).toBe('The link lasts 24 hours, not the 7 days invoices give')
+    // A bold opening that is only what is at stake: the sentence after it is the claim, never the category alone
+    // (lib/flowrecord.py raise_claim words it the same).
+    expect(p[0].claim).toBe('Changes what people rely on: the invoices export queues a second export, but this one refuses it ("An export is already running")')
+    expect(p[0].body).toBe('An integrator who wraps both sees two behaviours for one idea.')
+    expect(p[1].claim).toBe('Reaches outside the feature: the email goes to whoever asked, even when their role changes before the file is ready')
   })
 
   it('finds disputed claims', () => {
@@ -747,8 +752,10 @@ describe('the choices a walkthrough leaves', () => {
     })
     const point = choices.find((c) => c.id === 'raise:RP1')!
     expect(point).toMatchObject({
-      // What happens and to whom, from the body; the question on a line of its own.
-      detail: 'The invoices export queues a second export, but this one refuses it ("An export is already running"). An integrator who wraps both sees two behaviours for one idea.', askLine: 'should both exports agree, and which way?',
+      // Titled by its claim, not its category; what happens and to whom, from the rest of the body; the question on a
+      // line of its own.
+      title: 'The invoices export queues a second export, but this one refuses it ("An export is already running")',
+      detail: 'An integrator who wraps both sees two behaviours for one idea.', askLine: 'should both exports agree, and which way?',
       when: 'When an integrator runs both exports at once.',
       outcomes: [{ option: 'Raise it', then: 'The PR asks the author which way both should go.' }, { option: 'Drop it', then: 'The two exports keep behaving differently.' }]
     })

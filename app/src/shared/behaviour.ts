@@ -1781,6 +1781,11 @@ export function parseRaise(md: string): RaisePoint[] {
     const ask = askM ? askM[1].trim() : null
     if (askM) body = body.replace(askM[0], '').trim()
     const stake = STAKES.find((s) => claim.toLowerCase().startsWith(s.toLowerCase())) ?? null
+    // A bold opening that is only what is at stake ("**Changes what people rely on:** both exports differ.") says
+    // what the point is about in the sentence after it: that sentence is its claim too, so it is never titled by its
+    // category (lib/flowrecord.py raise_claim).
+    const lead = stake && claim.toLowerCase() === stake.toLowerCase() ? /^([^\n]+?\.)(?:\s+|$)/.exec(body) ?? /^([^\n]+)$/.exec(body) : null
+    if (lead) return { claim: `${claim}: ${plain(lead[1]).replace(/\.$/, '')}`, stake, body: body.slice(lead[0].length).trim(), ask, ref, md: c }
     return { claim, stake, body, ask, ref, md: c }
   }).filter((p) => p.claim)
 }

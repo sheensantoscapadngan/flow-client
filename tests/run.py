@@ -7641,9 +7641,8 @@ def thread_decide_test():
           and flow_events(ndjson(r.stdout), "result")[-1]["agreed_fix"] == "guard the empty list first",
           "the way to fix it the reply settled is kept on the thread, from its Say how line, and said in the result")
     prompts = [json.loads(l) for l in open(e.count + "/thread-turn-prompts")]
-    check(prompts[-1]["resume"] and prompts[-1]["prompt"].startswith("what would the fix take?\n\nAs always: name no "
-                                                                       "internal id"),
-          "a later turn resumes the same thread with the user's message and a line to name no id")
+    check(prompts[-1]["resume"] and prompts[-1]["prompt"] == "what would the fix take?",
+          "a later turn resumes the same thread with only the user's message")
     check("Choose: <button> · <reason>" in prompts[0]["prompt"] and "never ask the user to click a button and copy a "
           "reason" in prompts[0]["prompt"] and "a point in the discussion notes (D3)" in prompts[0]["prompt"],
           "the first turn says a recommended answer ends the reply as a Choose line, and that no id is named")
@@ -8965,8 +8964,6 @@ def chat_test():
             check(code == 200 and flow_events(lines, "exit")[-1]["code"] == 0 and flow_events(lines, "exit")[-1]["stopped"]
                   is False and last["resume"] and last["prompt"].startswith("Go on") and e.n("plan-turn") == turns + 1,
                   "the next turn resumes the same session")
-            check(last["prompt"].rstrip().endswith("name each thing by its title or a short quote."),
-                  "every later turn reminds the agent to name no id (%r)" % last["prompt"][-120:])
             code, out = api_call(base, token, "/api/tasks/%s/threads/BUG-1/stop" % task, "POST", {})
             check(code == 200 and out == {"stopped": False}, "a thread has its own Stop")
         finally:
@@ -10822,8 +10819,9 @@ def same_item_test():
         {"id": "raise", "md": "- **Changes what people rely on:** both exports differ. Ask: agree? `a.ts:3`\n"
                               "- **The link lasts a day.** Admins may come back to a dead one.\n"}]}
     check([(c["id"], c["title"]) for c in fr.walk_choices(walk)] == [
-        ("risk:RK1", "Slow imports on large shops"), ("raise:1", "Changes what people rely on"),
-        ("raise:2", "The link lasts a day")], "the walkthrough's choices, as the app makes them (%s)" % fr.walk_choices(walk))
+        ("risk:RK1", "Slow imports on large shops"), ("raise:1", "Both exports differ"),
+        ("raise:2", "The link lasts a day")], "the walkthrough's choices, as the app makes them, a point titled by its claim and never by what is at stake "
+          "alone (%s)" % fr.walk_choices(walk))
     old = {"sections": [{"id": "risk", "md": "### Needs a decision\n\n| Risk | Level |\n|---|---|\n| x | Low |\n"}]}
     check(fr.walk_choices(old) is None and fr.choice_standing(old, []) is None,
           "a table with no keys is left to the app to match")

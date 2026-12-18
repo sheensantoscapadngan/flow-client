@@ -158,6 +158,11 @@ describe('ids a chat reply still names', () => {
     expect(engineWords(nameIds(reply))).toEqual([])
   })
 
+  it('leaves prose full of numbers and ordinary words as written', () => {
+    const prose = 'Paragraph 1 of answer 2. Step 3 of 4: 1, 2, 3 and 10 out of 100 orders; version 2.1 on 1 May; 1st, 2nd, #2, (1), 2x, 1-2, A to D, a T-shirt, Q and A, an MP3, UTF-8, ENG-131.'
+    expect(nameIds(prose)).toBe(prose)
+  })
+
   it('leaves code, code blocks and link targets alone', () => {
     expect(nameIds('`T4` and ```\nD2\n``` stay')).toBe('`T4` and ```\nD2\n``` stay')
     expect(nameIds('[the empty cart](#flow/decisions/D2 "x")')).toBe('[the empty cart](#flow/decisions/D2 "x")')

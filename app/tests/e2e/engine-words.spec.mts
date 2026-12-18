@@ -4,7 +4,7 @@
 // (BUG-1, CDX-1@…), question, scenario and item IDs (Q1:, T1, RP1, F2), decision subjects (plan:Q4, rec:1), stage
 // keys, Flow's own files, skill and model names, `flow` commands, environment variables and commit hashes. Code
 // (code, pre, kbd) is left out: a file:line or a snippet may carry anything. Every card on both boards, every tab,
-// with the Next panel, the progress steps and Behaviour's rows open, and a conversation whose reply names ids.
+// with the Next panel, the progress steps and Behaviour's rows open, and a card chat whose reply names ids.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -33,7 +33,7 @@ test.beforeAll(async () => {
 })
 
 /**
- * A reply in the demo build card's conversation that names Flow's ids the way an agent may, against the prompts'
+ * A reply in one of the demo build card's chats that names Flow's ids the way an agent may, against the prompts'
  * rule (design.md section 12, "No ids in chat"): earlier points (D1, D2), a test (T1), a finding's key, a risk, a
  * decision, in a table and in a sentence. The chat names each by its title, or by what it is, so none shows.
  */
@@ -53,8 +53,8 @@ async function discussionWithIds() {
       { type: 'result', subtype: 'success', duration_ms: 5200 },
       { type: 'flow', event: 'turn_end', code: 0, at }
     ]
-    const c = f.cards.get('members-csv')!
-    for (const session of ['discuss', 'plan']) c.transcript[session] = [...turn]
+    // The card's open chat "Will a large export time out?" (fixtures-chats.ts), in place of its seeded exchange.
+    f.cards.get('members-csv')!.transcript['chat:c1'] = turn
   })
 }
 
@@ -145,6 +145,7 @@ test('the boards, the Chat list, Machines and Settings', async () => {
 test('a reply that names ids shows none of them', async () => {
   await openCard('build', 'Export members as CSV')
   await tab('conversation')
+  await page.locator('[data-testid="chat-chip"][data-id="c1"]').getByTestId('chat-chip-title').click()
   await expect(page.getByTestId('answer').filter({ hasText: 'Here is where each of your points stands' }).first()).toBeVisible()
   await clean('the conversation whose reply names ids')
   report('a reply that names ids')

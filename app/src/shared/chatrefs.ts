@@ -2,15 +2,15 @@
 // never to name its own ids to the person (bin/flow NO_IDS); when a reply still says "A4" or "Q2", the chat shows the
 // behaviour's or the decision's name there instead, with its whole words in the tooltip (shared/chat.ts linkIds). An
 // id the card does not know becomes a plain noun by its kind ("an earlier point", shared/display.ts nameIds).
-import type { ChatRef } from './chat'
+import { isFlowId, type ChatRef } from './chat'
 import { displayText } from './display'
 import { cardRefs } from './logic'
 import { behaviourName, behaviourTitle, shortName, type CardRecord } from './record'
 import type { TaskStatus } from './types'
 
-// An id as a reply names it: A4, Q2, T1, DC3, PLAN-4, D3 (a discussion point), RK1 (a risk). A record id's own part
-// after its source ("plan:Q2", "test:T1").
-const ID = /^[A-Z]{1,5}-?\d+$/
+// An id as a reply names it: A4, Q2, T1, DC3, PLAN-4, D3 (a discussion point), RK1 (a risk), and a record id's own part
+// after its source ("plan:Q2", "test:T1"), each only when it is shaped like an id (chat.ts isFlowId): the own part of
+// "raise:1" is a bare number, which a reply's prose uses for anything.
 const own = (id: string) => id.slice(id.lastIndexOf(':') + 1)
 
 /** A question's, a scenario's or a finding's name: its first words, without the question mark. */
@@ -25,9 +25,9 @@ export function chatRefs(s: TaskStatus | null | undefined, record?: Pick<CardRec
   choices: { id: string; title: string }[] = []): Record<string, ChatRef> {
   const panels = s ? cardRefs(s) : {}
   const refs: Record<string, ChatRef> = {}
-  for (const [id, panel] of Object.entries(panels)) refs[id] = { panel }
+  for (const [id, panel] of Object.entries(panels)) if (isFlowId(id)) refs[id] = { panel }
   const named = (id: string | null | undefined, panel: string, words: string | null | undefined, name?: string) => {
-    if (!id || refs[id]?.name) return
+    if (!id || !isFlowId(id) || refs[id]?.name) return
     const title = displayText(words ?? '').trim()
     const shown = (name ?? (title ? nameOf(title) : '')).trim()
     const at = panels[id] ?? refs[id]?.panel ?? panel
@@ -47,14 +47,15 @@ export function chatRefs(s: TaskStatus | null | undefined, record?: Pick<CardRec
     named(c.id, 'decisions', c.title)
     named(own(c.id), 'decisions', c.title)
   }
-  for (const b of record?.behaviours ?? []) if (ID.test(b.id)) named(b.id, 'behaviour', behaviourTitle(b), behaviourName(b))
+  for (const b of record?.behaviours ?? []) named(b.id, 'behaviour', behaviourTitle(b), behaviourName(b))
   for (const d of record?.decisions ?? []) {
-    if (!ID.test(own(d.id))) continue
+    // A record's own numbering (rec:1) is named nowhere: only one whose own part is an id (plan:Q2).
+    if (!isFlowId(own(d.id))) continue
     named(d.id, 'decisions', d.title)
     named(own(d.id), 'decisions', d.title)
   }
   for (const e of record?.evidence ?? []) {
-    if (!ID.test(own(e.id))) continue
+    if (!isFlowId(own(e.id))) continue
     // A test is Behaviour's All N tests Flow ran's (`tests`); any other proof, the rows it proves.
     const panel = e.id.startsWith('test:') ? 'tests' : 'behaviour'
     named(e.id, panel, e.title)

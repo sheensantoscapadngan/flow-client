@@ -1806,10 +1806,20 @@ def plain_md(text):
 
 
 def raise_claim(point):
-    """A point worth raising's claim: its bold opening, else its first sentence (the app's parseRaise)."""
+    """A point worth raising's claim: its bold opening, else its first sentence (the app's parseRaise). A bold opening
+    that is only what is at stake ("**Changes what people rely on:** both exports differ.") is said with the sentence
+    after it, so the claim, and the title made from it, says what the point is about rather than its category."""
     body = re.sub(r"^\s*[-*]\s+", "", point)
     bold = re.match(r"^\s*\*\*([\s\S]+?)\*\*", body)
-    return re.sub(r"[:.]$", "", plain_md(bold.group(1))) if bold else re.split(r"(?<=\.)\s", plain_md(body))[0]
+    if not bold:
+        return re.split(r"(?<=\.)\s", plain_md(body))[0]
+    claim = re.sub(r"[:.]$", "", plain_md(bold.group(1)))
+    if claim.lower() not in [s.lower() for s in STAKES]:
+        return claim
+    rest = re.sub(r"\s*`[^`\s]+:\d+(?:-\d+)?`\.?\s*$", "", body[bold.end():].split("\n")[0])
+    rest = re.sub(r"(?:^|\s)\**Ask:[\s\S]*$", "", rest.lstrip(":.\u2014- \t"))
+    lead = re.split(r"(?<=\.)\s", plain_md(rest))[0].rstrip(".").strip()
+    return "%s: %s" % (claim, lead) if lead else claim
 
 
 def raise_stake(point):

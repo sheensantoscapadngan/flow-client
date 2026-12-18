@@ -772,8 +772,10 @@ normalised message model), so a Codex thread can use it later; no Codex chat in 
   The id stays only in the link (`data-ref`), and a click opens its panel as before. A finding key's `@version` goes
   with it. A thread on the card, which is given no ids, takes the card's record's and opens them in the card's views
   (record/store.ts `usePublished`). The card's discussion points (D1) are named by their finding's title, else their
-  summary, and the walkthrough's risks and points worth raising by their titles. Every later turn of a conversation
-  repeats the rule in one line (`NO_IDS_SHORT`), since a long chat drifts from its opening. An id the card does not
+  summary, and the walkthrough's risks and points worth raising by their titles. Later turns carry only the person's
+  words: the rule lives in the opening, and the app, which owns the words shown, is what guarantees no id reaches the
+  person. Only a word shaped like an id is ever replaced (shared/chat.ts `isFlowId`: A4, D12, RK2, plan:Q2, raise:1),
+  never a bare number or an ordinary word ("Paragraph 1 of answer 2" stays as written). An id the card does not
   know, in a reply, reads as what it is (shared/display.ts `nameIds`): "a decision", "a risk", "a point worth raising",
   "another finding", "a question", "a test", "an earlier point"; a code span, a code block, a link's target and the
   person's own messages stay as written. Copying a reply copies what is shown. The e2e guard (engine-words.spec.mts)
@@ -2749,6 +2751,9 @@ of item, with one model, one similarity and one set of thresholds; the app rende
   ids in a `points` block and keeps an id for the same point on a later pass; the engine stamps each point's `since`
   as for risks (bin/flow `raise_since`), and an answer is recorded under the key (`subject`), so a reworded or
   reordered point keeps it (tier a). A page without the block keeps the positional `raise:N`, matched in its words.
+  A point is titled by its claim without the stake it opens with; when its bold opening is only the stake ("**Changes
+  what people rely on:** the invoices export …"), the sentence after it is the claim, so no point is ever titled by
+  its category (behaviour.ts `parseRaise`, lib/flowrecord.py `raise_claim`, alike).
 - **Another review at the same spot is offered, never carried** (the `cross` closeness of `finding_anchor`): a finding
   from another review in the same file within NEAR lines of a decided one reaches tier c only, "You answered this
   before as …" with one click to keep it.

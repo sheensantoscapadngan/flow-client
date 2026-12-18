@@ -1051,7 +1051,7 @@ export class FixtureSource implements DataSource {
       : key.startsWith(`${c.name}/`) ? this.recordReply(c, key.slice(c.name.length + 1))
       : key.startsWith('ask:') ? 'That passage says what the change does at that point; the code behind it is where the plan said it would be. (Demo data: the stand-in answers every highlighted passage the same way.)'
       : /^(raise:\d+|disputed:[\w-]+:\d+|[a-z]+:[A-Z]{1,3}\d+)$/.test(key)
-        ? `This is ${key} on the walkthrough, with the code it names in view. (Demo data: the stand-in answers every walkthrough item the same way.)`
+        ? `On the walkthrough this is “${key}”, with the code it names in view. (Demo data: the stand-in answers every walkthrough item the same way.)`
         : 'I could not find that finding in this review.'
     const id = `msg_thread_${key}_${(c.transcript[`thread:${key}`]?.length ?? 0)}`
     const words = text.split(/(?<= )/)
