@@ -82,6 +82,7 @@ import type { RoundReply } from '../shared/rounds'
 import type { CommentsPosted } from '../shared/review'
 import { toDeleteCheck, toMerge, type MergeMethod } from '../shared/done'
 import { toChat } from '../shared/chat'
+import { cardDocs, chatTurns, searchCards } from '../shared/search'
 import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
 import { acceptedDemo, DemoRetest, keptDemo, retestDemo, staleDemo } from './fixtures-retest'
@@ -1798,6 +1799,27 @@ export class FixtureSource implements DataSource {
       repo = intoRepo(repo, cardRecord(s), { task: c.name, title: c.title, pr: pr ? { number: pr.number, url: pr.url } : null, finished: s.phase === 'finished', repo: 'app' })
     }
     return repo
+  }
+
+  /** As GET /api/search (lib/flowsearch.py): the words inside every demo card, its rows and its chats, by the app's
+   * own reading of a card (shared/search.ts cardDocs). FLOW_APP_DEMO_NO_SEARCH: an engine without the route. */
+  async searchCards(q: string) {
+    if (process.env.FLOW_APP_DEMO_NO_SEARCH) return null
+    const cards = await Promise.all([...this.cards.values()].map(async (c) => {
+      const s = this.status(c)
+      const kind = c.kind === 'review' ? 'review' as const : 'build' as const
+      const own = await this.chatsDemo.list(c.name)
+      const chats = [
+        ...(kind === 'review' ? [{ id: 'review', title: 'Review chat', session: 'discuss', persons: false }]
+          : [{ id: 'plan', title: 'Plan', session: 'plan', persons: false }, { id: 'earlier', title: 'Earlier discussion', session: 'discuss', persons: true }]),
+        ...own.map((x) => ({ id: x.id, title: x.title, session: `chat:${x.id}`, persons: false }))
+      ]
+      const read = await Promise.all(chats.map(async (x) => ({ id: x.id, title: x.title, closed: false,
+        turns: chatTurns(await this.transcript(c.name, x.session), x.persons) })))
+      return { card: c.name, title: summarize(s)?.title || c.title, kind, docs: cardDocs({ kind, s, record: cardRecord(s), chats: read }),
+        chats: Object.fromEntries(read.map((x) => [x.id, x.title])) }
+    }))
+    return searchCards(cards, q)
   }
 
   /** As GET /api/record/recent: what changed lately in the demo record, shaped as the engine shapes it. */

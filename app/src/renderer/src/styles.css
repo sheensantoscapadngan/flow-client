@@ -140,6 +140,10 @@
   ::selection { background: color-mix(in srgb, var(--running) 30%, transparent); }
   /* The passage a thread is open on, while it is open (InlineAsk). */
   ::highlight(flow-ask) { background: color-mix(in srgb, var(--running) 22%, transparent); text-decoration: underline 2px color-mix(in srgb, var(--running) 70%, transparent); text-underline-offset: 3px; }
+  /* ⌘F's matches on the card (find.ts), the current one stronger; and a match in the bar's and ⌘K's snippets. */
+  ::highlight(flow-find) { background: color-mix(in srgb, var(--needs) 26%, transparent); }
+  ::highlight(flow-find-current) { background: color-mix(in srgb, var(--needs) 62%, transparent); color: var(--text); }
+  .find-mark { background: color-mix(in srgb, var(--needs) 26%, transparent); color: inherit; border-radius: 2px; }
 }
 
 @layer components {

@@ -13,7 +13,7 @@ const GB = 2 ** 30
 /** The Flow this demo app carries, and the older one inference-2 runs until it is updated: the level of its routes
  * (`api`) is below what Change what it does, Keep both and Fix it with Flow need (shared/fleet.ts NEEDS_API), so a
  * card there is not offered them. */
-const APP_FLOW = { commit: 'a3f9c2e17b5d4c08e6f1a2b3c4d5e6f708192a3b', bundled: true, api: 19 }
+const APP_FLOW = { commit: 'a3f9c2e17b5d4c08e6f1a2b3c4d5e6f708192a3b', bundled: true, api: 21 }
 const OLD_FLOW = { commit: '5b21d0e4c3a2f1908e7d6c5b4a39281706f5e4d3', bundled: true, api: 16 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 

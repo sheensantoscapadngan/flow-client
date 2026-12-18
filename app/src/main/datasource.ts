@@ -31,6 +31,7 @@ import type { Branches, MyTickets, RepoSearch } from '../shared/repos'
 import type { AppAction, EngineSlot } from '../shared/browser'
 import type { TryAsk } from '../shared/tryit'
 import type { DecisionRequest, EvidenceRequest } from '../shared/record'
+import type { CardSearch } from '../shared/search'
 import type { Draft, DraftAsk } from '../shared/draft'
 import type { CaseOp, CaseResult } from '../shared/tests'
 import type { StepMark, StepUnblock } from '../shared/step'
@@ -228,6 +229,9 @@ export interface DataSource {
    * cards, finished ones included. `repo` is a repository's name or checkout, or null for every one.
    */
   record?(repo: string | null, q: string): Promise<unknown>
+  /** Words inside every card (GET /api/search, design.md section 43): ⌘K's "In cards". Null from an engine without the
+   * route. */
+  searchCards?(q: string): Promise<CardSearch | null>
   /** What changed lately (GET /api/record/recent, src/shared/record.ts toRecent); null where flow cannot say. */
   recordRecent?(repo: string | null): Promise<unknown>
   /** A behaviour's history across cards, oldest first (GET /api/record/behaviour, src/shared/record.ts toHistory). */

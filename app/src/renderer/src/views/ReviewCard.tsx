@@ -42,6 +42,8 @@ import { displayText, displayTitle, noTicks } from '../../../shared/display'
 import '../components/record/Slots'
 import { Decisions } from '../components/record/Decisions'
 import { HowBuilt, useHowBuilt } from '../components/behaviour/HowBuilt'
+import { useCardFind } from '../components/FindBar'
+import { behaviourModel, changeChoices } from '../../../shared/behaviour'
 import { RecordDecision } from '../components/record/RecordDecision'
 import { MachineLabel } from '../components/Machines'
 import { openStackSetup, useStackSetupUnderway } from '../components/StackSetup'
@@ -225,6 +227,13 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   }, [stage, seenStage, v])
 
   openRef.current = (view, id) => (focusEntity(name, id), setTab(view === 'behaviour' ? 'read' : view))
+  // ⌘F on the review (design.md section 43): every tab's rows and every chat, found and gone to.
+  const findInput = useMemo(() => (s ? {
+    kind: 'review' as const, s, record,
+    choices: builtRead.w && !cardEnded(s) ? changeChoices(behaviourModel(builtRead.w, null), 'review') : [],
+    built: { choices: builtRead.choices, intro: builtRead.flows?.intro, chapters: builtRead.w?.chapters ?? [] }
+  } : null), [s, record, builtRead.choices, builtRead.flows, builtRead.w])
+  useCardFind({ task: name, input: findInput, chats, open: openView, toChat: (id) => (setTab('conversation'), chats.pick(id)) })
   // No way to run the app is not a question for every review (a library, a PR read for its code): Not needed sets the
   // stop aside in the engine's state.json. An engine older than that route: this app keeps it.
   const [notNeeded, setNotNeeded] = useNotNeeded(name)

@@ -12,6 +12,9 @@ import { NewReview } from './components/NewReview'
 import { NewChat } from './components/NewChat'
 import { Chats, type BuildBody } from './views/Chats'
 import { Palette } from './components/Palette'
+import { FindBar } from './components/FindBar'
+import { closeFind, findOnCard, openFind, useFind } from './find'
+import type { CardSearchHit } from '../../shared/search'
 import { TerminalPanel } from './components/Terminal'
 import { openInPane } from './components/BrowserPane'
 import { Board, type BoardKind, type BoardOffline } from './views/Board'
@@ -22,7 +25,7 @@ import { Settings, useSettingsEverywhere } from './views/Settings'
 import { setSettingsOpener } from './views/settings-open'
 import { PendingMade, setNewCardOpener } from './views/newcard-open'
 import { rememberMachines, setMachineOpener, useMachines } from './components/Machines'
-import { attention, localStatus, remoteStatus } from '../../shared/fleet'
+import { attention, cardEngine, localStatus, remoteStatus } from '../../shared/fleet'
 import { SignInBanner } from './components/SignInAgain'
 import { useUpdate } from './components/Update'
 import { InboxPreviewPage, useInbox } from './components/Inbox'
@@ -257,10 +260,14 @@ export function App() {
     const key = (e: KeyboardEvent) => {
       if (!mod(e) || e.altKey || otherMod(e) || keys.current.creating) return
       const n = keys.current.nav
-      if (['n', '1', '2', '3', ',', '\\'].includes(e.key)) setPalette(false)
+      if (['n', '1', '2', '3', ',', '\\', 'f'].includes(e.key)) setPalette(false)
       if (e.key === '\\') {
         e.preventDefault()
         toggleSidebar()
+      } else if (e.key === 'f' && !e.shiftKey) {
+        // ⌘F (design.md section 43): on a card, the whole card; anywhere else, the page.
+        e.preventDefault()
+        openFind()
       } else if (e.key === 'k') {
         e.preventDefault()
         setPalette((p) => !p)
@@ -300,6 +307,24 @@ export function App() {
   }, [])
   // The page's card, for the palette's terminal in its folder.
   const cardHere = nav.view === 'card' ? nav.name : nav.view === 'review' ? nav.name : null
+  // ⌘F's bar (design.md section 43), over the page's top right. Another page closes it, unless ⌘K opened that card
+  // at a match.
+  const find = useFind()
+  const navKey = nav.view === 'card' || nav.view === 'review' ? `${nav.view}:${nav.name}` : nav.view === 'board' ? `board:${nav.kind}` : nav.view
+  const navWas = useRef(navKey)
+  useEffect(() => {
+    if (navWas.current === navKey) return
+    navWas.current = navKey
+    if (find.open && !find.want) closeFind()
+  }, [navKey, find.open, find.want])
+  // Search inside the cards (⌘K's "In cards") where this Mac's Flow has it (shared/fleet.ts NEEDS_API).
+  const searchCards = cardEngine(null, machines).has('searchCards')
+  const openAt = (h: CardSearchHit, query: string) => {
+    const t = (tasks ?? []).find((x) => x.name === h.card)
+    if (!t) return
+    open(t)
+    findOnCard({ task: h.card, query, place: h.place })
+  }
 
   return (
     <div className="shell flex h-full">
@@ -358,7 +383,13 @@ export function App() {
           </div>
         )}
         <TopBarSlot.Provider value={topBar}>
-        <div className="content relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+        <div className="relative flex min-h-0 flex-1 flex-col">
+        {find.open && (
+          <div className="pointer-events-none absolute inset-x-0 top-2 z-30 flex justify-end px-4">
+            <FindBar card={cardHere} />
+          </div>
+        )}
+        <div className="content relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto" data-find-root>
           {nav.view === 'board' && notSetUp && (
             <Page narrow>
               <PageHeader title={nav.kind === 'build' ? 'Build' : 'Review'} />
@@ -431,6 +462,7 @@ export function App() {
             />
           )}
         </div>
+        </div>
         </TopBarSlot.Provider>
         {terminals && <TerminalPanel onHide={() => setTerminals(false)} toast={toast} />}
         {toastText?.text.trim() && (
@@ -458,6 +490,7 @@ export function App() {
       </main>
       {palette && (
         <Palette tasks={tasks} chats={repoChats} onClose={closePalette} onOpen={open} onOpenChat={(id) => setNav({ view: 'chats', id })}
+          onOpenAt={searchCards ? openAt : undefined}
           sidebar={{ hidden: sidebarHidden, toggle: toggleSidebar }}
           terminals={[
             ...(cardHere ? [{ key: 'terminal-card', label: `New terminal in this ${nav.view === 'review' ? 'review' : 'change'}’s folder`, run: () => openInPane(cardHere, { kind: 'terminal' }) }] : []),

@@ -15,6 +15,7 @@ import type { PatchEntry } from '../shared/diff'
 import type { RepliesPosted, RoundReply } from '../shared/rounds'
 import type { CommentsPosted } from '../shared/review'
 import type { DecisionRequest, EvidenceRequest } from '../shared/record'
+import type { CardSearch } from '../shared/search'
 import type { Draft, DraftAsk } from '../shared/draft'
 import type { CaseOp, CaseResult } from '../shared/tests'
 import type { StepMark, StepUnblock } from '../shared/step'
@@ -228,6 +229,8 @@ const api = {
   fileAt: (name: string, path: string, repo: string, rev: string): Promise<FileAt> => ipcRenderer.invoke('file-at', name, path, repo, rev),
   /** A repository's record (behaviours, decisions, evidence across its cards; null for every repository). */
   record: (repo: string | null, q: string): Promise<Result & { value?: unknown }> => ipcRenderer.invoke('record', repo, q),
+  /** Words inside every card (GET /api/search): ⌘K's "In cards"; `value` null from a Flow without it. */
+  searchCards: (q: string): Promise<Result & { value?: CardSearch | null }> => ipcRenderer.invoke('search-cards', q),
   /** What changed lately in a repository's record (GET /api/record/recent); null from a Flow without it. */
   recordRecent: (repo: string | null): Promise<Result & { value?: unknown }> => ipcRenderer.invoke('record-recent', repo),
   /** One behaviour's history across cards, oldest first (`<card>/<id>`). */

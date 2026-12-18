@@ -3327,8 +3327,8 @@ runs it when you ask.
   one its confirmation did not get to says **Not checked against the code** and holds nothing up.
 - **⌘K offers what the page offers.** Under "On this page", the palette lists the enabled buttons on the page that
   are marked for it (`data-palette`): Check the merge, and each Repair. Choosing one clicks it.
-  **Keyboard shortcuts** (or typing "keys") lists every key the app takes: ⌘K, ⌘N, ⌘1 and ⌘2, ⌘, ⌘↵, ⌘T, and on a
-  card `a`, `j`/`k`, Esc and ⌘.
+  **Keyboard shortcuts** (or typing "keys") lists every key the app takes: ⌘K, ⌘N, ⌘1 and ⌘2, ⌘, ⌘F (section 43),
+  ⌘↵, ⌘T, and on a card `a`, `j`/`k`, Esc and ⌘.
 
 **Repair (`flow fix`, the flow-repair skill).** This Mac's checks and each machine row whose checks
 fail get **Repair**.
@@ -5564,3 +5564,73 @@ Tests: `app/tests/unit/resource.test.ts`, `steady.test.ts`, `board-steady.test.t
 `tests/helpers/steady.mts`), `tests/address_cache_test.py`, `tests/run.py address_app_test`, `tests/inbox_test.py
 unit_test`, `tests/boot_test.py`. `app/tests/e2e/timing.spec.mts` reports click, tab-switch and card-open times
 measured in the renderer (`tests/helpers/timing.mts`) against 100, 50 and 200 ms, without failing on them.
+
+## 43. Find and search (0.4.3)
+
+"It's really hard because there is no search support. If I'm trying to look for something, it's hard to go through
+it." A card holds its words on four tabs, in folded rows and in chats (closed ones too), and nothing could find them;
+neither could anything find a card by what it says rather than its title.
+
+The rule: **⌘F finds what is on the screen you are on, the whole of it, folded or not; ⌘K finds it in every card.
+Going to a result shows it: its tab, its row open, its chat, the words marked.**
+
+### ⌘F on a card
+
+A bar at the top right of the card (`components/FindBar.tsx`, `data-find-bar`): the field, the count, ↑ and ↓ (Enter
+and Shift+Enter, or the arrow keys), and ×; Esc closes it and the marks go. ⌘F again selects the words to type over.
+The bar opens at once, before anything is read.
+
+What it searches is the card's words as its views show them, not the page's text: `shared/search.ts` `cardDocs` reads
+the card's status, record, How it's built and chats into one doc per row (`FindDoc`, with its `place`):
+
+- **Behaviour**: each behaviour with its before and now, why it isn't proven, and its situation; the evidence under
+  them; the tests Flow ran. A finding's threatened row and a dropped behaviour are left out, as the tab leaves them.
+- **Decisions** (Findings on a review): each current decision with its options, answer, why, outcomes and the words it
+  came from; the findings, open and carried; the risks and points worth raising; the comments on the PR. A decided
+  decision about the code is on **How it's built**, where the tabs put it (`aboutCode`).
+- **How it's built**: the choices made while building, the lead, and every chapter of the walkthrough.
+- **Every chat**, turn by turn, what you said and Flow's answer: the open ones, the closed ones, Plan and Earlier
+  discussion (only what the person typed there, as it shows). A chat not read yet is read once in the background
+  (`Chat.tsx` `chatLines`) while the bar says "Searching chats…"; the field never waits on it.
+
+The matching rule is one for the app and the engine: the words as typed, in that order, any case, any run of spaces
+(`normalQuery`, `lib/flowsearch.py` `normal`); markdown is read as its words (`readText`); ids are never matched or
+shown (`displayText`, `nameIds`). Typing settles for 60 ms before it is matched again. Each doc is a result once, at
+its first match, grouped under its tab or chat ("Chat · Column order in the file (closed)") with a two-line snippet
+cut at words; "Nothing on this card says “…”" when nothing does.
+
+Going to a result (`find.ts` `reveal`): the tab is picked with the card's own `openView`, which unfolds the row the
+way a link to it does (`focusEntity`, `data-entity`); a chapter opens with `askChapter`; a chat is picked on the Chat
+tab (closed ones are read, not reopened) and its turn found by `data-turn-index`. Once it is drawn, every match in it
+is marked with the CSS Custom Highlight API (`flow-find`, the one gone to `flow-find-current`) and brought to the
+middle of the view; the DOM is never changed. The list folds away after a pick; **All** shows it again.
+
+### ⌘F anywhere else
+
+On the boards, the inbox, Chat, Machines and Settings the same bar finds on the page: every place the words show in
+the window's visible text, marked the same way, ↑ and ↓ going through them in reading order ("3 matches", then "1 of
+3"). What the page draws anew while the bar is open is found again. Not Chromium's `findInPage`: it counts the bar's
+own field as a match and takes the keyboard from it. Another page closes the bar.
+
+### ⌘K: In cards
+
+From three letters on, ⌘K also asks the engine what the cards say (`GET /api/search?q=&limit=`), 180 ms after the last
+key so the rows above never wait, and lists it under **In cards** below everything else: the card's title, where
+("Decisions", "Chat · Column order in the file"), and the snippet. "Searching inside changes and reviews…" shows while
+it is on its way, and "Nothing matches" waits for it. Picking one opens the card and the bar with the words, at that
+place (`findOnCard`): the bar searches the card itself and goes to the same place, so the engine's turn numbers are
+only a hint.
+
+The engine (`lib/flowsearch.py`, `Api.search`) reads only the cards' saved files: the record as the record route
+builds it from plan.md, walkthrough.json and record.json (`flowrecord.build`), walkthrough.json's chapters, the status
+it last served (findings, tests), and the chats' transcripts in conversations/. It never runs an agent,
+git or GitHub. Each card's docs are kept until one of its files changes (by modification time and size); cards are
+searched newest first; at most 50 results (`limit` up to 200), `more` when there were more. A query is 1 to 200
+characters (400 otherwise). Every machine's cards are asked at once and merged, this Mac's first
+(`main/homes.ts`). An engine without the route (API level below 21, `shared/fleet.ts` `searchCards`) has no In cards.
+
+Timings, on the real `flow home` with an invented card: the first search 140 ms over HTTP (cold, reading the files),
+then about 3 ms; 42 cards in the engine test, 120 ms cold and 13 ms warm.
+
+Tests: `app/tests/unit/search.test.ts`, `tests/search_test.py`, `app/tests/e2e/search.spec.mts` (screenshots
+`docs/ux/search-card-*.png`, `docs/ux/search-palette-*.png`).

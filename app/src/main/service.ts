@@ -22,6 +22,7 @@ import type { TryAsk } from '../shared/tryit'
 import type { AppAction, EngineSlot } from '../shared/browser'
 import { cardRecord, historyOf, intoRepo, toRepoRecord, type DecisionRequest, type EvidenceRequest, type RepoRecord } from '../shared/record'
 import { toDraft, type Draft, type DraftAsk } from '../shared/draft'
+import { toCardSearch, type CardSearch } from '../shared/search'
 import type { CaseOp, CaseResult } from '../shared/tests'
 import type { StepMark, StepUnblock } from '../shared/step'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
@@ -649,6 +650,11 @@ export class ServiceSource implements DataSource {
       if (s) out = intoRepo(out, cardRecord(s), { task: t.name, title: t.title, pr: t.pr ? { number: t.pr.number, url: t.pr.url } : null, finished: t.phase === 'finished' })
     }
     return out
+  }
+
+  /** Words inside every card on this machine (GET /api/search, design.md section 43); null from an engine without it. */
+  async searchCards(q: string): Promise<CardSearch | null> {
+    return toCardSearch(await this.maybe<unknown>(`/api/search?${new URLSearchParams({ q, limit: '50' })}`))
   }
 
   /** What changed lately (GET /api/record/recent, docs/shapes-record.md); null from an engine without the route. */

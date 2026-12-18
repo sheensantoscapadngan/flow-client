@@ -36,6 +36,7 @@ import { Behaviour, docRuns } from '../components/behaviour/Behaviour'
 import { useOpenChoices } from '../components/behaviour/ToDecide'
 import { useCardChoose, usePublishChoose } from '../components/SuggestedChoice'
 import { HowBuilt, useHowBuilt } from '../components/behaviour/HowBuilt'
+import { useCardFind } from '../components/FindBar'
 import { buildBegun } from '../../../shared/built'
 import { Sheet } from '../components/behaviour/Side'
 import '../components/record/Slots'
@@ -297,6 +298,14 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     // Kept through a stop clearing: it holds from here on, until the card moves again.
     else if (s && picked?.phase && picked.phase !== phaseKey(s) && holds(picked.phase, phaseKey(s))) setPicked({ ...picked, phase: phaseKey(s) })
   }, [s, picked])
+
+  // ⌘F on the card (design.md section 43): every tab's rows and every chat, found and gone to.
+  const findInput = useMemo(() => (s ? {
+    kind: 'build' as const, s, record, choices: choices.map((x) => x.c),
+    built: { choices: builtRead.choices, intro: builtRead.flows?.intro, chapters: builtRead.w?.chapters ?? [] }
+  } : null), [s, record, choices, builtRead.choices, builtRead.flows, builtRead.w])
+  useCardFind({ task: name, input: findInput, chats, open: openView,
+    toChat: (id) => (setPicked({ tab: 'conversation', phase: s ? phaseKey(s) : null }), chats.pick(id)) })
 
   const primary = s ? primaryAction(s) : null
   // ⌘↵ approves the plan from anywhere on the card but a text field (where it sends).

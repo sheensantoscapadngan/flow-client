@@ -434,6 +434,8 @@ class Api:
         self._show_pids = {}
         # What each such run reruns (test_covers): a set of scenario ids, or "all".
         self._test_runs = {}
+        # Search inside the cards (GET /api/search, lib/flowsearch.py): what each card's files said, by their stamp.
+        self._search = None
 
     # ---------------------------------------------------------------------------------------- checks
 
@@ -1851,6 +1853,43 @@ class Api:
         for th in threads:
             th.join()
         return sorted(out, key=lambda x: -x["modified"])
+
+    def search(self, query, limit=None):
+        """GET /api/search?q=<words>[&limit=n]: the cards' rows, findings, tests, chapters and chat turns with the words
+        in them (lib/flowsearch.py), for the app's ⌘K. Read from the cards' files and the statuses already built here:
+        it never builds a status, runs an agent or a git command."""
+        import flowrecord
+        import flowsearch
+        if not isinstance(query, str) or not query.strip():
+            raise ApiError(400, "q is the words to find")
+        if len(query) > flowsearch.QUERY_MAX:
+            raise ApiError(400, "q is at most %d characters" % flowsearch.QUERY_MAX)
+        try:
+            limit = min(max(int(limit), 1), flowsearch.LIMIT_MAX) if limit is not None else flowsearch.LIMIT
+        except (TypeError, ValueError):
+            raise ApiError(400, "limit is a number")
+        with self._lock:
+            if self._search is None:
+                self._search = flowsearch.Index()
+            index = self._search
+        cards = []
+        dirs = sorted(self.work.glob("*/state.json")) if self.work.is_dir() else []
+        for state_file in dirs:
+            d = state_file.parent
+            # The status flow home last built for the card (the boards keep it warm), or the one kept when its worktree
+            # was cleaned up; without either, the record from the folder's own files.
+            with self._lock:
+                hit = self._cache.get(("status", d.name))
+            status, seen = (hit[2], hit[1]) if hit and isinstance(hit[2], dict) else (None, None)
+            if status is None:
+                try:
+                    status = self.done_status(d)
+                except ApiError:
+                    status = None
+                seen = "done" if status else None
+            cards.append(index.card(d, status, seen, built=lambda t: flowrecord.build(t, {"plan": {"valid": True}})))
+        index.forget({p.parent.name for p in dirs})
+        return flowsearch.search(cards, query, limit)
 
     def retire_app(self, d, item):
         """Stops a card's app once the card is done with it (design.md section 16: it runs "until the card finishes
@@ -4657,6 +4696,8 @@ class Api:
             return 200, self.testing(body if method == "POST" else None)
         if method == "GET" and parts == ["tasks"]:
             return 200, {"tasks": self.tasks()}
+        if method == "GET" and parts == ["search"]:
+            return 200, self.search(query.get("q", [""])[0], query.get("limit", [None])[0])
         if parts == ["browser"] and method == "GET":
             return 200, self.browser_status()
         if parts == ["browser"] and method == "POST":
