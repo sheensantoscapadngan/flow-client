@@ -1058,6 +1058,10 @@ def test_extras(data, kind):
         entry = {f: e[f] for f in need + optional if isinstance(e.get(f), str)}
         if kind == "values" and isinstance(e.get("used_in"), list):
             entry["used_in"] = [i for i in e["used_in"] if isinstance(i, str)]
+        if kind == "values" and e.get("fresh") is True:
+            # A value made anew on each run (a name it creates, an account's email): a replay makes a new one
+            # (lib/flowreplay.py).
+            entry["fresh"] = True
         kept[tuple(entry[f] for f in key)] = entry
     return list(kept.values())
 
@@ -1074,6 +1078,23 @@ def merge_test_extras(old, new):
     return merged
 
 
+def replay_fields(sc):
+    """A report's scenario with its `setup` and `needs` as lib/flowreplay.py keeps them: a malformed one is left out."""
+    if not isinstance(sc, dict) or not ("setup" in sc or "needs" in sc):
+        return sc
+    fr = replay_lib()
+    setup, needs = fr.clean_setup(sc.get("setup")), fr.clean_needs(sc.get("needs"))
+    return dict({k: v for k, v in sc.items() if k not in ("setup", "needs")},
+                **dict({"setup": setup} if setup else {}, **({"needs": needs} if needs else {})))
+
+
+def replay_lib():
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowreplay
+    return flowreplay
+
+
 def validate_test_report(path, plan_ids):
     data = last_json(path)
     results = {s.get("id"): s.get("result") for s in data.get("scenarios", [])}
@@ -1082,9 +1103,13 @@ def validate_test_report(path, plan_ids):
         raise FlowError("test-report.md: invalid results for %s" % ", ".join(map(str, bad)))
     missing = [i for i in plan_ids if i not in results]
     # A malformed login or value never fails a pass: it is dropped, and the report's JSON block rewritten without it.
+    # So is a scenario's malformed `setup` or `needs` (how a replay sets it up again, lib/flowreplay.py).
     extras = {kind: test_extras(data, kind) for kind in TEST_EXTRAS if kind in data}
-    if any(extras[k] != data[k] for k in extras):
+    scenarios = [replay_fields(sc) for sc in data.get("scenarios") or []]
+    if any(extras[k] != data[k] for k in extras) or scenarios != (data.get("scenarios") or []):
         data = dict({k: v for k, v in data.items() if k not in extras}, **{k: v for k, v in extras.items() if v})
+        if "scenarios" in data:
+            data["scenarios"] = scenarios
         text = path.read_text()
         fences = list(re.finditer(r"^```json[^\n]*\n(.*?)\n```", text, re.S | re.M))
         if fences:
@@ -1183,10 +1208,11 @@ def render_stream_line(line):
 STREAM_STYLES = {"tool": "\x1b[36m", "result": "\x1b[2m", "error": "\x1b[31m", "info": "\x1b[1m"}
 
 
-def pump_stream(pipe, fh, convert=None, activity=None):
+def pump_stream(pipe, fh, convert=None, activity=None, tap=None):
     """Shows a live run as it happens: each line its tool prints (as Flow's events, through `convert`, the runner's
     own, for a tool other than Claude) in words a person can follow, and its actions in `activity` (the run's
-    activity file, lib/flowactivity.py)."""
+    activity file, lib/flowactivity.py). `tap` reads the same events as they are (the test pass's recording of its
+    browser tests, lib/flowreplay.py Capture)."""
     color = sys.stdout.isatty()
     state = {}
     try:
@@ -1198,6 +1224,11 @@ def pump_stream(pipe, fh, convert=None, activity=None):
                 activity.line(raw)
             for ev in evs if activity is not None and evs is not None else []:
                 activity.event(ev)
+            if tap is not None:
+                if evs is None:
+                    tap.line(raw)
+                for ev in evs or []:
+                    tap.event(ev)
             for one in lines:
                 for kind, text in render_stream_line(one):
                     fh.write(text + "\n")
@@ -1300,9 +1331,10 @@ def activity_lib():
 
 
 def spawn(t, cmd, label, stdin_prompt=None, out_file=None, live=False, cwd=None, agent=None, env=None, convert=None,
-          watch=None):
+          watch=None, tap=None):
     """With `out_file`, the agent's stdout (a `claude -p` final message) goes there and only stderr to the log.
-    With `live`, stdout is a stream-json pipe shown in this terminal as it happens and written to the log as text.
+    With `live`, stdout is a stream-json pipe shown in this terminal as it happens and written to the log as text,
+    and `tap` (pump_stream) reads its events too.
     `agent` names its tool (lib/flowrunners.py), `env` adds to the task's environment, and `convert` turns another
     tool's output into Flow's events. `watch` (flowrunners.Command): how an unattended run is read as it happens
     (pump_agent). A live or watched run's actions go to its activity file, beside its log
@@ -1336,7 +1368,7 @@ def spawn(t, cmd, label, stdin_prompt=None, out_file=None, live=False, cwd=None,
     PROC_INFO[proc] = {"label": label, "agent": runners_lib().runner(agent).title.split()[0], "runner": agent,
                        "log": log, "start": time.time(), "end": None}
     if live:
-        reader = threading.Thread(target=pump_stream, args=(proc.stdout, fh, convert, activity), daemon=True)
+        reader = threading.Thread(target=pump_stream, args=(proc.stdout, fh, convert, activity, tap), daemon=True)
         reader.start()
         PROC_INFO[proc]["reader"] = reader
     elif watch:
@@ -1479,7 +1511,7 @@ def review_dirs(t, cwd):
 
 def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, resume=None, fork=False, cwd=None,
                 browser=(), builtin="claude", fix_review=False, web=False, extra=(), force=None, reads_only=False,
-                writes=()):
+                writes=(), tap=None):
     """Starts one unattended run of a step on the tool chosen for it (choose_runner) and returns (proc, log).
     `mode`: log, result (final message to `out_file`) or live (lib/flowrunners.py Run). `browser`: Claude's browser
     arguments (browser_args); another tool gets the same MCP browser, and Claude in Chrome becomes a headless
@@ -1487,7 +1519,7 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
     Write means anything (read-only). `resume`: a session Flow named, continued on the tool that holds it.
     `reads_only`: a step that only reads the change (a review, the check of findings); on a card reviewing someone
     else's PR, Claude then runs with review_allow's tools in place of skipped permission checks, writing only
-    `writes`."""
+    `writes`. `tap`: reads a live run's events as they come (spawn)."""
     fr = runners_lib()
     choice = choose_runner(t, label, builtin=builtin, fix_review=fix_review, needs=("browser",) if browser else (),
                            force=force)
@@ -1518,7 +1550,7 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
     proc, log = spawn(t, cmd.argv, label, stdin_prompt=cmd.stdin, out_file=out_file if cmd.stdout_result else None,
                       live=mode == "live", cwd=cwd, agent=r.name, env=cmd.env,
                       convert=None if claude or not (cmd.events or cmd.watch == "events") else r.events,
-                      watch=cmd.watch)
+                      watch=cmd.watch, tap=tap)
     if session_id and not claude:
         session_started(t, session_id, r.name, log)
     return proc, log
@@ -1569,12 +1601,12 @@ def session_owner(t, sid):
     return name, native
 
 
-def claude_headless(t, label, prompt, session_id, chrome=False, live=False, cwd=None, browser=None):
+def claude_headless(t, label, prompt, session_id, chrome=False, live=False, cwd=None, browser=None, tap=None):
     """A step that writes its own files, on the tool chosen for it. `chrome` gives the session the machine's
-    browser; `browser` gives it these browser arguments instead."""
+    browser; `browser` gives it these browser arguments instead. `tap` reads a live run's events (spawn)."""
     browser = browser if browser is not None else browser_args(t) if chrome else []
     return start_agent(t, label, prompt, mode="live" if live else "log", session_id=session_id, cwd=cwd,
-                       browser=browser)
+                       browser=browser, tap=tap)
 
 
 def claude_exec(t, label, prompt, out_file, session_id=None, resume=None, extra=(), force=None, builtin="claude",
@@ -16521,8 +16553,9 @@ def reporting_line(only=None):
             "once the app is set up, and `scenario_result` with its id, result and one line of what you saw as soon "
             "as you know it, before the next one%s. The person watches the card, which shows which scenario you are "
             "on and the count from these calls: a result you give only in your messages or files leaves the "
-            "card on \"Setting up\". Call them as well as writing the progress file, never instead of it."
-            % (", on this rerun too" if only else ""))
+            "card on \"Setting up\". Call them as well as writing the progress file, never instead of it. In a UI "
+            "scenario you record on video, also call `step_started` with its id and the step's name right before "
+            "each of its `steps`, so Flow can replay the test step by step." % (", on this rerun too" if only else ""))
 
 
 def stopped_said_line(t, progress, only=None):
@@ -16747,6 +16780,9 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
                      "which also describes the scenarios the pass added (X ids): %s" % (", ".join(only),
                                                                                          t.p("test-report.md")))
     here = sys.stdin.isatty() and sys.stdout.isatty() and CONFIG.get("test_interactive", False)
+    # Only a headless pass is read as it streams, so only it records its browser tests (below); a session in this
+    # terminal leaves the recordings as they were.
+    capture = None
     if suites:
         doing = "Testing the change with the project's own tests (%s), in a copy of the worktree" % ", ".join(
             s["command"] for s in suites)
@@ -16779,8 +16815,13 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     else:
         print("%s. Claude's work shows below as it happens; Ctrl+C stops it, and rerunning continues where it stopped."
               % doing)
+        # Each browser test is recorded as steps a replay can play again, from the pass's own stream: what Flow
+        # captures here becomes test-replays/<ID>.json once the report is in (keep_test_replays). A pass that
+        # continues one stopped partway adds to what it captured.
+        capture = replay_lib().Capture(t.p(replay_lib().CAPTURE), token, task_dir=t.dir,
+                                       secrets={"login": slot_login_password(t)}, fresh=not same_code)
         proc = claude_headless(t, "test", unattended_prompt(t, "implement-plan", "Test the change end to end.", extra),
-                               st["session_id"], live=True, browser=browser)
+                               st["session_id"], live=True, browser=browser, tap=capture)
         try:
             wait_live(proc)
         finally:
@@ -16813,6 +16854,8 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     ran = [str(sc.get("id")) for sc in data.get("scenarios") or [] if isinstance(sc, dict)]
     # What ran in this pass: `only` on a rerun, what the pass chose on a scoped one, else every scenario.
     redone = list(only) if only else rerun if scoped else ran
+    if capture is not None:
+        keep_test_replays(t, data, redone, token, everything=not only and not scoped)
     diffs = dict(st.get("scenario_diffs") or {}) if only or scoped else {}
     diffs.update({i: t.diff_hash() for i in redone})
     st["scenario_ran"] = dict(st.get("scenario_ran") or {}, **{i: now() for i in redone})
@@ -16896,6 +16939,30 @@ def merge_test_report(t, new, only, kept=None, since=None):
                     "reach them.\n\n" + "\n".join("- %s: %s" % (i, w or "the pass gave no reason") for i, w in kept.items())
     new.write_text("%s\n\n## %s (%s)\n\n%s\n\n```json\n%s\n```\n" % (head, title, now(), body.strip(), json.dumps(data)))
     return data, [str(sc.get("id")) for sc in scenarios if isinstance(sc, dict) and sc.get("result") == "fail"]
+
+
+def keep_test_replays(t, data, redone, token, everything=False):
+    """Writes the recording of each browser test this pass ran (test-replays/<ID>.json, lib/flowreplay.py) from what
+    it captured as it streamed and its report (`data`, merged with the earlier one on a rerun). A rerun scenario's
+    recording replaces its earlier one, as its video does; one it recorded no video for loses it; a pass of every
+    scenario (`everything`) keeps no other. Never fails the pass."""
+    fr = replay_lib()
+    try:
+        recordings = fr.build(fr.read_capture(t.p(fr.CAPTURE), token), data,
+                              secrets={"login": slot_login_password(t)}, recorded=now())
+        fr.write_all(t.p(fr.FOLDER), recordings, redone, everything=everything)
+    except Exception as e:  # noqa: BLE001 - a recording is never worth a failed pass
+        print("Note: the browser tests' recordings were not kept (%s)." % e)
+
+
+def slot_login_password(t):
+    """The password in the stack's login file, which a recording never holds (lib/flowreplay.py secrets)."""
+    try:
+        stack_dir, _ = stack_location(t.worktree)
+        login = json.loads((stack_dir / "stack.json").read_text()).get("login_file") if stack_dir else None
+        return parse_login((stack_dir / login).read_text()).get("password") if login else None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
 
 
 def kept_reasons(data, progress, every, rerun):

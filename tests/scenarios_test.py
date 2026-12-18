@@ -592,11 +592,14 @@ def reported_test():
         init = ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
         tools = {t["name"]: t for t in ask("tools/list")["result"]["tools"]}
         result = tools["scenario_result"]["inputSchema"]["properties"]["result"]
-        check(init["result"]["serverInfo"]["name"] == "flow" and set(tools) == {"scenario_started", "scenario_result"}
+        check(init["result"]["serverInfo"]["name"] == "flow"
+              and set(tools) == {"scenario_started", "scenario_result", "step_started"}
               and result["enum"] == ["pass", "fail", "needs-you", "untestable"]
               and "T1 Export members as CSV" in tools["scenario_started"]["inputSchema"]["properties"]["id"]["description"]
-              and tools["scenario_result"]["inputSchema"]["required"] == ["id", "result", "summary"],
-              "it offers two tools whose schemas name this pass's scenarios and the four results (%r)" % list(tools))
+              and tools["scenario_result"]["inputSchema"]["required"] == ["id", "result", "summary"]
+              and tools["step_started"]["inputSchema"]["required"] == ["id", "name"],
+              "it offers its tools (and a step's start, for a recording) whose schemas name this pass's scenarios and "
+              "the four results (%r)" % list(tools))
         # An earlier pass's results in the progress file the pass reuses: nothing of this pass's yet.
         open(progress, "w").write("Set up acme: tester@example.com.\n- T1: pass\n- T2: pass\n")
         os.utime(progress, (time.time() - 3600,) * 2)
@@ -626,6 +629,14 @@ def reported_test():
               and fs.counted(progress, ["T1", "T2"], began, said=said()) == (1, 2, "scenarios"),
               "its result counts at once; between two scenarios none is said to be tried (%r)" % r)
         call("scenario_started", id="T1", name="Export members as CSV")
+        step = call("step_started", id="T1", name="download the CSV")
+        check(not step.get("isError") and json.load(open(file))["scenarios"]["T1"]["step"] == "download the CSV"
+              and call("step_started", id="T1", name=" ").get("isError")
+              and "X9" not in json.load(open(file))["scenarios"]
+              and not call("step_started", id="X9", name="a step of a scenario never started").get("isError")
+              and "X9" not in json.load(open(file))["scenarios"],
+              "a recorded scenario's step is noted on it; a step with no name is refused; one of a scenario never "
+              "started adds nothing")
         call("scenario_result", id="T1", result="fail", summary="The file is empty.")
         r = fs.tried(progress, plan, since=began, said=said())
         check(r["now"] == "report" and fs.tried(progress, plan, since=began, running=False, said=said())["now"] == "done",

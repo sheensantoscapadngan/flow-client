@@ -297,6 +297,16 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   into the videos folder as `<scenario ID>.webm` (`T3.webm`). Rerunning a scenario replaces its video.
   Record only the scenario: setup through the API or a sign-in stays out of it. If the video tools fail,
   note it in the progress file and keep testing; a missing video never blocks a scenario.
+- **Replayable steps** (test mode). Flow records each UI scenario's browser actions from your tool calls, so
+  the person can replay the test later in Flow's browser and take over from any point: the actions between
+  `browser_start_video` and `browser_stop_video` are its steps, and the browser actions before it (since
+  the last video) its lead-in, such as the sign-in. Right before each step you will list in the scenario's
+  `steps`, call Flow's `step_started` with the scenario's id and the step's name as you will write it there.
+  Drive the page with the browser's own actions (open an address, click, type, choose, press a key, upload
+  a file from the task folder, wait for text); a page script during the video that does more than read the
+  timings below, a dialog you answer, going back, or switching tabs makes the test one Flow can't replay
+  (it still counts as tested). Type only the passwords of the accounts you list in `logins` or of the login
+  file; Flow never keeps the login file's password in a recording.
 - **Timings and states** (test mode). The walkthrough's Feel part tells the reviewer how the change
   feels from what you record here, so for each scenario record:
   - `steps`: each step a user or client waits on, in order, as `{"name", "ms"}`: the name the way a
@@ -308,7 +318,8 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
     that loads a new page, whose clock starts at zero, the latest `responseEnd` among its
     `navigation` and `resource` entries; for an API call, curl's `-w '%{time_total}'`; for a CLI
     command, `/usr/bin/time -p`. Round to 10 ms.
-    `ms` is null when you could not measure it; never guess one.
+    `ms` is null when you could not measure it; never guess one. Keep these timing scripts to reading
+    `performance` and computing with it (`const`, `Math`, `filter`, `map`), so they stay out of the recording.
   - `states_seen`: every state the scenario met on its way, in plain words from `loading`, `empty`,
     `error`, `no permission`, `success`, or another state the screen or command names. A spinner or
     skeleton you saw counts as `loading`, even briefly. Take a screenshot of each `empty`, `error`, and
@@ -377,7 +388,7 @@ code, response excerpt, log line), and the result. In test mode, add `## Input c
 per input, alternative, and mode from step 1, with the IDs of the scenarios that cover it. End with:
 
 ```json
-{"report": "test-report", "scenarios": [{"id": "T1", "name": "member reads an invoice", "via": "api", "did": "GET /api/v1/invoices/inv-1 as a member of the team", "expected": "200 with the invoice", "actual": "500 Internal Server Error", "result": "fail", "note": "GET /api/v1/... returned 500: ...", "file": "api/services/invoices/invoice-service.ts", "line": 120, "screenshots": [], "exchanges": [{"kind": "http", "request": "GET /api/v1/invoices/inv-1\nAuthorization: Bearer <token>", "status": 500, "response": "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\n\n{\"error\": \"internal\"}"}], "steps": [{"name": "read the invoice", "ms": 140}], "states_seen": ["error"], "question": "rules", "proves": ["A2"]}, {"id": "T2", "name": "admin creates an invoice", "via": "ui", "did": "Invoices page, New invoice, filled customer and amount, Save", "expected": "the new invoice appears in the table", "actual": "it appears, with a success toast", "result": "pass", "screenshots": ["test-shots/T2-1-form.png", "test-shots/T2-2-saved.png"], "steps": [{"name": "open the Invoices page", "ms": 820}, {"name": "save the invoice", "ms": 2410}], "states_seen": ["loading", "success"], "checks": [{"what": "the new invoice appears in the table", "result": "pass"}, {"what": "a success toast shows", "result": "pass"}], "question": "behaves", "proves": ["A1"]}], "logins": [{"where": "Sign-in, http://slot1.localhost:8101/login", "user": "flow-test-member@example.com", "password": "flow-test-Kd82qx", "role": "member of team flow-test-acme", "made_by": "T1"}, {"where": "Sign-in, http://slot1.localhost:8101/login", "user": "admin@example.com", "password": "admin", "role": "admin", "made_by": "seeded"}], "values": [{"label": "Team name", "value": "flow-test-acme", "used_in": ["T1", "T2"]}, {"label": "Invoice customer", "value": "flow-test-customer", "used_in": ["T2"]}]}
+{"report": "test-report", "scenarios": [{"id": "T1", "name": "member reads an invoice", "via": "api", "did": "GET /api/v1/invoices/inv-1 as a member of the team", "expected": "200 with the invoice", "actual": "500 Internal Server Error", "result": "fail", "note": "GET /api/v1/... returned 500: ...", "file": "api/services/invoices/invoice-service.ts", "line": 120, "screenshots": [], "exchanges": [{"kind": "http", "request": "GET /api/v1/invoices/inv-1\nAuthorization: Bearer <token>", "status": 500, "response": "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\n\n{\"error\": \"internal\"}"}], "steps": [{"name": "read the invoice", "ms": 140}], "states_seen": ["error"], "question": "rules", "proves": ["A2"]}, {"id": "T2", "name": "admin creates an invoice", "via": "ui", "did": "Invoices page, New invoice, filled customer and amount, Save", "expected": "the new invoice appears in the table", "actual": "it appears, with a success toast", "result": "pass", "screenshots": ["test-shots/T2-1-form.png", "test-shots/T2-2-saved.png"], "steps": [{"name": "open the Invoices page", "ms": 820}, {"name": "save the invoice", "ms": 2410}], "states_seen": ["loading", "success"], "checks": [{"what": "the new invoice appears in the table", "result": "pass"}, {"what": "a success toast shows", "result": "pass"}], "setup": [{"method": "POST", "url": "/api/v1/sessions", "body": {"email": "{{login_email}}", "password": "{{login_password}}"}, "save": {"token": "token"}, "what": "a session"}, {"method": "POST", "url": "/api/v1/customers", "headers": {"Authorization": "Bearer {{token}}"}, "body": {"name": "flow-test-customer"}, "what": "the customer"}], "question": "behaves", "proves": ["A1"]}], "logins": [{"where": "Sign-in, http://slot1.localhost:8101/login", "user": "flow-test-member@example.com", "password": "flow-test-Kd82qx", "role": "member of team flow-test-acme", "made_by": "T1"}, {"where": "Sign-in, http://slot1.localhost:8101/login", "user": "admin@example.com", "password": "admin", "role": "admin", "made_by": "seeded"}], "values": [{"label": "Team name", "value": "flow-test-acme", "used_in": ["T1", "T2"]}, {"label": "Invoice customer", "value": "flow-test-customer", "used_in": ["T2"], "fresh": true}]}
 ```
 
 flow renders this block as `test-report.html`, a page the user skims in a minute, so keep the fields
@@ -446,9 +457,24 @@ short and concrete:
   flow-test-acme"). `made_by` is the id of the scenario that created it, or `seeded` for an account the
   stack seeds. `role` and `note` are optional. Leave `logins` out when the pass used no account.
 - `values` (beside `scenarios`): each value a person needs to repeat a scenario, as
-  `{"label", "value", "used_in", "note"}`. `label` names it in plain words ("Organization name"), and
-  `used_in` lists the ids of the scenarios that use it. `used_in` and `note` are optional. Leave
-  `values` out when there are none.
+  `{"label", "value", "used_in", "note", "fresh"}`. `label` names it in plain words ("Organization name"), and
+  `used_in` lists the ids of the scenarios that use it. `fresh` is `true` for a value that must be new on
+  every run (a name the scenario creates, the email of an account it makes), so a replay can use a new one
+  in its place everywhere: make such values distinctive (`flow-test-acme-7k2`), and use each the same way
+  in `setup` and in the browser. `used_in`, `note` and `fresh` are optional. Leave `values` out when there
+  are none.
+- `setup` (test mode, on a UI scenario): the setup you did for it outside its video (API requests), as the
+  requests a replay sends again in order before it plays the scenario: `{"method", "url", "headers", "body",
+  "save", "what"}`. `url` is a path on the API URL (`/api/v1/teams`). `body` is the JSON you sent. `save`
+  takes values from the JSON response for later requests (`{"team_id": "data.id"}`), which they write as
+  `{{team_id}}`; a token you got by signing in is saved the same way, never copied. `{{login_email}}` and
+  `{{login_password}}` stand for the login file's; never write its password. `what` says in a few words what
+  the request makes ("the team"). Only `method` and `url` are required. Write the values you sent as they
+  were (a fresh one as its `value`).
+- `needs` (test mode, on a UI scenario whose setup can't be written as such requests: it only works by
+  clicking through a screen, or depends on something outside the stack): what it needs, in plain words, so
+  something else can set it up ("signed in as a member of a team with one unpaid invoice"). Give `setup` or
+  `needs`, not both; leave both out when the scenario needs nothing beyond its sign-in.
 - `kept` (beside `scenarios`): only in a pass that reruns only what the changes could affect ("Retest after a
   change" under Mode: test). Give one `{"id", "why"}` for each scenario you did not rerun. `why` is one line.
 - For a failing scenario, `note` says what you saw against what was expected, and `file` and `line`

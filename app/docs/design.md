@@ -5155,3 +5155,55 @@ Code: `lib/flowpty.py`, `app/src/main/terminals.ts`, `app/src/shared/terminal.ts
 Terminal.tsx` (the view, the panel), BrowserPane.tsx and PaneTabs.tsx (the tabs), `ssh.ts` (`ttyCommand`). Tests:
 `tests/pty_test.py`, `app/tests/unit/terminals.test.ts` (with the real helper, and a card on another machine through
 the stand-in ssh), `app/tests/e2e/terminal.spec.mts` (docs/ux/terminal-*.png).
+
+## 40. Replay a test: the recording (0.4.2, step 1 of 4)
+
+A browser test should become a place a person can step into, not only a video: Flow plays the test again in its own
+browser and the person takes over at any point (the plan: replay, then Pause and take over, which is final). This
+first step only records; nothing shows in the app yet, and no command changes.
+
+**What is recorded.** Every browser test of a headless test pass (`flow test`, the pass of `flow run` and
+`flow review`), on any tool that runs it, becomes `test-replays/<ID>.json` beside its video (shape:
+app/docs/shapes-replay.md): the page it started on, its lead-in (the browser actions before its video, typically the
+sign-in), its steps under the names the report gives them, each with its actions, and how to set it up again: the
+report's `setup` requests, else `needs` in plain words, and the values that must be new on every run.
+
+**Read by the engine, never written by the agent.** The test pass already streams every tool call and result
+(section 30's activity, `pump_stream`). Beside it, `lib/flowreplay.py` `Capture` reads each Playwright MCP call and
+its result's "Ran Playwright code" section, Flow's own reporting calls (`scenario_started`, `scenario_result`, and
+`step_started`, new: the tester calls it before each step it will list in `steps`), and the commands that copy a
+video as `<ID>.webm`. A video belongs to the scenario started and not yet reported when it starts (else the first one
+started while it records), else the one its chapter title names, else the one its copy names; when the chapter or the
+copy names another, the video gets no recording rather than a guess. A browser the watchdog restarted mid-video loses
+that recording; the scenario's next video counts.
+
+**Never code to run.** A strict parser reads each code line into structured actions: goto, click, dblclick, fill,
+type (pressSequentially, keyboard.type), press, check, uncheck, selectOption, hover, setInputFiles or the file
+chooser's setFiles (a file in the task folder), and waits, each on a chain of getByRole, getByText, getByLabel,
+getByPlaceholder, getByTestId, a CSS locator, frames, first, last, nth and filter by text. Arguments are literals.
+Checked against what @playwright/mcp 0.0.86 prints (single-quoted strings, JSON's double quotes in waits,
+multi-line click options, `exact`, regular-expression names, `contentFrame()` for frames). Anything else (a page
+script, going back, a click by position, a dialog answered, switching tabs, getByAltText) makes the test "Can't
+replay this test", with a plain reason; it still counts as tested. Calls that only look (snapshots, screenshots,
+console) and page scripts that only read timings (the skill's step timings, recognised by what they may name) are
+left out.
+
+**Secrets.** The stack's login password is never kept: typed, it becomes a reference the replay reads from the login
+file then; in setup it is `{{login_password}}`; anywhere else the test is not replayable. A password typed into a
+password field that is not one of the report's `logins` makes the test not replayable. The captured stream
+(`test-capture.jsonl`) holds parsed actions only.
+
+**Kept like the videos.** A pass of every scenario replaces the folder; a rerun replaces only its scenarios'
+recordings, and one it recorded no video for loses its old one. A malformed file is dropped, never fatal, as a
+malformed login in a report is; so is a malformed `setup` or `needs` in the report (`validate_test_report`), which
+stays valid without them. Only a headless pass records: a pass in the terminal, the hand-off of a step to the person,
+and verify mode (`flow finish`, Claude in Chrome) keep the recordings as they were. raise-pr never includes them.
+
+Decided here: a test that relied on an earlier test's sign-in gets the pass's last sign-in before it at the start of
+its lead-in; going back, reload, getByAltText and getByTitle are outside the accepted forms (the plan's list), so a test
+using them is not replayable until they are added.
+
+Code: `lib/flowreplay.py`, bin/flow `keep_test_replays`, `slot_login_password`, `replay_fields`, `pump_stream`'s
+`tap`; `lib/flowtestmcp.py` `step_started`; skills/implement-plan (Replayable steps, `setup`, `needs`, `fresh`).
+Tests: `tests/replay_test.py`, `tests/run.py test_replay_record_test`, `tests/unit_test.py test_extras_test`,
+`tests/scenarios_test.py`.

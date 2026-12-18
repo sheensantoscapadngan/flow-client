@@ -12465,7 +12465,83 @@ def test_reporting_test():
         run.communicate(timeout=300)
 
 
-suites = (day_journey_test, test_reporting_test, answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+def test_replay_record_test():
+    print("== a test pass records each browser test as steps a replay can play; a rerun replaces only its own")
+    e = Env("test-replay")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("one\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("two\n")
+    e.commit("change")
+    e.flow("review", "--no-triage", "--no-test")
+    folder = os.path.join(e.work, "review-feature")
+    replays = os.path.join(folder, "test-replays")
+    # The stack's login file: its password is typed in the stream's sign-in, and never kept.
+    login = os.path.join(FIXTURE_REPO, "stack", "test-login")
+    open(login, "w").write("email=tester@example.com\npassword=acme-dev-pass\n")
+    stream = os.path.join(HERE, "fixtures", "replay-stream.jsonl")
+    try:
+        extras = {"values": [{"label": "Team name", "value": "flow-test-acme-7k2", "fresh": True},
+                             {"label": "Plan", "value": "Pro", "fresh": "yes"}]}
+        e.flow("test", env={"FAKE_TEST_STREAM": stream, "FAKE_TEST_EXTRAS": json.dumps(extras),
+                            "FAKE_T2_FIELDS": json.dumps({"needs": "signed in,  with a team",
+                                                          "setup": [{"method": "FETCH", "url": "/api/teams"}]})})
+        report = last_json_of(os.path.join(folder, "test-report.md"))
+        t2 = [s for s in report["scenarios"] if s["id"] == "T2"][0]
+        check("setup" not in t2 and t2["needs"] == "signed in, with a team"
+              and report["values"] == [{"label": "Team name", "value": "flow-test-acme-7k2", "fresh": True},
+                                       {"label": "Plan", "value": "Pro"}],
+              "the report keeps a scenario's needs and its fresh values; a malformed setup or mark is dropped, the pass "
+              "goes on (%r, %r)" % (t2, report.get("values")))
+        files = sorted(os.listdir(replays)) if os.path.isdir(replays) else []
+        t1 = json.load(open(os.path.join(replays, "T1.json"))) if "T1.json" in files else {}
+        check(files == ["T1.json", "T2.json"], "one recording per browser test of the report, beside the videos (%s)"
+              % files)
+        check(t1.get("replayable") and t1["name"] == "average" and [s["name"] for s in t1["steps"]] == [
+            "fill in the team", "create the team"] and t1["lead_in"][2].get("secret") == "login"
+              and t1.get("fresh") == [{"label": "Team name", "value": "flow-test-acme-7k2"}],
+              "T1's recording: its steps by name, its sign-in, its fresh value (%r)" % t1)
+        check(not any("acme-dev-pass" in open(os.path.join(d, f), errors="replace").read()
+                      for d, _, fs in os.walk(folder) for f in fs
+                      if f.endswith(".json") or f.endswith(".jsonl") and not f.endswith(".activity.jsonl")),
+              "the login file's password is in no recording and not in what was captured")
+        t2r = json.load(open(os.path.join(replays, "T2.json")))
+        check(t2r.get("needs") == "signed in, with a team" and "setup" not in t2r,
+              "T2's recording says what it needs, in words (%r)" % t2r)
+        # The person reruns T2 alone: a pass whose stream recorded only T2, differently.
+        lines = open(stream).read().splitlines()
+        start = next(i for i, l in enumerate(lines) if "mcp__flow__scenario_result" in l and '"T1"' in l) + 2
+        end = next(i for i, l in enumerate(lines) if "mcp__flow__scenario_started" in l and '"X1"' in l)
+        only_t2 = os.path.join(e.count, "t2-stream.jsonl")
+        open(only_t2, "w").write("\n".join(lines[:5] + [l.replace("Need help?", "Need more help?") if '"tool_result"' in l
+                                                        else l for l in lines[start:end]]) + "\n")
+        open(os.path.join(replays, "X9.json"), "w").write('{"replay": 1}')
+        before = open(os.path.join(replays, "T1.json")).read()
+        e.flow("test", "--only", "T2", env={"FAKE_TEST_STREAM": only_t2})
+        t2r = json.load(open(os.path.join(replays, "T2.json")))
+        check(sorted(os.listdir(replays)) == ["T1.json", "T2.json"]
+              and open(os.path.join(replays, "T1.json")).read() == before
+              and t2r["steps"][0]["actions"][0]["target"][-1]["name"] == "Need more help?",
+              "a rerun of T2 replaces T2's recording, keeps T1's, and drops a malformed file (%s)"
+              % sorted(os.listdir(replays)))
+        # A rerun whose stream recorded nothing for T2 (its video failed): T2's old recording goes, as stale.
+        e.flow("test", "--only", "T2")
+        check(sorted(os.listdir(replays)) == ["T1.json"], "a rerun with no video of T2 leaves it no recording (%s)"
+              % sorted(os.listdir(replays)))
+    finally:
+        os.unlink(login)
+
+
+def last_json_of(path):
+    blocks = re.findall(r"```json[^\n]*\n(.*?)\n```", open(path).read(), re.S)
+    return json.loads(blocks[-1])
+
+
+suites = (day_journey_test, test_reporting_test, test_replay_record_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, auto_show_test)
 selected = set(sys.argv[1:])

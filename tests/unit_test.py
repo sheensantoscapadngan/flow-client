@@ -1213,6 +1213,28 @@ def test_extras_test():
           "logins or values with nothing usable in them leave the report")
     path = report("pending-report.md", [{"id": "T1", "result": "pass"}])
     check("logins" not in flow.validate_test_report(path, [])[0], "a report without them is fine")
+    # How a replay sets a scenario up again (lib/flowreplay.py): a value made anew each run, a scenario's setup
+    # requests, or what it needs in words. Well-formed, the report stays as written; malformed, the field is dropped.
+    setup = [{"method": "POST", "url": "/api/teams", "body": {"name": "flow-test-acme-7k2"}, "save": {"id": "id"}},
+             {"method": "GET", "url": "/api/teams/{{id}}"}]
+    fresh = dict(value, value="flow-test-acme-7k2", fresh=True)
+    path = report("pending-report.md", [{"id": "T1", "result": "pass", "setup": setup},
+                                        {"id": "T2", "result": "pass", "needs": "a team with one unpaid invoice"}],
+                  values=[fresh])
+    before = path.read_text()
+    data = flow.validate_test_report(path, [])[0]
+    check(data["scenarios"][0]["setup"] == setup and data["values"] == [fresh] and path.read_text() == before,
+          "a scenario's setup, another's needs and a fresh value are kept, and the report is left as written")
+    path = report("pending-report.md", [{"id": "T1", "result": "pass", "setup": setup[1:], "needs": "  "},
+                                        {"id": "T2", "result": "fail", "setup": [{"method": "GET", "url": "/a",
+                                                                                  "run": "rm -rf ~"}]}],
+                  values=[dict(fresh, fresh="yes")])
+    data, _, failed = flow.validate_test_report(path, [])
+    check([sorted(s) for s in data["scenarios"]] == [["id", "result"], ["id", "result"]]
+          and data["values"] == [dict(value, value="flow-test-acme-7k2")] and failed == ["T2"]
+          and flow.last_json(path) == data,
+          "a setup that refers to nothing saved, one with a field Flow doesn't know, empty needs and a fresh mark that "
+          "isn't true are dropped without failing the pass; the block is rewritten (%r)" % data)
 
     other = dict(login, user="flow-test-viewer@example.com", made_by="T3")
     report("test-report.md", [{"id": "T1", "result": "pass"}, {"id": "T2", "result": "fail"}],

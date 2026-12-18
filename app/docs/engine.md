@@ -60,7 +60,8 @@ best source for "what now"). `flow next` runs that step.
 
 Real listing after a stand-in run: `plan.md plan-review.md plan-review/round-N.md deviations.md manifest.md
 review-*.md (11) finding-confirmations/ findings.md autofix/round-N/{findings.json,findings.md,report.md}
-autofix-report.md test-report.md test-report.html test-shots/ test-videos/ test-progress.md walkthrough.html
+autofix-report.md test-report.md test-report.html test-shots/ test-videos/ test-replays/ test-capture.jsonl test-progress.md
+walkthrough.html
 discuss-notes.md finish-report.md pr.md logs/*.log state.json .pending/ .lock*`.
 
 `state.json` (written through `Task.save()`, which merges with disk under a file lock so two flow processes
@@ -112,7 +113,7 @@ contract; the Markdown is for people. Formats that matter to the app:
 | `deviations.md` | `{"deviations":[{"summary","reason"}],"blocked","blocked_reason"}` |
 | `review-*.md` | `{"findings":[{"id","file","line","severity","title"}], "files_reviewed", gate: "verdict"}`; Problem/Fix/Trigger text only in Markdown `### ID: title` blocks |
 | `autofix/round-N/report.md` | `{"applied":[{"id","summary"}],"deferred":[{"id","reason"}],"out_of_scope":[...],"rejected":[...]}` |
-| `test-report.md` | `{"scenarios":[{"id","name","via","did","expected","actual","result":pass|fail|needs-you|untestable,"note","file","line","screenshots"}]}`; videos are `test-videos/<id>.mp4|webm` by convention |
+| `test-report.md` | `{"scenarios":[{"id","name","via","did","expected","actual","result":pass|fail|needs-you|untestable,"note","file","line","screenshots","setup","needs"}],"logins","values":[{"label","value","used_in","fresh"}]}`; videos are `test-videos/<id>.mp4|webm` by convention, recordings `test-replays/<id>.json` (shapes-replay.md) |
 | `discuss-notes.md` | `{"points":[{"id":"D1","decision":change|note|drop,"status","finding":<key>,"file","line","note","summary"}]}` |
 | `finish-report.md` | `{"verification":[{"command","result"}],"status"}` |
 | `pr.md` | plain Markdown, first line `# <title>` |

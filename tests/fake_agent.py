@@ -1337,6 +1337,13 @@ def fake_claude():
                     "Now testing %s.\n%s %s." % (s["id"], s["id"], "passed" if s["result"] == "pass" else "failed")
                     for s in scenarios))}]}}))
             sys.stdout.flush()
+        if os.environ.get("FAKE_TEST_STREAM"):
+            # The tester's browser work as Claude streams it (a recorded stream: its browser calls and their results,
+            # Flow's reporting calls, the video copies), which Flow records its browser tests from.
+            for line in open(os.environ["FAKE_TEST_STREAM"]).read().splitlines():
+                if json.loads(line).get("type") in ("assistant", "user"):
+                    print(line)
+            sys.stdout.flush()
         # The logins and values the pass used, beside the scenarios (JSON object of the extra keys).
         extras = json.loads(os.environ.get("FAKE_TEST_EXTRAS") or "{}")
         if "- Only what the changes could affect" in prompt:

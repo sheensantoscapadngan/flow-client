@@ -11,11 +11,15 @@ from the same config). The spec: {"pass": <this pass's token>, "file": <where to
 Tools (each a schema the tester cannot get wrong: an id of this pass, a result from four words):
 - scenario_started(id, name): it starts on a scenario.
 - scenario_result(id, result, summary): pass, fail, needs-you or untestable, with one line of what it saw.
+- step_started(id, name): it starts the next step of a recorded browser scenario (the step's name as the report's
+  `steps` gives it), so the scenario's recording groups its browser actions under the steps a person reads
+  (lib/flowreplay.py reads these calls from the pass's stream).
 - scenarios_chosen(rerun, keep): a scoped retest's choice, before its first scenario (only when the spec is scoped).
 
 Each call rewrites the file atomically (lib/flowscenarios.py reported() reads it): {"pass", "updated" (epoch),
 "chosen": {"rerun": [ids], "keep": {id: why}} | null, "order": [ids], "current": id | null,
-"scenarios": {id: {"name", "started" (epoch), "result" | null, "summary" | null, "ended" (epoch) | null}}}.
+"scenarios": {id: {"name", "started" (epoch), "result" | null, "summary" | null, "ended" (epoch) | null,
+"step" (the step it is on, from step_started)?}}}.
 The markdown progress file the tester keeps stays: it is how a stopped pass continues, and the card's fallback for a
 tester that never calls these (an older engine, another tool).
 """
@@ -109,6 +113,13 @@ def tools(spec):
                                         "description": "pass, fail, needs-you (a step only the person can do) or "
                                                        "untestable."},
                              "summary": {"type": "string", "description": "One plain line of what you saw."}}}},
+        {"name": "step_started",
+         "description": "In a UI scenario you record on video, call this right before each step you will list in its "
+                        "`steps` (\"open the Invoices page\", \"save the invoice\"), with the step's name exactly as you "
+                        "will write it there, so Flow can replay the test step by step.",
+         "inputSchema": {"type": "object", "additionalProperties": False, "required": ["id", "name"], "properties": {
+             "id": sid,
+             "name": {"type": "string", "description": "The step's name, as the scenario's `steps` will give it."}}}},
     ]
     if spec.get("scoped"):
         out.append({
@@ -166,6 +177,14 @@ def call(spec, state, name, args):
         if state.get("current") == sid:
             state["current"] = None
         return "Noted: %s %s." % (sid, result)
+    if name == "step_started":
+        sid = _id(spec, args.get("id"))
+        step = _one_line(args.get("name"), NAME_MAX)
+        if not step:
+            raise Refused("name the step, as the scenario's `steps` will give it.")
+        if isinstance(state["scenarios"].get(sid), dict):
+            state["scenarios"][sid]["step"] = step
+        return "Noted: %s, %s." % (sid, step)
     if name == "scenarios_chosen" and spec.get("scoped"):
         rerun = list(dict.fromkeys(_id(spec, i) for i in args.get("rerun") or []))
         keep = {}
