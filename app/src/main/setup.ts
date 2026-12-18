@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { GITHUB_DEVICE, isGreen, normalize, parseLogin, setupState, SIGN_IN_STATUS, signedIn, stripAnsi, type SetupLine, type SetupProbe, type SetupState, type SetupStepId } from '../shared/setup'
 import type { DoctorAction, DoctorItem } from '../shared/types'
 import { terminalCheckout } from './engine'
-import { installedBins, loginEnv } from './flow'
+import { flowArgs, installedBins, loginEnv } from './flow'
 import { forgetDoctor, localDoctor } from './doctor'
 import { findPython } from './python'
 
@@ -107,7 +107,7 @@ export class SetupRunner {
    * one-line refusal says why. */
   protected async flowArgv(root: string, args: string[]): Promise<string[]> {
     const py = await findPython(await this.env())
-    return [py.python ?? 'python3', join(root, 'bin', 'flow'), ...args]
+    return [py.python ?? 'python3', ...flowArgs(join(root, 'bin', 'flow')), ...args]
   }
 
   /** Runs a command to its end; `onText` gets its output as it comes. `input` is written to it first, and its stdin

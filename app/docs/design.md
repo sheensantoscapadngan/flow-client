@@ -553,8 +553,10 @@ Done when `flow doctor --json` has no `fail` and no `warn` in the required areas
 GitHub/Claude/Codex sign-ins); warnings elsewhere stay visible on the Machine screen but do not block.
 
 **Which Python runs flow** (2026-12-17). Flow runs on Python 3.8 or newer (bin/flow `MIN_PYTHON`). The app starts flow
-as `<python> <engine>/bin/flow`, so the script's first line does not choose the Python: the first `python3` on the login
-PATH would, and a version manager's older one there ran flow on a Python it does not run on. The app tries, in order,
+as `<python> <engine>/lib/flowboot.py <engine>/bin/flow`, so the script's first line does not choose the Python: the
+first `python3` on the login PATH would, and a version manager's older one there ran flow on a Python it does not run
+on. lib/flowboot.py runs bin/flow from its compiled code kept in `~/.cache/flow/boot`, so a flow command no longer
+spends most of a second compiling bin/flow before it starts; flow starts itself the same way (bin/flow `FLOW_CMD`). The app tries, in order,
 the shell's `python3`, `/usr/bin/python3` (on a Mac only with the Command Line Tools there, since before them it is
 Apple's installer stub), then `python3.14` down to `python3.8` on PATH, and runs flow with the first one new enough,
 kept until Check again (src/main/python.ts). Flow runs everything it starts with that same Python. With none new
@@ -3248,7 +3250,9 @@ again), **Skip** (s), and **Ask** (a: the card's floating Ask, thread `pr:<threa
 proposals not written yet); `POST .../address/threads/<key>` `{action, reply, note, applied}`; `POST
 .../address/threads/<key>/redraft` `{hint}`; `POST .../address/post` `{replies: [{key, text}], push}`, the only GitHub
 write. It posts only the drafts as saved, only for threads still waiting, and only when no fix is unsettled.
-API_LEVEL 5.
+API_LEVEL 5. Since 0.4.3 the reads and the decisions run on the threads the last read of GitHub saved (threads.json,
+`--saved`), GitHub is read again in the background at most once a minute, and `?fresh=1` reads it now (section 42,
+app/docs/shapes-address.md).
 
 **A proposal is drafted once per thread and the code at its line (2026-12-18).** Proposals used to be kept per
 commit, so every push drafted every undecided thread again and the same thread came back reworded. They are kept in
@@ -5435,3 +5439,75 @@ test --only`, a newer recording, a setup that failed), `tests/run.py replay_brok
 for an untested behaviour, a tester that runs it anyway, a pass left empty, a pass inside a run, the person's runs),
 `app/tests/unit/replay.test.ts`, `record.test.ts`,
 `stages.test.ts`, `app/tests/e2e/replay-broke.spec.mts` (screens: docs/ux/replay-broke-test, -behaviour).
+
+## 42. Shown at once, refreshed quietly (0.4.3)
+
+"Some views appear and then disappear randomly." A tab switch lost what a section had read, so the comments on your
+pull request popped in seconds later on every return to Decisions; a status the engine could not finish building (the
+record while agents write its files, the findings while a notes file is half written) came back as an empty one, so
+tabs and rows vanished for a poll and came back; a board tile left the board when one card's status failed; a single
+slow poll put up "Can't reach Flow" and took it down again. And reads waited on GitHub: every read of the comments
+asked GitHub (2–4 s), and every five minutes one status read per card waited on `gh pr view`.
+
+The rule: **a screen shows what is saved at once and refreshes quietly. A list only shrinks or empties when the data
+says so; a carry-over never outlives its time limit; a failure is a quiet line in plain words.**
+
+### The app: one store for what the views read
+
+`shared/resource.ts` (`createResource`) keeps, per key (the card key the renderer uses, so nothing crosses cards or
+machines), what was last read: kept across unmounts and failed reads, read once for every view that shows it, one
+poll per key at the shortest cadence any view wants (`shared/poll.ts`), and the shown object kept when an answer is
+the same (so an idle card no longer re-renders every 1.5 s). A `version` change reads again and shows the old value
+until the new one lands. `renderer/src/resource.ts` (`useResource`) is the views' hook; `renderer/src/resources.ts`
+holds the card's resources: its status (`taskStatus`, settled by `steadyStatus`, up to 20 cards kept), its
+walkthrough and plan (`walkthrough`, read again when what it is built from moves), the comments on its PR
+(`address`), its app (`appState`), and its replays (`replay.ts`). `useLastKnown` and Behaviour's own maps are gone.
+
+The transport is the caller's: a poll is one source. A push from Flow (a later change makes `flow home` push card
+changes) delivers a value with `seed(key, value)` or asks for a read with `refresh(key)` at any time, and while its
+subscription is live sets the key's poll with `live(key, every)`: off (`null`) or a long fallback. The steady rules
+run on every value that comes in, whatever brought it. A click's optimistic result is `seed(key, value, { intent })`:
+shown at once, and values that come in meanwhile are kept but not shown until the engine confirms that intent
+(`confirm`, a seed that `confirms` it, or the resource's `confirmed(value)`), or until its hold (`HOLD_MS`, 15 s) runs
+out.
+
+### Steady rules
+
+- **The card's status** (`shared/steady.ts` `steadyStatus`): a part the engine marks failed this time (`record.error`,
+  `findings.error`) after a good one shows the good one, and a PR answer without details for the same PR keeps the
+  details. Each carry lasts at most `CARRY_MS` (a minute) of the same part failing; then what came back shows as it is.
+  A list that is really empty, with no error, shows empty at once.
+- **The boards** (`main/service.ts`, `shared/steady.ts` `tileRead`/`tileUnread`/`tilesListed`): a card whose status
+  could not be read this time keeps its last tile; for under a minute as it was, after that saying "Can't read it just
+  now" with nothing shown running. A card the listing no longer has is gone for real. Another machine that misses a
+  listing keeps its cards, marked "Its machine isn't answering" (`main/homes.ts`).
+- **Can't reach Flow** shows only after two failed reads in a row, or a failure with nothing good for three of the
+  card's cadences (`staleness`); never for one slow or failed read.
+- **Live progress** is laid over the status by the engine's write time (`written`), so the bar never steps back.
+- **Tabs**: a card opened on How it's built stays there until the walkthrough's first read says whether it has one.
+- **The inbox** keeps the PRs it last read when GitHub does not answer (`stale`, with `checked` still when they were
+  read); signed out is real and clears them (`lib/flowinbox.py` `refresh`).
+
+Failures are a quiet line beside the section's heading (`ui/feedback.tsx` `Freshness`): "Updated just now" for a few
+seconds after a background read changed the list, "Couldn't check for new comments just now · as of 2m ago" while
+reads fail. Never red, never the error's own words, and the list stays.
+
+### The engine: reads never wait on GitHub
+
+- **The comments on your PR** are served from what the last read of GitHub saved (threads.json, `flow address
+  --threads --saved`), and GitHub is read again in the background at most once a minute per card; Accept and Skip
+  run on the saved threads; after Post the app asks `?fresh=1` (app/docs/shapes-address.md).
+- **A card's PR and ticket** are looked up in the background (`Api.lookups_later`); a status answers from
+  `.pr.json` and `.ticket.json` at once and is built again when a lookup writes a new one. Refresh (`refresh_pr`)
+  still waits for its own lookup.
+- **The app's state**: `flow stack ls` answers from the last listing and lists again in the background once it is
+  three seconds old; a listing that fails within 30 s of a good one keeps the good one (`lib/flowpreview.py`
+  `listing`, `list_now`, `list_later`). An action's own check waits for a fresh listing and sees its failure.
+- **Starting flow** costs a fraction of what it did: `lib/flowboot.py` runs bin/flow from its compiled code (section
+  "Which Python runs flow").
+
+Tests: `app/tests/unit/resource.test.ts`, `steady.test.ts`, `board-steady.test.ts`, `app/tests/e2e/steady.spec.mts`
+(slow, failed and partial reads through `main/fixtures-net.ts`; the page watched over time by
+`tests/helpers/steady.mts`), `tests/address_cache_test.py`, `tests/run.py address_app_test`, `tests/inbox_test.py
+unit_test`, `tests/boot_test.py`. `app/tests/e2e/timing.spec.mts` reports click, tab-switch and card-open times
+measured in the renderer (`tests/helpers/timing.mts`) against 100, 50 and 200 ms, without failing on them.

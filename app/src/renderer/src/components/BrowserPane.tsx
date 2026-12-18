@@ -18,6 +18,8 @@ import {
 import type { LiveFrame, LiveStatus, TaskStatus } from '../../../shared/types'
 import { startsByItself, TRY_TITLE } from '../../../shared/tryit'
 import { flow } from '../api'
+import { useResource } from '../resource'
+import { appState, appStreaming } from '../resources'
 import { startPoll, windowShown } from '../../../shared/poll'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -335,37 +337,22 @@ export function BrowserSplit({ layout, ratio, onLayout, pane, children }: {
 
 // ------------------------------------------------------------------------------------------------ the app's state
 
-/** The card's app as the engine has it, polled while the pane or the toggle shows it, plus its live start. */
+/** The card's app as the engine has it, polled while the pane or the toggle shows it, plus its live start. Kept per
+ * card (renderer/src/resources.ts), so the card opened again shows its app at once. */
 export function useAppState(task: string, every = 2500) {
-  const [app, setApp] = useState<AppState | null>(null)
+  const st = useResource(appState, task, { every, arg: undefined })
+  const app = st.value ?? null
+  const setApp = useCallback((next: AppState | null | ((a: AppState | null) => AppState | null)) =>
+    appState.seed(task, typeof next === 'function' ? next(appState.get(task).value ?? null) : next, { own: true }), [task])
   const [busy, setBusy] = useState<{ started: number; built: boolean; log: string[]; working?: Working } | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const streaming = useRef(false)
-  useEffect(() => {
-    let alive = true
-    const load = async () => {
-      if (streaming.current) return
-      await flow().app.state(task).then(
-        (s) => alive && !streaming.current && (setApp(s), setError(null)),
-        (e) => {
-          if (alive) setError(String(e?.message ?? e))
-          throw e
-        }
-      )
-    }
-    // Never two at once, and slower while Flow is slow or away (shared/poll.ts).
-    const poll = startPoll(load, { every, active: windowShown })
-    return () => {
-      alive = false
-      poll.stop()
-    }
-  }, [task, every])
+  const [failed, setError] = useState<string | null>(null)
+  const error = failed ?? (st.note ? st.error : null)
 
   const act = useCallback(async (action: 'start' | 'stop' | 'restart' | 'run-pr', slot?: number) => {
     // A stop of this card's own app is remembered; any start forgets it (another card's slot, `slot`, is not this one).
     if (action !== 'stop') markStopped(task, false)
     else if (slot == null) markStopped(task, true)
-    streaming.current = action !== 'stop' || slot != null
+    appStreaming(task, action !== 'stop' || slot != null)
     if (action !== 'stop') setBusy({ started: Date.now(), built: false, log: [] })
     let end: Extract<AppLine, { kind: 'exit' }> | null = null
     const r = await flow().app.action(task, action, slot, (l) => {
@@ -380,11 +367,11 @@ export function useAppState(task: string, every = 2500) {
         setApp(l.state)
       }
     })
-    streaming.current = false
+    appStreaming(task, false)
     setBusy(null)
-    if (!r.ok) setError(r.error ?? 'Flow did not answer.')
+    setError(r.ok ? null : (r.error ?? 'Flow did not answer.'))
     return { end: end as Extract<AppLine, { kind: 'exit' }> | null, failed: r.ok ? null : (r.error ?? 'Flow did not answer.') }
-  }, [task])
+  }, [task, setApp])
 
   return { app, busy, error, act }
 }

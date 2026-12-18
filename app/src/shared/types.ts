@@ -571,6 +571,9 @@ export interface TaskStatus {
   /** What needs the person on the card now, as one list (bin/flow open_items, design.md "One list of what needs you"):
    * every tab count, the Reviews label and the Next panel read it (shared/open.ts). Absent from an older engine. */
   open?: OpenView
+  /** The app's own mark (shared/steady.ts), never the engine's: the parts shown as they were because this answer
+   * could not build them, carried for at most a minute. */
+  carried?: import('./steady').Carried[]
   findings?: { open: Finding[]; blocking?: string[]; error?: string | null; folded?: unknown[]; stale?: unknown[] | boolean
     /** Findings with a decision saved while Flow was busy, waiting for its work to end. */
     queued?: string[]
@@ -744,6 +747,11 @@ export interface TaskSummary {
   working?: Working | null
   /** The furthest stage the change reached (TaskStatus `reached`): its column, which never moves back on its own. */
   reached?: Reached | null
+  /** Its status could not be read this time, so this is its last tile (shared/steady.ts tileUnread): 'carried' for
+   * under a minute, shown as it was; 'unread' after that, saying so, nothing shown running. */
+  stale?: 'carried' | 'unread'
+  /** Its machine did not answer: the card as that machine last listed it (main/homes.ts). */
+  offline?: boolean
 }
 
 export interface MachineInfo {

@@ -84,6 +84,16 @@ EVENT_WAIT_MAX = 30
 PR_CACHE = ".pr.json"
 TICKET_CACHE = ".ticket.json"
 PR_MAX_AGE = 300
+# How often a card's reads check, in the background, whether its PR or ticket is due a lookup (Api.lookups_later).
+LOOKUP_CHECK_EVERY = 5
+# Reviewers said: GitHub is asked for a card's review threads at most this often (in the background), the threads it
+# saved are served in between (Api.address); and a saved read is trusted this long while nothing local changed.
+ADDRESS_NET_EVERY = 60
+ADDRESS_LOCAL_MAX_AGE = 30
+# What the last read of GitHub saved in the address task (bin/flow address_save_threads, app/docs/shapes-address.md).
+ADDRESS_THREADS = "threads.json"
+# Said on the threads when the background read of GitHub failed: they show as of when it last worked.
+ADDRESS_REFRESH_FAILED = "Flow couldn't check GitHub for new comments just now."
 # How long a card's status is trusted while nothing it is built from changed (Api.stamp): what the stamp cannot see,
 # such as a slot stopped outside the service, shows within this long.
 STATUS_TRUST = 30
@@ -345,7 +355,8 @@ def flow_error(r):
 class Api:
     def __init__(self, flow_cmd, work_dir, token, version, port=None, env=None, browser_dir=None, settings=None,
                  config_dir=None):
-        """`flow_cmd` is the argv that runs this flow ([python, bin/flow]); `env` adds variables to every command;
+        """`flow_cmd` is the argv that runs this flow ([python, lib/flowboot.py, bin/flow]: bin/flow FLOW_CMD), ending
+        in bin/flow; `env` adds variables to every command;
         `browser_dir` holds the agent browser's profile and state; `settings()` gives flow's settings as they are now
         (clones_dir, cache_dir...) and `config_dir` is the private folder, for New card's repository picker."""
         self.flow_cmd = list(flow_cmd)
@@ -359,6 +370,14 @@ class Api:
         # The base fetches in flight, by card, and when each repository's base was last fetched (base_fetch_later).
         self._fetching = set()
         self._fetched = {}
+        # Reviewers said (Api.address): each card's address task folder, the cards whose threads are being read from
+        # GitHub in the background, and why the last such read failed.
+        self._address_folders = {}
+        self._address_refreshing = set()
+        self._address_errors = {}
+        # The PR and ticket lookups in the background, by (kind, card), and when each last started (lookups_later).
+        self._looking = set()
+        self._looked = {}
         # The reviews started from the inbox, by PR key (inbox_start). Made here, not with the inbox: another machine's
         # Flow is asked to start a review without ever having read its own inbox.
         self._inbox_starts = {}
@@ -1379,13 +1398,32 @@ class Api:
         d = self.task_dir(name)
         return {"working": flowprogress.current(d), "drafting": flowprogress.read(d, name=flowprogress.DRAFTING_FILE)}
 
+    def lookups_later(self, name):
+        """The card's PR and ticket looked up again in the background (pr_lookup, ticket_lookup), never on a read's
+        way: a status answers from the cached .pr.json and .ticket.json at once, and the status after a lookup that
+        wrote a new one is built again (the files are in its stamp). One lookup of each per card at a time, started at
+        most every LOOKUP_CHECK_EVERY seconds; each answers from its cache when that is still fresh."""
+        for kind, lookup in (("pr-lookup", self.pr_lookup), ("ticket-lookup", self.ticket_lookup)):
+            key = (kind, name)
+            with self._lock:
+                if key in self._looking or time.time() - self._looked.get(key, 0) < LOOKUP_CHECK_EVERY:
+                    continue
+                self._looking.add(key)
+                self._looked[key] = time.time()
+
+            def run(key=key, lookup=lookup):
+                try:
+                    lookup(name)
+                except Exception as e:  # a lookup that fails is said on the card by its cache; never stops the service
+                    print("flow home: %s of %s failed: %s" % (key[0], name, e), file=sys.stderr, flush=True)
+                finally:
+                    with self._lock:
+                        self._looking.discard(key)
+            threading.Thread(target=run, daemon=True).start()
+
     def status(self, name, max_age=2):
         d = self.task_dir(name)
-        for lookup in (self.pr_lookup, self.ticket_lookup):
-            try:
-                lookup(name)
-            except (OSError, ApiError):
-                pass
+        self.lookups_later(name)
         # A card its cleanup took the worktree from shows the status it had then (lib/flowdone.py).
         gone = self.done_status(d)
         if gone is not None:
@@ -4524,24 +4562,138 @@ class Api:
             raise ApiError(500, "flow %s printed no JSON: %s" % (args[0], r.stdout[-300:]))
         return out
 
-    def address(self, name):
-        """GET /api/tasks/<task>/address: the unresolved review threads on the card's PR that wait on the user (as
-        `flow address` fetches them), each with Claude's proposal (fix, reply or skip) once prepared, its decision and
-        reply draft; the replies posted, the drafts waiting, and what keeps them from being posted. Threads with no
-        proposal yet are prepared in the background (`flow address --prepare`): `preparing` says so."""
-        out = self.address_run(name, ["address", "--threads"])
+    def address(self, name, fresh=False, cached=False):
+        """GET /api/tasks/<task>/address: the unresolved review threads on the card's PR that wait on the user, each with
+        Claude's proposal (fix, reply or skip) once prepared, its decision and reply draft; the replies posted, the
+        drafts waiting, and what keeps them from being posted. Threads with no proposal yet are prepared in the
+        background (`flow address --prepare`): `preparing` says so.
+
+        Served from what the last read of GitHub saved (`flow address --threads --saved`, threads.json), built again
+        only when something in the address task or the worktree changed (address_stamp), so it answers at once on every
+        open of the tab, after a restart too, and a round's polls cost no GitHub call. GitHub itself is read in the
+        background once the saved threads are ADDRESS_NET_EVERY old (one read per card at a time); `refreshing` says
+        one runs, `refresh_error` that the last one failed, `fetched_at` when the threads were read. The first read of
+        a card, and `fresh` (?fresh=1, after posting), read GitHub now. `cached` (?cached=1) is what is saved and
+        nothing more: never GitHub, no background read, nothing prepared; no threads and `fetched_at` null while nothing
+        is saved (app/docs/shapes-address.md)."""
+        d = self.task_dir(name)
+        folder = self.address_folder(name, d)
+        if fresh or (folder is None and not cached):
+            out = self.address_net(name)
+        else:
+            out = self.address_saved(name, d, folder)
+            if not cached and time.time() - (out.get("fetched_at") or 0) >= ADDRESS_NET_EVERY:
+                self.address_net_later(name)
+        out = self.address_said(name, out)
+        if cached:
+            return out
         todo = [th for th in out["threads"] if not th.get("decision") and not th.get("proposal")]
         if todo and not out.get("preparing"):
-            d = self.task_dir(name)
             log = self.app_log(d, "address-prepare")
             log.parent.mkdir(parents=True, exist_ok=True)
             with open(str(log), "w") as f:
-                proc = subprocess.Popen(self.flow_cmd + ["address", "--prepare"], cwd=self.worktree(d),
+                proc = subprocess.Popen(self.flow_cmd + ["address", "--prepare", "--saved"], cwd=self.worktree(d),
                                         env=self.command_env(name), stdin=subprocess.DEVNULL, stdout=f,
                                         stderr=subprocess.STDOUT, start_new_session=True)
             threading.Thread(target=proc.wait, daemon=True).start()
             out["preparing"] = True
         return out
+
+    def address_folder(self, name, d):
+        """The card's address task folder when it holds saved threads (threads.json), else None: the one the last read
+        of GitHub named, or after a restart the one `flow address` makes for the card's branch (address-<card>, or
+        address-<branch>) when it is for the same worktree."""
+        with self._lock:
+            folder = self._address_folders.get(name)
+        if folder is None:
+            state = self.task_state(d)
+            for guess in (self.work / ("address-" + d.name),
+                          self.work / ("address-" + re.sub(r"[^A-Za-z0-9._-]+", "-", state.get("branch") or ""))):
+                try:
+                    if json.loads((guess / "state.json").read_text()).get("worktree") == state.get("worktree"):
+                        folder = guess
+                        break
+                except (OSError, ValueError, AttributeError):
+                    continue
+        return folder if folder is not None and (folder / ADDRESS_THREADS).is_file() else None
+
+    def address_saved(self, name, d, folder):
+        """`flow address --threads --saved`: the view built from the saved threads, with no GitHub call, built again
+        only when something it is built from changed (address_stamp) or after ADDRESS_LOCAL_MAX_AGE."""
+        stamp = self.address_stamp(folder, self.worktree(d)) if folder is not None else None
+        return self.cached(("address", name), stamp, lambda: self.address_run(name, ["address", "--threads", "--saved"]),
+                           ADDRESS_LOCAL_MAX_AGE if folder is not None else 0)
+
+    def address_said(self, name, out):
+        """The view with what the service knows of its background read of GitHub: whether one runs (`refreshing`) and
+        why the last one failed (`refresh_error`, plain words), for every answer about the threads."""
+        with self._lock:
+            return dict(out, refreshing=name in self._address_refreshing, refresh_error=self._address_errors.get(name))
+
+    def address_net(self, name):
+        """`flow address --threads`: the threads read from GitHub now and saved (threads.json), once for every caller
+        asking at the same time; the card's address folder is learnt from it, and its saved read is built again."""
+        def read():
+            out = self.address_run(name, ["address", "--threads"])
+            with self._lock:
+                if isinstance(out.get("folder"), str) and out["folder"]:
+                    self._address_folders[name] = self.work / out["folder"]
+                self._address_errors.pop(name, None)
+                self._cache.pop(("address", name), None)
+            return out
+        return self.single_flight(("address-net", name), read)
+
+    def address_net_later(self, name):
+        """address_net in the background, once per card at a time; a failure is kept, in plain words, for the view."""
+        with self._lock:
+            if name in self._address_refreshing:
+                return
+            self._address_refreshing.add(name)
+
+        def run():
+            try:
+                self.address_net(name)
+            except Exception as e:  # the saved threads stay; the view says GitHub could not be read just now
+                print("flow home: the review threads of %s were not read from GitHub: %s" % (name, e),
+                      file=sys.stderr, flush=True)
+                with self._lock:
+                    self._address_errors[name] = ADDRESS_REFRESH_FAILED
+                    self._cache.pop(("address", name), None)
+            finally:
+                with self._lock:
+                    self._address_refreshing.discard(name)
+        threading.Thread(target=run, daemon=True).start()
+
+    @staticmethod
+    def address_stamp(folder, worktree):
+        """What a saved read of the threads is built from, as it is now: the address task's notes, replies, round,
+        saved threads and state (mtime and size), each round of prepared briefs (the folder's mtime, which a brief
+        written or replaced moves), each lock with whether its holder runs, and the worktree (tree_stamp: the fixes,
+        what is left to push)."""
+        parts = []
+        for f in ("address-notes.md", "replies.md", "auto.json", ADDRESS_THREADS, "state.json"):
+            try:
+                st = (folder / f).stat()
+                parts.append((f, st.st_mtime_ns, st.st_size))
+            except OSError:
+                parts.append((f, None))
+        briefs = folder / "address-briefs"
+        try:
+            rounds = sorted(briefs.iterdir()) if briefs.is_dir() else []
+        except OSError:
+            rounds = []
+        for r in rounds:
+            try:
+                parts.append((r.name, r.stat().st_mtime_ns))
+            except OSError:
+                pass
+        for lock in sorted(folder.glob(".lock*")):
+            try:
+                text = lock.read_text()
+            except OSError:
+                continue
+            parts.append((lock.name, text, pid_alive(text.split()[0] if text.split() else "")))
+        return tuple(parts) + (tree_stamp(worktree),)
 
     def address_decide(self, name, key, body):
         """POST /api/tasks/<task>/address/threads/<key> {action: fix|reply|skip, reply?, note?, applied?}: the
@@ -4558,9 +4710,15 @@ class Api:
             args = ["address", "--decide", key, "--action", body["action"], "--reply-file", path]
             args += ["--note", body["note"]] if body.get("note") else []
             args += ["--applied"] if body.get("applied") else []
-            return self.address_run(name, args)
+            return self.address_act(name, args)
         finally:
             os.unlink(path)
+
+    def address_act(self, name, args, timeout=180):
+        """An action on one thread (decide, redraft, undo), on the saved threads when there are any (`--saved`: no
+        GitHub call, so Accept or Skip answers at once), answering the view as a read says it."""
+        saved = ["--saved"] if self.address_folder(name, self.task_dir(name)) is not None else []
+        return self.address_said(name, self.address_run(name, list(args) + saved, timeout=timeout))
 
     def address_redraft(self, name, key, body):
         """POST /api/tasks/<task>/address/threads/<key>/redraft {hint}: Claude's proposal for the thread again, changed
@@ -4568,13 +4726,13 @@ class Api:
         hint = (body or {}).get("hint")
         if not isinstance(hint, str) or not hint.strip():
             raise ApiError(400, "hint is the correction, in a line")
-        return self.address_run(name, ["address", "--redraft", key, "--hint", hint.strip()], timeout=300)
+        return self.address_act(name, ["address", "--redraft", key, "--hint", hint.strip()], timeout=300)
 
     def address_undo(self, name, key):
         """POST /api/tasks/<task>/address/threads/<key>/undo: takes back what Flow decided alone on a thread (a fix it
         made is taken back out of the code by the card's discussion, which takes minutes), and the thread waits on the
         person."""
-        return self.address_run(name, ["address", "--undo", key], timeout=1800)
+        return self.address_act(name, ["address", "--undo", key], timeout=1800)
 
     def address_post(self, name, body):
         """POST /api/tasks/<task>/address/post {replies: [{key, text}], push?}: posts exactly these replies on their
@@ -4771,7 +4929,8 @@ class Api:
             if len(rest) == 3 and rest[0] == "scenarios" and rest[2] == "remember" and method == "POST":
                 return 200, self.scenario_remember(name, unquote(rest[1]))
             if rest == ["address"] and method == "GET":
-                return 200, self.address(name)
+                return 200, self.address(name, fresh=(query.get("fresh") or [""])[0] == "1",
+                                         cached=(query.get("cached") or [""])[0] == "1")
             if rest == ["address", "post"] and method == "POST":
                 return 200, self.address_post(name, body)
             if len(rest) == 3 and rest[:2] == ["address", "threads"] and method == "POST":

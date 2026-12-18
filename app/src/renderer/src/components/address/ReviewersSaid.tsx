@@ -13,11 +13,13 @@ import {
 import { couldnt } from '../../../../shared/errors'
 import { toWorking, type Working } from '../../../../shared/progress'
 import type { TaskStatus } from '../../../../shared/types'
-import { flow, useRepeat } from '../../api'
+import { flow } from '../../api'
+import { useResource } from '../../resource'
+import { address, readAddressFresh } from '../../resources'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { useEscape } from '../../ui/escape'
-import { Skeleton } from '../../ui/feedback'
+import { Freshness, Skeleton } from '../../ui/feedback'
 import { registerBehaviourSlots } from '../behaviour/slots'
 import { CopyCommand } from '../Inbox'
 import { useInlineAsk } from '../InlineAsk'
@@ -36,28 +38,39 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 const said = (t: ReviewThread) => t.comments.at(-1)?.body.trim() ?? ''
 const who = (t: ReviewThread) => t.comments.at(-1)?.author ?? 'someone'
 
-/** The card's address view, read when the inbox says its PR has threads waiting (and again as that number moves),
- * every few seconds while Claude is still reading them. */
+/** How often the comments are read while Decisions shows them (the engine serves what it saved, and asks GitHub at
+ * most once a minute itself), and while Claude reads them or Flow handles them alone. */
+const ADDRESS_MS = 60_000
+const MOVING_MS = 4000
+
+/** The card's address view (renderer/src/resources.ts): what was last read shows at once, on every return to the
+ * tab; read when the inbox says its PR has threads waiting (and again as that number moves), and every few seconds
+ * while Claude is still reading them. A failed read keeps the threads and says so quietly (Freshness). */
 function useAddress(task: string, waiting: number) {
-  const [view, setView] = useState<AddressView | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const read = useCallback(async () => {
-    const r = await flow().address(task).catch((e) => ({ ok: false, error: String(e), value: undefined }))
-    if (r.ok) (setView(r.value ?? null), setError(null))
-    else setError(couldnt('read the review comments', r.error))
-  }, [task])
-  useEffect(() => {
-    if (waiting > 0) void read()
-  }, [waiting, read])
+  // What shows now (the hook below re-renders when it changes).
+  const stored = address.get(task).value
   // While Claude prepares proposals, or Flow handles the comments alone, the view moves on its own.
-  const moving = (view?.preparing ?? false) || (view?.auto?.running ?? false)
-  useRepeat(read, 4000, [read], { on: moving, immediate: false })
-  return { view, setView, error, setError, read }
+  const moving = (stored?.preparing ?? false) || (stored?.auto?.running ?? false)
+  const st = useResource(address, task, { every: moving ? MOVING_MS : ADDRESS_MS, arg: undefined, on: waiting > 0 || Boolean(stored?.threads.length) })
+  const { refresh } = st
+  // The inbox's count moving while they show: read again now (the first read is the store's, when they start showing).
+  const counted = useRef(waiting)
+  useEffect(() => {
+    if (waiting !== counted.current && counted.current > 0 && waiting > 0) refresh()
+    counted.current = waiting
+  }, [waiting, refresh])
+  const view = st.value ?? null
+  const setView = useCallback((v: AddressView) => address.seed(task, v, { own: true }), [task])
+  // Saying so quietly: the app could not read them (twice in a row), or Flow could not ask GitHub in the background.
+  const freshness = { failing: st.note || Boolean(view?.refreshError), at: view?.fetchedAt ?? st.at, changed: st.changed }
+  return { view, setView, freshness }
 }
 
 export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
   const mine = useMinePr(s.pr?.url)
-  const { view, setView, error, setError, read } = useAddress(task, mine?.waiting ?? 0)
+  const { view, setView, freshness } = useAddress(task, mine?.waiting ?? 0)
+  // An action that failed (a save, a fix, a post), said where it was clicked; reading them again is Freshness's.
+  const [error, setError] = useState<string | null>(null)
   const [streak, setStreak] = useState(0)
   const [fixing, setFixing] = useState<{ n: number; w: Working | null } | null>(null)
   const [answered, setAnswered] = useState<{ key: string; url: string | null; text: string; who: string }[] | null>(null)
@@ -143,7 +156,8 @@ export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
   }
 
   return (
-    <Section line={autoLine(view) ?? `${reviewersLine(view)}${view.preparing ? ' · Flow is reading them' : ' · Flow has a proposal for each'}`}>
+    <Section line={autoLine(view) ?? `${reviewersLine(view)}${view.preparing ? ' · Flow is reading them' : ' · Flow has a proposal for each'}`}
+      freshness={<Freshness {...freshness} couldnt="Couldn't check for new comments just now" />}>
       <div className="flex flex-col gap-3" data-testid="reviewers-said">
         {error && <div className="text-[12px] text-failed" data-testid="reviewers-error">{error}</div>}
         {autoReason && <div className="text-[12px] text-muted" data-testid="auto-reason">{autoReason}</div>}
@@ -167,7 +181,7 @@ export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
               const byKey = new Map(view.threads.map((t) => [t.key, t]))
               setAnswered(done.map((p) => ({ ...p, who: who(byKey.get(p.key)!) })))
               refreshInbox()
-              void read()
+              void readAddressFresh(task)
             }} onError={setError} />
         )}
       </div>
@@ -176,10 +190,13 @@ export function ReviewersSaid({ task, s }: { task: string; s: TaskStatus }) {
 }
 
 /** Where the comments sit on the Decisions tab: a heading, what they are in a line, then the threads. */
-function Section({ line, children }: { line: string; children: ReactNode }) {
+function Section({ line, freshness, children }: { line: string; freshness?: ReactNode; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-2" data-testid="reviewers-section">
-      <h3 className="m-0 text-[12px] font-medium text-muted">Comments on your pull request</h3>
+      <div className="flex items-baseline gap-2">
+        <h3 className="m-0 text-[12px] font-medium text-muted">Comments on your pull request</h3>
+        {freshness}
+      </div>
       <div className="flex flex-col gap-3 rounded-[10px] border border-border bg-surface p-4" data-testid="needs-item" data-needs="reviewers">
         <div className="text-[13px] text-muted" data-testid="reviewers-line">{line}</div>
         {children}

@@ -10,7 +10,9 @@ import { chatRefs } from '../../../shared/chatrefs'
 import { BUILD_STAGES, nextView, shownStage, steps, type NextAct, type NextNote } from '../../../shared/stages'
 import { passedOver, PR_NOW_LABEL, prNowLine } from '../../../shared/prnow'
 import { endOffer } from '../../../shared/done'
-import { flow, useLastKnown, usePoll, usePrRefresh } from '../api'
+import { flow, usePrRefresh } from '../api'
+import { useResource } from '../resource'
+import { STATUS_MS, taskStatus } from '../resources'
 import { Banner } from '../ui/feedback'
 import { Chat, sendTurn, type Pending } from '../components/Chat'
 import { ChatStrip, useCardChats } from '../components/CardChats'
@@ -188,11 +190,15 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   toast: Toast
 }) {
   const name = nav.name
-  const [live, refresh, error] = usePoll(() => flow().task(name), 1500, [name])
-  // Flow unreachable: the card as it last was, its actions waiting.
+  // The card's status, shared and kept (renderer/src/resources.ts): opened again, it shows what it last was at once;
+  // a part the engine could not build this time stays as it was (shared/steady.ts).
+  const status = useResource(taskStatus, name, { every: STATUS_MS, arg: undefined })
+  const { refresh, error } = status
   // While a run goes, its progress every second over the status (live.ts).
-  const s = useLiveProgress(name, useLastKnown(`task:${name}`, live), refresh)
-  const stale = Boolean(error) && Boolean(s)
+  const s = useLiveProgress(name, status.value, refresh)
+  // Flow unreachable: the card as it last was, its actions waiting. Said once reads keep failing, never for one
+  // slow or failed read.
+  const stale = status.note && Boolean(s)
   const [picked, setPicked] = useState<{ tab: TabId; phase: string | null } | null>(nav.tab ? { tab: nav.tab, phase: null } : null)
   const [pending, setPending] = useState<Pending | null>(nav.pending ?? null)
   const [confirmStop, setConfirmStop] = useState(false)
@@ -244,7 +250,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // The plan review's serious findings still to answer: counted too, as Decisions lists them (PlanReviewRows).
   const planReviewLeft = planReviewSection(s?.plan)?.needed ?? 0
   // How it's built shows from the start of the build: before Flow writes how it works, it says when it will.
-  const howBuilt = useHowBuilt(name, 'build', s, record).has || Boolean(s && buildBegun(s))
+  const builtRead = useHowBuilt(name, 'build', s, record)
+  // Until the walkthrough's first read is known, a card opened on How it's built stays there rather than jumping.
+  const howBuilt = builtRead.has || Boolean(s && buildBegun(s)) || (picked?.tab === 'built' && !builtRead.read && !builtRead.error)
   const settingUp = useStackSetupUnderway(name)
   // What is left to read (design.md section 28): once it is built, until it is merged.
   const readStage = s ? shownStage(s) : null
@@ -323,7 +331,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     return (
       <Page narrow>
         <PageHeader title="" back={{ label: 'Build', onClick: onBack }} />
-        <CardSkeleton error={error} />
+        <CardSkeleton error={status.note ? error : null} />
       </Page>
     )
 

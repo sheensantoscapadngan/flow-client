@@ -1,5 +1,6 @@
 // Running the flow CLI from an app started by Finder, which does not inherit the shell's PATH.
 import { execFile, spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -70,8 +71,17 @@ export async function doctorEnv(): Promise<NodeJS.ProcessEnv> {
   return { FLOW_USER_PATH: [join(process.env.HOME || homedir(), 'bin'), env.PATH].filter(Boolean).join(':') }
 }
 
-/** Runs flow (`<python> <engine>/bin/flow`, a Python new enough for it: python.ts) to completion with the login
- * environment, in `cwd`. With none new enough, it fails at once with why, in one line. */
+/** What follows the Python that runs `flow` (an engine's bin/flow): the engine's lib/flowboot.py and bin/flow, so
+ * flow starts from its compiled code in the cache instead of compiling bin/flow again (bin/flow FLOW_CMD); bin/flow
+ * alone for an engine without the launcher (an older checkout, a test's stand-in). */
+export function flowArgs(flow: string): string[] {
+  const boot = join(flow, '..', '..', 'lib', 'flowboot.py')
+  return existsSync(boot) ? [boot, flow] : [flow]
+}
+
+/** Runs flow (`<python> <engine>/lib/flowboot.py <engine>/bin/flow`: flowArgs, with a Python new enough for it:
+ * python.ts) to completion with the login environment, in `cwd`. With none new enough, it fails at once with why, in
+ * one line. */
 export async function flowRun(flow: string, args: string[], cwd?: string, extraEnv: NodeJS.ProcessEnv = {}): Promise<RunResult> {
   // No terminal reminders (`run flow sync push`, `run flow update`): they are commands for a terminal, and the app
   // showed one in place of why a command failed. `flow home start` passes this on to what the service runs.
@@ -80,7 +90,7 @@ export async function flowRun(flow: string, args: string[], cwd?: string, extraE
   if (!py.python) return { code: 1, stdout: '', stderr: pythonProblem(py.tried) }
   const python = py.python
   return new Promise((done) => {
-    const child = spawn(python, [flow, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(python, [...flowArgs(flow), ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (d) => (stdout += d))

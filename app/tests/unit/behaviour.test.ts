@@ -728,3 +728,16 @@ describe('the choices a walkthrough leaves', () => {
     expect(changeChoices({ risks: null, raise: [] } as unknown as Parameters<typeof changeChoices>[0], 'build')).toEqual([])
   })
 })
+
+describe('a walkthrough is modelled once', () => {
+  it('gives the same walkthrough and model for the same read, and new ones for another read', () => {
+    const raw = JSON.parse(readFileSync(join(__dirname, '..', '..', 'fixtures', 'behaviour', 'members-csv', 'walkthrough.json'), 'utf8'))
+    const w = toWalkthrough(raw)!
+    expect(toWalkthrough(raw)).toBe(w)
+    expect(behaviourModel(w, null)).toBe(behaviourModel(w))
+    const again = toWalkthrough(JSON.parse(JSON.stringify(raw)))!
+    expect(again).not.toBe(w)
+    expect(behaviourModel(again, null)).not.toBe(behaviourModel(w, null))
+    expect(JSON.stringify(behaviourModel(again, null))).toBe(JSON.stringify(behaviourModel(w, null)))
+  })
+})

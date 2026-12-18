@@ -9,6 +9,7 @@ repository and a run of the build path with the stand-in agents (`tests/fake_age
 | Path | What | Size |
 |---|---|---|
 | `bin/flow` | The whole driver: one Python 3.9 file, standard library only, ~9,700 lines | the engine |
+| `lib/flowboot.py` | How flow starts itself: `python lib/flowboot.py bin/flow <args>` runs bin/flow from its compiled code, kept in `~/.cache/flow/boot` (`FLOW_CACHE_DIR`) and compiled again only when bin/flow or the Python changes, since Python keeps no compiled copy of a script. bin/flow's `FLOW_CMD` (every flow command it, `flow home` and its API start) and the app (`flowArgs`) run flow through it | ~150 |
 | `lib/flowhome.py` | `flow home`: a stdlib HTTP server on 127.0.0.1 that lists worktrees, slots, tasks, and serves task pages and videos (with Range support) | 236 |
 | `lib/flowstack.py` | `flow stack`: Docker Compose slots with fixed ports, baseline DB, kept rows, overlays, seeds | ~1,060 |
 | `lib/flowops.py` | `doctor` (has `--json`), `update`, `sync`, fix backups | ~730 |

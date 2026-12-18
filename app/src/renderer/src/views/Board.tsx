@@ -11,6 +11,8 @@ import { Plus, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useEscape } from '../ui/escape'
 import { flow, timeAgo } from '../api'
+import { createResource } from '../../../shared/resource'
+import { useResource } from '../resource'
 import { PrChip } from '../components/PrChip'
 import { TicketChip } from '../components/TicketChip'
 import { RepoChips } from '../components/RepoChips'
@@ -196,22 +198,33 @@ function Tile({ t, needs, showRepo, machine, reviewers, onOpen }: {
           {spansRepos(t.repos) ? <RepoChips repos={t.repos} inert max={2} /> : <PrChip pr={t.pr} inert />}
         </div>
       )}
+      {/* A card the board could not read for a while, or whose machine is not answering: its last tile, said so. */}
+      {(t.offline || t.stale === 'unread') && (
+        <div className="text-[11px] text-muted" data-testid="tile-unread">{t.offline ? "Its machine isn't answering" : "Can't read it just now"}</div>
+      )}
       {/* How far along its running command is, along the bottom edge; the time left on hover. */}
       {active(t.working) && <TileProgress w={t.working} />}
     </div>
   )
 }
 
+/** The PRs waiting on your review, for the empty review board. */
+const requested = createResource<WaitingPr[]>({
+  load: async () => {
+    const r = await flow().reviewsWaiting()
+    if (!r.ok) throw new Error(r.error ?? 'Flow did not answer.')
+    return r.value ?? []
+  }
+})
+
 /** The empty review board lists the PRs waiting on you, each a click from its review. */
 function RequestedFromYou({ onReview }: { onReview: (pr: string) => void }) {
-  const [prs, setPrs] = useState<WaitingPr[]>([])
-  useEffect(() => {
-    let live = true
-    flow().reviewsWaiting().then((r) => live && r.ok && setPrs(r.value ?? [])).catch(() => {})
-    return () => {
-      live = false
-    }
-  }, [])
+  // Kept across board visits: what was last listed shows at once, read again on each visit.
+  const st = useResource(requested, 'all', { every: null, arg: undefined })
+  const { refresh } = st
+  // Nothing yet: the store's first read. Listed before: shown at once and read again.
+  useEffect(() => void (requested.get('all').value !== undefined && refresh()), [refresh])
+  const prs = st.value ?? []
   if (!prs.length) return null
   return (
     <div className="mx-auto mt-2 w-full max-w-[560px]" data-testid="requested">

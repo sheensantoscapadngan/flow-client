@@ -95,6 +95,13 @@ export interface AddressView {
   preparing: boolean
   /** Flow's latest round of handling them alone; null before the first. */
   auto: AutoRound | null
+  /** When the threads were last read from GitHub (ms), null when the engine did not say (before 0.4.3). The engine
+   * serves what it saved at once and reads GitHub again in the background, at most once a minute. */
+  fetchedAt: number | null
+  /** A background read from GitHub is under way. */
+  refreshing: boolean
+  /** The last background read from GitHub failed: the threads are as of `fetchedAt` (plain words, or null). */
+  refreshError: string | null
 }
 
 type Raw = Record<string, unknown>
@@ -170,7 +177,10 @@ export function toAddress(raw: unknown): AddressView {
       needs: list(push.needs).map((n) => ({ problem: str(n.problem), fix: str(n.fix) })).filter((n) => n.problem)
     } : null,
     preparing: r.preparing === true,
-    auto: toAuto(r.auto)
+    auto: toAuto(r.auto),
+    fetchedAt: typeof r.fetched_at === 'number' ? r.fetched_at * 1000 : null,
+    refreshing: r.refreshing === true,
+    refreshError: str(r.refresh_error) || null
   }
 }
 

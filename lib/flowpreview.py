@@ -46,6 +46,8 @@ MISSING_DEPENDENCY = re.compile(r"^(\S+) is missing (\S+?)(, even after its imag
 RECORD = ".app-slot.json"
 EVENT_LOG = "events.jsonl"
 LIST_MAX_AGE = 3.0
+# How long a good listing stands in for listings that fail (Preview.list_now).
+LIST_KEEP_GOOD = 30.0
 HEALTH_WAIT = 60
 LOG_TAIL = 64 * 1024
 
@@ -140,13 +142,17 @@ def no_setup_text(output):
 
 class Preview:
     def __init__(self, flow_cmd, work_dir, env=None, health_wait=HEALTH_WAIT):
-        """`flow_cmd` runs flow ([python, bin/flow]); `env()` gives the environment for every command."""
+        """`flow_cmd` runs flow ([python, lib/flowboot.py, bin/flow]: bin/flow FLOW_CMD); `env()` gives the environment
+        for every command."""
         self.flow_cmd = list(flow_cmd)
         self.work = Path(work_dir)
         self.env = env or (lambda: dict(os.environ))
         self.health_wait = health_wait
         self._lock = threading.Lock()
+        # Each worktree's last listing and its last good one (listing, list_now), and the listings under way.
         self._lists = {}
+        self._good = {}
+        self._listing = set()
         # The `flow stack` command each task's action is running, and the starts a Stop has cancelled.
         self._procs = {}
         self._cancelled = set()
@@ -168,12 +174,23 @@ class Preview:
 
     def listing(self, worktree, fresh=False):
         """{stack, reloads, slots: [{number, url, api, running, worktree}]} for the worktree's stack, or
-        {error, no_setup}. Kept LIST_MAX_AGE seconds, since a real `flow stack ls` asks Docker about every slot."""
+        {error, no_setup}. A real `flow stack ls` asks Docker about every slot, so a read answers from the last
+        listing at once and lists again in the background once that is LIST_MAX_AGE old (list_later); only the first
+        read of a worktree, and `fresh` (an action's own check), wait for `flow stack ls`."""
         key = str(worktree)
         with self._lock:
             hit = self._lists.get(key)
-        if hit and not fresh and time.time() - hit[0] < LIST_MAX_AGE:
+        if hit and not fresh:
+            if time.time() - hit[0] >= LIST_MAX_AGE:
+                self.list_later(worktree)
             return hit[1]
+        return self.list_now(worktree, keep=not fresh)
+
+    def list_now(self, worktree, keep=True):
+        """`flow stack ls --json` now, kept for the next reads. A listing that fails within LIST_KEEP_GOOD of a good one
+        keeps the good one (a Docker or CLI hiccup never shows the app as failed); after that the failure shows. An
+        action's own check (`keep` false) always gets what `flow stack ls` said."""
+        key = str(worktree)
         code, out, err = self.run(["ls", "--json"], worktree)
         data = None
         if code == 0:
@@ -184,12 +201,36 @@ class Preview:
         if data is None:
             data = {"error": reason(err + out, code), "no_setup": no_setup_text(err + out)}
         with self._lock:
+            good = self._good.get(key)
+            if keep and data.get("error") and not data.get("no_setup") and good \
+                    and time.time() - good[0] < LIST_KEEP_GOOD:
+                data = good[1]
+            elif not data.get("error"):
+                self._good[key] = (time.time(), data)
             self._lists[key] = (time.time(), data)
         return data
 
+    def list_later(self, worktree):
+        """list_now in the background, once per worktree at a time."""
+        key = str(worktree)
+        with self._lock:
+            if key in self._listing:
+                return
+            self._listing.add(key)
+
+        def run():
+            try:
+                self.list_now(worktree)
+            finally:
+                with self._lock:
+                    self._listing.discard(key)
+        threading.Thread(target=run, daemon=True).start()
+
     def forget(self):
+        """After an action: the next read lists again, and no earlier listing stands in for a failing one."""
         with self._lock:
             self._lists.clear()
+            self._good.clear()
 
     @staticmethod
     def parse_text(out):

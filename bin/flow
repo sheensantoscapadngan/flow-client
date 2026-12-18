@@ -65,6 +65,9 @@ if __name__ == "__main__":
         sys.exit(_refused[1])
 
 ROOT = Path(__file__).resolve().parent.parent
+# How flow starts itself in a new process: through lib/flowboot.py, which runs this script from its compiled code kept
+# in the cache instead of compiling it all again on every start. Every command added goes after it.
+FLOW_CMD = [sys.executable, str(ROOT / "lib" / "flowboot.py"), str(ROOT / "bin" / "flow")]
 # Agents run `flow stack ...` and other flow commands by name. Putting this checkout first on PATH makes those reach
 # this flow even when it is installed under another name beside an older `flow`.
 os.environ.setdefault("FLOW_USER_PATH", os.environ.get("PATH", ""))
@@ -2068,7 +2071,7 @@ def file_settings(t, path):
 def stack_cmd(*args):
     """The `flow stack` command line; FLOW_STACK_BIN replaces it (tests)."""
     override = os.environ.get("FLOW_STACK_BIN")
-    return ([override] if override else [str(ROOT / "bin" / "flow"), "stack"]) + list(args)
+    return ([override] if override else FLOW_CMD + ["stack"]) + list(args)
 
 
 def has_stack(worktree):
@@ -9866,7 +9869,7 @@ def confirm_later(t):
     logs = t.p("logs")
     logs.mkdir(exist_ok=True)
     with open(str(logs / ("findings-confirm-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
-        subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "findings", "--confirm"], cwd=str(t.worktree),
+        subprocess.Popen(FLOW_CMD + ["findings", "--confirm"], cwd=str(t.worktree),
                          env=dict(os.environ, FLOW_APP_TASK=t.dir.name), start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
     return True
@@ -11174,7 +11177,7 @@ def step_go(t, key, sid, sc, info, first, words, attached, stream, folder, auto=
     # the setup (Ctrl+C, the app's Stop) stops it too, as main's handler stops every child.
     log = log_path(t, "thread-step-%s-test" % sid)
     with open(str(log), "w") as out:
-        proc = subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "test", "--only", sid],
+        proc = subprocess.Popen(FLOW_CMD + ["test", "--only", sid],
                                 cwd=str(t.worktree), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
         CHILDREN.append(proc)
         try:
@@ -11313,7 +11316,7 @@ def set_up_later(t, waiting):
     logs = t.p("logs")
     logs.mkdir(exist_ok=True)
     with open(str(logs / ("set-up-blocked-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
-        proc = subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "test", "--set-up-blocked"],
+        proc = subprocess.Popen(FLOW_CMD + ["test", "--set-up-blocked"],
                                 cwd=str(t.worktree), env=dict(os.environ, FLOW_APP_TASK=t.dir.name, **{AUTO_SETUP_ENV: "1"}),
                                 start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
     for sid in ids:
@@ -11345,8 +11348,8 @@ def auto_setup_cmd(t):
                 fu.write_auto(t.dir, sid, state="failed", why="setting tests up by itself was turned off")
                 continue
             print("Setting up %s by itself" % sid, flush=True)
-            proc = subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "thread", "step:%s" % sid, "--turn",
-                                     "--auto"], cwd=str(t.worktree), stdin=subprocess.DEVNULL,
+            proc = subprocess.Popen(FLOW_CMD + ["thread", "step:%s" % sid, "--turn", "--auto"],
+                                    cwd=str(t.worktree), stdin=subprocess.DEVNULL,
                                     env=dict(os.environ, FLOW_APP_TASK=t.dir.name, **{AUTO_SETUP_ENV: "1"}))
             try:
                 proc.wait(timeout=fu.AUTO_MINUTES * 60)
@@ -11711,8 +11714,7 @@ def card_app_state(t):
     import flowmulti
     import flowpreview
     try:
-        return flowmulti.Group(flowpreview.Preview([sys.executable, str(ROOT / "bin" / "flow")], WORK),
-                               CONFIG_DIR).state(t.dir, emit_changes=False)
+        return flowmulti.Group(flowpreview.Preview(FLOW_CMD, WORK), CONFIG_DIR).state(t.dir, emit_changes=False)
     except (flowpreview.PreviewError, OSError, ValueError, subprocess.SubprocessError):
         return None
 
@@ -13254,11 +13256,34 @@ def cmd_address_findings(t, args):
     return code
 
 
+ADDRESS_THREADS_FILE = "threads.json"
+
+
+def address_save_threads(t, pr, threads):
+    """What this read of GitHub found, kept for the app's reads without GitHub (`--saved`): threads.json in the
+    address task, {pr, threads, fetched_at} (app/docs/shapes-address.md). Written whole, so a reader never sees half."""
+    path = t.p(ADDRESS_THREADS_FILE)
+    tmp = Path(str(path) + ".tmp")
+    tmp.write_text(json.dumps({"pr": pr, "threads": threads, "fetched_at": time.time()}) + "\n")
+    os.replace(str(tmp), str(path))
+
+
+def address_saved(t):
+    """threads.json as address_save_threads wrote it, or None when there is none (or it cannot be read)."""
+    try:
+        data = json.loads(t.p(ADDRESS_THREADS_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(data, dict) and isinstance(data.get("pr"), dict) and isinstance(data.get("threads"), list)
+    return data if ok else None
+
+
 def address_fetch(t, pr):
-    """The PR's unresolved threads waiting on the user, with their screenshots, written to comments.md; and the
-    decisions made so far."""
+    """The PR's unresolved threads waiting on the user, with their screenshots, written to comments.md and saved for
+    the app (threads.json); and the decisions made so far."""
     threads = pending_threads(t, pr, fetch_threads(t, pr))
     download_images(t, threads)
+    address_save_threads(t, pr, copy.deepcopy(threads))
     decided = address_decisions(t.p("address-notes.md"))
     write_comments(t, pr, threads, decided)
     t.state["address"]["pr"] = {k: pr[k] for k in ("number", "url", "owner", "repo")}
@@ -13630,12 +13655,26 @@ def address_prepare(t, threads, decided, version):
 
 def address_app(t, args):
     """`flow address --threads | --prepare | --decide KEY | --redraft KEY | --undo KEY`, for the app: no session, JSON
-    out."""
+    out. With `--saved`, the PR and threads come from what the last read of GitHub saved (threads.json) instead of
+    GitHub, and nothing of that read is written again (comments.md, the task's state), so it never races a round that
+    runs and never asks GitHub; with nothing saved yet there are no threads. The view says when the threads were read
+    (`fetched_at`, null when never) and the address task's folder (`folder`), for the home service's cache of it."""
     t.init_address()
-    pr = open_pr(t)
+    if args.saved:
+        saved = address_saved(t) or {"pr": (t.state.get("address") or {}).get("pr") or {}, "threads": [],
+                                     "fetched_at": None}
+        pr = saved["pr"]
+    else:
+        pr = open_pr(t)
     version = address_version(t)
     with contextlib.redirect_stdout(sys.stderr):
-        threads, decided = address_fetch(t, pr)
+        if args.saved:
+            threads, decided = saved["threads"], address_decisions(t.p("address-notes.md"))
+            # Local files only: the proposals kept while their code stands, the findings the threads restate.
+            address_refresh(t, threads, decided)
+        else:
+            threads, decided = address_fetch(t, pr)
+            saved = address_saved(t) or {}
         by_key = {th["key"]: th for th in threads}
         result = None
         if args.prepare:
@@ -13644,7 +13683,7 @@ def address_app(t, args):
             th = by_key.get(args.undo)
             if not th:
                 raise FlowError("no unresolved thread %s waiting on you on %s; it may have been resolved or answered"
-                                % (args.undo, pr["url"]))
+                                % (args.undo, pr.get("url") or "your PR"))
             result = address_undo(t, th)
             decided = address_decisions(t.p("address-notes.md"))
         elif args.decide or args.redraft:
@@ -13652,7 +13691,7 @@ def address_app(t, args):
             th = by_key.get(key)
             if not th:
                 raise FlowError("no unresolved thread %s waiting on you on %s; it may have been resolved or answered"
-                                % (key, pr["url"]))
+                                % (key, pr.get("url") or "your PR"))
             if args.decide:
                 reply = Path(args.reply_file).read_text() if args.reply_file else ""
                 result = address_decide(t, th, args.action, reply, args.note, args.applied)
@@ -13679,6 +13718,7 @@ def address_app(t, args):
                 os.replace(str(tmp), str(done))
                 result = address_proposal(done)
         out = address_view(t, threads, decided, version)
+    out.update(fetched_at=saved.get("fetched_at"), folder=t.dir.name)
     if result is not None:
         out["result"] = result
     if args.json:
@@ -13801,7 +13841,7 @@ def address_card_fix(t, message, label, on_step=None):
                 on_step(step)
             log = t.logs / ("%s-%s.log" % (label, step))
             with open(str(log), "w") as f:
-                r = subprocess.run([sys.executable, str(ROOT / "bin" / "flow")] + args, cwd=str(t.worktree), env=env,
+                r = subprocess.run(FLOW_CMD + args, cwd=str(t.worktree), env=env,
                                    stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
             if r.returncode != 0:
                 raise FlowError("%s stopped (exit %d); see %s" % (
@@ -16401,7 +16441,7 @@ def group_test_lines(t):
     import flowmulti
     import flowpreview
     try:
-        group = flowmulti.Group(flowpreview.Preview([sys.executable, str(ROOT / "bin" / "flow")], WORK), CONFIG_DIR)
+        group = flowmulti.Group(flowpreview.Preview(FLOW_CMD, WORK), CONFIG_DIR)
         members = group.members(t.dir)
         if group.single(members):
             return []
@@ -18031,7 +18071,7 @@ def findings_later(t, flag):
     logs = t.p("logs")
     logs.mkdir(exist_ok=True)
     with open(str(logs / ("findings%s-%s.log" % (flag.replace("--", "-"), time.strftime("%Y%m%d-%H%M%S")))), "a") as log:
-        subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "findings", flag], cwd=str(t.worktree),
+        subprocess.Popen(FLOW_CMD + ["findings", flag], cwd=str(t.worktree),
                          env=dict(os.environ, FLOW_APP_TASK=t.dir.name), start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
@@ -18066,7 +18106,7 @@ def plain_later(t):
     logs = t.p("logs")
     logs.mkdir(exist_ok=True)
     with open(str(logs / ("record-plain-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
-        subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "record", "--plain"], cwd=str(t.worktree),
+        subprocess.Popen(FLOW_CMD + ["record", "--plain"], cwd=str(t.worktree),
                          env=dict(os.environ, FLOW_APP_TASK=t.dir.name), start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
@@ -22371,7 +22411,7 @@ def check_later(t, subjects):
     logs = t.p("logs")
     logs.mkdir(exist_ok=True)
     with open(str(logs / ("record-check-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
-        subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "record"] +
+        subprocess.Popen(FLOW_CMD + ["record"] +
                          [a for s in subjects for a in ("--check", s)], cwd=str(t.worktree), start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
@@ -24583,7 +24623,7 @@ def cmd_machine(argv):
         steps.line("skipped: there is no private folder here (%s) to send" % CONFIG_DIR)
     elif steps.json:
         steps.line(copied_line(host, "--no-data" not in flags))
-        r = subprocess.run([sys.executable, str(ROOT / "bin" / "flow"), "sync", "push", host, "--yes"]
+        r = subprocess.run(FLOW_CMD + ["sync", "push", host, "--yes"]
                            + ([] if "--no-data" in flags else ["--data"]), capture_output=True, text=True,
                            stdin=subprocess.DEVNULL)
         steps.line(r.stdout + r.stderr)
@@ -24766,7 +24806,7 @@ def machine_prepare(host, data, as_json):
     if host not in ops().sync_hosts(CONFIG_DIR) or not CONFIG_DIR.is_dir():
         notes.append("nothing sent: flow does not sync with %s" % host)
     else:
-        sync = [sys.executable, str(ROOT / "bin" / "flow"), "sync", "push", host, "--yes", "--keep-theirs"]
+        sync = FLOW_CMD + ["sync", "push", host, "--yes", "--keep-theirs"]
         for step, args, repo in [("settings", [], None)] + [("data", ["--data", "--stack", n], n) for n in data]:
             say(step, **({"repo": repo} if repo else {}))
             r = subprocess.run(sync + args, capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -25441,7 +25481,7 @@ def home_link(port):
 def home_api(port):
     sys.path.insert(0, str(ROOT / "lib"))
     import flowapi
-    return flowapi.Api([sys.executable, str(ROOT / "bin" / "flow")], WORK, flowapi.load_token(home_token_file()),
+    return flowapi.Api(FLOW_CMD, WORK, flowapi.load_token(home_token_file()),
                        home_version(), port, browser_dir=agent_browser_dir(), settings=settings_now,
                        config_dir=CONFIG_DIR)
 
@@ -25556,7 +25596,7 @@ def home_call(argv):
     body = sys.stdin.buffer.read() if method != "GET" else b""
     port, health = running_home()
     if not health:
-        r = subprocess.run([sys.executable, str(ROOT / "bin" / "flow"), "home", "start", "--json"],
+        r = subprocess.run(FLOW_CMD + ["home", "start", "--json"],
                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
         try:
             port = int(json.loads(r.stdout.strip().splitlines()[-1])["port"])
@@ -25654,7 +25694,7 @@ def home_start_stop(action, argv):
         log_dir = Path(os.path.expanduser(CONFIG.get("cache_dir", "~/.cache/flow")))
         log_dir.mkdir(parents=True, exist_ok=True)
         with open(str(log_dir / "home.log"), "a") as log:
-            subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "home", "serve", "--port", str(port)],
+            subprocess.Popen(FLOW_CMD + ["home", "serve", "--port", str(port)],
                              start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         for _ in range(100):
             if home_trusted(home_health(port), home_holder()):
@@ -27130,8 +27170,8 @@ def repo_chat_build(r, args):
     # Without --base, the card starts from the branch the chat read of its first repository, as the app offers.
     base = args.base or next((x.get("branch") for x in (r.state.get("repos") or [])[:1]), None)
     body = dict({"title": title, "notes": notes}, **({"base": base} if base else {}))
-    r_ = subprocess.run([sys.executable, str(ROOT / "bin" / "flow"), "home", "call", "POST",
-                         "/api/chats/%s/build" % r.id], input=json.dumps(body).encode(), stdout=subprocess.PIPE)
+    r_ = subprocess.run(FLOW_CMD + ["home", "call", "POST", "/api/chats/%s/build" % r.id],
+                        input=json.dumps(body).encode(), stdout=subprocess.PIPE)
     task = None
     for raw in r_.stdout.decode(errors="replace").splitlines():
         try:
@@ -27397,7 +27437,7 @@ def cmd_done(argv):
         elif line.get("event") == "progress":
             print("%s... (%d of %d)" % (line["label"], line["step"], line["of"]), flush=True)
     try:
-        out = lib.Cleanup(d, [sys.executable, str(ROOT / "bin" / "flow")], stack_cmd, put).run(force=args.force)
+        out = lib.Cleanup(d, FLOW_CMD, stack_cmd, put).run(force=args.force)
     except lib.DoneError as e:
         raise FlowError(str(e))
     if args.json:
@@ -27550,7 +27590,7 @@ def cmd_delete(argv):
         elif line.get("event") == "progress" and line.get("state") == "running":
             print("%s... (%d of %d)" % (line["label"], line["step"], line["of"]), flush=True)
     try:
-        out = lib.delete(d, [sys.executable, str(ROOT / "bin" / "flow")], stack_cmd, args.force, put,
+        out = lib.delete(d, FLOW_CMD, stack_cmd, args.force, put,
                          record_lib().repo_stores(CONFIG_DIR))
     except lib.DoneError as e:
         if args.json and e.reason == "unpushed":
@@ -28070,6 +28110,8 @@ def main():
     p.add_argument("--redraft", metavar="KEY", help=argparse.SUPPRESS)
     p.add_argument("--hint", help=argparse.SUPPRESS)
     p.add_argument("--undo", metavar="KEY", help=argparse.SUPPRESS)
+    # The app's read without GitHub: the threads the last read saved (threads.json), nothing written (address_app).
+    p.add_argument("--saved", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--auto", action="store_true",
                    help="handle the comments alone: fix, reply or skip each one that needs no judgment from you, check "
                         "the fixes, and draft the replies; nothing is committed, pushed or posted")
