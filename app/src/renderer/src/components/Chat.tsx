@@ -287,6 +287,21 @@ export function useChatSession(task: string, session: string) {
   return useSession(task, session)
 }
 
+/** A session's lines once its transcript has come (the same read the chat shows): what ⌘F searches (design.md
+ * section 43), without opening the chat. */
+export function chatLines(task: string, session: string): Promise<StreamLine[]> {
+  const s = sessionOf(task, session)
+  if (s.loaded) return Promise.resolve(s.lines)
+  return new Promise((done) => {
+    const heard = () => {
+      if (!s.loaded) return
+      s.listeners.delete(heard)
+      done(s.lines)
+    }
+    s.listeners.add(heard)
+  })
+}
+
 function useSession(task: string, session: string) {
   const s = sessionOf(task, session)
   useEffect(() => {
@@ -578,6 +593,7 @@ export function Chat({
       onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setDragging(false)}
       onDrop={drop}
       data-testid="chat"
+      data-session={session}
       data-busy={busy}
     >
       {title && !bare && (
@@ -598,7 +614,7 @@ export function Chat({
             const t = e.turn
             const i = turns.indexOf(t)
             return (
-              <Turn key={t.id} t={t} task={fileTask} links={refs} onLink={link} last={i === turns.length - 1} onView={setViewing}
+              <Turn key={t.id} t={t} index={i} task={fileTask} links={refs} onLink={link} last={i === turns.length - 1} onView={setViewing}
                 failure={t.state !== 'failed' ? undefined : i < answered ? 'stale' : i === turns.length - 1 ? 'latest' : 'shown'} onRetry={retry} />
             )
           })}
@@ -729,8 +745,10 @@ const shownText = (text: string, links?: Record<string, string | ChatRef>) => na
 export const copiedText = (text: string, links?: Record<string, string | ChatRef>) =>
   shownText(text, links).replace(/\[([^\]]*)\]\(#flow\/[^)\s]*(?:\s+"[^"]*")?\)/g, '$1')
 
-const Turn = memo(function Turn({ t, task, links, onLink, last, onView, failure, onRetry }: {
+const Turn = memo(function Turn({ t, index, task, links, onLink, last, onView, failure, onRetry }: {
   t: ChatTurn
+  /** Its place among the chat's turns, as ⌘F names it (shared/search.ts FindPlace `turn`). */
+  index?: number
   task: string
   links?: Record<string, string | ChatRef>
   onLink?: LinkHandler
@@ -750,7 +768,7 @@ const Turn = memo(function Turn({ t, task, links, onLink, last, onView, failure,
   const host = useContext(ChooseContext)
   const suggested = useMemo(() => (running ? [] : suggestedIn(answerText(t), host)), [running, t, host])
   return (
-    <div className="flex flex-col gap-2" data-testid="turn" data-state={t.state}>
+    <div className="flex flex-col gap-2" data-testid="turn" data-state={t.state} data-turn-index={index}>
       {t.user && <UserMessage text={withoutPassage(t.user.text)} files={t.user.attachments} at={t.startedAt} task={task} onView={onView} />}
       {(showWork || answer.length > 0 || made.length > 0 || t.notes.length > 0 || failed || t.state === 'stopped') && (
         <Message from="assistant">

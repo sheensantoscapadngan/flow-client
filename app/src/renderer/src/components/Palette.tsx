@@ -2,9 +2,10 @@
 // chat, Hide (or Show) the sidebar, every open chat about a repository by its title or repositories, and every change and review by its title,
 // ticket, PR number or repository; Ask about this, when a decision, evidence or finding row was in
 // focus; what the page offers now (a button marked `data-palette`: Check the merge on a card, Repair with Claude on
-// This Mac); and every keyboard shortcut, under Keyboard shortcuts (or by typing "keys"). Arrows move, Enter goes,
-// Esc closes.
-import { ChevronsUpDown, PanelLeft, CircleArrowRight, GitMerge, GitPullRequest, Hammer, Keyboard, MessageSquare, MessagesSquare, Minus, Play, Plus, Search, Server, Settings, Signpost, SquareTerminal, Wrench } from 'lucide-react'
+// This Mac); every keyboard shortcut, under Keyboard shortcuts (or by typing "keys"); and, from three letters on, what
+// the cards themselves say, under In cards (design.md section 43), opened at the match. Arrows move, Enter goes, Esc
+// closes.
+import { ChevronsUpDown, FileSearch, PanelLeft, CircleArrowRight, GitMerge, GitPullRequest, Hammer, Keyboard, MessageSquare, MessagesSquare, Minus, Play, Plus, Search, Server, Settings, Signpost, SquareTerminal, Wrench } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { BUILD_STAGES, columnOf, REVIEW_STAGES } from '../../../shared/stages'
 import type { TaskSummary } from '../../../shared/types'
@@ -13,6 +14,9 @@ import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
 import { keys, OS } from '../os'
 import { TERMINALS_KEY } from './Terminal'
+import { flow } from '../api'
+import { shownSnippet, whereWords, type CardSearch, type CardSearchHit } from '../../../shared/search'
+import { Snip } from './FindBar'
 
 export type PaletteGo = 'build' | 'review' | 'chat' | 'machine' | 'settings' | 'new-card' | 'new-review' | 'new-chat'
 
@@ -23,7 +27,13 @@ interface Item {
   detail?: string
   kbd?: string
   run: () => void
+  /** A match inside a card (In cards): its words, the match marked, under the card's title and where it is. */
+  hit?: CardSearchHit
 }
+
+/** In cards waits this long after the last key, so the rows above it never wait on it. */
+const CARDS_SETTLE_MS = 180
+const NO_HITS: CardSearchHit[] = []
 
 /** The icon of a page's offer, by its button's `data-palette-icon`. */
 const PALETTE_ICON: Record<string, ReactNode> = { merge: <GitMerge />, repair: <Wrench />, decision: <Signpost /> }
@@ -35,7 +45,7 @@ export function matchesAll(text: string, query: string): boolean {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => t.includes(w))
 }
 
-export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, terminals = [], sidebar }: {
+export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onOpenAt, onClose, terminals = [], sidebar }: {
   tasks: TaskSummary[] | undefined
   /** The chats about a repository; null where this Flow has no Chat (none is offered). */
   chats?: RepoChat[] | null
@@ -47,11 +57,29 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, termi
   onGo: (to: PaletteGo) => void
   onOpen: (t: TaskSummary) => void
   onOpenChat?: (id: string) => void
+  /** Open a card at a match inside it; none where this Flow can't search inside cards (no In cards). */
+  onOpenAt?: (hit: CardSearchHit, query: string) => void
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const list = useRef<HTMLDivElement>(null)
+  // In cards: the engine's answer for the query as it settled (null while it is on its way).
+  const inCards = Boolean(onOpenAt)
+  const openAt = useRef(onOpenAt)
+  openAt.current = onOpenAt
+  const asked = query.trim().length >= 3 && inCards ? query.trim() : ''
+  const [found, setFound] = useState<{ q: string; answer: CardSearch | null } | null>(null)
+  useEffect(() => {
+    if (!asked) return
+    let live = true
+    const t = setTimeout(() => void flow().searchCards(asked).then(
+      (r) => live && setFound({ q: asked, answer: r.ok ? r.value ?? null : null }),
+      () => live && setFound({ q: asked, answer: null })), CARDS_SETTLE_MS)
+    return () => (live = false, clearTimeout(t))
+  }, [asked])
+  const searching = Boolean(asked) && found?.q !== asked
+  const hits = (asked && found?.q === asked ? found.answer?.hits : null) ?? NO_HITS
   useEscape(onClose)
   // Closing puts focus back where it was (a page opened from here takes it anyway).
   useEffect(() => {
@@ -115,6 +143,8 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, termi
       { key: 'key-new', icon: <Plus />, label: chats ? 'New change; New review on Review, New chat on Chat' : 'New change, or New review on the Review board', kbd: '⌘N', run: onClose },
       { key: 'key-pages', icon: <Signpost />, label: chats ? 'Go to Build, Review or Chat' : 'Go to Build or Review', kbd: chats ? '⌘1 ⌘2 ⌘3' : '⌘1 ⌘2', run: onClose },
       { key: 'key-settings', icon: <Settings />, label: 'Go to Settings', kbd: '⌘,', run: onClose },
+      { key: 'key-find', icon: <Search />, label: 'Find on this change or review, or on the page', kbd: '⌘F', run: onClose },
+      ...(inCards ? [{ key: 'key-in-cards', icon: <FileSearch />, label: 'Search inside every change and review: type three letters here', kbd: '⌘K', run: onClose }] : []),
       { key: 'key-sidebar', icon: <PanelLeft />, label: 'Hide or show the sidebar', kbd: '⌘\\', run: onClose },
       { key: 'key-approve', icon: <CircleArrowRight />, label: 'Approve the plan, on a change waiting for it', kbd: '⌘↵', run: onClose },
       { key: 'key-pane', icon: <Play />, label: 'Try it beside the change or review, or close it again', kbd: '⌘T', run: onClose },
@@ -124,8 +154,13 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, termi
       { key: 'key-back', icon: <MessageSquare />, label: 'Open the last minimized thread again', kbd: '⌘.', run: onClose },
       { key: 'key-terminals', icon: <SquareTerminal />, label: 'Show or hide the terminals', kbd: TERMINALS_KEY, run: onClose }
     ].filter((i) => query.trim() ? matchesAll(`${i.label} keys shortcuts keyboard`, query) : false)
-    return [{ title: 'This row', items: here }, { title: 'On this page', items: page }, { title: 'Go to', items: pages }, { title: 'Terminal', items: shells }, { title: 'Changes and reviews', items: cards }, { title: 'Chats', items: talks }, { title: 'Keyboard shortcuts', items: keys }].filter((s) => s.items.length)
-  }, [query, tasks, chats, onGo, onOpen, onOpenChat, onClose, row, offers, terminals, sidebar])
+    // What the cards say: one row a match, opened at it.
+    const said: Item[] = hits.map((h, i) => ({
+      key: `hit:${h.card}:${i}`, icon: <FileSearch />, label: h.title, detail: whereWords(h.kind, h.place, h.chat), hit: h,
+      run: () => (onClose(), openAt.current?.(h, asked))
+    }))
+    return [{ title: 'This row', items: here }, { title: 'On this page', items: page }, { title: 'Go to', items: pages }, { title: 'Terminal', items: shells }, { title: 'Changes and reviews', items: cards }, { title: 'Chats', items: talks }, { title: 'Keyboard shortcuts', items: keys }, { title: 'In cards', items: said }].filter((s) => s.items.length)
+  }, [query, tasks, chats, onGo, onOpen, onOpenChat, onClose, row, offers, terminals, sidebar, hits, asked, inCards])
   const flat = sections.flatMap((s) => s.items)
   const at = Math.min(active, Math.max(0, flat.length - 1))
 
@@ -153,12 +188,27 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, termi
             }} />
         </div>
         <div ref={list} id="palette-list" role="listbox" className="min-h-0 flex-1 overflow-y-auto p-1.5" data-testid="palette-list">
-          {!flat.length && <div className="px-3 py-6 text-center text-[13px] text-muted" data-testid="palette-empty">Nothing matches “{query.trim()}”</div>}
+          {!flat.length && !searching && <div className="px-3 py-6 text-center text-[13px] text-muted" data-testid="palette-empty">Nothing matches “{query.trim()}”</div>}
           {sections.map((s) => (
             <div key={s.title} className="mb-1 last:mb-0">
               <div className="px-2 pt-1.5 pb-1 text-[11px] font-medium text-muted">{s.title}</div>
               {s.items.map((it) => {
                 const i = n++
+                if (it.hit) return (
+                  <div key={it.key} id={`palette-${i}`} role="option" aria-selected={i === at} data-index={i} data-testid="palette-hit"
+                    onMouseMove={() => i !== at && setActive(i)} onClick={it.run}
+                    className={cn('flex cursor-default items-start gap-2.5 rounded-md px-2 py-1.5 text-[13px] text-text [&_svg]:mt-0.5 [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-muted',
+                      i === at && 'bg-hover')}>
+                    {it.icon}
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="flex min-w-0 items-baseline gap-2">
+                        <span className="min-w-0 flex-1 truncate">{it.label}</span>
+                        <span className="max-w-[45%] flex-none truncate text-[12px] text-muted">{it.detail}</span>
+                      </span>
+                      <Snip s={shownSnippet(it.hit.snippet)} className="text-[12px] text-muted" />
+                    </span>
+                  </div>
+                )
                 return (
                   <div key={it.key} id={`palette-${i}`} role="option" aria-selected={i === at} data-index={i} data-testid="palette-item"
                     onMouseMove={() => i !== at && setActive(i)} onClick={it.run}
@@ -173,6 +223,7 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, termi
               })}
             </div>
           ))}
+          {searching && <div className="px-2 pt-1.5 pb-2 text-[12px] text-muted" data-testid="palette-searching">Searching inside changes and reviews…</div>}
         </div>
       </div>
     </div>

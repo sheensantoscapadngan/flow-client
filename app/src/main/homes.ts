@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import type { EngineSlot } from '../shared/browser'
 import type { QueuedCard } from '../shared/machines'
 import type { BrowserInfo, FlowEvent, TaskStatus, TaskSummary } from '../shared/types'
+import { mergeSearch, type CardSearch } from '../shared/search'
 import type { DataSource } from './datasource'
 import { machinesOf, type MachinesApi } from './machines'
 import { zonedSource } from './machinetime'
@@ -310,6 +311,11 @@ function uidMachine(uid: string, machines: string[]): { machine: string; uid: st
   return m ? { machine: m, uid: uid.slice(m.length + 1) } : null
 }
 
+/** A machine's search answer as the boards name its cards: each by its key. */
+export function keyedSearch(answer: CardSearch | null, machine: string): CardSearch | null {
+  return answer ? { ...answer, hits: answer.hits.map((h) => ({ ...h, card: cardKey(machine, h.card) })) } : null
+}
+
 /** A time as a moment, for ordering across homes: one from another machine carries its zone, this Mac's is local. */
 const time = (x: Raw, k: string) => (typeof x[k] === 'string' ? Date.parse(x[k] as string) || 0 : 0)
 
@@ -471,6 +477,10 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
     // own home, and a card's media comes from there.
     record: local.record ? (repo, q) => everyHome((s) => s.record?.(repo, q)).then(mergeRecord) : undefined,
     recordRecent: local.recordRecent ? (repo) => everyHome((s) => s.recordRecent?.(repo)).then(mergeRecord) : undefined,
+    // Words inside the cards (design.md section 43): every home's, a card elsewhere named by its key. A home whose Flow
+    // has no such route answers null and is left out; none has it, and ⌘K shows no "In cards".
+    searchCards: local.searchCards ? (q) => everyHome((s) => s.searchCards?.(q)).then(({ mine, theirs }) =>
+      mergeSearch([mine as CardSearch | null, ...theirs.map((t) => keyedSearch(t.answer as CardSearch | null, t.machine))])) : undefined,
     // A behaviour of a card on another machine: its history from that machine, named as the Record names it.
     recordBehaviour: local.recordBehaviour ? async (repo, uid) => {
       const there = uidMachine(uid, homes.machines())
