@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  REPLAY_BROKE_CHIP,
   ASK_SUGGESTIONS,
   askKey,
   askQuote,
@@ -366,6 +367,29 @@ describe('the Evidence view', () => {
     // Every piece of evidence shows somewhere.
     const all = new Set([...placed, ...facetEvidence(r).flatMap((f) => f.items.map((e) => e.id))])
     expect(r.evidence.filter((e) => !all.has(e.id)).map((e) => e.id)).toEqual([])
+  })
+
+  it('a test whose replay broke: out of date until the person acts; a failure still wins (design.md section 41)', () => {
+    const broke = { step: 2, of: 5, name: 'Click Export CSV', reason: 'no Export CSV button on the page', at: '2026-12-18T11:02:00' }
+    // Broke beats fresh, sits with stale, and a current failure beats it; a failing test's call-out never hides the failure.
+    expect(evidenceState([ev({ replayBroke: broke })])).toBe('stale')
+    expect(evidenceState([ev({ replayBroke: broke }), ev({})])).toBe('stale')
+    expect(evidenceState([ev({ replayBroke: broke }), ev({ fresh: false })])).toBe('stale')
+    expect(evidenceState([ev({ replayBroke: broke }), ev({ result: 'fails' })])).toBe('fails')
+    expect(evidenceState([ev({ replayBroke: broke, result: 'fails' })])).toBe('fails')
+    expect(evidenceState([ev({ replayBroke: broke }), ev({ result: 'unsure' })])).toBe('unproven')
+    // As the engine sends it: on the test's evidence. The rows it proves say "Replay broke"; one it doesn't stays proven.
+    const raw = JSON.parse(JSON.stringify(members))
+    raw.evidence.find((e: { id: string }) => e.id === 'test:T1').replay_broke = broke
+    const r = toRecord(raw)!
+    expect(r.evidence.find((e) => e.id === 'test:T1')!.replayBroke).toEqual(broke)
+    expect(rowChips(r, { id: 'A1' })).toMatchObject({ state: 'stale', label: REPLAY_BROKE_CHIP })
+    expect(rowChips(r, { id: 'A3' })).toMatchObject({ state: 'stale', label: REPLAY_BROKE_CHIP })
+    expect(rowChips(r, { id: 'A2' })).toMatchObject({ state: 'proven', label: 'Proven' })
+    // Only out of date by itself says so as before.
+    expect(rowChips(toRecord(members)!, { id: 'A1' })!.label).toBe('Proven')
+    // Prove it reruns the test: it is not current while its replay broke.
+    expect(provePlan(r, r.behaviours.find((b) => b.id === 'A1')!).tests).toEqual(['T1'])
   })
 
   it('says how a behaviour is proven', () => {

@@ -12889,6 +12889,290 @@ def replay_play_test():
         stand.close()
 
 
+def replay_broke_test():
+    print("== a replay that couldn't do a step is called out on the test, its behaviour and what needs you, starts "
+          "nothing by itself, and stays until the person's Test again")
+    e = Env("replay-broke")
+    e.env["FAKE_AUTOFIX"] = "none"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-92")
+    e.flow("plan", "TEST-92", env={"FAKE_PLAN_ANSWER": "yes"})
+    with machine_settings({"autopilot": False}):
+        e.flow("approve")
+        e.flow("run")
+    task = "TEST-92"
+    folder = os.path.join(e.work, task)
+    cache = os.path.join(e.count, "cache")
+    browser_dir = os.path.join(cache, "agent-browser")
+    stand = ReplayStandIn()
+    login = os.path.join(FIXTURE_REPO, "stack", "test-login")
+    open(login, "w").write("email=tester@example.com\npassword=acme-dev-pass\n")
+    e.env.update(FLOW_CACHE_DIR=cache, FLOW_CDP_ENDPOINT=stand.url, FAKE_SLOT_API=stand.url, FLOW_REPLAY_PACE="0",
+                 FLOW_REPLAY_PLAYER=json.dumps(["/usr/bin/python3", os.path.join(HERE, "fake_agent.py"), "player"]))
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    import flowautoprove
+    import flowautoshow
+    import flowplay
+    go = lambda name: [{"do": "goto", "url": "http://localhost:8101/%s" % name}]  # noqa: E731
+    rec = {"replay": 1, "id": "T1", "name": "average", "recorded": "2026-12-18T10:00:00", "replayable": True,
+           "app": "http://localhost:8101", "start": "http://localhost:8101/average", "lead_in": [],
+           "steps": [{"name": "open the average page", "actions": go("average")},
+                     {"name": "show the average", "actions": go("average?of=2,4")}]}
+    os.makedirs(os.path.join(folder, "test-replays"), exist_ok=True)
+    json.dump(rec, open(os.path.join(folder, "test-replays", "T1.json"), "w"))
+
+    def status():
+        return json.loads(e.flow("status", "--json"))
+
+    def scenario(s, sid):
+        return next((x for x in s["test"]["scenarios"] if x["id"] == sid), {})
+
+    def counters():
+        out = {}
+        for f in os.listdir(e.count):
+            try:
+                out[f] = int(open(os.path.join(e.count, f)).read())
+            except (OSError, ValueError):
+                pass
+        return {k: v for k, v in out.items() if k != "player"}
+
+    try:
+        before = status()
+        b = {x["id"]: x for x in before["record"]["behaviours"]}
+        check(b["A2"]["status"] == "proven" and not scenario(before, "T1").get("replay_broke")
+              and not [i for i in before["open"]["items"] if i["kind"] == "replay"],
+              "before: the behaviour T1 proves is proven, and nothing is called out (%s)" % b["A2"]["status"])
+        agents = counters()
+        e.flow("replay", task, "T1", env={"FAKE_PLAYER": "break:2"}, expect=1)
+        time.sleep(0.5)
+        check(counters() == agents,
+              "the replay that broke started no test pass and no agent of any kind (%s)"
+              % {k: (agents.get(k), v) for k, v in counters().items() if agents.get(k) != v})
+        s = status()
+        c = scenario(s, "T1").get("replay_broke") or {}
+        check(c.get("step") == 2 and c.get("of") == 2 and c.get("name") == "show the average"
+              and c.get("reason") == "no Save button on the page" and scenario(s, "T1").get("result") == "pass",
+              "the test says its replay broke at step 2, with why, and its result is still its own: not a failure (%s)"
+              % c)
+        items = [i for i in s["open"]["items"] if i["kind"] == "replay"]
+        stop = next((n for n in s["needs_you"] if n["code"] == "replay_broke"), None)
+        check(items == [{"kind": "replay", "key": "replay:T1", "title": "average", "tab": "evidence", "source": "replay",
+                         "needs": True, "blocks": [], "id": "T1", "step": 2, "of": 2,
+                         "reason": "no Save button on the page"}]
+              and s["open"]["counts"]["tabs"]["evidence"] >= 1 and stop and stop["blocks"] is False
+              and stop["label"] == "average" and s["phase"] != "needs_you",
+              "it joins what needs you on the card, on Behaviour, and holds nothing (%s, %s)" % (items, stop))
+        ev = next(x for x in s["record"]["evidence"] if x["id"] == "test:T1")
+        b = {x["id"]: x for x in s["record"]["behaviours"]}
+        check(ev.get("replay_broke", {}).get("step") == 2 and b["A2"]["status"] != "proven"
+              and "The replay of the test \u201caverage\u201d broke at step 2: no Save button on the page." in
+              (b["A2"].get("why_not") or ""),
+              "the behaviour it proves is not proven meanwhile, and says why (%s: %s)"
+              % (b["A2"]["status"], b["A2"].get("why_not")))
+        # It stays across restarts and sessions: it is a file, read by every status, and a replay that is stopped or
+        # taken over leaves it as it is.
+        proc = subprocess.Popen([FLOW, "replay", task, "T1"], cwd=e.repo, env=dict(e.env, FAKE_PLAYER="hang:1"),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        pid_file = os.path.join(e.count, "player-pid")
+        deadline = time.time() + 60
+        while time.time() < deadline and not (os.path.exists(pid_file) and open(pid_file).read()):
+            time.sleep(0.05)
+        e.flow("replay", task, "--stop")
+        proc.wait(timeout=30)
+        s = status()
+        check(json.load(open(os.path.join(folder, "replays", "T1.json")))["state"] == "stopped"
+              and scenario(s, "T1").get("replay_broke", {}).get("step") == 2,
+              "replayed again and stopped: the last replay says stopped, the call-out stays")
+        # Every automatic test on, and the code moved on since the tests ran: Flow's own test pass leaves T1 alone.
+        open(e.repo + "/calc.js", "a").write("more\n")
+        e.commit("more")
+        s = status()
+        check(not scenario(s, "T1").get("fresh") and scenario(s, "T1").get("replay_broke"),
+              "(T1 is out of date on the code too, and still called out)")
+        check("T1" not in (flowautoprove.targets(s)[1]) and not [x for x in flowautoshow.targets(s) if x == "A2"],
+              "Flow's own test pass and showing rows working never pick it (%s)" % (flowautoprove.targets(s),))
+        api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=e.env, browser_dir=browser_dir)
+        os.environ["FLOW_DOC_SETTLE_SECONDS"] = "0"
+        try:
+            v = api.prove_later(task, flowapi.Path(folder), s)
+            if v and v["state"] == "testing":
+                deadline = time.time() + 120
+                while time.time() < deadline and (pid_alive(api._prove_pid) or api.lock_holders(flowapi.Path(folder))):
+                    time.sleep(0.2)
+        finally:
+            os.environ.pop("FLOW_DOC_SETTLE_SECONDS", None)
+        only = open(os.path.join(e.count, "test-only")).read() if os.path.exists(os.path.join(e.count, "test-only")) \
+            else None
+        ran_before = scenario(before, "T1").get("ran_at")
+        s = status()
+        check(v and "T1" not in (v.get("scenarios") or []) and (only is None or "T1" not in only)
+              and scenario(s, "T1").get("ran_at") == ran_before and scenario(s, "T1").get("replay_broke"),
+              "with automatic tests on, Flow tests what else is out of date by itself, never T1: it stays called out "
+              "(%s, ran --only %s)" % (v and (v["state"], v.get("scenarios")), only))
+        # The person's Test again: a finished pass of that test clears it.
+        e.flow("test", "--only", "T1")
+        s = status()
+        check(not scenario(s, "T1").get("replay_broke") and not [i for i in s["open"]["items"] if i["kind"] == "replay"]
+              and not [n for n in s["needs_you"] if n["code"] == "replay_broke"],
+              "Test again on it, finished: the call-out is gone from the test, the behaviour and what needs you")
+        # A replay that plays every step clears one too. (The stand-in pass recorded no video, so T1 lost its
+        # recording; a real pass records it again.)
+        json.dump(rec, open(os.path.join(folder, "test-replays", "T1.json"), "w"))
+        e.flow("replay", task, "T1", env={"FAKE_PLAYER": "break:1"}, expect=1)
+        check(scenario(status(), "T1").get("replay_broke", {}).get("step") == 1, "(broke again, at step 1)")
+        e.flow("replay", task, "T1")
+        check(not scenario(status(), "T1").get("replay_broke") and not os.path.exists(flowplay.callout_path(folder, "T1")),
+              "a later replay that plays every step shows the recording matches again: the call-out goes")
+        # A newer recording replaces the one it broke on.
+        e.flow("replay", task, "T1", env={"FAKE_PLAYER": "break:2"}, expect=1)
+        json.dump(dict(rec, recorded="2026-12-19T09:00:00"), open(os.path.join(folder, "test-replays", "T1.json"), "w"))
+        check(not scenario(status(), "T1").get("replay_broke"), "a newer recording of the test: no call-out")
+        # Couldn't set it up: said on the replay only, the test and its behaviour not marked.
+        e.flow("replay", task, "T1", env={"FAKE_PLAYER": "signin"}, expect=1)
+        s = status()
+        check(json.load(open(os.path.join(folder, "replays", "T1.json")))["state"] == "setup"
+              and not scenario(s, "T1").get("replay_broke") and not [i for i in s["open"]["items"]
+                                                                       if i["kind"] == "replay"],
+              "a setup that didn't work marks neither the test nor its behaviour")
+    finally:
+        os.unlink(login)
+        stand.close()
+
+
+def replay_broke_auto_test():
+    print("== a pass Flow starts by itself leaves out a test whose replay broke, a plain pass for a behaviour nothing "
+          "tests too: the test keeps its result, recording, video and call-out; the person's own runs include it")
+    e = Env("replay-broke-auto")
+    e.env["FAKE_AUTOFIX"] = "none"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-94")
+    e.flow("plan", "TEST-94", env={"FAKE_PLAN_ANSWER": "yes"})
+    with machine_settings({"autopilot": False}):
+        e.flow("approve")
+        e.flow("run")
+    task = "TEST-94"
+    folder = os.path.join(e.work, task)
+    cache = os.path.join(e.count, "cache")
+    stand = ReplayStandIn()
+    login = os.path.join(FIXTURE_REPO, "stack", "test-login")
+    open(login, "w").write("email=tester@example.com\npassword=acme-dev-pass\n")
+    e.env.update(FLOW_CACHE_DIR=cache, FLOW_CDP_ENDPOINT=stand.url, FAKE_SLOT_API=stand.url, FLOW_REPLAY_PACE="0",
+                 FLOW_REPLAY_PLAYER=json.dumps(["/usr/bin/python3", os.path.join(HERE, "fake_agent.py"), "player"]))
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    import flowautoprove
+    go = lambda name: [{"do": "goto", "url": "http://localhost:8101/%s" % name}]  # noqa: E731
+    rec = {"replay": 1, "id": "T1", "name": "average", "recorded": "2026-12-18T10:00:00", "replayable": True,
+           "app": "http://localhost:8101", "start": "http://localhost:8101/average", "lead_in": [],
+           "steps": [{"name": "open the average page", "actions": go("average")},
+                     {"name": "show the average", "actions": go("average?of=2,4")}]}
+    recording = os.path.join(folder, "test-replays", "T1.json")
+    video = os.path.join(folder, "test-videos", "T1.webm")
+    os.makedirs(os.path.dirname(recording), exist_ok=True)
+    json.dump(rec, open(recording, "w"))
+
+    def status():
+        return json.loads(e.flow("status", "--json"))
+
+    def t1(s):
+        return next((x for x in s["test"]["scenarios"] if x["id"] == "T1"), {})
+
+    def ran():
+        return json.load(open(os.path.join(folder, "state.json")))["stages"]["test"].get("scenario_ran") or {}
+
+    def count(name):
+        p = os.path.join(e.count, name)
+        return open(p).read().strip() if os.path.exists(p) else None
+
+    try:
+        e.flow("replay", task, "T1", env={"FAKE_PLAYER": "break:2"}, expect=1)
+        s = status()
+        check(t1(s).get("replay_broke", {}).get("step") == 2, "(T1's replay broke at step 2: called out)")
+        kept = {"recording": open(recording).read(), "video": open(video).read() if os.path.exists(video) else None,
+                "ran": ran().get("T1"), "ran_t2": ran().get("T2"), "ran_at": t1(s).get("ran_at"),
+                "callout": t1(s)["replay_broke"],
+                "tests": int(count("test") or 0)}
+        # A behaviour nothing tests yet, with every automatic test on: Flow's own pass is a plain one, to add its test.
+        s = dict(s, record=dict(s["record"], behaviours=s["record"]["behaviours"] + [
+            {"id": "A9", "origin": "built", "status": "built", "evidence": [], "criteria": [],
+             "statement": "An export of an empty list says there is nothing to export."}]))
+        _, scenarios, plain = flowautoprove.targets(s)
+        check(plain and "T1" not in scenarios, "(Flow's own pass is a plain one: %s, %s)" % (plain, scenarios))
+        api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=e.env,
+                          browser_dir=os.path.join(cache, "agent-browser"))
+        os.environ["FLOW_DOC_SETTLE_SECONDS"] = "0"
+        try:
+            v = api.prove_later(task, flowapi.Path(folder), s)
+            # Its own process, to the end: the pass, then what it starts after.
+            deadline = time.time() + 120
+            while time.time() < deadline and (pid_alive(api._prove_pid) or api.lock_holders(flowapi.Path(folder))):
+                time.sleep(0.2)
+        finally:
+            os.environ.pop("FLOW_DOC_SETTLE_SECONDS", None)
+        prompt = count("test-last-prompt") or ""
+        report = [str(x.get("id")) for x in
+                  json.loads(re.findall(r"```json\n(.*?)\n```", open(os.path.join(folder, "test-report.md")).read(),
+                                        re.S)[-1])["scenarios"]]
+        check(v and v["state"] == "testing" and v["scenarios"] is None and int(count("test")) == kept["tests"] + 1
+              and count("test-left-out") == "T1" and "- Leave out these scenarios: T1." in prompt,
+              "Flow started its own plain pass, told to leave out T1 (%s; ran %s passes; left out %s)"
+              % (v and (v["state"], v["scenarios"]), int(count("test") or 0) - kept["tests"], count("test-left-out")))
+        s = status()
+        check(ran().get("T2") != kept["ran_t2"] and ran().get("T1") == kept["ran"]
+              and "T1" in report and t1(s).get("ran_at") == kept["ran_at"] and t1(s).get("result") == "pass",
+              "the pass ran the rest and not T1: its result and when it ran stand (T1 %s -> %s)"
+              % (kept["ran"], ran().get("T1")))
+        check(open(recording).read() == kept["recording"]
+              and (open(video).read() if os.path.exists(video) else None) == kept["video"],
+              "T1's recording and video are as they were")
+        check(t1(s).get("replay_broke") == kept["callout"],
+              "T1 is still called out, waiting on the person (%s)" % t1(s).get("replay_broke"))
+        # A tester that runs it anyway: Flow keeps none of it.
+        e.flow("test", env={"FLOW_AUTO_TEST": "1", "FAKE_IGNORE_LEAVE": "1"})
+        s = status()
+        check(ran().get("T1") == kept["ran"] and t1(s).get("replay_broke") == kept["callout"]
+              and open(recording).read() == kept["recording"],
+              "a tester that runs the left-out test anyway: Flow drops its result, and the call-out stays")
+        # Left with nothing to run, Flow's own pass starts nothing.
+        before = int(count("test"))
+        out = e.flow("test", "--only", "T1", env={"FLOW_AUTO_TEST": "1"})
+        check("Nothing to run" in out and int(count("test")) == before and ran().get("T1") == kept["ran"],
+              "Flow's own pass of only T1 starts nothing: %s" % out.strip().splitlines()[-1])
+        # The person's own runs include it: Test again on it clears the call-out; so does a full pass by hand.
+        e.flow("test", "--only", "T1")
+        check(not t1(status()).get("replay_broke") and ran().get("T1") != kept["ran"],
+              "the person's Test again on T1 runs it and clears the call-out")
+        json.dump(rec, open(recording, "w"))
+        e.flow("replay", task, "T1", env={"FAKE_PLAYER": "break:1"}, expect=1)
+        check(t1(status()).get("replay_broke", {}).get("step") == 1, "(broke again, at step 1)")
+        e.flow("test")
+        check(not t1(status()).get("replay_broke"), "a full test pass the person starts by hand includes it too")
+        # A pass Flow starts inside a run, after the code changed, leaves it out as well.
+        json.dump(rec, open(recording, "w"))
+        e.flow("replay", task, "T1", env={"FAKE_PLAYER": "break:2"}, expect=1)
+        was, tests = ran().get("T1"), int(count("test"))
+        open(e.repo + "/calc.js", "a").write("more\n")
+        e.commit("more")
+        with machine_settings({"autopilot": False}):
+            e.flow("run", expect=None)
+        check(int(count("test")) > tests and ran().get("T1") == was and t1(status()).get("replay_broke")
+              and os.path.exists(recording),
+              "a pass inside a run after the code changed leaves T1 out: it stays called out, its recording kept "
+              "(%d passes, T1 %s -> %s)" % (int(count("test")) - tests, was, ran().get("T1")))
+    finally:
+        os.unlink(login)
+        stand.close()
+
+
 def pid_alive(pid):
     try:
         os.kill(pid, 0)
@@ -12897,7 +13181,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_auto_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, auto_show_test)
 selected = set(sys.argv[1:])

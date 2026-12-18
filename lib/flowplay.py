@@ -453,9 +453,77 @@ def state_path(task_dir, sid):
     return Path(task_dir) / FOLDER / ("%s.json" % sid)
 
 
-def save_state(task_dir, sid, data):
-    """Keeps a test's replay state (replays/<ID>.json): what it is doing now, or how it ended."""
+def save_state(task_dir, sid, data, ran=None):
+    """Keeps a test's replay state (replays/<ID>.json): what it is doing now, or how it ended. A replay that couldn't
+    do a step also leaves its call-out (broke-<ID>.json, see callout), which a later replay that stops or is taken
+    over leaves as it is; one that plays every step takes it away (the recording matches the app again). `ran`: when
+    the test's last result came as the replay broke (bin/flow `scenario_ran`), so a later one is told from it
+    exactly."""
     _write(state_path(task_dir, sid), dict(data, replay=VERSION, id=sid))
+    if data.get("state") == "broke":
+        _write(callout_path(task_dir, sid), {
+            "replay": VERSION, "id": sid, "recording": data.get("recording"), "run": data.get("run"),
+            "at": data.get("ended") or data.get("started"), "step": data.get("step") or 0, "of": data.get("of") or 0,
+            "name": data.get("name") or "", "reason": data.get("reason") or "", "message": data.get("message") or "",
+            **({"ran": ran} if isinstance(ran, str) and ran else {})})
+    elif data.get("state") == "done":
+        _unlink(callout_path(task_dir, sid))
+
+
+# ------------------------------------------------------------------------------------- a broken replay, called out
+
+def callout_path(task_dir, sid):
+    return Path(task_dir) / FOLDER / ("broke-%s.json" % sid)
+
+
+def valid_callout(data):
+    if not isinstance(data, dict) or data.get("replay") != VERSION:
+        return False
+    if not (isinstance(data.get("id"), str) and SCENARIO_ID.match(data["id"])):
+        return False
+    if not all(isinstance(data.get(k), str) and data[k] for k in ("recording", "at", "message")):
+        return False
+    if not all(isinstance(data.get(k), int) and not isinstance(data.get(k), bool) and data[k] >= 0
+               for k in ("step", "of")):
+        return False
+    if data.get("ran") is not None and not isinstance(data["ran"], str):
+        return False
+    return all(isinstance(data.get(k), str) for k in ("name", "reason"))
+
+
+def callout(task_dir, sid, recorded, ran_at=None):
+    """The call-out of test `sid`'s replay that couldn't do a step (design.md section 41, "A replay that broke"), while
+    it stands: {step, of, name, reason, message, at}, or None. It stands until the person acts: a test pass that ran
+    the test since (`ran_at`, the test's last result's time, bin/flow `scenario_ran`: another than the one it had when
+    the replay broke, or, for a call-out that doesn't say, a later one), a newer recording than the one it broke on
+    (`recorded`, the recording's; None: the test has no recording now), or a later replay that played every step
+    (save_state). Nothing else clears it: not a restart, not another session, not a replay that was stopped or taken
+    over."""
+    data = _read(callout_path(task_dir, sid))
+    if not valid_callout(data) or not recorded or data["recording"] != recorded:
+        return None
+    if isinstance(ran_at, str):
+        if "ran" in data and ran_at != data["ran"]:
+            return None
+        if "ran" not in data and ran_at[:19] > data["at"][:19]:
+            return None
+    return {k: data[k] for k in ("step", "of", "name", "reason", "message", "at")}
+
+
+def callouts(task_dir, recordings, ran=None):
+    """{scenario id: callout, with `test`: the test's name} for each of the card's tests whose replay broke and still
+    stands. `recordings` is
+    lib/flowreplay.py; `ran` is {scenario id: when its last result came} (bin/flow `scenario_ran`)."""
+    out = {}
+    for f in sorted((Path(task_dir) / FOLDER).glob("broke-*.json")):
+        sid = f.stem[len("broke-"):]
+        if not SCENARIO_ID.match(sid):
+            continue
+        rec = recordings.load(Path(task_dir) / recordings.FOLDER / ("%s.json" % sid))
+        got = callout(task_dir, sid, rec.get("recorded") if rec else None, (ran or {}).get(sid))
+        if got:
+            out[sid] = dict(got, test=rec["name"])
+    return out
 
 
 def valid_state(data):

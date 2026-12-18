@@ -9,6 +9,7 @@ import { toCardRepos, type CardRepo } from './multi'
 import { labelled, type Labelled } from './rowlabel'
 import type { Decision, Exchange, Finding, OpenDecision, QuestionAnswer, Scenario, TaskStatus } from './types'
 import type { KeptResult } from './tests'
+import { toReplayBroke, type ReplayBroke } from './replay'
 
 export type Question = 'behaves' | 'looks' | 'feels' | 'rules'
 export const QUESTIONS: Question[] = ['behaves', 'looks', 'feels', 'rules']
@@ -239,6 +240,9 @@ export interface RecEvidence {
   sawPlain?: string | null
   /** Why a failing test failed, in plain words, when the test pass could tell. */
   why?: string | null
+  /** A test whose replay couldn't do a step, not yet acted on (design.md section 41): its proof counts as out of date
+   * meanwhile (evidenceState), and its rows say so. */
+  replayBroke?: ReplayBroke | null
 }
 
 export interface RecordSummary {
@@ -587,7 +591,8 @@ export function toEvidence(v: unknown, cards = new Map<string, CardLink>()): Rec
     ...(typeof o.project_check === 'boolean' ? { check: o.project_check } : {}),
     ...(strOrNull(o.expected) ? { expected: strOrNull(o.expected) } : {}),
     ...(strOrNull(o.saw_plain ?? o.seen) ? { sawPlain: strOrNull(o.saw_plain ?? o.seen) } : {}),
-    ...(strOrNull(o.why) ? { why: strOrNull(o.why) } : {})
+    ...(strOrNull(o.why) ? { why: strOrNull(o.why) } : {}),
+    ...(toReplayBroke(o.replay_broke) ? { replayBroke: toReplayBroke(o.replay_broke) } : {})
   }
 }
 
@@ -693,6 +698,7 @@ export function deriveRecord(s: TaskStatus): CardRecord {
     ...(t.expected ? { expected: t.expected } : {}),
     ...(t.seen ? { sawPlain: t.seen } : {}),
     ...(t.why ? { why: t.why } : {}),
+    ...(toReplayBroke(t.replay_broke) ? { replayBroke: toReplayBroke(t.replay_broke) } : {}),
     media: [...(t.video ? [{ kind: 'video' as const, path: t.video }] : []), ...t.screenshots.map((p) => ({ kind: 'image' as const, path: p }))],
     ...(toExchanges(t.exchanges).length ? { exchanges: toExchanges(t.exchanges) } : {}),
     at: testedAt,
@@ -833,16 +839,22 @@ export function cardRecord(s: TaskStatus): CardRecord {
 
 export type EvidenceState = 'proven' | 'stale' | 'fails' | 'unproven'
 
+/** A test that holds whose replay couldn't do a step, and the person has not acted yet (design.md section 41). A
+ * failing one says it fails first: the call-out never hides a failure. */
+export const replayBroke = (e: Pick<RecEvidence, 'replayBroke' | 'result'>): boolean => Boolean(e.replayBroke) && e.result === 'holds'
+
 /**
  * How well a behaviour is shown. Proven means every piece of its evidence holds and is current: one
- * the code has since outrun makes it out of date, and one not confirmed leaves it not proven. A current check that
- * fails wins over everything.
+ * the code has since outrun makes it out of date, and one not confirmed leaves it not proven. A test whose replay
+ * broke counts as out of date too, until the person acts (design.md section 41): it beats fresh, sits with stale (the
+ * row says the replay broke, the more specific), and a current check that fails wins over everything.
+ * lib/flowrecord.py evidence_state is the same rule.
  */
 export function evidenceState(items: RecEvidence[]): EvidenceState {
-  const fresh = items.filter((e) => e.fresh)
+  const fresh = items.filter((e) => e.fresh && !replayBroke(e))
   if (fresh.some((e) => e.result === 'fails')) return 'fails'
   if (!items.length || fresh.some((e) => e.result === 'unsure')) return 'unproven'
-  if (items.some((e) => !e.fresh)) return items.some((e) => e.result === 'holds') ? 'stale' : 'unproven'
+  if (items.some((e) => !e.fresh || replayBroke(e))) return items.some((e) => e.result === 'holds') ? 'stale' : 'unproven'
   return 'proven'
 }
 
@@ -1631,9 +1643,13 @@ export function rowChips(r: CardRecord, row: RowRef): RowChips | null {
   return chips?.b && isFacet(chips.b) ? null : chips
 }
 
-/** One status per row (design.md section 18): what proves it is the opened row's to say, not the chip's. */
-function chipLabel(state: EvidenceState, _items: RecEvidence[]): string {
-  return CHIP_LABEL[state]
+/** The chip's word for a row out of date because a replay of its test broke (design.md section 41). */
+export const REPLAY_BROKE_CHIP = 'Replay broke'
+
+/** One status per row (design.md section 18): what proves it is the opened row's to say, not the chip's. Out of date
+ * because a test's replay broke says that instead: it waits on the person, as out of date by itself does not. */
+function chipLabel(state: EvidenceState, items: RecEvidence[]): string {
+  return state === 'stale' && items.some(replayBroke) ? REPLAY_BROKE_CHIP : CHIP_LABEL[state]
 }
 
 // ------------------------------------------------------------------------------------------------ writing
@@ -2230,7 +2246,7 @@ export function provePlan(r: Pick<CardRecord, 'behaviours' | 'evidence'>, b: Rec
   // Tests worth running again: all of them while one is out of date, failing, unsure or missing; none when all hold now.
   const all = scenariosFor(r, b)
   const ran = items.filter((e) => e.kind === 'scenario')
-  const current = all.every((t) => ran.some((e) => e.scenario === t)) && ran.every((e) => e.fresh && e.result === 'holds')
+  const current = all.every((t) => ran.some((e) => e.scenario === t)) && ran.every((e) => e.fresh && e.result === 'holds' && !replayBroke(e))
   const tests = stays.length && current ? [] : all
   if (!stays.length) return { tests, stays, line: null }
   const after = [...new Set(stays.map((e) => STALE_AFTER[e.kind] ?? 'it was proven'))]

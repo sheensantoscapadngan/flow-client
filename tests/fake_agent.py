@@ -1288,6 +1288,12 @@ def fake_claude():
                                                                   "has_app": bool(os.environ.get("FAKE_HAS_APP"))})
             return
         shots = after("- Screenshots folder:")
+        # A pass Flow started by itself leaves out the tests whose replay broke: no run, no media, no result for them
+        # (FAKE_IGNORE_LEAVE: a tester that runs them anyway, which Flow then drops).
+        left = re.search(r"^- Leave out these scenarios: ([A-Z0-9, ]+)\.", prompt, re.M)
+        left = [] if not left or os.environ.get("FAKE_IGNORE_LEAVE") else left.group(1).split(", ")
+        if left:
+            open(os.path.join(C, "test-left-out"), "w").write(", ".join(left))
         if os.environ.get("FAKE_TEST_STOP"):
             if os.environ.get("FAKE_TEST_SAYS"):
                 print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
@@ -1296,19 +1302,20 @@ def fake_claude():
             open(os.path.join(shots, "T1-0-setup.png"), "w").write("png")
             open(re.search(r"^- Progress file \([^\n]*\): (\S+)$", prompt, re.M).group(1), "w").write("set up flow-test-fixture\n")
             return
-        if shots:
+        if shots and "T1" not in left:
             open(os.path.join(shots, "T1-1-end.png"), "wb").write(png_bytes())
             if os.environ.get("FAKE_BEFORE_SHOTS"):
                 open(os.path.join(shots, "T1-1-before-default.png"), "wb").write(png_bytes())
         videos = after("- Videos folder:")
-        if videos and os.environ.get("FAKE_REAL_MEDIA"):
+        if videos and os.environ.get("FAKE_REAL_MEDIA") and "T1" not in left:
             # A real two-second recording, for an app's evidence view; ffmpeg, when installed, cuts it to an mp4.
             shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "stand-in-video.webm"), os.path.join(videos, "T1.webm"))
-        elif videos:
+        elif videos and "T1" not in left:
             # Not a real recording: flow cannot cut it, so it keeps it as recorded.
             open(os.path.join(videos, "T1.webm"), "w").write("webm")
         only = re.search(r"^- Only these scenarios: ([A-Z0-9, ]+)\.", prompt, re.M)
-        keep = lambda scenarios: [s for s in scenarios if not only or s["id"] in only.group(1).split(", ")]
+        keep = lambda scenarios: [s for s in scenarios if (not only or s["id"] in only.group(1).split(", "))
+                                  and s["id"] not in left]
         if only:
             open(os.path.join(C, "test-only"), "w").write(only.group(1))
         scenarios = keep([

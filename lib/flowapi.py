@@ -1507,7 +1507,8 @@ class Api:
                 # One user of Flow's browser at a time: a replay playing, or one the person took over, goes first.
                 if (self._prove_pid and pid_alive(self._prove_pid)) or self.replay_holds():
                     return dict(view, state="held")
-                started = self.start(name, "test", flowautoprove.command_args(view))
+                # Marked as Flow's own, so the pass leaves out every test whose replay broke (bin/flow run_test).
+                started = self.start(name, "test", flowautoprove.command_args(view), env={flowautoprove.AUTO_ENV: "1"})
                 self._prove_pid = started["pid"]
                 # A step Flow does itself on code it already tried is part of that try: the same change, and the
                 # steps it did before kept, so none is done twice.

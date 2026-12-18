@@ -413,6 +413,16 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
         : { says: 'A case you added fails.', act: { kind: 'tab', label: n.action_label || 'Raise it', tab: 'decisions' } }
     case 'merges_unchecked':
       return { says: "A merge from the base branch isn't checked yet.", act: { kind: 'action', label: n.action_label || 'Check the merge', action: 'merge-check' } }
+    case 'replay_broke': {
+      // A replay that couldn't do a step (design.md section 41): never a failure, never retried by itself. The button
+      // opens Behaviour at the test, where the call-out has Test again beside it.
+      const first = n.scenarios?.[0] ?? n.items?.[0]?.key
+      const item = openOf(s)?.items.find((i) => i.kind === 'replay' && i.id === first)
+      const name = n.items?.[0]?.label
+      const at = item?.step ? ` at step ${item.step}` : ''
+      const says = many(n.scenarios) === 1 && name ? `The replay of “${stripEnd(name)}” broke${at}.` : `${plural(many(n.scenarios), 'replay')} broke.`
+      return { says, act: first ? { kind: 'tab', label: 'See where it broke', tab: 'behaviour', focus: `test:${first}` } : { kind: 'tab', label: 'See where it broke', tab: 'behaviour' } }
+    }
     case 'plan_changed':
       // plan.md edited by hand after the change was built on it (bin/flow plan_changed_stop): a note that never holds
       // the card, which keeps its stage and what's built. After the build nobody changes the plan (design.md section

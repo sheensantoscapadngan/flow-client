@@ -710,6 +710,35 @@ def older_code_unit_test():
     check(why == "The test \u201cExport\u201d fails: No file.", "two runs failing the same way say it once (%r)" % why)
 
 
+def replay_broke_unit_test():
+    print("== record: a test whose replay broke counts as out of date until the person acts: above fresh, said over "
+          "stale, below a failure")
+    broke = {"step": 2, "of": 5, "name": "Click Export CSV", "reason": "no Export CSV button on the page",
+             "message": "Couldn't do step 2, Click Export CSV: no Export CSV button on the page",
+             "at": "2026-12-18T11:00:20"}
+    t1 = {"id": "test:T1", "kind": "test", "name": "Export members", "result": "holds", "fresh": True}
+    code = {"id": "codex:rules", "kind": "codex", "name": "Rules", "result": "holds", "fresh": True}
+    state = fr.evidence_state
+    check(state([t1]) == "proven", "fresh, and no replay broke: proven")
+    check(state([dict(t1, replay_broke=broke)]) == "stale",
+          "fresh, and its replay broke: out of date, so not proven (a broken replay beats fresh)")
+    check(state([dict(t1, replay_broke=broke), code]) == "stale",
+          "a behaviour that other proof holds too is still out of date, as a stale test makes it today")
+    check(state([dict(t1, replay_broke=broke, fresh=False)]) == "stale",
+          "out of date on both counts: still out of date (broke sits with stale)")
+    check(state([dict(t1, replay_broke=broke, result="fails")]) == "fails",
+          "a current failure beats a broken replay: the call-out never hides it")
+    check(fr.behaviour_status({"id": "A1", "origin": "built"}, [dict(t1, replay_broke=broke)], set(), True) == "built",
+          "the behaviour is not proven while it stands")
+    why, refs = fr.why_not({"id": "A1", "origin": "built"}, "built", [dict(t1, replay_broke=broke)])
+    check(why == "The replay of the test \u201cExport members\u201d broke at step 2: no Export CSV button on the page."
+          and refs == ["test:T1"], "why it isn't proven: the replay, the step and why, in plain words (%r)" % why)
+    why, _ = fr.why_not({"id": "A1", "origin": "built"}, "built", [dict(t1, replay_broke=broke, fresh=False), code])
+    check(why == "The code check of \u201cRules\u201d holds. The replay of the test \u201cExport members\u201d broke at "
+          "step 2: no Export CSV button on the page.",
+          "on older code too, it is said as the broken replay, never also as older code (%r)" % why)
+
+
 def code_refs_unit_test():
     print("== record: a row only read in the code carries where the code says it, and the screen it is on")
     d, status = proof_task("proof-code")
@@ -1932,6 +1961,7 @@ def main():
             decided_unit_test()
             proven_rule_unit_test()
             older_code_unit_test()
+            replay_broke_unit_test()
             settled_unit_test()
             code_refs_unit_test()
             dispute_unit_test()

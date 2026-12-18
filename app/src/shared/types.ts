@@ -446,6 +446,9 @@ export interface Scenario {
   kept?: KeptResult
   /** A failure the person accepted (a discuss point on its failing-test finding): the decision, "drop" or "note". */
   accepted?: string
+  /** A replay of it couldn't do a step, and the person has not acted yet (design.md section 41, "A replay that broke";
+   * read by shared/replay.ts toReplayBroke). */
+  replay_broke?: unknown
   /** Each step a person or client waited on, with how long the app took (null: not measured). */
   steps?: { name: string; ms: number | null }[] | null
   states_seen?: string[]

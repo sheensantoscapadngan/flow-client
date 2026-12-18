@@ -7,6 +7,7 @@
 // here too.
 import type { Scenario, TaskStatus } from './types'
 import { nameOf } from './display'
+import { toReplayBroke, type ReplayBroke } from './replay'
 
 export interface ScenarioCheck {
   what: string
@@ -157,6 +158,9 @@ export interface TestRow {
   /** "you": the person settled it (`flow test --mark`); on a test Flow couldn't run (`untestable`), they chose to
    * leave it untested, so it is not asked of them again. */
   by?: string | null
+  /** Its replay couldn't do a step, called out until the person acts (design.md section 41). Not a failure: its
+   * result stays its own. */
+  replayBroke?: ReplayBroke | null
 }
 
 type TestView = NonNullable<TaskStatus['test']>
@@ -223,7 +227,8 @@ function fromScenario(sc: Scenario, by: 'you' | 'flow' | null, own?: AddedCase):
     video: sc.video ?? null,
     proves: sc.proves ?? own?.proves ?? [],
     decisions: sc.decisions ?? own?.decisions ?? [],
-    by: sc.by ?? null
+    by: sc.by ?? null,
+    ...(toReplayBroke(sc.replay_broke) ? { replayBroke: toReplayBroke(sc.replay_broke) } : {})
   }
 }
 

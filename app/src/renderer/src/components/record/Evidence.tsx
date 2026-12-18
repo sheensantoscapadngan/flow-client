@@ -55,6 +55,7 @@ import { AddCase, DraftCard, RunDetail, Tests, type TestsProps } from './Tests'
 import { ProposalIcon } from './RecordDecision'
 import { MediaViewer, OpenableImage, VideoTile, type Media, type Zoomed } from '../Media'
 import { Replay } from '../Replay'
+import { ReplayBrokeNote } from './ReplayBroke'
 import { Captured } from '../behaviour/Captured'
 import { BehaviourTitle } from '../behaviour/RowTitle'
 import { labelLine } from '../../../../shared/rowlabel'
@@ -887,6 +888,8 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
   const [opened, setOpened] = useState(needs)
   const shown = !line || opened
   const media = (video || images.length > 0) && !run
+  // Its replay couldn't do a step (design.md section 41): called out under its title, open or not, with Test again.
+  const broke = !printed && e.kind === 'scenario' && e.scenario && e.replayBroke && run?.result !== 'running' ? e.replayBroke : null
   return (
     <div className="group/ask flex min-w-0 gap-2.5 px-4 py-2.5 outline-none transition-colors duration-150 focus-visible:bg-hover data-[focused=true]:bg-hover" data-testid="evidence-item" data-kind={e.kind} data-fresh={e.fresh}
       data-open={line ? String(opened) : undefined} tabIndex={0} data-ask-row={ask ? e.id : undefined} data-entity={e.id}>
@@ -910,6 +913,7 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
             </span>
           )}
         </div>
+        {broke && <ReplayBrokeNote task={task} scenario={e.scenario!} c={broke} retest={retest} className="mt-1.5" />}
         {shown && (
           <div data-testid="evidence-item-body">
             {failed ? <Failed e={e} /> : <Seen e={e} printed={printed} />}
@@ -935,7 +939,7 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
       <div className="flex flex-none flex-col items-end gap-1 text-[12px]">
         <div className="flex items-center gap-1">
           {/* A test, run again on the code as it is: this one alone. */}
-          {retest && e.kind === 'scenario' && e.scenario && !printed && <RetestLink retest={retest} ids={[e.scenario]} className="h-6" />}
+          {retest && e.kind === 'scenario' && e.scenario && !printed && !broke && <RetestLink retest={retest} ids={[e.scenario]} className="h-6" />}
           {ask && <Replies n={ask.replies} onClick={ask.onAsk} />}
           {ask && <AskButton onClick={ask.onAsk} open={ask.open} />}
         </div>

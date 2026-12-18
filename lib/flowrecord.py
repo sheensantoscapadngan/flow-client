@@ -1086,6 +1086,9 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
                     "at": test_at, "fresh": view["fresh"] if isinstance(view.get("fresh"), bool) else test_fresh,
                     **({"older": True} if view.get("older") else {}),
                     **({"accepted": view["accepted"]} if view.get("accepted") else {}),
+                    # A replay of it couldn't do a step, and the person has not acted yet (bin/flow test_view,
+                    # lib/flowplay.py callout): its proof counts as out of date meanwhile (evidence_state).
+                    **({"replay_broke": view["replay_broke"]} if isinstance(view.get("replay_broke"), dict) else {}),
                     # Kept from an earlier pass by one that reran only what the changes could affect: why, and the
                     # commit it ran on (bin/flow test_view), with when it ran rather than when the last pass ended.
                     **({"kept": view["kept"], "at": view.get("ran_at") or test_at}
@@ -1514,16 +1517,24 @@ def live_conflicts(decisions):
     return out
 
 
+def replay_broke(e):
+    """Whether a test that holds has a replay that couldn't do a step, not yet acted on (design.md section 41): its
+    proof counts as out of date, the way a test the code outran does, whether or not the code moved too. A test that
+    fails says so first: the call-out never hides a failure."""
+    return bool(e.get("replay_broke")) and e.get("result") == "holds"
+
+
 def evidence_state(evidence):
     """How well a behaviour's evidence shows it, as the app's evidenceState says: fails (a current piece fails),
-    unproven (none, or a current piece not confirmed), stale (some piece the code has since outrun, and one held),
-    else proven: every piece holds and is current."""
-    fresh = [e for e in evidence if e.get("fresh")]
+    unproven (none, or a current piece not confirmed), stale (some piece the code has since outrun, or a test whose
+    replay broke, and one held), else proven: every piece holds and is current. So a broken replay beats fresh and sits
+    with stale; a current failure beats both."""
+    fresh = [e for e in evidence if e.get("fresh") and not replay_broke(e)]
     if any(e.get("result") == "fails" for e in fresh):
         return "fails"
     if not evidence or any(e.get("result") == "unsure" for e in fresh):
         return "unproven"
-    if any(not e.get("fresh") for e in evidence):
+    if any(not e.get("fresh") or replay_broke(e) for e in evidence):
         return "stale" if any(e.get("result") == "holds" for e in evidence) else "unproven"
     return "proven"
 
@@ -1581,6 +1592,9 @@ def why_not(b, status, evidence):
     voice."""
     if status in ("proven", "dropped"):
         return None, []
+    # A test whose replay broke is said as that, whether or not the code moved since too (evidence_state).
+    broke = [e for e in evidence if replay_broke(e)]
+    evidence = [e for e in evidence if not replay_broke(e)]
     fresh = [e for e in evidence if e.get("fresh")]
     holds = [e for e in fresh if e.get("result") == "holds"]
     parts, refs = [], []
@@ -1590,6 +1604,12 @@ def why_not(b, status, evidence):
         parts.append("%s holds" % evidence_words(named[0]) + (
             ", and %d more hold%s" % (more, "" if more > 1 else "s") if more else ""))
         refs += [e["id"] for e in holds]
+    for e in broke:
+        c = e["replay_broke"]
+        parts.append("the replay of %s broke at step %s%s" % (
+            evidence_words(e), c.get("step") or "?",
+            ": %s" % clip(" ".join(str(c.get("reason") or "").split()).rstrip("."), 160) if c.get("reason") else ""))
+        refs.append(e["id"])
 
     def reason(e):
         said = clip(" ".join(str(e.get("observed") or "").split()).rstrip("."), 160)
@@ -1616,7 +1636,7 @@ def why_not(b, status, evidence):
         refs += [e["id"] for e in stale]
     if b.get("origin") == "threatened":
         parts.insert(0, "a review finding says this can break")
-    if not evidence and b.get("origin") != "threatened":
+    if not evidence and not broke and b.get("origin") != "threatened":
         parts.append("no test or check shows it yet")
     # Two runs of one test that fail the same way say it once.
     text = " ".join((p[0].upper() + p[1:]).rstrip(".") + "." for p in dict.fromkeys(parts))
@@ -1673,9 +1693,9 @@ def seen_state(pieces):
     if state == "proven":
         return "followed", seen_in, [e["id"] for e in holds], at
     if state == "stale":
-        old = [e for e in seen if not e.get("fresh")]
-        return ("stale", "%s, but the code changed since" % (seen_in or "seen before"), [e["id"] for e in old + holds],
-                at)
+        old = [e for e in seen if not e.get("fresh") or replay_broke(e)]
+        since = "its replay broke since" if any(replay_broke(e) for e in old) else "the code changed since"
+        return ("stale", "%s, but %s" % (seen_in or "seen before", since), [e["id"] for e in old + holds], at)
     unsure = [e for e in fresh if e.get("result") == "unsure"]
     return ("unchecked", "; ".join("%s couldn’t show it%s" % (evidence_words(e), said(e)) for e in unsure[:2])
             or "nothing has shown it yet", [e["id"] for e in unsure], at)

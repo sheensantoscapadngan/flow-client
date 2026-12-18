@@ -32,6 +32,9 @@ TRIED = ".prove-auto.json"
 CODE = re.compile(r"^(implement|autofix|fix|discuss|followup)")
 # A result that says Flow tried on this code and a rerun would not help by itself.
 TRIED_RESULTS = ("untestable", "needs-you")
+# In the environment of the test pass Flow starts by itself here (lib/flowapi.py prove_later): bin/flow's run_test then
+# leaves out every test whose replay broke, a plain pass too (bin/flow AUTO_TEST_ENV).
+AUTO_ENV = "FLOW_AUTO_TEST"
 # Before the flow command holds the card's lock, the try started counts as testing for this long.
 STARTING_S = 20
 
@@ -76,7 +79,8 @@ def self_steps(status):
 def targets(status, skip_self=(), only=None):
     """What Flow would test: (behaviours, scenarios, plain). `behaviours` are the ids of the behaviours that count
     (not a facet, not context, not threatened by a review, not dropped) whose evidence leaves them unproven or out of
-    date where a test can show it; `scenarios` the scenario ids to rerun for them (never one that already ran on this
+    date where a test can show it; `scenarios` the scenario ids to rerun for them (never one whose replay broke and
+    waits on the person, never one that already ran on this
     code and could not be tested or needs the person, unless the step it waits on is one Flow can do itself and not in
     `skip_self`, the ones it already did for this code); `plain` is True when one has no scenario at all, so the pass
     must add one (a plain `flow test`). `only`: just these scenarios (Flow's own steps), never a plain pass."""
@@ -97,9 +101,11 @@ def targets(status, skip_self=(), only=None):
         ids = {str(b.get("id"))} | set(b.get("criteria") or [])
         own = [str(s["id"]) for s in planned if str(s["id"]) == b.get("id")
                or ids & {str(p) for p in s.get("proves") or []}]
-        run = [str(e["scenario"]) for e in tests
-               if not e.get("fresh") or (e.get("result") == "unsure" and e.get("raw_result") not in TRIED_RESULTS)
-               or str(e["scenario"]) in selfs]
+        # A test whose replay broke waits on the person (design.md section 41): Flow never tests it again by itself,
+        # even when the code moved since too; only their Test again does.
+        run = [str(e["scenario"]) for e in tests if not e.get("replay_broke") and (
+               not e.get("fresh") or (e.get("result") == "unsure" and e.get("raw_result") not in TRIED_RESULTS)
+               or str(e["scenario"]) in selfs)]
         ran = {str(e["scenario"]) for e in tests}
         run += [i for i in own if i not in ran]
         if only is not None:

@@ -3,9 +3,9 @@
 // does), the status chip opens the row there; elsewhere it opens Behaviour at that row, with the way back. Decisions
 // live on Decisions alone (QA fresh P4): a row carries no decision chip. They hook into the Behaviour view through its
 // slots, so the view never needs to know about the record.
-import { Check, CircleDashed, CircleX, Clock, FlaskConical } from 'lucide-react'
+import { Check, CircleDashed, CircleX, Clock, FlaskConical, MonitorX } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { rowChips, type EvidenceState, type RowChips, type RowRef } from '../../../../shared/record'
+import { REPLAY_BROKE_CHIP, rowChips, type EvidenceState, type RowChips, type RowRef } from '../../../../shared/record'
 import { autoPending, autoSoonTitle, type AutoProve } from '../../../../shared/autoprove'
 import { cn } from '../../ui/cn'
 import { LineageChip } from './History'
@@ -40,9 +40,12 @@ export function EvidenceChip({ chips, onOpen, auto = null }: { chips: RowChips; 
       </Chip>
     )
   const soon = mine && autoPending(auto) && (chips.state === 'stale' || chips.state === 'unproven') ? chips.state : null
+  // Out of date because a replay of its test broke (shared/record.ts chipLabel): said so, never "the code changed".
+  const broke = chips.label === REPLAY_BROKE_CHIP
   return (
-    <Chip testid="evidence-chip" onClick={onOpen} className={soon ? STATE.unproven.className : s.className} title={soon ? autoSoonTitle(soon) : s.title}>
-      {s.icon}
+    <Chip testid="evidence-chip" onClick={onOpen} className={soon ? STATE.unproven.className : s.className}
+      title={soon ? autoSoonTitle(soon) : broke ? 'A replay of the test that proves it couldn’t do a step' : s.title}>
+      {broke ? <MonitorX aria-hidden /> : s.icon}
       <span className="truncate">{chips.label}</span>
     </Chip>
   )

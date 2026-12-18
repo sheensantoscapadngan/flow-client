@@ -213,8 +213,10 @@ test('a setup that didn’t work: said on the replay, with what may help', async
   await expect(words()).toHaveText('Couldn’t set up this test')
   const note = pane().getByTestId('replay-note')
   await expect(note).toContainText('Couldn\'t set up this test: the sign-in didn’t work: no Sign in button on the page.')
-  await expect(note).toContainText('This doesn’t mark the test.')
-  await expect(note.locator('code')).toHaveText('flow stack reset')
+  // Plain words: no command, port, host or slot number (the app has no button that resets the app's data).
+  await expect(note).toContainText('This doesn’t mark the test. Reset the app’s data and try again.')
+  await expect(note.locator('code')).toHaveCount(0)
+  await expect(note).not.toContainText(/flow |stack|slot|localhost|:\d{2,5}\b/)
   await expect.poll(stepStates).toEqual(['todo', 'todo', 'todo', 'todo', 'todo'])
   await closeReplay()
 })

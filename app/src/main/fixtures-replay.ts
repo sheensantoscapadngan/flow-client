@@ -9,6 +9,15 @@
 // process: 'next' (the next phase), 'break' (the step it is on can't be done), 'fail-setup' (its setup doesn't work),
 // 'busy' / 'free' (a test pass uses Flow's browser, or not), 'not-offered' (this Flow has no browser of its own);
 // each answers where the replay is ({ playing, ended, yours }), so a test can see what closing its tab did.
+//
+// A replay that broke is called out on the test until the person acts (design.md section 41, "A replay that broke",
+// lib/flowplay.py callout): `over` lays it on the card's status as the engine sends it, on the test, its evidence, the
+// behaviours it proves (not proven, with why), the Next panel's stop and the open list. A test pass that ran the test
+// since, or a later replay that played every step, clears it. FLOW_APP_DEMO_REPLAY_BROKE=<step>: the card starts with
+// one, as if a replay broke before the app opened.
+
+import type { NeedsYou, TaskStatus } from '../shared/types'
+import { demoOpen } from './fixtures-open'
 
 const CARD = 'members-csv'
 const TEST = 'T1'
@@ -38,6 +47,19 @@ interface Run {
 
 const local = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 23)
 
+/** A replay that broke, kept until the person acts: as lib/flowplay.py callout gives it, with when, in ms. */
+interface Callout {
+  step: number
+  of: number
+  name: string
+  reason: string
+  message: string
+  at: string
+  ms: number
+}
+
+const brokeMessage = (step: number) => `Couldn't do step ${step}, ${STEPS[step - 1]}: ${MISSING[step - 1]}`
+
 export class DemoReplay {
   private run: Run | null = null
   private n = 0
@@ -46,9 +68,13 @@ export class DemoReplay {
   private breakNext = false
   private manual = process.env.FLOW_APP_DEMO_REPLAY === 'manual'
   private stepMs: number
+  private callout: Callout | null = null
 
   constructor(speed = 1) {
     this.stepMs = Number(process.env.FLOW_APP_DEMO_REPLAY_MS || 1600) / Math.max(speed, 0.01)
+    const at = Number(process.env.FLOW_APP_DEMO_REPLAY_BROKE)
+    // Broke a while before the app opened: an hour ago, after the card's tests last ran.
+    if (at >= 1 && at <= STEPS.length) this.callOut(Math.floor(at), Date.now() - 3600_000)
     ;(globalThis as { flowDemoReplay?: (op: string) => unknown }).flowDemoReplay = (op) => this.hook(op)
   }
 
@@ -83,6 +109,35 @@ export class DemoReplay {
   private finish(why: Ending, step: number, more: { reason?: string; name?: string } = {}) {
     this.run!.end = { why, step, ended: local(Date.now()), ...more }
     if (why === 'taken_over') this.run!.yours = true
+    // Broke: called out until the person acts; played every step: the call-out goes (lib/flowplay.py save_state).
+    if (why === 'broke') this.callOut(step, Date.now())
+    if (why === 'done') this.callout = null
+  }
+
+  private callOut(step: number, ms: number) {
+    this.callout = { step, of: STEPS.length, name: STEPS[step - 1], reason: MISSING[step - 1], message: brokeMessage(step), at: local(ms).slice(0, 19), ms }
+  }
+
+  /**
+   * The card's status with the call-out laid over, as the engine sends it (bin/flow test_view, open_items,
+   * needs_you_view; lib/flowrecord.py): on the test and its evidence, the behaviours only it proved not proven with
+   * why, a stop that holds nothing, and an item in the open list where the card has one. A test pass that ran the
+   * test since clears it.
+   */
+  over(name: string, s: TaskStatus): TaskStatus {
+    const c = this.callout
+    if (name !== CARD || !c || !s.test) return s
+    const ran = s.test.scenarios.find((x) => x.id === TEST)?.ran_at
+    if (ran && Date.parse(ran) > c.ms) {
+      this.callout = null
+      return s
+    }
+    const broke = { step: c.step, of: c.of, name: c.name, reason: c.reason, message: c.message, at: c.at }
+    const scenarios = s.test.scenarios.map((x) => (x.id === TEST ? { ...x, replay_broke: broke } : x))
+    const stop = { code: 'replay_broke', blocks: false, action: 'test', title: "A replay couldn't do a step", detail: TEST, label: NAME,
+      scenarios: [TEST], items: [{ key: TEST, label: NAME }] } as NeedsYou
+    const out = { ...s, test: { ...s.test, scenarios }, needs_you: [...(s.needs_you ?? []), stop], record: brokeRecord((s as { record?: unknown }).record, broke) } as TaskStatus
+    return s.open ? { ...out, open: demoOpen(out) } : out
   }
 
   private step(): number {
@@ -165,6 +220,34 @@ export class DemoReplay {
     return PAGES[Math.max(1, Math.min(PAGES.length - 1, p))]
   }
 }
+
+// ------------------------------------------------------------------------------------------------ the record
+
+type Rec = Record<string, unknown>
+
+/** The test's evidence with the call-out on it, and the behaviours it proved no longer proven, with why in the
+ * engine's words (lib/flowrecord.py evidence_state, why_not): what else holds first, then the replay. */
+function brokeRecord(record: unknown, c: { step: number; reason: string }): unknown {
+  const r = record as { behaviours?: Rec[]; evidence?: Rec[]; summary?: unknown } | null | undefined
+  if (!r?.evidence) return record
+  const id = `test:${TEST}`
+  const evidence = r.evidence.map((e) => (e.id === id ? { ...e, replay_broke: c } : e))
+  const byId = new Map(evidence.map((e) => [e.id, e]))
+  const behaviours = (r.behaviours ?? []).map((b) => {
+    const ids = (b.evidence as string[] | undefined) ?? []
+    if (!ids.includes(id) || b.status !== 'proven') return b
+    const holds = ids.filter((x) => x !== id).map((x) => byId.get(x)).filter((e): e is Rec => Boolean(e && e.fresh && e.result === 'holds'))
+    const first = holds.length ? [`${words(holds[0])} holds${holds.length > 1 ? `, and ${holds.length - 1} more hold${holds.length > 2 ? '' : 's'}` : ''}`] : []
+    const parts = [...first, `the replay of the test “${NAME}” broke at step ${c.step}: ${c.reason}`]
+    return { ...b, status: 'built', why_not: parts.map((p) => `${p[0].toUpperCase()}${p.slice(1)}.`).join(' '), why_not_refs: [...holds.map((e) => e.id), id] }
+  })
+  // The file's counts no longer hold: left out, the app counts for itself.
+  const { summary: _summary, ...rest } = r
+  return { ...rest, behaviours, evidence }
+}
+
+const words = (e: Rec): string =>
+  e.kind === 'test' ? `the test “${String(e.name ?? '')}”` : e.kind === 'observation' ? 'what you saw' : e.kind === 'codex' ? `the code check of “${String(e.name ?? '')}”` : 'a check'
 
 // ------------------------------------------------------------------------------------------------ the stand-in pages
 

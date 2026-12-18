@@ -43,6 +43,7 @@ import { AskButton } from './Ask'
 import { RetestLink, type Retest } from './Retest'
 import { VideoTile, type Media, type Zoomed } from '../Media'
 import { Replay } from '../Replay'
+import { ReplayBrokeNote } from './ReplayBroke'
 
 export interface TestsProps {
   task: string
@@ -328,6 +329,8 @@ function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, che
   const thumb = r.shots[0] ?? null
   const state = r.result === 'running' ? 'Running…' : yours ? 'Needs you to try it' : resultLabel(r)
   const why = yours ? triedBlocker(r.why).why.replace(/[.\s]+$/, '') : r.why
+  // Its replay couldn't do a step (design.md section 41): called out under its line, with Test again there.
+  const broke = r.result !== 'running' ? r.replayBroke ?? null : null
   return (
     <div ref={ref} className="group/ask outline-none" data-testid="test-row" data-id={r.id} data-result={r.result} data-entity={`test:${r.id}`}
       data-ask-row={`test:${r.id}`} tabIndex={-1}>
@@ -348,7 +351,7 @@ function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, che
           <span className="flex-1" />
         </button>
         {/* Test again from its line; open, the button below says it. Running, its mark and line say so. */}
-        {retest && r.result !== 'running' && (!open || retest.state([r.id]) === 'queued') && <RetestLink retest={retest} ids={[r.id]} quietWhileTesting />}
+        {retest && r.result !== 'running' && !broke && (!open || retest.state([r.id]) === 'queued') && <RetestLink retest={retest} ids={[r.id]} quietWhileTesting />}
         {r.ranAt && r.result !== 'running' && <span className="flex-none text-[12px] text-muted" title={new Date(r.ranAt).toLocaleString()} data-testid="test-ran">{timeAgo(r.ranAt)}</span>}
         {/* Its first screenshot opens full size, with the test's other media a ←/→ away; the row stays as it is. */}
         {thumb && (
@@ -360,6 +363,7 @@ function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, che
         )}
         <ChevronRight className={cn('size-3.5 flex-none text-faint transition-transform duration-150', open && 'rotate-90')} aria-hidden onClick={onToggle} />
       </div>
+      {broke && <ReplayBrokeNote task={task} scenario={r.id} c={broke} retest={retest} className="mx-4 mb-2 ml-11" />}
       {open && (
         <Detail task={task} r={r} note={yours ? r.why : null} label={label} onZoom={onZoom} checkDrafts={checkDrafts} onError={onError} onRefresh={onRefresh}
           onAsk={() => ref.current && onAsk(r, ref.current)} asking={asking} starting={starting}

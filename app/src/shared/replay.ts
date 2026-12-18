@@ -218,10 +218,51 @@ export function replayNote(p: ReplayPhase): { text: string; hint: string } | nul
   if (p.kind !== 'ended') return null
   if (p.why === 'broke')
     return { text: ended(displayText(p.message) || `Couldn’t do step ${p.step}`), hint: 'The page is left where it broke. Take over to look around.' }
+  // No command, port, host or slot: the app has no button that resets the app's data, so the hint says it in words.
   if (p.why === 'setup')
     return { text: ended(displayText(p.message) || 'Couldn’t set up this test'),
-      hint: 'This doesn’t mark the test. Starting the app’s data afresh often helps: in a terminal in this change’s folder, run' }
+      hint: 'This doesn’t mark the test. Reset the app’s data and try again.' }
   return null
+}
+
+// ------------------------------------------------------------------------------------------------ a replay that broke
+
+/**
+ * A test whose replay couldn't do a step, called out until the person acts (design.md section 41, "A replay that
+ * broke"): on the test, on the behaviour rows it proves and in what needs the person. It is not a failure: the
+ * recording no longer matches the app, which may be a regression or a change made on purpose. The engine keeps it
+ * (lib/flowplay.py callout) and sends it on the test (`test.scenarios[].replay_broke`) and on its evidence.
+ */
+export interface ReplayBroke {
+  step: number
+  of: number
+  /** The step it couldn't do, by its name. */
+  name: string
+  /** Why, in plain words ("no Export CSV button on the page"). */
+  reason: string
+  /** When it broke, as Flow's other stamps. */
+  at: string | null
+}
+
+/** The engine's `replay_broke`, read tolerantly: null without a step. */
+export function toReplayBroke(raw: unknown): ReplayBroke | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const step = count(r.step)
+  if (!step) return null
+  return { step, of: count(r.of) ?? 0, name: str(r.name) ?? '', reason: str(r.reason) ?? '', at: str(r.at) }
+}
+
+/** The call-out's words: "Replay broke at step 2", the step and why as a sentence ("Click Export CSV: no Export CSV
+ * button on the page."), and what happens next (nothing, until the person chooses). */
+export function brokeWords(c: ReplayBroke): { title: string; reason: string; hint: string } {
+  const step = displayText(c.name).trim()
+  const why = displayText(c.reason).trim()
+  return {
+    title: `Replay broke at step ${c.step}`,
+    reason: sentence([step, why].filter(Boolean).join(': ') || 'It couldn’t do that step'),
+    hint: 'The app no longer matches its recording: a regression, or a change made on purpose. Flow doesn’t test it again by itself.'
+  }
 }
 
 export type ReplayStepState = 'done' | 'current' | 'here' | 'broke' | 'todo'

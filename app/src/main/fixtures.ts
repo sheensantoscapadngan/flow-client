@@ -473,7 +473,9 @@ export class FixtureSource implements DataSource {
     // Drafting the comments has its own line (`drafting`), as the engine keeps it: beside a test pass, the card's
     // `working` stays the test pass's.
     const drafts = working?.command === 'draft-comments'
-    const shown = working ? { ...out, ...(drafts ? { drafting: working } : {}), ...(drafts && this.tests.running(c.name) ? {} : { working }) } : out
+    // A replay that broke, called out until the person acts (fixtures-replay.ts).
+    const called = this.replayDemo.over(c.name, out)
+    const shown = working ? { ...called, ...(drafts ? { drafting: working } : {}), ...(drafts && this.tests.running(c.name) ? {} : { working }) } : called
     return this.prNowDemo.status(c.name, this.chatsDemo.status(c.name, this.baseDemo.status(c.name, this.chatDemo.status(c.name, shown))))
   }
 

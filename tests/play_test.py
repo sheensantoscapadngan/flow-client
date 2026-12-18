@@ -207,6 +207,69 @@ def state_test():
           "only the player's own events are read")
 
 
+def callout_test():
+    print("== a replay that couldn't do a step is called out until the person acts, and only then")
+    flowreplay = fr
+    task = os.path.join(TMP, "callout")
+    rec = {"replay": 1, "id": "T1", "name": "Create a team", "recorded": "2026-12-18T10:00:00", "replayable": True,
+           "start": "http://localhost:8101/teams", "lead_in": [],
+           "steps": [{"name": "fill in the team", "actions": [{"do": "goto", "url": "http://localhost:8101/teams"}]},
+                     {"name": "create the team", "actions": [{"do": "goto", "url": "http://localhost:8101/teams"}]}]}
+    os.makedirs(os.path.join(task, flowreplay.FOLDER))
+    with open(os.path.join(task, flowreplay.FOLDER, "T1.json"), "w") as f:
+        json.dump(rec, f)
+    broke = {"recording": "2026-12-18T10:00:00", "started": "2026-12-18T11:00:00", "run": "a1", "state": "broke",
+             "ended": "2026-12-18T11:00:20", "step": 2, "of": 2, "name": "create the team",
+             "reason": "no Create team button on the page",
+             "message": "Couldn't do step 2, create the team: no Create team button on the page"}
+
+    def now(ran=None):
+        return fp.callouts(task, flowreplay, {"T1": ran} if ran else {})
+
+    check(now() == {}, "no replay yet: nothing called out")
+    fp.save_state(task, "T1", broke)
+    got = now().get("T1")
+    check(got == {"step": 2, "of": 2, "name": "create the team", "reason": "no Create team button on the page",
+                  "message": "Couldn't do step 2, create the team: no Create team button on the page",
+                  "at": "2026-12-18T11:00:20", "test": "Create a team"},
+          "a step it couldn't do is called out: the test, the step and why (%s)" % got)
+    check(json.load(open(fp.callout_path(task, "T1")))["recording"] == "2026-12-18T10:00:00",
+          "kept in a file of its own beside the test's last replay, so it outlives the process, a restart and the "
+          "session")
+    # The person replays it again and stops, or takes over: the last replay changes, the call-out stays.
+    for ending in ("playing", "stopped", "taken_over", "setup"):
+        fp.save_state(task, "T1", dict(broke, run="b-" + ending, state=ending, ended="2026-12-18T11:05:00",
+                                       **({"pid": os.getpid()} if ending == "playing" else {})))
+        check("T1" in now() and fp.load_state(task, "T1")["state"] == ending,
+              "a later replay (%s) leaves the call-out as it is" % ending)
+    check("T1" in now("2026-12-18T11:00:19"), "a test result from before the break doesn't clear it")
+    check(now("2026-12-18T11:30:00") == {}, "a test pass that ran the test since the break clears it (Test again)")
+    newer = dict(rec, recorded="2026-12-18T12:00:00")
+    with open(os.path.join(task, flowreplay.FOLDER, "T1.json"), "w") as f:
+        json.dump(newer, f)
+    check(now() == {}, "a newer recording replaces the one it broke on: not called out")
+    with open(os.path.join(task, flowreplay.FOLDER, "T1.json"), "w") as f:
+        json.dump(rec, f)
+    check("T1" in now(), "(the recording it broke on, back)")
+    os.unlink(os.path.join(task, flowreplay.FOLDER, "T1.json"))
+    check(now() == {}, "a test with no recording now has nothing to call out")
+    with open(os.path.join(task, flowreplay.FOLDER, "T1.json"), "w") as f:
+        json.dump(rec, f)
+    fp.save_state(task, "T1", dict(broke, run="c", state="done", step=2, message="The replay played every step."))
+    check(now() == {} and not os.path.exists(fp.callout_path(task, "T1")),
+          "a later replay that plays every step shows the recording matches again: the call-out goes")
+    fp.save_state(task, "T1", broke)
+    with open(fp.callout_path(task, "T1"), "w") as f:
+        f.write('{"replay": 1, "id": "T1", "step": "two"}')
+    check(now() == {}, "a malformed call-out is none, never fatal")
+    # Kept with the test's last result as it broke (bin/flow passes it): told apart exactly, never by the clock.
+    fp.save_state(task, "T1", broke, ran="2026-12-18T10:00:00")
+    check("T1" in now("2026-12-18T10:00:00") and "T1" in now(),
+          "the same last result as when it broke: it stands")
+    check(now("2026-12-18T11:00:20") == {},
+          "a test pass that ran it since clears it, even one ending in the second the replay broke")
+
+
 # ------------------------------------------------------------------------------------------------ the real player
 
 LOGIN = """<!doctype html><title>Sign in · Acme</title>
@@ -395,7 +458,7 @@ def player_test():
 
 def main():
     try:
-        for t in (fresh_test, setup_test, users_test, state_test, player_test):
+        for t in (fresh_test, setup_test, users_test, state_test, callout_test, player_test):
             t()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)

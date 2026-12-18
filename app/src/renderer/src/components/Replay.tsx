@@ -153,10 +153,7 @@ export function ReplayTab({ task, ask, taken, onTaken, tools }: {
           role="status" data-testid="replay-note">
           <span>{error ?? note!.text}</span>
           {!error && note && (
-            <span className="text-muted">
-              {note.hint}
-              {phase.kind === 'ended' && phase.why === 'setup' && <> <code className="font-mono text-[11px]">flow stack reset</code>, then replay.</>}
-            </span>
+            <span className="text-muted">{note.hint}</span>
           )}
         </div>
       )}

@@ -5329,8 +5329,8 @@ Closing the replay tab ends their hold (`POST …/replay/stop`, `closed`), so Fl
 **How it ends.** Played to the end: the page stays, every step ticked, "Replay finished. Take over to use it."
 Stopped elsewhere: the engine's sentence, then "Take over to use it." A step it couldn't do: "Replay broke at step 2
 of 5", the engine's sentence under it ("Couldn't do step 2, Click Export CSV: no Export CSV button on the page"), the
-step marked, the page left where it broke. A setup that didn't work: "Couldn't set up this test", the reason, and that
-it doesn't mark the test, with the command that starts the app's data afresh. Take over is still there after each
+step marked, the page left where it broke. A setup that didn't work: "Couldn't set up this test", the reason, and "This
+doesn't mark the test. Reset the app's data and try again." (step 4: plain words, no command). Take over is still there after each
 (final, as above): `{take_over: true, scenario}` takes over the tab the ended replay left (its `tab` is kept in the
 test's state), unless Flow is testing. Step 4's call-out on the card reads the same state; the toolbar's words for an
 ending are where it starts.
@@ -5352,7 +5352,7 @@ carries a `run` of its own, which the tab follows.
 
 Decided here: Take over after a replay ended holds the browser as Pause and take over does (the engine's `stop
 --take-over` with the test's id); a refusal is said under the button rather than in an opened tab; the setup hint
-names `flow stack reset` because the app has no button for it yet.
+named `flow stack reset` because the app has no button for it yet (step 4 replaced it with plain words).
 
 Code: `app/src/shared/replay.ts` (what each state says and which control it has), `renderer/src/replay.ts` (the view,
 per card), `components/Replay.tsx` (the button and the tab), BrowserPane (the replay tab, closing it), `main/cdp.ts`
@@ -5360,3 +5360,78 @@ per card), `components/Replay.tsx` (the button and the tab), BrowserPane (the re
 `replay_stop`, `flowplay.last_ended`. Tests: `app/tests/unit/replay.test.ts`, `app/tests/unit/cdp.test.ts` (a pinned
 tab), `app/tests/e2e/replay.spec.mts` (screens: docs/ux/replay-playing, -yours, -finished, -broke), `tests/run.py
 replay_play_test` (take over after the end).
+
+### A replay that broke (0.4.2, step 4 of 4)
+
+A replay that couldn't do a step means the app no longer matches the test's recording: a regression, or a change made
+on purpose. Only the person can tell which, so Flow calls it out and waits on them. It is not a test failure, and
+nothing tries the test again by itself.
+
+**Where it ends.** As before (step 2): the replay ends at that step, the page left as it is, the pane saying which step
+and why. Nothing else in the replay changed.
+
+**Kept until the person acts.** A `broke` ending also writes `replays/broke-<ID>.json` (the call-out: the recording it
+broke on, when, the step, its name, why, and `ran`, the test's last finished run then). It is a file of its own so a
+later replay that is stopped, taken over or can't be set up leaves it, and so it lasts across restarts and sessions:
+every status reads it (`lib/flowplay.py callout`). It stops counting when:
+- a test pass that ran the test has finished since (the test's `scenario_ran` is not the one kept; a call-out without
+  `ran`: one that finished after it broke). The person's Test again is that pass; so is any run of it they start.
+- a newer recording replaces the one it broke on (its `recorded` differs), or the recording is gone.
+- a later replay plays every step (`done` removes the file). Decided here, as recommended: a replay that plays through
+  shows the recording matches the app again, which is what the call-out was about.
+
+**On the card.** The status carries it on the test (`test.scenarios[].replay_broke`, with the test's name) and on its
+evidence in the record. The test's line in All N tests and the test under each behaviour row it proves show "Replay
+broke at step 2", the step and why ("Click Export CSV: no Export CSV button on the page."), a line on what it means
+("The app no longer matches its recording: a regression, or a change made on purpose. Flow doesn't test it again by
+itself."), and Test again (the strong button, the line's own Test again hidden) and Replay beside it. The test's
+result stays its own: a test that passed still says Passed, in its own colour. It joins what needs the person: one
+item in the open list (kind `replay`, on Behaviour, `needs`, holding nothing), a stop `replay_broke` that holds
+nothing (`blocks: false`), so the Next panel says it as a note ("The replay of “<test>” broke at step 2", See where it
+broke, which opens Behaviour at the test) and the Behaviour tab counts it.
+
+**What the test proved.** Until the person acts, the test's proof counts as out of date, so a behaviour proven only by
+it is not proven, as with stale. The order, in `lib/flowrecord.py evidence_state` and `shared/record.ts
+evidenceState` alike: a current check that fails beats everything; then the replay that broke, which beats fresh and
+sits with stale (both read "out of date"); a test that fails and whose replay broke reads as failing, never hidden by
+the call-out. The row's chip says "Replay broke" (not "Out of date", which would say the code changed), and why-not
+says it in the engine's words: "The replay of the test “<test>” broke at step 2: no Export CSV button on the page.",
+after what else holds and before what ran on older code.
+
+**Nothing retries by itself.** Every test pass Flow starts on its own leaves out each test whose replay broke, so
+nothing reruns or re-records it and its call-out stays, whatever the automatic-test settings say:
+- Flow's own test pass (`lib/flowautoprove.py targets`) never picks it, even when the code moved since and the test is
+  out of date anyway.
+- A plain pass Flow starts to add a test for a behaviour nothing tests yet, the run that shows rows working, a pass
+  inside a run after a fix round or new commits (`narrow`), and setting a blocked test up by itself all leave it out
+  too: bin/flow `run_test` takes the call-outs and tells the tester to leave those scenarios out, drops a result for
+  one if the tester ran it anyway, and merges the rest as a rerun of them, so the left-out test's result, recording,
+  video and `scenario_ran` stay as they were. The service marks its own passes (`FLOW_AUTO_TEST`, `FLOW_AUTO_SHOW`).
+- A Flow-started pass left with nothing to run starts nothing ("Nothing to run: … its replay broke").
+- The person's own runs include it: Test again on it, `flow test --only`, and a full `flow test` they start by hand.
+  Each of those, once finished, clears the call-out.
+
+**A setup that didn't work** ("Couldn't set up this test") is said on the replay only: it writes no call-out, and
+neither the test nor its behaviours are marked. Its hint is plain words, "Reset the app's data and try again.": the app
+has no action that resets an app's data, so it names none, and no command, port, host or slot.
+
+**Review cards** carry the call-out on the test and its evidence too, but have no open list (their status is built
+apart), so the Next panel's note is a build card's.
+
+Found by the real check: none of its own; the service's other automatic work (showing a row working with a new case,
+the walkthrough) ran the same with and without a broken replay, and left the broken test alone.
+
+Code: `lib/flowplay.py` (`save_state` writes and removes the call-out; `callout`, `callouts`), bin/flow
+`replay_callouts`, `test_view`, `open_items` (`replay`), `needs_you_view` (`replay_broke`), `replay_ended` (keeps
+`ran`); `lib/flowrecord.py` (`replay_broke`, `evidence_state`, `why_not`, `seen_state`); `lib/flowautoprove.py
+targets`, `AUTO_ENV`; bin/flow `run_test` (`leave`), `cmd_test`, `auto_setup_cmd`; lib/flowapi.py `prove_later`; app
+`shared/replay.ts` (`toReplayBroke`, `brokeWords`), `shared/record.ts` (`replayBroke`, `evidenceState`,
+the chip), `shared/tests.ts`, `shared/open.ts`, `shared/stages.ts` (the note), `components/record/ReplayBroke.tsx`
+(the call-out), Tests.tsx and Evidence.tsx (where it shows), Chips.tsx; demo `main/fixtures-replay.ts` (`over`,
+`FLOW_APP_DEMO_REPLAY_BROKE=<step>` to start with one) and `main/fixtures-open.ts`. Tests: `tests/play_test.py
+callout_test`, `tests/record_test.py replay_broke_unit_test`, `tests/autoprove_test.py replay_broke_test` (no test
+run, no agent, every automatic test on), `tests/run.py replay_broke_test` (the whole path with `flow replay`, `flow
+test --only`, a newer recording, a setup that failed), `tests/run.py replay_broke_auto_test` (Flow's own plain pass
+for an untested behaviour, a tester that runs it anyway, a pass left empty, a pass inside a run, the person's runs),
+`app/tests/unit/replay.test.ts`, `record.test.ts`,
+`stages.test.ts`, `app/tests/e2e/replay-broke.spec.mts` (screens: docs/ux/replay-broke-test, -behaviour).

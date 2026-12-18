@@ -44,6 +44,14 @@ export function demoOpen(s: TaskStatus): OpenView {
   for (const n of s.needs_you ?? []) {
     if (n.code === 'test_needs_you' && !skip)
       for (const id of n.scenarios ?? []) items.push({ kind: 'step', key: id, id, title: s.test?.scenarios?.find((x) => x.id === id)?.name ?? id, tab: 'evidence', source: 'test', needs: true, blocks: [] })
+    // A test whose replay broke: on Behaviour, holding nothing (bin/flow open_items "replay").
+    if (n.code === 'replay_broke')
+      for (const id of n.scenarios ?? []) {
+        const t = s.test?.scenarios?.find((x) => x.id === id)
+        const c = t?.replay_broke as { step?: number; of?: number; reason?: string } | undefined
+        items.push({ kind: 'replay', key: `replay:${id}`, id, title: t?.name ?? id, tab: 'evidence', source: 'replay', needs: true, blocks: [],
+          ...(c?.step ? { step: c.step, of: c.of, reason: c.reason } : {}) })
+      }
     if (n.code === 'decision_conflict')
       for (const it of n.items ?? []) items.push({ kind: 'conflict', key: it.key, title: it.label, tab: 'decisions', source: 'record', needs: true, blocks: [] })
   }

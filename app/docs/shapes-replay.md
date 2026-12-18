@@ -167,6 +167,32 @@ shown.
 `replays/setup-<ID>.json` is the setup agent's answer (`{"ready": true}` or `{"ready": false, "why": "..."}`), and
 `replays/.play-*.json` the player's plan while it starts (readable only by the user, removed once read).
 
+### A replay that broke, called out (replays/broke-<ID>.json; 0.4.2 step 4)
+
+```
+{"replay": 1, "id": "T4", "recording": "2026-12-18T10:00:00", "run": "3f9c0a7d21be", "at": "2026-12-18T11:02:31",
+ "step": 4, "of": 9, "name": "Save the invoice", "reason": "no Save button on the page",
+ "message": "Couldn't do step 4, Save the invoice: no Save button on the page", "ran": "2026-12-18T10:00:05"}
+```
+
+Written by a `broke` ending (`flowplay.save_state`), removed by a `done` one; other endings leave it. `at` is when it
+broke (its `ended`); `ran` the test's last finished run then (the test stage's `scenario_ran[<ID>]`, left out when it
+had none). It counts (`flowplay.callout`) while the recording it broke on is still the test's (`recording` is its
+`recorded`) and no test pass ran the test since: a `scenario_ran` other than `ran` (without `ran`, one later than `at`).
+A file that doesn't hold this shape counts as none.
+
+The status carries what counts, never the file itself:
+- `test.scenarios[].replay_broke`: `{"step", "of", "name", "reason", "message", "at", "test"}` (`test` is the
+  recording's name of the test), on the test whose replay broke; and the same on its evidence in the record
+  (`record.evidence[]` of kind `test`). Its result is unchanged: not a failure.
+- `open.items[]`: `{"kind": "replay", "key": "replay:<ID>", "id": "<ID>", "title": <the test's name>, "tab":
+  "evidence", "source": "replay", "needs": true, "blocks": [], "step", "of", "reason"}`.
+- `needs_you[]`: `{"code": "replay_broke", "blocks": false, "action": "test", "title": "A replay couldn't do a step"
+  (or "Replays couldn't do a step"), "detail": "<ID>, ...", "scenarios": [...], "items": [{"key": "<ID>", "label": <the
+  test's name>}], "label"}`.
+- A behaviour it proves reads not proven (`status` `built`, as with evidence on older code), and its `why_not` says
+  "The replay of the test “<name>” broke at step 4: no Save button on the page." (lib/flowrecord.py).
+
 ### Routes (lib/flowapi.py)
 
 | Route | Answers |

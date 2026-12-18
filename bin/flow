@@ -1102,6 +1102,18 @@ def play_lib():
     return flowplay
 
 
+def replay_callouts(t):
+    """{scenario id: call-out} for the card's tests whose replay couldn't do a step, while each stands (design.md
+    section 41, "A replay that broke"; lib/flowplay.py callout): until a test pass runs the test again, a newer
+    recording replaces the one it broke on, or a replay plays every step. Local files only; never fails the status."""
+    try:
+        ran = (t.state["stages"].get("test") or {}).get("scenario_ran") or {}
+        return play_lib().callouts(t.dir, replay_lib(), ran)
+    except Exception as e:  # noqa: BLE001 - a call-out is worth showing, never worth a broken status
+        print("note: the broken replays were not read: %s" % e, file=sys.stderr)
+        return {}
+
+
 def browser_claim(t, kind):
     """Says this process uses Flow's shared browser now (a test pass, a chat turn): no replay starts while it does
     (lib/flowplay.py claim). Returns what play_lib().release() takes back."""
@@ -11195,6 +11207,9 @@ def step_go(t, key, sid, sc, info, first, words, attached, stream, folder, auto=
 # Flow setting a blocked test up by itself after its pass (lib/flowunblock.py, set_up_later): the line that opens its
 # turn in the test's chat, and what the planning turn is told besides the usual opening.
 AUTO_SETUP_ENV = "FLOW_AUTO_SETUP"
+# In the environment of a test pass the service started by itself to prove what isn't proven (lib/flowapi.py
+# prove_later): it leaves out the tests whose replay broke (run_test).
+AUTO_TEST_ENV = "FLOW_AUTO_TEST"
 AUTO_SETUP_START = "Flow couldn't finish this test in its pass, so it is working out how to set it up by itself…"
 AUTO_PLAN = (
     "Nobody has asked yet: Flow opened this chat by itself, right after its test pass, to set up what the test lacks "
@@ -11320,9 +11335,11 @@ def auto_setup_cmd(t):
         except OSError:
             print("Flow is already setting up this card's blocked tests.")
             return 0
+        # A test whose replay broke waits on the person (design.md section 41): never set up and rerun by itself.
+        broke = set(replay_callouts(t))
         for sid in fu.candidates(waiting_on_you(t), t.dir, "-", your_step):
             rec = fu.read_auto(t.dir, sid)
-            if not rec or rec.get("pass") != key or rec.get("state") != "queued":
+            if not rec or rec.get("pass") != key or rec.get("state") != "queued" or sid in broke:
                 continue
             if not CONFIG.get("auto_setup", True):
                 fu.write_auto(t.dir, sid, state="failed", why="setting tests up by itself was turned off")
@@ -16613,7 +16630,7 @@ def stopped_said_line(t, progress, only=None):
             "rest again." % ", ".join("%s %s" % (i, r) for i, r in results.items()))
 
 
-def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
+def run_test(t, hand_off=False, only=None, anew=False, narrow=False, auto=False, adding=False):
     """The end-to-end pass: Claude sets up the slot and exercises the change once the code has settled. Failing
     scenarios become findings. Without a free slot it is skipped, so a review still gives its code-only results.
     `only` reruns just those scenarios on the current code and merges their results into the report; the others'
@@ -16621,8 +16638,22 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     a pass on this same code stopped partway (`flow test --again`). `narrow`: a pass Flow starts by itself after the
     code changed reruns only the scenarios the changes since the last finished pass could affect, when they can be
     told apart (retest_scope), and keeps the others' results, each marked with the commit it ran on (`kept`,
-    `scenario_code`). The person's own `flow test` and Test everything again run every scenario."""
+    `scenario_code`). The person's own `flow test` and Test everything again run every scenario.
+    A pass Flow starts by itself (`narrow`, or `auto`: the service's own test passes) leaves out every test whose replay
+    broke and waits on the person (design.md section 41): its result, recording, video and call-out stay as they are,
+    and a pass left with nothing to run starts nothing. `adding`: the pass is there to add a scenario for a behaviour
+    nothing tests yet, so it is never empty."""
     st = t.stage("test")
+    leave = set(replay_callouts(t)) if (narrow or auto) else set()
+    if leave and only:
+        only = [i for i in only if i not in leave]
+        if not only:
+            print("Nothing to run: each test asked for waits on you, because its replay broke.")
+            return
+        leave = set()
+    if leave and not adding and all(str(i) in leave for i in test_expected(t, None)):
+        print("Nothing to run: every test waits on you, because its replay broke.")
+        return
     t.write_manifest()
     trust = code_trust(t)
     if not trust["allowed"]:
@@ -16710,7 +16741,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
         and st.get("progress_inputs") == current_inputs(t, "test")
     for folder in (shots, videos):
         # A rerun of some scenarios keeps the others' screenshots and videos.
-        if not same_code and not only and not scoped and folder.exists():
+        if not same_code and not only and not scoped and not leave and folder.exists():
             shutil.rmtree(str(folder))
         folder.mkdir(exist_ok=True)
     if same_code:
@@ -16733,14 +16764,14 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     st["only"] = list(only) if only else None
     # The scenarios this pass has to report, each with its plain name (the plan's, the person's, the last report's).
     try:
-        expected = test_expected(t, only)
+        expected = [i for i in test_expected(t, only) if str(i) not in leave]
     except Exception:  # noqa: BLE001 - its count never fails the pass (a group card has no plan of its own)
         expected = []
     try:
         named = test_expected_named(t, expected)
     except Exception:  # noqa: BLE001 - as above
         named = [(i, None) for i in expected]
-    every = [(i, scope["names"].get(i)) for i in scope["of"]] if scope else []
+    every = [(i, scope["names"].get(i)) for i in scope["of"] if str(i) not in leave] if scope else []
     # Names for scenarios the pass names itself (a review card's): the last report's, so the card never shows a bare id.
     try:
         known = dict(test_expected_named(t, [str(sc.get("id")) for sc in last_json(t.p("test-report.md")).get(
@@ -16810,7 +16841,11 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
                      "test-report.md that holds only them; the other scenarios' results stand. The last report, "
                      "which also describes the scenarios the pass added (X ids): %s" % (", ".join(only),
                                                                                          t.p("test-report.md")))
-    here = sys.stdin.isatty() and sys.stdout.isatty() and CONFIG.get("test_interactive", False)
+    if leave:
+        extra.append("- Leave out these scenarios: %s. Their replays broke and wait on the person's judgement: do not "
+                     "run, set up or record them, and leave them out of test-report.md; their last results stand."
+                     % ", ".join(sorted(leave)))
+    here =sys.stdin.isatty() and sys.stdout.isatty() and CONFIG.get("test_interactive", False)
     # Only a headless pass is read as it streams, so only it records its browser tests (below); a session in this
     # terminal leaves the recordings as they were.
     capture = None
@@ -16872,13 +16907,20 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
             raise FlowError("the test pass stopped before writing test-report.md (see %s). Its progress is kept: run "
                             "`%s` to continue where it stopped" % (log, t.command("test")))
         plan_ids = test_expected(t, only)
-        data, missing, failed = validate_test_report(out, [] if scoped else plan_ids)
+        data, missing, failed = validate_test_report(out, [] if scoped or leave else plan_ids)
         if only:
             data, failed = merge_test_report(t, out, only)
-        elif scoped:
-            rerun = [str(sc.get("id")) for sc in data.get("scenarios") or [] if isinstance(sc, dict) and sc.get("id")]
-            kept = kept_reasons(data, progress, scope["of"], rerun)
-            data, failed = merge_test_report(t, out, rerun, kept=kept, since=scope.get("since"))
+        elif scoped or leave:
+            # What it ran, never a test it was to leave out (a result for one anyway is dropped): the rest of the
+            # report stands, with the left-out tests' results, recordings and videos as they were.
+            rerun = [str(sc.get("id")) for sc in data.get("scenarios") or [] if isinstance(sc, dict) and sc.get("id")
+                     and str(sc.get("id")) not in leave]
+            if scoped:
+                kept = kept_reasons(data, progress, [i for i in scope["of"] if str(i) not in leave], rerun)
+                kept.update({i: "its replay broke, so it waits on you" for i in sorted(leave) if i in scope["of"]})
+                data, failed = merge_test_report(t, out, rerun, kept=kept, since=scope.get("since"))
+            else:
+                data, failed = merge_test_report(t, out, rerun)
             have = {str(sc.get("id")) for sc in data.get("scenarios") or [] if isinstance(sc, dict)}
             missing = [i for i in plan_ids if str(i) not in have]
         if missing:
@@ -16892,26 +16934,30 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     t._diff_hash = None
     ran = [str(sc.get("id")) for sc in data.get("scenarios") or [] if isinstance(sc, dict)]
     # What ran in this pass: `only` on a rerun, what the pass chose on a scoped one, else every scenario.
-    redone = list(only) if only else rerun if scoped else ran
+    # A pass that left out tests whose replay broke is a rerun of the rest.
+    partial = bool(only or scoped or leave)
+    redone = list(only) if only else rerun if scoped or leave else ran
     if capture is not None:
-        keep_test_replays(t, data, redone, token, everything=not only and not scoped, slot=slot)
-    diffs = dict(st.get("scenario_diffs") or {}) if only or scoped else {}
+        keep_test_replays(t, data, redone, token, everything=not partial, slot=slot)
+    diffs = dict(st.get("scenario_diffs") or {}) if partial else {}
     diffs.update({i: t.diff_hash() for i in redone})
     st["scenario_ran"] = dict(st.get("scenario_ran") or {}, **{i: now() for i in redone})
     # The commit each scenario's result is from, and why a kept one was not run again (status `kept`).
-    codes = dict(st.get("scenario_code") or {}) if only or scoped else {}
+    codes = dict(st.get("scenario_code") or {}) if partial else {}
     codes.update({i: code_now for i in redone} if code_now else {})
     st["scenario_code"], st["code"] = codes, code_now
-    st["kept"] = kept if scoped else {i: w for i, w in (st.get("kept") or {}).items() if only and i not in only}
-    st["tested"] = tested_counts(data, redone if only or scoped else None)
+    st["kept"] = kept if scoped else {i: w for i, w in (st.get("kept") or {}).items()
+                                      if (only or leave) and i not in redone}
+    st["tested"] = tested_counts(data, redone if partial else None)
     if scoped:
         st["tested"]["kept"] = len(kept)
     # The pass is current only when every scenario in the report ran on this code, or it chose which to run again: the
-    # kept ones are the ones the changes since their pass do not reach (each still says it ran on older code).
-    current = scoped or all(diffs.get(i) == t.diff_hash() for i in ran)
+    # kept ones are the ones the changes since their pass do not reach (each still says it ran on older code). A test
+    # left out because its replay broke waits on the person, not on another pass.
+    current = scoped or all(diffs.get(i) == t.diff_hash() for i in ran if i not in leave)
     st.update({"status": "done", "failed": failed, "inputs": current_inputs(t, "test") if current else st.get("inputs"),
                "finished": now(), "error": None, "scenario_diffs": diffs})
-    if not only and not scoped:
+    if not partial:
         # The last pass of every scenario, and the code it ran on: the app says when the code changed since.
         st["full"] = {"at": st["finished"], "diff": t.diff_hash()}
     if suites:
@@ -17286,7 +17332,13 @@ def replay_ended(t, sid, name, state, ending, folder, endpoint, tab, pid=None):
     kept = {k: v for k, v in dict(state, state=why, ended=now(), step=step, message=message, tab=tab,
                                   **{k: ending[k] for k in ("name", "reason") if ending.get(k)}).items()
             if k not in ("pid", "step_name") and v is not None}
-    fp.save_state(t.dir, sid, kept)
+    # A step it couldn't do is called out on the test until the person acts (flowplay.callout): a test pass that runs
+    # it after this one is told by its last result's time, kept with the call-out. Nothing starts here.
+    try:
+        ran = (json.loads((t.dir / "state.json").read_text())["stages"]["test"].get("scenario_ran") or {}).get(sid)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        ran = None
+    fp.save_state(t.dir, sid, kept, ran=ran)
     emit(t, "replay", scenario=sid, name=name, state="ended", why=why, step=step, of=of, message=message,
          **{k: ending[k] for k in ("reason",) if ending.get(k)}, **({"step_name": ending["name"]}
                                                                     if ending.get("name") else {}))
@@ -19806,7 +19858,9 @@ def print_findings(title, found):
 # choice restating a finding), an early finding (the reviews still run: listed apart in `early`, counted nowhere), and
 # a candidate not checked yet. Once the person chose Open the PR now (pr_now), nothing it passed over blocks or needs
 # them: findings are to look at, fixes and steps hold nothing.
-OPEN_KINDS = ("finding", "fix", "question", "plan_finding", "revise", "step", "choice", "conflict")
+# `replay`: a replay of a test couldn't do a step (design.md section 41, "A replay that broke"): the person looks at
+# where it broke and chooses; nothing retries it by itself. It needs them, on Behaviour, and holds no gate.
+OPEN_KINDS = ("finding", "fix", "question", "plan_finding", "revise", "step", "choice", "conflict", "replay")
 OPEN_TABS = ("decisions", "evidence")
 OPEN_GATES = ("approve", "finish", "pr")
 # What a finding's or a fix's item holds up: finishing (final checks) and opening the PR.
@@ -19902,6 +19956,12 @@ def open_items(t, src=None, kinds=OPEN_KINDS):
             first = g["scenarios"][0]
             items.append(open_item("step", first, names.get(first), "evidence", "test", id=first,
                                    scenarios=g["scenarios"] if len(g["scenarios"]) > 1 else None))
+    if "replay" in want:
+        # A replay that couldn't do a step: called out until the person acts (Test again, a newer recording, a replay
+        # that plays every step). Never a gate: a warning, not a blocker.
+        for sid, c in sorted(replay_callouts(t).items()):
+            items.append(open_item("replay", "replay:%s" % sid, c.get("test"), "evidence", "replay", id=sid,
+                                   step=c["step"], of=c["of"], reason=c["reason"]))
     return {"items": items, "counts": open_counts(items), "early": early_keys, "skipped": skip}
 
 
@@ -20691,6 +20751,9 @@ def cmd_test(t, args):
         print("note: the worktree holds your uncommitted edits from `flow discuss` (%s), so the app runs them with the "
               "PR's code; the report says which results they could change." % review_edits_names(t))
     only = test_only(t, args.only) if getattr(args, "only", None) else None
+    # A pass the service started by itself (proving what isn't proven, showing rows working) leaves out the tests whose
+    # replay broke (run_test); the person's own `flow test`, Test again and Show it working include them.
+    auto = bool(os.environ.get(AUTO_TEST_ENV) or os.environ.get("FLOW_AUTO_SHOW"))
     if getattr(args, "show", None):
         # Show these behaviours working: their scenarios in the app, drafting the ones they lack (the rows' "Testing…"
         # reads `show` while the command holds the card). With --only too (the app's queue runs what waited as one
@@ -20698,7 +20761,7 @@ def cmd_test(t, args):
         try:
             picked = list(dict.fromkeys(show_scenarios(t, args.show) + (only or [])))
             if picked:
-                run_test(t, hand_off=True, only=picked)
+                run_test(t, hand_off=True, only=picked, auto=auto)
             else:
                 # Every row is shown by a test that already ran on this code, read in its file, or not about the app.
                 print("Nothing to run: each of %s is shown already or needs no test in the app." % args.show)
@@ -20707,7 +20770,7 @@ def cmd_test(t, args):
             t.stage("test").pop("show", None)
             t.save()
     elif only:
-        run_test(t, hand_off=True, only=only)
+        run_test(t, hand_off=True, only=only, auto=auto)
     elif waiting_on_you(t) and not args.again:
         print("The last pass is current and waiting on you; picking up those scenarios. `flow test --again` reruns it all.")
         hand_off_test(t)
@@ -20715,7 +20778,8 @@ def cmd_test(t, args):
     else:
         # --again (the app's Test everything again) is a fresh pass: every scenario runs on the code as it is, even
         # where a pass on this same code stopped partway.
-        run_test(t, hand_off=True, anew=bool(args.again))
+        # Flow's own plain pass is there to add a scenario for a behaviour nothing tests yet (lib/flowautoprove.py).
+        run_test(t, hand_off=True, anew=bool(args.again), auto=auto, adding=auto)
     failures = test_findings(t)
     for f in failures:
         print("  %-8s %s" % (f["id"], f["title"]))
@@ -21225,6 +21289,9 @@ def test_view(t):
     ctx = rests_ctx(t)
     accepted = accepted_failures(t) if any(isinstance(sc, dict) and sc.get("result") == "fail"
                                            for sc in scenarios) else {}
+    # A replay of the test that couldn't do a step, until the person acts (design.md section 41): its proof counts as
+    # out of date meanwhile (lib/flowrecord.py), and it is on the card's open list (open_items).
+    broke = replay_callouts(t) if scenarios else {}
     for sc in scenarios:
         # A case the person took off the card leaves the list, though the report keeps its last result.
         if isinstance(sc, dict) and fs.SCENARIO_ID.match(str(sc.get("id"))) and str(sc.get("id")) not in added:
@@ -21268,6 +21335,8 @@ def test_view(t):
             # The person accepted this failure (a discuss point on its failing-test finding: drop or note): it reads
             # "Failed · you accepted it", and Run the failed ones and the added-case stop leave it out.
             item["accepted"] = accepted[str(sc.get("id"))]
+        if str(sc.get("id")) in broke:
+            item["replay_broke"] = broke[str(sc.get("id"))]
         out.append(item)
     return {"status": shown_status(t, "test") if t.state["stages"].get("test") else "pending",
             "skipped": st.get("skipped"), "skipped_code": st.get("skipped_code") if st.get("skipped") else None,
@@ -21544,6 +21613,14 @@ def needs_you_view(t, plan, run, findings, blocking, opened=None):
                       "detail": ", ".join(s for i in waiting for s in i.get("scenarios") or [i["id"]]),
                       "scenarios": [s for i in waiting for s in i.get("scenarios") or [i["id"]]], "action": "test",
                       "items": [stop_item(i["id"], i["title"], "A test that needs your step") for i in waiting]})
+    broke = of("replay")
+    if broke:
+        # A replay that couldn't do a step (design.md section 41): the recording no longer matches the app, which may be
+        # a regression or a change made on purpose. The person judges; Test again is theirs to start. Holds nothing.
+        stops.append({"code": "replay_broke", "blocks": False, "action": "test",
+                      "title": "A replay couldn't do a step" if len(broke) == 1 else "Replays couldn't do a step",
+                      "detail": ", ".join(i["id"] for i in broke), "scenarios": [i["id"] for i in broke],
+                      "items": [stop_item(i["id"], i["title"], "A test whose replay broke") for i in broke]})
     if no_stack_now(t) and not stop_dismissed(t, "no_stack"):
         stops.append(no_stack_stop(t))
     if app_not_started_now(t):
@@ -26242,7 +26319,8 @@ class CardRepair(Repair):
             t.slot = {"number": view["number"]}
         env = dict(t.env(), FLOW_WORKTREE=str(CONFIG_DIR), FLOW_TASK_DIR=str(self.dir), FLOW_LINKED_WORKTREES="",
                    FLOW_REPAIR_SLOT=os.pathsep.join(self.slot_worktrees()), CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="0")
-        for k in ("FLOW_TEST_PASS", "FLOW_TEST_CONTAINERS", "FLOW_STACK_SETUP", "FLOW_UNBLOCK", "FLOW_AUTO_SHOW"):
+        for k in ("FLOW_TEST_PASS", "FLOW_TEST_CONTAINERS", "FLOW_STACK_SETUP", "FLOW_UNBLOCK", "FLOW_AUTO_SHOW",
+                  AUTO_TEST_ENV):
             env.pop(k, None)
         return env
 

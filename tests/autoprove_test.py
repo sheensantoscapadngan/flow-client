@@ -367,6 +367,49 @@ def replay_hold_test():
         wait_gone(d)
 
 
+BROKE = {"step": 2, "of": 5, "name": "Click Export CSV", "reason": "no Export CSV button on the page",
+         "message": "Couldn't do step 2, Click Export CSV: no Export CSV button on the page", "at": "2026-12-01T11:00:00"}
+
+
+def replay_broke_test():
+    print("== a broken replay starts nothing by itself: no test run, no agent, with every automatic test on")
+    import flowautoshow
+    d, wt = task("PROVE-11")
+    # A2 is proven only by T2, whose replay broke: it reads as not proven (the record's evidence_state), and waits on the
+    # person. Once with T2 on the code as it is, once with the code moved on since it ran too.
+    broke = dict(status(d.name), record={"behaviours": [behaviour("A2", ["test:T2"])],
+                                         "evidence": [dict(ev("T2"), replay_broke=BROKE)]})
+    stale = dict(status(d.name), record={"behaviours": [behaviour("A2", ["test:T2"])],
+                                         "evidence": [dict(ev("T2", fresh=False), replay_broke=BROKE)]})
+    check(flowautoprove.targets(broke) == ([], [], False) and flowautoprove.targets(stale) == ([], [], False),
+          "neither is something Flow tests again by itself (%s, %s)" % (flowautoprove.targets(broke),
+                                                                       flowautoprove.targets(stale)))
+    check(flowautoshow.targets(broke) == [] and flowautoshow.targets(stale) == [],
+          "nor something Flow shows working by itself")
+    try:
+        os.environ["FLOW_DOC_SETTLE_SECONDS"] = "0"
+        check(API.settings().get("auto_show", True) is not False, "(showing rows by itself is on)")
+        for s, how in ((broke, "on the code as it is"), (stale, "and the code changed since it ran")):
+            API._cache.clear()
+            v = API.prove_later(d.name, d, s)
+            w = API.show_later(d.name, d, s)
+            check((v is None or v["state"] in ("idle", "tried")) and (w is None or w["state"] == "idle")
+                  and not ran(d.name) and not API.lock_holders(d),
+                  "its replay broke %s: Flow's own test pass doesn't start, nor does showing it working (%s, %s)"
+                  % (how, v and v["state"], w and w["state"]))
+        # The same card with the call-out gone (the person ran Test again, and the code changed since): Flow does test
+        # it by itself again, as any out-of-date test.
+        API._cache.clear()
+        cleared = dict(stale, record={"behaviours": [behaviour("A2", ["test:T2"])], "evidence": [ev("T2", fresh=False)]})
+        v = API.prove_later(d.name, d, cleared)
+        check(v["state"] == "testing" and ran(d.name, 1) == ["test --only T2"],
+              "once the person acted, an out-of-date test is Flow's to test again as before (%s)" % ran(d.name))
+        wait_gone(d)
+    finally:
+        os.environ.pop("FLOW_DOC_SETTLE_SECONDS", None)
+        wait_gone(d)
+
+
 def api_self_test():
     print("== flow home does a step Flow can do itself, once")
     d, wt = task("PROVE-3")
@@ -636,6 +679,7 @@ try:
     decide_test()
     api_test()
     replay_hold_test()
+    replay_broke_test()
     api_self_test()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

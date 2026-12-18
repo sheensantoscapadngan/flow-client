@@ -246,6 +246,22 @@ describe('the Next panel', () => {
     expect(v.notes[0]).toMatchObject({ text: "A merge from the base branch isn't checked yet", act: { kind: 'action', action: 'merge-check' } })
   })
 
+  it('a replay that broke is a note that opens the test where it broke, and holds nothing (design.md section 41)', () => {
+    const stop = { code: 'replay_broke', title: "A replay couldn't do a step", action: 'test', blocks: false, detail: 'T1', scenarios: ['T1'],
+      items: [{ key: 'T1', label: 'An admin exports the members' }] }
+    const open = { items: [{ kind: 'replay', key: 'replay:T1', id: 'T1', title: 'An admin exports the members', tab: 'evidence', source: 'replay', needs: true, blocks: [], step: 2, of: 5, reason: 'no Export button' }],
+      counts: { tabs: { evidence: 1 }, needs: 1, look: 0, kinds: { replay: { needs: 1, look: 0 } }, blocks: {} }, early: [], skipped: false, choices_listed: false }
+    const s = { ...status('6-ready-to-test'), needs_you: [stop], open } as TaskStatus
+    const v = nextView(s)
+    expect(buildStage(s)).toBe('discussion')
+    expect(v.state).not.toBe('needs_you')
+    expect(v.notes[0]).toMatchObject({ text: 'The replay of “An admin exports the members” broke at step 2', needs: true,
+      act: { kind: 'tab', label: 'See where it broke', tab: 'behaviour', focus: 'test:T1' } })
+    // Two: counted, never named by id.
+    const two = { ...s, needs_you: [{ ...stop, scenarios: ['T1', 'T2'], items: [...stop.items, { key: 'T2', label: 'An export that fails says so' }] }] } as TaskStatus
+    expect(nextView(two).notes[0].text).toBe('2 replays broke')
+  })
+
   it('a hand edit of the plan after the build is a note with Make the code match and Undo my edit, and the card stays in its stage', () => {
     // After the build nobody changes the plan (design.md section 25): no Approve the change; the decision is the approval.
     const stop = { code: 'plan_changed', title: 'You edited the plan after the build', action: 'change-match', blocks: false, action_label: 'Make the code match', scope_changed: true }

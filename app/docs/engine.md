@@ -55,7 +55,9 @@ flow replay [task] <ID> -> one browser test played again in Flow's browser from 
            section 41): its setup (requests, else the replay-setup agent) -> lead-in -> start page -> steps, a
            second apart, by lib/flowplay.js under Node (npx, the pinned Playwright MCP's Playwright) -> `replay`
            events, replays/<ID>.json; --stop [--take-over] ends it at once, the page left as it is;
-           [<ID>] --stop --take-over after it ended takes over the page it left
+           [<ID>] --stop --take-over after it ended takes over the page it left; a step it couldn't do is
+           called out on the test until a test pass of it, a newer recording or a full replay
+           (replays/broke-<ID>.json); nothing reruns it by itself
 ```
 
 `flow status` prints every stage and the next step (`next_action(t)` returns `(action, why)`, the single

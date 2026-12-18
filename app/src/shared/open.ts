@@ -2,14 +2,15 @@
 // The engine builds it once per status read (bin/flow open_items, status `open`): the serious findings still to
 // decide and the rest to look at, the fixes decided and not made, the plan's open questions, the plan review's
 // findings still to answer, the walkthrough's choices still to answer, the decision conflicts and the tests waiting on
-// the person's step. Every place that counts reads it here (the tab counts, the Reviews label, the Next panel's notes
+// the person's step and the tests whose replay broke. Every place that counts reads it here (the tab counts, the Reviews label, the Next panel's notes
 // and stops), so none says a number another does not. The app keeps its display grouping (which section lists an
 // item, in which order) but counts nothing itself; an older engine without `open` keeps the app's own counts.
 import type { TaskStatus } from './types'
 
 /** `revise`: every plan review finding answered and the plan not revised with the answers yet: Flow's to do (needs
- * nothing of the person), holding approving, which starts it. */
-export type OpenKind = 'finding' | 'fix' | 'question' | 'plan_finding' | 'revise' | 'step' | 'choice' | 'conflict'
+ * nothing of the person), holding approving, which starts it. `replay`: a test whose replay couldn't do a step, called
+ * out until the person acts (design.md section 41): it needs them on Behaviour and holds nothing. */
+export type OpenKind = 'finding' | 'fix' | 'question' | 'plan_finding' | 'revise' | 'step' | 'choice' | 'conflict' | 'replay'
 export type OpenGate = 'approve' | 'finish' | 'pr'
 
 export interface OpenItem {
@@ -34,6 +35,10 @@ export interface OpenItem {
   point?: string
   /** A `revise` item's pass: due (or failed or stopped: Try again) or running. */
   status?: 'due' | 'running'
+  /** A `replay` item: the step it broke at, of how many, and why. */
+  step?: number
+  of?: number
+  reason?: string
 }
 
 export interface OpenCounts {
