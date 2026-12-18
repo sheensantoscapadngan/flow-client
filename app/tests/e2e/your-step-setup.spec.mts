@@ -1,7 +1,7 @@
 // Let Flow set it up (design.md section 19, shared/unblock.ts) on demo data (FLOW_APP_DEMO_STEP, fixtures-step.ts):
 // a test Flow couldn't finish has a chat of its own. The click opens it beside the card with Flow's plan (what is
 // missing, what it would add or run for this change only, what it needs); the person can talk it through, and Go ahead
-// has Flow set it up and test it again by itself, each step a line in the chat, the result on Behaviour. No word names
+// has Flow set it up and test it again, each step a line in the chat, the result on Behaviour. No word names
 // the AI underneath. Views go to docs/ux/your-step-setup-*.png, light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -69,7 +69,8 @@ test('Let Flow set it up opens the test’s own chat with Flow’s plan, to talk
   await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
   await expect(page.getByTestId('head-row')).toBeVisible()
   await page.getByTestId('tab-behaviour').click()
-  // Flow first does the step it can by itself (T2, a slot reset) as soon as the card is seen; that run ends first.
+  // T2 waits on a slot reset Flow can do: Let Flow do it runs it again (never unasked); that run ends first.
+  await item('T2').getByTestId('your-step-unblock').click()
   await openTests()
   await expect(row('T2')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
   await closeTests()

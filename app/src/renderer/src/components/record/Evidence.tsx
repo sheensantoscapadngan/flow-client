@@ -3,7 +3,7 @@
 // (Prove it or Test again, Show it working, the line to Your step), its proof one line each (only failing or
 // needs-you proof open; a test's line opens to its full run), shown in full under the first behaviour it proves and
 // named on later rows ("Also shown by", 2026-12-14), the proof of its facets, the code for a row found only in the
-// code (CodeProof.tsx; Flow shows such rows working by itself once the code settles, ShowIt.tsx), its screen's words,
+// code (CodeProof.tsx; Show it working shows such rows working in the app, ShowIt.tsx), its screen's words,
 // states and waits, and Your step for a test of it Flow couldn't finish, opened. A failing test says, in plain words,
 // what should have happened, what did and why, with the finding that covers it; the raw lines are under Details.
 // The tab's header line (ProofHeader) holds Test everything again, Add what you saw (your own observation, with a
@@ -61,9 +61,9 @@ import { BehaviourTitle } from '../behaviour/RowTitle'
 import { labelLine } from '../../../../shared/rowlabel'
 import { Exchanges } from '../Exchange'
 import { useReadMarks, useReadRow } from './ReadMark'
-import { autoProveOf, autoSoonTitle, proofRun, rowRun, rowSlot, runLine } from '../../../../shared/autoprove'
+import { proofRun, rowRun, rowSlot, runLine } from '../../../../shared/autoprove'
 import { drafts, keptLine, staleLine, testRows, testsLine, type TestRow } from '../../../../shared/tests'
-import { capturing, gathers, offersShow, PROOF_LABEL, proofKind, saysCodeCheck, type ProofKind } from '../../../../shared/showit'
+import { gathers, offersShow, PROOF_LABEL, proofKind, saysCodeCheck, type ProofKind } from '../../../../shared/showit'
 import { alsoShownBy, failWords, findingFor, shownByName, watchable } from '../../../../shared/proofrow'
 import type { Finding, TaskStatus } from '../../../../shared/types'
 import type { YourStep } from '../../../../shared/step'
@@ -147,17 +147,15 @@ const STATE_MARK: Record<ProofKind, { icon: ReactNode; className: string }> = {
 }
 
 /** A screen's part's state, beside its line inside the screen's row. */
-function StateMark({ state, items, untested, soon, yours }: { state: EvidenceState; items: RecEvidence[]; untested?: boolean; soon?: boolean; yours?: boolean }) {
+function StateMark({ state, items, untested, yours }: { state: EvidenceState; items: RecEvidence[]; untested?: boolean; yours?: boolean }) {
   const kind = proofKind(state, items)
   const s = STATE_MARK[kind]
-  // Flow tests it by itself: nothing is asked of the person, so the chip is quiet and says so only in its tooltip.
-  const quiet = soon && (state === 'stale' || state === 'unproven') ? state : null
   // Not proven, and the person's to try (Your step): the chip says so, not only that nothing proves it.
-  const mine = yours && !quiet && (state === 'stale' || state === 'unproven')
+  const mine = yours && (state === 'stale' || state === 'unproven')
   return (
-    <span className={cn('inline-flex h-5 flex-none items-center gap-1 rounded-full bg-surface-2 px-2 text-[11px] font-medium [&_svg]:size-3', quiet ? 'text-muted [&_svg]:text-faint' : mine ? 'bg-needs-soft text-needs' : s.className)}
-      title={quiet ? autoSoonTitle(quiet) : kind === 'shown' || kind === 'tested' ? `By ${provenBy(items)}` : undefined}
-      data-testid="evidence-state" data-state={state} data-proof={kind} data-auto={quiet ? 'soon' : undefined} data-yours={mine ? '' : undefined}>
+    <span className={cn('inline-flex h-5 flex-none items-center gap-1 rounded-full bg-surface-2 px-2 text-[11px] font-medium [&_svg]:size-3', mine ? 'bg-needs-soft text-needs' : s.className)}
+      title={kind === 'shown' || kind === 'tested' ? `By ${provenBy(items)}` : undefined}
+      data-testid="evidence-state" data-state={state} data-proof={kind} data-yours={mine ? '' : undefined}>
       {/* No way to run it: what has no proof was not tested, which is not failing to prove it. */}
       {mine ? <><Hand aria-hidden />Needs you</> : <>{s.icon}{kind === 'unproven' && untested ? 'Not tested by Flow' : PROOF_LABEL[kind]}</>}
     </span>
@@ -198,9 +196,8 @@ export interface ProofModel {
   orphans: ReturnType<typeof facetEvidence>
   scenariosOf: Map<string, string[]>
   rowsByTest: TestRow[]
-  auto: ReturnType<typeof autoProveOf> | null
   run: ReturnType<typeof proofRun>
-  /** The run nobody clicked a row for (a whole pass, Flow's own), in one line for the header; null when none. */
+  /** The run nobody clicked a row for (a whole pass, a run from elsewhere), in one line for the header; null when none. */
   line: string | null
   show: ShowIt
   proofOf: Map<string, ProofKind>
@@ -275,7 +272,6 @@ export function ProofProvider({ task, setup, children }: { task: string; setup: 
   })
   const [zoom, setZoom] = useState<Zoomed | null>(null)
   const [code, setCode] = useState<CodeRef | null>(null)
-  const auto = autoProveOf(change.s)
   const testView = tests?.test ?? change.s.test
   const rowsByTest = useMemo(() => testRows(testView), [testView])
   const scenariosOf = useMemo(() => new Map(every.map((x) => [x.b.id, scenariosFor(record, x.b)])), [every, record])
@@ -286,7 +282,7 @@ export function ProofProvider({ task, setup, children }: { task: string; setup: 
   const built = setup.built ?? true
   const gatherIds = built ? every.filter((x) => gathers(kind, proofOf.get(x.b.id)!)).map((x) => x.b.id) : []
   const show = useShowIt(task, change.s, showScenarios)
-  const run = show.run ? null : proofRun(testView?.running, proving, auto, change.s.working)
+  const run = show.run ? null : proofRun(testView?.running, proving, change.s.working)
   const line = runLine(run, every.map((x) => ({ id: x.b.id, scenarios: scenariosOf.get(x.b.id) ?? [] })))
   const checksOf = useScenarioChecks(change.s)
   const pub = usePublished(task)
@@ -344,7 +340,7 @@ export function ProofProvider({ task, setup, children }: { task: string; setup: 
   const groups = useMemo(() => new Map(all.map((g) => [g.b.id, g])), [all])
   const runRows = useMemo(() => new Map(rowsByTest.map((r) => [r.id, r])), [rowsByTest])
   const model: ProofModel = {
-    task, setup, record, kind, groups, home, facetProof, checks, alsoTested, untied, orphans, scenariosOf, rowsByTest, auto, run, line, show,
+    task, setup, record, kind, groups, home, facetProof, checks, alsoTested, untied, orphans, scenariosOf, rowsByTest, run, line, show,
     proofOf, gatherIds, staleProof, zoom: setZoom, openCode: setCode, steps, stepsOf, looseSteps,
     testsFold: { ...fold, set: (open, at = null) => setFold({ open, at }) }, testView, label, askTest,
     asking: (id) => asking.asking === askKey(task, `test:${id}`)
@@ -412,7 +408,7 @@ export function ProofHeader({ actions, className }: { actions?: ReactNode; class
           with its log. A review without Flow's summary has them under the author's words (behaviour/Behaviour.tsx
           AuthorSays). */}
       {(p.kind === 'build' || hasWalkthrough(setup.change.s) === true) && <CiChecks d={toPrDetails(setup.change.s.pr)} />}
-      {/* A run nobody clicked a row for (a whole pass, Flow's own): one line here, never a spinner on every row. It
+      {/* A run nobody clicked a row for (a whole pass, a run from elsewhere): one line here, never a spinner on every row. It
           opens "All N tests Flow ran", where each test says how far it got. */}
       {p.line && (
         <button type="button" role="status" onClick={() => (p.testsFold.set(true), scrollToFold())}
@@ -463,7 +459,7 @@ function ProofRow({ g, mode }: { g: EvidenceGroup; mode: 'row' | 'part' }) {
   const busy = Boolean(p.run) || Boolean(p.show.run)
   const facetProof = nested ? [] : p.facetProof.filter((f) => f.owner === g.b.id)
   const show = setup.built !== false && offersShow(p.kind, p.proofOf.get(g.b.id) ?? proofKind(g.state, g.items)) ? p.show : null
-  const slot = rowSlot({ id: g.b.id, state: g.state, scenarios, tests: p.rowsByTest, rerun: Boolean(plan.tests.length || !plan.stays.length), auto: p.auto })
+  const slot = rowSlot({ state: g.state, scenarios, tests: p.rowsByTest, rerun: Boolean(plan.tests.length || !plan.stays.length) })
   const mine = nested ? { steps: [], groups: [] } : p.stepsOf(g.b)
   const [starting, setStarting] = useState(false)
   const own = g.items.filter((e) => home.get(e.id) === g.b.id && e.kind !== 'codex')
@@ -489,19 +485,17 @@ function ProofRow({ g, mode }: { g: EvidenceGroup; mode: 'row' | 'part' }) {
   const quiet = 'inline-flex h-7 flex-none items-center gap-1.5 text-[12px] text-muted'
   const link = 'cursor-pointer font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:underline disabled:cursor-default disabled:text-faint disabled:no-underline'
   const retry = onProve && <button type="button" className={link} disabled={starting} title={waitWhy} onClick={start} data-testid="prove-retry">{starting ? 'Starting…' : 'Try again'}</button>
-  // The status and button slot: the spinner only where Prove it was clicked; the rows the same test proves say it
-  // quietly; where Flow could not prove it, the row says why instead of a button. Where Flow will prove it by itself,
-  // the row offers nothing and says so quietly (design.md section 30).
-  const selfTested = run === 'auto' || (!run && slot?.kind === 'auto')
+  // The status and button slot: the spinner only where Test again was clicked; the rows the same test proves say it
+  // quietly; where Flow could not prove it, the row says why instead of a button. Out of date offers Test again: Flow
+  // never tests it again by itself (design.md section 18).
   const prove = run === 'clicked'
     ? <span role="status" className={quiet} data-testid="proving"><Loader2 className="size-3.5 animate-spin" aria-hidden />Testing it again…</span>
-    : run === 'auto' ? <span role="status" className={quiet} data-testid="proving-auto"><Loader2 className="size-3.5 animate-spin" aria-hidden />Testing…</span>
     : run === 'also' ? <span className={cn(quiet, 'text-faint')} data-testid="also-rechecked" title="The test that shows this is part of the run going on">Also rechecked by this run</span>
     : queued && retest ? <Queued onCancel={() => void retest.cancel(scenarios)} />
     : slot?.kind === 'prove' && onProve
       ? <Button variant="outline" size="sm" loading={starting} title={waitWhy}
           onClick={start} data-testid="prove-it">{plan.stays.length || g.items.some((e) => e.kind === 'scenario') ? 'Test again' : 'Prove it'}</Button>
-    : slot?.kind === 'retry' || slot?.kind === 'try-it' ? retry
+    : slot?.kind === 'try-it' ? retry
     : retest && scenarios.length && !show && (g.state !== 'proven' || scenarios.some((id) => !ownTests.has(id)))
       ? <RetestLink retest={retest} ids={scenarios} strong={g.state === 'fails'} quietWhileTesting />
     : null
@@ -520,7 +514,7 @@ function ProofRow({ g, mode }: { g: EvidenceGroup; mode: 'row' | 'part' }) {
     ? <button type="button" onClick={(ev) => toStep(ev.currentTarget)} className={cn(link, 'text-left text-needs')} data-testid={slot.kind === 'try-it' ? 'prove-try-it' : 'prove-needs-you'}>{slot.text}</button>
     : show?.failed?.row === g.b.id ? <WhyLine why={show.failed.why} task={task} />
     : null
-  const showing = show?.run?.behaviours.includes(g.b.id) || show?.queued.includes(g.b.id) || capturing(show?.auto ?? null, g.b.id)
+  const showing = show?.run?.behaviours.includes(g.b.id) || show?.queued.includes(g.b.id)
   const showSlot = show && <ShowItSlot id={g.b.id} fails={g.state === 'fails'} show={show} />
   const checked = g.items.filter((e) => e.kind === 'codex' || (home.get(e.id) !== g.b.id && !watchable(e)))
   const kinds = [...new Set(checked.map((e) => e.kind))].filter((k) => k !== 'codex' || saysCodeCheck(g.state, g.items))
@@ -554,7 +548,7 @@ function ProofRow({ g, mode }: { g: EvidenceGroup; mode: 'row' | 'part' }) {
   const proofList = (own.length + also.length + facetProof.length > 0 || codeOnly) && (
     <div className={cn('divide-y divide-border', nested ? 'mr-4 mb-2 ml-[30px] rounded-md border border-border' : 'rounded-md border border-border bg-surface')} data-testid="row-proof-list">
       {codeOnly && <CodeProof task={task} b={g.b} record={record} onOpen={p.openCode} onZoom={(src, items) => p.zoom({ ...(items.find((m) => m.src === src) ?? { src }), items })} />}
-      {own.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={p.zoom} soon={selfTested} line />)}
+      {own.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={p.zoom} line />)}
       {also.length > 0 && <AlsoShownBy task={task} items={also} onZoom={p.zoom} />}
       {facetProof.map((f) => (
         <div key={f.facet.id} data-testid="evidence-facet-proof" data-entity={f.facet.id}>
@@ -585,7 +579,7 @@ function ProofRow({ g, mode }: { g: EvidenceGroup; mode: 'row' | 'part' }) {
           </div>
           <div className="flex flex-none flex-wrap items-center gap-2" data-testid="evidence-status">
             {actions}
-            {honest && <StateMark state={g.state} items={g.items} untested={setup.untested} soon={selfTested} yours={yours} />}
+            {honest && <StateMark state={g.state} items={g.items} untested={setup.untested} yours={yours} />}
           </div>
         </div>
         {proofList}
@@ -617,9 +611,9 @@ function ProofRow({ g, mode }: { g: EvidenceGroup; mode: 'row' | 'part' }) {
           </button>
         </div>
         <div className="col-start-2 row-span-2 row-start-1 flex max-w-full min-w-0 flex-wrap items-start gap-2 empty:hidden narrow:col-start-1 narrow:row-span-1 narrow:row-start-2 narrow:items-center narrow:pl-[18px]" data-testid="evidence-status">
-          {/* Folded, a part says only what goes on with it (Testing…, Up next, Flow is capturing this); opened, what it offers. */}
+          {/* Folded, a part says only what goes on with it (Testing…, Up next); opened, what it offers. */}
           {folded ? (showing ? showSlot : null) : actions}
-          <StateMark state={g.state} items={g.items} untested={setup.untested} soon={selfTested} yours={!run && (slot?.kind === 'needs-you' || slot?.kind === 'try-it')} />
+          <StateMark state={g.state} items={g.items} untested={setup.untested} yours={!run && (slot?.kind === 'needs-you' || slot?.kind === 'try-it')} />
         </div>
         {!folded && <div className="col-start-1 min-w-0 pl-[18px] text-[12.5px]" data-testid="evidence-detail">{lines}</div>}
       </div>
@@ -865,13 +859,12 @@ function AlsoShownBy({ task, items, onZoom }: { task: string; items: RecEvidence
 // The one media viewer and the inline recording are Media.tsx's; named here too for the record's other views.
 export { MediaViewer as Zoom, VideoTile, posterOf, type Zoomed } from '../Media'
 
-/** `soon`: Flow tests its behaviour again by itself, so out of date is quiet here, not amber (design.md section 30).
- * `printed`: one of the project's own checks, opened from their line: what it printed is the point, shown as is.
+/** `printed`: one of the project's own checks, opened from their line: what it printed is the point, shown as is.
  * `result`: it says its result even when it holds, with what it checked under what it saw (`below`).
  * `line`: one line until opened (design.md section 18), its name and when, and its result where that is news; a
  * failing or needs-you one opens by itself. Opened, a test shows its full run: its steps and timings, its checks, its requests to mocks, its video
  * and screenshots (Tests.tsx RunDetail). Each piece has its own Ask, where the card's proof does (ProofProvider). */
-export function ProofItem({ task, e, onZoom, soon = false, printed, result = false, below, line = false }: { task: string; e: RecEvidence; onZoom: (z: Zoomed) => void; soon?: boolean; printed?: boolean; result?: boolean; below?: ReactNode; line?: boolean }) {
+export function ProofItem({ task, e, onZoom, printed, result = false, below, line = false }: { task: string; e: RecEvidence; onZoom: (z: Zoomed) => void; printed?: boolean; result?: boolean; below?: ReactNode; line?: boolean }) {
   const images = e.media.filter((m) => m.kind === 'image')
   const video = e.media.find((m) => m.kind === 'video')
   // ←/→ in the viewer go through this piece of proof's own media: its recording, then its screenshots.
@@ -947,7 +940,7 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
             Why, for one that rests on code that changed or was kept from an earlier commit, is in its tooltip. */}
         {e.at && (
           <span className="text-muted" data-testid={e.fresh ? undefined : 'stale'} data-kept={e.kept ? 'true' : undefined}
-            title={[new Date(e.at).toLocaleString(), e.kept && `${keptLine(e.kept)}.`, !e.fresh && `The code it rests on changed after this was checked.${soon ? ' Flow tests it again by itself.' : ''}`].filter(Boolean).join(' ')}>
+            title={[new Date(e.at).toLocaleString(), e.kept && `${keptLine(e.kept)}.`, !e.fresh && 'The code it rests on changed after this was checked.'].filter(Boolean).join(' ')}>
             {timeAgo(e.at)}
           </span>
         )}

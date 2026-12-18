@@ -44,18 +44,18 @@ def history(*rows):
 def estimate_test():
     print("== estimates: this repository's median, then every repository's, then the step's default")
     history()
-    check(fp.estimate("finish", "retest", "acme/app", 600) == 600, "no history: the default")
+    check(fp.estimate("finish", "retest", "acme/app", 600) == (600, False), "no history: the default, not known")
     history({"command": "finish", "phase": "retest", "repo": "acme/web", "s": 100},
             {"command": "finish", "phase": "retest", "repo": "acme/web", "s": 300},
             {"command": "finish", "phase": "verify", "repo": "acme/app", "s": 999})
-    check(fp.estimate("finish", "retest", "acme/app", 600) == 200, "no runs here: every repository's median")
+    check(fp.estimate("finish", "retest", "acme/app", 600) == (200, True), "no runs here: every repository's median")
     history({"command": "finish", "phase": "retest", "repo": "acme/web", "s": 100},
             {"command": "finish", "phase": "retest", "repo": "acme/app", "s": 400},
             {"command": "finish", "phase": "retest", "repo": "acme/app", "s": 500},
             {"command": "finish", "phase": "retest", "repo": "acme/app", "s": 9000})
-    check(fp.estimate("finish", "retest", "acme/app", 600) == 500, "runs here: their median, so one slow run does not swing it")
+    check(fp.estimate("finish", "retest", "acme/app", 600) == (500, True), "runs here: their median, so one slow run does not swing it")
     fp.history_path().write_text("not json\n" + json.dumps({"command": "finish", "phase": "retest", "s": "x"}) + "\n")
-    check(fp.estimate("finish", "retest", None, 42) == 42, "lines it cannot read are skipped")
+    check(fp.estimate("finish", "retest", None, 42) == (42, False), "lines it cannot read are skipped")
 
 
 def progress_test():
@@ -131,6 +131,68 @@ def judge_test():
     check(w["state"] == "done" and not w["over"], "a command that ended is what it ended as, alive or not")
     check(fp.judge(None) is None and fp.judge({}) is None, "nothing kept: nothing to say")
     check(fp.read(TMP / "nowhere") is None, "a task with no progress.json reads as None")
+
+    print("== judge: a step far past its usual time is late; nothing is stopped for it")
+    alive = lambda pid: True  # noqa: E731
+    ten = dict(base, estimate_s=600, last_output=fp.stamp(now - 5))
+    w = fp.judge(dict(ten, started=fp.stamp(now - 1800)), now=now, is_alive=alive)
+    check(w["late"] and w["over"] and w["usual_s"] == 600 and w["state"] == "running",
+          "3x a 10-minute estimate (30 min): late, still running, usually 10 min (%r)" % w)
+    w = fp.judge(dict(ten, started=fp.stamp(now - 1740)), now=now, is_alive=alive)
+    check(not w["late"] and w["over"], "2.9x (29 min): longer than usual, not late")
+    five = dict(base, estimate_s=300, last_output=fp.stamp(now - 5))
+    w = fp.judge(dict(five, started=fp.stamp(now - 900)), now=now, is_alive=alive)
+    check(not w["late"] and w["over"], "3x a 5-minute estimate is only 10 min past it: not late, within the 15 min")
+    w = fp.judge(dict(five, started=fp.stamp(now - 1199)), now=now, is_alive=alive)
+    check(not w["late"], "a second short of 15 min past it: not late")
+    w = fp.judge(dict(five, started=fp.stamp(now - 1200)), now=now, is_alive=alive)
+    check(w["late"] and w["usual_s"] == 300, "15 min past a 5-minute estimate (4x): late")
+    w = fp.judge(dict(ten, started=fp.stamp(now - 1800), estimate_s=None), now=now, is_alive=alive)
+    check(not w["late"] and not w["over"], "no estimate: never late")
+    w = fp.judge(dict(ten, started=fp.stamp(now - 9000), state="done"), now=now, is_alive=alive)
+    check(not w["late"] and "usual_s" not in w, "a command that ended is not late")
+    w = fp.judge(dict(ten, started=fp.stamp(now - 9000)), now=now, is_alive=lambda pid: False)
+    check(w["state"] == "stopped" and w["late"], "a late step whose process is gone says stopped (and was late)")
+    # Inside a round, late and usual are the round's, never the hour-long step's.
+    step_late = dict(five, started=fp.stamp(now - 3000))
+    w = fp.judge(dict(step_late, round={"kind": "fix", "n": 2, "estimate_s": 1200, "estimate_known": True,
+                                        "started": fp.stamp(now - 2000)}), now=now, is_alive=alive)
+    check(not w["late"] and w["usual_s"] == 1200, "a round 2000 s into a 20-minute estimate is not late, though the step is")
+    w = fp.judge(dict(ten, started=fp.stamp(now - 1300), round={"kind": "fix", "n": 2, "estimate_s": 300,
+                                                                "started": fp.stamp(now - 1200)}), now=now, is_alive=alive)
+    check(w["late"] and w["usual_s"] == 300, "a round 4x its own 5-minute estimate is late, though the step is not")
+    # Each running review against the step's estimate; the others as they were.
+    items = [{"id": "review-bugs", "name": "Bugs", "state": "running", "started": fp.stamp(now - 1800), "took": None},
+             {"id": "review-security", "name": "Security", "state": "running", "started": fp.stamp(now - 60), "took": None},
+             {"id": "review-impact", "name": "Impact", "state": "done", "started": None, "took": 120},
+             {"id": "review-usability", "name": "Usability", "state": "running", "started": None, "took": None}]
+    held = dict(ten, started=fp.stamp(now - 1800), detail={"unit": "reviews", "items": items})
+    w = fp.judge(held, now=now, is_alive=alive)
+    got = {i["id"]: i.get("late") for i in w["detail"]["items"]}
+    check(got == {"review-bugs": True, "review-security": False, "review-impact": None, "review-usability": None},
+          "a running review 30 min into a 10-minute step is late on its own; a new one is not (%r)" % got)
+    check("late" not in items[0], "judging never changes the progress it read")
+
+    print("== estimate_known: whether the estimate is a median of earlier runs")
+    history()
+    clock = Clock(now)
+    p = fp.Progress("finish", fp.STEPS["finish"], repo="acme/app", clock=clock)
+    check(p.event()["estimate_known"] is False, "no earlier run: the step's default, not known")
+    p.set_round("fix", 1, "retest", "fixing", of=3)
+    check(p.event()["round"]["estimate_known"] is False, "a round with no earlier round like it: not known")
+    p.expect(240)
+    check(p.event()["estimate_known"] is True and p.event()["estimate_s"] == 240,
+          "an estimate the work itself gives (an image build's last time) is known")
+    p.end("stopped")
+    history({"command": "finish", "phase": fp.STEPS["finish"][0][0], "repo": "acme/web", "s": 120},
+            {"command": "finish", "phase": "round-fix-fixing", "repo": "acme/app", "s": 400})
+    p = fp.Progress("finish", fp.STEPS["finish"], repo="acme/app", clock=clock)
+    check(p.event()["estimate_known"] is True and p.event()["estimate_s"] == 120, "an earlier run anywhere: known")
+    p.set_round("fix", 1, "retest", "fixing", of=3)
+    check(p.event()["round"]["estimate_known"] is True and p.event()["round"]["estimate_s"] == 400,
+          "a round like an earlier one: known")
+    p.end("stopped")
+    history()
 
 
 def zone_test():

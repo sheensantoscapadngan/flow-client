@@ -12,8 +12,7 @@ takes the recording's validated actions, never code. This module holds the rest,
 - who uses Flow's browser, one at a time: a test pass and a chat turn say so while they run (claim), a replay holds it
   while it plays and, once the person took it over, until they close it (current, held).
 
-bin/flow cmd_replay runs a replay; lib/flowapi.py starts and stops one for the app and holds the test runs Flow starts
-by itself while a replay plays or the person has taken over.
+bin/flow cmd_replay runs a replay; lib/flowapi.py starts and stops one for the app.
 """
 
 import fcntl

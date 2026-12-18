@@ -86,6 +86,16 @@ describe('the stage strip only moves forward', () => {
     // A first build still says Building.
     expect(nextView(card('building', 'run', 'building', { phase: 'approved' })).primary).toMatchObject({ label: 'Start building' })
   })
+
+  it('tests out of date after the build: Discussion, never a test pass by itself; finishing tests it again (design.md section 18)', () => {
+    const stale = card('ready_to_test', 'finish', 'discussion', { test: { full: { at: '2026-12-18T09:00:00', fresh: false } } as unknown as TaskStatus['test'] })
+    expect(shownStage(stale)).toBe('discussion')
+    const v = nextView(stale)
+    expect(v.says).toBe('The code changed after the last test pass. Opening the pull request tests it again first.')
+    expect(v.primary).toMatchObject({ kind: 'action', action: 'finish', label: 'Open the pull request' })
+    const fresh = card('ready_to_test', 'finish', 'discussion', { test: { full: { at: '2026-12-18T09:00:00', fresh: true } } as unknown as TaskStatus['test'] })
+    expect(nextView(fresh).says).toBe('Built and tested by Flow. Try it, ask about it, then open the pull request.')
+  })
 })
 
 describe('rounds: which attempt or round a long step is on, with an estimate per round', () => {

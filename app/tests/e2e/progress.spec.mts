@@ -1,10 +1,11 @@
 // Progress for everything that takes time (lib/flowprogress.py, shared/progress.ts): a thin bar and one line under a
 // card's stage dots that moves step by step with the time left, the same bar along a board tile's bottom edge, the
 // sidebar's count of cards working, the Dock's bar, final checks' steps in the Next panel once Open the pull request
-// starts them, and a change that has gone quiet (stalled, with the panel's one Stop) or lost its command (stopped, with
-// Try again); and the home server's own long work: a PR's glance,
-// Start review from the inbox, and starting a card's app. Demo data: FLOW_APP_DEMO_PROGRESS=1 (the building card runs
-// through its steps, Finish takes its three, and starts and glances take a few seconds) and "stalled". Views go to
+// starts them, and a change that has gone quiet (stalled, with the panel's one Stop), run far past its usual time
+// (late, said beside that Stop) or lost its command (stopped, with Try again); and the home server's own long work: a
+// PR's glance, Start review from the inbox, and starting a card's app. Demo data: FLOW_APP_DEMO_PROGRESS=1 (the
+// building card runs through its steps, Finish takes its three, and starts and glances take a few seconds), "stalled"
+// and "late". Views go to
 // docs/ux/progress-*.png in light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -191,6 +192,39 @@ test.describe('progress that went quiet', () => {
     await expect(next.getByTestId('primary')).toHaveText('Try again')
     await expect(page.getByTestId('stop-run')).toHaveCount(0)
     await shot(app, page, 'stopped')
+  })
+})
+
+test.describe('a step far past its usual time', () => {
+  let app: ElectronApplication
+  let page: Page
+  let userData: string
+  test.beforeAll(async () => {
+    ({ app, page, userData } = await launch({ FLOW_APP_DEMO_PROGRESS: 'late' }))
+  })
+  test.afterAll(async () => {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  })
+
+  test('late: the card says it is much longer than usual, and what usual is, beside the one Stop; nothing stops it', async () => {
+    await tile(page, 'Rate limit the login endpoint').click()
+    const p = page.getByTestId('progress')
+    await expect(p).toHaveAttribute('data-state', 'running')
+    await expect(p.getByTestId('progress-line')).toHaveText('3 of 5: review it · 4 of 10 reviews done · impact and robustness still running · much longer than usual')
+    await expect(p.getByTestId('progress-late')).toHaveText('Still running, much longer than usual (usually about 10 min). You can let it finish or stop it.')
+    const stop = page.getByTestId('next').getByTestId('stop-run')
+    await expect(stop).toHaveCount(1)
+    await expect(page.getByTestId('progress-stop')).toHaveCount(0)
+    await p.getByTestId('progress-line').click()
+    const lanes = p.getByTestId('progress-inside-item')
+    await expect(lanes.nth(4)).toHaveText(/^Impact\s*running, 4 h 35 min so far · usually about 10 min/)
+    await expect(lanes.first()).toHaveText(/^Bugs\s*done in \d+ min$/)
+    await shot(app, page, 'late')
+    await stop.click()
+    await expect(page.getByTestId('confirm-stop').or(page.getByRole('dialog'))).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(p.getByTestId('progress-late')).toBeVisible()
   })
 })
 

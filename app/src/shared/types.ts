@@ -485,8 +485,10 @@ export interface StepGroupView {
 
 /** Flow setting a blocked test up by itself, as status gives it (`test.scenarios[].self_setup`). */
 export interface SelfSetup {
-  /** queued, planning, setting-up, testing, waiting (its plan waits for the person's go ahead), done, failed, stopped. */
-  state: 'queued' | 'planning' | 'setting-up' | 'testing' | 'waiting' | 'done' | 'failed' | 'stopped'
+  /** queued, planning, setting-up, set-up (set up, not tested again: that is the person's Test again), waiting (its
+   * plan waits for the person's go ahead), failed, stopped; testing and done from an older Flow, which tested it
+   * again by itself. */
+  state: 'queued' | 'planning' | 'setting-up' | 'set-up' | 'testing' | 'waiting' | 'done' | 'failed' | 'stopped'
   /** What Flow set up (or is setting up), in a line. */
   summary: string | null
   /** Why it waits for the person, failed or stopped, in a line. */
@@ -606,8 +608,6 @@ export interface TaskStatus {
     retest_queue?: { all: boolean; scenarios: string[] } | null
     /** When every scenario last ran, and whether the code is still what that pass ran on (bin/flow test_view). */
     full?: { at: string | null; fresh: boolean } | null
-    /** What Flow tests by itself once the code has settled (lib/flowautoprove.py; read with autoProveOf). */
-    auto?: unknown
   }
   discuss?: { points: DiscussPoint[] }
   decisions?: Decision[]

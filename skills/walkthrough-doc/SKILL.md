@@ -1129,3 +1129,27 @@ part changes:
 When Codex later flags a part in a follow-up round, the revision uses this same format: edits that fix
 only what the check found, with `reason` saying what was corrected. An issue you are sure is wrong
 gets an `insert_after` of the Revision section's Disputed blockquote after the unit it disputes.
+
+## Refresh
+
+The code changed a little since this part was written, and flow wrote again only the chapters and sections about
+the files that changed. This part sums up the whole change (the overview, or Risks), so it was kept as it was and
+you refresh it. Your prompt names the part, the diff of what changed since it was written, the parts written again
+for it, and the outline. You do not rewrite the part: you list the few edits that make it true for the code now, in
+the Follow-up edits format above, and flow applies them.
+
+Edit only what the diff makes wrong or leaves out:
+
+- A sentence the change makes wrong (a number, a name, a step, a limit, a status in the strip): replace its unit.
+- A bullet in What this change does, or a risk row, that the change makes untrue: replace it, or remove it when
+  it no longer holds.
+- Something the change adds that the whole change now does, or a new risk it brings: insert it where it belongs,
+  within the part's budget (fold it into an existing bullet rather than add a fifth). A chapter number that moved:
+  correct it.
+- A part that ends with a JSON block: every edit that changes a row or risk also replaces the block, keeping each
+  unchanged item's id.
+
+Never edit for wording, grammar or style, and leave everything the diff does not touch word for word: the reader
+already read it. `reason` says in one plain line what changed in the code, and `points` is empty. `summary` is
+empty. Your final message is the edits JSON block alone, `{"edits": [], "summary": []}` when nothing in the part
+changes.

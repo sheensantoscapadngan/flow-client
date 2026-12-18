@@ -501,10 +501,8 @@ app.whenReady().then(() => {
       const s = await ds()
       if (!s.setTesting) throw new Error("This Flow can't change how it tests yet.")
       const setup = patch?.auto_setup
-      const show = patch?.auto_show
-      if ((setup === undefined && show === undefined) || (setup !== undefined && typeof setup !== 'boolean')
-        || (show !== undefined && typeof show !== 'boolean')) throw new Error('auto_setup and auto_show are true or false')
-      return s.setTesting(machine || null, { ...(setup !== undefined ? { auto_setup: setup } : {}), ...(show !== undefined ? { auto_show: show } : {}) } as TestingSettings)
+      if (typeof setup !== 'boolean') throw new Error('auto_setup is true or false')
+      return s.setTesting(machine || null, { auto_setup: setup })
     }))
   ipcMain.handle('repair-undo', (_e, name: string) =>
     result(async () => {

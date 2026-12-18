@@ -1,6 +1,6 @@
 // The quiet mark beside the headline of a walkthrough written before the latest changes (design.md sections 18 and
 // 30): a word or two ("Updating soon", "May be out of date"), with when it was written in its tooltip and Update now a
-// quiet icon button beside it. What Flow does about it by itself, and when, is not the person's to follow, so it is
+// quiet icon button beside it, which writes the whole walkthrough again. What Flow does about it by itself, and when, is not the person's to follow, so it is
 // never a banner or a sentence. While it is written again, a muted "Updating…" with a spinner. A done card's mark has
 // no Update now.
 import { LoaderCircle, RotateCw } from 'lucide-react'
@@ -24,7 +24,7 @@ export function StaleMark({ s, written, ended, writing, onUpdate }: { s: TaskSta
     <span className="inline-flex flex-none items-center gap-0.5" data-testid="stale">
       <span className={MARK} title={why} data-testid="stale-mark"><Dot tone="neutral" />{mark.label}<span className="sr-only"> ({why})</span></span>
       {!ended && (
-        <Button variant="ghost" size="icon" className="size-6 [&_svg]:size-3" aria-label="Update now" title="Update now" onClick={onUpdate} data-testid="update">
+        <Button variant="ghost" size="icon" className="size-6 [&_svg]:size-3" aria-label="Update now" title="Write the whole walkthrough again" onClick={onUpdate} data-testid="update">
           <RotateCw />
         </Button>
       )}

@@ -195,9 +195,9 @@ describe('a pass that is still setting up has nothing done', () => {
   it('so the Behaviour line says 0 of 4 done while it sets up, and counts as results come in', () => {
     const rows = [1, 2, 3, 4].map((n) => ({ id: `b${n}`, scenarios: [`T${n}`] }))
     const items = (states: string[]) => states.map((state, i) => ({ id: `T${i + 1}`, state }))
-    const setup = proofRun({ only: ['T1', 'T2', 'T3', 'T4'], progress: file }, null, null, working('setup', items(['waiting', 'waiting', 'waiting', 'waiting'])))
+    const setup = proofRun({ only: ['T1', 'T2', 'T3', 'T4'], progress: file }, null, working('setup', items(['waiting', 'waiting', 'waiting', 'waiting'])))
     expect(runLine(setup, rows)).toBe('Testing 4 behaviours again (0 of 4 done).')
-    const half = proofRun({ only: ['T1', 'T2', 'T3', 'T4'], progress: file }, null, null, working('trying', items(['pass', 'fail', 'trying', 'waiting'])))
+    const half = proofRun({ only: ['T1', 'T2', 'T3', 'T4'], progress: file }, null, working('trying', items(['pass', 'fail', 'trying', 'waiting'])))
     expect(runLine(half, rows)).toBe('Testing 4 behaviours again (2 of 4 done).')
   })
 })

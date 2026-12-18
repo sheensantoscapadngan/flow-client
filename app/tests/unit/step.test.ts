@@ -3,7 +3,6 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { blockerOf, flowCanDo, pathEnds, plainTodo, startPath, stepGroups, stepMessage, triedBlocker, triedForYou, yourSteps } from '@shared/step'
 import { testRows } from '@shared/tests'
-import type { AutoProve } from '@shared/autoprove'
 import { nextView, reviewNextView } from '@shared/stages'
 import { summarize } from '@shared/logic'
 import { reviewView } from '@shared/review'
@@ -46,13 +45,11 @@ describe('your step', () => {
 
   // The real card's step (2026-12-14): "Flow can do this itself" with no trigger, and the person asked anyway.
   const REAL_NOTE = 'The slot was already initialized by pass 1, which showed the real creation on the same code (200, org Acme, admin, landed on /admin/setup), and this pass may not reset it. To rerun for real: run flow stack reset on slot 1, then sign up at /admin/signup with organization name "  Acme "; check the admin lands on /admin/setup and an org named Acme exists.'
-  const auto = (doing: string[]): AutoProve => ({ state: doing.length ? 'testing' : 'tried', settle: 1800, changed: null, due: null, behaviours: ['A1'], scenarios: ['T1'], doing })
 
-  it('never asks the person for a step Flow is doing itself; one Flow tried and could not finish says so', () => {
+  it('hands a step Flow can do itself to the person to pass to Flow (Flow never reruns it unasked), in plain words', () => {
     const real = { ...T1, note: REAL_NOTE }
-    expect(yourSteps(test([real]), ['T1'], auto(['T1']))).toEqual([])
-    const [tried] = yourSteps(test([real]), ['T1'], auto([]))
-    expect(tried.blocker).toEqual({ kind: 'flow', why: 'Flow tried this step itself and couldn’t finish it.' })
+    const [tried] = yourSteps(test([real]), ['T1'])
+    expect(tried.blocker).toEqual({ kind: 'flow', why: 'Flow can do this step itself.' })
     expect(tried.unblock).toEqual({ kind: 'flow', label: 'Let Flow do it' })
     // Never the machinery: no slot, pass, command, request, flag or scenario id in what the person reads.
     expect(tried.todo).toBe('Sign up at /admin/signup with organization name "  Acme "; check the admin lands on /admin/setup and an org named Acme exists.')
@@ -202,7 +199,7 @@ describe('your step', () => {
     expect(triedBlocker('nginx 504 from the Vite dev server')).toEqual({ kind: 'other', why: 'Flow had no way to run it here.' })
   })
 
-  it("asks the person to try a test Flow couldn't run unless they left it untested, it is out of date, shows nothing, or Flow tries it again", () => {
+  it("asks the person to try a test Flow couldn't run unless they left it untested, it is out of date, or it shows nothing", () => {
     // An older engine's stop leaves it out: it is still the person's.
     expect(yourSteps(test([T1, T4]), ['T1']).map((x) => x.id)).toEqual(['T1', 'T4'])
     expect(yourSteps(test([T4]), null).map((x) => x.id)).toEqual(['T4'])
@@ -212,11 +209,9 @@ describe('your step', () => {
     expect(yourSteps(test([{ ...T4, proves: [] }]))).toEqual([])
     // Listed by the stop, it is the person's whatever else.
     expect(yourSteps(test([{ ...T4, proves: [] }]), ['T4']).map((x) => x.id)).toEqual(['T4'])
-    const auto = (state: AutoProve['state']): AutoProve => ({ state, settle: 1800, changed: null, due: null, behaviours: ['A4'], scenarios: null, doing: [] })
     const [row] = testRows(test([T4]))
-    expect(triedForYou(row, auto('waiting'))).toBe(false)
-    expect(triedForYou(row, auto('tried'))).toBe(true)
-    expect(triedForYou(row, null)).toBe(true)
+    expect(triedForYou(row)).toBe(true)
+    expect(triedForYou({ ...row, by: 'you' })).toBe(false)
   })
 
   it('says the step stop as something to try when every test it lists is one Flow couldn\'t run', () => {

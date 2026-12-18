@@ -50,7 +50,6 @@ import { timeOf } from '../../../shared/timeline'
 import { DecidedBeforeHint, FromRecord, recordQuery, recordRepos } from '../components/record/Earlier'
 import { offerShot, setFocus as focusEntity, useCardRecord, type OpenView, type RecordView } from '../components/record/store'
 import { actOnRow, fixMessage } from '../components/record/Followed'
-import { autoProveOf } from '../../../shared/autoprove'
 import { behaviourCount, behaviourTitle, countsAsBehaviour, decisionRequest, followedOf, proveError, scenariosFor, type FollowedView, type RecBehaviour, type RecDecision } from '../../../shared/record'
 import type { FixOptions } from '../../../shared/address'
 import { decideOutcome, fixNowOnList, QUEUED_LINE, startFixesAfter, waitOver } from '../../../shared/deciding'
@@ -488,8 +487,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     closed: offer.kind === 'closed' ? offer.state : null,
     settingUp,
     canProve: canTest || built,
-    // Flow tests what isn't proven by itself (shared/autoprove.ts): the panel says so and asks nothing.
-    autoProve: autoProveOf(s),
     canStop: Boolean(secondary),
     plainError: plain,
     unread: reading?.unread,

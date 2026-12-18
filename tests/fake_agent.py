@@ -1288,7 +1288,7 @@ def fake_claude():
                                                                   "has_app": bool(os.environ.get("FAKE_HAS_APP"))})
             return
         shots = after("- Screenshots folder:")
-        # A pass Flow started by itself leaves out the tests whose replay broke: no run, no media, no result for them
+        # A pass inside a command (run_test's `narrow`) leaves out the tests whose replay broke: no run, no media, no result for them
         # (FAKE_IGNORE_LEAVE: a tester that runs them anyway, which Flow then drops).
         left = re.search(r"^- Leave out these scenarios: ([A-Z0-9, ]+)\.", prompt, re.M)
         left = [] if not left or os.environ.get("FAKE_IGNORE_LEAVE") else left.group(1).split(", ")
@@ -1791,6 +1791,17 @@ def fake_exec(out):
                      "summary": ["Now covers the fix."]}
         open(out, "w").write("Updating %s.\n\n```json\n%s\n```\n" % (key, json.dumps(edits)))
         return
+    if skill == "walkthrough-doc" and "Part: refresh " in prompt:
+        # The light refresh of a part carried from the last version: one line about what changed, as an edit.
+        key = re.search(r"Part: refresh (\S+),", prompt).group(1)
+        bump("doc-refresh")
+        open(os.path.join(C, "doc-refresh-keys"), "a").write(key + "\n")
+        current = open(re.search(r"The part: (\S+?)\.\s", prompt).group(1)).read()
+        edits = {"edits": [{"op": "insert_after", "find": current.strip().split("\n")[0][:30],
+                            "text": "Refreshed for the new commit.", "reason": "The code changed.", "points": []}],
+                 "summary": []}
+        open(out, "w").write("```json\n%s\n```\n" % json.dumps(edits))
+        return
     if skill == "walkthrough-doc" and "as edits, following the skill's Revision section" in prompt:
         bump("doc-revise")
         current = open(re.search(r"The part as it is: (\S+?)\.\s", prompt).group(1)).read()
@@ -1843,9 +1854,17 @@ def fake_exec(out):
         bump("doc-" + part)
         if part == "chapter" and os.environ.get("FAKE_DOC_FAIL"):
             sys.exit(1)
+        if part == os.environ.get("FAKE_DOC_SLOW"):
+            # A writer that takes its time, for a test that needs the walkthrough still being written.
+            open(os.path.join(C, "doc-slow-started"), "w").write(str(os.getpid()))
+            time.sleep(float(os.environ.get("FAKE_SLOW_SECS", "60")))
         if part == "outline":
             manifest = json.loads(re.findall(r"```json\n(.*?)\n```", open(os.path.join(task, "manifest.md")).read(), re.S)[-1])
-            groups = [{"id": "G1", "title": "The change", "files": [f["path"] for f in manifest["files"]]}]
+            paths = [f["path"] for f in manifest["files"]]
+            # FAKE_DOC_GROUPS=file: a chapter per file, for a test that changes one file and not the others.
+            groups = ([{"id": "G%d" % i, "title": "About %s" % p, "files": [p]} for i, p in enumerate(paths, 1)]
+                      if os.environ.get("FAKE_DOC_GROUPS") == "file" else
+                      [{"id": "G1", "title": "The change", "files": paths}])
             open(out, "w").write("Writing the outline now.\n\n<part>\n# Walk outline\n\nThe story of the change.\n\n"
                                  "1. **G1: The change**: all of it.\n\n```json\n%s\n```\n</part>\n"
                                  % json.dumps({"outline": "walk", "groups": groups}))

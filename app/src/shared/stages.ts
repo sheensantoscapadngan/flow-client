@@ -2,7 +2,6 @@
 // engine's phase to the stages the board's columns and the page's steps both name, and the Next panel: one plain
 // sentence, what else needs the person, and at most two buttons. The engine says the panel's state
 // (`next.state`, `next.stopped`); an older engine (another machine's) is read from its phase. No I/O: unit tested.
-import { autoPending, autoProveSays, type AutoProve } from './autoprove'
 import type { NeedsYou, Phase, Reached, TaskStatus, TaskSummary } from './types'
 import { runs } from './running'
 import { unreadNote } from './readmarks'
@@ -211,8 +210,6 @@ export interface NextContext {
   settingUp?: boolean
   /** Prove it can run (the change is built). */
   canProve?: boolean
-  /** What Flow tests by itself (shared/autoprove.ts): no Prove it button then, and while it tests the panel says so. */
-  autoProve?: AutoProve | null
   /** Stop is offered while this runs (logic.ts secondaryAction). */
   canStop?: boolean
   /** The engine's error words made plain (the card's own `plain`). */
@@ -392,8 +389,7 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
       // Try again is `flow run`: it reruns only the reviews that are not current, then goes on.
       return { says: failedSays(failedReviews(n)), act: { kind: 'action', label: 'Try again', action: 'run' }, second: SHOW_DETAILS }
     case 'test_needs_you': {
-      // A step Flow does itself never gets here (lib/flowautoprove.py leaves it out of the stop): this one needs the
-      // person, at least to unblock it (shared/step.ts), unless Flow is setting it up by itself now.
+      // It needs the person, at least to unblock it (shared/step.ts), unless Flow is setting it up by itself now.
       const x = stepStopSays(s, n.scenarios, many(n.scenarios))
       return { ...x, act: { kind: 'step', label: x.working ? 'See how it goes' : 'See what it needs' } }
     }
@@ -481,9 +477,8 @@ function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNo
   // card's step stop already says it (the sentence and See what it needs).
   if (yours.length && !skip.has('test_needs_you'))
     notes.push({ text: yours.length === 1 ? '1 behaviour needs you to try it' : `${yours.length} behaviours need you to try them`, tab: 'behaviour', focus: yours[0].id, needs: true })
-  // Flow tests them by itself: no note, since nothing is asked of the person and when it does is not theirs to follow
-  // (design.md section 30); while it tests, the sentence says so. Otherwise one short line, never why.
-  if (gaps.length && !autoPending(ctx.autoProve ?? null) && (stage === 'discussion' || stage === 'in_review'))
+  // The rest: one short line, never why.
+  if (gaps.length && (stage === 'discussion' || stage === 'in_review'))
     notes.push({ text: gaps.length === 1 ? "1 behaviour isn't proven yet" : `${gaps.length} behaviours aren't proven yet`, tab: 'behaviour', focus: gaps[0].id })
   if (ctx.notFollowed?.length && !skip.has('not_followed'))
     notes.push({ text: ctx.notFollowed.length === 1 ? `A decision isn't followed (${ctx.notFollowed[0].title})` : `${ctx.notFollowed.length} decisions aren't followed`, tab: 'decisions', focus: ctx.notFollowed[0].id, needs: true })
@@ -553,10 +548,6 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
     // show, it is building.
     const lead = runs(s)[0]?.command
     const what = (lead === 'approve' && working?.command === 'run' ? 'run' : lead) ?? working?.command ?? ''
-    // Flow's own test of what isn't proven yet says so, not "Testing it again" (shared/autoprove.ts).
-    const own = what === 'test' ? autoProveSays(ctx.autoProve ?? null) : null
-    if (own) return { ...base, state, working: working && working.state !== 'done' && working.state !== 'failed' ? working : null,
-      says: `${own} Nothing needed from you.`, secondary: ctx.canStop ? { kind: 'stop', label: 'Stop' } : null }
     // A run on a change already in Discussion is rework inside it, said as such ("Re-checking your edits"), never
     // "Building" (shownStage).
     const doing = what === 'test' && shownStage(s) === 'discussion' ? 'Testing it again'
@@ -673,15 +664,19 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
         return { ...base, state: 'ready', notes, says: 'The code changed after Flow tested it. Flow re-checks the changes before the pull request.', primary: { kind: 'action', label: 'Re-check it', action: 'run' } }
       return { ...base, state: 'ready', notes, says: "The build hasn't finished.", primary: { kind: 'action', label: 'Resume', action: 'run' } }
     case 'discussion': {
-      // Where Flow proves behaviours by itself, the panel never asks the person to: each row says what Flow does.
-      const prove: NextAct | null = ctx.canProve && !ctx.autoProve && ctx.unproven?.length ? { kind: 'prove', label: 'Prove it', behaviour: ctx.unproven[0].id } : null
+      const prove: NextAct | null = ctx.canProve && ctx.unproven?.length ? { kind: 'prove', label: 'Prove it', behaviour: ctx.unproven[0].id } : null
       // What is not read yet: a quiet line last, never before the PR (design.md section 28).
       notes.push(...readNote(ctx.unread))
       if (action === 'pr')
         return { ...base, state: 'ready', notes, says: 'Final checks passed. It is ready for its pull request.', primary: { kind: 'action', label: 'Open the pull request', action: 'pr' }, secondary: prove }
       if (action === 'discuss' && !flowsOnly)
         return { ...base, state: 'needs_you', notes, says: 'Fixes you decided on are waiting to be made.', primary: { kind: 'tab', label: 'Make them in the chat', tab: 'conversation' } }
-      return { ...base, state: 'ready', notes, says: 'Built and tested by Flow. Try it, ask about it, then open the pull request.',
+      // The code moved on since the last full test pass: nothing reruns it by itself (design.md section 18), and
+      // finishing does, so the panel says so rather than "tested".
+      const stale = s.test?.full?.fresh === false
+      return { ...base, state: 'ready', notes, says: stale
+        ? 'The code changed after the last test pass. Opening the pull request tests it again first.'
+        : 'Built and tested by Flow. Try it, ask about it, then open the pull request.',
         primary: { kind: 'action', label: 'Open the pull request', action: 'finish' }, secondary: prove }
     }
     case 'in_review': {

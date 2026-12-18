@@ -179,7 +179,7 @@ function Unwritten({ task, s, plan, rows }: { task: string; s: TaskStatus; plan:
       ) : (
         <p className="m-0 mt-4 flex flex-wrap items-baseline gap-x-2 text-[12px] text-muted" data-testid="unwritten">
           Flow didn't write this change's behaviours, so this is its plan and what its tests showed.
-          {!cardEnded(s) && <Button size="sm" variant="link" className="text-[12px]" onClick={update.run} data-testid="write-now">Write them now</Button>}
+          {!cardEnded(s) && <Button size="sm" variant="link" className="text-[12px]" onClick={() => update.run()} data-testid="write-now">Write them now</Button>}
         </p>
       )}
     </>
@@ -306,13 +306,13 @@ function Reading({ task, kind, s, session, w, plan }: BehaviourProps & { w: Walk
   const update = useUpdate(task, s)
   // Out of date or being written again: a quiet mark beside the headline, never a banner (design.md section 30).
   const mark = update.writing || fresh.stale
-    ? <StaleMark s={s} written={fresh.written ?? null} ended={Boolean(ended)} writing={update.writing} onUpdate={update.run} />
+    ? <StaleMark s={s} written={fresh.written ?? null} ended={Boolean(ended)} writing={update.writing} onUpdate={() => update.run(true)} />
     : null
   return (
     <Shell task={task} kind={kind} session={session} w={w} ended={ended}>
       {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
       {/* The last build left parts unwritten: why, with Rerun (Stopped.tsx). */}
-      <Stopped w={w} writing={update.writing} ended={Boolean(ended)} onRerun={update.run} className="mt-3" />
+      <Stopped w={w} writing={update.writing} ended={Boolean(ended)} onRerun={() => update.run()} className="mt-3" />
       <div className="pt-4" data-testid="first-screen">
         <Lead m={m} mark={mark} written={m.inputs || m.story || m.overview.rest || m.overview.glance.length ? <AsWritten m={m} /> : null} />
         {/* Each row's proof, in place: its tests' checks come from the card's test pass. */}
@@ -364,7 +364,8 @@ export const docRuns = docWriting
 
 /**
  * Update: flow doc, detached (POST …/doc). Writing shows from the click until flow's run ends; the page then reads the
- * new walkthrough.json by itself, since its status says it changed.
+ * new walkthrough.json by itself, since its status says it changed. `run(true)` is Update now: every part written again
+ * (`flow doc --force`); otherwise only what is missing or about files that changed.
  */
 export function useUpdate(task: string, s: TaskStatus) {
   const [phase, setPhase] = useState<'idle' | 'starting' | 'seen'>('idle')
@@ -383,11 +384,11 @@ export function useUpdate(task: string, s: TaskStatus) {
     const t = setTimeout(() => setPhase('idle'), 20_000)
     return () => clearTimeout(t)
   }, [phase])
-  const run = () => {
+  const run = (force = false) => {
     setError(null)
     setAt(written)
     setPhase('starting')
-    flow().behaviourDoc(task).catch((e) => (setPhase('idle'), setError(couldnt('write the walkthrough again', e))))
+    flow().behaviourDoc(task, force).catch((e) => (setPhase('idle'), setError(couldnt('write the walkthrough again', e))))
   }
   return { writing: runs || phase === 'starting', run, error }
 }

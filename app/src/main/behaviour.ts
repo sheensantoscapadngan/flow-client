@@ -9,6 +9,12 @@ import { staleDemo } from './fixtures-autodoc'
 import { stoppedDemo } from './fixtures-docstopped'
 import { demoFile } from './fixtures-diff'
 
+declare global {
+  /** The demo's walkthrough runs, in order: which card, and whether it was to write every part again (`flow doc
+   * --force`, Update now) or only what changed (the automatic update). Read by the e2e tests. */
+  var __flowDocRuns: { name: string; force: boolean }[] | undefined
+}
+
 async function text(ds: DataSource, name: string, path: string): Promise<string | null> {
   try {
     const r = await ds.file(name, path, null)
@@ -48,7 +54,7 @@ export async function readBehaviour(ds: DataSource, name: string, want: { walkth
 /** Update: flow doc, detached (POST …/doc); the demo data stands in with a short rewrite. */
 export async function behaviourDoc(ds: DataSource, name: string, force: boolean): Promise<void> {
   if (ds.doc) return ds.doc(name, force)
-  standIn.doc(name)
+  standIn.doc(name, force)
 }
 
 /** Comment on this: flow comment-draft (POST …/comment-drafts). Reviews only. */
@@ -76,7 +82,8 @@ export async function fileAt(ds: DataSource, name: string, path: string, repo: s
 const standIn = {
   docs: new Map<string, { until: number; done: string | null }>(),
   points: 0,
-  doc(name: string) {
+  doc(name: string, force: boolean) {
+    ;(globalThis.__flowDocRuns ??= []).push({ name, force })
     const speed = Number(process.env.FLOW_APP_SPEED) || 1
     const until = Date.now() + Math.max(3000 / speed, 600)
     this.docs.set(name, { until, done: null })
@@ -134,7 +141,7 @@ const standIn = {
 export function standInStatus<S extends { running?: { lock: string; command: string; pid: number }[] }>(name: string, s: S): S {
   // A card out of date by design (FLOW_APP_DEMO_STALE), written again by itself once its window passes.
   const before = standIn.docs.get(name)
-  s = staleDemo(name, s, { writing: Boolean(before && !before.done), written: Boolean(before?.done) }, (n) => standIn.doc(n))
+  s = staleDemo(name, s, { writing: Boolean(before && !before.done), written: Boolean(before?.done) }, (n) => standIn.doc(n, false))
   const d = standIn.docs.get(name)
   if (!d) return s
   const was = (s as { walkthrough?: Record<string, unknown> | null }).walkthrough ?? {}

@@ -3,15 +3,8 @@
 // card as H1, H2, …, then runs them one after another in the app, each with a recording and a screenshot of its
 // screen. A behaviour about escaping what was typed fails, as the sandbox review's heading does; the rest are shown
 // working. Its results join the card's record as test evidence on those behaviours. Asked while the card is held, they
-// wait in its queue and go as one run once it is free, as the engine's do.
-//
-// With FLOW_APP_DEMO_AUTOSHOW=1, Flow also does it by itself (lib/flowautoshow.py): once the card has been quiet a
-// moment and nothing holds it, every row only found in the code goes in one run, once, and the card's status says so
-// (`test.auto_show`: waiting, then capturing, then tried; stopped after Stop). With FLOW_APP_DEMO_AUTOSHOW=offer its
-// cap is small, so the card offers the rows instead (`offer`). Settings, Testing turns it off (autoOn). The tests it
-// writes are Flow's (`added_by` "flow").
-import { cardRecord, evidenceModel } from '../shared/record'
-import { AUTO_SHOW_MAX, proofKind } from '../shared/showit'
+// wait in its queue and go as one run once it is free, as the engine's do. Only a click starts it. The tests it writes
+// are Flow's (`added_by` "flow").
 import type { TaskStatus } from '../shared/types'
 
 interface Shown {
@@ -29,8 +22,6 @@ interface Run {
   ids: string[]
   cases: Shown[]
   started: number
-  /** Flow started it by itself. */
-  auto: boolean
 }
 
 const WRITE_MS = 1500
@@ -48,26 +39,14 @@ const screenOf = (b: Row | undefined): string | null => b?.screen ?? (b?.kind ==
 export class DemoShow {
   private runs = new Map<string, Run>()
   private shown = new Map<string, Shown[]>()
-  /** Flow's own run on each card: when it was first seen, what it took once it went, and whether the person stopped it. */
-  private autos = new Map<string, { since: number; ids: string[] | null; stopped?: boolean }>()
 
-  /** Settings, Testing: "Show behaviours working by itself". */
-  autoOn = true
-
-  /** Stop: Flow's own run ends, kept as its try for this code (it does not start again), and so does a click's. */
+  /** Stop: the run ends, and nothing it would have shown is kept. */
   stop(name: string): void {
-    const run = this.runs.get(name)
-    if (!run) return
     this.runs.delete(name)
-    const a = this.autos.get(name)
-    if (run.auto && a) a.stopped = true
   }
 
   /** The behaviours asked for while the card was held, in the order asked (the engine's show-queue.json). */
   private queued = new Map<string, string[]>()
-
-  /** The demo's speed (FLOW_APP_SPEED): the quiet moment before Flow's own run is shorter in the tests. */
-  private speed = Number(process.env.FLOW_APP_SPEED) || 1
 
   running(name: string): boolean {
     return this.runs.has(name)
@@ -85,7 +64,7 @@ export class DemoShow {
 
   /** As `flow test --show`: refused while another run holds the card, or for an id the card does not have. The rows on
    * one screen are one test (bin/flow show_scenarios). */
-  start(name: string, ids: string[], s: TaskStatus, auto = false): void {
+  start(name: string, ids: string[], s: TaskStatus): void {
     if (this.runs.has(name)) throw new Error('flow test (pid 1) is already running for this task')
     const rows = ((s as { record?: { behaviours?: Row[] } }).record?.behaviours ?? [])
     const unknown = ids.filter((id) => !rows.some((b) => b.id === id))
@@ -109,7 +88,7 @@ export class DemoShow {
       return { id: was?.id ?? `H${++n}`, behaviours: group, statement, name, result: ESCAPE.test(statement) ? 'fail' as const : 'pass' as const,
         shot: (screen && SHOTS[screen]) || SHOT, at: '' }
     })
-    const run = { ids, cases, started: Date.now(), auto }
+    const run = { ids, cases, started: Date.now() }
     this.runs.set(name, run)
     setTimeout(() => {
       // Stopped meanwhile: nothing it would have shown is kept.
@@ -121,41 +100,9 @@ export class DemoShow {
     }, WRITE_MS + STEP_MS * cases.length)
   }
 
-  /**
-   * Flow's own Show it working (FLOW_APP_DEMO_AUTOSHOW=1): the rows only found in the code, once the card has been quiet
-   * a moment (waiting) and nothing holds it, in one run (capturing), once (tried). `free`: nothing else holds the card.
-   */
-  private auto(name: string, s: TaskStatus, free: boolean): TaskStatus {
-    const mode = process.env.FLOW_APP_DEMO_AUTOSHOW
-    if (!mode || mode === '0' || !this.autoOn || !s.slot) return s
-    const a = this.autos.get(name) ?? { since: Date.now(), ids: null }
-    this.autos.set(name, a)
-    const run = this.runs.get(name)
-    // As the engine picks them (lib/flowautoshow.py): every row only found in the code, a screen's words, states and waits too.
-    const codeOnly = () => evidenceModel(cardRecord(s)).flatMap((g) => g.groups).flatMap((g) => [g, ...g.parts]).filter((g) => proofKind(g.state, g.items) === 'code').map((g) => g.b.id)
-    // `offer`: the demo shows Flow offering what is more than it starts unasked (its cap made small for the demo).
-    const cap = mode === 'offer' ? 4 : AUTO_SHOW_MAX
-    let view: { state: string; behaviours: string[]; minutes?: number }
-    if (a.ids) view = { state: run?.auto ? 'capturing' : a.stopped ? 'stopped' : 'tried', behaviours: a.stopped ? codeOnly() : a.ids }
-    else {
-      const ids = codeOnly()
-      const settle = Math.max(1500, 8000 / this.speed)
-      if (!ids.length) view = { state: 'idle', behaviours: [] }
-      else if (ids.length > cap) view = { state: 'offer', behaviours: ids, minutes: Math.max(2, Math.ceil(ids.length * 1.5)) }
-      else if (Date.now() < a.since + settle) view = { state: 'waiting', behaviours: ids }
-      else if (!free || run || (this.queued.get(name) ?? []).length) view = { state: 'held', behaviours: ids }
-      else {
-        this.start(name, ids, s, true)
-        a.ids = ids
-        view = { state: 'capturing', behaviours: ids }
-      }
-    }
-    return { ...s, test: { ...(s.test ?? { status: 'done', skipped: null, failed: [], report: null, scenarios: [] }), auto_show: view } } as TaskStatus
-  }
-
   /** The card's status with the run going on and what it showed: the kept cases, their results and the record's
-   * evidence for them. `free`: nothing else holds the card, for Flow's own run. */
-  over(name: string, s: TaskStatus, free = true): TaskStatus {
+   * evidence for them. */
+  over(name: string, s: TaskStatus): TaskStatus {
     // Once nothing holds the card, everything waiting goes as one run (lib/flowapi.py queue_next).
     const waiting = this.queued.get(name) ?? []
     if (waiting.length && !this.runs.has(name) && !(s.running ?? []).length) {
@@ -166,7 +113,6 @@ export class DemoShow {
         // As the engine's: a start that fails is the card's failed test stage, not the board's.
       }
     }
-    s = this.auto(name, s, free && !(s.running ?? []).length)
     const queue = this.queued.get(name) ?? []
     const run = this.runs.get(name)
     const done = this.shown.get(name) ?? []

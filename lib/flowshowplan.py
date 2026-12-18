@@ -256,3 +256,24 @@ def found_in(roots, path, quote):
         except OSError:
             continue
     return None
+
+
+def by_screen(ids, rows):
+    """The behaviours in groups of the screen each shows on (the record's `screen`), in the order first met; one on no
+    known screen goes with the others from the same file (its first `code` reference: the words of one docs page, the
+    messages of one module), and is a group of its own only with neither. `rows` are the record's behaviours by id.
+    bin/flow show_scenarios uses it when the one pass that plans a run's tests does not answer."""
+    groups, at = [], {}
+    for bid in ids:
+        b = rows.get(bid) or {}
+        screen = b.get("screen")
+        code = next((c for c in b.get("code") or [] if isinstance(c, str) and c.strip()), None)
+        key = ("screen", screen) if isinstance(screen, str) and screen.strip() else \
+            ("file", code.rsplit(":", 1)[0]) if code else None
+        if key:
+            if key in at:
+                groups[at[key]].append(bid)
+                continue
+            at[key] = len(groups)
+        groups.append([bid])
+    return groups
