@@ -32,7 +32,25 @@ export function useLiveProgress(name: string, s: TaskStatus | undefined, refresh
   const statusAt = seen.current.at
   // Each scenario named by the card's own title when the engine sent none: never a bare id.
   return useMemo(() => {
-    const merged = s && live && live.name === name && live.at > statusAt ? { ...s, working: live.v.working, drafting: live.v.drafting } : s
-    return merged && withItemNames(merged)
+    if (!s || !live || live.name !== name) return s && withItemNames(s)
+    const newer = live.at > statusAt
+    const merged = { ...s, working: newest(live.v.working, s.working, newer), drafting: newest(live.v.drafting, s.drafting, newer) }
+    return withItemNames(merged)
   }, [s, live, name, statusAt])
+}
+
+/** When the engine wrote a progress (its `written`, from the same file the status reads), or null. */
+const writtenAt = (p: unknown): number | null => {
+  const w = p && typeof p === 'object' ? (p as { written?: unknown }).written : null
+  const t = typeof w === 'string' ? Date.parse(w) : NaN
+  return Number.isFinite(t) ? t : null
+}
+
+/** The progress the engine wrote last, from the live read and the status's: the bar never steps back because the
+ * status that arrived later was built from an older write. Without the engine's times, the one that arrived later. */
+export function newest<T>(live: T, status: T, liveArrivedLater: boolean): T {
+  const a = writtenAt(live)
+  const b = writtenAt(status)
+  if (a != null && b != null) return a >= b ? live : status
+  return liveArrivedLater ? live : status
 }

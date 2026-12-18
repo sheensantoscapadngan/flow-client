@@ -79,6 +79,9 @@ export interface Inbox {
   /** Moves when a PR arrives, or a reviewer comments again on yours; the next ask waits on it (`after`). */
   seq: number
   checked: string | null
+  /** GitHub could not be asked just now: \`prs\` are the ones last read, as of \`checked\` (the list only empties when
+   *  GitHub says so). */
+  stale: boolean
   /** Your own open PRs a reviewer is waiting on you in (Reviewers said, design.md section 21): the threads whose last
    *  word is someone else's, and whether changes are requested. */
   mine: MinePr[]
@@ -228,7 +231,7 @@ export function toInbox(raw: unknown): Inbox {
       sso: typeof e.sso === 'boolean' ? e.sso : !str(e.fix) && githubUrl(e.url) !== null
     })),
     prs, count: num(r.count) ?? prs.filter((p) => !p.card && p.turn === 'yours').length, hidden: num(r.hidden) ?? 0, seq: num(r.seq) ?? 0,
-    checked: str(r.checked),
+    checked: str(r.checked), stale: r.stale === true,
     mine: list(r.mine).map((m) => ({ url: str(m.url) ?? '', waiting: num(m.waiting) ?? 0, changesRequested: m.changes_requested === true }))
       .filter((m) => m.url && (m.waiting > 0 || m.changesRequested))
   }

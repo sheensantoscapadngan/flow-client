@@ -661,6 +661,33 @@ def unit_test():
     check([m["threads"] for m in flowinbox.yours(data).values()] == [["PRRT_5-50"]],
           "without a way to ask, only others' comments count")
 
+    print("== the list only empties when GitHub says so")
+    good = {"viewer": {"login": "me"}, "requested": {"nodes": [pr("acme/shop", 42, "Cart total", requested=("me",))]},
+            "assigned": {"nodes": []}, "reviewed": {"nodes": []}, "mine": {"nodes": []}}
+    answers = [(good, [], None)]
+    box = flowinbox.Inbox(TMP / "keeps.json", lambda: {}, ask=lambda: answers[0])
+    box.refresh()
+    # Read well at a known time, long ago: a later problem must not move it.
+    box.at = box.read_at = 1000.0
+    answers[0] = (None, [], {"error": "GitHub did not answer in time.", "signed_in": True})
+    box.refresh()
+    out = box.get()
+    check([e["key"] for e in out["prs"]] == ["acme/shop#42"] and out["stale"] is True
+          and out["error"] == "GitHub did not answer in time." and out["checked"] == "1970-01-01T00:16:40Z"
+          and out["count"] == 1,
+          "GitHub not answering keeps the PRs last read, marked stale, as of when they were read (%r)"
+          % {k: out.get(k) for k in ("stale", "error", "checked", "count")})
+    answers[0] = (None, [], {"error": "gh is not signed in.", "fix": "gh auth login", "signed_in": False})
+    box.refresh()
+    out = box.get()
+    check(out["prs"] == [] and out["signed_in"] is False and not out.get("stale"),
+          "signed out is real: the list clears")
+    answers[0] = (good, [], None)
+    box.refresh()
+    out = box.get()
+    check([e["key"] for e in out["prs"]] == ["acme/shop#42"] and not out.get("stale") and out["error"] is None,
+          "a good read again shows what GitHub says, not marked stale")
+
 
 def claude_runs():
     try:

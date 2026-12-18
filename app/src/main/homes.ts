@@ -146,7 +146,8 @@ export class Homes {
     return { source: machine ? this.home(machine) : await this.localSource(), machine, name }
   }
 
-  /** Every machine's cards, newest first. A machine that does not answer leaves its cards out and says why; this
+  /** Every machine's cards, newest first. A machine that does not answer keeps its known cards, marked offline, and
+   * says why; this
    * Mac's failure is an error, as it is without other machines. `answerWithin` (ms): a slower machine counts as not
    * answering this time (its call carries on, so a first connection still gets made). */
   async tasks(answerWithin?: number): Promise<{ tasks: MachineTask[]; unreachable: Unreachable[] }> {
@@ -159,7 +160,16 @@ export class Homes {
       if (r.status === 'rejected') {
         if (!machine) throw r.reason
         unreachable.push({ machine, error: String((r.reason as Error)?.message ?? r.reason) })
+        // Its cards stay on the boards as it last listed them, marked offline, with nothing shown running: a machine
+        // that misses one listing never takes its cards away.
+        for (const t of this.known.values())
+          if (t.machine === machine) tasks.push({ ...t, offline: true, running: false, working: null, settingUp: 0 })
         return
+      }
+      // A machine that answered without a card it had: that card is gone there (deleted, cleaned up).
+      if (machine) {
+        const listed = new Set(r.value.map((t) => cardKey(machine, t.name)))
+        for (const k of [...this.known.keys()]) if (parseKey(k).machine === machine && !listed.has(k)) this.known.delete(k)
       }
       // This Mac's cards keep a label their source gave (the demo data places cards on its demo machines).
       for (const t of r.value) tasks.push({ ...t, machine: machine ?? t.machine ?? null, key: cardKey(machine, t.name) })
@@ -167,7 +177,7 @@ export class Homes {
     const order = (t: MachineTask) => Date.parse(t.created ?? '') || 0
     tasks.sort((a, b) => order(b) - order(a))
     // Cards of a machine that did not answer stay known, so their cursors carry on when it is back.
-    for (const t of tasks) this.known.set(t.key, t)
+    for (const t of tasks) if (!t.offline) this.known.set(t.key, t)
     return { tasks, unreachable }
   }
 

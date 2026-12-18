@@ -155,7 +155,10 @@ export function InboxNotes({ state }: { state: InboxState }) {
           {o.fix && <CopyCommand command={o.fix} />}
         </div>
       ))}
-      {inbox.error && <div className="px-1 text-[12px] leading-snug text-muted" data-testid="inbox-error">{plainError(inbox.error)}</div>}
+      {/* A problem asking GitHub keeps the PRs last read: said quietly, with how old they are. */}
+      {inbox.error && (inbox.stale
+        ? <div className="px-1 text-[11px] leading-snug text-muted" data-testid="freshness">Couldn't check GitHub just now{inbox.checked ? ` · as of ${timeAgo(inbox.checked)}` : ''}</div>
+        : <div className="px-1 text-[12px] leading-snug text-muted" data-testid="inbox-error">{plainError(inbox.error)}</div>)}
     </>
   )
 }

@@ -24,7 +24,6 @@ import {
   withRecord,
   toWalkthrough,
   type BehaviourModel,
-  type BehaviourRead,
   type CodeRef,
   type Intended,
   type Walkthrough
@@ -39,6 +38,8 @@ import { cardRecord, contextOf, passageKey, passagePreface } from '../../../../s
 import { descriptionGist, toPrDetails } from '../../../../shared/github'
 import type { TaskStatus } from '../../../../shared/types'
 import { flow } from '../../api'
+import { useResource } from '../../resource'
+import { walkthrough } from '../../resources'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { Banner, Skeleton } from '../../ui/feedback'
@@ -83,42 +84,18 @@ const hasCriteria = (s: TaskStatus) => {
 
 /**
  * The walkthrough and the plan as this card's status has them, read again when either changes: what the Behaviour
- * view reads, and what the Decisions tab takes its change-wide parts from.
+ * view reads, and what the Decisions tab takes its change-wide parts from. One read per card for every view that
+ * shows it (renderer/src/resources.ts), kept across tab switches: a view that mounts while a new read is under way
+ * shows the card's last read, never an empty frame that fills a moment later.
  */
-/** The last read of each card's walkthrough, so another tab reading it starts with it rather than an empty frame
- * that fills a moment later and pushes the page down (Decisions reads it too). Read again each time. */
-const lastRead = new Map<string, BehaviourRead>()
-/** A read under way, shared by everything on the page that wants the same one (the page's counts and the open tab). */
-const reading = new Map<string, Promise<BehaviourRead>>()
-
 export function useWalkthrough(task: string, kind: 'build' | 'review', s: TaskStatus, enabled = true) {
-  const key = readKey(s)
   const has = hasWalkthrough(s)
   const wantPlan = kind === 'build' && Boolean(s.plan?.exists) && !hasCriteria(s)
-  const cacheKey = `${task}\n${key}\n${has}\n${wantPlan}`
-  const [read, setRead] = useState<BehaviourRead | null>(() => lastRead.get(cacheKey) ?? null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    if (!enabled) return
-    let live = true
-    let pending = reading.get(cacheKey)
-    if (!pending) {
-      const p = flow().behaviour(task, { walkthrough: has !== false, plan: wantPlan })
-      const done = () => reading.get(cacheKey) === p && reading.delete(cacheKey)
-      p.then(done, done)
-      reading.set(cacheKey, (pending = p))
-    }
-    pending
-      .then((r) => {
-        lastRead.delete(cacheKey)
-        lastRead.set(cacheKey, r)
-        if (lastRead.size > 20) lastRead.delete(lastRead.keys().next().value!)
-        if (live) (setRead(r), setError(null))
-      }, (e) => live && setError(couldnt('read the walkthrough', e)))
-    return () => {
-      live = false
-    }
-  }, [task, key, has, wantPlan, cacheKey, enabled])
+  const st = useResource(walkthrough, task, {
+    every: null, arg: { walkthrough: has !== false, plan: wantPlan }, version: `${readKey(s)}\n${has}\n${wantPlan}`, on: enabled
+  })
+  const read = st.value ?? null
+  const error = st.error ? couldnt('read the walkthrough', st.error) : null
 
   const w = useMemo(() => (read?.walkthrough ? toWalkthrough(read.walkthrough) : null), [read])
   // The record decides what is proven (the card's header counts from it); the plan and the test pass only without one.

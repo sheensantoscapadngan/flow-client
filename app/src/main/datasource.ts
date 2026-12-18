@@ -287,7 +287,7 @@ export interface DataSource {
    * Reviewers said (design.md section 21, GET /api/tasks/<id>/address): the review comments waiting on the person on
    * their own PR, each with Claude's proposal; null where flow cannot list them yet (flowops.API_LEVEL below 5).
    */
-  address?(name: string): Promise<AddressView | null>
+  address?(name: string, opts?: { fresh?: boolean }): Promise<AddressView | null>
   /** The person's decision on one thread: fix (then `applied` once made), reply, or skip, with the reply to post. */
   addressDecide?(name: string, key: string, body: AddressDecision): Promise<AddressView>
   /** Claude's proposal for a thread again, changed by the person's one-line correction. */

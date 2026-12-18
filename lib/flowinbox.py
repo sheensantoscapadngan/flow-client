@@ -494,6 +494,8 @@ class Inbox:
         self.seq = 0
         self.answer = None
         self.at = 0
+        # When the PRs shown were last read well (`checked`), which a problem asking GitHub leaves where it was.
+        self.read_at = 0
         self.seen = set()
         self.mine = {}
         self.lock = threading.Lock()
@@ -517,12 +519,18 @@ class Inbox:
         return {"hidden": key}
 
     def refresh(self):
-        """Asks GitHub now; moves `seq` when a PR arrives that was not there before."""
+        """Asks GitHub now; moves `seq` when a PR arrives that was not there before. A problem asking (GitHub not
+        answering, a timeout) keeps the PRs last read, marked `stale`, with `checked` still when they were read: the
+        list only empties when GitHub says so. Signed out is real, and clears it."""
         data, errors, problem = self.ask()
         if problem:
-            answer = dict({"signed_in": problem.get("signed_in", True), "error": problem["error"],
-                           "fix": problem.get("fix")}, prs=[], errors=[])
-            found, me, mine = [], None, None
+            signed_in = problem.get("signed_in", True)
+            with self.lock:
+                last = self.answer if signed_in and self.answer and self.answer.get("prs") else None
+            answer = dict({"signed_in": signed_in, "error": problem["error"], "fix": problem.get("fix")},
+                          prs=list(last["prs"]) if last else [], errors=list(last.get("errors") or []) if last else [],
+                          stale=bool(last))
+            found, me, mine = list(answer["prs"]), (last or {}).get("login"), None
         else:
             found, me = entries(data)
             mine = yours(data, self.alone)
@@ -543,6 +551,8 @@ class Inbox:
             self.seen = (self.seen | yours_now) - {e["key"] for e in found if e.get("turn") == "author"}
             self.answer = dict(answer, login=me)
             self.at = time.time()
+            if not answer.get("stale"):
+                self.read_at = self.at
             self.changed.notify_all()
         if mine is not None and self.on_mine:
             try:
@@ -564,7 +574,7 @@ class Inbox:
                 while self.seq <= after and time.time() < deadline:
                     self.changed.wait(max(0.0, deadline - time.time()))
         with self.lock:
-            answer, seq, at = dict(self.answer), self.seq, self.at
+            answer, seq, at = dict(self.answer), self.seq, (self.read_at if self.answer.get("stale") else self.at)
         cards = self.cards()
         hidden = self.hidden()
         prs, gone = [], 0

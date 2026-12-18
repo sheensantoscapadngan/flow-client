@@ -1,0 +1,53 @@
+// What the card's views ask Flow for, each one store per card (shared/resource.ts), shared by every view that shows it
+// and kept across tab switches and a card opened again (design.md "Never blank"). Keys are the card keys the renderer
+// already uses (another machine's cards carry their machine), so nothing crosses cards or machines.
+import type { BehaviourRead } from '../../shared/behaviour'
+import type { AddressView } from '../../shared/address'
+import type { AppState } from '../../shared/browser'
+import { createResource, type Resource } from '../../shared/resource'
+import { steadyStatus } from '../../shared/steady'
+import type { TaskStatus } from '../../shared/types'
+import { flow } from './api'
+
+/** How often an open card's status is read. */
+export const STATUS_MS = 1500
+
+/** A card's status, as shown: a part the engine could not build this time is carried over (shared/steady.ts). Up to
+ * twenty cards kept (a status can be 300 KB). */
+export const taskStatus = createResource<TaskStatus>({ load: (name) => flow().task(name), settle: steadyStatus, max: 20 })
+
+/** A card's walkthrough and plan files, read again when what makes them worth reading moves (the `version`). */
+export const walkthrough = createResource<BehaviourRead, { walkthrough: boolean; plan: boolean }>({
+  load: (task, want) => flow().behaviour(task, want),
+  max: 20
+})
+
+/** The comments on the card's own PR (Reviewers said): the engine serves what it saved at once and asks GitHub in
+ * the background, at most once a minute. */
+export const address = createResource<AddressView | null>({
+  load: async (task) => {
+    const r = await flow().address(task)
+    if (!r.ok) throw new Error(r.error ?? 'Flow did not answer.')
+    return r.value ?? null
+  },
+  // A background read that changed nothing (only when it ran) shows nothing new: no "Updated just now".
+  same: (a, b) => JSON.stringify(a && { ...a, refreshing: false, fetchedAt: null }) === JSON.stringify(b && { ...b, refreshing: false, fetchedAt: null }),
+  max: 20
+})
+
+/** The comments as GitHub has them now (after posting), shown wherever the card's comments show. */
+export async function readAddressFresh(task: string): Promise<void> {
+  const r = await flow().address(task, { fresh: true })
+  if (r.ok) address.seed(task, r.value ?? null, { own: true })
+  else await address.refresh(task)
+}
+
+/** While an app action streams, its own lines say the app's state; a poll in between shows what was shown. */
+const streaming = new Set<string>()
+export const appStreaming = (task: string, on: boolean) => void (on ? streaming.add(task) : streaming.delete(task))
+
+/** The card's app as the engine has it (Try it, the pane). */
+export const appState: Resource<AppState | null> = createResource<AppState | null>({
+  load: (task): Promise<AppState | null> => (streaming.has(task) ? Promise.resolve(appState.get(task).value ?? null) : flow().app.state(task)),
+  max: 20
+})

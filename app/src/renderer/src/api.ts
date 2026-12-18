@@ -21,16 +21,6 @@ export function fileUrl(task: string, path: string): string {
   return `flow-file://task/${encodeURIComponent(task)}/${path.split('/').map(encodeURIComponent).join('/')}`
 }
 
-const LAST = new Map<string, unknown>()
-
-/**
- * The last value seen for a key, kept for the session: a card opened while Flow is unreachable shows what it last knew.
- */
-export function useLastKnown<T>(key: string, value: T | undefined): T | undefined {
-  if (value !== undefined) LAST.set(key, value)
-  return value ?? (LAST.get(key) as T | undefined)
-}
-
 /** Calls `load` now and again `ms` after each answer while mounted (shared/poll.ts: never two at once, slower while
  * calls fail or are slow, paused while the window is hidden); returns the latest value and a way to refresh at once.
  * It also loads at once when cards catch up after a sleep, so the board and open cards show what happened meanwhile. */
