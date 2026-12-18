@@ -626,6 +626,12 @@ design language is the common shadcn/Tailwind one.
   the page title and its actions. No native title strip.
 - **Sidebar:** icon + label rows (Build, Review), counts as small muted numbers, **This Mac** at the bottom
   like a settings entry with a status dot when something needs doing. No separate setup page.
+- **The sidebar can be hidden** (0.4.3) for more room: the toggle at the end of its top strip, ⌘\ (Ctrl+\ on Linux,
+  handed back by the browser pane like Flow's other keys) and ⌘K's Hide the sidebar / Show the sidebar. Hidden, the
+  top bar starts with the button that shows it again, past the traffic lights on a Mac; while a card or review needs
+  the person (the sidebar's Build and Review counts), that button carries an amber dot, so nothing waiting is hidden
+  with it. The choice is kept in the page's storage (`flow.sidebar.hidden`, in the app's user data, as the terminal
+  panel's height is), so it holds across restarts. `sidebar.spec.mts`; `docs/ux/sidebar-hidden-*.png`.
 - **This Mac is one page.** Before setup is done, its body *is* the setup checklist (steps inline, the current
   one expanded); after, the same page shows the grouped checks, folded when fine. Header: one status line and
   "Check again".
@@ -1174,7 +1180,7 @@ ticket wherever a card appears, without the user opening GitHub or Linear to fin
   |---|---|
   | The description, on a review | The top of Behaviour, "The author says": in full with the size and View changes before Flow has read the PR (above the run's wait), two lines once Flow's own summary is under it, opened in place. |
   | The description, on a change | "Read the PR description" in `⋯` (Flow wrote it from the card), a sheet with its author, labels and checks. |
-  | The checks, one per CI job | "Checks on GitHub" beside the project's own checks on Behaviour's header line. A failing check opens the list, failing and running first, each with its log; the passing ones are a click further. On a review before Flow's summary, under the author's words. |
+  | The checks, one per CI job | Only in that pull request sheet (0.4.3: they are GitHub's to run, and Behaviour shows behaviours only). A failing check opens the list, failing and running first, each with its log; the passing ones are a click further. The head row's PR chip still marks failing checks. |
   | The latest comments by others | A change's Decisions, under Reviewers said ("Latest comments on your pull request"); a review's Comments, under the threads. |
   | Author, labels | The header line. |
   | The size line opening View changes | The header's size part; View changes stays in `⋯` on both cards. |
@@ -1359,7 +1365,7 @@ running until the card finishes or the user stops it.
   once and cuts at 40. Contract: `logins: [{where, user, password, role?, made_by, note?}]`,
   `values: [{label, value, used_in?, note?}]`, both optional. Shots: docs/ux/test-logins-*.png.
 
-**A chat drives the browser.** A card's chats (its main chat and the others, section 37) can use the card's app when
+**A chat drives the browser.** A card's chats (Plan and the person's own, section 37) can use the card's app when
 asked: "click through checkout and tell me what breaks", and the person watches it happen in the pane.
 - *Which browser.* The agent browser Flow already shows live in the pane (the service's headless Chrome, section 4),
   through the Playwright MCP (`config.playwright_mcp`, pinned) on its debugging port (`--cdp-endpoint`), the one the
@@ -1395,7 +1401,7 @@ asked: "click through checkout and tell me what breaks", and the person watches 
   prompt, and never the person's own accounts.
 - *Told when it changes.* What the chat may do in the app is told on its first turn and again only when that changed
   (the app stopped or started, the code became runnable); when only the pane's page changed, one line says where it
-  is now. Kept with the chat (`browser` on a chat's record and on the main chat's state).
+  is now. Kept with the chat (`browser` on a chat's record and on the plan's and the discussion's state).
 - *Only when the turn needs it.* Starting the browser's MCP server costs every turn time, so a turn gets it only when
   it needs it, on every tool alike (Claude's `--mcp-config`, Codex's `-c mcp_servers.*`, Gemini's settings file;
   lib/flowchatbrowser.py `wanted`, which the service asks too before it opens Chrome): the message asks to try,
@@ -1752,16 +1758,15 @@ Whatever needs deciding belongs in Decisions (2026-12-13).
   record/Evidence.tsx `ProofProvider`):
   1. **The header line**, on the heading's line: the tab's progress and Next unread (section 28), **Test everything
      again** with its line (the code changed since the last full test, or Up next), **Add what you saw**, the one
-     out-of-date line ("The code changed since 1 result; …"), the project's own checks in one line, "Code checks ·
-     lint, format and type check, all passed" (a failure in plain words, opened at first; "lint now fails" when it
-     changed), which opens to each check with what it printed and Ask, and keeps its own read mark (`e:checks`);
-     while a pass nobody clicked a row for runs, its one progress line, which opens "All N tests Flow ran". The code
-     checks are the test rows no behaviour claims that the pass ran as the repository's own checks (`via: suite` or
-     `command`) and CI's checks (shared/evidence.ts); they show nowhere else. Beside them, "Checks on GitHub" with the
-     PR's own checks as GitHub has them (components/PrDetails.tsx `CiChecks`, the Pull request tab's until
-     2026-12-18): one line ("3 checks passed"), opened at first when one fails, listing the failing and running ones
-     with their logs and the passing ones a click further. It has no read mark: GitHub moves it on its own, and the
-     chip in the head row already says "checks failing".
+     out-of-date line ("The code changed since 1 result; …"); while a pass nobody clicked a row for runs, its one
+     progress line, which opens "All N tests Flow ran". **No checks** (0.4.3, "focus on the feature, not what is
+     GitHub's"): the project's own checks (the test rows the pass ran as the repository's lint, formatting, types,
+     build or suites, `via: suite` or `command`, marked `project_check` by the engine; shared/evidence.ts
+     `isCodeCheck`, `isCheckRow`) show nowhere, not in the out-of-date line, not in "All N tests Flow ran" or its
+     count, and are never read (no `e:checks`; an old mark is ignored). GitHub's checks are only in the pull request
+     sheet (components/PrSheet.tsx `CiChecks`); the engine no longer makes evidence of them, and an older record's
+     `ci` items are hidden the same way. The implement-plan skill still runs the project's suites while it builds, as a
+     safety net; their results just aren't shown.
   2. **The rows, the ones that need the person first**: one that fails, needs the person, is not proven or out of
      date, or changed since it was read. Past seven of those, the first six show, then "+N more". The proven rows
      fold behind one line, "5 more, proven" ("All 6 proven" when nothing needs the person), which also says, quietly, how
@@ -2972,10 +2977,9 @@ The person can always ask for evidence that a behaviour works.
 - **Gather evidence for N behaviours.** One quiet button above the list. It runs one pass over every row
   found in the code (and, on a review, not proven), with one line: "Writing a test for each of N behaviours…", then
   "Showing 4 of 12…". Other rows say "In this run".
-- **The project's own checks** is the first line: only lint, formatting, types, the build, CI and the project's own
-  test suite ("The project's own checks · tests, lint and types all pass").
+- **The project's own checks** (lint, formatting, types, the build and its own test suite) are not shown (0.4.3).
   - The engine marks these `project_check` (flowrecord `PROJECT_CHECK`); the app falls back to the same words.
-  - An end-to-end scenario is never only inside that line.
+  - An end-to-end scenario is never one of them, so it is never hidden.
 - **Every scenario sits on its behaviour.** A scenario the test pass ran without naming one is linked at the source
   (`scenario_behaviour`): its name and expectation have to match exactly one behaviour on two or more rare words.
   - So the sandbox review's failing heading test makes its behaviour "Fails".
@@ -3725,19 +3729,22 @@ plan_turn_test), `tests/failure_test.py`, `app/tests/unit/stages.test.ts`, `app/
 
 ## 25. One chat, and changing the plan
 
-A change has **one chat**. There is no Planning | Discussion switch. Its empty state says what it is for: "Ask
-about the change, or say how you want it built." Each message goes to the plan's conversation while the plan is
-open (not approved yet, or reopened), and to the discussion once it is approved (shared/logic.ts `chatSession`).
-Both conversations show as one, in the order things were said (shared/timeline.ts). A quiet divider marks where
-the plan was approved, "Plan approved · 18h ago", and where it was reopened, "Changing the plan · just now".
+The plan is written in the **Plan** chat while the plan is open (not approved yet, or reopened). There is no
+Planning | Discussion switch and, since 0.4.3, no "Main" chat that is both (section 37): once the plan is approved
+the Plan chat closes, still readable, and the person talks in their own chats; Flow's own fix turns are a read-only
+log, What Flow did. A quiet divider in the Plan chat marks where the plan was approved, "Plan approved · 18h ago",
+and where it was reopened, "Changing the plan · just now" (shared/timeline.ts `planTimeline`).
 
 **Once a change is built, nobody changes the plan** (2026-12-18). Before the build, the plan is the thing to change:
 it is edited and approved as below. After the build, a different behaviour is three things, never a plan session, a
 plan review round or another approval, and the stage strip never goes back:
-1. **A decision.** **Change what it does** (beside the chat's box, in ⋯ and in ⌘K) takes a line or two: "What should
-   it do differently?". Flow records it as a decision (POST /api/decisions with `after_build: "asked"`, or
+1. **A decision.** **Change what it does** takes a line or two: "What should it do differently?". It is there from
+   every place the person might say it (0.4.3): above the box of every chat on the change (not only one), at the foot
+   of the Decisions tab beside Record a decision (it opens there, inline, without leaving the tab), and in ⌘K on
+   every tab (`data-palette`, so the palette lists it once). Flow records it as a decision (POST /api/decisions with `after_build: "asked"`, or
    `flow change "<words>"`), checked like any other decision (check-decision, unattended). When Claude hears it in
-   the chat, the draft pass proposes "This changes what it does: <what> · **Change what it does** / **Just
+   any of the change's chats (`plan_change` is offered to `chat:<id>` sessions as well as the discussion,
+   lib/flowdraft.py `build_kinds`; before 0.4.3 a side chat never got it), the draft pass proposes "This changes what it does: <what> · **Change what it does** / **Just
    discuss**" in place of Reopen the plan.
 2. **Rework.** The decision is a fix to make, as a finding's fix is: a pending `change` point in the discussion
    notes (`change_of` names the decision; bin/flow `sync_change_fixes`, the way J's risk fixes are kept). Each such
@@ -3773,7 +3780,7 @@ plan review round or another approval, and the stage strip never goes back:
 - **Re-planning from scratch** stays, rare, in ⋯ (**Re-plan from scratch**: `flow plan --reopen`, below). The chat's
   own Change the plan, and Claude's Reopen the plan, are offered only before the build.
 Tests: `tests/run.py change_after_build_test`, `app/tests/unit/change.test.ts`, `app/tests/e2e/change-what-it-does.spec.mts`
-(shots: docs/ux/change-what-it-does-*.png).
+(shots: docs/ux/change-what-it-does-*.png; `-decisions` is the Decisions tab's foot).
 
 **Changing the plan, before the build, stays a separate, deliberate step.** A message never changes an approved plan
 by itself: the plan's conversation refuses it (`flow plan` says to reopen first; once built, `flow change`).
@@ -3966,8 +3973,8 @@ A "done reading" mark, like marking files as viewed on GitHub, keeps a large cha
 through the behaviours and decisions, confirms each, and marks it read: their own tool for where they are, never a step
 that stands before raising the PR or posting a review (2026-12-18: "it shouldn't be a complete blocker").
 
-**On each row.** Every behaviour row (Behaviour, What it does: one mark for the row and all its proof), the project's
-own checks' line and each item of Not tied to a behaviour (both on Behaviour), every decided decision (Decisions, in every group: by who decided, and About the work) and every row of How it's built (below) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
+**On each row.** Every behaviour row (Behaviour, What it does: one mark for the row and all its proof), each item of
+Not tied to a behaviour (on Behaviour), every decided decision (Decisions, in every group: by who decided, and About the work) and every row of How it's built (below) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
 line, dimmed, its status chip and mark still in view; a click opens it again (still read), and closing it folds it
 back. Opened at from anywhere else (a chip on Behaviour, a link to a piece of proof inside it), a folded read row
 opens too, still read (`useReadRow`'s `inside`). A row never asks to be unmarked to see proof it holds: "Also shown
@@ -3991,9 +3998,8 @@ said ...", "The answer was ...". For that, each mark also keeps what the person 
 (`readState` with the marks' words): one whose words and results read the same stays read, and one marked before Flow
 kept the words is simply unread again, with no line about it. A behaviour's proof is kept by its words and each
 piece's result, never when it ran or what it printed: on a review's next round (the author pushes, the tests run
-again) only the rows whose results changed are unread again. The code checks' line (`e:checks`) keeps which checks ran
-and each one's result, so when one changes it says which: "Changed since your last round: type check now fails (it
-passed then)" (on a change, "Changed since you read it"; when the checks themselves changed, it says that). A Not tied
+again) only the rows whose results changed are unread again. The project's own checks are not read at all (0.4.3; an
+old `e:checks` mark is ignored). A Not tied
 item (`u:<evidence id>`, or `u:<facet id>` for a facet's proof with no row) keeps its title and result the same way.
 All of these count toward the gate on a change; on a review, only the behaviour rows (below).
 
@@ -4049,8 +4055,7 @@ card comes back unread (shared/readmarks.ts `markOf`, `carryMarks`; shared/evide
   hash without it, `legacy`) only while the Evidence mark still matches, so nothing read comes back for the hash
   alone;
 - taking the mark off a row takes off the Evidence mark it carried too, so it never comes back read by itself.
-The code checks' line keeps its own mark (`e:checks`), as before. What is left before the PR counts each behaviour
-once, by its row.
+What is left before the PR counts each behaviour once, by its row.
 
 **How it's built, for progress only** (section 19). Its rows are read the same way, under `h:` keys
 (shared/builtread.ts): the database (`h:db`) keeps each of its changes in a line; an API route (`h:route:<id>`, or its
@@ -4850,22 +4855,39 @@ sheet, Details open), `update-base-chat-*.png` (the chat's offer).
 A conversation is a chat, and there can be many. The engine's side (sessions, titles, locks, the brief) is section 38;
 this section is the app's.
 
-**More than one chat on a card.** A card's Chat tab keeps its main chat exactly as section 25 has it (the plan's
-conversation, then the discussion, with Change the plan and Done discussing). Over it sits a quiet row: **Main**, each
-open extra chat by its title, and **New chat**. An extra chat is its own session `chat:<id>`
-(`/api/tasks/<t>/chats/<id>`), drawn by the same `Chat` component: the same box, attachments, queue, streaming and Stop,
-and the same proposals after a turn (draft-record with `session: "chat:<id>"`; the change's own proposals, a plan
-change or a line for the PR, stay Main's). Its empty state says what it may do where the card is: while the plan is
-open it answers questions and leaves the plan to Main; after approval on a build card it can change the code, and
-Done discussing in Main reviews its edits with the rest; on a review it reads and answers and changes nothing. A
-second editing turn on the same card is refused by the engine ("another chat on this change is working") and shows as
-the turn's failure. The title comes from the first message (status `chats`), and can be changed in place:
-double-click the chip, or ⋯ › Rename. × closes a chat; closed ones wait under **Closed (n)**, and a click there
-reopens it. The chat you were on is remembered per card (`flow.chat.<card>` in localStorage, read and written inside
-try/catch); something sent to the change's chat from elsewhere (Walk me through it, a step) goes to Main. An engine
-without chats gives the status no `chats`, and the row is not shown. A card's chats, Main and the others, can use the
-card's running app in Flow's browser when asked, shown live in the card's pane (section 16, "A chat drives the
-browser"); a repository chat has no app and no browser.
+**More than one chat on a card.** Chats are just chats: there is no "Main" (0.4.3, shared/chats.ts `cardStrip`). Over
+the Chat tab sits a quiet row: the open chats by their titles, **New chat**, and **Closed (n)**.
+- **Plan** is a chat while the plan is written or reopened to change (the plan's conversation, with its "Plan
+  approved" and "Changing the plan" dividers, shared/timeline.ts `planTimeline`). Once the plan is approved it moves
+  under Closed, still readable, with no box: "The plan is approved, so this chat is closed. To change what it does,
+  use Change what it does in any chat."
+- **The person's chats** are each their own session `chat:<id>` (`/api/tasks/<t>/chats/<id>`), drawn by the same
+  `Chat` component: the same box, attachments, queue, streaming and Stop, and the same proposals after a turn
+  (draft-record with `session: "chat:<id>"`, including a plan change, a line for the PR and bringing the branch up to
+  date). The empty state says what it may do where the card is: while the plan is open it answers questions and
+  leaves the plan to the Plan chat; after approval on a build card it can change the code; on a review it reads and
+  answers and changes nothing. **Every chat that may edit has Done discussing** just above its box, which checks its
+  edits with the rest (`POST .../chats/<id>/done`); the status's `edits` on a chat says whether it changed anything,
+  and a chat that never did shows no Done discussing. A second editing turn on the same card is refused by the
+  engine ("another chat on this change is working") and shows as the turn's failure.
+- **No chat open** shows an empty box ("Ask about the change, or say what should change. Sending starts a chat."):
+  the message shows at once as sent, the chat is made, and the message goes to it (Chat.tsx `sendFromDraft`; on a
+  failure the words come back into the box). Something sent to the change's chat from elsewhere (Walk me through it,
+  Prove it) starts a chat the same way; an answer to a plan question goes to the Plan chat.
+- **What Flow did** is not a chat. Flow's own turns in the discussion (fixing what the reviews found, a fix from a
+  finding, and the checks of those fixes) open read-only in a sheet from the Next panel's line ("Flow made the fixes
+  · they check out · What Flow did ›"), from ⋯ and from ⌘K (Card.tsx, shared/chats.ts `flowsOwnTurn`,
+  `flowRoundLine`). A card with none shows no line and no menu item.
+- **Earlier discussion.** On a card from before 0.4.3, what the person typed in the old main chat (the discussion's
+  other turns, `personsTurn`) is under Closed as "Earlier discussion", readable, with no box.
+- **On a review**, the first chat is the review's own conversation (`discuss`), titled by its first message like any
+  other, and the person's other chats sit beside it.
+The title comes from the first message (status `chats`), and can be changed in place: double-click the chip, or ⋯ ›
+Rename. × closes a chat; a click under Closed reads Plan or Earlier discussion and reopens one of the person's own. The
+chat you were on is remembered per card (`flow.chat.<card>` in localStorage, read and written inside try/catch). An
+engine without chats gives the status no `chats`; then the row is not shown and the card's one conversation is its
+chat. A card's chats can use the card's running app in Flow's browser when asked, shown live in the card's pane
+(section 16, "A chat drives the browser"); a repository chat has no app and no browser.
 
 **Chat, beside Build and Review.** The sidebar reads Build, Review, Chat: the boards keep ⌘1 and ⌘2 as they always
 had, and ⌘3 opens Chat, so the shortcuts read top to bottom. The page lists the chats on the left (title,
@@ -4910,7 +4932,7 @@ New chat and every open chat by its title or repositories.
 
 **What a chat's agent makes.** Each chat has a folder of its own for the files its agent makes for the person to look
 at (a page, a demo, a diagram, a chart, a PDF, a write-up), in Flow's data and outside every repository: a card's
-chats in the task folder's `chat-files/<id>/` (the main chat, its plan's and its discussion's conversation, in
+chats in the task folder's `chat-files/<id>/` (the plan's and the discussion's conversations share
 `chat-files/main/`), a repository chat in `.chats/<id>/files/`, so deleting the chat deletes them. On Done they stay
 with the transcripts. Every chat's agent, Claude or Codex, is told the folder on its session's first turn (and on the
 first turn after the folder was made): put what you make for the person there, not in the repository unless they ask
@@ -4958,13 +4980,15 @@ light and dark, which runs nothing (micromark, raw HTML shown as text); a PDF op
 Code: `shared/chats.ts` (reading the engine's chats, the row's order, the empty states, the latest proposal),
 `components/CardChats.tsx` (the row and its hook), `views/Chats.tsx` (the page), `components/NewChat.tsx` (New chat
 and Build this), `components/Chat.tsx` (a repository chat's files are its own: session `repo`),
-`components/NewCard.tsx` (NewCardProgress `run`), main `service.ts` (the routes; `chat:<id>` and `repo` in
+`components/NewCard.tsx` (NewCardProgress `run`), `views/Card.tsx` (the Chat tab's chats, the draft box, What Flow
+did), `components/Next.tsx` (its What Flow did line), `shared/timeline.ts` (the Plan chat's dividers), main `service.ts` (the routes; `chat:<id>` and `repo` in
 `sessionPath`), `homes.ts` (a card's chats go to the card's machine; a repository chat is this Mac's), `index.ts` and
 the preload (`chats`, `repoChats`), demo `main/fixtures-chats.ts`. Tests: `app/tests/unit/chats.test.ts`,
 `chats-service.test.ts`, `app/tests/e2e/chats.spec.mts`. Shots, light and dark: `docs/ux/chats-page-*.png` (the page),
 `chats-new-*.png` (New chat), `chats-ready-*.png` (the proposal), `chats-build-*.png` (Build this),
-`chats-building-*.png` (the chat after), `chats-delete-*.png`, `chats-card-*.png` (a card's second chat while
-planning) and `chats-card-after-approval-*.png`.
+`chats-building-*.png` (the chat after), `chats-delete-*.png`, `chats-card-*.png` (Plan and a second chat while
+planning), `chats-card-after-approval-*.png` (a chat of the person's own, Plan under Closed) and `flow-log-*.png`
+(What Flow did). Tests also `app/tests/unit/timeline.test.ts` and `app/tests/e2e/flow-log.spec.mts`.
 
 A chat's files: `shared/chat-files.ts` (a chat's key, paths in its folder, the reply's images and links, the files a
 turn made), `shared/pane-tabs.ts` (`fileUrl`, `chatHost`), `components/ChatFiles.tsx` (images, links, chips),
@@ -4980,18 +5004,19 @@ its files).
 A conversation is a **chat**, and there can be many. This section is the engine's side: where chats are kept, what
 each may do, and the routes. The contract the app is built against is the same.
 
-**More chats on a card.** The plan's conversation, then the discussion's, stays the card's **main chat** (section 25).
-A person can open more on the same card, each its own agent session with its own history, for a separate problem.
+**More chats on a card.** The plan's conversation and the discussion stay the engine's sessions `plan` and `discuss`
+(section 25); the app shows the first as the Plan chat and the second's turns as What Flow did and, on an old card,
+Earlier discussion (section 37). A person can open more on the same card, each its own agent session with its own history, for a separate problem.
 They are kept in the task folder's `chats.json` (ids `c1`, `c2`, ... per card, with title, created, updated, turns,
-closed and the session), their transcripts in `conversations/chat-<session>.jsonl` beside the main chat's. A chat's
+closed, the session, and `edits`: whether a turn of it may have changed the code), their transcripts in `conversations/chat-<session>.jsonl` beside the main chat's. A chat's
 title is its first message's first line, cut to about 60 characters, until it is renamed. Closed chats stay listed
 and can be reopened. On Done, the cleanup's scratch step removes `chats.json` and the status it keeps lists none; the
 transcripts stay, like the main chat's.
 
 What one may do follows where the card is, worked out on each turn (`chat_powers`):
 - **Planning** (the plan not approved, or reopened to change): it answers questions about the plan and the code and
-  edits nothing; its agent runs without the editing tools, as a finding thread does. Changing the plan is the main
-  chat's: asked to, it says so and names Change the plan.
+  edits nothing; its agent runs without the editing tools, as a finding thread does. Changing the plan is the Plan
+  chat's: asked to, it says so.
 - **After approval, on a build card**: a discussion of its own. Its first turn is the discussion's opening (the
   discuss-change skill, the findings, the same `discuss-notes.md`), and it may edit the branch. Each such turn takes
   the discussion's lock as well as its own, so only one turn that can edit runs on a card: a second gets 409

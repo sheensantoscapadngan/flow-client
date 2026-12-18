@@ -8,6 +8,7 @@
 import type { Scenario, TaskStatus } from './types'
 import { nameOf } from './display'
 import { toReplayBroke, type ReplayBroke } from './replay'
+import { isCheckRow } from './evidence'
 
 export interface ScenarioCheck {
   what: string
@@ -266,9 +267,9 @@ export function testedLine(c: TestedCounts): string {
 }
 
 /** The card's tests now, in a line ("Tested 8 cases: 7 passed, 1 couldn't be tested"), counting the latest result of
- * each; "Not tested yet" before any ran. */
+ * each; "Not tested yet" before any ran. The project's own checks are not counted: they are not behaviour. */
 export function testsLine(test: TestView | null | undefined): string {
-  const rows = testRows(test).filter((r) => r.result !== 'not-run' && r.result !== 'running')
+  const rows = testRows(test).filter((r) => r.result !== 'not-run' && r.result !== 'running' && !isCheckRow(r))
   if (!rows.length) return 'Not tested yet'
   const n = (r: TestResult) => rows.filter((x) => x.result === r && !x.accepted).length
   const accepted = rows.filter((x) => x.accepted).length

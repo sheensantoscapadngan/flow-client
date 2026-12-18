@@ -63,12 +63,12 @@ export function useMenu() {
   return { open, setOpen, toggle, closeToButton, menu: { ref: root, onKeyDown, onBlur } }
 }
 
-export function MoreMenu({ items, label = 'More' }: { items: MenuItem[]; label?: string }) {
+export function MoreMenu({ items, label = 'More', testid = 'more' }: { items: MenuItem[]; label?: string; testid?: string }) {
   const { open, setOpen, toggle, menu } = useMenu()
   if (!items.length) return null
   return (
     <div {...menu} className="relative">
-      <Button variant="ghost" size="icon" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={toggle} data-testid="more">
+      <Button variant="ghost" size="icon" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={toggle} data-testid={testid}>
         <Ellipsis />
       </Button>
       {open && (

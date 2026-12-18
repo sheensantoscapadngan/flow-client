@@ -3,9 +3,9 @@
 // them (preview.ts) and the window replays them as its own (App.tsx); every other key stays the page's.
 import type { Os } from './platform'
 
-/** ⌘T and ⌘B open and close the pane, ⌘N starts a change, ⌘1 and ⌘2 the boards, ⌘3 Chat, ⌘, Settings. ⌘K stays
+/** ⌘T and ⌘B open and close the pane, ⌘N starts a change, ⌘1 and ⌘2 the boards, ⌘3 Chat, ⌘, Settings, ⌘\ the sidebar. ⌘K stays
  * the page's: many apps open their own search with it, and the app being tried must work as it does in a browser. */
-export const APP_SHORTCUT_KEYS = ['t', 'b', 'n', '1', '2', '3', ','] as const
+export const APP_SHORTCUT_KEYS = ['t', 'b', 'n', '1', '2', '3', ',', '\\'] as const
 
 /** Electron's before-input-event fields that matter here. */
 export type KeyInput = { type: string; key: string; meta: boolean; control: boolean; alt: boolean; shift: boolean }

@@ -116,7 +116,7 @@ const api = {
     reopen: (id: string): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-set', id, 'reopen'),
     remove: (id: string): Promise<Result> => ipcRenderer.invoke('repo-chat-set', id, 'delete')
   },
-  done: (name: string, session: 'plan' | 'discuss' | 'stack-init' | 'repair', onLine: (l: StreamLine) => void): Promise<Result> =>
+  done: (name: string, session: 'plan' | 'discuss' | 'stack-init' | 'repair' | `chat:${string}`, onLine: (l: StreamLine) => void): Promise<Result> =>
     streamed((id) => ipcRenderer.invoke('done', id, name, session), onLine),
   /** Repair with Claude's Undo: the settings back from the backup this repair made (`flow fix --undo`). */
   repairUndo: (name: string): Promise<Result & { value?: { restored: string } }> => ipcRenderer.invoke('repair-undo', name),

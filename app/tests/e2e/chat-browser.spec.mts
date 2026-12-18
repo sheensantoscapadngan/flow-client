@@ -118,7 +118,7 @@ async function openCard() {
 
 test('with the app not open in the pane, the chat says it isn’t running and offers Try it', async () => {
   await openCard()
-  // A chat of its own, so Main later reads as one ask, its steps and the answer. Its box is ready once it has focus.
+  // A chat of its own. Its box is ready once it has focus.
   await page.getByTestId('chat-new').click()
   await expect(page.getByTestId('chat-chip').last()).toHaveAttribute('data-active', 'true')
   await expect(box()).toBeFocused()
@@ -137,7 +137,9 @@ test('a chat drives Flow’s browser: the pane opens it as a tab, the steps read
   await expect(pane()).toHaveAttribute('data-state', 'running', { timeout: 15_000 })
   await expect(tabs()).toHaveText(['Acme', 'Admin', 'Mail inbox2'], { timeout: 15_000 })
   await expect(tabs().first()).toHaveAttribute('aria-selected', 'true')
-  await page.getByTestId('chat-chip-main').click()
+  // A new chat, so it reads as one ask, its steps and the answer.
+  await page.getByTestId('chat-new').click()
+  await expect(page.getByTestId('chat-chip').last()).toHaveAttribute('data-active', 'true')
   await expect(page.getByTestId('chat')).not.toContainText('The app isn’t running')
   await ask('Click through checkout and tell me what breaks')
 

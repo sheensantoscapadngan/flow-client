@@ -42,6 +42,8 @@ export interface RecordDecisionProps {
   /** The change's chat draws what goes on the pull request and a plan change itself (ChatPlan.tsx); `done` takes it
    * away. Without it they are not shown. */
   chatProposal?: (p: ChatProposal, done: (answer: 'accepted' | 'dismissed') => void) => ReactNode
+  /** "Record a decision" as a visible button (the Decisions tab's foot), not only ⌘K's. */
+  visible?: boolean
   className?: string
 }
 
@@ -78,7 +80,7 @@ type Done = { text: string; lead: string; conflicts: RecDecision['conflictsWith'
  * a flow without the draft route). */
 type Mode = 'idle' | 'drafting' | 'say' | 'fields'
 
-export function RecordDecision({ task, session, quote, topic, about = [], settles = null, supersedes = null, startOpen = false, onClose, onRecorded, suggest, chatProposal, className }: RecordDecisionProps) {
+export function RecordDecision({ task, session, quote, topic, about = [], settles = null, supersedes = null, startOpen = false, onClose, onRecorded, suggest, chatProposal, visible, className }: RecordDecisionProps) {
   const offer = suggest ?? !supersedes
   const live = useChatSession(task, session)
   const published = usePublished(task)
@@ -280,11 +282,15 @@ export function RecordDecision({ task, session, quote, topic, about = [], settle
       )}
       {error && <div className="text-[12px] text-failed" role="alert">{error}</div>}
       {/* Not a standing button under every chat (2026-12-13): what a turn settled is offered by itself, and
-          recording on demand is ⌘K's "Record a decision", which clicks this hidden button. */}
-      {mode !== 'say' && mode !== 'drafting' && !proposals.list.length && (
+          recording on demand is ⌘K's "Record a decision", which clicks this hidden button. At the Decisions tab's
+          foot it shows (`visible`, 0.4.3). */}
+      {mode !== 'say' && mode !== 'drafting' && !proposals.list.length && (visible ? (
+        <Button variant="ghost" size="sm" className="w-fit text-muted" onClick={() => void start()} data-testid="record-decision-open"
+          data-palette="Record a decision" data-palette-icon="decision">Record a decision</Button>
+      ) : (
         <button type="button" hidden onClick={() => void start()} data-testid="record-decision-open"
           data-palette="Record a decision" data-palette-icon="decision" />
-      )}
+      ))}
       {mode !== 'say' && !(proposals.list.length && proposals.quiet) && (mode === 'drafting' || doneLine) && (
         <div className="flex min-w-0 items-center gap-2">
           {mode === 'drafting' && (

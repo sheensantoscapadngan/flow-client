@@ -52,7 +52,6 @@ import { Askable, BehaviourProvider, type AskKind, type BehaviourCtx, type Quote
 import { MediaViewer, type Zoomed } from '../Media'
 import { askChapter } from './DetailsByArea'
 import { cardEnded } from '../Done'
-import { CiChecks } from '../PrDetails'
 import { useInlineAsk } from '../InlineAsk'
 import { IntendedView } from './Intended'
 import { Md } from './Md'
@@ -408,9 +407,9 @@ function ReviewReading({ s }: { s: TaskStatus }) {
 /**
  * "The author says" (design.md section 32): the PR's description at the top of a review's Behaviour, the claims its rows
  * are checked against, with the view's highlight-to-ask. Before Flow has read the PR it is there in full with the PR's
- * size, View changes (`onChanges`) and the PR's checks on GitHub, above the run's wait, so the tab is never only a
- * wait. Once Flow's own summary is there (the walkthrough's headline, under it) it folds to two lines, opened in place,
- * and the checks are on the header line of what it does (record/Evidence.tsx ProofHeader).
+ * size and View changes (`onChanges`), above the run's wait, so the tab is never only a wait. Once Flow's own summary
+ * is there (the walkthrough's headline, under it) it folds to two lines, opened in place. The PR's checks on GitHub are
+ * not on Behaviour (0.4.3).
  */
 export function AuthorSays({ s, onChanges }: { s: TaskStatus; onChanges?: () => void }) {
   const d = toPrDetails(s.pr)
@@ -456,8 +455,6 @@ export function AuthorSays({ s, onChanges }: { s: TaskStatus; onChanges?: () => 
             ) : <span data-testid="pr-size-line">{size}</span>)}
           </div>
         ) : null}
-        {/* The PR's checks, until Flow's reading puts them on Behaviour's header beside the project's own. */}
-        {!summary && <CiChecks d={d} className="mt-3" />}
       </section>
     </Shell>
   )

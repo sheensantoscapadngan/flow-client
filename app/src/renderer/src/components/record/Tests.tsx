@@ -9,6 +9,7 @@
 // waits its turn ("Up next", with Cancel). While a pass runs, each row says how far it got, and the browser pane shows
 // it live.
 import { Check, ChevronRight, CircleDashed, CircleSlash, CircleX, Hand, Loader2, Play, Plus, RotateCcw, Sparkles, X } from 'lucide-react'
+import { isCheckRow } from '../../../../shared/evidence'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { couldnt } from '../../../../shared/errors'
 import { triedBlocker, triedForYou } from '../../../../shared/step'
@@ -94,7 +95,8 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
   /** The box to add a case, and its drafts, at the top; false where "+ a behaviour to check" holds them. */
   adding?: boolean
 }) {
-  const rows = testRows(test)
+  // The project's own checks (lint, types, its suites) are not behaviour: never listed here (0.4.3).
+  const rows = testRows(test).filter((r) => !isCheckRow(r))
   const waiting = drafts(test)
   const [opened, setOpened] = useState<Set<string>>(() => new Set(openAt ? [openAt] : []))
   const [error, setError] = useState<string | null>(null)

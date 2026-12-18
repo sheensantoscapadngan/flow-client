@@ -40,7 +40,7 @@ export function useChatDriving(task: string): boolean {
   return useSyncExternalStore((l) => (subs.add(l), () => subs.delete(l)), () => driving.has(task))
 }
 
-/** A card's own chats (its main chat and the others) may drive the browser; a repository chat or a thread never does. */
+/** A card's own chats (Plan, Flow's own discussion and the chats the person opens) may drive the browser; a repository chat or a thread never does. */
 export const drivesBrowser = (session: string): boolean => session === 'discuss' || session.startsWith('chat:')
 
 /**

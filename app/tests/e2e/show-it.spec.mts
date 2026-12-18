@@ -2,7 +2,7 @@
 // 19): a behaviour only read in the code says "Found in the code", not "Proven", and shows that code: the line that
 // says its words, marked, opening the code sheet, and a screenshot a test took of its screen; the end-to-end scenario that failed
 // sits on its behaviour, which fails, with what was seen in plain words and the markup under Details; the project's own
-// tests are the first line alone; a test that fits no behaviour is under "Not tied to a behaviour". Show it working on one row
+// tests show nowhere; a test that fits no behaviour is under "Not tied to a behaviour". Show it working on one row
 // tests that row alone ("Testing…") and then shows its video and "Shown working"; another row clicked meanwhile waits
 // its turn ("Up next") and goes once that run ends; Gather evidence takes the rest as one pass with one progress line. Saved in light and dark to docs/ux/show-it-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -76,7 +76,7 @@ async function open(id: string) {
   await expect(row(id)).toHaveAttribute('data-open', 'true')
 }
 
-test('a review’s Behaviour says how each behaviour is known, and the project’s own checks are only its own', async () => {
+test('a review’s Behaviour says how each behaviour is known, and shows none of the project’s own checks', async () => {
   await page.getByTestId('nav-review').click()
   await page.getByTestId('tile').filter({ hasText: 'Search your notes' }).locator('.tile-title').click()
   await expect(page.getByTestId('change-title')).toBeVisible()
@@ -111,11 +111,10 @@ test('a review’s Behaviour says how each behaviour is known, and the project�
   await t4.getByTestId('evidence-details').click()
   await expect(t4.getByTestId('evidence-raw')).toContainText('<h1>Results for')
 
-  // The first line is the project's own tests alone; the test that fits no behaviour is under "Not tied to a
-  // behaviour" (it was "Also tested"), open as it is not read yet.
-  const checks = page.getByTestId('code-checks')
-  await expect(checks.getByTestId('code-checks-toggle')).toHaveText('The project’s own checks · tests pass')
-  await expect(checks).not.toContainText('escaped in the heading')
+  // The project's own tests show nowhere (0.4.3); the test that fits no behaviour is under "Not tied to a behaviour"
+  // (it was "Also tested"), open as it is not read yet.
+  await expect(page.getByTestId('code-checks')).toHaveCount(0)
+  await expect(page.getByText('The project’s own checks')).toHaveCount(0)
   const also = page.getByTestId('evidence-also-tested')
   await expect(page.getByTestId('evidence-untied-toggle')).toContainText('Not tied to a behaviour')
   await expect(page.getByTestId('evidence-untied').getByTestId('evidence-also-tested')).toHaveCount(1)

@@ -119,12 +119,16 @@ the code:
 ### Evidence
 
 ```
-{id, uid, kind: test|codex|contract|ci|observation, proves:[behaviour ids], result: holds|fails|unsure,
+{id, uid, kind: test|codex|contract|observation, proves:[behaviour ids], result: holds|fails|unsure,
  observed, media:{video, screenshots:[task-folder-relative]}|null, at, fresh}
 ```
 
+GitHub's checks are not evidence (0.4.3): they prove no behaviour, and the app shows them only in the pull request
+sheet. A record built before then may still hold `ci` items; the app hides them.
+
 Fields each kind adds:
-- **test**: `scenario`, `name`, `expected`, `raw_result`, `steps:[{name, ms}]`, `states_seen` and `decisions` (the
+- **test**: `scenario`, `name`, `project_check` (one of the repository's own checks, shown nowhere), `expected`,
+  `raw_result`, `steps:[{name, ms}]`, `states_seen` and `decisions` (the
   decision expectations the scenario shows, as the report lists them).
 - **codex**: `section` and `check {claims, flagged, unconfirmed, disputed, doubts}`.
   - `doubts` is `[{kind: disputed|unconfirmed, items:[row ids], text}]`, one per Disputed note or claim "(not
@@ -136,7 +140,6 @@ Fields each kind adds:
   - A check with no `doubts` (written before them), or with a doubt that names no row, stays one piece: unsure
     for every row of the part.
 - **contract**: `sibling`.
-- **ci**: `url`. It is fresh while the PR's head matches HEAD.
 - **observation**: `who: "user"`.
 
 Ids look like `test:T1`, `codex:rules`, `codex:feel:doubt`, `contract:C1`, `ci:<workflow>/<name>` or `obs:N`.

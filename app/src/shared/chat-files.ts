@@ -1,6 +1,6 @@
 // A chat's own folder of files (design.md section 37): what its agent made for the person to look at (a page, a demo,
 // a chart), kept in Flow's data outside every repository, and shown beside the chat. A card's chats keep theirs in the
-// task folder (`chat-files/<id>/`, the main chat's `chat-files/main/`), a repository chat in its own folder
+// task folder (`chat-files/<id>/`, the Plan chat's and Flow's own discussion's `chat-files/main/`), a repository chat in its own folder
 // (`.chats/<id>/files/`); lib/flowchats.py is the engine's side. This file names a chat by its key (the contract's,
 // shared/pane-tabs.ts), finds the paths a reply names inside its folder, and picks the files a reply offers.
 import type { ChatTurn } from './chat'
@@ -14,7 +14,7 @@ const CARD_CHAT = /^(.+)\/chat:(main|c[1-9][0-9]{0,5})$/
 const REPO_CHAT = /^repo-chat:(rc-[0-9a-z]{1,32})$/
 
 /** The key of the chat a session is on, or null for a conversation with no folder of files (a finding's thread,
- * setting up how a repo runs, Repair). A card's main chat is its plan's and its discussion's conversation. */
+ * setting up how a repo runs, Repair). The plan's and the discussion's conversations share the folder `main`. */
 export function chatKey(task: string, session: string): string | null {
   if (session === 'repo') return REPO_CHAT.test(`repo-chat:${task}`) ? `repo-chat:${task}` : null
   if (!task) return null

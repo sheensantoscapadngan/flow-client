@@ -113,7 +113,8 @@ def unit_test():
           "new chats take the next id, c1, c2, ...")
     listed = fc.card_list(d)
     check([c["id"] for c in listed] == ["c1", "c2", "c3"] and set(listed[1]) == {
-        "id", "title", "created", "updated", "turns", "closed", "running"} and listed[2]["title"] == "New chat",
+        "id", "title", "created", "updated", "turns", "closed", "running", "edits"} and listed[2]["title"] == "New chat"
+        and listed[1]["edits"] is False,
         "the list is oldest first, in the contract's shape")
     sleeper = Holder(str(d), ".lock-chat-c2", "chat")
     check(fc.card_list(d)[1]["running"] and not fc.card_list(d)[2]["running"], "a chat whose turn runs says so")
@@ -201,9 +202,10 @@ def card_test():
     check(res and res[-1]["chat"]["running"] is False, "the turn's result says the chat is no longer running")
     first = prompts(e, "chat")[0]["prompt"]
     check("several chats on this change" in first and os.path.join(task, "plan.md") in first
-          and "Do not edit any file, the plan included" in first and "Change the plan" in first
-          and first.rstrip().endswith("And zero?"),
-          "its first turn gets the card's context, what it may not do, and that there can be several chats")
+          and "Do not edit any file, the plan included" in first and "say it in the Plan chat" in first
+          and "main chat" not in first and first.rstrip().endswith("And zero?"),
+          "its first turn gets the card's context, what it may not do (the plan changes in the Plan chat), and that "
+          "there can be several chats; no chat is the main one")
     files = os.path.join(task, "chat-files", "c1")
     args = open(e.count + "/chat-turn-args").read()
     env = json.load(open(e.count + "/chat-turn-cwd"))
@@ -306,9 +308,13 @@ def card_test():
           and "chat edit" in open(os.path.join(e.repo, "calc.js")).read() != calc
           and json.load(open(e.count + "/chat-turn-cwd"))["FLOW_EDIT_ONLY"] is None,
           "its agent may use the editing tools")
+    listed = {c["id"]: c for c in e.json("chat", "--list", "--json")["chats"]}
+    check(listed[out["id"]]["edits"] is True and listed["c1"]["edits"] is False,
+          "the list says which chats have edited, so the app offers their Done discussing")
     edit_prompt = prompts(e, "chat")[-1]["prompt"]
     check("discuss-change/SKILL.md" in edit_prompt and "Done discussing" in edit_prompt
-          and os.path.join(task, "discuss-notes.md") in edit_prompt and "several chats on this change" in edit_prompt,
+          and os.path.join(task, "discuss-notes.md") in edit_prompt and "several chats on this change" in edit_prompt
+          and "main chat" not in edit_prompt and "main discussion" not in edit_prompt,
           "its first turn is the discussion's opening, with the same notes file and Done discussing")
     state = json.load(open(os.path.join(task, "state.json")))
     check(state.get("fix_check"), "the check of the fixes is owed")
@@ -322,7 +328,8 @@ def card_test():
     res = events(lines, "result")[-1] if events(lines, "result") else {}
     busy_prompt = prompts(e, "chat")[-1]["prompt"]
     check(code == 200 and res.get("can_edit") is False and "--disallowedTools" in open(e.count + "/chat-turn-args").read()
-          and "Something else is changing this code right now" in busy_prompt,
+          and "Something else is changing this code right now" in busy_prompt
+          and "This changes what it does: ..." in busy_prompt,
           "while something else holds the card's code, a chat still answers, reading only, and says why (flow#5)")
     code, why = refused(api, "POST", "/api/tasks/TEST-80/chats/%s/done" % out["id"], {})
     check(code == 409 and why == "another chat on this change is working; try again when it finishes",

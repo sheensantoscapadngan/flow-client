@@ -57,7 +57,7 @@ type Act = NextAct | ReviewAct
  * The Next panel, a change's or a review's. `onAct` does what a button says; `busy` names the action starting (its button shows it); `disabled`
  * holds every button (Flow unreachable, or Claude still answering in the chat).
  */
-export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, extra, onStop, onRetry, compact, fix, start, onRetryStart, onDismissStart }: {
+export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, extra, onStop, onRetry, compact, fix, start, onRetryStart, onDismissStart, flowLine }: {
   view: Omit<NextView, 'primary' | 'secondary' | 'fix'> & { primary: A | null; secondary: A | null }
   onAct: (a: A) => void
   onNote: (n: NextNote) => void
@@ -77,6 +77,9 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, 
   start?: { action: string; at: number; late: boolean } | null
   onRetryStart?: () => void
   onDismissStart?: () => void
+  /** How Flow's latest round of its own went ("Flow made the fixes · they check out"), one quiet line that opens What
+   * Flow did (design.md section 37); null before Flow has done any, and while it runs (the progress line says it). */
+  flowLine?: { text: string; onOpen: () => void } | null
 }) {
   const button = (a: A | null, primary: boolean) =>
     a && (
@@ -137,6 +140,14 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, 
       </div>
       {start && !(start.action !== 'stop' && active(view.working)) ? <StartingLine start={start} onRetry={onRetryStart} onDismiss={onDismissStart} />
         : view.working && <ProgressLine w={view.working} onStop={onStop} onRetry={onRetry} named={false} />}
+      {flowLine && !view.working && (
+        <button type="button" onClick={flowLine.onOpen} data-testid="flow-log-line" data-palette="What Flow did"
+          className="inline-flex w-fit min-w-0 cursor-pointer items-center gap-1 rounded-sm text-left text-[12px] text-muted outline-none underline-offset-2 hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 active:text-text">
+          <span className="min-w-0 truncate">{flowLine.text}</span>
+          <span className="flex-none"> · What Flow did</span>
+          <ChevronRight className="size-3 flex-none text-faint" aria-hidden />
+        </button>
+      )}
       {extra}
     </section>
   )

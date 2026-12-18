@@ -574,7 +574,7 @@ def fake_turn():
     if "--session-id" in args:
         # A chat's first turn may open with its folder of files (bin/flow run_turn `files`), before its own opening.
         opening = prompt.split("\n\n", 1)[-1] if prompt.startswith("Files for the user to look at:") else prompt
-        kind = ("chat" if opening.startswith("Another chat on this change")
+        kind = ("chat" if opening.startswith("A chat on this change")
                 else "repochat" if opening.startswith(("Repository chat:", "Chat: the user opened a chat"))
                 else "plan" if "plan-task/SKILL.md" in prompt
                 else "thread" if "Finding thread" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt or "Step thread" in prompt or "Plan review thread" in prompt

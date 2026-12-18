@@ -183,11 +183,12 @@ export function demoKind(task: string): { kind?: string; try_commands?: string[]
   return { kind, try_commands: kind === 'cli' ? ['./bin/acme --help', './bin/acme list'] : kind === 'web' ? [] : ['./bin/acme run'] }
 }
 
-/** The demo's drafts for the change's chat: a message that changes the approved plan, and something worth putting on
- * the pull request, from the person's newest words (fixtures-draft.ts asks first). */
+/** The demo's drafts for a change's chats: a message that changes the approved plan (from any chat, as lib/flowdraft.py
+ * build_kinds offers it, 0.4.3), and something worth putting on the pull request, from the person's newest words
+ * (fixtures-draft.ts asks first). */
 export function chatDraft(kind: string, session: string, said: string, turn: number | null): Record<string, unknown> | null {
   if (kind !== 'build') return null
-  if (session === 'discuss' && /\b(drop|instead of|rather than|scrap|no longer|change the plan)\b/i.test(said))
+  if ((session === 'discuss' || session.startsWith('chat:')) && /\b(drop|instead of|rather than|scrap|no longer|change the plan|leave out)\b/i.test(said))
     return { id: 'p1', kind: 'plan_change', summary: said.replace(/^(let'?s|actually,?|maybe)\s+/i, '').replace(/^./, (c) => c.toUpperCase()).replace(/[.!]*$/, '.'),
       quote: said, turn, from: { conversation: null, turn, quote: said } }
   // Bringing in the base branch, asked in the person's words: "update this against main", "fix the conflicts with

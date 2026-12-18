@@ -105,15 +105,15 @@ test('Behaviour: each test says what it was and what it saw, with its screenshot
     // No count line: the header says how many are proven, and each behaviour its own (QA 2026-12-13).
     await expect(view.getByText(/\d+ of \d+ proven/)).toHaveCount(0)
     await expect(view.locator('[data-testid="evidence-state"][data-state="unproven"]')).toHaveCount(1)
-    // The code checks open from their line, so every row is in view.
-    if ((await view.getByTestId('code-checks-toggle').getAttribute('aria-expanded')) === 'false') await view.getByTestId('code-checks-toggle').click()
     await openLines()
     // Every line on the card, its name with what it saw: none twice, none an engine ID.
     const rows = (await view.getByTestId('evidence-item').evaluateAll((els) => els.map((e) => {
       const time = e.querySelector('[title]')?.parentElement?.lastElementChild
       return (e.textContent ?? '').replace(time?.textContent ?? '', '').trim()
     })))
-    expect(rows.length).toBeGreaterThan(8)
+    // Behaviours only: GitHub's checks and the project's own suite are not lines here (they are the PR sheet's).
+    expect(rows.length).toBeGreaterThanOrEqual(8)
+    expect(rows.filter((r) => /Checks on GitHub|The project's own checks/.test(r))).toEqual([])
     expect(rows.filter((r, i) => rows.indexOf(r) !== i)).toEqual([])
     await expect(view.getByTestId('evidence-item').filter({ hasText: 'Empty name, v2' })).toContainText('no /api/ request')
     // The run's screenshots show, loaded.
@@ -131,16 +131,13 @@ test('Behaviour: each test says what it was and what it saw, with its screenshot
     await expect(a2.getByTestId('also-checked')).toHaveCount(0)
     expect(engineWords(await words('[data-testid="behaviour"]')).map((f) => `${f.name}: ${f.match}`)).toEqual([])
     await shoot(`record-proof-evidence-${theme}`)
-    // Closed again: as the tab opens, with every check passed.
-    await view.getByTestId('code-checks-toggle').click()
-    await expect(view.getByTestId('code-checks-toggle')).toHaveAttribute('aria-expanded', 'false')
   }
 })
 
-// One question on the proof (2026-12-14): is each behaviour proven, and how. One list, by behaviour, the code
-// checks one line above it, in the tab's header (2026-12-18); no section about the whole change or across it; one
-// fold, closed, for everything the tests captured; Details by area is How it's built's.
-test('Behaviour: one list, the code checks one line at its top, and one fold for everything the tests captured', async () => {
+// One question on the proof (2026-12-14): is each behaviour proven, and how. One list, by behaviour, and nothing
+// else: not the project's own checks nor GitHub's (0.4.3); no section about the whole change or across it; one fold,
+// closed, for everything the tests captured; Details by area is How it's built's.
+test('Behaviour: one list of behaviours, no checks, and one fold for everything the tests captured', async () => {
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await page.getByTestId('tab-behaviour').click()
@@ -148,25 +145,15 @@ test('Behaviour: one list, the code checks one line at its top, and one fold for
     await expect(view.getByTestId('behaviour-item').first()).toBeVisible()
     for (const gone of ['About the whole change', 'Across the change']) await expect(page.getByText(gone)).toHaveCount(0)
     for (const gone of ['evidence-across', 'evidence-loose', 'details-fold', 'evidence-untied']) await expect(page.getByTestId(gone), gone).toHaveCount(0)
-    // The project's three own checks are one line, first in the list, in plain words, and closed while they all passed.
-    const checks = view.getByTestId('code-checks')
-    await expect(checks).toHaveCount(1)
-    // In the header line, before the first row: nothing of the list comes before it.
-    await expect(view.getByTestId('proof-header').getByTestId('code-checks')).toHaveCount(1)
-    expect(await checks.evaluate((el) => {
-      const rows = document.querySelector('[data-testid="behaviours"]')!
-      return Boolean(el.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING)
-    })).toBe(true)
-    await expect(checks.getByTestId('code-checks-toggle')).toHaveText('The project’s own checks · lint, formatting and types all pass')
-    await expect(checks).toHaveAttribute('data-state', 'passed')
-    await expect(checks.getByTestId('code-checks-toggle')).toHaveAttribute('aria-expanded', 'false')
-    await expect(checks.getByTestId('evidence-item')).toHaveCount(0)
-    // It opens to each check, with what it printed and Ask; nowhere else on the tab.
-    await checks.getByTestId('code-checks-toggle').click()
-    await expect(checks.getByTestId('evidence-item')).toHaveCount(3)
-    await expect(checks.getByTestId('evidence-item').first().getByTestId('ask-row')).toBeAttached()
-    await expect(view.getByTestId('evidence-item').filter({ hasText: 'oxlint' })).toHaveCount(1)
-    await checks.getByTestId('code-checks-toggle').click()
+    // The project's three own checks (lint, formatting, types) and GitHub's show nowhere on the tab: not a line, not
+    // a row, not in "All N tests Flow ran".
+    for (const gone of ['code-checks', 'ci-checks']) await expect(view.getByTestId(gone), gone).toHaveCount(0)
+    await expect(view.getByText('The project’s own checks')).toHaveCount(0)
+    await expect(view.getByText('Checks on GitHub')).toHaveCount(0)
+    await view.getByTestId('tests-fold-toggle').click()
+    await expect(view.getByTestId('tests-list')).toBeVisible()
+    for (const check of ['oxlint', 'oxfmt', 'frontend type check']) await expect(view.getByText(check, { exact: false }), check).toHaveCount(0)
+    await view.getByTestId('tests-fold-toggle').click()
     // One fold at the end, closed, with a switch of the kinds it holds, each counted.
     const fold = view.getByTestId('evidence-captured')
     await expect(fold.getByTestId('captured-toggle')).toHaveText(/^Everything the tests captured/)

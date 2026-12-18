@@ -169,7 +169,8 @@ def unit_test():
           "test evidence proves its criteria, the screens it shot and Feel's waits (%r)" % t1["proves"])
     check(ev["codex:rules"]["result"] == "unsure" and ev["codex:flows"]["result"] == "holds",
           "a part with claims not confirmed in the code is unsure; a clean check holds")
-    check(ev["ci:CI/unit"]["result"] == "fails" and ev["ci:CI/lint"]["fresh"], "CI checks are evidence, fresh on HEAD")
+    check(not any(k.startswith("ci:") for k in ev) and not any(e["kind"] == "ci" for e in rec["evidence"]),
+          "GitHub's checks are not evidence: they prove no behaviour, and the pull request sheet shows them")
     check(dec["plan:Q1"]["who"] == "claude-recommended" and dec["plan:Q1"]["options"] == ["round half up", "truncate"],
           "a plan decision answered as recommended says so, with its options")
     check(dec["plan:Q2"]["status"] == "open" and dec["plan:Q2"]["recommended"] == "no"
@@ -237,7 +238,7 @@ def unit_test():
           "a person's observation with a screenshot proves a behaviour")
     rec = fr.build(d, status, diff_hash="changed", head="h2")
     e = by_id(rec["evidence"])
-    check(not e["obs:1"]["fresh"] and not e["ci:CI/lint"]["fresh"] and by_id(rec["behaviours"])["S1"]["status"] == "built",
+    check(not e["obs:1"]["fresh"] and by_id(rec["behaviours"])["S1"]["status"] == "built",
           "evidence taken before the code moved is stale and proves nothing")
     try:
         fr.add_evidence(d, {"proves": ["S1"], "observed": "x", "screenshot": "/etc/hosts"})

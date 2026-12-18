@@ -12,7 +12,7 @@ let server: Server
 let svc: ServiceSource
 let old = false
 const seen: { method: string; url: string; body: unknown }[] = []
-const CHAT = { id: 'c2', title: 'Will it time out?', created: '2026-12-15T09:00:00Z', updated: null, turns: 0, closed: false, running: false }
+const CHAT = { id: 'c2', title: 'Will it time out?', created: '2026-12-15T09:00:00Z', updated: null, turns: 0, closed: false, running: false, edits: true }
 const REPO_CHAT = { id: 'rc-1a2b3c', title: 'PDF invoices', repos: [{ name: 'app', repo: '/src/app', github: 'acme/app' }], created: '2026-12-15T09:00:00Z',
   updated: null, turns: 1, running: false, closed: false, cards: [], proposal: null }
 

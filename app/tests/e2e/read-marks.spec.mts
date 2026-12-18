@@ -2,17 +2,15 @@
 // its one dimmed line, with its status still in view; the tab's progress and its quiet count follow, Next unread (and
 // `n`) goes through what is left, Show unread only hides what is read. The marks outlast the app starting again, and
 // clear when what was read changes. The Next panel says how many are not read yet in a quiet line, never a gate: Open
-// the pull request opens it at once. Behaviour's proven fold says how many of its rows are unread. The project's own checks and each row's proof are read on Behaviour too (the Evidence tab
-// joined it, 2026-12-18). A review reads the same way, and posting never waits on it. Saved in light and dark to
+// the pull request opens it at once. Behaviour's proven fold says how many of its rows are unread. Each row's proof is
+// read on Behaviour too (the Evidence tab joined it, 2026-12-18); the project's own checks are not read at all, nor
+// shown (0.4.3), even a failing one. A review reads the same way, and posting never waits on it. Saved in light and dark to
 // docs/ux/read-marks-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
-
-const { checksHash } = createRequire(import.meta.url)('../../src/shared/evidence.ts') as typeof import('../../src/shared/evidence')
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -24,7 +22,8 @@ async function launch() {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    // The Fix average review's test pass also ran its code checks (fixtures-checks.ts): lint passes, the type check fails.
+    // The Fix average review's test pass also ran its code checks (fixtures-checks.ts): lint passes, the type check
+    // fails. Neither shows, nor counts as unread.
     env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
       FLOW_APP_DEMO_CHECKS: 'review-fix-average' } as Record<string, string>
   })
@@ -39,9 +38,6 @@ async function launch() {
 test.beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'flow-app-read-'))
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
-  // The reviewer read the Fix average review's code checks in the last round, when both passed.
-  const lastRound = ['test:X1', 'test:X2'].map((id) => ({ id, result: 'holds' }) as Parameters<typeof checksHash>[0][number])
-  writeFileSync(join(userData, 'demo-read-marks.json'), JSON.stringify({ 'review-fix-average': { 'e:checks': checksHash(lastRound) } }))
   await launch()
 })
 
@@ -77,7 +73,7 @@ async function openCard(board: 'build' | 'review', title: string) {
 
 const behaviour = (id: string) => page.locator(`[data-testid=behaviour-item][data-read-key="b:${id}"]`)
 const decision = (id: string) => page.locator(`[data-testid=decision][data-read-key="d:${id}"]`)
-/** The project's own checks' line on Behaviour, read on its own. */
+/** The project's own checks' line on Behaviour, read on its own before 0.4.3: never there now. */
 const checksRow = () => page.locator('[data-read-key="e:checks"]')
 const progress = (tab: string) => page.locator(`[data-testid=read-bar][data-tab=${tab}] [data-testid=read-progress]`)
 const unreadOn = (tab: string) => page.getByTestId(`tab-${tab}`).getByTestId('unread-count')
@@ -148,13 +144,14 @@ test('Behaviour: Mark read folds a row to its line, and the progress, the tab co
   await expect(behaviour('A1').getByTestId('behaviour-detail')).toBeVisible()
   await behaviour('A1').getByTestId('behaviour-open').click()
 
-  // Next unread goes to the first item not read, in the page's order: the project's own checks' line, at the top;
-  // `n` to the one after, the first row that needs the person.
+  // Next unread goes to the first item not read, in the page's order: the first row that needs the person (no checks'
+  // line above it); `n` to the one after.
   await page.getByTestId('next-unread').first().click()
-  await expect(checksRow()).toHaveAttribute('data-focused', 'true')
+  await expect(behaviour('A6')).toHaveAttribute('data-focused', 'true')
   await page.locator('body').click({ position: { x: 5, y: 5 } })
   await page.keyboard.press('n')
-  await expect(behaviour('A6')).toHaveAttribute('data-focused', 'true')
+  // (A6 keeps its mark for a moment; the row `n` went to is the other one marked.)
+  await expect(page.locator('[data-testid=behaviour-item][data-focused=true]:not([data-read-key="b:A6"])')).toHaveAttribute('data-read', 'unread')
   await behaviour('A2').getByTestId('read-mark').getByRole('checkbox').focus()
   await page.keyboard.press('Space')
   await expect(behaviour('A2')).toHaveAttribute('data-read', 'read')
@@ -191,15 +188,16 @@ test('Decisions: a decided one marked read folds to its answer, and the tab coun
   await expect(d).not.toHaveAttribute('data-read-collapsed', '')
 })
 
-test('The code checks and each row’s proof read on Behaviour too, with the tab’s progress and Next unread', async () => {
-  // What the Evidence tab read (each behaviour with its proof, and the project's own checks) is Behaviour's now
-  // (2026-12-18): one tab, one count.
+test('Each row’s proof reads on Behaviour too, with the tab’s progress and Next unread, and no checks line', async () => {
+  // What the Evidence tab read (each behaviour with its proof) is Behaviour's now (2026-12-18): one tab, one count. The
+  // project's own checks are not read at all (0.4.3).
   await page.getByTestId('tab-behaviour').click()
   await openProven()
   await expect(behaviour('A1')).toBeVisible()
-  // The code checks' line is the first item, read like the rows.
+  // The first item is a behaviour's row: there is no checks' line.
   const first = await page.locator('[data-testid=behaviour] [data-read-key]').first().getAttribute('data-read-key')
-  expect(first).toBe('e:checks')
+  expect(first).toMatch(/^b:/)
+  await expect(checksRow()).toHaveCount(0)
   // A1 and A2, read with their proof shown in their rows, stay read (issue 29).
   for (const id of ['A1', 'A2']) {
     await expect(behaviour(id)).toHaveAttribute('data-read', 'read')
@@ -217,9 +215,6 @@ test('The code checks and each row’s proof read on Behaviour too, with the tab
   await expect(behaviour('A4').getByTestId('read-mark')).toHaveText('Read')
   await expect(progress('behaviour')).toHaveText(`3 of ${before.total} read`)
   await expect(unreadOn('behaviour')).toHaveText(String(before.total - 3))
-  await checksRow().getByTestId('read-mark').getByRole('checkbox').check()
-  await expect(checksRow()).toHaveAttribute('data-read-collapsed', '')
-  await expect(progress('behaviour')).toHaveText(`4 of ${before.total} read`)
   // A click on a folded row opens it again, still read.
   await behaviour('A1').click({ position: { x: 40, y: 12 } })
   await expect(behaviour('A1')).not.toHaveAttribute('data-read-collapsed', '')
@@ -275,36 +270,32 @@ test('The marks outlast the app starting again, and a mark clears when what was 
   // Its reason was rewritten: the meaning check (the demo's stand-in for it) says what changed in one phrase.
   await expect(decision('discuss:D1').getByTestId('read-changes')).toContainText('A new reason: “Two at once would double the load on the database”')
   await expect(decision('discuss:D1').getByTestId('read-changes')).not.toContainText('Why was')
-  // Back on Behaviour, only the rows whose proof's results changed are unread again; the code checks did not change.
+  // Back on Behaviour, only the rows whose proof's results changed are unread again.
   await page.getByTestId('tab-behaviour').click()
   await openProven()
   await expect(behaviour('A2')).toHaveAttribute('data-read', 'changed')
   await expect(behaviour('A2').getByTestId('read-changes')).toContainText(/ passed then, failed now/)
   await expect(behaviour('A1')).toHaveAttribute('data-read', 'read')
-  await expect(checksRow()).toHaveAttribute('data-read', 'read')
+  await expect(checksRow()).toHaveCount(0)
 })
 
-test('A review’s next round: only the rows whose results changed are unread again, and the code checks say which check changed', async () => {
+test('A review’s next round: only the rows whose results changed are unread again, and its code checks show nowhere', async () => {
   await openCard('review', 'Fix average')
-  // Its proof is on Behaviour (the Evidence tab joined it, 2026-12-18), in each row and the code checks' line.
+  // Its proof is on Behaviour (the Evidence tab joined it, 2026-12-18), in each row.
   await page.getByTestId('tab-read').click()
   await openProven()
-  // Read in the last round when both passed: the type check fails now, so the line is unread again and says so.
-  const checks = page.getByTestId('code-checks')
-  await expect(checks).toHaveAttribute('data-state', 'failed')
-  await expect(checks.getByTestId('code-checks-line')).toHaveText(' · types fail · lint passes')
-  await expect(checksRow()).toHaveAttribute('data-read', 'changed')
-  await expect(checks.getByTestId('code-checks-changed')).toHaveText('Changed since your last round: types now fail (they passed then).')
-  // A failure is open at first, each check with what it printed.
-  await expect(checks.getByTestId('code-checks-toggle')).toHaveAttribute('aria-expanded', 'true')
-  await expect(checks.getByTestId('evidence-item').filter({ hasText: 'tsc type check' })).toContainText('not assignable')
+  // Its pass also ran lint and a type check, and the type check failed: Behaviour shows behaviours only, so neither is
+  // a line, a row, a read mark or out of date (0.4.3).
+  await expect(page.getByTestId('behaviour-item').first()).toBeVisible()
+  for (const gone of ['code-checks', 'ci-checks']) await expect(page.getByTestId(gone)).toHaveCount(0)
+  await expect(checksRow()).toHaveCount(0)
+  for (const check of ['tsc type check', 'eslint on the changed files', 'not assignable']) await expect(page.getByText(check)).toHaveCount(0)
+  await expect(page.getByTestId('evidence-stale').filter({ hasText: 'type check' })).toHaveCount(0)
   // The same one list as on a change: no section about the whole change or across it, one fold closed at the end.
   for (const gone of ['About the whole change', 'Across the change']) await expect(page.getByText(gone)).toHaveCount(0)
   await expect(page.getByTestId('evidence-captured').getByTestId('captured-toggle')).toHaveAttribute('aria-expanded', 'false')
   await shoot('read-marks-proof-review')
   // Read now, then the author pushes and the tests run again: only the row whose result changed is unread again.
-  await checksRow().getByTestId('read-mark').getByRole('checkbox').check()
-  await expect(checks.getByTestId('code-checks-changed')).toHaveCount(0)
   for (const id of ['T1', 'T2']) {
     await behaviour(id).getByTestId('read-mark').getByRole('checkbox').check()
     await expect(behaviour(id)).toHaveAttribute('data-read', 'read')
@@ -320,7 +311,6 @@ test('A review’s next round: only the rows whose results changed are unread ag
   })
   await expect(behaviour('T2')).toHaveAttribute('data-read', 'changed', { timeout: 10_000 })
   await expect(behaviour('T1')).toHaveAttribute('data-read', 'read')
-  await expect(checksRow()).toHaveAttribute('data-read', 'read')
   await expect(unreadOn('read')).toHaveText('1')
 })
 

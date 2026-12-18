@@ -1,7 +1,8 @@
-"""Chats: conversations a person has with Flow beside a card's own chat, and about repositories before there is a
-card (app/docs/design.md section 38).
+"""Chats: conversations a person has with Flow on a card, and about repositories before there is a card
+(app/docs/design.md section 38).
 
-A card's main chat is its plan's conversation, then its discussion's. A person can open more chats on the same card,
+A card's own conversations are its plan's and its discussion's (the app shows the plan's as the chat Plan, and the
+discussion as Flow's own work, What Flow did; app/docs/design.md section 37). A person opens chats on the card,
 each its own agent session with its own history: they are kept in the task folder's chats.json (one file, so the
 service's status stamp sees every change), their transcripts in conversations/chat-<session>.jsonl beside the main
 chat's. Ids are c1, c2, ... per card.
@@ -230,9 +231,10 @@ def card_running(task_dir, cid):
 
 
 def card_public(task_dir, c):
+    # `edits`: a turn of it could edit the code, so its Done discussing has edits to check (the app shows it then).
     return {"id": c["id"], "title": c.get("title") or "New chat", "created": c.get("created"),
             "updated": c.get("updated"), "turns": int(c.get("turns") or 0), "closed": bool(c.get("closed")),
-            "running": card_running(task_dir, c["id"])}
+            "running": card_running(task_dir, c["id"]), "edits": bool(c.get("edits"))}
 
 
 def card_list(task_dir):

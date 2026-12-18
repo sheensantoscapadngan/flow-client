@@ -5,8 +5,8 @@ const press = (key: string, mods: Partial<{ meta: boolean; control: boolean; alt
   appShortcut({ type, key, meta: false, control: false, alt: false, shift: false, ...mods })
 
 describe('Flow shortcuts pressed in the pane', () => {
-  it('takes ⌘T, ⌘B, ⌘N, ⌘1, ⌘2, ⌘3 and ⌘, from the page, and leaves it ⌘K for its own search', () => {
-    for (const k of ['t', 'b', 'n', '1', '2', '3', ',']) expect(press(k, { meta: true })).toBe(k)
+  it('takes ⌘T, ⌘B, ⌘N, ⌘1, ⌘2, ⌘3, ⌘, and ⌘\ from the page, and leaves it ⌘K for its own search', () => {
+    for (const k of ['t', 'b', 'n', '1', '2', '3', ',', '\\']) expect(press(k, { meta: true })).toBe(k)
     expect(press('T', { meta: true })).toBe('t')
     expect(press('k', { meta: true })).toBeNull()
   })

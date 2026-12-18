@@ -1,10 +1,10 @@
 // ⌘K: go anywhere from the keyboard. The pages (Build, Review, Chat, Machines, Settings), New change, New review and New
-// chat, every open chat about a repository by its title or repositories, and every change and review by its title,
+// chat, Hide (or Show) the sidebar, every open chat about a repository by its title or repositories, and every change and review by its title,
 // ticket, PR number or repository; Ask about this, when a decision, evidence or finding row was in
 // focus; what the page offers now (a button marked `data-palette`: Check the merge on a card, Repair with Claude on
 // This Mac); and every keyboard shortcut, under Keyboard shortcuts (or by typing "keys"). Arrows move, Enter goes,
 // Esc closes.
-import { ChevronsUpDown, CircleArrowRight, GitMerge, GitPullRequest, Hammer, Keyboard, MessageSquare, MessagesSquare, Minus, Play, Plus, Search, Server, Settings, Signpost, SquareTerminal, Wrench } from 'lucide-react'
+import { ChevronsUpDown, PanelLeft, CircleArrowRight, GitMerge, GitPullRequest, Hammer, Keyboard, MessageSquare, MessagesSquare, Minus, Play, Plus, Search, Server, Settings, Signpost, SquareTerminal, Wrench } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { BUILD_STAGES, columnOf, REVIEW_STAGES } from '../../../shared/stages'
 import type { TaskSummary } from '../../../shared/types'
@@ -36,12 +36,14 @@ export function matchesAll(text: string, query: string): boolean {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => t.includes(w))
 }
 
-export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, terminals = [] }: {
+export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, terminals = [], sidebar }: {
   tasks: TaskSummary[] | undefined
   /** The chats about a repository; null where this Flow has no Chat (none is offered). */
   chats?: RepoChat[] | null
   /** Terminals (components/Terminal.tsx): one in the card's folder on a card, and the terminals panel. */
   terminals?: { key: string; label: string; detail?: string; run: () => void }[]
+  /** The sidebar, hidden or shown (App.tsx): Hide the sidebar, or Show the sidebar. */
+  sidebar?: { hidden: boolean; toggle: () => void }
   onGo: (to: PaletteGo) => void
   onOpen: (t: TaskSummary) => void
   onOpenChat?: (id: string) => void
@@ -73,7 +75,8 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, termi
       { key: 'settings', icon: <Settings />, label: 'Settings', detail: 'Models, review lanes', kbd: '⌘,', run: go('settings') },
       { key: 'new-card', icon: <Plus />, label: 'New change', kbd: '⌘N', run: go('new-card') },
       { key: 'new-review', icon: <Plus />, label: 'New review', run: go('new-review') },
-      ...(chats ? [{ key: 'new-chat', icon: <Plus />, label: 'New chat', detail: 'Talk an idea through before you build', run: go('new-chat') }] : [])
+      ...(chats ? [{ key: 'new-chat', icon: <Plus />, label: 'New chat', detail: 'Talk an idea through before you build', run: go('new-chat') }] : []),
+      ...(sidebar ? [{ key: 'sidebar', icon: <PanelLeft />, label: sidebar.hidden ? 'Show the sidebar' : 'Hide the sidebar', kbd: '⌘\\', run: () => (onClose(), sidebar.toggle()) }] : [])
     ].filter((i) => !query.trim() || matchesAll(i.label, query))
     // The shortcuts are found by typing; with nothing typed, one row opens them.
     if (!query.trim()) pages.push({ key: 'keys', icon: <Keyboard />, label: 'Keyboard shortcuts', run: () => setQuery('keys') })
@@ -112,6 +115,7 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, termi
       { key: 'key-new', icon: <Plus />, label: chats ? 'New change; New review on Review, New chat on Chat' : 'New change, or New review on the Review board', kbd: '⌘N', run: onClose },
       { key: 'key-pages', icon: <Signpost />, label: chats ? 'Go to Build, Review or Chat' : 'Go to Build or Review', kbd: chats ? '⌘1 ⌘2 ⌘3' : '⌘1 ⌘2', run: onClose },
       { key: 'key-settings', icon: <Settings />, label: 'Go to Settings', kbd: '⌘,', run: onClose },
+      { key: 'key-sidebar', icon: <PanelLeft />, label: 'Hide or show the sidebar', kbd: '⌘\\', run: onClose },
       { key: 'key-approve', icon: <CircleArrowRight />, label: 'Approve the plan, on a change waiting for it', kbd: '⌘↵', run: onClose },
       { key: 'key-pane', icon: <Play />, label: 'Try it beside the change or review, or close it again', kbd: '⌘T', run: onClose },
       { key: 'key-ask', icon: <MessageSquare />, label: 'Ask about the highlight or the row in focus', kbd: 'A', run: onClose },
@@ -121,7 +125,7 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, termi
       { key: 'key-terminals', icon: <SquareTerminal />, label: 'Show or hide the terminals', kbd: TERMINALS_KEY, run: onClose }
     ].filter((i) => query.trim() ? matchesAll(`${i.label} keys shortcuts keyboard`, query) : false)
     return [{ title: 'This row', items: here }, { title: 'On this page', items: page }, { title: 'Go to', items: pages }, { title: 'Terminal', items: shells }, { title: 'Changes and reviews', items: cards }, { title: 'Chats', items: talks }, { title: 'Keyboard shortcuts', items: keys }].filter((s) => s.items.length)
-  }, [query, tasks, chats, onGo, onOpen, onOpenChat, onClose, row, offers, terminals])
+  }, [query, tasks, chats, onGo, onOpen, onOpenChat, onClose, row, offers, terminals, sidebar])
   const flat = sections.flatMap((s) => s.items)
   const at = Math.min(active, Math.max(0, flat.length - 1))
 

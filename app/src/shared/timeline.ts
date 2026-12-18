@@ -1,14 +1,11 @@
-// One chat per change (design.md section 25). The engine keeps two conversations, the plan's and the discussion's; the
-// change's chat shows them as one, in the order they happened, with a quiet divider where the plan was approved
-// ("Plan approved · 18h ago") and where it was reopened to change it ("Changing the plan"). Messages go to the plan's
-// conversation while the plan is open and to the discussion once it is approved (shared/logic.ts chatSession). No I/O:
-// unit tested.
+// The Plan chat (design.md section 37): the plan's conversation, with a quiet divider where the plan was approved
+// ("Plan approved · 18h ago") and where it was reopened to change it ("Changing the plan"). There is no Main chat
+// joining it to the discussion any more (0.4.3): once the plan is approved the person talks in chats of their own, and
+// the Plan chat waits under Closed, to read. No I/O: unit tested.
 import type { ChatTurn } from './chat'
 
-export type ChatSessionName = 'plan' | 'discuss'
-
 export type TimelineEntry =
-  | { kind: 'turn'; turn: ChatTurn; session: ChatSessionName }
+  | { kind: 'turn'; turn: ChatTurn }
   | { kind: 'divider'; id: string; label: 'Plan approved' | 'Changing the plan'; at: number | null }
 
 export interface TimelineMarks {
@@ -21,59 +18,26 @@ export interface TimelineMarks {
   replanAt?: number | null
 }
 
-/** The time a turn sorts by: its start, or the turn before it in its own conversation when it has none. */
-function keyed(turns: ChatTurn[], first: number): { turn: ChatTurn; at: number }[] {
-  let last = first
-  return turns.map((turn) => {
-    if (turn.startedAt != null) last = turn.startedAt
-    return { turn, at: last }
-  })
-}
-
-/** `at` when it falls between two turns' starts (either may be unknown), else null. */
-const within = (at: number | null | undefined, after: number | null, before: number | null): number | null =>
-  at == null || (after != null && at < after) || (before != null && at > before) ? null : at
-
 /**
- * The two conversations as one, oldest first, with a divider wherever the chat moved from planning to discussing
- * (the plan was approved) or back (it was reopened). A divider closes the list too: "Plan approved" under the last
- * planning turn once the plan is approved, and "Changing the plan" once it is reopened and nothing was said yet.
+ * The plan's turns, oldest first, closed by "Plan approved" once it is approved; reopened to change it, "Changing the
+ * plan" stands before the first turn said since, after "Plan approved" when anything was said before it (or both close
+ * the list, before anything is said).
  */
-export function chatTimeline(plan: ChatTurn[], discuss: ChatTurn[], marks: TimelineMarks): TimelineEntry[] {
-  // Without a time, the plan's turns came first: it is the conversation a change starts with.
-  const a = keyed(plan, -Infinity)
-  const b = keyed(discuss, -Infinity)
-  const merged: { turn: ChatTurn; session: ChatSessionName }[] = []
-  let i = 0
-  let j = 0
-  while (i < a.length || j < b.length) {
-    if (j >= b.length || (i < a.length && a[i].at <= b[j].at)) merged.push({ turn: a[i++].turn, session: 'plan' })
-    else merged.push({ turn: b[j++].turn, session: 'discuss' })
-  }
+export function planTimeline(turns: ChatTurn[], marks: TimelineMarks): TimelineEntry[] {
   const out: TimelineEntry[] = []
-  let prev: { turn: ChatTurn; session: ChatSessionName } | null = null
   const replanAt = marks.replanOpen ? (marks.replanAt ?? null) : null
-  let reopenedShown = false
-  for (const e of merged) {
-    const after = prev?.turn.startedAt ?? null
-    const before = e.turn.startedAt
-    if (prev && prev.session === 'plan' && e.session === 'discuss') {
-      out.push({ kind: 'divider', id: `approved-${e.turn.id}`, label: 'Plan approved', at: within(marks.approvedAt, after, before) })
-    } else if (prev && e.session === 'plan' && (prev.session === 'discuss' || (replanAt != null && before != null && before >= replanAt && (after ?? -Infinity) < replanAt))) {
-      // Back to planning after the discussion, or straight after the approved plan's own turns once it was reopened.
-      if (prev.session === 'plan') out.push({ kind: 'divider', id: `approved-${e.turn.id}`, label: 'Plan approved', at: null })
-      out.push({ kind: 'divider', id: `replan-${e.turn.id}`, label: 'Changing the plan', at: within(replanAt, after, before) ?? before })
-      if (replanAt != null && (before == null || before >= replanAt)) reopenedShown = true
-    }
-    out.push({ kind: 'turn', turn: e.turn, session: e.session })
-    prev = e
-  }
-  if (marks.replanOpen && !reopenedShown && (!prev || prev.session === 'discuss' || (replanAt != null && (prev.turn.startedAt ?? -Infinity) < replanAt))) {
-    if (prev?.session === 'plan') out.push({ kind: 'divider', id: 'approved-end', label: 'Plan approved', at: null })
-    if (prev) out.push({ kind: 'divider', id: 'replan-end', label: 'Changing the plan', at: replanAt })
-  } else if (!marks.replanOpen && marks.approved && prev?.session === 'plan') {
+  // The first turn of the plan being changed: the first that started at or after it was reopened.
+  const from = replanAt == null ? -1 : turns.findIndex((t) => t.startedAt != null && t.startedAt >= replanAt)
+  turns.forEach((turn, i) => {
+    // "Plan approved" closes what was said before; a plan conversation that starts with the change has only the second.
+    if (i === from && i > 0) out.push({ kind: 'divider', id: `approved-${turn.id}`, label: 'Plan approved', at: null })
+    if (i === from) out.push({ kind: 'divider', id: `replan-${turn.id}`, label: 'Changing the plan', at: replanAt })
+    out.push({ kind: 'turn', turn })
+  })
+  if (marks.replanOpen && from < 0 && turns.length)
+    out.push({ kind: 'divider', id: 'approved-end', label: 'Plan approved', at: null }, { kind: 'divider', id: 'replan-end', label: 'Changing the plan', at: replanAt })
+  else if (!marks.replanOpen && marks.approved && turns.length)
     out.push({ kind: 'divider', id: 'approved-end', label: 'Plan approved', at: marks.approvedAt ?? null })
-  }
   return out
 }
 

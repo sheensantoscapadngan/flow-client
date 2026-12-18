@@ -50,9 +50,9 @@ import { InlineAsk } from '../components/InlineAsk'
 import { RunGate } from '../components/RunGate'
 import { runGate } from '../../../shared/rungate'
 import { AuthorSays } from '../components/behaviour/Behaviour'
-import { Chat, type Pending } from '../components/Chat'
+import { Chat, useChatSession, type Pending } from '../components/Chat'
 import { ChatStrip, useCardChats } from '../components/CardChats'
-import { cardChatEmpty, chatSession, MAIN_CHAT } from '../../../shared/chats'
+import { cardChatEmpty, REVIEW_CHAT } from '../../../shared/chats'
 import { useYourStep, YourStepPanel } from '../components/YourStep'
 import { stepMessage } from '../../../shared/step'
 import { cn } from '../ui/cn'
@@ -186,10 +186,12 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   // Test again (shared/retest.ts) in the PR's slot, as on a change: asked while the card is busy, it waits its turn.
   const retest = useRetest(name, s, { enabled: Boolean(s && !cardEnded(s)), onError: (why) => toast(proveError(why)), onChange: refresh })
   const [pending, setPending] = useState<Pending | null>(null)
-  // More than one chat (design.md section 37): Main is the review's own discussion; the others are side questions.
-  const chats = useCardChats(name, s, toast)
+  // The chats (design.md section 37): the review's own (its discussion) first, titled by its first message, then the
+  // others; no Main chat. Something sent to the chat from elsewhere (a step's walk) goes to the review's own.
+  const reviewFirst = useChatSession(name, 'discuss').lines.find((l) => l.type === 'user_message' || (l.type === 'flow' && l.event === 'turn_start' && l.text))
+  const chats = useCardChats(name, s, { kind: 'review', planning: false, planned: false, earlier: false, reviewFirst: reviewFirst ? String(reviewFirst.text ?? '') : null }, toast)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => void (pending && chats.pick(MAIN_CHAT)), [pending])
+  useEffect(() => void (pending && chats.pick(REVIEW_CHAT)), [pending])
   const [shot, setShot] = useState<{ file: File; path: string } | null>(null)
   const details = toPrDetails(s?.pr)
   // The record (design.md section 19): published for the chips and Ask about this; its views open from them.
@@ -445,16 +447,16 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       {chat && <ChatStrip chats={chats} ended={ended} />}
       </div>
 
-      {chat && chats.current !== MAIN_CHAT && (
-        <Chat key={chats.current} task={name} session={chatSession(chats.current)} bare autoFocus
+      {chat && chats.entry && chats.entry.id !== REVIEW_CHAT && (
+        <Chat key={chats.current} task={name} session={chats.entry.session} bare autoFocus
           closed={ended ? 'This review is finished.' : undefined}
-          aboveComposer={<RecordDecision task={name} session={chatSession(chats.current)} onRecorded={refresh} className="mb-2" />}
+          aboveComposer={<RecordDecision task={name} session={chats.entry.session} onRecorded={refresh} className="mb-2" />}
           empty={cardChatEmpty('review', false)} />
       )}
 
-      {/* The review's one chat (QA fresh P13), the change's own: its discussion, where what is worth raising is drafted
-          as a comment for the person to confirm. */}
-      {chat && chats.current === MAIN_CHAT && (
+      {/* The review's own chat (QA fresh P13), its first: its discussion, where what is worth raising is drafted as a
+          comment for the person to confirm. An ordinary chat in the row, titled by its first message. */}
+      {chat && (!chats.supported || chats.current === REVIEW_CHAT) && (
         <Chat key="discuss" task={name} session="discuss" bare pending={pending}
           closed={ended ? 'This review is finished.' : undefined}
           aboveComposer={<RecordDecision task={name} session="discuss" onRecorded={refresh} className="mb-2" />}

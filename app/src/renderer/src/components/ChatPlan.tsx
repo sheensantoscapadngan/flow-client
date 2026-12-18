@@ -18,6 +18,7 @@ import { flow } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { ChatDone, sendTurn } from './Chat'
+import { isChatSession } from '../../../shared/chats'
 import { recordChange, type ChangeRecorded } from './ChangeWhatItDoes'
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms))
@@ -62,10 +63,17 @@ function useProposing(task: string): boolean {
 }
 
 /**
- * The chat's tools, a quiet row over the box: what waits for the pull request, Change the plan, and Done discussing
- * while the change is tested. Change the plan is also ⌘K's (Palette.tsx takes `data-palette` buttons).
+ * A chat's tools, a quiet row over its box: what waits for the pull request, Change the plan, Change what it does, and
+ * Done discussing on every chat that may edit the code (design.md section 37: each checks its own edits with the rest;
+ * there is no Main chat that alone had it). Change the plan and Change what it does are also ⌘K's (Palette.tsx takes
+ * `data-palette` buttons).
  */
-export function ChatTools({ task, s, session, onChanged, onChangeWhat }: { task: string; s: TaskStatus; session: 'plan' | 'discuss'; onChanged: () => void
+export function ChatTools({ task, s, session, edits, onChanged, onChangeWhat }: { task: string; s: TaskStatus
+  /** The chat's session: `chat:<id>`, the Plan chat's `plan`, or, on an engine without chats, the discussion. */
+  session: string
+  /** The chat has edited the code (CardChat `edits`); null when the engine does not say. */
+  edits?: boolean | null
+  onChanged: () => void
   /** Change what it does, on a built change (components/ChangeWhatItDoes.tsx); null while it is open. */
   onChangeWhat?: (() => void) | null }) {
   const [error, setError] = useState<string | null>(null)
@@ -75,9 +83,11 @@ export function ChatTools({ task, s, session, onChanged, onChangeWhat }: { task:
   const change = canChangePlan(s) && !proposal
   // After the build: Change what it does, never Change the plan (design.md section 25).
   const what = Boolean(onChangeWhat) && canChangeWhatItDoes(s) && !proposal
-  // Done discussing stays while a stop waits too: Claude names it whenever the discussion is done (bin/flow
-  // app_session_line), so it is never missing when the chat says to click it.
-  const done = session === 'discuss' && ['ready_to_test', 'discussing', 'needs_you'].includes(s.phase ?? '')
+  // Done discussing on a chat that may edit, whatever the card is doing (testing, in review): Claude names it whenever
+  // the discussion is done (bin/flow app_session_line), so it is never missing when the chat says to click it. An
+  // engine without chats keeps it on the discussion while the change is tested.
+  const done = isChatSession(session) ? edits !== false && Boolean(s.plan?.approved) && !s.replan?.open && s.phase !== 'finished'
+    : session === 'discuss' && ['ready_to_test', 'discussing', 'needs_you'].includes(s.phase ?? '')
   if (!waiting.length && !change && !what && !done && !error) return null
   const reopen = async () => {
     setOpening(true)
@@ -101,7 +111,7 @@ export function ChatTools({ task, s, session, onChanged, onChangeWhat }: { task:
             title="Say what it should do differently: Flow makes the code do it and brings the plan in line"
             data-testid="change-what-open" data-palette={CHANGE_LABEL}>{CHANGE_LABEL}</Button>
         )}
-        {done && <ChatDone task={task} session="discuss" onDone={onChanged} />}
+        {done && <ChatDone task={task} session={session as 'discuss' | `chat:${string}`} onDone={onChanged} />}
       </div>
       {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
     </div>
@@ -144,14 +154,17 @@ function Waiting({ task, items, onChanged }: { task: string; items: PrAddition[]
 }
 
 /** One of the chat's own proposals, drawn above the box by RecordDecision's `chatProposal`. */
-export function ChatProposalCard({ task, p, done, onChanged, base, built, onChangeRecorded }: { task: string; p: ChatProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void
+export function ChatProposalCard({ task, session, p, done, onChanged, base, built, onChangeRecorded }: { task: string
+  /** The chat it was proposed in, which a change in what it does is recorded from. */
+  session: string
+  p: ChatProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void
   /** The change's base branch as people name it (main), for "Bring this change up to date with main?". */
   base?: string
   /** The change is built: a plan change is a change in what it does, recorded as a decision (design.md section 25). */
   built?: boolean
   onChangeRecorded?: (c: ChangeRecorded) => void }) {
   if (p.kind === 'update_base') return <UpdateBaseCard task={task} p={p} done={done} onChanged={onChanged} base={base ?? 'its base branch'} />
-  if (p.kind === 'plan_change' && built) return <BehaviourChangeCard task={task} p={p} done={done} onChanged={onChanged} onRecorded={onChangeRecorded} />
+  if (p.kind === 'plan_change' && built) return <BehaviourChangeCard task={task} session={session} p={p} done={done} onChanged={onChanged} onRecorded={onChangeRecorded} />
   return p.kind === 'plan_change'
     ? <PlanChangeCard task={task} p={p} done={done} onChanged={onChanged} />
     : <PullRequestCard task={task} p={p} done={done} onChanged={onChanged} />
@@ -224,7 +237,7 @@ function PlanChangeCard({ task, p, done, onChanged }: { task: string; p: PlanCha
 
 /** "This changes what it does: … · Change what it does / Just discuss", on a built change (design.md section 25):
  * recorded as a decision, which Flow makes as a fix with the plan brought in line. Nothing reopens the plan. */
-function BehaviourChangeCard({ task, p, done, onChanged, onRecorded }: { task: string; p: PlanChangeProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void
+function BehaviourChangeCard({ task, session, p, done, onChanged, onRecorded }: { task: string; session: string; p: PlanChangeProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void
   onRecorded?: (c: ChangeRecorded) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -232,7 +245,7 @@ function BehaviourChangeCard({ task, p, done, onChanged, onRecorded }: { task: s
   const record = async () => {
     setBusy(true)
     setError(null)
-    const r = await recordChange(task, p.summary, { conversation: 'discuss', quote: p.quote ?? p.summary })
+    const r = await recordChange(task, p.summary, { conversation: session, quote: p.quote ?? p.summary })
     setBusy(false)
     if ('error' in r) return setError(r.error)
     done('accepted')

@@ -107,10 +107,12 @@ say it, the plan is right: make the code match it and only add the decision's id
 On the user's own branch, some thoughts are not points about the code but a change in what it does: dropping a part
 of the change, a different approach ("use a shared schema instead"), a new behaviour the plan does not have. Do not act
 on those here, and do not edit anything for them. Say in one line what it would change. Once the change is built, say
-it as what it should do differently ("This changes what it does: leave out archived orders"): the app offers to record
-it as a decision, which Flow then makes as a fix with the plan brought in line. Nothing is planned or approved again,
-so never tell the user to change or reopen the plan after the build. Before the build, say "This changes the plan:
-drop the v2 half, and keep v1 only": the app offers to reopen the plan. A smaller version that fits what was decided
+it as what it should do differently ("This changes what it does: leave out archived orders"). In the app, an offer to
+record it as a decision shows under your reply, in any chat (and Change what it does is always in the chat's tools); in
+a terminal, the user records it with `flow change "leave out archived orders"`. Flow then makes it as a fix with the
+plan brought in line. Nothing is planned or approved again, so never tell the user to change or reopen the plan after
+the build. Before the build, say "This changes the plan: drop the v2 half, and keep v1 only": in the app, an offer to
+reopen the plan shows under your reply. A smaller version that fits what was decided
 can still be discussed here if the user says so. Plain questions about the change, and points inside the plan, stay
 here as below.
 

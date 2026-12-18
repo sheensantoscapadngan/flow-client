@@ -20,7 +20,7 @@ export type ReadMarks = Record<string, string>
 export type ReadTab = 'behaviour' | 'decisions' | 'built'
 
 export interface ReadItem {
-  /** `b:<behaviour id>`, `d:<decision id>`, `e:checks` (the project's own checks), `u:<id>` (proof tied to no
+  /** `b:<behaviour id>`, `d:<decision id>`, `u:<id>` (proof tied to no
    * behaviour) or `h:<part>` (How it's built: `h:db`, `h:route:<id>` …): what the mark is kept under. */
   key: string
   tab: ReadTab

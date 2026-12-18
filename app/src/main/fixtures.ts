@@ -87,7 +87,7 @@ import { DemoShow } from './fixtures-showit'
 import { acceptedDemo, DemoRetest, keptDemo, retestDemo, staleDemo } from './fixtures-retest'
 import { DemoReplay } from './fixtures-replay'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
-import { DemoChats, demoChatBranches, demoChatRepo } from './fixtures-chats'
+import { DemoChats, demoChatBranches, demoChatRepo, FIX_MESSAGE, flowRound, oldDiscussion } from './fixtures-chats'
 import { browserTurn, HOLD } from './fixtures-chat-browser'
 import type { ChatRepo, ChatRepoRequest } from '../shared/chats'
 import { thisMachine } from '../shared/platform'
@@ -350,6 +350,8 @@ export class FixtureSource implements DataSource {
     this.reviewEvents = this.jsonl('review/task/events.jsonl') as FlowEvent[]
     this.turnLines = this.jsonl('turn.jsonl') as StreamLine[]
     for (const [name, title, at] of DEMO) this.cards.set(name, { kind: 'build', name, title, at, transcript: {}, decided: [], ...(mergeCards().has(name) ? { merge: 'unchecked' as const } : {}) })
+    // The finished change is from before 0.4.3: what was said in its Main chat, and a round of Flow's own fixes.
+    this.card('report-timezones').transcript.discuss = oldDiscussion()
     for (const [name, title, number, author, at] of REVIEW_DEMO) this.cards.set(name, this.reviewCard(name, title, number, author, at))
     // The proof run as a finished card, FLOW_APP_DEMO_PROOF=1: its real record (fixtures/record/proof.json)
     // and its own plan, test pass and walkthrough (fixtures/behaviour/proof/: status.json, walkthrough.json).
@@ -1138,6 +1140,13 @@ export class FixtureSource implements DataSource {
         message: ready ? null : 'The repository has no stack profile yet; keep going in the conversation.' })
       return
     }
+    if (session.startsWith('chat:')) {
+      // Done discussing on a chat that edited (bin/flow chat_done): the check of every edit since the last one.
+      onLine({ type: 'flow', event: 'check_started' })
+      await sleep(400 / this.speed)
+      onLine({ type: 'flow', event: 'done', outcome: 'checked', code: 0 })
+      return
+    }
     if (session === 'plan') {
       onLine({ type: 'flow', event: 'review_started' })
       await sleep(400 / this.speed)
@@ -1573,6 +1582,8 @@ export class FixtureSource implements DataSource {
       await sleep(changing && step === 'discuss' ? 4000 : 300 / this.speed)
     }
     if (changing) this.changeDemo.make(name)
+    // The fix turn and its check go to the change's discussion, as the engine's do: What Flow did shows them.
+    ;(c.transcript.discuss ??= []).push(...flowRound(opts.message ?? FIX_MESSAGE, 'I made the fixes you decided, each with a test; nothing else changed.', new Date().toISOString()))
     progress(steps.length, 'done')
     // Every fix decided is made; the run goes on once nothing serious is left to decide (Make the fixes now may come
     // before that).
