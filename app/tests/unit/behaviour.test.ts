@@ -727,6 +727,35 @@ describe('the choices a walkthrough leaves', () => {
     expect(changeChoices(m, 'review')[0].options).toEqual(['Comment on it', 'Drop it'])
     expect(changeChoices({ risks: null, raise: [] } as unknown as Parameters<typeof changeChoices>[0], 'build')).toEqual([])
   })
+
+  // Issue: an open item did not say enough to decide it without asking first.
+  it('says when each choice matters and what each answer does, and keeps a point’s body apart from its question', () => {
+    const w = json('behaviour/members-csv/walkthrough.json')
+    const risk = w.sections.find((s: { id: string }) => s.id === 'risk')
+    Object.assign(risk.data.decide[0], { when: 'The first export after release, for every **admin**.', if_fix: 'The link lasts an hour; a day more work.', if_accept: 'Anyone holding the link can download the list for a day.' })
+    const raise = w.sections.find((s: { id: string }) => s.id === 'raise')
+    raise.data = { part: 'raise', points: [
+      { id: 'RP1', point: 'Changes what people rely on: the invoices export queues a second export, but this one refuses it', when: 'When an integrator runs both exports at once.', if_raise: 'The PR asks the author which way both should go.', if_drop: 'The two exports keep behaving differently.' },
+      { id: 'RP2', point: 'Reaches outside the feature: the email goes to whoever asked' },
+      { id: 'RP3', point: 'The link lasts 24 hours, not the 7 days invoices give.' }] }
+    // Flow's keys for the points (walkthrough.json `items`), as bin/flow lists them from that block.
+    for (const i of w.items) if (i.kind === 'raise') Object.assign(i, { key: `raise:RP${i.id}`, id: `RP${i.id}` })
+    const choices = changeChoices(behaviourModel(toWalkthrough(w)!), 'build')
+    expect(choices.find((c) => c.id === 'risk:RK1')).toMatchObject({
+      when: 'The first export after release, for every admin.',
+      outcomes: [{ option: 'Fix it first', then: 'The link lasts an hour; a day more work.' }, { option: 'Accept it', then: 'Anyone holding the link can download the list for a day.' }]
+    })
+    const point = choices.find((c) => c.id === 'raise:RP1')!
+    expect(point).toMatchObject({
+      // What happens and to whom, from the body; the question on a line of its own.
+      detail: 'The invoices export queues a second export, but this one refuses it ("An export is already running"). An integrator who wraps both sees two behaviours for one idea.', askLine: 'should both exports agree, and which way?',
+      when: 'When an integrator runs both exports at once.',
+      outcomes: [{ option: 'Raise it', then: 'The PR asks the author which way both should go.' }, { option: 'Drop it', then: 'The two exports keep behaving differently.' }]
+    })
+    // Only what the block says: a point with none of it, or a page from before, has no context.
+    expect(choices.find((c) => c.id === 'raise:RP2')).toMatchObject({ when: null, outcomes: [] })
+    expect(changeChoices(behaviourModel(members), 'build').find((c) => c.kind === 'risk')).toMatchObject({ when: null, outcomes: [] })
+  })
 })
 
 describe('a walkthrough is modelled once', () => {

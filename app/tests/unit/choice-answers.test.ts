@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourModel, changeChoices, choiceAnswers, choiceLikeness, matchChoices, orphanLine, parseRisks, toWalkthrough, type ChangeChoice } from '../../src/shared/behaviour'
+import { behaviourModel, changeChoices, choiceAnswers, choiceAsk, choiceChecking, choiceLikeness, engineChoices, matchChoices, orphanLine, parseRisks, toWalkthrough, withMeaning, type ChangeChoice } from '../../src/shared/behaviour'
 import { decisionRequest, toDecision } from '../../src/shared/record'
 
 const members = toWalkthrough(JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'behaviour', 'members-csv', 'walkthrough.json'), 'utf8')))!
@@ -160,5 +160,46 @@ describe('earlier answers to the walkthrough’s risks', () => {
     expect(m.of.get('risk:1')?.state).toBe('open')
     expect(orphanLine(m.orphans)).toBe('1 earlier answer no longer matches a point worth raising on the page')
     expect(orphanLine([{ kind: 'risk' }, { kind: 'raise' }])).toBe('2 earlier answers no longer match a risk or point on the page')
+  })
+})
+
+describe('an answer in other words goes to the meaning check', () => {
+  const reworded = card('risk:RK4', 'Big imports of a shop slow down its other jobs', 'risk:RK4', '2026-12-11T09:00:00')
+  const given = [answer('rec:1', 'Big imports slow down a shop’s other jobs', 'Accept it')]
+
+  it('waits on the check, not counted, with what the check is asked', () => {
+    const m = matchChoices([reworded], given)
+    const s = m.of.get('risk:RK4')!
+    expect(choiceChecking(s)).toBe(true)
+    expect(s).toMatchObject({ state: 'earlier', earlier: { id: 'rec:1' }, ifOther: 'new',
+      meaning: { kind: 'choice', was: { words: 'Big imports slow down a shop’s other jobs', answer: 'Accept it' }, now: { words: reworded.title } } })
+    // The same words give the same key, so the verdict is found again on every read.
+    expect(choiceAsk(given.map((a) => ({ ...a, kind: 'risk' as const, title: a.title.slice(6), then: null }))[0], reworded).key)
+      .toBe((s as { meaning: { key: string } }).meaning.key)
+  })
+
+  it('carries the answer when it means the same, asks again with what changed, and drops a pair that is another risk', () => {
+    const m = matchChoices([reworded], given)
+    const key = (m.of.get('risk:RK4') as { meaning: { key: string } }).meaning.key
+    expect(withMeaning(m, {}).of.get('risk:RK4')).toBe(m.of.get('risk:RK4'))
+    expect(withMeaning(m, { [key]: { same: true } }).of.get('risk:RK4')).toMatchObject({ state: 'answered', by: 'meaning', earlier: { id: 'rec:1' } })
+    const changed = withMeaning(m, { [key]: { same: false, change: 'Now also slows the checkout' } }).of.get('risk:RK4')!
+    expect(changed).toEqual({ state: 'earlier', earlier: expect.objectContaining({ id: 'rec:1' }), change: 'Now also slows the checkout' })
+    expect(choiceChecking(changed)).toBe(false)
+    const other = withMeaning(m, { [key]: { same: false, other: true } })
+    expect(other.of.get('risk:RK4')).toEqual({ state: 'new' })
+    expect(other.orphans.map((a) => a.id)).toEqual(['rec:1'])
+    // A check that failed: asked again, as before, with the earlier answer beside it.
+    expect(withMeaning(m, { [key]: { failed: true } }).of.get('risk:RK4')).toEqual({ state: 'earlier', earlier: expect.objectContaining({ id: 'rec:1' }) })
+  })
+
+  it('reads the engine’s standing: carried by meaning, what changed, and a check still to come', () => {
+    const a = { id: 'rec:1', kind: 'risk', title: 'Big imports slow down a shop’s other jobs', chosen: 'Accept it', subject: null, at: null }
+    const ask = { key: 'ab'.repeat(16), kind: 'choice', was: { words: a.title, answer: 'Accept it' }, now: { words: 'x' } }
+    const read = (s: Record<string, unknown>) => engineChoices({ cards: { 'risk:RK4': s }, orphans: [] }, [reworded])!.of.get('risk:RK4')
+    expect(read({ carried: a, by: 'meaning' })).toMatchObject({ state: 'answered', by: 'meaning' })
+    expect(read({ earlier: a, change: 'Now hits every shop' })).toMatchObject({ state: 'earlier', change: 'Now hits every shop' })
+    expect(read({ earlier: a, meaning: ask, isNew: true })).toMatchObject({ state: 'earlier', meaning: { key: ask.key, kind: 'choice' }, ifOther: 'new' })
+    expect(choiceChecking(read({ earlier: a }))).toBe(false)
   })
 })

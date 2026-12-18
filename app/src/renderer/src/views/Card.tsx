@@ -32,7 +32,8 @@ import { TicketChip } from '../components/TicketChip'
 import { TicketCard } from '../components/TicketCard'
 import { PrHeaderLine } from '../components/PrDetails'
 import { Behaviour, docRuns } from '../components/behaviour/Behaviour'
-import { useChoicesLeft } from '../components/behaviour/ToDecide'
+import { useOpenChoices } from '../components/behaviour/ToDecide'
+import { useCardChoose, usePublishChoose } from '../components/SuggestedChoice'
 import { HowBuilt, useHowBuilt } from '../components/behaviour/HowBuilt'
 import { buildBegun } from '../../../shared/built'
 import { Sheet } from '../components/behaviour/Side'
@@ -245,7 +246,15 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // Comments on the person's own PR waiting on them (Reviewers said, design.md section 21).
   const mine = useMinePr(s?.pr?.url)
   // The risks and points worth raising that need the person: counted with the open decisions, as Decisions lists them.
-  const choicesLeft = useChoicesLeft(name, 'build', s, record)
+  const choices = useOpenChoices(name, 'build', s, record)
+  const choicesLeft = choices.filter((x) => x.c.stake && x.open).length
+  // What a reply in the card's chats and threads suggests answering, as buttons under it (components/SuggestedChoice
+  // .tsx), recorded as each item's own row records it (decide and choose, below).
+  const answers = useRef<{ decide: typeof decide; answerOpen: typeof answerOpen } | null>(null)
+  const chooseHost = useCardChoose({ task: name, s, record, choices, session: s ? sessionFor(s) : 'discuss', refresh,
+    decide: (k, c, r) => answers.current?.decide(k, c, r) ?? Promise.resolve(false),
+    answerOpen: (d, o, why) => answers.current?.answerOpen(d, o, why) ?? Promise.resolve(null) })
+  usePublishChoose(name, chooseHost)
   // The plan review's serious findings still to answer: counted too, as Decisions lists them (PlanReviewRows).
   const planReviewLeft = planReviewSection(s?.plan)?.needed ?? 0
   // How it's built shows from the start of the build: before Flow writes how it works, it says when it will.
@@ -382,13 +391,15 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   }
 
   // An open decision answered in Decisions: the plan's go to its conversation; any other is recorded as chosen.
-  const choose = async (d: RecDecision, option: string) => {
-    if (d.id.startsWith('plan:')) return answer(d.id.slice(5), option)
-    const req = decisionRequest({ task: name, question: d.title, chosen: option, why: '', options: d.options, settles: d.question, about: d.about, conversation: d.from?.conversation ?? 'discuss', quote: d.from?.quote })
-    if ('error' in req) return
+  const choose = (d: RecDecision, option: string) => void answerOpen(d, option, '').then((error) => error && toast(error))
+  // With the reason a chat suggested it for (components/SuggestedChoice.tsx): why it was not recorded, or null.
+  const answerOpen = async (d: RecDecision, option: string, why: string): Promise<string | null> => {
+    if (d.id.startsWith('plan:')) return (answer(d.id.slice(5), option), null)
+    const req = decisionRequest({ task: name, question: d.title, chosen: option, why, options: d.options, settles: d.question, about: d.about, conversation: d.from?.conversation ?? 'discuss', quote: d.from?.quote })
+    if ('error' in req) return req.error
     const r = await flow().recordDecision(req)
-    if (!r.ok) toast(couldnt('record the decision', r.error))
     refresh()
+    return r.ok ? null : couldnt('record the decision', r.error)
   }
   // Prove it: just the behaviour's scenarios run again (test --only), shown running on its row. With no scenario for
   // it yet, Claude is asked to add one first.
@@ -439,6 +450,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     refresh()
     return true
   }
+  answers.current = { decide, answerOpen }
 
   // A chat turn holds the task's lock; flow would refuse to start a run until it ends.
   const chatting = (s.running?.length ?? 0) > runs(s).length
@@ -452,7 +464,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // Findings the run has not checked yet are not counted: Decisions shows them once they are (shared/rungate.ts).
   const blocking = runGate(s, 'build', 'findings').state === 'open' ? s.findings?.blocking?.length ?? 0 : 0
   // The ids a reply may still name, shown by their names (shared/chatrefs.ts).
-  const refs = chatRefs(s, record)
+  const refs = chatRefs(s, record, choices.map((x) => x.c))
   // The change's name in full: the heading wraps, and the top bar cuts it only when it runs out of room.
   const title = s.task?.title?.trim() || name
   // One chat (design.md section 25): it sends to the plan's conversation while the plan is open, the discussion after.
@@ -686,6 +698,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           closed={ended ? 'This change is finished.' : undefined}
           links={refs}
           onLink={chatLink}
+          choose={chooseHost}
           aboveComposer={<RecordDecision task={name} session={chatSessionOf(chats.current)} onRecorded={refresh} className="mb-2" />}
           empty={cardChatEmpty('build', s.phase === 'planning' || Boolean(s.replan?.open))}
           autoFocus
@@ -701,6 +714,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           closed={s.phase === 'finished' ? 'This change is finished.' : undefined}
           links={refs}
           onLink={chatLink}
+          choose={chooseHost}
           // The plan's conversation and the discussion as one, with where the plan was approved and reopened.
           alongside={{ session: sess === 'plan' ? 'discuss' : 'plan', marks: {
             approved: Boolean(s.plan?.approved) && !s.replan?.open,

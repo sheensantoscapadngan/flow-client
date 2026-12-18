@@ -106,6 +106,19 @@ def lib_test():
     fm.finished(folder, os.getpid())
     check(not fm.running(folder), "and it does when it ends")
 
+    # A walkthrough choice against its earlier answer (design.md "Answered once"): kind choice, keyed by the engine.
+    was, now = {"words": "Big imports slow a shop", "answer": "Accept it"}, {"words": "A big import slows its shop"}
+    key = fm.pair_key(was, now)
+    check(key == fm.pair_key(dict(reversed(list(was.items()))), now) and len(key) == 32 and fm.KEY.match(key)
+          and key != fm.pair_key(now, was), "a choice pair's key is the same for the same words, whatever their order")
+    asked = fm.pairs_of({"pairs": [{"key": key, "kind": "choice", "was": was, "now": now}]})
+    check(asked[0]["kind"] == "choice" and asked[0]["was"] == was, "the check takes a choice pair as one")
+    got = fm.parse({"verdicts": [{"id": "P1", "same": False, "other": True},
+                                 {"id": "P2", "same": False, "other": True}]},
+                   asked + fm.pairs_of({"pairs": [pair("4" * 16, "Refunds", "Refunds later")]}))
+    check(got[key] == {"same": False, "other": True, "at": got[key]["at"]} and got["4" * 16].get("failed"),
+          "a choice may be another item altogether, with no phrase; a row read may not")
+
 
 class Env:
     def __init__(self, name):
@@ -193,8 +206,22 @@ def api_test():
     code, out = api.route("POST", "/api/tasks/ABC-123/read/meaning", {}, {"pairs": [same, other]})
     check(out["pending"] == [] and set(out["meaning"]) == {"a1" * 8, "b2" * 8} and e.n("same-meaning") == 1,
           "asked again, the same words are answered from what was kept: no second pass")
-    check(api.stamp(api.task_dir("ABC-123")) == stamp, "verdicts do not change what the card's status is built from")
+    check(api.stamp(api.task_dir("ABC-123")) != stamp,
+          "verdicts change what the card's status is built from: the walkthrough's choices stand on them")
     check(api.route("GET", "/api/tasks/ABC-123/read", {}, None)[1]["marks"] == {}, "the marks themselves are untouched")
+
+    # A walkthrough choice against the answer given in other words (design.md "Answered once"): the same route.
+    was = {"words": "A big import slows the shop's other jobs", "answer": "Accept it"}
+    choices = [{"key": fm.pair_key(was, {"words": w}), "kind": "choice", "was": was, "now": {"words": w}}
+               for w in ("A big import slows down the shop's other jobs", "Coupons apply twice at checkout")]
+    code, out = api.route("POST", "/api/tasks/ABC-123/read/meaning", {}, {"pairs": choices})
+    check(code == 200 and sorted(out["pending"]) == sorted(c["key"] for c in choices), "choice pairs are asked as any")
+    check(wait_for(lambda: all(c["key"] in fm.cache(folder) for c in choices) and not fm.running(folder)),
+          "and judged in the background")
+    got = api.route("GET", "/api/tasks/ABC-123/read", {}, None)[1]["meaning"]
+    check(got[choices[0]["key"]]["same"] is True and got[choices[1]["key"]].get("other") is True
+          and e.n("same-meaning") == 2,
+          "a rewording carries; another item is said to be one, with no phrase (%s)" % got)
 
     e.env["FAKE_MEANING"] = "fail"
     api.env["FAKE_MEANING"] = "fail"
@@ -205,7 +232,7 @@ def api_test():
     check(fm.cache(folder)["c3" * 8].get("failed") is True,
           "and keeps a failure, so the app says what changed word by word")
     out = api.route("POST", "/api/tasks/ABC-123/read/meaning", {}, {"pairs": [broken]})[1]
-    check(out == {"meaning": {"c3" * 8: fm.cache(folder)["c3" * 8]}, "pending": []} and e.n("same-meaning") == 2,
+    check(out == {"meaning": {"c3" * 8: fm.cache(folder)["c3" * 8]}, "pending": []} and e.n("same-meaning") == 3,
           "a recent failure is not asked about again")
     try:
         api.route("POST", "/api/tasks/ABC-123/read/meaning", {}, {"pairs": [{"key": "nope"}]})
@@ -218,7 +245,7 @@ def api_test():
     r = subprocess.run([FLOW, "record", "--meaning", "--json"], cwd=e.repo, env=dict(e.env, FAKE_MEANING=""),
                        capture_output=True, text=True)
     check(r.returncode == 0 and json.loads(r.stdout.strip().splitlines()[-1]) == {"same": 0, "different": 0, "failed": 0}
-          and e.n("same-meaning") == 2, "flow record --meaning with nothing waiting asks nothing")
+          and e.n("same-meaning") == 3, "flow record --meaning with nothing waiting asks nothing")
 
 
 try:

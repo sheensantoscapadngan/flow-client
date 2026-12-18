@@ -556,6 +556,13 @@ class Api:
                     parts.append((e.name, st.st_mtime_ns, st.st_size))
             except OSError:
                 pass
+        # The meaning check's verdicts, which the record's walkthrough choices stand on (lib/flowcarry.py
+        # choice_standing): a verdict that comes changes what the Decisions tab asks.
+        try:
+            st = os.stat(str(d / "marks" / flowmeaning.CACHE))
+            parts.append(("marks/" + flowmeaning.CACHE, st.st_mtime_ns, st.st_size))
+        except OSError:
+            pass
         for lock in sorted(d.glob(".lock*")):
             try:
                 text = lock.read_text()

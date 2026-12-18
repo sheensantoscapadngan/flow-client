@@ -1,8 +1,18 @@
+/** The demo's stand-in for a walkthrough choice against the answer given in other words (tests/fake_agent.py's rule):
+ * titles under half alike are another item; a title whose numbers moved changed; else the same meaning. */
+function demoChoiceVerdict(was: MeaningWords, now: MeaningWords): { same: boolean; change?: string; other?: boolean } {
+  const numbers = (s: string | undefined) => (s ?? '').match(/\d+/g)?.join(' ') ?? ''
+  if (choiceLikeness(was.words ?? '', now.words ?? '') < 0.5) return { same: false, other: true }
+  if (numbers(was.words) !== numbers(now.words)) return { same: false, change: `Now reads “${String(now.words ?? '').replace(/[.]$/, '')}”` }
+  return { same: true }
+}
+
 // The demo's read marks (lib/flowapi.py read_marks, mark_read): kept per card, and in the app's user data folder when
 // FLOW_APP_USER_DATA names one, so an e2e run that starts the app again on the same folder finds them, as the engine's
 // marks/read.json outlasts a restart.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { choiceLikeness } from '../shared/behaviour'
 import type { MarkSet, MeaningAnswer, MeaningAsk, MeaningMap, MeaningWords, ReadSeen } from '../shared/readmarks'
 
 type Marks = Record<string, string>
@@ -70,11 +80,12 @@ export class DemoReadMarks {
   /**
    * As POST /api/tasks/<id>/read/meaning, answered at once: the demo's stand-in for the cheap AI check says two
    * wordings mean the same when they differ only in case, punctuation and spacing, and otherwise names what the row
-   * says now. The real check (skills/same-meaning) judges the meaning.
+   * says now; a walkthrough choice against its earlier answer is judged by its title alone (demoChoiceVerdict). The real
+   * check (skills/same-meaning) judges the meaning.
    */
   meaning(card: string, pairs: MeaningAsk[]): MeaningAnswer {
     const kept = (this.verdicts[card] ??= {})
-    for (const p of pairs) kept[p.key] ??= demoVerdict(p.was, p.now)
+    for (const p of pairs) kept[p.key] ??= p.kind === 'choice' ? demoChoiceVerdict(p.was, p.now) : demoVerdict(p.was, p.now)
     return { meaning: Object.fromEntries(pairs.map((p) => [p.key, kept[p.key]])), pending: [] }
   }
 

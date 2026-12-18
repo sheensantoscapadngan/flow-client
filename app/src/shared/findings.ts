@@ -145,9 +145,11 @@ const sentence = (t: string | null | undefined) => {
 }
 
 /** The comment Flow suggests for a finding: what goes wrong, then what to ask, in the reviewer's voice. */
-export function suggestComment(f: Pick<Finding, 'failure_scenario' | 'consequence' | 'problem' | 'fix'> | null, points: Pick<ChangeChoice, 'detail' | 'kind'>[] = [], fallback = ''): string {
+export function suggestComment(f: Pick<Finding, 'failure_scenario' | 'consequence' | 'problem' | 'fix'> | null, points: (Pick<ChangeChoice, 'detail' | 'kind'> & { askLine?: string | null })[] = [], fallback = ''): string {
   const what = sentence(f?.failure_scenario || f?.consequence || f?.problem || fallback)
-  const asked = points.find((p) => p.kind === 'raise' && p.detail)?.detail
+  // What the point asks, else what it says.
+  const raised = points.find((p) => p.kind === 'raise' && (p.askLine || p.detail))
+  const asked = raised?.askLine || raised?.detail
   const ask = asked ? sentence(asked.charAt(0).toUpperCase() + asked.slice(1)) : f?.fix ? sentence(`Suggested fix: ${lowerFirst(f.fix)}`) : ''
   return [what, ask].filter(Boolean).join(' ')
 }

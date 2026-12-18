@@ -54,7 +54,10 @@ def sample_task(name, walkthrough=True, plan_json=True):
                                     {"id": "A2", "text": "An empty list averages to 0", "question": "rules"}],
             "open_decisions": [{"id": "Q1", "question": "Round?", "recommended": "round half up",
                                 "answer": "round half up", "options": ["round half up", "truncate"]},
-                               {"id": "Q2", "question": "Show a hint?", "recommended": "no", "answer": None}],
+                               {"id": "Q2", "question": "Show a hint?", "recommended": "no", "answer": None,
+                                "options": ["no", "yes"], "when": "The first time a shopper sees an empty list.",
+                                "outcomes": [{"option": "yes", "then": "Shoppers see a line saying the list is empty."},
+                                             {"option": "maybe", "then": "Not an option."}]}],
             "test_scenarios": [{"id": "T1", "name": "average", "question": "behaves", "proves": ["A1"]},
                                {"id": "T2", "name": "empty", "question": "rules", "proves": ["A2"]}]}
     if plan_json:
@@ -171,6 +174,11 @@ def unit_test():
           "a plan decision answered as recommended says so, with its options")
     check(dec["plan:Q2"]["status"] == "open" and dec["plan:Q2"]["recommended"] == "no"
           and rec["decisions"][0]["id"] == "plan:Q2", "unanswered plan questions are open decisions, first")
+    check(dec["plan:Q2"]["when"] == "The first time a shopper sees an empty list."
+          and dec["plan:Q2"]["outcomes"] == [{"option": "yes", "then": "Shoppers see a line saying the list is empty."}]
+          and dec["plan:Q1"].get("when") is None,
+          "an open question says when it matters and what each of its answers means, only for its options (%r)"
+          % {k: dec["plan:Q2"].get(k) for k in ("when", "outcomes")})
     check(dec["SEC-1@bb"]["status"] == "superseded" and dec["SEC-1@bb"]["superseded_by"] == "SEC-1@bb#2"
           and dec["SEC-1@bb#2"]["supersedes"] == "SEC-1@bb" and dec["SEC-1@bb#2"]["status"] == "current",
           "a later decision on the same subject supersedes the earlier one")

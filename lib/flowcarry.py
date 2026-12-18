@@ -10,7 +10,9 @@ one model says whether an item now is one the person answered before, and what f
   for how close the anchor is (STRONG), and what the answer rested on unchanged (the code at a finding's line; for an
   item whose wording is what was answered, the same words). The answer carries over silently: "Decided before".
 - (c) **earlier**: a close match where what it rested on changed, or the words differ more (OFFER or more). The item
-  stays open with the earlier answer beside it, kept in one click: "You answered this before as: <answer>".
+  stays open with the earlier answer beside it, kept in one click: "You answered this before as: <answer>". For a
+  walkthrough choice, a tier-c pair goes to the meaning check first (`choice_standing`): only a change in meaning
+  asks again.
 
 Each earlier answer goes to one item at most, the best pair first (one that carries before one only offered, then a
 key, then the same words, then the most alike, then the nearest), and never across kinds. Earlier answers nothing matches are the orphans, listed, never dropped.
@@ -194,16 +196,18 @@ def pair(kind, earlier, item, ctx=None):
             "why": None if t == CARRIED else "changed" if strong else "reworded"}
 
 
-def match(kind, items, earlier, ctx=None):
+def match(kind, items, earlier, ctx=None, allow=None):
     """Each of `items` that is one of the `earlier` answered items: {"of": {item index: dict(pair, earlier=index)},
     "orphans": [earlier indexes nothing matched]}. Each earlier item goes to one item at most and each item takes one,
     the best pair first: one that carries before one only offered (a rewording at the same review before the same
-    words from another review), then a key, then the same words, then the most alike, then the nearest."""
+    words from another review), then a key, then the same words, then the most alike, then the nearest. `allow(i, j,
+    pair)`, when given, may rule a pair out (one the meaning check found to be two different items), so the next best
+    pair stands instead."""
     pairs = []
     for i, it in enumerate(items):
         for j, e in enumerate(earlier):
             p = pair(kind, e, it, ctx)
-            if p:
+            if p and (allow is None or allow(i, j, p)):
                 # A strong pair whose footing is not known (a decision that kept no code) may still carry once the
                 # caller knows it (match_findings' `untouched`): it ranks before a pair that is only ever offered.
                 pairs.append(((0 if p["tier"] == CARRIED else 1 if p["strong"] else 2,
@@ -473,7 +477,8 @@ CHOICE_ANSWER = re.compile(r"^(Risk|Raise): ")
 
 def choice_answers(decisions):
     """The record's current answers to the walkthrough's choices ("Risk: …", "Raise: …"), oldest first; one answered
-    again counts once, the newer answer standing."""
+    again counts once, the newer answer standing. `then` is what the choice said beyond its title when it was answered
+    (a risk's detail, kept as the decision's quote), when known."""
     replaced = {d.get("supersedes") for d in decisions if d.get("supersedes")}
     out = []
     for d in decisions:
@@ -482,8 +487,9 @@ def choice_answers(decisions):
         if not m or d.get("chosen") is None or d.get("superseded_by") or d.get("id") in replaced:
             continue
         subject = d.get("subject") if d.get("subject") not in (None, "", d.get("id")) else None
+        quote = (d.get("from") or {}).get("quote") if isinstance(d.get("from"), dict) else None
         a = {"id": d.get("id"), "kind": m.group(1).lower(), "title": q[m.end():], "chosen": d.get("chosen"),
-             "subject": subject, "at": d.get("at")}
+             "subject": subject, "at": d.get("at"), "then": quote if isinstance(quote, str) and quote else None}
         out = [x for x in out if not (x["kind"] == a["kind"] and ((a["subject"] and x["subject"] == a["subject"])
                                                                    or same_words(x["title"]) == same_words(a["title"])))]
         out.append(a)
@@ -494,28 +500,78 @@ def stamp(at):
     return str(at or "")[:19]
 
 
-def choice_standing(cards, decisions):
+def meaning_ask(answer, card):
+    """What the meaning check (skills/same-meaning, kind `choice`) is asked about a choice paired in other words with an
+    earlier answer: the choice as it read then and the answer given, against the choice as it reads now, under the
+    pair's key (lib/flowmeaning.py pair_key): {key, kind, was, now}."""
+    import flowmeaning
+    was = {"words": str(answer.get("title") or ""), "answer": str(answer.get("chosen") or "")}
+    if answer.get("then"):
+        was["why"] = str(answer["then"])
+    now = {"words": str(card.get("title") or "")}
+    if card.get("detail"):
+        now["why"] = str(card["detail"])
+    return {"key": flowmeaning.pair_key(was, now), "kind": "choice", "was": was, "now": now}
+
+
+def choice_standing(cards, decisions, meaning=None):
     """Each walkthrough choice against the answers the record holds: {"cards": {id: {"carried": answer, "by":
-    key|words} | {"earlier": answer} | {"isNew": True} | {}}, "orphans": [answers nothing matches]}. New: the page
-    first asked it after the person first answered its choices, and no answer is about it. The status adds `under`
-    to a card that restates a finding or a risk (choices_under, bin/flow fold_choices)."""
+    key|words|meaning} | {"earlier": answer, "change"?: phrase, "meaning"?: ask, "isNew"?} | {"isNew": True} | {}},
+    "orphans": [answers nothing matches]}. New: the page first asked it after the person first answered its choices, and
+    no answer is about it. The status adds `under` to a card that restates a finding or a risk (choices_under, bin/flow
+    fold_choices).
+
+    A pair that does not carry by key or words (tier c: other words, or a key reused for other words) goes to the
+    meaning check, whose verdicts are `meaning` ({key: verdict}, lib/flowmeaning.py cache): the same meaning carries
+    the answer silently (by "meaning"); a changed one is asked again with what changed (`change`); a different item is
+    no pair at all, so the next best pair stands, or the card is new or open and the answer an orphan. A pair with no
+    verdict yet carries `meaning`, what to ask ({key, kind, was, now}); one whose check failed lately is asked again."""
+    import flowmeaning
     answers = choice_answers(decisions)
+    kept = meaning or {}
     out, used = {}, set()
-    for kind in ("risk", "raise"):
-        mine = [c for c in cards if c.get("kind") == kind]
-        theirs = [a for a in answers if a["kind"] == kind]
-        m = match(kind, mine, theirs)
-        for i, p in m["of"].items():
-            a = theirs[p["earlier"]]
-            used.add(a["id"])
-            out[mine[i]["id"]] = {"carried": a, "by": p["by"]} if p["tier"] == CARRIED else {"earlier": a}
     times = [stamp(d.get("at")) for d in decisions if CHOICE_ANSWER.match(str(d.get("question") or ""))
              and d.get("chosen") is not None and d.get("at")]
     first = min(times) if times else None
+    fresh = lambda c: bool(first and c.get("since") and stamp(c["since"]) > first)  # noqa: E731
+
+    def verdict(card, answer):
+        ask = meaning_ask(answer, card)
+        v = kept.get(ask["key"])
+        return ask, (v if flowmeaning.usable(v) else None)
+
+    for kind in ("risk", "raise"):
+        mine = [c for c in cards if c.get("kind") == kind]
+        theirs = [a for a in answers if a["kind"] == kind]
+        m = match(kind, mine, theirs,
+                  allow=lambda i, j, p: p["tier"] == CARRIED or not (verdict(mine[i], theirs[j])[1] or {}).get("other"))
+        for i, p in m["of"].items():
+            a = theirs[p["earlier"]]
+            used.add(a["id"])
+            if p["tier"] == CARRIED:
+                out[mine[i]["id"]] = {"carried": a, "by": p["by"]}
+                continue
+            ask, v = verdict(mine[i], a)
+            if v is None:
+                # `isNew`: what it is if the check finds it another item.
+                out[mine[i]["id"]] = dict({"earlier": a, "meaning": ask}, **({"isNew": True} if fresh(mine[i]) else {}))
+            elif v.get("same"):
+                out[mine[i]["id"]] = {"carried": a, "by": "meaning"}
+            elif v.get("change"):
+                out[mine[i]["id"]] = {"earlier": a, "change": v["change"]}
+            else:
+                out[mine[i]["id"]] = {"earlier": a}
     for c in cards:
         if c["id"] not in out:
-            out[c["id"]] = {"isNew": True} if first and c.get("since") and stamp(c["since"]) > first else {}
+            out[c["id"]] = {"isNew": True} if fresh(c) else {}
     return {"cards": out, "orphans": [a for a in answers if a["id"] not in used]}
+
+
+def meaning_asks(standing):
+    """The meaning checks a choice_standing waits on: [{key, kind, was, now}], each once."""
+    cards = (standing or {}).get("cards") or {}
+    return list({s["meaning"]["key"]: s["meaning"] for s in cards.values()
+                 if isinstance(s, dict) and isinstance(s.get("meaning"), dict)}.values())
 
 
 # ------------------------------------------------------------------------------------------------ decisions

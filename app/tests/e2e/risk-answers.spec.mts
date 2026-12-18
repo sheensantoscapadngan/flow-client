@@ -1,8 +1,11 @@
 // The walkthrough's risk cards keep their answers when a later pass rewords and reorders the risks (design.md section
 // 18, "Earlier answers to the walkthrough's choices"): on the demo build card, a risk answered under its key counts as
-// answered, a risk answered before in other words offers that answer in one click, a risk the page asked since is
-// marked New, an answer no risk matches any more is listed, and changing an earlier answer says so. Saved in light and
-// dark to docs/ux/risk-answers-*.png.
+// answered, a risk answered before in other words goes to the meaning check (the demo's stand-in): the same meaning
+// carries the answer silently, a changed one offers that answer in one click with what changed, and one that is about
+// another risk leaves the risk new and the answer listed. A risk the page asked since is marked New, an answer no risk
+// matches any more is listed, and changing an earlier answer says so. Each open item says when it starts to matter and
+// what each answer does (section 19, "Decisions"). Saved in light and dark to docs/ux/risk-answers-*.png and
+// docs/ux/decision-context-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -44,10 +47,11 @@ async function setTheme(theme: 'light' | 'dark') {
 }
 
 /**
- * The demo card after a later pass: its walkthrough asks a new risk first (RK3, first asked after the person's
- * answers), and the record holds the answers the person gave the page before, in its words of the time: the export
- * risk in other words (no key, from before keys), the table risk under its key, a risk the page no longer asks, and a
- * point worth raising in other words.
+ * The demo card after a later pass: its walkthrough asks two more risks (RK3, first asked after the person's answers,
+ * and RK4), and the record holds the answers the person gave the page before, in its words of the time: the export
+ * risk in other words that mean the same (no key, from before keys), the table risk under its key, a risk the page no
+ * longer asks, a point worth raising and the link risk in other words whose numbers changed, and a risk about the disk
+ * whose words only look like RK3's. The demo's meaning check (fixtures-read.ts) judges the pairs in other words.
  */
 async function laterPass() {
   await expect(page.getByTestId('nav-build')).toBeVisible()
@@ -67,7 +71,16 @@ async function laterPass() {
         answer('rec:91', 'Risk: Members’ names and emails leave the product', 'Accept it', risk),
         answer('rec:92', 'Risk: A new exports table', 'Accept it', risk, 'risk:RK2'),
         answer('rec:93', 'Risk: Export files are kept forever', 'Fix it first', risk),
-        answer('rec:94', 'Raise: The link lasts a day, not the week invoices give', 'Drop it', ['Raise it', 'Drop it'])
+        answer('rec:94', 'Raise: The link lasts a day, not the week invoices give', 'Drop it', ['Raise it', 'Drop it']),
+        answer('rec:95', 'Risk: A large export file fills the disk', 'Accept it', risk),
+        answer('rec:96', 'Risk: An export link works for 48 hours after it is sent', 'Accept it', risk),
+        { ...answer('rec:97', 'Should the export include members who have left?', '', ['Only current members', 'Everyone, marked as left']),
+          status: 'open', chosen: null, source: 'plan',
+          when: 'The first time an admin exports an organisation that has had members leave.',
+          outcomes: [
+            { option: 'Only current members', then: 'The file matches the members page; people who left are not in it.' },
+            { option: 'Everyone, marked as left', then: 'The file adds a Left column, and the plan grows by one test.' }
+          ] }
       ],
       evidence: []
     }
@@ -77,16 +90,21 @@ async function laterPass() {
       if (n !== 'members-csv' || p !== 'walkthrough.json') return r
       const w = (await r.json()) as { sections: { id: string; md: string; data: { decide: Record<string, string>[] } | null }[] }
       const sec = w.sections.find((s) => s.id === 'risk')!
-      const row = '| A large export holds up the other jobs of its organisation | Needs attention | Other jobs wait until the file is written. |'
-      sec.md = sec.md.replace('|---|---|---|\n', `|---|---|---|\n${row}\n`)
-      sec.data!.decide.unshift({ id: 'RK3', risk: 'A large export holds up the other jobs of its organisation', level: 'Needs attention',
-        what: 'Other jobs wait until the file is written.', since: '2026-12-14T09:00:00' })
+      const rows: Record<string, string>[] = [
+        { id: 'RK3', risk: 'A large export holds up the other jobs of its organisation', level: 'Needs attention', what: 'Other jobs wait until the file is written.', since: '2026-12-14T09:00:00',
+          when: 'Once an organisation has more than a few thousand members, on the first export after release.',
+          if_fix: 'Exports run in their own queue; the change grows by a worker and a day.',
+          if_accept: 'Ships as is; a large export can delay that organisation’s emails by a few minutes.' },
+        { id: 'RK4', risk: 'An export link works for 24 hours after it is sent', level: 'Needs attention', what: 'Anyone holding the link can download the file until then.', since: '2026-12-12T10:40:00' }
+      ]
+      sec.md = sec.md.replace('|---|---|---|\n', `|---|---|---|\n${rows.map((x) => `| ${x.risk} | ${x.level} | ${x.what} |`).join('\n')}\n`)
+      sec.data!.decide.unshift(...rows)
       return new Response(JSON.stringify(w), { headers: { 'Content-Type': 'application/json' } })
     }
   })
 }
 
-test('a later pass that rewords and reorders the risks keeps the answers given, marks the new one, and lists the rest', async () => {
+test('a later pass keeps the answers that still mean the same, asks again what changed, and lists the rest', async () => {
   await laterPass()
   await setTheme('light')
   await page.getByTestId('nav-build').click()
@@ -94,30 +112,51 @@ test('a later pass that rewords and reorders the risks keeps the answers given, 
   await expect(page.getByTestId('change-title')).toBeVisible()
   await page.getByTestId('tab-decisions').click()
   const choices = page.getByTestId('change-choice')
-  const reworded = page.locator('[data-testid="change-choice"][data-entity="risk:RK1"]')
-  const added = page.locator('[data-testid="change-choice"][data-entity="risk:RK3"]')
-  const point = page.locator('[data-testid="change-choice"][data-entity="raise:3"]')
-  await expect(reworded).toBeVisible()
-  // Answered under its key, in other words: nothing to answer again.
-  await expect(page.locator('[data-testid="change-choice"][data-entity="risk:RK2"]')).toHaveCount(0)
-  // Answered before in other words: that answer, kept in one click or changed.
-  await expect(reworded.getByTestId('choice-earlier')).toContainText('You answered this before as: Accept it')
-  await expect(reworded.getByTestId('choice-earlier-words')).toHaveText('It read then: Members’ names and emails leave the product')
-  await expect(reworded.getByTestId('choice-keep')).toHaveText('Keep “Accept it”')
-  await expect(reworded.getByTestId('choice-act')).toHaveText('Fix it first')
-  await expect(reworded.getByTestId('choice-drop')).toHaveCount(0)
-  await expect(reworded.getByTestId('choice-new')).toHaveCount(0)
-  // Asked since the answers, and none of them is about it: new.
+  const entity = (id: string) => page.locator(`[data-testid="change-choice"][data-entity="${id}"]`)
+  const changed = entity('risk:RK4')
+  const added = entity('risk:RK3')
+  const point = entity('raise:3')
+  await expect(changed).toBeVisible()
+  // In other words that mean the same, and under its key: nothing to answer again.
+  await expect(entity('risk:RK1')).toHaveCount(0)
+  await expect(entity('risk:RK2')).toHaveCount(0)
+  // In other words whose meaning changed: that answer, what changed, kept in one click or changed.
+  await expect(changed.getByTestId('choice-asked-again')).toBeVisible()
+  await expect(changed.getByTestId('choice-earlier')).toContainText('You answered this before as: Accept it')
+  await expect(changed.getByTestId('choice-what-changed')).toHaveText('What changed: Now reads “An export link works for 24 hours after it is sent”')
+  await expect(changed.getByTestId('choice-earlier-words')).toHaveCount(0)
+  await expect(changed.getByTestId('choice-checking')).toHaveCount(0)
+  await expect(changed.getByTestId('choice-keep')).toHaveText('Keep “Accept it”')
+  await expect(changed.getByTestId('choice-act')).toHaveText('Fix it first')
+  await expect(changed.getByTestId('choice-drop')).toHaveCount(0)
+  await expect(changed.getByTestId('choice-new')).toHaveCount(0)
+  // Asked since the answers, and the one alike in words is about another risk: new, that answer listed apart.
   await expect(added.getByTestId('choice-new')).toHaveText('New')
   await expect(added.getByTestId('choice-earlier')).toHaveCount(0)
-  // The answer no risk on the page matches any more, in a line that opens to it.
+  // The answers no risk on the page is about any more, in a line that opens to them.
   const orphans = page.getByTestId('choice-orphans')
-  await expect(orphans.getByTestId('show-row')).toContainText('1 earlier answer no longer matches a risk on the page')
+  await expect(orphans.getByTestId('show-row')).toContainText('2 earlier answers no longer match a risk on the page')
   await orphans.getByTestId('show-row').click()
-  await expect(orphans.getByTestId('choice-orphan')).toHaveText(['Export files are kept forever · Fix it first'])
+  await expect(orphans.getByTestId('choice-orphan')).toHaveText(['Export files are kept forever · Fix it first', 'A large export file fills the disk · Accept it'])
+  // What lets the person answer from the card alone: when it starts to matter, and what each answer does. A risk
+  // written before the walkthrough said those shows neither.
+  await expect(added.getByTestId('choice-when')).toHaveText('Matters when: Once an organisation has more than a few thousand members, on the first export after release.')
+  await expect(added.getByTestId('choice-outcome')).toHaveText([
+    'If you fix it first: Exports run in their own queue; the change grows by a worker and a day.',
+    'If you accept it: Ships as is; a large export can delay that organisation’s emails by a few minutes.'
+  ])
+  await expect(changed.getByTestId('choice-context')).toHaveCount(0)
+  const open = page.locator('[data-testid="decision-open"][data-entity="rec:97"]')
+  await expect(open.getByTestId('decision-when')).toHaveText('Matters when: The first time an admin exports an organisation that has had members leave.')
+  await expect(open.getByTestId('decision-outcome')).toHaveText([
+    'Only current members: The file matches the members page; people who left are not in it.',
+    'Everyone, marked as left: The file adds a Left column, and the plan grows by one test.'
+  ])
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
-    await reworded.scrollIntoViewIfNeeded()
+    await added.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: join(shots, `decision-context-${theme}.png`) })
+    await changed.scrollIntoViewIfNeeded()
     await page.screenshot({ path: join(shots, `risk-answers-${theme}.png`) })
     await orphans.scrollIntoViewIfNeeded()
     await page.screenshot({ path: join(shots, `risk-answers-earlier-${theme}.png`) })
@@ -131,14 +170,15 @@ test('a later pass that rewords and reorders the risks keeps the answers given, 
   // Keeping the earlier answer takes the card off what is open, here and in the tab's count.
   const badge = page.getByTestId('tab-decisions').locator('.badge')
   const before = Number(await badge.innerText())
-  await reworded.getByTestId('choice-keep').click()
-  await expect(reworded.getByTestId('choice-made')).toContainText('Recorded: Accept it')
-  await expect(reworded.getByTestId('choice-changed')).toHaveCount(0)
+  await changed.getByTestId('choice-keep').click()
+  await expect(changed.getByTestId('choice-made')).toContainText('Recorded: Accept it')
+  await expect(changed.getByTestId('choice-changed')).toHaveCount(0)
   await expect(badge).toHaveText(String(before - 1))
-  await expect(page.getByTestId('choice-orphans').getByTestId('show-row')).toContainText('1 earlier answer no longer matches')
+  await expect(page.getByTestId('choice-orphans').getByTestId('show-row')).toContainText('2 earlier answers no longer match')
 
   // An answer that goes against the earlier one on the same point says so, and replaces it.
   await expect(point.getByTestId('choice-earlier')).toContainText('You answered this before as: Drop it')
+  await expect(point.getByTestId('choice-what-changed')).toContainText('What changed: Now reads')
   await point.getByTestId('choice-act').click()
   await expect(point.getByTestId('choice-made')).toContainText('Recorded: Raise it')
   await expect(point.getByTestId('choice-changed')).toHaveText('This changes your earlier answer, Drop it.')

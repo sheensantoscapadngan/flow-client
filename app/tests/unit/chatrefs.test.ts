@@ -59,3 +59,19 @@ describe('ids in a reply show as names', () => {
     expect(linkIds('Q2', chatRefs(null, record))).toBe('Q2')
   })
 })
+
+// Issue: a reply's table said "same problem as D12" and "already fixed by D11".
+describe('the discussion’s points and the walkthrough’s choices', () => {
+  const withPoints = { ...status, discuss: { points: [{ id: 'D1', finding: 'SEC-2@abc1234', decision: 'change' }, { id: 'D2', summary: 'Keep refunds out of the export', decision: 'drop' }] } } as unknown as TaskStatus
+
+  it('names a point by the finding it decides, else its own words', () => {
+    const refs = chatRefs(withPoints, record)
+    expect(linkIds('already fixed by D1', refs)).toBe('already fixed by [Any member can download another shop’s orders](#flow/decisions/D1 "Any member can download another shop’s orders")')
+    expect(linkIds('same as D2', refs)).toMatch(/^same as \[Keep refunds out of the export\]/)
+  })
+
+  it('names a risk and a point worth raising by their titles', () => {
+    const refs = chatRefs(status, record, [{ id: 'risk:RK1', title: 'Big exports time out' }, { id: 'raise:RP2', title: 'The link lasts a day' }])
+    expect(linkIds('RK1 and raise:RP2', refs)).toBe('[Big exports time out](#flow/decisions/RK1 "Big exports time out") and [The link lasts a day](#flow/decisions/raise%3ARP2 "The link lasts a day")')
+  })
+})

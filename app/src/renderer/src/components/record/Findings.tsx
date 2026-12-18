@@ -15,7 +15,7 @@ import { ChevronRight, MessageSquarePlus, Plus, X } from 'lucide-react'
 import { Markdown } from '../Markdown'
 import { OpenableImage } from '../Media'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { behaviourModel, changeChoices, matchChoices, type ChangeChoice, type ChoiceMatches } from '../../../../shared/behaviour'
+import { behaviourModel, changeChoices, type ChangeChoice, type ChoiceMatches } from '../../../../shared/behaviour'
 import { displayText, displayTitle } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
 import { byRound, carriedLine, clearDefects, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
@@ -29,8 +29,10 @@ import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { useWalkthrough } from '../behaviour/Behaviour'
+import { useChoiceMatches } from '../behaviour/ToDecide'
 import { useFocus } from './Decisions'
 import { Chat } from '../Chat'
+import type { ChooseHost } from '../SuggestedChoice'
 import { cardEnded } from '../Done'
 import { CodeText, FileChip, Fold, Severity } from '../panels'
 import { NotChecked } from '../NotChecked'
@@ -38,8 +40,9 @@ import { openGithub } from '../PrChip'
 import { useRowKeys } from './Ask'
 import { peekFocus, setFocus as focusEntity, watchFocus } from './store'
 
-/** The answer the record holds for a walkthrough choice: under its risk's key, or in its words (shared/behaviour.ts
- * matchChoices), so a later pass that rewords the walkthrough's risks leaves them answered. */
+/** The answer the record holds for a walkthrough choice: under its risk's key, in its words, or in other words that mean
+ * the same (shared/behaviour.ts matchChoices, withMeaning), so a later pass that rewords the walkthrough's risks leaves
+ * them answered. */
 const answerOf = (m: ChoiceMatches | null, c: ChangeChoice) => {
   const s = m?.of.get(c.id)
   return s?.state === 'answered' ? s.earlier.chosen : null
@@ -50,7 +53,7 @@ export function useFindings(task: string, s: TaskStatus | null | undefined, v: R
   const { w } = useWalkthrough(task, 'review', s ?? ({} as TaskStatus), Boolean(s))
   const ended = s ? cardEnded(s) : true
   const choices = useMemo(() => (w && !ended ? changeChoices(behaviourModel(w, null), 'review') : []), [w, ended])
-  const matches = useMemo(() => (record ? matchChoices(choices, record.decisions, record.choices) : null), [choices, record])
+  const matches = useChoiceMatches(task, choices, record)
   const points = s?.discuss?.points
   return useMemo(() => (v ? findingsModel({ v, points, choices, answered: (c) => answerOf(matches, c), under: matches?.under }) : null), [v, points, choices, matches])
 }
@@ -342,6 +345,19 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNo
     setBusy(null)
   }
   const choose = (c: 'comment' | 'drop') => (asksNote ? setChoosing(c) : void go(c, c === 'comment' ? r.suggested : DROPPED))
+  // Its thread's suggested answer, as a button under the reply (components/SuggestedChoice.tsx): the reason is the
+  // person's note on it, as the row's own Comment on it and Drop it take one.
+  const decideRef = useRef(onDecide)
+  decideRef.current = onDecide
+  const suggested = useMemo<ChooseHost | null>(() => (!editable ? null : {
+    own: threadKey(r),
+    targets: [{ key: threadKey(r), title: r.title, options: ['Comment on it', 'Drop it'], decided: r.state === 'comment' ? 'Comment on it' : r.state === 'drop' ? 'Drop it' : null }],
+    record: async (_t, option, reason) => {
+      const c = option === 'Comment on it' ? 'comment' : 'drop'
+      await decideRef.current(c, c === 'comment' ? r.suggested : DROPPED, reason)
+      return null
+    }
+  }), [editable, r])
   const likely = likelihoodWord(r.likelihood)
   // Flow's findings take Undo; yours and the walkthrough's points are kept as decided (the Comments tab holds one back).
   const undoable = r.source === 'found'
@@ -466,7 +482,7 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNo
       {asking && (
         <div className="px-4 pb-4 pl-10">
           <div className="overflow-hidden rounded-lg border border-border [&_.convo]:h-auto [&_.convo]:min-h-0 [&_.convo:has([data-testid=turn])]:h-[300px]" data-testid="thread">
-            <Chat task={task} session={`thread:${threadKey(r)}`} empty="" className="rounded-none border-0" compact autoFocus
+            <Chat task={task} session={`thread:${threadKey(r)}`} empty="" className="rounded-none border-0" compact autoFocus choose={suggested}
               suggestions={['Is this real?', 'Is it worth a comment?', 'What would you ask the author?', EXPLAIN_SIMPLY]} />
           </div>
         </div>

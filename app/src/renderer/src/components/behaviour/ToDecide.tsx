@@ -4,8 +4,8 @@
 // discussion on a build, a drafted comment on a review). What another module puts there comes first (the comments on
 // the person's own pull request). The risks with nothing to decide are one quiet line, with the list a click away.
 import { MessageSquare } from 'lucide-react'
-import { useMemo, useRef, useState, type ReactNode } from 'react'
-import { behaviourModel, changeChoices, matchChoices, orphanLine, plain, riskChoiceId, type ChangeChoice, type ChoiceAnswer, type ChoiceMatches, type ChoiceStanding } from '../../../../shared/behaviour'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { behaviourModel, changeChoices, choiceChecking, matchChoices, orphanLine, plain, riskChoiceId, withMeaning, type ChangeChoice, type ChoiceAnswer, type ChoiceMatches, type ChoiceStanding } from '../../../../shared/behaviour'
 import { couldnt } from '../../../../shared/errors'
 import { CANT_RECORD, choiceDoneLine, choiceHint, opensConversation, riskFixOf, type RiskFix } from '../../../../shared/choicewords'
 import { ASKED_AGAIN } from '../../../../shared/earlier'
@@ -16,6 +16,8 @@ import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { cardEnded } from '../Done'
+import { DecisionContext } from '../record/DecisionContext'
+import { askMeaning, useReadMarks } from '../record/ReadMark'
 import { Shell, unchecked, useWalkthrough } from './Behaviour'
 import { useBehaviour } from './context'
 import { Md } from './Md'
@@ -40,20 +42,63 @@ const answered = (m: ChoiceMatches, c: ChangeChoice) => m.of.get(c.id)?.state ==
 /** Whether it restates a finding (decided with that finding, on its row) or a risk (shown on the risk's card): the
  * engine placed it there (bin/flow fold_choices), so it is not asked on its own. */
 const placed = (m: ChoiceMatches, c: ChangeChoice) => Boolean(m.under?.get(c.id))
+/** Whether it still needs the person: not answered, not placed elsewhere, not waiting on the meaning check. */
+const needsAnswer = (m: ChoiceMatches, c: ChangeChoice) => !answered(m, c) && !placed(m, c) && !choiceChecking(m.of.get(c.id))
+
+/**
+ * Each choice's standing against the earlier answers (matchChoices), with the meaning check's verdicts the card's read
+ * marks hold (withMeaning). A choice answered in other words that waits on the check is asked about here, once: the
+ * engine asked it already when it wrote the page, so this only reads its verdict, and checks a page from before.
+ */
+export function useChoiceMatches(task: string, all: ChangeChoice[], record: CardRecord | null): ChoiceMatches {
+  const { meaning } = useReadMarks(task)
+  const matches = useMemo(() => matchChoices(all, record?.decisions ?? [], record?.choices), [all, record])
+  const asks = useMemo(() => [...matches.of.values()].flatMap((s) => (s.state === 'earlier' && s.meaning && !meaning?.[s.meaning.key] ? [s.meaning] : [])), [matches, meaning])
+  useEffect(() => {
+    if (asks.length) void askMeaning(task, asks)
+  }, [task, asks])
+  return useMemo(() => withMeaning(matches, meaning), [matches, meaning])
+}
 
 /**
  * How many of the change's choices still need the person (a risk or a point worth raising marked as one): the page
  * counts them with its open decisions, on the Decisions tab and in the Next panel, as the tab lists them.
  */
 export function useChoicesLeft(task: string, kind: 'build' | 'review', s: TaskStatus | undefined, record: CardRecord | null): number {
+  return useOpenChoices(task, kind, s, record).filter((x) => x.c.stake && x.open).length
+}
+
+/**
+ * The change's choices with where each stands: `open` while it needs the person (not answered, not placed under
+ * something else, not waiting on the meaning check), else `answer`, the answer it has (null when it is placed or
+ * waits). What a chat's suggested answers are matched to (components/SuggestedChoice.tsx).
+ */
+export function useOpenChoices(task: string, kind: 'build' | 'review', s: TaskStatus | undefined, record: CardRecord | null): { c: ChangeChoice; open: boolean; answer: string | null; earlier: ChoiceAnswer | null }[] {
   const { w } = useWalkthrough(task, kind, s ?? NO_STATUS, Boolean(s))
   const ended = s ? cardEnded(s) : true
-  return useMemo(() => {
-    if (!s || !w || !record || ended) return 0
-    const all = changeChoices(behaviourModel(w, null), kind)
-    const m = matchChoices(all, record.decisions, record.choices)
-    return all.filter((c) => c.stake && !answered(m, c) && !placed(m, c)).length
-  }, [s, w, record, ended, kind])
+  const all = useMemo(() => (s && w && record && !ended ? changeChoices(behaviourModel(w, null), kind) : []), [s, w, record, ended, kind])
+  const m = useChoiceMatches(task, all, record)
+  return useMemo(() => all.map((c) => {
+    const st = m.of.get(c.id)
+    return { c, open: needsAnswer(m, c), answer: st?.state === 'answered' ? st.earlier.chosen : null, earlier: st?.state === 'earlier' ? st.earlier : null }
+  }), [all, m])
+}
+
+/**
+ * Records an answer to one of the change's choices, under its key, replacing an earlier answer given in other words
+ * (`earlier`); a risk keeps what happens if it goes wrong, which the fix Flow makes for Fix it first goes by. The
+ * engine's answer, or why it was not recorded, in words.
+ */
+export async function recordChoice(c: ChangeChoice, option: string, why: string, ctx: { task: string; session: string; earlier?: ChoiceAnswer | null }): Promise<{ error: string } | { value: unknown }> {
+  // Raising a point or accepting a risk is about the work: nobody would see it in the running app.
+  const req = decisionRequest({ task: ctx.task, question: c.question, chosen: option, why, options: c.options, conversation: ctx.session, kind: 'process',
+    subject: c.subject, supersedes: ctx.earlier?.id, quote: c.kind === 'risk' ? c.detail : null })
+  if ('error' in req) return { error: req.error }
+  const r = await flow().recordDecision(req)
+  if (!r.ok) return { error: couldnt('record that', r.error) }
+  // Flow without the record's route (an older engine, or one on another machine): nothing was recorded.
+  if (r.value?.recorded === false) return { error: CANT_RECORD }
+  return { value: r.value }
 }
 /** What useChoicesLeft reads before the page has its status: nothing, and nothing is read. */
 const NO_STATUS = {} as TaskStatus
@@ -78,9 +123,9 @@ export function useToDecide({ task, kind, s, session, record, onRecorded }: {
   const [choosing, setChoosing] = useState<Record<string, true>>({})
   // Answers from before a later pass reworded or reordered the risks are found again; those nothing matches any more
   // are listed, never silently dropped.
-  const matches = useMemo(() => matchChoices(all, record.decisions, record.choices), [all, record])
+  const matches = useChoiceMatches(task, all, record)
   const orphans = m && !ended ? matches.orphans : []
-  const left = all.filter((c) => !answered(matches, c) && !placed(matches, c))
+  const left = all.filter((c) => needsAnswer(matches, c))
   const shown = all.filter((c) => made[c.id] || choosing[c.id] || (!answered(matches, c) && !placed(matches, c)))
   // A point worth raising that restates a risk shows on the risk's card, once.
   const alsoRaised = (c: ChangeChoice) => all.filter((x) => matches.under?.get(x.id)?.choice === c.id)
@@ -160,6 +205,10 @@ function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onR
   // Answered before in other words: that answer, to keep in a click or change. Kept from the click on, so the card can
   // say an answer changed it once the record no longer lists it.
   const earlier = standing?.state === 'earlier' ? standing.earlier : null
+  // Being checked: whether the item as it reads now still means what that answer answered.
+  const checking = choiceChecking(standing)
+  const change = standing?.state === 'earlier' ? standing.change ?? null : null
+  const offer = checking ? null : earlier
   const [replaced, setReplaced] = useState<ChoiceAnswer | null>(null)
   const item = c.kind === 'raise' ? b.keys?.raise({ md: c.md }) ?? null : null
   const quote = { text: c.md, where: c.kind === 'risk' ? 'Risks' : 'Worth raising', item }
@@ -173,18 +222,11 @@ function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onR
     onChoosing()
     setBusy(option)
     setError(null)
-    // Raising a point or accepting a risk is about the work: nobody would see it in the running app.
     // Recorded under the risk's key, so a later rewording finds it; an answer from before in other words is replaced.
-    // A risk keeps what happens if it goes wrong, which the fix Flow makes for Fix it first goes by.
-    const req = decisionRequest({ task, question: c.question, chosen: option, why: '', options: c.options, conversation: session, kind: 'process',
-      subject: c.subject, supersedes: earlier?.id, quote: c.kind === 'risk' ? c.detail : null })
-    if ('error' in req) return (setBusy(null), setError(req.error))
-    const r = await flow().recordDecision(req)
+    // Not recorded: the row says why and keeps its buttons, rather than reading as answered while nothing holds it.
+    const r = await recordChoice(c, option, '', { task, session, earlier })
     setBusy(null)
-    if (!r.ok) return setError(couldnt('record that', r.error))
-    // Flow without the record's route (an older engine, or one on another machine): nothing was recorded, so the row
-    // says so and keeps its buttons, rather than reading as answered while nothing holds the answer.
-    if (r.value?.recorded === false) return setError(CANT_RECORD)
+    if ('error' in r) return setError(r.error)
     setReplaced(earlier)
     setFix(riskFixOf(r.value))
     if (opensConversation(option, act)) {
@@ -205,21 +247,27 @@ function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onR
             {/* Asked since the person's earlier answers, none of which is about it. */}
             {standing?.state === 'new' && !chosen && <Badge data-testid="choice-new">New</Badge>}
             {/* Answered before in other words (tier c): asked again with that answer to keep, as a finding is. */}
-            {earlier && !chosen && <span className="text-[12px] text-muted" data-testid="choice-asked-again">{ASKED_AGAIN}</span>}
+            {earlier && !chosen && !checking && <span className="text-[12px] text-muted" data-testid="choice-asked-again">{ASKED_AGAIN}</span>}
           </div>
           <div className="font-medium text-text" data-testid="choice-title">{c.title}</div>
           {c.detail && <div className="mt-0.5 text-muted">{c.detail}</div>}
+          {/* When it matters and what each answer means, so it is answered from here without asking first. */}
+          {!chosen && <DecisionContext when={c.when} outcomes={c.outcomes} asks={c.askLine} testid="choice" />}
           {also.length > 0 && (
             <p className="m-0 mt-1 break-words text-[12px] text-muted" data-testid="choice-also">
               Also a point worth raising: {also.map((x) => x.title).join('; ')}
             </p>
           )}
-          {earlier && !chosen && (
+          {earlier && !chosen && (checking ? (
+            <p className="m-0 mt-1.5 text-[12px] text-muted" role="status" data-testid="choice-checking">Checking whether this still means what you answered…</p>
+          ) : (
             <div className="mt-1.5 text-[12px] text-muted" data-testid="choice-earlier">
               <p className="m-0">You answered this before as: <span className="font-medium text-text" data-testid="choice-earlier-answer">{earlier.chosen}</span></p>
-              {earlier.title !== c.title && <p className="m-0 break-words" data-testid="choice-earlier-words">It read then: {earlier.title}</p>}
+              {/* What the meaning check found changed, else the words it was answered in. */}
+              {change ? <p className="m-0 break-words" data-testid="choice-what-changed">What changed: {change}</p>
+                : earlier.title !== c.title && <p className="m-0 break-words" data-testid="choice-earlier-words">It read then: {earlier.title}</p>}
             </div>
-          )}
+          ))}
         </div>
       </div>
       {chosen ? (
@@ -234,12 +282,13 @@ function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onR
       ) : (
         <div className="flex flex-wrap items-center gap-2 pl-4">
           {/* Answered before in other words: keeping that answer is one click, and opens nothing it opened then. */}
-          {earlier && (
-            <Button size="sm" variant="outline" disabled={busy !== null} loading={busy === earlier.chosen}
-              title="Records the same answer for the risk as it reads now." onClick={() => void choose(earlier.chosen, false)} data-testid="choice-keep">Keep “{earlier.chosen}”</Button>
+          {/* While the meaning check runs, both answers are there as for any choice. */}
+          {offer && (
+            <Button size="sm" variant="outline" disabled={busy !== null} loading={busy === offer.chosen}
+              title="Records the same answer for the risk as it reads now." onClick={() => void choose(offer.chosen, false)} data-testid="choice-keep">Keep “{offer.chosen}”</Button>
           )}
-          {c.options.map((o, i) => (earlier?.chosen === o ? null : (
-            <Button key={o} size="sm" variant={i === 0 && !earlier ? 'outline' : 'ghost'} disabled={busy !== null} loading={busy === o}
+          {c.options.map((o, i) => (offer?.chosen === o ? null : (
+            <Button key={o} size="sm" variant={i === 0 && !offer ? 'outline' : 'ghost'} disabled={busy !== null} loading={busy === o}
               title={choiceHint(b.kind, o)} onClick={() => void choose(o, i === 0)} data-testid={i === 0 ? 'choice-act' : 'choice-drop'}>{o}</Button>
           )))}
           {busy && <span className="text-[12px] text-muted" role="status">Checking it against earlier decisions…</span>}

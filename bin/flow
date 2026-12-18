@@ -4147,6 +4147,12 @@ def app_session_line(kind):
             "rebase or resolve conflicts yourself." % end)
 
 
+def app_discuss_lines(t):
+    """What a discussion's or an editing chat's first turn in the app is told about the app: app_session_line, and the
+    Choose line that becomes a button under the reply (chat_choose_rule), which a terminal has no use for."""
+    return [app_session_line("discuss")] + [x for x in [chat_choose_rule(t)] if x]
+
+
 def main_chat_files(t):
     """The folder of the card's main chat's files (its plan's conversation, then its discussion's): lib/flowchats.py."""
     fc = chats_lib()
@@ -4589,7 +4595,7 @@ def plan_app(t, args):
             told = "\n\n".join(x for x in (words or ATTACHED_ONLY, decided_before(t)) if x)
             if replanning(t):
                 told = replan_told(t, told)
-            told = plan_review_told(t, plan_history_told(t, told))
+            told = plan_review_told(t, plan_history_told(t, told)) + "\n\n" + NO_IDS_SHORT
             code = run_turn(t, "plan", st["session_id"], told, False, stream, shown=words,
                             attachments=attached, files=main_chat_files(t))
         else:
@@ -5675,9 +5681,8 @@ PLAN_FINDING_BUTTONS = (
     "plan for it once every serious finding has an answer, then the plan review checks it again), Say how (Change the "
     "plan, with a line from the user on how) and Keep the plan (with a short reason, which the next plan review "
     "reads; a finding kept with a reason counts as answered when they approve the plan). Name no other button and no "
-    "terminal command. When the user has settled it, say which button in a line. Once you and the user have settled "
-    "on how to change the plan, end your reply with that way as one line starting \"Say how:\", short and plain and "
-    "in the user's terms, ready to paste into Say how.")
+    "terminal command. Once you and the user have settled on how to change the plan, end your reply with that way as "
+    "one line starting \"Say how:\", short and plain and in the user's terms, ready to paste into Say how. ")
 
 
 def plan_review_thread_prompt(t, f):
@@ -5692,7 +5697,8 @@ def plan_review_thread_prompt(t, f):
                                          "- The whole plan review: %s" % t.p("plan-review.md")]),
         "Read the plan and the code the finding is about before you answer, and answer plainly: whether it holds, "
         "what would go wrong if the plan were built as it is, and what changing the plan for it would take. Do not "
-        "edit any file, the plan included: this conversation only helps the user decide. " + PLAN_FINDING_BUTTONS])
+        "edit any file, the plan included: this conversation only helps the user decide. " + PLAN_FINDING_BUTTONS
+        + choose_rule("Change the plan or Keep the plan")])
 
 
 def plan_behaviour_flags(t, data):
@@ -8117,9 +8123,20 @@ def earlier_ids(t, key=None):
     path = t.p("walkthrough.json")
     if not path.exists():
         return ""
+    answers = carry_lib().choice_answers(record_lib().own(t.dir)["decisions"]) if key in ("risk", "raise") else []
     return (" An earlier walkthrough of this change, with each item's id in its sections' data, is %s: reuse the id "
             "of every item that is still the same item, as the skill says." % path) + (
-                earlier_risks(path) if key == "risk" else earlier_raises(path) if key == "raise" else "")
+                earlier_risks(path, answers) if key == "risk" else earlier_raises(path, answers) if key == "raise"
+                else "")
+
+
+def answered_as(kind, key, words, answers):
+    """How the person answered an earlier risk or point (` (answered: Accept it)`), found under its key or in its
+    words, for the part's writer; "" when they have not."""
+    fc = carry_lib()
+    a = next((x for x in reversed(answers) if x["kind"] == kind and (
+        x.get("subject") == "%s:%s" % (kind, key) or fc.same_words(x["title"]) == fc.same_words(words))), None)
+    return " (answered: %s)" % a["chosen"] if a else ""
 
 
 def earlier_raise_rows(path):
@@ -8134,16 +8151,19 @@ def earlier_raise_rows(path):
     return [r for r in rows if isinstance(r, dict) and r.get("id")] if isinstance(rows, list) else []
 
 
-def earlier_raises(path):
-    """The points the walkthrough at `path` raised, each with its key, for Worth raising's writer: a point still there
-    keeps its key however it is reworded or moved, because the person's answer, its thread and its comment draft are
-    kept under that key (design.md "Answered once")."""
+def earlier_raises(path, answers=()):
+    """The points the walkthrough at `path` raised, each with its key and how the person answered it, for Worth
+    raising's writer: a point still there keeps its key however it is reworded or moved, because the person's answer,
+    its thread and its comment draft are kept under that key (design.md "Answered once")."""
     rows = [r for r in earlier_raise_rows(path) if r.get("point")]
     if not rows:
         return ""
     return (" Its Worth raising part raised these points, each under its key: %s. Keep the key of each point that is "
-            "still the same point, even reworded or moved; a new point takes the next number never used." % "; ".join(
-                '%s "%s"' % (r["id"], " ".join(str(r["point"]).split())) for r in rows))
+            "still the same point, even reworded or moved, above all one the person answered; a new key only for a "
+            "point about something else. A new point takes the next number never used." % "; ".join(
+                '%s "%s"%s' % (r["id"], " ".join(str(r["point"]).split()),
+                               answered_as("raise", r["id"], record_lib().raise_title(str(r["point"])), answers))
+                for r in rows))
 
 
 def raise_since(path, sections):
@@ -8171,17 +8191,20 @@ def earlier_risk_rows(path):
     return [r for r in rows if isinstance(r, dict) and r.get("id")] if isinstance(rows, list) else []
 
 
-def earlier_risks(path):
-    """The risks the walkthrough at `path` asked the person to decide, each with its key, for the Risks part's writer:
-    a risk still there keeps its key however it is reworded or moved, because the person's answer to it is recorded
-    under that key (lib/flowcarry.py, design.md "Answered once")."""
+def earlier_risks(path, answers=()):
+    """The risks the walkthrough at `path` asked the person to decide, each with its key and how the person answered
+    it, for the Risks part's writer: a risk still there keeps its key however it is reworded or moved, because the
+    person's answer to it is recorded under that key (lib/flowcarry.py, design.md "Answered once")."""
     rows = [r for r in earlier_risk_rows(path) if r.get("risk")]
     if not rows:
         return ""
     return (" Its Risks part asked the person to decide these, each under its key: %s. Keep the key of each risk "
-            "that is still the same risk, even reworded or moved, since the person's answer is recorded under it; a "
-            "new risk takes the next number never used." % "; ".join(
-                '%s "%s"' % (r["id"], " ".join(str(r["risk"]).split())) for r in rows))
+            "that is still the same risk, even reworded or moved, above all one the person answered, since their "
+            "answer is recorded under it; a new key only for a risk about something else. A new risk takes the next "
+            "number never used." % "; ".join(
+                '%s "%s"%s' % (r["id"], " ".join(str(r["risk"]).split()),
+                               answered_as("risk", r["id"], record_lib().plain_md(r["risk"]), answers))
+                for r in rows))
 
 
 def risk_since(path, sections):
@@ -8538,7 +8561,41 @@ def assemble_doc(t):
                                    heads=walkthrough_heads(t))) + "\n")
     os.replace(str(tmp), str(record))
     out.write_text(page_template("walkthrough.html", data["title"], data))
+    ask_choice_meaning(t)
     return out
+
+
+def queue_choice_meaning(t):
+    """Adds to the pairs waiting for the meaning check each walkthrough choice that, on the verdicts kept so far, stands
+    on an answer given in other words and has no verdict yet; returns the keys added. A verdict that an answer is
+    about another item pairs it anew, so this runs again after each pass (record_meaning)."""
+    fr, fm = record_lib(), meaning_lib()
+    folder = t.dir / "marks"
+    standing = fr.choice_standing(fr.walkthrough_data(t.dir), fr.own(t.dir)["decisions"], fm.cache(folder))
+    asks = carry_lib().meaning_asks(standing)
+    return fm.ask(folder, asks)[1] if asks else []
+
+
+def ask_choice_meaning(t):
+    """Asks ahead whether each risk or point worth raising the new page words differently from one the person answered
+    still means what they answered (lib/flowcarry.py choice_standing, design.md "Answered once"), so the Decisions tab
+    asks again only what changed. The pairs not judged yet wait in the marks folder and one cheap pass in the
+    background judges them (`flow record --meaning`), unless one is going already; a pass that cannot start leaves them
+    for the app to ask. Never fails the page."""
+    try:
+        fm, folder = meaning_lib(), t.dir / "marks"
+        if not queue_choice_meaning(t) or fm.running(folder):
+            return
+        logs = t.p("logs")
+        logs.mkdir(exist_ok=True)
+        with open(str(logs / ("record-meaning-%s.log" % time.strftime("%Y%m%d-%H%M%S"))), "a") as log:
+            proc = subprocess.Popen([sys.executable, str(ROOT / "bin" / "flow"), "record", "--meaning", "--json"],
+                                    cwd=str(t.worktree), env=dict(os.environ, FLOW_APP_TASK=t.dir.name),
+                                    start_new_session=True, stdin=subprocess.DEVNULL, stdout=log,
+                                    stderr=subprocess.STDOUT)
+        fm.started(folder, proc.pid)
+    except (OSError, ValueError, KeyError) as e:
+        print("note: the check of earlier answers did not start: %s" % e, file=sys.stderr)
 
 
 def doc_reviews_line(t):
@@ -10286,7 +10343,7 @@ def discuss_busy_turn(t, args, holder):
     rules = "%s Right now that is `flow %s`." % (chat_rules(t, "busy"), holder["command"])
     prompt = "\n\n".join(([MAIN_CHAT_HEAD] + chat_context(t, "busy", found) if first else []) + [rules]
                          + ([note] if note else []) + ([update] if update else [])
-                         + ["The user: " + (words or ATTACHED_ONLY)])
+                         + ["The user: " + (words or ATTACHED_ONLY)] + ([] if first else [NO_IDS_SHORT]))
     stream = TurnStream(t, "discuss", st["session_id"], sys.stdout)
     code = run_turn(t, "discuss", st["session_id"], prompt, first, stream, shown=(words or None) if first else words,
                     extra=EDITS_NOTHING, attachments=attached, files=main_chat_files(t), browser=browser,
@@ -10351,8 +10408,8 @@ def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, 
             lines = opening()
             t.save()
             stream = TurnStream(t, "discuss", st["session_id"], real)
-            back = [MAIN_CHAT_BACK] + lines[:-1] + told + ["The user: " + (words or ATTACHED_ONLY), kept_notes_line(),
-                                                           app_session_line("discuss")]
+            back = [MAIN_CHAT_BACK] + lines[:-1] + told + ["The user: " + (words or ATTACHED_ONLY), kept_notes_line()] \
+                + app_discuss_lines(t)
             code = run_turn(t, "discuss", st["session_id"], "\n\n".join(back), False, stream, shown=words,
                             attachments=attached, files=main_chat_files(t), browser=browser, meanwhile=meanwhile,
                             browser_later=stage_browser_follow(t, st, args))
@@ -10364,7 +10421,7 @@ def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, 
             stream = TurnStream(t, "discuss", st["session_id"], real)
             code = run_turn(t, "discuss", st["session_id"],
                             "\n\n".join(([MAIN_CHAT_BACK] if was_busy else []) + told + ([update] if update else [])
-                                        + [message, kept_notes_line()]),
+                                        + [message, kept_notes_line(), NO_IDS_SHORT]),
                             False, stream, shown=words, attachments=attached, files=main_chat_files(t), browser=browser,
                             meanwhile=meanwhile, browser_later=stage_browser_follow(t, st, args))
         else:
@@ -10372,7 +10429,7 @@ def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, 
             st["session_id"] = str(uuid.uuid4())
             t.save()
             stream = TurnStream(t, "discuss", st["session_id"], real)
-            first = lines[:-1] + told + lines[-1:] + [kept_notes_line(), app_session_line("discuss")]
+            first = lines[:-1] + told + lines[-1:] + [kept_notes_line()] + app_discuss_lines(t)
             code = run_turn(t, "discuss", st["session_id"], "\n\n".join(first), True, stream, shown=words or None,
                             attachments=attached, files=main_chat_files(t), browser=browser, meanwhile=meanwhile,
                             browser_later=stage_browser_follow(t, st, args))
@@ -11021,14 +11078,14 @@ def thread_prompt(t, f):
         "Context:\n" + context_lines(t, intent_lines(t) + ["- All findings: %s" % t.p("findings.md")]),
         ("Read the code it points at before you answer, and answer plainly: whether it holds, what a user would see, "
          "and what fixing it would take. Do not edit any file: this conversation only helps the user decide. "
-         + FINDING_BUTTONS if t.kind != "review" else
+         + FINDING_BUTTONS + choose_rule("Fix it, Drop, Note or Later") if t.kind != "review" else
          "This is someone else's PR, and the user decides whether to raise the finding with its author. Follow the "
          "triage-findings skill's rules for checking and presenting one finding (%s): check it against the code, give "
          "your verdict, and say what the author would need to do. Do not edit any file. The user decides with the "
          "finding's buttons in the app, which are only these: Comment on it (Flow drafts a review comment for the "
          "author from the finding and this conversation; a question for the author is a comment too) and Drop it. "
-         "Name no other button. When the user has settled it, say which of the two in a line, and give the point as "
-         "one plain sentence they can add as their note on it." % (SKILLS / "triage-findings" / "SKILL.md"))])
+         "Name no other button. %s The reason is the point as one plain sentence, kept as their note on it."
+         % (SKILLS / "triage-findings" / "SKILL.md", choose_rule("Comment on it or Drop it")))])
 
 
 # What a finding thread on the person's own change says about the finding's buttons (panels.tsx DecideRow), and the
@@ -11038,13 +11095,57 @@ FINDING_BUTTONS = (
     "what you and the user settled in this conversation), Say how (Fix it with a line from the user on how to fix it, "
     "which the fix follows), Drop (it does not need fixing), Note (keep it as a note, not fixed in this change) and "
     "Later (leave it to fix later). Drop, Note and Later each ask for a short reason. Name no other button, and do not "
-    "ask the user to say what they want anywhere else: they say it here or with these buttons. When the user has "
-    "settled what to do, say which button in a line. Once you and the user have settled on a way to fix it, end your "
-    "reply with that way as one line starting \"Say how:\", short and plain and in the user's terms, ready for them to "
-    "paste into Say how (\"Say how: keep the old option working and warn once when it is used\"). Flow shows that "
-    "line as how this finding will be fixed. Leave the line out until a way is settled, and write it again whenever "
-    "it changes.")
+    "ask the user to say what they want anywhere else: they say it here or with these buttons. Once you and the user "
+    "have settled on a way to fix it, end your reply with that way as one line starting \"Say how:\", short and plain "
+    "and in the user's terms, ready for them to paste into Say how (\"Say how: keep the old option working and warn "
+    "once when it is used\"). Flow shows that line as how this finding will be fixed. Leave the line out until a way "
+    "is settled, and write it again whenever it changes. ")
 SAY_HOW_LINE = re.compile(r"^[\s>*_`-]*say how[*_`]*\s*:[*_`]*\s*(.+?)\s*$", re.I | re.M)
+
+# The line a reply ends with when it recommends how the person answers an item they decide with buttons: the app shows
+# it under the reply as that button with the reason filled in, recorded in one click (app/src/shared/choose.ts reads
+# it the same way). In a thread about one item, `Choose: <button> · <reason>`; in a chat about several,
+# `Choose for “<title>”: <button> · <reason>`. Flow keeps a thread's last ones (choose_lines, cmd_thread).
+CHOOSE_LINE = re.compile(r"^[ \t>*_`-]*choose(?:[ \t]+for[ \t]+[\"“”'‘’]+(.+?)[\"“”'‘’]+)?[*_`]*[ \t]*:[*_`]*[ \t]*(.+?)"
+                         r"[ \t]*[·•][ \t]*(.+?)[ \t*_`]*$", re.I | re.M)
+CHOOSE_MAX = 2
+
+
+def choose_rule(buttons, titled=False):
+    """What a reply says when it recommends an answer the person gives with buttons (CHOOSE_LINE): `buttons`, the
+    item's buttons in words ("Fix it, Drop, Note or Later"); `titled`, a chat about several items, where each line
+    names its item."""
+    form = ("Choose for “<the item's title, as the app shows it>”: <button> · <reason>" if titled
+            else "Choose: <button> · <reason>")
+    return ("When you recommend how the user answers%s, end your reply with that answer as one line of the form "
+            "\"%s\", the button word for word one of %s, and the reason one short sentence in the user's terms "
+            "(\"Choose: Drop · an empty name never reaches this form\"). The app shows the line under your reply as "
+            "that button, the reason filled in: one click records it as theirs. Add a second line only for another "
+            "answer you would also accept, never more. Write a line only when you recommend one, never ask the user "
+            "to click a button and copy a reason, and name no id in it." % (
+                " one of the items they decide (a finding, a risk, a point worth raising, an open decision)" if titled
+                else "", form, buttons))
+
+
+def chat_choose_rule(t):
+    """What a chat about the whole change says when it recommends how to answer one of the items the person decides:
+    the titled Choose line, with each kind's buttons (on the person's own change; a review's chats leave deciding to its
+    rows)."""
+    if t.kind == "review":
+        return None
+    return choose_rule("a finding's Fix it, Drop, Note or Later; a risk's Fix it first or Accept it; a point worth "
+                       "raising's Raise it or Drop it; an open decision's own options", titled=True)
+
+
+def choose_lines(reply):
+    """The answers a reply recommends with its Choose lines (CHOOSE_LINE): [{"option", "reason", "about"}], `about` the
+    item's title in a chat about several (None in a thread), at most CHOOSE_MAX, without markdown or quotes."""
+    out = []
+    for about, option, reason in CHOOSE_LINE.findall(re.sub(r"```[\s\S]*?```", "", reply or "")):
+        clean = lambda s: " ".join(s.strip().strip("*_`\"'“”").split())  # noqa: E731
+        if clean(option) and clean(reason):
+            out.append({"option": clean(option)[:60], "reason": clean(reason)[:300], "about": clean(about) or None})
+    return out[-CHOOSE_MAX:]
 
 
 def agreed_fix_line(reply):
@@ -11107,9 +11208,12 @@ def item_thread_prompt(t, item):
         "Read the code it is about before you answer, and answer plainly: whether it holds, what a user or "
         "integrator would see, and what the choice is. Do not edit any file. The conversation ends in a decision: "
         "when the user has settled it, state it in one line starting \"Decision:\" (what was chosen, and why, in "
-        "their words), so the app can record it with this conversation as its source%s." % (
+        "their words), so the app can record it with this conversation as its source%s.%s" % (
             "; on someone else's PR, say too whether to raise it with the author as a review comment"
-            if t.kind == "review" else "")])
+            if t.kind == "review" else "",
+            # A point worth raising is answered with its card's two buttons (behaviour/ToDecide.tsx).
+            " " + choose_rule("Comment on it or Drop it" if t.kind == "review" else "Raise it or Drop it")
+            if item["kind"] == "raise" else "")])
 
 
 def record_entity(t, key):
@@ -11147,7 +11251,10 @@ def record_thread_prompt(t, kind, e):
          "Read what it rests on (the test report, the screenshots, the code) before you answer, and answer plainly: "
          "what exactly it shows, what it does not cover, and whether it is still current for the code as it is.")
         + " Do not edit any file. If the user settles something, state it in one line starting \"Decision:\" (what "
-        "was chosen, and why, in their words), so the app can record it with this conversation as its source."])
+        "was chosen, and why, in their words), so the app can record it with this conversation as its source."
+        # An open decision is answered with its options' buttons (record/Decisions.tsx OpenDecision).
+        + (" " + choose_rule(" or ".join("“%s”" % o for o in e.get("options") or []))
+           if kind == "decision" and e.get("status") == "open" and e.get("options") else "")])
 
 
 def thread_where(t):
@@ -11237,15 +11344,22 @@ PLAIN_WORDS = (
 # says how long ago instead (issue 52).
 NO_IDS = (
     "Never name one of Flow's internal ids to the user: a behaviour's (A1, B2), a question's or a decision's (Q3, "
-    "plan:Q1, rec:4), a test scenario's (T1), a plan review finding's (PLAN-4), a finding's (CDX-1, SEC-2@abc123) or a "
+    "plan:Q1, rec:4), a test scenario's (T1) or a test Flow added (X2), a plan review finding's (PLAN-4), a finding's "
+    "(CDX-1, SEC-2@abc123), a point in the discussion notes (D3), a risk's or a point worth raising's (RK1, RP1) or a "
     "step's. The app shows none of them, so the user cannot tell what one means. Name the thing in plain words "
-    "instead: its short name, or a short quote of it (\"the rule that every order sends a receipt\"). Nor name "
+    "instead: its short name, or a short quote of it (\"the rule that every order sends a receipt\"). When you refer "
+    "to another finding or point, in a sentence or in a table, name it by its title (\"the same problem as the "
+    "empty-name check\", \"already fixed by the change to the export limit\"), never by its id. Nor name "
     "Flow's other internal names to the user: a stage (plan_review), a decision's source (review_fix_loop), a file "
     "Flow keeps for itself (say \"the plan\", not plan.md), a skill or an environment variable. Ids stay "
     "fine in the files Flow keeps for itself (plan.md's JSON block, notes, code). When you say when something "
     "happened, say how long ago (\"about a minute ago\", \"2 hours ago\") or relate it to something the user saw, never "
     "a clock time from this machine, whose clock may be in another time zone; give a clock time only when the user "
     "asks for one, and then say which time zone it is in.")
+# NO_IDS again, in a line, on every later turn of a conversation that was told it in its opening: a long conversation
+# drifts back to the ids its notes and files use.
+NO_IDS_SHORT = ("As always: name no internal id to the user (D3, T1, RK1, a finding's key); name each thing by its "
+                "title or a short quote.")
 
 
 # ------------------------------------------------------------------------------------ let Flow set it up
@@ -11761,7 +11875,8 @@ def cmd_thread(t, args):
         else passage_thread_prompt(t) if passage else review_thread_prompt(t, *review) if review \
         else plan_review_thread_prompt(t, plan_f) if plan_f else thread_prompt(t, f)
     opening += "\n\n" + PLAIN_BY_DEFAULT + "\n\n" + NO_IDS + "\n\n" + PLAIN_WORDS
-    prompt = opening + "\n\nThe user: " + (words or ATTACHED_ONLY) if first else (words or ATTACHED_ONLY)
+    prompt = opening + "\n\nThe user: " + (words or ATTACHED_ONLY) if first \
+        else (words or ATTACHED_ONLY) + "\n\n" + NO_IDS_SHORT
     code = run_turn(t, "thread", info["session_id"], prompt, first, stream, shown=words,
                     label="thread-%s" % path.stem, extra=["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit"],
                     attachments=attached)
@@ -11772,14 +11887,19 @@ def cmd_thread(t, args):
     # A finding's thread on the person's own change keeps the way to fix it the reply settled, read from its
     # "Say how:" line (FINDING_BUTTONS); a reply without one leaves the last one standing.
     # A plan review finding's thread keeps the way to change the plan the same way (PLAN_FINDING_BUTTONS).
-    agreed = agreed_fix_line(last_reply(stream.path)) if (f is not None or plan_f) and t.kind != "review" else None
+    reply = last_reply(stream.path)
+    agreed = agreed_fix_line(reply) if (f is not None or plan_f) and t.kind != "review" else None
     if agreed:
         info.update({"agreed_fix": agreed, "agreed_fix_at": info["updated"]})
+    # The answers the reply recommends, as the app shows them under it (its Choose lines, choose_rule): the latest
+    # reply's stand, none when it recommends nothing.
+    info["suggested"] = choose_lines(reply)
+    info["suggested_at"] = info["updated"]
     path.write_text(json.dumps(info, indent=1) + "\n")
     current = [p for p in notes_json(t.p("discuss-notes.md"), "points") if isinstance(p, dict)
                and p.get("finding") == args.key] if t.p("discuss-notes.md").exists() else []
     stream.flow("result", thread=args.key, decision=current[-1] if current else None,
-                agreed_fix=info.get("agreed_fix"),
+                agreed_fix=info.get("agreed_fix"), suggested=info["suggested"],
                 item={k: item[k] for k in ("key", "kind", "part", "id", "title")} if item else None,
                 entity={"kind": entity[0], "id": entity[1].get("id")} if entity else None, passage=passage)
     return 0 if code == 0 else 1
@@ -11862,7 +11982,8 @@ def chat_context(t, powers, found=None):
     extra = intent_lines(t) + ["- All findings: %s" % t.p("findings.md"),
                                "- " + findings_count_line(t, decidable_findings(t) if found is None else found)] \
         if built else ["- The plan: %s" % t.p("plan.md")]
-    return [thread_where(t), "Context:\n" + context_lines(t, extra), NO_IDS]
+    return [thread_where(t), "Context:\n" + context_lines(t, extra), NO_IDS] + (
+        [chat_choose_rule(t)] if built and chat_choose_rule(t) else [])
 
 
 def chat_opening(t, powers, found=None):
@@ -11872,7 +11993,7 @@ def chat_opening(t, powers, found=None):
         return "\n\n".join([CHAT_HEAD, chat_rules(t, powers)]
                            + discuss_lines(t, False, decidable_findings(t) if found is None else found, walk_fixes(t),
                                            t.p("discuss-notes.md"))
-                           + [kept_notes_line(), app_session_line("discuss")])
+                           + [kept_notes_line()] + app_discuss_lines(t))
     return "\n\n".join([CHAT_HEAD] + chat_context(t, powers, found) + [chat_rules(t, powers)])
 
 
@@ -12257,7 +12378,7 @@ def chat_turn(t, cid, args):
                              + told + ["The user: " + (words or ATTACHED_ONLY)])
     else:
         prompt = "\n\n".join(told + ([update] if update else []) + [(words or ATTACHED_ONLY)]) + (
-            "\n\n" + kept_notes_line() if powers == "edit" else "")
+            "\n\n" + kept_notes_line() if powers == "edit" else "") + "\n\n" + NO_IDS_SHORT
     fc.card_update(t.dir, cid, lambda c: c.update(browser=seen, told_findings=kept["told_findings"],
                                                   told_answers=kept.get("told_answers")))
     # The code as this turn found it: worked out once already in this process when the findings were read.
@@ -20320,7 +20441,8 @@ def open_counts(items):
 def open_from_record(t, out):
     """Adds to the status's `open` what only the record knows (with_record): each walkthrough choice still to answer
     (a risk or a point worth raising with a stake, as the Decisions tab asks it: not answered under its key or in its
-    words, not placed under a finding or a risk; one answered before in other words stays, with Keep beside it), and
+    words or by meaning, not placed under a finding or a risk, not waiting on the meaning check; one answered before
+    in other words whose meaning changed stays, with Keep beside it), and
     each decision conflict the record holds once (conflict_stop's items). `choices_listed`: whether the engine could
     list the walkthrough's choices (a page from before their keys leaves them to the app). Never fails the status."""
     view = out.get("open")
@@ -20337,7 +20459,8 @@ def open_from_record(t, out):
             cards = choices.get("cards") or {}
             for c in listed:
                 standing = cards.get(c["id"]) or {}
-                if not c.get("stake") or standing.get("carried") or standing.get("under"):
+                # One being checked against the answer given in other words (`meaning`) waits for that check.
+                if not c.get("stake") or standing.get("carried") or standing.get("under") or standing.get("meaning"):
                     continue
                 view["items"].append(open_item("choice", c["id"], c.get("title"), "decisions", "walkthrough",
                                                choice=c.get("kind"), earlier=bool(standing.get("earlier"))))
@@ -21384,11 +21507,15 @@ def plan_view(t):
         # plan has only its recommendation.
         options = [o.strip() for o in q.get("options") or [] if isinstance(o, str) and o.strip()] \
             if isinstance(q.get("options"), list) else []
-        decisions.append({"id": q.get("id"), "question": q.get("question") or "",
-                          "recommended": q.get("recommended") or written.get(q.get("id"), ("", ""))[0] or None,
-                          "options": list(dict.fromkeys(options)),
-                          "answer": answer if answer not in (None, "") else None,
-                          "about": [str(a) for a in q.get("about") or []] if isinstance(q.get("about"), list) else []})
+        options = list(dict.fromkeys(options))
+        decisions.append(dict({"id": q.get("id"), "question": q.get("question") or "",
+                               "recommended": q.get("recommended") or written.get(q.get("id"), ("", ""))[0] or None,
+                               "options": options,
+                               "answer": answer if answer not in (None, "") else None,
+                               "about": [str(a) for a in q.get("about") or []] if isinstance(q.get("about"), list)
+                               else []},
+                              # When it matters and what each answer means, so it can be answered from its card.
+                              **record_lib().decision_context(q, options)))
     questions_answered(t, decisions)
     responses = plan_responses_of(data, text)
     review = None
@@ -22525,6 +22652,12 @@ def record_meaning(t, as_json=False):
             fm.keep(folder, verdicts)
             for v in verdicts.values():
                 kept["failed" if v.get("failed") else "same" if v.get("same") else "different"] += 1
+            if any(v.get("other") for v in verdicts.values()):
+                # An answer about another item leaves both free to pair anew: the next round asks about those pairs.
+                try:
+                    queue_choice_meaning(t)
+                except (OSError, ValueError, KeyError) as e:
+                    print("note: the earlier answers were not paired anew: %s" % e, file=sys.stderr)
     finally:
         fm.finished(folder, me)
     print(json.dumps(kept) if as_json else "Checked %d rows: %d mean the same, %d changed, %d not checked." % (

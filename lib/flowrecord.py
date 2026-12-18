@@ -221,6 +221,23 @@ def plan_options(q, recommended):
     return options
 
 
+# The most characters of a line that gives an open decision its context (the skills ask for under 160).
+CONTEXT_MAX = 240
+
+
+def decision_context(q, options):
+    """What lets the person answer an open question from its card alone (the plan-task skill's `when` and `outcomes`):
+    `when`, when it starts to matter and to whom, and `outcomes`, [{option, then}], what each of `options` means, in
+    their order, only those the plan words. Each only when the plan gives it: a plan written before them has neither."""
+    q = q if isinstance(q, dict) else {}
+    when = clip(q.get("when"), CONTEXT_MAX) if isinstance(q.get("when"), str) and q["when"].strip() else None
+    said = {str(o.get("option") or "").strip(): o.get("then") for o in q.get("outcomes") or [] if isinstance(o, dict)} \
+        if isinstance(q.get("outcomes"), list) else {}
+    outcomes = [{"option": o, "then": clip(said[o], CONTEXT_MAX)} for o in options
+                if isinstance(said.get(o), str) and said[o].strip()]
+    return dict({"when": when} if when else {}, **({"outcomes": outcomes} if outcomes else {}))
+
+
 # A reference to a line of code: `path:line` or `path:start-end`, the path with a folder or an extension in it.
 CODE_REF = re.compile(r"^(?:[\w.-]+:)?[\w.@\[\]$/-]*[/.][\w.@\[\]$/-]*:\d+(?:-\d+)?$")
 
@@ -1314,14 +1331,17 @@ def build_decisions(task_dir, status, walk, behaviours):
     for q in plan.get("open_decisions") or []:
         if isinstance(q, dict) and q.get("answer") is None:
             raw = pq.get(str(q.get("id"))) or {}
+            options = plan_options(raw, q.get("recommended"))
             opened.append({"id": "plan:%s" % q.get("id"), "subject": "plan:%s" % q.get("id"),
-                           "question": q.get("question") or "", "options": plan_options(raw, q.get("recommended")),
+                           "question": q.get("question") or "", "options": options,
                            "chosen": None,
                            "recommended": q.get("recommended"), "why": "", "who": None, "at": None, "source": "plan",
                            "ref": {"file": "plan.md", "anchor": q.get("id")}, "from": None,
                            "about": [a for a in ids(raw.get("about")) if a in known], "settles": None,
                            "supersedes": None, "superseded_by": None, "conflicts": [], "conflict_details": [],
                            "status": "open", "expect_given": expect_list(raw.get("expect"))})
+            # When it matters and what each answer means, so it can be answered from its card.
+            opened[-1].update(decision_context(raw, options))
             opened[-1]["kind"] = decision_kind(opened[-1], pq)
     triage = status.get("triage") or {}
     titles = {f.get("key"): f for f in (status.get("findings") or {}).get("open") or [] if isinstance(f, dict)}
@@ -1862,11 +1882,12 @@ def walk_choices(walk):
     return out
 
 
-def choice_standing(walk, decisions):
+def choice_standing(walk, decisions, meaning=None):
     """Each of the walkthrough's choices against the answers the record holds (lib/flowcarry.py choice_standing,
-    design.md "Answered once"), or None when the engine cannot list the page's choices."""
+    design.md "Answered once"), with the meaning check's verdicts kept on the card (`meaning`, lib/flowmeaning.py
+    cache), or None when the engine cannot list the page's choices."""
     cards = walk_choices(walk) if walk else None
-    return carry().choice_standing(cards, decisions) if cards is not None else None
+    return carry().choice_standing(cards, decisions, meaning) if cards is not None else None
 
 
 def build(task_dir, status, diff_hash=None, head=None, rests=None):
@@ -1930,7 +1951,8 @@ def build(task_dir, status, diff_hash=None, head=None, rests=None):
     record = {"behaviours": out, "decisions": decisions, "evidence": evidence, "summary": summary}
     # Each walkthrough choice's standing against the earlier answers: the app renders it (shared/behaviour.ts
     # matchChoices reads it, and matches itself only for an engine that does not send it).
-    choices = choice_standing(walk, decisions)
+    import flowmeaning
+    choices = choice_standing(walk, decisions, flowmeaning.cache(task_dir / "marks"))
     if choices is not None:
         record["choices"] = choices
     return record

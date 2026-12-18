@@ -10,10 +10,12 @@ import { ChatFilesContext, FileChips, type ChatFilesValue } from './ChatFiles'
 import { MediaViewer, type Zoomed } from './Media'
 import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, turnShots, workSummary, type Attachment, type ChatRef, type ChatTurn, type Note, type Step } from '../../../shared/chat'
 import { chatRefs } from '../../../shared/chatrefs'
+import { withoutLines } from '../../../shared/choose'
+import { ChooseContext, SuggestedChoices, suggestedIn, threadOf, usePublishedChoose, type ChooseHost } from './SuggestedChoice'
 import { usePublished, type RecordView } from './record/store'
 import { chatTimeline, dividerText, type ChatSessionName, type TimelineEntry, type TimelineMarks } from '../../../shared/timeline'
 import type { StreamLine } from '../../../shared/types'
-import { answerMessage } from '../../../shared/display'
+import { answerMessage, nameIds } from '../../../shared/display'
 import { signedOutText, type SignInTool } from '../../../shared/signins'
 import { runsOn, useOpenMachine } from './Machines'
 import { SignInAgain } from './SignInAgain'
@@ -345,6 +347,7 @@ export function Chat({
   preface,
   alongside,
   placeholder,
+  choose,
   className
 }: {
   task: string
@@ -377,6 +380,9 @@ export function Chat({
   alongside?: { session: ChatSessionName; marks: TimelineMarks }
   /** The box's hint instead of "Message Claude" ("What should change in the plan?" while it is being changed). */
   placeholder?: string
+  /** What a reply's suggested answers are about, shown as buttons under it (SuggestedChoice.tsx). Without it, a thread
+   * on a card takes the card's own, its item being the thread's. */
+  choose?: ChooseHost | null
   className?: string
 }) {
   const snap = useSession(task, session)
@@ -388,9 +394,11 @@ export function Chat({
     ? chatTimeline(session === 'plan' ? turns : otherTurns, session === 'plan' ? otherTurns : turns, alongside.marks)
     : null), [turns, otherTurns, session, marksKey]) // eslint-disable-line react-hooks/exhaustive-deps
   // The card redraws on every status poll; keep these the same so the turns do not.
-  // A thread on a card: the ids its record knows, shown by name, and opened in the card's views.
+  // A thread on a card: the ids its status and record know, shown by name, and opened in the card's views.
   const published = usePublished(task)
-  const ownRefs = useMemo(() => (links || !published ? null : chatRefs(null, published.record)), [links, published])
+  const cardChoose = usePublishedChoose(task)
+  const ownRefs = useMemo(() => (links || !published ? null : chatRefs(published.s, published.record, cardChoose?.targets.filter((x) => /^(risk|raise):/.test(x.key)).map((x) => ({ id: x.key, title: x.title })))),
+    [links, published, cardChoose])
   const linksKey = JSON.stringify(links ?? ownRefs ?? null)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const refs = useMemo(() => links ?? ownRefs ?? undefined, [linksKey])
@@ -399,6 +407,10 @@ export function Chat({
   onLinkRef.current = onLink ?? (published?.open ? (panel, id) => (panel === 'tests' ? published.open?.('behaviour', `test:${id.replace(/^test:/, '')}`)
     : published.open?.(panel as RecordView, id)) : undefined)
   const link = useCallback<LinkHandler>((panel, id) => onLinkRef.current?.(panel, id), [])
+  // The answers a reply suggests: the host given, else the card's, a thread being about its own item.
+  const thread = threadOf(session)
+  const chooseHost = useMemo<ChooseHost | null>(() => choose ?? (cardChoose && thread ? { ...cardChoose, own: thread } : null),
+    [choose, cardChoose, thread])
   const busy = snap.running || chatBusy(turns)
   // A turn's files and logs are read from the card's folder; a repository chat has no card.
   const fileTask = session === 'repo' ? '' : task
@@ -521,6 +533,7 @@ export function Chat({
 
   return (
     <ChatFilesContext.Provider value={chatFiles}>
+    <ChooseContext.Provider value={chooseHost}>
     <div
       ref={root}
       className={cn('convo relative flex flex-col overflow-hidden', bare ? 'bare min-h-0 flex-1 bg-bg [--chat-bg:var(--bg)]' : 'rounded-[var(--radius)] border border-border bg-surface', className)}
@@ -639,6 +652,7 @@ export function Chat({
       {viewing && <Lightbox {...viewing} onClose={() => setViewing(null)} />}
       {zoom && <MediaViewer zoom={zoom} onClose={() => setZoom(null)} />}
     </div>
+    </ChooseContext.Provider>
     </ChatFilesContext.Provider>
   )
 }
@@ -679,6 +693,14 @@ function FollowLatest({ turns }: { turns: ChatTurn[] }) {
 
 // ------------------------------------------------------------------------------------------------ a turn
 
+/** A reply as shown: each id the card knows by its name (linkIds), and any other id Flow keeps for itself as a plain
+ * noun (display.ts nameIds), so none reaches the person even when the agent names one. */
+const shownText = (text: string, links?: Record<string, string | ChatRef>) => nameIds(links ? linkIds(text, links) : text)
+
+/** A reply as copied: as shown, its links as their words. */
+export const copiedText = (text: string, links?: Record<string, string | ChatRef>) =>
+  shownText(text, links).replace(/\[([^\]]*)\]\(#flow\/[^)\s]*(?:\s+"[^"]*")?\)/g, '$1')
+
 const Turn = memo(function Turn({ t, task, links, onLink, last, onView, failure, onRetry }: {
   t: ChatTurn
   task: string
@@ -696,6 +718,9 @@ const Turn = memo(function Turn({ t, task, links, onLink, last, onView, failure,
   const failed = t.state === 'failed' && failure !== 'stale'
   const chat = useContext(ChatFilesContext)?.chat ?? null
   const made = useMemo(() => turnFiles(chat, t), [chat, t])
+  // The answers it suggests, as buttons under it once it is done; their lines leave the reply.
+  const host = useContext(ChooseContext)
+  const suggested = useMemo(() => (running ? [] : suggestedIn(answerText(t), host)), [running, t, host])
   return (
     <div className="flex flex-col gap-2" data-testid="turn" data-state={t.state}>
       {t.user && <UserMessage text={withoutPassage(t.user.text)} files={t.user.attachments} at={t.startedAt} task={task} onView={onView} />}
@@ -706,15 +731,16 @@ const Turn = memo(function Turn({ t, task, links, onLink, last, onView, failure,
           {answer.map((s) =>
             s.type === 'text' ? (
               <MessageContent key={s.id} data-testid="answer">
-                <MessageResponse streaming={s.streaming} onLink={onLink}>{links ? linkIds(s.text, links) : s.text}</MessageResponse>
+                <MessageResponse streaming={s.streaming} onLink={onLink}>{shownText(suggested.length ? withoutLines(s.text, suggested) : s.text, links)}</MessageResponse>
               </MessageContent>
             ) : null
           )}
+          {suggested.length > 0 && host && <SuggestedChoices items={suggested} host={host} />}
           <FileChips files={made} />
           {t.state === 'stopped' && !showWork && <p className="m-0 text-[12px] text-muted" data-testid="turn-stopped">Stopped</p>}
           {failed && <TurnError error={t.error} log={t.log} task={task} signin={t.signin} onRetry={failure === 'latest' && t.user && onRetry ? () => onRetry(t) : undefined} />}
           {t.notes.length > 0 && <Notes notes={t.notes} onLink={onLink} />}
-          {!running && answer.length > 0 && <AnswerActions t={t} />}
+          {!running && answer.length > 0 && <AnswerActions t={t} links={links} />}
         </Message>
       )}
     </div>
@@ -887,11 +913,11 @@ function Notes({ notes, onLink }: { notes: Note[]; onLink?: LinkHandler }) {
   )
 }
 
-function AnswerActions({ t }: { t: ChatTurn }) {
+function AnswerActions({ t, links }: { t: ChatTurn; links?: Record<string, string | ChatRef> }) {
   const at = t.endedAt ?? t.startedAt
   return (
     <MessageActions className="-ml-1">
-      <CopyButton text={answerText(t)} />
+      <CopyButton text={copiedText(answerText(t), links)} />
       <span title={fullTime(at)}>{clock(at)}</span>
     </MessageActions>
   )

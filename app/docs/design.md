@@ -224,6 +224,26 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   decided-fixes.json gives it to the turn that makes the fix (discuss-change skill, "Fixes decided in the app"). It
   is what the app can show as how the finding will be fixed. On a review the thread names the review's two buttons,
   **Comment on it** (a question for the author is a comment too) and **Drop it**.
+- **Suggested in the chat: one click, not copy and click (2026-12-19).** When a reply recommends an answer to an
+  open item, it ends with a line the app turns into a button, never a request to click a button and copy a reason:
+  `Choose: <button> · <the reason, one plain sentence>` in a thread about one item, `Choose for “<the item's title>”:
+  <button> · <reason>` in a chat about the whole change (bin/flow `choose_rule`, `CHOOSE_LINE`; at most two a reply,
+  `CHOOSE_MAX`). Every conversation that decides something carries the rule with its item's own buttons: a finding
+  thread (Fix it, Drop, Note, Later), a plan review finding's (Change the plan, Keep the plan), a point worth
+  raising's (Raise it, Drop it; Comment on it, Drop it on a review), an open decision's thread (its options), a review
+  finding's (Comment on it, Drop it), and the build card's discussion and other chats from the app (`app_discuss_lines`,
+  `chat_choose_rule`, titled, every kind's buttons); the terminal's discussion does not get it. The engine keeps the
+  thread's lines as `suggested` (`choose_lines`, code blocks aside) and the turn's `result` event says them. The app
+  reads the lines from the reply itself (shared/choose.ts `chooseLines`, the same pattern), finds the item (a thread's
+  own; by title, the single best at TITLE_LIKENESS or more, in a chat) and the button (its exact name, or a unique
+  first word: "Drop" is "Drop it"), takes the line out of the reply's text and shows under it the button with the
+  reason, and **Change the reason**, an inline field that starts from it (components/SuggestedChoice.tsx). A line no
+  item or button fits stays in the reply as written. The click shows **Recorded: Drop · <reason>** at once with
+  "Saving…", and records it the way the item's own row does (a finding: `flow decide` with the reason, Fix it with none,
+  since the fix follows the thread's Say how line; a plan review finding: its answer; a walkthrough choice:
+  `recordChoice`; an open decision: Card.tsx `answerOpen`); if saving fails the button comes back with why and "Click
+  it to try again." An item answered already shows its answer, not a button. The card publishes one host for all its
+  threads (`usePublishChoose`); a review finding's thread gets its own. `docs/ux/choose-buttons-*.png`.
 
 ## 3. The service (engine, grows out of flow home)
 
@@ -745,8 +765,13 @@ normalised message model), so a Codex thread can use it later; no Codex chat in 
   words, the whole of it in the tooltip, in the reply's own font with the same dotted underline (`.flow-ref-name`).
   The id stays only in the link (`data-ref`), and a click opens its panel as before. A finding key's `@version` goes
   with it. A thread on the card, which is given no ids, takes the card's record's and opens them in the card's views
-  (record/store.ts `usePublished`). An id the card does not know, a code span, a code block and the person's own
-  messages stay as written.
+  (record/store.ts `usePublished`). The card's discussion points (D1) are named by their finding's title, else their
+  summary, and the walkthrough's risks and points worth raising by their titles. Every later turn of a conversation
+  repeats the rule in one line (`NO_IDS_SHORT`), since a long chat drifts from its opening. An id the card does not
+  know, in a reply, reads as what it is (shared/display.ts `nameIds`): "a decision", "a risk", "a point worth raising",
+  "another finding", "a question", "a test", "an earlier point"; a code span, a code block, a link's target and the
+  person's own messages stay as written. Copying a reply copies what is shown. The e2e guard (engine-words.spec.mts)
+  walks a demo conversation whose reply names ids in a table and a sentence.
 - **No internal names anywhere** (2026-12-18: "T2 means nothing to me as a user"). Beyond ids, no surface shows a
   decision's subject (`rec:1`, `review_fix_loop:F2`), a stage or source key (`plan_review`), Flow's own files
   (`plan.md`), a skill, model id (outside Settings' model field, where it is the value the person picks), `flow`
@@ -2054,6 +2079,14 @@ screen. Where it conflicts with an earlier section, it wins.
     out, what it replaced reads "Before: Left for later" with no "because" (its reason is the row's own), and "Not
     seen yet" with nothing named to look for adds no line, only **Show it** on the row's footer (issue #11).
   - Open decisions sit on top with their options and Flow's recommendation.
+    - **Each says when it matters and what each answer does (2026-12-19)**, so it can be answered from its card alone:
+      "Matters when: …" (when the answer starts to matter, and to whom) and a line per answer ("Everyone, marked as
+      left: …"; a verb answer reads "If you fix it first: …"), written by the agent that raised it: a plan question's
+      `when` and `outcomes` (plan-task skill; lib/flowrecord.py `decision_context`, at most 240 characters each, only
+      what is there), a risk's `when`, `if_fix`, `if_accept` and a point worth raising's `when`, `if_raise`, `if_drop`
+      (walkthrough-doc skill). A point worth raising shows its whole body, and the question it puts on a line of its own
+      ("It asks: …"). An item written before these shows none of it (components/record/DecisionContext.tsx).
+      `docs/ux/decision-context-*.png`.
     - Each option is a button; the recommended one carries a small **Flow recommends** mark. A plan question's
       options are the two to four real answers the plan-task skill gives it (`options`, the recommendation among
       them word for word); a plan written without them has only its recommendation.
@@ -2632,6 +2665,17 @@ of item, with one model, one similarity and one set of thresholds; the app rende
     **You answered this before as: <answer>**, then why it is asked, from `why` (`earlierWhyLine`): changed, "The code
     it points at changed since, so Flow asks again."; reworded, "Reworded since you decided it. It read then: …",
     never the code line when the code is the same.
+  - **A walkthrough choice in other words goes to the meaning check (2026-12-19).** "Asked again" only when the
+    meaning changed: a risk or point worth raising paired at tier c with an answer given in other words is asked
+    whether the answer still fits (skills/same-meaning, kind `choice`: the answer, the words then and now, and why it
+    matters now), with the read marks' cache and pass (section 28; lib/flowcarry.py `meaning_ask`, keyed
+    `flowmeaning.pair_key`). The page written asks ahead in the background (bin/flow `ask_choice_meaning`, one pass at
+    a time); the app asks for a page from before. The verdict is kept for good: the same meaning carries the answer
+    silently (`{carried, by: "meaning"}`); a changed one is asked again with **What changed: …** (`{earlier,
+    change}`); `other` (it is about another item) never pairs the two again, so the item is asked as new and the answer
+    pairs anew or is listed, and the next round of the same command asks about the new pair (`queue_choice_meaning`). While
+    it waits the card says it is checking, and nothing counts it open; a pass that fails asks again as before. The
+    walkthrough writer is told each item's earlier answer, so it keeps the key of the same item.
   - Each earlier answer goes to one item at most, the best pair first (a key, then the same words, then the most
     alike, then the nearest). Never across kinds: a risk's answer is never a point worth raising's. Earlier answers
     nothing matches are **orphans**, listed ("2 earlier answers no longer match a risk on the page"), never dropped.
@@ -3979,7 +4023,8 @@ and a review card) finds the rows marked read whose words differ from what was s
 verdicts it keeps and the keys still waiting; for those it starts `flow record --meaning` detached (one at a time per
 card), which asks one cheap Claude pass (skills/same-meaning, on the conflict check's cheap model, read-only, no MCP)
 about up to 40 pairs at once and keeps each verdict in the task's `marks/meaning.json` (`{same}`, `{same: false,
-change}`, or `{failed}`, asked again after six hours); the pairs wait in `marks/meaning-todo.json`. GET
+change}`, `{same: false, other: true}` for a walkthrough choice about another item, or `{failed}`, asked again after
+six hours; the walkthrough's choices use the same cache, section 19 "Answered once"); the pairs wait in `marks/meaning-todo.json`. GET
 `/api/tasks/<task>/read` carries the verdicts (`meaning`, once there are any), and the app reads it again every five
 seconds, for three minutes at most, until the verdicts come. The same words are never asked twice; no status read
 starts a check; embeddings are never used. An engine or a demo without the route: word by word, as before. The demo
