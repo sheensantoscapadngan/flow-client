@@ -167,7 +167,17 @@ export function splitData(text: string): { md: string; data: Record<string, unkn
 }
 
 /** The walkthrough's data, or null when `raw` is not one (an empty page, an unfilled template). */
+/** One walkthrough per raw object read (the card's walkthrough resource keeps it across tabs and opens), so the model
+ * built from it (behaviourModel) is built once however many views show it. */
+const walkthroughs = new WeakMap<object, Walkthrough | null>()
+
 export function toWalkthrough(raw: unknown): Walkthrough | null {
+  if (!raw || typeof raw !== 'object') return readWalkthrough(raw)
+  if (!walkthroughs.has(raw)) walkthroughs.set(raw, readWalkthrough(raw))
+  return walkthroughs.get(raw)!
+}
+
+function readWalkthrough(raw: unknown): Walkthrough | null {
   const d = obj(raw)
   if (!('sections' in d) && !('chapters' in d) && !('overview' in d)) return null
   return {
@@ -2383,7 +2393,17 @@ export function splitChecks<T extends { via?: string; proves?: string[] }>(tests
 const sentence = (t: string) => (t ? t[0].toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.') : t)
 
 /** Everything the Behaviour view shows, for one version of the walkthrough. */
+/** The latest version's model of each walkthrough, built once: it takes a large walkthrough a tenth of a second or more,
+ * and every view of a card (Behaviour, How it's built, Decisions, the read marks) asks for it. */
+const models = new WeakMap<Walkthrough, BehaviourModel>()
+
 export function behaviourModel(w: Walkthrough, want?: number | null): BehaviourModel {
+  if (want != null) return buildModel(w, want)
+  if (!models.has(w)) models.set(w, buildModel(w, null))
+  return models.get(w)!
+}
+
+function buildModel(w: Walkthrough, want: number | null): BehaviourModel {
   const version = versionView(w, want)
   const part = (id: string) => {
     const sec = w.sections.find((s) => s.id === id)

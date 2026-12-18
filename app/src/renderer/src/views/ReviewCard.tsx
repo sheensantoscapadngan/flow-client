@@ -6,7 +6,9 @@ import { commentsFree, defaultReviewTab, drafting, draftsDueKey, prRef, reviewSe
 import { REVIEW_STAGES, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
 import { endOffer } from '../../../shared/done'
 import type { ActionName, ActionOptions } from '../../../shared/types'
-import { flow, useLastKnown, usePoll, usePrRefresh } from '../api'
+import { flow, usePrRefresh } from '../api'
+import { useResource } from '../resource'
+import { STATUS_MS, taskStatus } from '../resources'
 import { Banner } from '../ui/feedback'
 import { Changes } from '../components/panels'
 import { PrChip } from '../components/PrChip'
@@ -119,11 +121,15 @@ function visibleTabs(v: ReviewView, record: { decisions: number; built: boolean;
 }
 
 export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; onBack: () => void; onDeleted?: () => void; toast: Toast }) {
-  const [live, refresh, error] = usePoll(() => flow().task(name), 1500, [name])
-  // Flow unreachable: the card as it last was, its actions waiting.
+  // The card's status, shared and kept (renderer/src/resources.ts): opened again, it shows what it last was at once;
+  // a part the engine could not build this time stays as it was (shared/steady.ts).
+  const status = useResource(taskStatus, name, { every: STATUS_MS, arg: undefined })
+  const { refresh, error } = status
   // While a run goes, its progress every second over the status (live.ts).
-  const s = useLiveProgress(name, useLastKnown(`task:${name}`, live), refresh)
-  const stale = Boolean(error) && Boolean(s)
+  const s = useLiveProgress(name, status.value, refresh)
+  // Flow unreachable: the card as it last was, its actions waiting. Said once reads keep failing, never for one
+  // slow or failed read.
+  const stale = status.note && Boolean(s)
   const [tab, pickTab] = useState<ReviewTab | undefined>(() => storedTab(name) ?? undefined)
   const setTab = (t: ReviewTab) => (pickTab(tabOf(t)), storeTab(name, tabOf(t)))
   // Show details on a review that did not finish: each failed review's log, under the panel.
@@ -191,7 +197,10 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const openView = useCallback<OpenView>((v, id) => openRef.current(v, id), [])
   const record = useCardRecord(name, s, openView)
   // How it's built (the choices made while building, the system diagrams): a tab once there are any.
-  const howBuilt = useHowBuilt(name, 'review', s, record).has
+  const builtRead = useHowBuilt(name, 'review', s, record)
+  // Until the walkthrough's first read is known, a card opened on How it's built stays there rather than jumping to
+  // Overview and back.
+  const howBuilt = builtRead.has || (tab === 'built' && !builtRead.read && !builtRead.error)
   // What is left to read (design.md section 28): once Flow has read the PR, until the review ends.
   const reading = useCardReading(name, 'review', s, record, Boolean(s && v && !cardEnded(s) && v.stage !== 'reviewing'), onFindings)
   // Findings, one row per problem (shared/findings.ts): the tab, its count and the Next panel's tally.
@@ -222,7 +231,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     return (
       <Page narrow>
         <PageHeader title="" back={{ label: 'Review', onClick: onBack }} />
-        <CardSkeleton error={error} />
+        <CardSkeleton error={status.note ? error : null} />
       </Page>
     )
 

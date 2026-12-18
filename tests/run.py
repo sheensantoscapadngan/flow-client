@@ -1835,6 +1835,26 @@ def address_app_test():
     check(six["proposal"]["same_as"] == "PRRT_1-100" and one["proposal"]["same_as"] is None
           and six["proposal"]["reply"] == "Done, lead. Same fix as on line 1.",
           "a thread asking what an earlier one asks names it, and a draft never @-mentions anyone")
+    # The app's saved read (--saved): the threads the last read of GitHub kept in threads.json, with GitHub out of
+    # reach (a gh that fails and says it was called), and nothing of that read written again.
+    down = os.path.join(TMP, "gh-down")
+    os.makedirs(down)
+    gh_calls = os.path.join(TMP, "gh-down.log")
+    open(os.path.join(down, "gh"), "w").write('#!/bin/sh\necho "$@" >> %s\nexit 1\n' % gh_calls)
+    os.chmod(os.path.join(down, "gh"), 0o755)
+    offline = {"PATH": down + ":" + e.env["PATH"]}
+    task_dir = os.path.join(e.work, "address-feature")
+    saved = json.load(open(os.path.join(task_dir, "threads.json")))
+    kept = {f: os.stat(os.path.join(task_dir, f)).st_mtime_ns for f in ("comments.md", "state.json")}
+    cached = json.loads(e.flow("address", "--threads", "--saved", "--json", env=offline).splitlines()[0])
+    check([th["key"] for th in cached["threads"]] == [th["key"] for th in view["threads"]]
+          and cached["threads"][0]["proposal"] == one["proposal"] and cached["fetched_at"] == saved["fetched_at"]
+          and saved["pr"]["url"] and cached["folder"] == "address-feature" and not os.path.exists(gh_calls)
+          and kept == {f: os.stat(os.path.join(task_dir, f)).st_mtime_ns for f in kept},
+          "--saved lists the saved threads with their proposals, never asks GitHub, and writes nothing of a read")
+    out = e.flow("address", "--decide", "PRRT_99-9900", "--action", "skip", "--saved", "--json", env=offline, expect=1)
+    check("no unresolved thread PRRT_99-9900" in out and not os.path.exists(gh_calls),
+          "a decision with --saved is checked against the saved threads, with no GitHub call")
     e.flow("address", "--prepare")
     check(e.n("address-brief") == 3, "a prepared thread is not prepared again")
     out = js("address", "--redraft", "PRRT_1-100", "--hint", "make it a reply, it is intentional", "--json")
@@ -1916,7 +1936,8 @@ def address_app_test():
         started = json.loads(e.flow("home", "start", "--json").strip().splitlines()[-1])
         try:
             base, token = "http://127.0.0.1:%d" % port, started["token"]
-            code, out = api_call(base, token, "/api/tasks/feature/address")
+            # Posted since the last read: the app asks GitHub now (?fresh=1), as it does after its own Post.
+            code, out = api_call(base, token, "/api/tasks/feature/address?fresh=1")
             check(code == 200 and [th["key"] for th in out["threads"]] == ["PRRT_4-400", "PRRT_6-600"]
                   and out["threads"][0]["decision"]["decision"] == "reply" and out["threads"][1]["decision"] is None
                   and out["waiting"] == ["PRRT_4-400"] and out["problems"] == []
@@ -1942,7 +1963,7 @@ def address_app_test():
             nodes[2]["comments"]["nodes"].append({"databaseId": 499, "author": {"login": "me"}, "body": sent[1]["body"],
                                                   "url": "x", "createdAt": "2026-10-03T00:00:00Z", "diffHunk": ""})
             json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
-            code, out = api_call(base, token, "/api/tasks/feature/address")
+            code, out = api_call(base, token, "/api/tasks/feature/address?fresh=1")
             check(code == 200 and [th["key"] for th in out["threads"]] == ["PRRT_6-600"]
                   and [a["key"] for a in out["answered"]] == ["PRRT_1-100", "PRRT_4-400"],
                   "a posted reply's thread shows as answered")

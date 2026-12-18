@@ -25,6 +25,7 @@ import { appCursorStore, Homes, machineSource, mergedSource } from './homes'
 import { CatchUp } from './catchup'
 import { IMAGE_TYPES, MAX_IMAGE, offlineSource, type ChatOp, type DataSource, type SessionKind, type Upload } from './datasource'
 import { FixtureSource } from './fixtures'
+import { withNet } from './fixtures-net'
 import { flowRun, loginEnv, type RunResult } from './flow'
 import { cachedFlight, checkEnv, DOCTOR_MAX_AGE, forgetDoctor, localDoctor } from './doctor'
 import { resolveEngine, shouldLink, terminalCheckout, type Engine } from './engine'
@@ -137,7 +138,8 @@ async function connect(): Promise<DataSource> {
     const f = new FixtureSource(join(app.getAppPath(), 'fixtures'), Number(process.env.FLOW_APP_SPEED || 1))
     // The e2e tests read what the stand-in agent was sent.
     if (process.env.FLOW_APP_DATA === 'fixtures') (globalThis as { __flowFixtures?: FixtureSource }).__flowFixtures = f
-    return (source = f)
+    // The e2e tests' slow and failing calls (fixtures-net.ts), on the test data only.
+    return (source = process.env.FLOW_APP_DATA === 'fixtures' ? withNet(f) : f)
   }
   const e = getEngine()
   if (!e) return (source = offlineSource(engineError || 'This copy of the app has no Flow in it.'))
@@ -877,7 +879,7 @@ app.whenReady().then(() => {
     }))
   ipcMain.handle('try-stop', async (_e, name: string, log?: boolean) =>
     result(async () => (await ds()).tryStop?.(name, log === true) ?? { result: 'not running' }))
-  ipcMain.handle('address', async (_e, name: string) => result(async () => ((await ds()).address?.(name) ?? null)))
+  ipcMain.handle('address', async (_e, name: string, opts?: { fresh?: boolean }) => result(async () => ((await ds()).address?.(name, opts) ?? null)))
   ipcMain.handle('address-decide', async (_e, name: string, key: string, body: AddressDecision) =>
     result(async () => {
       const s = await ds()

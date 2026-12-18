@@ -6,6 +6,7 @@ import type { TestingSettings } from '../shared/unblock'
 import type { ModelsPatch, ModelsView } from '../shared/models'
 import { runs, settleStops, summarize } from '../shared/logic'
 import { apiError, FLOW_BUSY } from '../shared/errors'
+import { boardMemory, tileRead, tilesListed, tileUnread } from '../shared/steady'
 import { toBranches, toMyTickets, toRepoSearch, type Branches, type MyTickets, type RepoSearch } from '../shared/repos'
 import { toCardRepos } from '../shared/multi'
 import { prRef, toCommentsPosted } from '../shared/review'
@@ -51,6 +52,8 @@ export class ServiceSource implements DataSource {
   readonly kind = 'service' as const
   private ep: Endpoint | null = null
 
+  /** What the boards last read of each card, for a listing that cannot read one (shared/steady.ts). */
+  private board = boardMemory()
   private connects = 0
   // One connect at a time, shared by every request that failed together; after it fails, the next waits (connectBackoff)
   // and the requests in between fail at once with its error, instead of each starting `flow home start`.
@@ -198,17 +201,24 @@ export class ServiceSource implements DataSource {
   async tasks(): Promise<TaskSummary[]> {
     const data = await this.json<unknown>('/api/tasks')
     const list = (Array.isArray(data) ? data : ((data as { tasks?: unknown[] }).tasks ?? [])) as Record<string, unknown>[]
+    const mem = this.board
+    const now = Date.now()
     const items = await Promise.all(
       list
-        .filter((x) => (!x.kind || x.kind === 'build' || x.kind === 'review') && !x.error)
+        .filter((x) => !x.kind || x.kind === 'build' || x.kind === 'review')
         .map(async (x) => {
-          if ('task' in x) return summarize(x as unknown as TaskStatus)
+          // A card whose status could not be read this time keeps its last tile (shared/steady.ts): it never leaves
+          // the board for a poll.
+          if (x.error) return tileUnread(mem, String(x.name), now)
+          if ('task' in x) return tileRead(mem, summarize(x as unknown as TaskStatus))
           // A review's column needs more than its summary says (flow reads stale reviews as "reviewing" after the
-          // author pushes); its full status is cached by the service, so ask for it.
-          if (x.kind === 'review') return this.task(String(x.name)).then(summarize, () => boardItem(x))
-          return boardItem(x)
+          // author pushes); its full status is cached by the service, so ask for it. Unread, its last tile.
+          if (x.kind === 'review')
+            return this.task(String(x.name)).then((s) => tileRead(mem, summarize(s)), () => tileUnread(mem, String(x.name), now) ?? boardItem(x))
+          return tileRead(mem, boardItem(x))
         })
     )
+    tilesListed(mem, new Set(list.map((x) => String(x.name))))
     // A follow-up's scoped review (review-<branch>-since-<sha>) is listed on its own, but its status is the review's:
     // one card per task.
     const seen = new Set<string>()
@@ -674,9 +684,10 @@ export class ServiceSource implements DataSource {
     return { recorded: true, decision: (await r.json()) as unknown }
   }
 
-  async address(name: string): Promise<AddressView | null> {
-    // Listing reads GitHub through gh, so this takes a few seconds.
-    const r = await this.request(`${this.t(name)}/address`)
+  async address(name: string, opts?: { fresh?: boolean }): Promise<AddressView | null> {
+    // The engine serves the threads it saved at once and asks GitHub in the background (at most once a minute);
+    // `fresh` asks GitHub now, which takes a few seconds.
+    const r = await this.request(`${this.t(name)}/address${opts?.fresh ? '?fresh=1' : ''}`)
     if (r.ok) return toAddress(await r.json())
     const why = await r.text()
     // An engine older than the route (API level 5): no Reviewers said.
