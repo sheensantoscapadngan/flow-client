@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Nothing the person asks for is refused because unrelated work runs on the card (design.md section 43):
-python3 tests/norefuse_test.py [matrix|guard|proof]
+python3 tests/norefuse_test.py [matrix|guard|stop|proof]
 
 matrix  what runs together and what waits, from the resources each piece of work holds (lib/flowres.py), and the
         person's records (a decision, a mark) written at once whatever runs
@@ -8,6 +8,8 @@ guard   the code has no way left to refuse for being busy: no named card lock, n
 proof   the real engine with the stand-in agents (tests/fake_agent.py) and a throwaway HOME, as tests/record_test.py
         runs it: a test beside a review that is writing up, a test waiting on a review's test pass (and starting by
         itself when it ends), deciding while a discussion turn runs, and Go ahead while a review writes up
+stop    Stop ends what it asks to stop: a process deaf to Ctrl+C (and to SIGTERM) is stopped without the caller
+        waiting, and a flow command started with Ctrl+C ignored still stops on Ctrl+C
 """
 import json
 import os
@@ -277,19 +279,80 @@ def flowrecord_points(path):
         return []
 
 
+def stop_escalates_test():
+    print("== stop: Stop ends a process that ignores Ctrl+C, and one that ignores SIGTERM too, without the caller waiting")
+    deaf = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\nwhile True: time.sleep(0.1)\n"
+    deafer = deaf.replace("\nwhile", "\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nwhile")
+    for code, what in ((deaf, "ignores Ctrl+C"), (deafer, "ignores Ctrl+C and SIGTERM")):
+        p = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+        time.sleep(0.5)
+        t0 = time.time()
+        sent = flowres.stop_pid(p.pid, grace=0.5)
+        check(sent and time.time() - t0 < 0.2, "Stop answers at once for a process that %s" % what)
+        try:
+            p.wait(timeout=10)
+            check(True, "a process that %s is stopped" % what)
+        except subprocess.TimeoutExpired:
+            check(False, "a process that %s is stopped" % what)
+            p.kill()
+            p.wait()
+    check(flowres.stop_pid(p.pid) is False, "Stop on a process already gone says there was nothing to stop")
+
+
+def sigint_inherited_test():
+    print("== stop: a flow command started with Ctrl+C ignored (from a background shell) still stops on Ctrl+C")
+    e = review_env("deaf")
+    folder = os.path.join(e.work, "review-feature")
+    until = os.path.join(e.count, "review-test-may-end")
+    review = start(e, ["review", "https://github.com/acme/app/pull/7", "--yes", "--no-triage"],
+                   env={"FAKE_SLOW": "test", "FAKE_SLOW_UNTIL": until}, log=os.path.join(e.count, "review.log"))
+    test = None
+    try:
+        if not wait_until(lambda: entry_doing(folder, "running.review.test"), what="the review's test pass"):
+            check(False, "the review is in its test pass")
+            return
+        out = open(os.path.join(e.count, "deaf-test.log"), "w")
+        test = subprocess.Popen([rt.FLOW, "test"], cwd=e.repo, env=e.env, stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True,
+                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
+        waits = wait_until(lambda: any(x.get("pid") == test.pid and x.get("waits") for x in entries(folder)),
+                           what="the test's waiting entry")
+        check(waits, "the test started with Ctrl+C ignored waits for the app")
+        os.kill(test.pid, signal.SIGINT)
+        try:
+            test.wait(timeout=15)
+            check(True, "Ctrl+C alone stops it, though it was started with Ctrl+C ignored")
+        except subprocess.TimeoutExpired:
+            check(False, "Ctrl+C alone stops it, though it was started with Ctrl+C ignored")
+        check(wait_until(lambda: not any(x.get("pid") == test.pid for x in entries(folder)), 30, "its entry to go"),
+              "its waiting entry is gone from the card once it stopped")
+    finally:
+        if test is not None:
+            stop(test)
+        open(until, "w").write("go")
+        stop(review)
+
+
 def main():
-    which = sys.argv[1:] or ["matrix", "guard", "proof"]
+    which = sys.argv[1:] or ["matrix", "guard", "stop", "proof"]
     try:
         if "matrix" in which:
             matrix_test()
         if "guard" in which:
             guard_test()
+        if "stop" in which:
+            stop_escalates_test()
         if "proof" in which:
             rt.setup_home()
             os.environ["FLOW_AGENT_CHROME"] = os.path.join(rt.BIN, "chrome")
             writeup_proof_test()
             test_waits_proof_test()
             decide_proof_test()
+        if "stop" in which:
+            if "proof" not in which:
+                rt.setup_home()
+                os.environ["FLOW_AGENT_CHROME"] = os.path.join(rt.BIN, "chrome")
+            sigint_inherited_test()
     finally:
         import shutil
         shutil.rmtree(rt.TMP, ignore_errors=True)

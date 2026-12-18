@@ -726,16 +726,59 @@ def phase(folder, wants, what=None, **kw):
         claim.release()
 
 
-def stop_entry(entry, sig=signal.SIGINT):
-    """Asks the process behind an entry to stop, as Ctrl+C would."""
-    pid = entry.get("pid")
-    if not pid or entry.get("reserve") or pid == os.getpid():
-        return False
+STOP_GRACE = 5.0
+
+
+def _alive(pid):
     try:
-        os.kill(int(pid), sig)
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
         return True
     except OSError:
         return False
+
+
+def _signal(pid, sig, group):
+    """`sig` to the process group `pid` leads (its agents with it), else to the process alone."""
+    try:
+        if group and os.getpgid(pid) == pid:
+            os.killpg(pid, sig)
+        else:
+            os.kill(pid, sig)
+    except OSError:
+        pass
+
+
+def stop_pid(pid, grace=STOP_GRACE):
+    """The one Stop for every path (a card's entry, a chat's turn, a thread's): Ctrl+C first, so the command stops
+    cleanly and its conversation stays resumable; then, for a process still there after `grace` seconds, SIGTERM to
+    its group (bin/flow treats it as Ctrl+C); then SIGKILL. The escalation runs in the background, so the caller
+    answers at once. False when there was nothing to stop."""
+    pid = int(pid)
+    if pid == os.getpid() or not _alive(pid):
+        return False
+    _signal(pid, signal.SIGINT, group=False)
+
+    def escalate():
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            deadline = time.time() + grace
+            while time.time() < deadline:
+                if not _alive(pid):
+                    return
+                time.sleep(0.1)
+            _signal(pid, sig, group=True)
+
+    threading.Thread(target=escalate, name="flow-stop-%d" % pid, daemon=True).start()
+    return True
+
+
+def stop_entry(entry):
+    """Stops the process behind an entry (stop_pid)."""
+    pid = entry.get("pid")
+    if not pid or entry.get("reserve"):
+        return False
+    return stop_pid(pid)
 
 
 def held_by_me():

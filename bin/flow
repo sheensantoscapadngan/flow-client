@@ -28598,6 +28598,10 @@ def main():
     # the command as Ctrl+C does: its agents stopped, its progress ended as stopped, its exit event written, and each
     # `finally` run, so no half-written file stays in .pending.
     signal.signal(signal.SIGTERM, stop_on_sigterm)
+    # A command started from a background shell (or by a service that was) inherits SIGINT ignored, and Python then
+    # never turns Ctrl+C into KeyboardInterrupt: Stop would reach a process that cannot hear it. Ctrl+C always stops.
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     t = None
     try:
         here = sh(["git", "rev-parse", "--show-toplevel"], check=False).strip()

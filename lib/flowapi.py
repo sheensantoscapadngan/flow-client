@@ -2181,10 +2181,7 @@ class Api:
         for h in holders:
             with self._lock:
                 self._stopping.add(h["pid"])
-            try:
-                os.kill(h["pid"], signal.SIGINT)
-            except OSError:
-                pass
+            flowres.stop_pid(h["pid"])
         return {"stopped": bool(holders)}
 
     def session_stop(self, name, kind):
