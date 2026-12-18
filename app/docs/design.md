@@ -2007,7 +2007,8 @@ screen. Where it conflicts with an earlier section, it wins.
     - **Who**, from the record's `who` (shared/record.ts `toWho`): `claude` is Flow's; `user` is the person's;
       `claude-recommended` on a decided entry means the person picked Flow's recommendation in the plan
       (lib/flowrecord.py), so it is under You decided, its line saying "You, as Flow recommended"; `reviewer` is
-      Reviewers. The person's own answers on findings (triage) are theirs, not a reviewer's. A decision without a
+      Reviewers. The person's own answers on findings (triage) and on the plan's review are theirs, not a reviewer's,
+      though the engine stamps the latter `reviewer`. A decision without a
       `who` goes by where it came from, as the engine's `WHO` does; when neither says, it is **unknown**, in a last
       group, "Who decided isn’t recorded", and never shown as "You".
     - **No Keep button** on each of Flow's decisions: the review-fix loop makes several a round, so Keep would become

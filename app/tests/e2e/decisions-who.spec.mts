@@ -52,6 +52,8 @@ test.beforeAll(async () => {
               chosen: 'No: say there is no one to export instead', why: 'An email with an empty file reads as a broken export.', at: '2026-12-12T10:20:00' },
             { ...base, id: 'plan-review:R1', subject: 'plan-review:R1', source: 'plan_review', who: 'reviewer', question: 'Should the file name carry the date?',
               chosen: 'Yes, as members-2026-12-12.csv', why: 'Two exports a day apart would otherwise overwrite each other in Downloads.', at: '2026-12-12T08:40:00' },
+            { ...base, id: 'followup:T1', subject: 'followup:T1', source: 'followup', who: 'reviewer', question: 'Should the export include people who were removed?',
+              chosen: 'No, only current members', why: 'A removed person showing up in the file reads as a bug.', at: '2026-12-12T12:10:00' },
             { ...base, id: 'note:1', subject: 'note:1', source: 'imported', question: 'Which columns does the file have?',
               chosen: 'Name, email, role and when they joined', why: '', at: '2026-12-11T16:00:00' },
             { ...base, id: 'rec:1', subject: 'rec:1', source: 'recorded', who: 'user', kind: 'process', question: 'Which change does the test pass build?',
@@ -116,10 +118,13 @@ test('decided decisions grouped by who decided: Flow’s first, then yours, revi
   await expect(group('claude').getByTestId('decision')).toHaveCount(2)
   await expect(group('claude').locator('[data-entity="review_fix_loop:F2"]')).toHaveCount(1)
   await expect(group('claude').locator('[data-entity="walkthrough:DC1"]')).toHaveCount(1)
-  // The person's answers, and the plan question they answered with Flow's recommendation, said so.
-  await expect(group('user').getByRole('heading')).toHaveText('You decided · 4')
+  // The person's answers, and the plan question they answered with Flow's recommendation, said so. Their answer to the
+  // plan's review is theirs too, though the engine stamps it `reviewer`.
+  await expect(group('user').getByRole('heading')).toHaveText('You decided · 5')
+  await expect(group('user').locator('[data-entity="plan-review:R1"]')).toHaveCount(1)
   await expect(row('plan:Q4').getByText('You, as Flow recommended')).toBeVisible()
   await expect(group('reviewer').getByRole('heading')).toHaveText('Reviewers · 1')
+  await expect(group('reviewer').locator('[data-entity="followup:T1"]')).toHaveCount(1)
   // The record does not say who made it: never "You".
   await expect(group('unknown').getByRole('heading')).toHaveText('Who decided isn’t recorded · 1')
   await expect(row('note:1').getByText('Who decided isn’t recorded')).toBeVisible()
@@ -134,7 +139,7 @@ test('decided decisions grouped by who decided: Flow’s first, then yours, revi
   await row('review_fix_loop:F2').getByTestId('read-mark').getByRole('checkbox').check()
   await expect(group('claude').getByRole('heading')).toHaveText('Flow decided · 2, all read')
   await row('plan:Q1').getByTestId('read-mark').getByRole('checkbox').check()
-  await expect(group('user').getByRole('heading')).toHaveText('You decided · 4, 1 read')
+  await expect(group('user').getByRole('heading')).toHaveText('You decided · 5, 1 read')
   await expect(group('reviewer').getByTestId('decisions-group-read')).toHaveCount(0)
   // The tab's own progress counts the same rows, in the same order.
   await expect(page.locator('[data-testid=read-bar][data-tab=decisions] [data-testid=read-progress]')).toHaveText(/^3 of \d+ read$/)

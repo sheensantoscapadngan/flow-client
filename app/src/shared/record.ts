@@ -324,11 +324,11 @@ function toCard(v: unknown, cards: Map<string, CardLink>): CardLink | null {
   }
 }
 
-/** Who decides by where a decision came from, when the record does not say (lib/flowrecord.py WHO, but triage: the
- * person's own answers on findings, on their review as on their change). */
+/** Who decides by where a decision came from, when the record does not say (lib/flowrecord.py WHO, but triage and
+ * plan_review: the person's own answers on findings, on their review as on their change, and on their plan's review). */
 const WHO_BY_SOURCE: Record<string, Who> = {
   plan: 'user', discuss: 'user', triage: 'user', recorded: 'user', thread: 'user',
-  plan_review: 'reviewer', followup: 'reviewer',
+  plan_review: 'user', followup: 'reviewer',
   deviation: 'claude', review_fix_loop: 'claude', walkthrough: 'claude'
 }
 
@@ -336,7 +336,8 @@ const WHO_BY_SOURCE: Record<string, Who> = {
 export function toWho(v: unknown, source: string | null): Who {
   const s = str(v).trim().toLowerCase()
   if (s === 'user' || s === 'you') return 'user'
-  if (s === 'reviewer') return 'reviewer'
+  // The engine stamps answers to the plan review `reviewer`; the person gave them.
+  if (s === 'reviewer') return source === 'plan_review' ? 'user' : 'reviewer'
   if (s === 'claude-recommended') return 'claude-recommended'
   if (s === 'claude' || s === 'flow' || s === 'agent') return 'claude'
   if (s) return 'unknown'

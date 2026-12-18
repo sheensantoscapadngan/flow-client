@@ -10,6 +10,8 @@ describe('who decided', () => {
   it('reads each value the engine writes', () => {
     expect(toWho('user', 'plan')).toBe('user')
     expect(toWho('reviewer', 'followup')).toBe('reviewer')
+    // Answers to the plan review are the person's, though the engine stamps them `reviewer`.
+    expect(toWho('reviewer', 'plan_review')).toBe('user')
     expect(toWho('claude', 'walkthrough')).toBe('claude')
     // The person picked Flow's recommendation (lib/flowrecord.py): theirs, said so.
     expect(toWho('claude-recommended', 'plan')).toBe('claude-recommended')
@@ -24,7 +26,7 @@ describe('who decided', () => {
     expect(toWho(undefined, 'recorded')).toBe('user')
     // The person's own answers on findings are theirs, not a reviewer's.
     expect(toWho(null, 'triage')).toBe('user')
-    expect(toWho(null, 'plan_review')).toBe('reviewer')
+    expect(toWho(null, 'plan_review')).toBe('user')
     expect(toWho(null, 'followup')).toBe('reviewer')
     expect(toWho(null, 'review_fix_loop')).toBe('claude')
     expect(toWho(null, 'deviation')).toBe('claude')
