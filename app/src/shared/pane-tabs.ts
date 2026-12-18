@@ -67,8 +67,6 @@ export type PaneTarget =
   /** Flow's browser, live: the agent browser a card's chat drives (design.md section 16, "A chat drives the
    * browser"), with Take over. A card's pane only. */
   | { kind: 'live' }
-  /** A new terminal in the card's folder, on the card's machine (design.md, "Terminals"). A card's pane only. */
-  | { kind: 'terminal' }
   /** A test played again in Flow's browser, in a tab of its own with its steps beside the page (design.md section
    * 41): `scenario` is the test's id (for the engine, never shown), `since` its last replay's start before this one
    * (shared/replay.ts ReplayAsk). A card's pane only; one at a time, as Flow's browser plays one at a time. */

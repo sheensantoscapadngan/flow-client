@@ -163,7 +163,6 @@ export type TabIcon = StackPageKind | 'file' | 'web' | 'live' | 'replay'
 /** One key per thing a tab can show, so asking for it again switches to it. */
 export function targetKey(t: PaneTarget): string {
   if (t.kind === 'live') return 'live'
-  if (t.kind === 'terminal') return 'terminal'
   if (t.kind === 'replay') return 'replay'
   if (t.kind === 'page') return `page:${t.id}`
   if (t.kind === 'file') return `file:${t.chat}\n${t.path.replace(/^\/+/, '')}`
@@ -267,7 +266,7 @@ export type Suggestion =
   | { kind: 'app'; repo: string | undefined; name: string }
   | { kind: 'page'; id: string; name: string; icon: StackPageKind }
   | { kind: 'file'; chat: string; path: string; name: string }
-  /** A new terminal in the card's folder (design.md, "Terminals"). */
+  /** A new terminal in the card's folder, in the card's terminals panel below the pane (design.md, "Terminals"). */
   | { kind: 'terminal'; name: string }
 
 /**

@@ -49,6 +49,7 @@ import { CHANGE_LABEL, canChangeWhatItDoes, isBuilt, onlyChangesPending, REPLAN_
 import { openNewCard } from './newcard-open'
 import { REPLAN_PLACEHOLDER } from '../../../shared/replan'
 import { TryItButton } from '../components/TryIt'
+import { TerminalButton } from '../components/Terminal'
 import { offersTry } from '../../../shared/tryit'
 import { timeOf } from '../../../shared/timeline'
 import { DecidedBeforeHint, FromRecord, recordQuery, recordRepos } from '../components/record/Earlier'
@@ -675,6 +676,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       <PageHeader back={{ label: 'Build', onClick: onBack }} crumb onTitle={pane.covered ? pane.showCard : undefined} title={<span data-testid="crumb" title={title}>{title}</span>}>
         {/* Something to try once it is built, until it is merged (QA fresh P2); the one button for the pane. */}
         <TryItButton task={name} app={app} status={s} pane={pane} offered={!ended && offersTry(stage)} />
+        {/* A shell in the card's folder, in a panel below the page and the browser pane (Terminal.tsx). */}
+        {!ended && <TerminalButton card={name} kind="build" />}
         <MoreMenu items={[
           ...(ended ? [] : [{ label: 'Rename', onSelect: () => setRenaming(true), testid: 'menu-rename' }]),
           ...(s.plan?.exists || ticket ? [{ label: 'Read the plan', onSelect: () => setReadPlan(true), testid: 'read-plan' }] : []),

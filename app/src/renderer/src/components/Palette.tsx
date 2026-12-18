@@ -12,6 +12,7 @@ import { repoLabel, type RepoChat } from '../../../shared/chats'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
 import { keys, OS } from '../os'
+import { TERMINALS_KEY } from './Terminal'
 
 export type PaletteGo = 'build' | 'review' | 'chat' | 'machine' | 'settings' | 'new-card' | 'new-review' | 'new-chat'
 
@@ -27,8 +28,6 @@ interface Item {
 /** The icon of a page's offer, by its button's `data-palette-icon`. */
 const PALETTE_ICON: Record<string, ReactNode> = { merge: <GitMerge />, repair: <Wrench />, decision: <Signpost /> }
 
-/** The terminals' key (App.tsx): Control and the backtick, on a Mac too. */
-const TERMINALS_KEY = OS === 'mac' ? '⌃`' : 'Ctrl+`'
 
 /** What a query matches: every word somewhere in the text, in any order. */
 export function matchesAll(text: string, query: string): boolean {
@@ -40,8 +39,9 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, termi
   tasks: TaskSummary[] | undefined
   /** The chats about a repository; null where this Flow has no Chat (none is offered). */
   chats?: RepoChat[] | null
-  /** Terminals (components/Terminal.tsx): one in the card's folder on a card, and the terminals panel. */
-  terminals?: { key: string; label: string; detail?: string; run: () => void }[]
+  /** Terminals (components/Terminal.tsx): the card's terminals on a card, and the panel outside any card; `shortcut`
+   * marks the one Ctrl+` shows and hides here. */
+  terminals?: { key: string; label: string; detail?: string; shortcut?: boolean; run: () => void }[]
   /** The sidebar, hidden or shown (App.tsx): Hide the sidebar, or Show the sidebar. */
   sidebar?: { hidden: boolean; toggle: () => void }
   onGo: (to: PaletteGo) => void
@@ -103,7 +103,7 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, termi
       run: () => (onClose(), requestAnimationFrame(() => row.dispatchEvent(new CustomEvent('flow-ask', { bubbles: true }))))
     }].filter((i) => !query.trim() || matchesAll(i.label, query)) : []
     const shells: Item[] = terminals.map((t) => ({ key: t.key, icon: <SquareTerminal />, label: t.label, detail: t.detail,
-      kbd: t.key === 'terminal-panel' ? TERMINALS_KEY : undefined, run: () => (onClose(), t.run()) }))
+      kbd: t.shortcut ? TERMINALS_KEY : undefined, run: () => (onClose(), t.run()) }))
       .filter((i) => !query.trim() || matchesAll(`${i.label} terminal shell`, query))
     const page: Item[] = offers.map((b, i) => ({
       key: `offer:${i}`, icon: PALETTE_ICON[b.dataset.paletteIcon ?? ''] ?? <CircleArrowRight />, label: b.dataset.palette!,

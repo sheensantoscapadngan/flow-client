@@ -12,8 +12,8 @@ import { NewReview } from './components/NewReview'
 import { NewChat } from './components/NewChat'
 import { Chats, type BuildBody } from './views/Chats'
 import { Palette } from './components/Palette'
-import { TerminalPanel } from './components/Terminal'
-import { openInPane } from './components/BrowserPane'
+import { TerminalPanel, togglePanel, usePanelShown } from './components/Terminal'
+import { HOME_PANE } from '../../shared/terminal'
 import { Board, type BoardKind, type BoardOffline } from './views/Board'
 import { Card, type CardNav } from './views/Card'
 import { Machine, shownChecks } from './views/Machine'
@@ -286,20 +286,22 @@ export function App() {
   // (shared/shortcuts.ts) and they are pressed here, so every listener above and in the cards gets them as usual.
   useEffect(() => flow().app.onShortcut?.((k) =>
     void window.dispatchEvent(new KeyboardEvent('keydown', { key: k, metaKey: OS === 'mac', ctrlKey: OS !== 'mac', bubbles: true, cancelable: true }))), [])
-  // The terminals outside any card (design.md, "Terminals"): Ctrl+` shows and hides their panel at the foot of the
-  // window, on a Mac too, as in other developer tools. Hiding it ends nothing.
-  const [terminals, setTerminals] = useState(false)
+  // Terminals (design.md, "Terminals"): Ctrl+` (on a Mac too, as in other developer tools) shows and hides the card's
+  // terminals panel on a card, and the panel of the terminals outside any card everywhere else. Hiding ends nothing.
+  const cardHere = nav.view === 'card' ? nav.name : nav.view === 'review' ? nav.name : null
+  const terminals = usePanelShown(HOME_PANE)
+  const cardTerminals = usePanelShown(cardHere ?? HOME_PANE) && cardHere != null
+  const termPane = useRef(cardHere ?? HOME_PANE)
+  termPane.current = cardHere ?? HOME_PANE
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.type !== 'keydown' || !e.ctrlKey || e.metaKey || e.altKey || e.code !== 'Backquote') return
       e.preventDefault()
-      setTerminals((v) => !v)
+      togglePanel(termPane.current)
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [])
-  // The page's card, for the palette's terminal in its folder.
-  const cardHere = nav.view === 'card' ? nav.name : nav.view === 'review' ? nav.name : null
 
   return (
     <div className="shell flex h-full">
@@ -432,7 +434,9 @@ export function App() {
           )}
         </div>
         </TopBarSlot.Provider>
-        {terminals && <TerminalPanel onHide={() => setTerminals(false)} toast={toast} />}
+        {/* A card's terminals dock at the foot of the card, below its page and its browser pane (Terminal.tsx). */}
+        {cardTerminals && <TerminalPanel key={cardHere} pane={cardHere!} toast={toast} />}
+        {terminals && <TerminalPanel pane={HOME_PANE} toast={toast} />}
         {toastText?.text.trim() && (
           <div className="toast absolute right-4 bottom-4 z-30 flex w-[360px] max-w-[calc(100%-32px)] items-start gap-2.5 rounded-lg border border-border-strong bg-surface-raised py-2.5 pr-2 pl-3 text-[13px] leading-snug text-text shadow-[var(--shadow-raised)]"
             role={toastText.tone === 'error' ? 'alert' : 'status'} data-testid="toast" data-tone={toastText.tone}>
@@ -460,8 +464,10 @@ export function App() {
         <Palette tasks={tasks} chats={repoChats} onClose={closePalette} onOpen={open} onOpenChat={(id) => setNav({ view: 'chats', id })}
           sidebar={{ hidden: sidebarHidden, toggle: toggleSidebar }}
           terminals={[
-            ...(cardHere ? [{ key: 'terminal-card', label: `New terminal in this ${nav.view === 'review' ? 'review' : 'change'}’s folder`, run: () => openInPane(cardHere, { kind: 'terminal' }) }] : []),
-            { key: 'terminal-panel', label: terminals ? 'Hide the terminals' : 'Terminals', detail: 'Your home folder or a repository', run: () => setTerminals((v) => !v) }
+            // The card's terminal button beside Try it, listed once: its own words, and Ctrl+` is its key on a card.
+            ...(cardHere ? [{ key: 'terminal-card', shortcut: true, run: () => togglePanel(cardHere),
+              label: cardTerminals ? `Hide this ${nav.view === 'review' ? 'review' : 'change'}’s terminals` : `Terminal in this ${nav.view === 'review' ? 'review' : 'change'}’s folder` }] : []),
+            { key: 'terminal-panel', shortcut: !cardHere, label: terminals ? 'Hide the terminals' : 'Terminals', detail: 'Your home folder or a repository', run: () => togglePanel(HOME_PANE) }
           ]}
           onGo={(to) => {
             if (to === 'new-card' || to === 'new-review') return (setReviewPr(undefined), setCreating(to === 'new-card' ? 'build' : 'review'))
