@@ -1,6 +1,6 @@
 ---
 name: check-decision
-description: Check one decision a person just recorded against the change's other current decisions, the plan's intended behaviour, and the decisions already made on the repository's other changes, and say which ones it contradicts. Unattended, cheap, and read-only. Used by flow when a decision is recorded (`flow record --add-decision`, the app's Record a decision) or made with `flow decide`.
+description: Check one decision a person just recorded against the change's other current decisions, the plan's intended behaviour, and the decisions already made on the repository's other changes, and say which ones it contradicts; for a change made after the build, also whether it changes what the change is for. Unattended, cheap, and read-only. Used by flow when a decision is recorded (`flow record --add-decision`, the app's Record a decision) or made with `flow decide`.
 ---
 
 # Check a decision for conflicts
@@ -12,9 +12,12 @@ person hears about it now rather than when the code disagrees with itself.
 You get one JSON file (its path is in your prompt):
 
 - `decision`: the new decision: `question`, `options`, `chosen`, `why`, `about` (behaviour ids),
-  `from` (the conversation it came from, with the person's words), and `supersedes` (a decision it
-  replaces on purpose, when it names one).
+  `from` (the conversation it came from, with the person's words), `supersedes` (a decision it
+  replaces on purpose, when it names one), and `after_build` when the person made it after the change
+  was built, to change what it does (see "A change of direction").
 - `card_decisions`: the change's other current decisions, each with an `id`.
+- `card_conflicts`: the change's conflicts that still stand, each as `decision` and `with` (two ids)
+  and the `why` flow gave when it found it. The new decision may be the person's answer to one.
 - `behaviours`: the change's behaviours: the plan's intended ones and what was built.
 - `plan`: the path of the change's plan.md, when it has one. Read it only if the decision is about
   the plan's intended behaviour and the behaviours above leave it unclear.
@@ -40,14 +43,40 @@ Not conflicts:
 - a decision that refines or narrows another without contradicting it;
 - decisions about different things that share words;
 - a decision that changes this change's own intended behaviour on purpose and says so in its `why` (that is a
-  change of mind; flow shows it as superseding, not as a conflict), unless another current decision
-  still depends on the old behaviour;
+  change of mind; when a decision in `card_decisions` settled that behaviour, list it in `replaces`),
+  unless another current decision still depends on the old behaviour;
 - a choice between implementation details that changes no behaviour.
 
 Against the plan's behaviours, a conflict is a decision that makes an intended behaviour impossible
 while that behaviour stands. Report it with the id of the decision in `card_decisions` that settled that
 behaviour; when no decision settled it, leave it out (flow does not flag a behaviour with no
 decision behind it).
+
+## Answered again
+
+The new decision is newer than everything in `card_decisions`. When it answers the same question as
+one of them again, it takes that one's place: the person decided it again, so newest wins. List
+that decision in `replaces`, not in `conflicts`. The answer may be the same or the opposite. The
+words of the question may differ: "Risk: an empty export reads as an error" and "Should an empty
+export show an error?" ask the same thing. Look at `card_conflicts` first. When the new decision
+settles the question a standing conflict is about, list the side it answers again. The conflict
+then ends.
+
+Only this change's own decisions go in `replaces`, by an `id` from `card_decisions`. A decision
+that only touches the same behaviour, or adds a detail to another, does not replace it. When in
+doubt, leave it out.
+
+## A change of direction
+
+Only when the decision has `after_build`: the change is built, and the person said what it should do
+differently. Flow makes the code follow it as a fix and brings the plan in line. That is right for
+an adjustment ("leave out archived orders", "refuse a blank name"). It is wrong when the decision
+changes what the change is for: its goal, or most of its acceptance criteria ("export invoices
+instead of orders", "make it a scheduled email instead of a download"). Then it is a new change, not
+a fix to this one. Read the plan's goal and criteria to judge it. Say so in `direction`, in one plain
+sentence that names what the change was for and what the decision makes it ("This change exports
+orders; this makes it export invoices instead."). Leave `direction` out for an adjustment, and when
+in doubt: most changes after a build are adjustments.
 
 Judge only from what the file gives and the plan. Do not read code, do not run commands, and do not
 edit anything. When in doubt, it is not a conflict: a false alarm costs the person more than a
@@ -58,10 +87,15 @@ missed one.
 End your final message with one JSON block and nothing after it:
 
 ```json
-{"verdict": "conflict", "conflicts": [{"id": "org-invites/plan:Q2", "why": "‘Org invites’ decided invites never expire; this change makes them expire after 7 days."}]}
+{"verdict": "conflict", "conflicts": [{"id": "org-invites/plan:Q2", "why": "‘Org invites’ decided invites never expire; this change makes them expire after 7 days."}], "replaces": [{"id": "rec:2", "why": "Both decide whether an empty export shows an error."}]}
 ```
 
 - `verdict`: `clear` or `conflict`.
+- `direction`: only for a decision with `after_build` that changes what the change is for (see "A
+  change of direction"): one sentence. Leave it out otherwise.
+- `replaces`: one entry per decision of this change the new one answers again (see "Answered
+  again"), using its `id` from `card_decisions`; `why` names the question they both answer, in one
+  plain sentence. Empty when there is none.
 - `conflicts`: one entry per contradicted decision, using an `id` exactly as the file gives it;
   `why` says in one sentence what cannot both be true, in plain words, naming the behaviour and not
   the code. Empty when the verdict is `clear`. The person reads it as it is: call the work a change

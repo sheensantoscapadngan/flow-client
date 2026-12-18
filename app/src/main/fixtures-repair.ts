@@ -3,8 +3,25 @@
 // ports, Codex signed out); the first turn fixes the first two and names the sign-in for the person to run, Done checks
 // again, and Undo puts the settings back. On another demo machine (FLOW_APP_DEMO_MACHINES=1, mini) it starts the
 // containers and leaves the sign-in. Nothing here signs in.
+//
+// Fix it with Flow on a card (FLOW_APP_DEMO_NOT_STARTED names build cards, comma-separated): the card's app didn't
+// start for the tests (web can't find a package, even after a rebuild). The stand-in reads the service's log, finds the
+// stack profile building web from a Dockerfile that installs nothing, points it at the one that does, rebuilds with the
+// data kept and says it is fixed; Try again (`flow test`) runs the tests and the stop goes.
 import { repairMachine } from '../shared/machines'
-import type { DoctorItem, StreamLine } from '../shared/types'
+import type { DoctorItem, NeedsYou, StreamLine, TaskStatus } from '../shared/types'
+
+/** The cards FLOW_APP_DEMO_NOT_STARTED names. */
+export function notStartedCards(): Set<string> {
+  return new Set((process.env.FLOW_APP_DEMO_NOT_STARTED ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+}
+
+/** The stop as bin/flow app_not_started_stop writes it, for a service that stopped on a missing package. */
+const NOT_STARTED: NeedsYou = {
+  code: 'app_not_started', title: "It didn't start", action: 'test', action_label: 'Retry', blocks: true,
+  detail: "web is missing date-fns, even after its image was built again from this worktree. Its log says: Error: Cannot find module 'date-fns'",
+  cause: "web can't find date-fns, even after a rebuild"
+} as NeedsYou
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const now = () => new Date().toISOString()
@@ -64,6 +81,20 @@ interface Repair {
 export class DemoRepair {
   private repairs = new Map<string, Repair>()
   private stops = new Set<string>()
+  /** The cards whose app didn't start, until Try again runs their tests. */
+  private notStarted = notStartedCards()
+
+  /** A card's status with its app_not_started stop laid over, while it waits for Try again. */
+  over(name: string, s: TaskStatus): TaskStatus {
+    if (!this.notStarted.has(name) || s.running?.length) return s
+    return { ...s, phase: 'needs_you', needs_you: [NOT_STARTED, ...(s.needs_you ?? [])],
+      next: { ...(s.next ?? { action: 'test', why: '' }), action: 'test', state: 'needs_you' } } as TaskStatus
+  }
+
+  /** Try again (`flow test`) on a card whose app didn't start: it starts now, and the tests run. */
+  retried(name: string) {
+    this.notStarted.delete(name)
+  }
 
   /** @param failing sets a demo machine's failing checks, as its registry entry shows them. */
   constructor(private speed: number, private failing: (machine: string, ids: string[]) => void) {}
@@ -96,6 +127,8 @@ export class DemoRepair {
 
   async turn(name: string, message: string, onLine: (l: StreamLine) => void) {
     const machine = repairMachine(name) ?? null
+    // Not a machine's repair: a card's Fix it with Flow, named by the card.
+    const card = repairMachine(name) === undefined
     let r = this.of(name)
     // A turn after Done is a new repair, as `flow fix --turn` starts one.
     if (r.ended) {
@@ -131,7 +164,24 @@ export class DemoRepair {
       this.stops.delete(name)
       push({ type: 'flow', event: 'turn_end', code: 143, stopped: true, at: now() })
     }
-    if (!first) {
+    if (card && !first) {
+      if (!(await say(r.fixed ? 'The app starts now. Click **Try again** when you’re ready: it runs the tests again.'
+        : 'Tell me what you saw, and I’ll look again.'))) return stopped()
+    } else if (card) {
+      // Fix it with Flow on a card whose app didn't start: the log, the profile, a fix in Flow's settings, a rebuild.
+      if (!(await say("I'll start from what stopped: the app didn't start for the tests, because web can't find date-fns, even after a rebuild."))) return stopped()
+      await tool('Bash', { command: `cd ~/work/${name} && flow stack logs web | tail -n 20`, description: "Read the web service's log" },
+        "web-1  | Error: Cannot find module 'date-fns'\nweb-1  | exited with code 1")
+      await tool('Read', { file_path: '~/.config/flow/repos/shop/stack/stack.json' },
+        '1\t{\n2\t  "web_port_base": 8100,\n3\t  "build": { "web": { "dockerfile": "Dockerfile" } }\n4\t}')
+      if (!(await say("The stack profile builds web from `Dockerfile`, which installs no packages; this repository's `web/Dockerfile.dev` does. That is Flow's setting, not your code, so I'll change it and rebuild, keeping the slot's data."))) return stopped()
+      await tool('Edit', { file_path: '~/.config/flow/repos/shop/stack/stack.json', old_string: '"dockerfile": "Dockerfile"', new_string: '"dockerfile": "web/Dockerfile.dev"' }, 'The file has been updated.')
+      await tool('Bash', { command: `cd ~/work/${name} && flow stack up --build --keep-data`, description: 'Rebuild and start the slot, data kept' },
+        `Building web from web/Dockerfile.dev...\nslot 2 started at http://${name}.localhost:8102\nweb: ready`)
+      r.fixed = true
+      push({ type: 'flow', event: 'fixed', summary: 'The stack profile builds web from web/Dockerfile.dev; rebuilt with the data kept.', at: now() })
+      if (!(await say("Fixed: **the app starts now.**\n\n- **What was wrong:** Flow's stack profile built web from a Dockerfile that installs no packages, so date-fns was missing.\n- **What I changed:** the profile builds web from `web/Dockerfile.dev`, and I rebuilt the slot with its data kept. Nothing in your code or branch changed.\n\nClick **Try again** to run the tests again."))) return stopped()
+    } else if (!first) {
       if (!(await say('When you have run the sign-in, click Done and I will check again.'))) return stopped()
     } else if (machine) {
       if (!(await say(`I'll start from what the checks found on ${machine}: the containers are not running, and Codex is signed out.`))) return stopped()
@@ -155,6 +205,14 @@ export class DemoRepair {
 
   async done(name: string, onLine: (l: StreamLine) => void) {
     const r = this.of(name)
+    if (repairMachine(name) === undefined) {
+      // A card's: the conversation ends, and the card stays at its stop until Try again.
+      r.ended = true
+      const l: StreamLine = { type: 'flow', event: 'done', outcome: r.fixed ? 'fixed' : 'ended', backup: r.backup,
+        message: 'Ended. The card stays where it stopped until you try again.', at: now() }
+      r.lines.push(l)
+      return onLine(l)
+    }
     const machine = repairMachine(name) ?? null
     const left = machine ? (r.started ? 1 : 2) : thisMacDoctor(r.fixed).filter((d) => d.level === 'fail').length
     r.ended = true

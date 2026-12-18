@@ -337,13 +337,20 @@ export function whatChanged(was: ReadSeen | undefined, now: ReadSeen | undefined
   const out: string[] = []
   const pair = meaningPair(was, now)
   const verdict = verdictOn(pair, meaning)
-  // Word by word only without a verdict: with one, its phrase says it all (or nothing, when the meaning is the same).
-  const words = Boolean(pair) && !verdict
+  // Word by word only when the check could not say: with a verdict, its phrase says it all (or nothing, when the
+  // meaning is the same); while the verdict is still to come, nothing yet, so a row only reworded never reads
+  // "Reworded. It said …" first and then goes quiet once the check says it means the same.
+  // (`meaning` given with no entry for the pair: asked, not answered yet. No `meaning` at all: a caller without the
+  // check, which says it word by word.)
+  const pending = Boolean(pair) && meaning != null && !meaning[pair!.key]
+  const words = Boolean(pair) && !verdict && !pending
   const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? '').trim() === (b ?? '').trim()
   const sameWords = (a: string | null | undefined, b: string | null | undefined) => timing(a).text === timing(b).text
   if (verdict && !verdict.same) out.push(verdict.change!)
   if (words && !sameWords(was.words, now.words) && was.words) out.push(`Reworded. It said ${quote(was.words)}`)
-  if (!same(was.status, now.status) && was.status && now.status) out.push(`${was.status} then, ${now.status.toLowerCase()} now`)
+  // A status is news only when what the row rests on changed (it went out of date: the engine says so only then), or
+  // its result did; coming back from out of date to what it was read as is not.
+  if (!same(was.status, now.status) && was.status && now.status && was.status !== STATUS_WORD.stale) out.push(`${was.status} then, ${now.status.toLowerCase()} now`)
   if (words && !sameWords(was.before, now.before)) out.push(was.before ? `Before was ${quote(was.before)}` : 'Says what it did before now')
   if (words && !sameWords(was.after, now.after)) out.push(was.after ? `After was ${quote(was.after)}` : 'Says what it does now')
   for (const k of ['words', 'before', 'after'] as const) {
@@ -360,12 +367,15 @@ export function whatChanged(was: ReadSeen | undefined, now: ReadSeen | undefined
   }
   if (!same(was.followed, now.followed) && now.followed && followedLine[now.followed]) out.push(followedLine[now.followed])
   if (words && !sameWords(was.does, now.does) && (was.does || now.does)) out.push(was.does ? `What it does was ${quote(was.does)}` : 'Says what it does now')
-  if (was.contract && now.contract && was.contract !== now.contract) out.push('Its request or response changed')
-  if (was.diagram && now.diagram && was.diagram !== now.diagram) out.push('The diagram changed')
+  // A contract or a diagram by its normalised text (builtread.ts): a hash kept before Flow normalised it is not
+  // compared with one after, so laying it out again never reads as a change.
+  if (comparable(was.contract, now.contract) && was.contract !== now.contract) out.push('Its request or response changed')
+  if (comparable(was.diagram, now.diagram) && was.diagram !== now.diagram) out.push('The diagram changed')
   if (words && !sameWords(was.instead, now.instead) && was.instead) out.push(`Rather than ${quote(was.instead)} then`)
-  // Where a choice is in the code: a mark kept before Flow kept it has nothing to compare, so it says nothing.
-  if (was.code && now.code && was.code.join(', ') !== now.code.join(', '))
-    out.push(`The code moved: ${was.code.join(', ') || 'nowhere'} → ${now.code.join(', ') || 'nowhere'}`)
+  // Where a choice is in the code, by what stands there (the engine's key per place): a line that only moved says
+  // nothing; code that changed says which file. A mark kept before Flow kept it, or before the keys, has nothing to
+  // compare, so it says nothing.
+  out.push(...codeChanged(was.code, now.code))
   out.push(...proofChanged(was.proof ?? [], now.proof ?? []))
   const was2 = new Set(wordLines(was.folded))
   const now2 = new Set(wordLines(now.folded))
@@ -387,6 +397,31 @@ export function whatChanged(was: ReadSeen | undefined, now: ReadSeen | undefined
     if (lines.length > 4) out.push(`And ${lines.length - 4} more under it`)
   }
   return out
+}
+
+/** Two hashes of a contract or a diagram are compared only when both are of normalised text (`n:`) or neither is. */
+const comparable = (a: string | null | undefined, b: string | null | undefined): boolean =>
+  Boolean(a && b) && a!.startsWith('n:') === b!.startsWith('n:')
+
+/** A code place as kept with a mark: the engine's key (`path#hash`), or, before keys, its `path:line`. */
+const keyed = (x: string) => /#[0-9a-f]{8}$|#gone$/.test(x)
+
+/**
+ * What changed in the code a choice names, by the engine's keys (lib/flowcarry.py code_ref_key): "The code at
+ * api/export.ts changed" for each file whose code there changed, or "No longer points at …" when one went. Nothing for
+ * a line that only moved (its key is the same), nor when either side is not keyed (nothing to compare).
+ */
+function codeChanged(was: string[] | undefined, now: string[] | undefined): string[] {
+  if (!was || !now || !was.every(keyed) || !now.every(keyed)) return []
+  const file = (x: string) => x.replace(/#[^#]*$/, '')
+  const then = new Set(was)
+  const thenFiles = new Set(was.map(file))
+  const nowFiles = new Set(now.map(file))
+  const differs = [...new Set(now.filter((x) => !then.has(x)).map(file))]
+  const changed = differs.filter((f) => thenFiles.has(f))
+  const added = differs.filter((f) => !thenFiles.has(f))
+  const gone = [...thenFiles].filter((f) => !nowFiles.has(f))
+  return [...changed.map((f) => `The code at ${f} changed`), ...added.map((f) => `Now points at ${f}`), ...gone.map((f) => `No longer points at ${f}`)]
 }
 
 /**

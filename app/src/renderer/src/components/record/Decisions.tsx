@@ -6,7 +6,7 @@
 // under it ("was X, changed because Y"); a conflict with another decision (on this card or one before it) is flagged
 // in amber. On a review card, triage sits here too: deciding on findings
 // is deciding.
-import { ChevronRight, MessageSquareQuote, TriangleAlert } from 'lucide-react'
+import { CircleCheck, ChevronRight, MessageSquareQuote, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   acceptChange,
@@ -24,6 +24,9 @@ import {
   followedOf,
   ownQuote,
   quoteAdds,
+  keptLine,
+  settleConflictRequest,
+  settledLine,
   wasLine,
   WHO_LABEL,
   type CardRecord,
@@ -50,6 +53,7 @@ import { aboutCode } from '../../../../shared/built'
 import { useHowBuilt } from '../behaviour/HowBuilt'
 import { useToDecide, type ToDecide } from '../behaviour/ToDecide'
 import { ReadBar, useReadRow } from './ReadMark'
+import { useCardEngine } from '../Machines'
 import { decisionReadItem, type ReadItem } from '../../../../shared/readmarks'
 import type { TaskStatus } from '../../../../shared/types'
 
@@ -204,8 +208,11 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
     )
   }
   const choices = extra?.count ?? 0
+  // The walkthrough's choices on the page: those left, and those answered here, which stay in place saying what was
+  // recorded and what follows, also once none is left (the answer itself folds under About the work).
+  const choosing = Boolean(extra?.choices)
   const toBuilt = builtN > 0 ? <BuiltLine n={builtN} onOpen={openView ? () => openView('built') : null} /> : null
-  if (!open.length && !current.length && !work.length && !deciding && !choices)
+  if (!open.length && !current.length && !work.length && !deciding && !choosing)
     return (
       // The comments on the pull request are something to decide: with them, "No decisions yet" would be wrong.
       <div ref={root} className="flex flex-col gap-6 [&:has([data-testid=reviewers-section])_[data-testid=decisions-empty]]:hidden" data-testid="decisions-view">
@@ -219,7 +226,7 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   return (
     <div ref={root} className="flex flex-col gap-6" data-testid="decisions-view">
       {extra?.top}
-      {(open.length > 0 || deciding || choices > 0) && (
+      {(open.length > 0 || deciding || choosing) && (
         <section className="flex flex-col gap-2" data-testid="decisions-open">
           {/* On a review the findings list (deciding) needs no label. The tab counts what needs the person. */}
           {open.length + choices > 0 && <Label>Open</Label>}
@@ -507,6 +514,20 @@ function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecor
   const [folded, setFolded] = useState(true)
   // Settling a conflict: choose (accept another card's change, or record what holds now), then record.
   const [settling, setSettling] = useState<'choose' | 'record' | null>(null)
+  // Settled without a new decision: both stand, or this one wins (kept by the engine, never raised again unless one
+  // of them changes). The conflict it is about, while it is sent; what went wrong, when it could not be.
+  const [keeping, setKeeping] = useState<string | null>(null)
+  const [keepError, setKeepError] = useState<string | null>(null)
+  const engine = useCardEngine(settle?.task ?? task)
+  const keep = async (withId: string, how: 'both' | 'wins') => {
+    if (!settle) return
+    setKeeping(withId)
+    setKeepError(null)
+    const r = await flow().recordDecision(settleConflictRequest(settle.task, d, withId, how))
+    setKeeping(null)
+    if (!r.ok) return setKeepError(couldnt(how === 'both' ? 'keep both' : 'settle it', r.error))
+    settle.onRecorded?.()
+  }
   const other = e.conflicts.find((c): c is RecDecision => typeof c !== 'string') ?? null
   const accept = settle && other ? acceptChange(settle.task, d, other, settle.session) : null
   // Change the decision, from its Needs-you item: what holds now, recorded to replace it.
@@ -561,9 +582,37 @@ function Current({ task, kind, e, f, about, onConversation, onBehaviour, onRecor
               <button type="button" className="flex-none cursor-pointer font-medium underline-offset-2 outline-none hover:underline focus-visible:underline"
                 onClick={() => setSettling(accept ? 'choose' : 'record')} data-testid="conflict-settle">Settle it</button>
             )}
+            {/* Or without a new decision: both stand, or (two of this card's own) this one wins. Only where the card's
+                Flow keeps that (an older one would record it as one more decision); Settle it still works there. */}
+            {settle && !settling && engine.has('settleConflict') && (
+              <span className="flex flex-none items-center gap-2">
+                <button type="button" disabled={keeping !== null} className="cursor-pointer font-medium underline-offset-2 outline-none hover:underline focus-visible:underline disabled:cursor-default disabled:opacity-60"
+                  onClick={() => void keep(typeof c === 'string' ? c : c.id, 'both')} data-testid="conflict-keep-both">Keep both</button>
+                {(typeof c === 'string' ? !c.includes('/') : !c.card || c.card.task === d.card?.task) && (
+                  <button type="button" disabled={keeping !== null} className="cursor-pointer font-medium underline-offset-2 outline-none hover:underline focus-visible:underline disabled:cursor-default disabled:opacity-60"
+                    onClick={() => void keep(typeof c === 'string' ? c : c.id, 'wins')} data-testid="conflict-wins">This one wins</button>
+                )}
+              </span>
+            )}
           </div>
         )
       })}
+      {keeping && <p className="m-0 text-[12px] text-muted" role="status" data-testid="conflict-keeping">Settling it…</p>}
+      {keepError && <p className="m-0 text-[12px] text-failed" role="alert">{keepError}</p>}
+      {/* A conflict the person settled without a new decision: said once, quietly, never amber. */}
+      {e.kept.map((k, i) => (
+        <div key={`kept-${i}`} className="flex min-w-0 items-start gap-2 text-[12px] text-muted" data-testid="decision-kept">
+          <CircleCheck className="mt-px size-3.5 flex-none text-ready" aria-hidden />
+          <span className="min-w-0 flex-1">{keptLine(k, d)}</span>
+        </div>
+      ))}
+      {/* A conflict this newer answer settled, by taking the place of one side: said once, quietly, never amber. */}
+      {e.settles.map((x, i) => (
+        <div key={`settles-${i}`} className="flex min-w-0 items-start gap-2 text-[12px] text-muted" data-testid="decision-settles">
+          <CircleCheck className="mt-px size-3.5 flex-none text-ready" aria-hidden />
+          <span className="min-w-0 flex-1">{settledLine(x)}</span>
+        </div>
+      ))}
       {settle && settling === 'choose' && accept && other && (
         <AcceptChange other={other} accept={accept} onRecord={() => setSettling('record')} onClose={() => setSettling(null)} onRecorded={() => settle.onRecorded?.()} />
       )}

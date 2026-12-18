@@ -63,6 +63,17 @@ def stream(api, path, body):
     return code, list(lines)
 
 
+def confirm_running(folder):
+    """Whether a background check of the findings holds the card's .confirm.lock (bin/flow confirm_running)."""
+    import fcntl
+    try:
+        with open(os.path.join(folder, ".confirm.lock"), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    return False
+
+
 def prompts(e, kind):
     path = os.path.join(e.count, "%s-turn-prompts" % kind)
     return [json.loads(l) for l in open(path)] if os.path.exists(path) else []
@@ -413,23 +424,29 @@ def build_test():
     finally:
         build.end()
 
-    # The build is done: the chat may edit again, and a findings check that fails does not fail its turn.
+    # The build is done: the chat may edit again. Its turn never waits for the findings check: that runs in the
+    # background once the turn ends, and one that fails touches no turn.
     r = e.run("chat", out["id"], "--turn", "--message", "Now rename the helper", env={"FAKE_CONFIRM_FAIL": "1"})
     lines = ndjson(r.stdout)
     res = events(lines, "result")[-1] if events(lines, "result") else {}
     moved = prompts(e, "chat")[-1]["prompt"]
-    warned = [w["message"] for w in events(lines, "warning")]
     check(r.returncode == 0 and res.get("can_edit") is True and "moved on" in moved
           and "discuss-change/SKILL.md" in moved, "once the build ends, the chat's next turn has its edit powers back")
-    check(e.n("confirm-findings") > confirmations and any("couldn't finish checking" in w for w in warned)
+    check(open(os.path.join(e.count, "turn-confirms")).read().split()[-1] == str(confirmations)
+          and "still being checked against the code" in moved and not events(lines, "warning")
           and any(x.get("type") == "assistant" for x in lines) and not events(lines, "error"),
-          "its findings check failed, and the turn says so and answers anyway (%r)" % warned)
+          "it answers at once, told the findings are still being checked, with no check before it")
+    started = time.time()
+    while e.n("confirm-findings") == confirmations and time.time() - started < 20:
+        time.sleep(0.1)
+    while confirm_running(task) and time.time() - started < 20:
+        time.sleep(0.1)
+    check(e.n("confirm-findings") > confirmations, "the check started in the background once the turn ended")
     r = e.run("discuss", "--turn", "--message", "And the other one?", env={"FAKE_CONFIRM_FAIL": "1"})
     lines = ndjson(r.stdout)
     back = prompts(e, "other")[-1]
-    check(r.returncode == 0 and any(x.get("type") == "assistant" for x in lines)
-          and any("couldn't finish checking" in w["message"] for w in events(lines, "warning")),
-          "the main chat's turn answers too when its findings check fails")
+    check(r.returncode == 0 and any(x.get("type") == "assistant" for x in lines) and not events(lines, "warning"),
+          "the main chat's turn answers too after that check failed")
     check(back["resume"] and "may change the code again" in back["prompt"] and "discuss-change/SKILL.md" in back["prompt"]
           and "And the other one?" in back["prompt"] and "busy" not in state()["stages"]["discuss"],
           "the main chat opened during the build gets the discussion's whole opening once it ends")
@@ -466,20 +483,26 @@ def browser_test():
           and "at %s/orders/42 and work there" % app in first and "Sign in with test accounts only" in first
           and "never the user's own" in first and first.rstrip().endswith("what breaks"),
           "its first turn says what it can do, to say what it is doing, where the pane is, and which accounts to use")
+    # A turn that doesn't need it (bin/flow browser_wanted) starts without it, told so once.
     e.run("chat", "c1", "--turn", "--message", "thanks", "--pane-url", app + "/orders/42", env=watched)
-    check(prompts(e, "chat")[-1]["prompt"] == "thanks", "a later turn with nothing changed is not told again")
-    code, lines = stream(api, "/api/tasks/TEST-81/chats/c1/turn", {"message": "and the settings?", "at": app + "/settings"})
+    said = prompts(e, "chat")[-1]["prompt"]
+    check("--mcp-config" not in open(e.count + "/chat-turn-args").read() and "Browser: none on this turn" in said
+          and said.rstrip().endswith("thanks"), "a turn that doesn't need the browser starts without it, told so")
+    e.run("chat", "c1", "--turn", "--message", "ok", "--pane-url", app + "/orders/42", env=watched)
+    check(prompts(e, "chat")[-1]["prompt"] == "ok", "a later turn with nothing changed is not told again")
+    code, lines = stream(api, "/api/tasks/TEST-81/chats/c1/turn", {"message": "check the settings page",
+                                                                   "at": app + "/settings"})
     # The API's commands here have no Flow's browser open, so the chat is told again, of a headless browser of its own.
     said = prompts(e, "chat")[-1]["prompt"]
     check(code == 200 and "at %s/settings" % app in said and "a headless browser of its own" in said,
           "the page the pane shows (the turn's `at`) reaches the chat, and a change of browser is told")
-    e.run("chat", "c1", "--turn", "--message", "now billing", "--pane-url", app + "/billing")
+    e.run("chat", "c1", "--turn", "--message", "now open the billing page", "--pane-url", app + "/billing")
     check(prompts(e, "chat")[-1]["prompt"].startswith("The user's pane shows %s/billing now" % app),
           "only the page is told again when only it changed")
     stream(api, "/api/tasks/TEST-81/chats/c1/turn", {"message": "elsewhere?", "at": "https://example.com/x"})
     check("example.com" not in prompts(e, "chat")[-1]["prompt"], "a pane page outside the app's origins is not offered")
 
-    r = e.run("chat", "c1", "--turn", "--message", "Open the admin", env=dict(watched, FAKE_SLOT_BUSY="1"))
+    r = e.run("chat", "c1", "--turn", "--message", "Open the admin page", env=dict(watched, FAKE_SLOT_BUSY="1"))
     args = open(e.count + "/chat-turn-args").read()
     said = prompts(e, "chat")[-1]["prompt"]
     check(r.returncode == 0 and "--mcp-config" not in args and "mcp__browser" not in args
@@ -701,6 +724,58 @@ def repo_test():
           "flow repo-chat is documented in --help")
 
 
+def browser_open_test():
+    print("== a chat's turn never waits for Flow's browser to open: opened only for a turn that needs it, in the "
+          "background, and a reply that asks for it is carried on with it")
+    e = rt.Env("chats-browser-open")
+    rt.new_card(e, "TEST-82")
+    cache = os.path.join(rt.TMP, "browser-open-cache")
+    e.env.update(FLOW_CACHE_DIR=cache, FLOW_AGENT_CHROME=os.path.join(rt.BIN, "chrome"))
+    folder = Path(cache) / "agent-browser"
+    api = flowapi.Api([sys.executable, rt.FLOW], e.work, "t", "test", browser_dir=folder,
+                      env={k: v for k, v in e.env.items() if k.startswith(("FLOW_", "FAKE_")) or k == "PATH"})
+    path = "/api/tasks/TEST-82/chats/c1/turn"
+    # The service opens Chrome from this process: the stand-in counts here.
+    os.environ["FAKE_COUNTER_DIR"] = e.count
+    try:
+        e.json("chat", "--new", "--json")
+        code, lines = stream(api, path, {"message": "What does calc do with an empty list?"})
+        check(code == 200 and events(lines, "turn_end") and e.n("chrome") == 0 and not api.browser_status()["running"]
+              and not (folder / "starting").exists(), "a turn that doesn't need the browser opens no Chrome")
+
+        open(os.path.join(e.count, "chrome-slow"), "w").write("2")
+        began = time.monotonic()
+        code, lines = api.route("POST", path, {}, {"message": "Click through checkout and tell me what breaks"})
+        took = time.monotonic() - began
+        lines = list(lines)
+        config = json.load(open(os.path.join(e.work, "TEST-82", "chat-browser-chat-c1.json")))
+        sa = config["mcpServers"]["browser"]["args"]
+        live = api.browser_status()
+        check(code == 200 and took < 1.5 and e.n("chrome") == 1 and live["running"]
+              and sa[sa.index("--cdp-endpoint") + 1] == live["endpoint"] and "--isolated" not in sa
+              and not (folder / "starting").exists(),
+              "a turn that needs it starts at once (%.1fs) while Chrome opens beside it, and the turn waits for it, "
+              "then drives Flow's browser (%s)" % (took, sa))
+
+        # A reply that asks for it, on a turn that went without: Flow opens its browser itself and carries on.
+        os.unlink(os.path.join(e.count, "chrome-slow"))
+        api.browser_stop()
+        check(not os.path.exists(os.path.join(e.work, "TEST-82", "browser-use.json")),
+              "a turn that had the browser and never drove it leaves no reason for the next to have it")
+        api.env["FAKE_TURN_SAYS"] = "I need the browser for that."
+        code, lines = stream(api, path, {"message": "does the total look right?"})
+        api.env.pop("FAKE_TURN_SAYS")
+        timing = [x["browser"] for x in events(lines, "timing")]
+        sa = json.load(open(os.path.join(e.work, "TEST-82", "chat-browser-chat-c1.json")))["mcpServers"]["browser"]["args"]
+        live = api.browser_status()
+        check(code == 200 and timing == [False, True] and len(events(lines, "browser_continue")) == 1
+              and e.n("chrome") == 2 and live["running"] and sa[sa.index("--cdp-endpoint") + 1] == live["endpoint"],
+              "the reply is carried on in Flow's browser, opened for it, as the pane would (%s)" % timing)
+    finally:
+        api.browser_stop()
+        os.environ.pop("FAKE_COUNTER_DIR", None)
+
+
 def main():
     which = sys.argv[1:] or ["unit", "card", "build", "browser", "repo"]
     try:
@@ -708,12 +783,15 @@ def main():
             unit_test()
         if "card" in which or "build" in which or "repo" in which or "browser" in which:
             rt.setup_home()
+            # Never the real Chrome: Flow's browser, wherever a test opens it, is the stand-in.
+            os.environ["FLOW_AGENT_CHROME"] = os.path.join(rt.BIN, "chrome")
         if "card" in which:
             card_test()
         if "build" in which:
             build_test()
         if "browser" in which:
             browser_test()
+            browser_open_test()
         if "repo" in which:
             repo_test()
     finally:

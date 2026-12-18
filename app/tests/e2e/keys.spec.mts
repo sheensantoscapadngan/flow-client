@@ -180,12 +180,17 @@ test('a menu opens from the keyboard at its first item; arrows move; Esc gives f
   const more = page.getByTestId('more')
   await more.focus()
   await page.keyboard.press('Enter')
-  // Rename first (design.md section 24), then the plan and the changes, and Delete card… last (section 23); the
-  // arrows go round.
-  await expect(page.getByRole('menuitem')).toHaveText(['Rename', 'Read the plan', 'View changes', 'Delete card…'])
+  // Rename first (design.md section 24), then the plan; on this built card Change what it does and the rare Re-plan
+  // from scratch (section 25: after the build, nobody changes the plan); the changes, and Delete card… last (section
+  // 23); the arrows go round.
+  await expect(page.getByRole('menuitem')).toHaveText(['Rename', 'Read the plan', 'Change what it does', 'Re-plan from scratch', 'View changes', 'Delete card…'])
   await expect(page.getByTestId('menu-rename')).toBeFocused()
   await page.keyboard.press('ArrowDown')
   await expect(page.getByTestId('read-plan')).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByTestId('menu-change-what')).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByTestId('menu-replan')).toBeFocused()
   await page.keyboard.press('ArrowDown')
   await expect(page.getByTestId('view-changes')).toBeFocused()
   await page.keyboard.press('ArrowDown')

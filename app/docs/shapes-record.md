@@ -64,6 +64,7 @@ Status, checked in this order:
  about:[behaviour ids], supersedes, superseded_by, conflicts:[ids],
  conflict_details:[{id, card, card_title, question, chosen, at, why}],
  check:{at, verdict: clear|conflict|failed, error?}|null (recorded only),
+ replaces:[ids] (what its conflict check found it answers again), settled?:[{decision, with}],
  status: open|current|superseded, pending, kind: behaviour|build|process,
  expect:[{id: "E1", what, via: test|screen|timing|mock|output, from?: behaviour id, state?, refs?}],
  followed:{state: followed|not_followed|unchecked|stale|null, why, refs:[evidence ids], checked_at, instead?}|null}
@@ -103,6 +104,9 @@ the code:
 - Open decisions come first.
 - Ids look like `plan:Q1`, `plan-review:PLAN-1`, `deviation:1`, a finding key, `discuss:D1`,
   `walkthrough:DC1` or `rec:N`. A repeated subject gets `#2`.
+- A recorded decision's `subject` is its id, except an answer to a walkthrough risk card, recorded with the risk's
+  key (`risk:RK2`, POST /api/decisions `subject`; any other value is refused). A later answer under the same subject
+  supersedes it, however the risk is worded by then.
 - A conflict with a decision on another card has the id `<card>/<id>`.
 - `from` is filled in automatically for discuss and thread decisions, with the last user turn before the
   decision.
@@ -174,9 +178,21 @@ Body: `{task, question, chosen, why?, options?, about?, from?:{conversation, tur
 kind?: behaviour|build|process, expect?:[{what, via}]}`
 
 - Returns the decision as stored, after the conflict check.
+- An answer to one of the walkthrough's risks (`question` `Risk: …`) on a build answered **Fix it first** also has
+  `fix`: `"pending"` (written into the discussion's notes as a fix to make, made with the findings' fixes) or
+  `"waiting"` (Flow holds the discussion now; it is written once that work ends). Any other answer to that risk takes
+  a fix not made yet back out. bin/flow `sync_risk_fixes`.
+- `after_build?: "asked" | "plan_edit"`: a change in what a built change does (design.md section 25, Change what it
+  does; `plan_edit` is Make the code match after a hand edit of the plan). Refused with 400 on a change not built
+  yet ("change its plan instead"). Stored on the decision; the returned decision also has `fix`: `"pending"` (a
+  `change` point in the discussion's notes, `change_of: <decision id>`, made as the findings' fixes are, and it
+  brings plan.md in line citing the decision), `"waiting"` (written once Flow's current work ends) or `"held"` (its
+  check said it changes what the change is for: `check.direction`, plain words; `flow change --here` sets
+  `check.here` and makes it, `flow change --new-card` supersedes it). bin/flow `sync_change_fixes`.
 - The conflict check is an agent pass, so the call takes seconds.
 - A bad body gets a 400 `{error}`.
-- To resolve a conflict, record a new decision with `supersedes`.
+- To resolve a conflict, record a new decision with `supersedes`. A new decision that answers the same question as
+  an earlier one of the card settles it too, with no `supersedes` (see "A newer decision settles a conflict").
 
 ### POST /api/evidence
 
@@ -243,11 +259,20 @@ evidence: {id, kind:"evidence", about:[behaviour ids], shows, source?, holds, re
   - Unknown ids, or no free slot, end with an error. No untested report is written.
 - **test-report.md.** Rerun results replace those scenarios' entries in the JSON block; the others are kept.
 - **Freshness.**
-  - Each `test.scenarios[]` entry gets a `fresh` flag, from `test.scenario_diffs`.
+  - Each `test.scenarios[]` entry gets a `fresh` flag by the `test` kind's `rests_on` (design.md "Answered once"):
+    true on the same diff as when it ran (`test.scenario_diffs`), else true while no app code changed since the tree
+    it ran on (`test.scenario_code`; a kept result, the kept pass's tree). A result that holds on an older commit
+    also has `older: true`. Linked multi-repository cards keep the diff comparison.
   - The test phase stays stale until every scenario is current, except after a pass that reran only what the changes
-    could affect: it is current, and each result it kept has `kept: {why, commit}` and stays not fresh. Its test
-    evidence has the same `kept`, and `at` is when that test ran.
-  - Test evidence's `fresh` follows its own scenario.
+    could affect: it is current, and each result it kept has `kept: {why, commit}`, sent only while it is `older` or
+    stale. Its test evidence has the same `kept`, and `at` is when that test ran.
+  - A failing scenario the person accepted (a Drop or Note on its test finding, `kept_failures`) has `accepted:
+    drop|note`; it is left out of Run the failed N and the added-failed stop.
+  - Test evidence's `fresh`, `older` and `accepted` follow its own scenario. A check of the code (`codex`) and a
+    contract are fresh by their walkthrough part's `walkthrough.parts[section]` (the files the part names, else any
+    app code), falling back to the walkthrough's own freshness.
+  - `walkthrough.code` is `{ref: "path#<hash>"|"path#gone"}`, the code block at each decision's code reference
+    (found where it moved), for read marks; cached with the files changed in the task's `.rests-on.json`.
 - **Media.** GET /api/record/media?repo=&card=&path= serves a finished card's media from the store (404 if
   missing). The card summary carries `media: [paths]`.
   A test video's poster frame (`<ID>.jpg` beside `<ID>.mp4`, which bin/flow writes) is kept and listed too,
@@ -299,6 +324,101 @@ to accept an intended change across cards, which settles the conflict.
   - A conflict shows as the same `decision_conflict` needs-you item.
   - Such a decision now carries `check`, `conflicts` and `conflict_details` like a recorded one. They are kept
     in record.json `checks` with a fingerprint of the decision, so the same decision isn't checked twice.
+
+## A newer decision settles a conflict
+
+- The conflict check's input has `card_conflicts`: `[{decision, with, why}]`, the card's conflicts still standing.
+- Its verdict may name `replaces`: `[{id, why}]`, decisions of this card the new one answers again (only ids from
+  `card_decisions`). They are kept as `replaces: [ids]` on a recorded decision, or in `checks` with the rest.
+- Newest wins beyond one subject (`answered_again`): a decision supersedes each one in its `replaces`, and a recorded
+  decision supersedes an earlier decision asked in the same words (case, apostrophes, spaces and punctuation aside,
+  at least 8 characters: tier b of design.md "Answered once", lib/flowcarry.py's `decision` kind). Never a
+  later decision, nor one already superseded. The earlier one gets `superseded_by` and status `superseded`; the newer
+  one gets `supersedes` when it had none.
+- A conflict whose side is superseded no longer stands, so its `decision_conflict` stop goes. The current decision
+  that took that side's place carries `settled: [{decision: the one it replaced, with: the other side}]`
+  (`settled_conflicts`), for the line the app shows on it.
+- The stop names a deviation by its summary, not its answer "deviated".
+
+## Conflicts said once, settled without a new decision (2026-12-18)
+
+- `summary.conflicts` counts **conflicts**, not decisions: the same pair named from both sides, or one contradiction
+  reported against several decisions sharing a side, is one (lib/flowrecord.py `conflict_groups`). The
+  `decision_conflict` stop has one item per conflict, the others it folds in its `also`.
+- A conflict both of a card's decisions name stays in the newer decision's `conflicts` only.
+- record.json keeps `conflicts_kept`: `[{pair: [id, id] (sorted), keys: {id: decision_key then}, how: both|wins,
+  winner: id|null, at, said?}]`, the conflicts the person settled without a new decision.
+- POST /api/decisions takes `{settle_conflict: {decision, with, how: both|wins, winner?, said?}}` (`flow record
+  --add-decision`, lib/flowrecord.py `settle_conflict`). It answers the entry kept, and emits `conflict_settled`
+  `{pair, how, winner}`. `wins` only between two of the card's own decisions; the loser is then superseded by the
+  winner.
+- Each decision a kept conflict touches carries `kept_conflicts: [{with, how, winner, at}]` (`kept_conflicts`), and
+  that conflict leaves its `conflicts`, while both decisions still say what they said then (their `decision_key`). Once
+  either changed, the conflict stands again.
+
+## Questions and proposals answered already (2026-12-18)
+
+- A plan question in `plan.open_decisions` the card already answered another way (a recorded decision, a risk or
+  point answered, a finding decided) has `answer` and `answered_by: {id, kind, question, answer, at}` (bin/flow
+  `questions_answered`, tier b); it is not in `plan.unanswered`, no stop asks it and no count holds it. One only alike
+  (tier c) stays open with `earlier` of the same shape, kept in one click.
+- A chat's proposal (POST /api/tasks/<id>/record/draft) alike an answer that adds something carries `decided: {id,
+  answer, question, kind}` (lib/flowcarry.py `draft_standing`): shown with "You decided this already". One that
+  restates an answer, or that the person said Not now to, is not proposed at all.
+
+## The card's open list (`open`, 2026-12-18)
+
+`flow status --json` (a build card) carries `open`, what needs the person now, as one list (bin/flow `open_items`,
+design.md "One list of what needs you"):
+
+```
+open: {items: [{kind, key, title, tab, source, needs, blocks, severity?, verified?, id?, choice?, earlier?, point?,
+                scenarios?, decision?}],
+       counts: {tabs: {decisions, evidence}, needs, look, kinds: {<kind>: {needs, look}},
+                blocks: {approve, finish, pr}},
+       early: [finding keys], skipped: bool, choices_listed: bool}
+```
+
+- `kind`: `finding` (key: its finding key; `source` its found_in: current, stale, own_review, deferred, merge,
+  test), `fix` (a fix decided and not made: key the finding's, else the point's id; source discuss, change or walk),
+  `question` (key `plan:Q2`), `plan_finding` (key `plan-review:PLAN-2`), `choice` (a walkthrough risk or point still
+  to answer: key its card id, `choice` risk|raise, `earlier` when an answer in other words is offered), `conflict`
+  (key: its pair, `decision|with`; `decision` the stop item's key), `step` (the tests waiting on the person's step
+  for one blocker, lib/flowcarry.py step_groups: key and `id` its first scenario id, `scenarios` all of them when
+  more than one).
+- `tab`: where it is answered: `decisions`, or `evidence` for a step.
+- `needs`: it waits on the person's answer there, so the tab counts it. A finding that holds nothing (medium or low,
+  or `verified: unchecked`) is to look at (`needs: false`, counted in `look`); a fix is Flow's to make.
+- `blocks`: the gates it holds. A serious finding (high, confirmed or observed) and a fix hold `finish` and `pr`; an
+  open question and a plan review finding to answer hold `approve` until the plan is approved.
+- Never in it: a finding decided, carried, folded under another (its repeats, a failing test under the finding it
+  shows), a candidate not checked yet, a failure accepted, a question answered another way, a choice answered or
+  placed under a finding or a risk. While the reviews still run the findings are only in `early`.
+- `skipped`: the person chose Open the PR now; nothing blocks or needs them then.
+- `choices_listed`: false when the walkthrough's choices could not be listed (a page from before their keys): the
+  app then counts those itself.
+- The `high_findings`, `fixes_pending`, `open_decisions`, `plan_revise` (`items`, `needed`) and `test_needs_you`
+  stops list exactly these items; `flow approve`, `flow finish` and `flow pr` refuse naming them; a chat's count line
+  says the same findings.
+- An observation (`flow record --add-evidence`) keeps `since`, the tree of the code it was seen on: it goes out of
+  date only when app code changed since (the `test` kind's rests_on), as a test's result does.
+
+## The walkthrough's choices against the earlier answers (`choices`)
+
+- The card's record carries `choices` when the engine can list the walkthrough's choices (each risk to decide from
+  the Risks part's block, each point worth raising): `{cards: {<card id>: standing}, orphans: [answer]}`
+  (lib/flowrecord.py `choice_standing`, lib/flowcarry.py, design.md "Answered once").
+- A card id is the app's (`risk:RK2`, else `risk:<n>`; `raise:<n>`). Its standing is one of
+  `{carried: answer, by: key|words}` (answered: tier a or b), `{earlier: answer}` (tier c: offered, still open),
+  `{isNew: true}` (asked after the person first answered the page's choices), or `{}` (open). A point worth raising
+  with a durable key has the card id `raise:RP1`.
+- A standing may also carry `under` (2026-12-18, bin/flow `fold_choices`): `{finding: <key>}` when the choice restates
+  an open finding, `{choice: <card id>}` when a point worth raising restates a risk. The card is then not asked or
+  counted on its own; the finding (its `choices`) or the risk says it once.
+- An answer is `{id, kind: risk|raise, title (its words then, without "Risk: "), chosen, subject, at}`. `orphans` are
+  the current answers no card took, oldest first.
+- Absent for a page whose risks are a table with no keys, and from an older engine: the app matches those itself
+  (shared/behaviour.ts `matchChoices`), and also when `cards` does not name every card it shows.
 
 ## What changed lately (GET /api/record/recent)
 
@@ -371,8 +491,12 @@ These changes come from reading a real card's record end to end.
   - `why_not: text|null` and `why_not_refs: [evidence ids]`. Every behaviour that is not proven (and not dropped)
     says why, in the user's words and with no ids. It is built from its evidence (its facets' too):
     - first, what holds: the first test that holds, by name, "(and N more)";
-    - then each piece that fails, couldn't be tested (with the test report's reason), wasn't confirmed, or "is out
-      of date since the code changed";
+    - then each piece that fails, couldn't be tested (with the test report's reason), or wasn't confirmed, each
+      sentence once;
+    - then, in one sentence, what ran on code that changed since (`older_code`): the one piece by name ("The test
+      “Too-long name” ran on older code."), else how many, each counted once ("6 tests ran on older code.", or
+      "checks" when they are not all tests). An older engine said "<piece> is out of date: the code changed after it
+      ran." once per piece; the app reads that as the one sentence too (record.ts `olderCode`);
     - a finding adds "a review finding says this can break";
     - nothing at all reads "No test or check shows it yet".
 

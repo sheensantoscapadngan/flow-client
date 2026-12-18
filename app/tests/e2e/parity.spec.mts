@@ -81,9 +81,12 @@ test('Check the merge: the Next panel has the button, ⌘K has it too, and what 
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('stop-run')).toHaveCount(0, { timeout: 10_000 })
   await page.getByTestId('tab-decisions').click()
-  const finding = page.locator('[data-testid="finding"][data-key="merge:MRG-1@5b1e07"]')
+  const finding = page.locator('[data-testid="finding"][data-key="merge:MRG@5b1e07"]')
   await expect(finding).toContainText('The CSV export lists the columns main renamed under their old names')
   await expect(finding.getByTestId('finding-source')).toHaveText('Merge check')
+  // Its confirmation did not get to it: it says so, quietly, and needs nobody for it.
+  await expect(finding.getByTestId('not-checked')).toHaveText('Not checked against the code')
+  await expect(finding.getByText('Needs you')).toHaveCount(0)
   await finding.scrollIntoViewIfNeeded()
   await shot('merge-finding')
   // Checked: nothing more to check, so the button is gone from ⌘K too.

@@ -52,26 +52,36 @@ function buildRunning(s: Pick<TaskStatus, 'running' | 'working'>): boolean {
 }
 
 export interface BuildFindings {
-  /** The open findings the confirmation checked against the code (and those it never checks: a merge check's). */
+  /** The open findings the confirmation checked against the code, and a merge check's its confirmation did not get to
+   * (`verified: unchecked`: listed with the "Not checked against the code" mark, holding nothing up). */
   open: Finding[]
   /** Candidates waiting for the check: listed nowhere, counted nowhere. */
   unchecked: number
   /** The one muted line in their place, or null. */
   line: string | null
+  /** The reviews or the fix rounds still run (bin/flow findings_early): the rows shown are early, need nobody yet and
+   * count nowhere. */
+  early: boolean
+  /** Found again under a new key and settled by an earlier decision, the code there unchanged: listed apart. */
+  carried: NonNullable<NonNullable<TaskStatus['findings']>['carried']>
 }
 
 export const REVIEWING_LINE = 'Reviewing. Findings show here once Flow has checked them against the code.'
 export const UNCHECKED_LINE = "Some of what the reviews found isn't checked against the code yet. It shows here once Flow checks it."
+export const EARLY_LINE = 'The reviews are still running. You can decide what shows here now, but none of it needs you until they finish.'
 
 /** A build's findings as its Decisions tab lists them: a review's raw candidates, several naming the same
- * problem and some wrong, are not shown or counted until confirm-findings has checked them and folded the repeats. */
+ * problem and some wrong, are not shown or counted until confirm-findings has checked them and folded the repeats.
+ * While the reviews or the fix rounds still run, what was checked shows, early. */
 export function buildFindings(s: Pick<TaskStatus, 'running' | 'working' | 'findings' | 'stages'>): BuildFindings {
   const all = s.findings?.open ?? []
   const open = all.filter((f) => f.confirmation_verdict !== 'unconfirmed')
   const unchecked = all.length - open.length
   const running = buildRunning(s)
+  const early = Boolean(s.findings?.early) && running
   const reviewing = running && (unchecked > 0 || reviewsRunning(s, workingOf(s, 'run')))
-  return { open, unchecked, line: reviewing ? REVIEWING_LINE : unchecked ? UNCHECKED_LINE : null }
+  const line = early && open.length ? EARLY_LINE : reviewing ? REVIEWING_LINE : unchecked ? UNCHECKED_LINE : null
+  return { open, unchecked, line, early, carried: s.findings?.carried ?? [] }
 }
 
 /** Whether `tab` waits for the run, and how. */

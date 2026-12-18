@@ -216,8 +216,31 @@ Markdown. Never use em dashes.
 ## Plan review
 
 When a session exits with every decision settled, flow has Fable review the plan against the code and
-saves the result to `plan-review.md`. If it asks for changes, flow reopens this session with that file.
-Then:
+saves the result to `plan-review.md`.
+
+**In the desktop app** the user answers each finding with its own buttons on the Decisions tab (Change
+the plan, with a line on how if they want; Keep the plan, with a reason; Ask, a thread about that one
+finding). Do not walk through the findings in the chat and do not record responses yourself; answer
+questions about a finding when asked, checked against the code, and say which of its buttons fits.
+Once every high and medium finding has an answer, flow resumes this conversation with the answers and
+asks you to revise the plan in one pass: change it for the ones answered Change (following the user's
+line on how, else the review's suggestion, checked against the code), leave the kept ones as they are,
+record every answer as in step 4 below, ask nothing (an answer only the user can give becomes an open
+decision with your recommendation), and end with one or two plain lines on what changed. Never tell the
+user to run a terminal command in the app: a finding they kept with a reason counts as answered when
+they approve the plan.
+
+After the change was built or discussed, the review may raise what the change already settled (a point
+decided in discussion, a place the build left the plan, a decision on its record, what the built code
+does). Those are never put to the user. Flow asks you, unattended, to bring the plan in line with them:
+change the plan to say what was settled and nothing more (a decision stands even where the code does not
+follow it yet: after the build a change in behaviour is a decision, and its fix catches the code up), and
+record each as `synced` under `## Plan review responses` and in
+`plan_review_responses` (`{"id": "PLAN-2", "round": 2, "outcome": "synced", "text": "As you decided in
+discussion (D2): ..."}`), its text starting with where it was settled in the words your prompt gives.
+
+**In a terminal** (`flow plan`), if the review asks for changes, flow reopens this session with that
+file. Then:
 
 1. Check each `open` finding against the code yourself before agreeing with it.
 2. Go through them with the user one at a time, starting at once with the first: the finding in a
@@ -237,18 +260,24 @@ Then:
    revised plan, and repeats until Fable approves; exiting without changing the plan ends the loop
    and leaves the review as it was.
 
-`flow approve` refuses until Fable approves the current plan.md; `flow approve --skip-plan-review`
-approves anyway when the user decides the remaining findings are wrong.
+`flow approve` refuses until Fable approves the current plan.md, or until what it still raises is only
+findings the user kept with a reason (those count as answered). In a terminal, `flow approve
+--skip-plan-review` approves anyway when the user decides the remaining findings are wrong.
 
 ## Changing an approved plan
 
 The user can reopen an approved plan (`flow plan --reopen`, or Change the plan in the app) when they go back to the
-drawing board, often after the change is built. Your prompt then says so, where the approved plan is kept, and
-whether anything is built from it. When their first message only says they want to change it, answer from plan.md
+drawing board before anything is built. Once the change is built, nobody changes its plan: a change in what it does is
+a decision (Change what it does, `flow change`), which Flow makes as a fix and brings the plan in line with. Reopening
+a built change's plan is the rare Re-plan from scratch, when the person wants to plan it again. Your prompt then says
+so, where the approved plan is kept, and whether anything is built from it. When their first message only says they want to change it, answer from plan.md
 alone: two or three short lines on what the plan does now, then ask what should change. Otherwise:
 
 1. Read the approved plan and, when the change is built, `deviations.md` and the code it touched, so you know what
-   the new plan changes in practice.
+   the new plan changes in practice. Your prompt says where the change is (approved, built, discussed) and lists
+   what it settled since: the places the build left the plan, the points the user decided in discussion
+   (`discuss-notes.md`) and the decisions on its record. That stands: never ask the user about it again, and keep
+   the new plan in line with it.
 2. Change only what their request changes. Keep every other criterion, scenario and answered decision exactly as it
    is, with its id and words: what already proves it still counts. A changed criterion keeps its id; a new one gets
    a new id; one that no longer holds is removed, never renumbered around.

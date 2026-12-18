@@ -207,9 +207,13 @@ test('How it’s built › What it touches leads where the repositories meet wit
   await expect(touches).toBeVisible()
   await unfold(touches.getByTestId('underneath-fold'))
   const across = touches.getByTestId('touches-seams').getByTestId('cross-repo-contracts')
-  await expect(across).toContainText('3 places they meet, 1 that disagrees')
+  // A decided disagreement is listed and not counted; the review's own word is marked once, for the list.
+  await expect(across).toContainText('4 places they meet, 1 that disagrees')
+  await expect(across.getByTestId('not-checked')).toHaveText('Not checked against the code')
   const rows = across.getByTestId('cross-repo-contract')
-  await expect(rows).toHaveCount(3)
+  await expect(rows).toHaveCount(4)
+  await expect(rows.nth(3).getByTestId('seam-decided')).toHaveText('You dropped it.')
+  await expect(rows.nth(3)).not.toContainText('XR-2')
   // A sentence first, the repositories as plain chips, and no file until "Show where".
   await expect(rows.first().getByTestId('seam-what')).toHaveText("The dashboard's Export button and the app agree on what an export request carries")
   await expect(rows.first().getByTestId('repo-tag')).toHaveText(['dashboard', 'app'])

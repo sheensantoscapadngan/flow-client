@@ -10,7 +10,8 @@ FAKE_ADDRESS_PARTIAL=1 decides only the first thread in an address session (=che
 review-fix agent reject every finding without changing code, FAKE_AUTOFIX=bad leaves one finding undecided, and
 FAKE_AUTOFIX=applyall applies every finding (by default it defers the first). FAKE_AUTOFIX_DOC=1 makes round 1 also add
 docs/guide.md. FAKE_DELTA=new makes reviews of a fix round's fixes raise a new finding per round (up to round
-FAKE_DELTA_UNTIL) and repeat the deferred BUG-1 in other words.
+FAKE_DELTA_UNTIL) and repeat the deferred BUG-1 in other words. FAKE_REVIEW_FINDINGS gives the reviews' findings as
+JSON, by skill (given_findings); FAKE_AUTOFIX_DEFER names the findings the review-fix agent defers (comma-separated ids).
 FAKE_TRIAGE_RAISE raises the first findings at given calc.js lines, FAKE_PR_HEAD makes the PR's head another commit, and
 FAKE_REVIEW_FAIL makes GitHub reject a posted review. FAKE_ADDRESS_EDIT=1 makes an address session's fixes edit
 calc.js (FAKE_ADDRESS_EDIT=first only in the first session that sees it, tracked in the counter dir).
@@ -25,13 +26,23 @@ FAKE_MERGE_FINDINGS=0 makes the merge check find nothing (by default it raises M
 FAKE_PLAN_REVIEW=revise_once makes the plan review ask for changes on its first round only (=revise: every round); by
 default it approves. FAKE_PLAN_NOEDIT=1 makes a planning session reopened for the review leave plan.md as it was.
 FAKE_PLAN_CHANGE=<words> makes a planning turn change the plan's first criterion to those words (changing the plan).
+FAKE_FIX_PLAN_ONLY=1 makes a discussion turn make the fixes decided in the app in plan.md (a release note), not code.
+A change decided after the build (a point with `change_of`) is made in calc.js and in plan.md's first criterion, citing
+the decision. FAKE_DIRECTION=<words> makes the conflict check say a change decided after the build whose words contain
+them changes what the change is for.
 `chrome` stands in for the agent browser's headless Chrome. Screenshots are real PNGs; FAKE_REAL_MEDIA=1 makes the test
 video a real two-second webm (tests/fixtures/stand-in-video.webm). FAKE_TURN_FAIL fails a session turn; FAKE_THREAD_EDIT=1
 makes a finding thread's turn edit calc.js, and FAKE_THREAD_REPLY adds its words to a thread turn's reply.FAKE_TURN_TOOLS=1 (or a turn-tools file in the counter dir) makes a turn think
 and use tools; FAKE_TURN_SLEEP (or a turn-sleep file) keeps a turn running that long (SIGINT ends it); a turn with images records its stream-json input in stream-input.jsonl.
+FAKE_TURN_BROWSER=1 makes a turn drive the chat's browser (one Playwright MCP tool call), as a reply Flow carries on with
+the browser always does; FAKE_TURN_SAYS adds its words to a turn's reply (not to such a carried-on reply, unless
+FAKE_TURN_SAYS_AGAIN), and each turn notes how many findings checks had started by then (turn-confirms). FAKE_CONFIRM_UNTIL=<file>
+holds the findings check until that file exists.
 FAKE_TEST_SAYS=1 makes the test pass say each result in its own output ("T1 passed."), as a tester that skips the
 progress file does.
 FAKE_DOC_ITEMS=1 makes the walkthrough's Worth raising list points and its revised chapter carry Disputed notes.
+FAKE_RISKS names a JSON file {md, block}: the walkthrough's Risks part is that table and JSON block, and its prompt is
+kept in the counter dir (doc-risk-prompt).
 FAKE_UNDERNEATH=1 makes the walkthrough's What changed underneath list a column, a migration, a backfill, a route and a
 config variable instead of nothing.
 `gemini`, and `codex exec --json` (any step a person put on Codex, not one of its reviews), do the work through the
@@ -99,9 +110,12 @@ if kind == "codex" and args[:2] == ["login", "status"]:
     print("Logged in using ChatGPT")
     sys.exit(0)
 if kind == "claude" and "claude-warn" in AUTH:
-    sys.stderr.write("Warning: this sign-in ends between 2026-12-14 and 2026-12-17 (in 1 day at the earliest). Renewing it "
+    # Dates a day and four days from now, so the warning is never already past (the test reads the same days).
+    import time as _t
+    _d = lambda n: _t.strftime("%Y-%m-%d", _t.gmtime(_t.time() + n * 86400))
+    sys.stderr.write("Warning: this sign-in ends between %s and %s (in 1 day at the earliest). Renewing it "
                      "does not move those dates. Run claude auth login before then, or use claude setup-token for "
-                     "unattended jobs.\n")
+                     "unattended jobs.\n" % (_d(1), _d(4)))
 if kind == "claude" and "claude-ended" in AUTH:
     print("Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to "
           "sign in again.")
@@ -368,7 +382,8 @@ def fake_flow_stack():
         open(revived, "w").write(" ".join(args))
     elif args[:1] == ["ls"]:
         print("SLOT  URL                          STATUS     WORKTREE")
-        print("1     http://slot1.localhost:8201  %s    %s" % ("stopped" if no_image else "running", "/elsewhere" if busy else top))
+        stopped = no_image or os.environ.get("FAKE_SLOT_MISSING") == "1"
+        print("1     http://slot1.localhost:8201  %s    %s" % ("stopped" if stopped else "running", "/elsewhere" if busy else top))
     elif args[:1] == ["up"] and no_image:
         if "--build" not in args:
             print("flow stack: image app-backend:latest not found; run: flow stack up --build", file=sys.stderr)
@@ -377,10 +392,22 @@ def fake_flow_stack():
     elif args[:1] == ["up"] and busy:
         print("every slot is in use", file=sys.stderr)
         sys.exit(1)
+    elif args[:1] == ["up"] and os.environ.get("FAKE_SLOT_MISSING") == "1":
+        # The backend stops on a package the branch adds, even after flow stack built its image again.
+        print("flow stack: slot 1: backend stopped on a missing dependency (Error: Cannot find module "
+              "'@acme/widgets'); building its image from this worktree and starting it again, keeping the data\n"
+              "flow stack: slot 1 started, but the app is not ready: /api/health answers 502, not 200.\n"
+              "Read why with `flow stack logs backend`.\n"
+              "backend is missing @acme/widgets, even after its image was built again from this worktree. Its log "
+              "says: Error: Cannot find module '@acme/widgets'", file=sys.stderr)
+        sys.exit(1)
     elif args[:1] == ["url"]:
         print("http://localhost:8201" if "--api" in args else "http://slot1.localhost:8201")
     elif args[:1] == ["restart"]:
         open(os.path.join(C, "stack-restarts"), "a").write(" ".join(args[1:]) + "\n")
+    elif args[:1] == ["logs"]:
+        # What a service that stopped on a missing package printed (Fix it with Flow's opening quotes it).
+        print("backend-1  | Error: Cannot find module '@acme/widgets'\nbackend-1  | exited with code 1")
 
 
 def fake_curl():
@@ -531,9 +558,10 @@ def fake_turn():
         kind = ("chat" if opening.startswith("Another chat on this change")
                 else "repochat" if opening.startswith(("Repository chat:", "Chat: the user opened a chat"))
                 else "plan" if "plan-task/SKILL.md" in prompt
-                else "thread" if "Finding thread" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt or "Step thread" in prompt
+                else "thread" if "Finding thread" in prompt or "Walkthrough thread" in prompt or "Record thread" in prompt or "Passage thread" in prompt or "Review thread" in prompt or "Step thread" in prompt or "Plan review thread" in prompt
                 else "discuss" if "discuss-change/SKILL.md" in prompt or opening.startswith("The review's main chat")
                 else "stack" if "stack-init/SKILL.md" in prompt
+                else "cardfix" if "Fix it with Flow: the card" in prompt
                 else "other")
         sessions[sid] = {"kind": kind, "task": os.environ.get("FLOW_TASK_DIR"),
                          "notes": after("- Notes file (create or update it):"),
@@ -549,6 +577,10 @@ def fake_turn():
     kind, task = info["kind"], info["task"]
     n = bump("%s-turn" % kind)
     open(os.path.join(C, "%s-turn-prompts" % kind), "a").write(json.dumps({"resume": "--resume" in args, "prompt": prompt}) + "\n")
+    # How many checks of the findings had started by the time this turn's agent did (bin/flow turn_findings).
+    started = os.path.join(C, "confirm-findings")
+    open(os.path.join(C, "turn-confirms"), "a").write("%s\n" % (open(started).read().strip() if os.path.exists(started)
+                                                                 else "0"))
     if os.environ.get("FAKE_TURN_FAIL"):
         print("API error", file=sys.stderr)
         sys.exit(1)
@@ -597,6 +629,20 @@ def fake_turn():
             progress("It runs", "--ready")
         else:
             progress("Where is the env file?", "--ask")
+    if kind == "cardfix":
+        # Fix it with Flow on a card (bin/flow CardRepair): where it runs and what the guard holds it to. The first turn
+        # changes the stack profile in the private folder (what Undo puts back) and says the stop is fixed.
+        open(os.path.join(C, "cardfix-turn-env"), "w").write(json.dumps(dict(
+            {k: os.environ.get(k) for k in ("FLOW_WORKTREE", "FLOW_TASK_DIR", "FLOW_LINKED_WORKTREES", "FLOW_REPAIR_SLOT",
+                                            "FLOW_SLOT_PROJECT")}, cwd=os.getcwd())))
+        fixed_at = re.search(r"to (\S+/fixed\.json):", prompt)
+        if fixed_at:
+            profile = os.path.join(os.environ["FLOW_WORKTREE"], "repos", "repo", "stack", "stack.json")
+            data = json.load(open(profile))
+            data["rebuilt_by_repair"] = True
+            json.dump(data, open(profile, "w"))
+            json.dump({"summary": "Rebuilt the app's image, data kept."}, open(fixed_at.group(1), "w"))
+            reply += " Rebuilt the app; it starts now."
     if kind == "thread" and os.environ.get("FAKE_THREAD_EDIT"):
         open("calc.js", "a").write("thread edit\n")
     if kind == "thread" and os.environ.get("FAKE_THREAD_REPLY"):
@@ -645,15 +691,30 @@ def fake_turn():
                            "file": "calc.js", "line": 2, "note": "from a chat", "summary": "chat edit in calc.js"})
             open(notes, "w").write("# Discussion\n\n```json\n%s\n```\n" % json.dumps({"discuss": "notes",
                                                                                      "points": points}))
+    if kind == "chat" and os.environ.get("FAKE_FIX_PLAN_ONLY") and info.get("notes") and os.path.exists(info["notes"]):
+        # A chat that may edit makes the fixes decided in the app, each a paragraph in the plan's release note.
+        notes = info["notes"]
+        points = json.loads(re.findall(r"```json\n(.*?)\n```", open(notes).read(), re.S)[-1])["points"]
+        for point in points:
+            if point.get("decision") == "change" and point.get("status") == "pending":
+                open(os.path.join(task, "plan.md"), "a").write("made %s\n" % point.get("id"))
+                point.update({"status": "applied", "summary": "made in plan.md"})
+        open(notes, "w").write("# Discussion\n\n```json\n%s\n```\n" % json.dumps({"discuss": "notes", "points": points}))
     if kind == "plan":
         # FAKE_PLAN_CHANGE: the conversation changes the plan's first criterion to these words (a replan).
         criteria = [dict(PLAN_CRITERIA[0], text=os.environ["FAKE_PLAN_CHANGE"])] + PLAN_CRITERIA[1:] \
             if os.environ.get("FAKE_PLAN_CHANGE") else PLAN_CRITERIA
-        write(os.path.join(task, "plan.md"), "Plan", {
+        # Earlier rounds' answers to the plan review stay in the plan, as the revise prompt asks.
+        try:
+            had = json.loads(re.findall(r"```json\n(.*?)\n```", open(os.path.join(task, "plan.md")).read(),
+                                        re.S)[-1]).get("plan_review_responses")
+        except (OSError, IndexError, ValueError, AttributeError):
+            had = None
+        write(os.path.join(task, "plan.md"), "Plan", dict({
             "plan": "plan", "acceptance_criteria": criteria,
             "open_decisions": [{"id": "Q1", "question": "Round?", "recommended": "round half up", "kind": "behaviour",
                                                 "answer": info.get("answer") or os.environ.get("FAKE_PLAN_ANSWER")}],
-            "test_scenarios": PLAN_SCENARIOS})
+            "test_scenarios": PLAN_SCENARIOS}, **({"plan_review_responses": had} if had else {})))
         plan_sections(os.path.join(task, "plan.md"))
         if "plan-review.md" in prompt and not os.environ.get("FAKE_PLAN_NOEDIT"):
             with open(os.path.join(task, "plan.md"), "a") as f:
@@ -664,8 +725,27 @@ def fake_turn():
         points = json.loads(re.findall(r"```json\n(.*?)\n```", open(notes).read(), re.S)[-1])["points"] \
             if os.path.exists(notes) else []
         for point in points:
-            if point.get("decision") == "change" and point.get("status") == "pending":
+            if point.get("decision") == "change" and point.get("status") == "pending" and point.get("change_of"):
+                # A change decided after the build: the code follows it, and plan.md's first criterion is brought in
+                # line, citing the decision, as discuss-change's "A change decided after the build" asks.
                 open("calc.js", "a").write("made %s\n" % point.get("id"))
+                plan_path = os.path.join(task, "plan.md")
+                text = open(plan_path).read()
+                data = json.loads(re.findall(r"```json\n(.*?)\n```", text, re.S)[-1])
+                first = data["acceptance_criteria"][0]
+                if "(decision %s)" % point["change_of"] not in first["text"]:
+                    first["text"] = "%s %s (decision %s)" % (first["text"], point.get("summary") or "",
+                                                              point["change_of"])
+                blocks = list(re.finditer(r"```json\n(.*?)\n```", text, re.S))
+                last = blocks[-1]
+                open(plan_path, "w").write(text[:last.start()] + "```json\n%s\n```" % json.dumps(data)
+                                           + text[last.end():])
+                point.update({"status": "applied", "summary": "made in calc.js; plan.md A1 cites %s"
+                              % point["change_of"]})
+            elif point.get("decision") == "change" and point.get("status") == "pending":
+                # FAKE_FIX_PLAN_ONLY: the fix is a paragraph in the plan's release note, and no code changes.
+                open(os.path.join(task, "plan.md") if os.environ.get("FAKE_FIX_PLAN_ONLY") else "calc.js", "a").write(
+                    "made %s\n" % point.get("id"))
                 point.update({"status": "applied", "summary": "made in calc.js"})
         if "make the decided changes" in prompt.lower() or not points:
             open("calc.js", "a").write("discussed change %d\n" % n)
@@ -676,6 +756,16 @@ def fake_turn():
     if os.environ.get("FAKE_TURN_TOOLS") or os.path.exists(os.path.join(C, "turn-tools")):
         for line in TOOL_EVENTS:
             print(json.dumps(dict(line, session_id=sid)))
+    # A reply Flow carries on with the browser (bin/flow run_turn browser_later) drives it, and says the ask again only
+    # with FAKE_TURN_SAYS_AGAIN.
+    carried = prompt.startswith("You have the browser now")
+    if os.environ.get("FAKE_TURN_BROWSER") or carried:
+        # The turn drives the chat's browser (the Playwright MCP's tool, as Claude names it).
+        print(json.dumps({"type": "assistant", "session_id": sid, "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_b1", "name": "mcp__browser__browser_navigate",
+             "input": {"url": "http://localhost:8201/orders/42"}}]}}))
+    reply += ("\n\n" + os.environ["FAKE_TURN_SAYS"]) if os.environ.get("FAKE_TURN_SAYS") and (
+        not carried or os.environ.get("FAKE_TURN_SAYS_AGAIN")) else ""
     print(json.dumps({"type": "stream_event", "session_id": sid, "event": {"type": "content_block_delta",
                       "delta": {"type": "text_delta", "text": reply[:10]}}}))
     print(json.dumps({"type": "assistant", "session_id": sid, "message": {"role": "assistant", "content": [
@@ -726,6 +816,10 @@ def fake_draft():
     proposals = []
     if want == "decision":
         proposals = [decision]
+    elif want == "reworded":
+        # The same decision in other words, and one that adds to it (answered_once_test).
+        proposals = [dict(decision, chosen="Links expire %s days after they are sent" % (days.group(1) if days else 7)),
+                     dict(decision, chosen="Links expire after 7 days, and admins can renew a link once")]
     elif want == "supersede":
         quote = given.get("hint") or last["person"]
         proposals = [dict(decision, supersedes=given["decisions"][-1]["id"] if given["decisions"] else None,
@@ -916,8 +1010,15 @@ def fake_claude():
         # The record's cheap passes (tests/record_test.py answers them with its own stand-in): nothing conflicts or
         # links here.
         bump("record-pass")
-        print("```json\n%s\n```" % json.dumps({"links": []} if "link-behaviours" in prompt
-                                                else {"verdict": "clear", "conflicts": []}))
+        verdict = {"verdict": "clear", "conflicts": []}
+        # FAKE_DIRECTION: a change decided after the build changes what the change is for (check-decision's "A change
+        # of direction"), when its words contain this.
+        given = re.search(r"What to compare it with: (\S+?)\. ", prompt)
+        if os.environ.get("FAKE_DIRECTION") and given and "link-behaviours" not in prompt:
+            d = json.load(open(given.group(1))).get("decision") or {}
+            if d.get("after_build") and os.environ["FAKE_DIRECTION"].lower() in (d.get("chosen") or "").lower():
+                verdict["direction"] = "This change averages numbers; this makes it a different change."
+        print("```json\n%s\n```" % json.dumps({"links": []} if "link-behaviours" in prompt else verdict))
         return
     if "discuss-change/SKILL.md" in prompt:
         bump("discuss")
@@ -955,6 +1056,9 @@ def fake_claude():
         findings = [{"id": "PLAN-1", "severity": "high", "status": "open" if revise else "resolved",
                      "title": "misses the empty list", "problem": "...", "consequence": "...", "suggestion": "..."}] \
             if mode else []
+        # FAKE_PLAN_FINDINGS: the review's findings as given (JSON), such as ones `answered_by` what the change settled.
+        if os.environ.get("FAKE_PLAN_FINDINGS"):
+            findings = json.loads(os.environ["FAKE_PLAN_FINDINGS"])
         print("# Plan review\n\n```json\n%s\n```" % json.dumps(
             {"review": "plan-review", "round": n, "verdict": "revise" if revise else "approve", "findings": findings}))
         return
@@ -1109,9 +1213,10 @@ def fake_claude():
             open(os.path.join(C, "review-bugs-%s-cwd" % scope), "w").write(os.getcwd())
         time.sleep(sleep)
         out = re.search(r"to (\S+review-bugs(?:@\S+)?\.md)", prompt).group(1)
-        write(out, "Bugs", {"review": "review-bugs", "findings": delta_findings("review-bugs", "BUG") if DELTA else [
+        write(out, "Bugs", {"review": "review-bugs", "findings": given_findings("review-bugs", delta_findings(
+            "review-bugs", "BUG") if DELTA else [
             {"id": "BUG-1", "file": scope + ":client.py" if scope else "calc.js", "line": 2, "severity": "high",
-             "title": "off by one"}]})
+             "title": "off by one"}])})
         return
     if "- Mode: resolve-conflicts" in prompt:
         fake_resolve()
@@ -1233,12 +1338,23 @@ def fake_claude():
                 os.makedirs(os.path.join(after("- Worktree:"), "docs"), exist_ok=True)
                 open(os.path.join(after("- Worktree:"), "docs", "guide.md"), "w").write("Set the limit to 10.\n")
             keep = ids[:-1] if how == "bad" else ids
-            defer = [] if how == "applyall" else keep[:1]
+            # FAKE_AUTOFIX_DEFER: the findings it defers to the person, by id (comma-separated).
+            defer = [i for i in keep if i in os.environ["FAKE_AUTOFIX_DEFER"].split(",")] \
+                if os.environ.get("FAKE_AUTOFIX_DEFER") else [] if how == "applyall" else keep[:1]
             outside = keep[1:2] if how == "oos" else []
             report = {"applied": [{"id": i, "summary": "fixed"} for i in keep if i not in defer + outside],
                       "deferred": [{"id": i, "reason": "scope"} for i in defer],
                       "out_of_scope": [{"id": i, "reason": "predates the change"} for i in outside], "rejected": []}
         write(after("Write autofix-report.md to:"), "Review fixes", dict(report, report="review-fix"))
+        return
+    if "- Mode: open the PR now" in prompt:
+        # Open the PR now's description (skills/raise-pr, "Opening the PR early"), from what exists; FAKE_PR_NOW_FAIL=1
+        # writes nothing, as a writer that failed.
+        bump("pr-now")
+        open(os.path.join(C, "pr-now-last-prompt"), "w").write(prompt)
+        if not os.environ.get("FAKE_PR_NOW_FAIL"):
+            open(after("Write the PR draft to:"), "w").write(
+                "# feat(orders): export orders as CSV\n\n## Context\nAdds a CSV export of the orders list.\n")
         return
     if "Mode: verify" in prompt:
         bump("finish")
@@ -1466,6 +1582,14 @@ def delta_findings(skill, prefix):
     return []
 
 
+def given_findings(skill, default):
+    """FAKE_REVIEW_FINDINGS: a JSON map of a review's findings as given, by skill ("review-bugs-codex" for the second
+    bug review, "delta:<skill>" in a review of a fix round's fixes, "*" for any other review), else `default`."""
+    given = json.loads(os.environ.get("FAKE_REVIEW_FINDINGS") or "{}")
+    key = ("delta:" if DELTA else "") + skill
+    return given[key] if key in given else given["*"] if "*" in given and not DELTA else default
+
+
 def linked_scope():
     """The linked repository a per-repository review run covers, or "" for this worktree's run (or no scope)."""
     m = re.search(r"- Your scope: the linked repository (\S+?):", prompt)
@@ -1483,9 +1607,9 @@ def fake_exec(out):
         if DELTA:
             bump("delta-review-bugs-codex")
             open(os.path.join(C, "delta-review-bugs-codex-prompt"), "w").write(prompt)
-        write(out, "Open review", {"review": "review-bugs-codex", "findings": [] if DELTA else [
+        write(out, "Open review", {"review": "review-bugs-codex", "findings": given_findings("review-bugs-codex", [] if DELTA else [
             {"id": "CDX-1", "file": scope + ":client.py" if scope else "calc.js", "line": 2, "severity": "medium",
-             "title": "an empty input is treated as a final answer"}]})
+             "title": "an empty input is treated as a final answer"}])})
         return
     if "a review lane the person added" in prompt:
         # A lane of the person's own (bin/flow bugs_prompt lane=): one finding, with the prefix it was given.
@@ -1512,6 +1636,11 @@ def fake_exec(out):
         open(os.path.join(C, "confirm-findings-last-prompt"), "w").write(prompt)
         if os.environ.get("FAKE_CONFIRM_FAIL"):
             sys.exit(1)
+        if os.environ.get("FAKE_CONFIRM_UNTIL"):
+            # A check still running: held until the test says so (the file exists), FAKE_SLOW_SECS at most.
+            deadline = time.time() + float(os.environ.get("FAKE_SLOW_SECS", "60"))
+            while not os.path.exists(os.environ["FAKE_CONFIRM_UNTIL"]) and time.time() < deadline:
+                time.sleep(0.1)
         source = after("Check every candidate in")
         candidates = json.load(open(source))
         verdicts = json.loads(os.environ.get("FAKE_CONFIRM_VERDICTS", "{}"))
@@ -1526,6 +1655,12 @@ def fake_exec(out):
             if fixes and c["verdict"] == "valid" and not os.environ.get("FAKE_CONFIRM_NO_RAISE"):
                 c["raise_on_fix"] = "breaks_working: the fix changed what calc.js:2 returns"
             c.update(json.loads(os.environ.get("FAKE_CONFIRM_FOLD", "{}")).get(c["id"], {}))
+        # A plan review finding given with the earlier finding an answer was offered from: the same one, unless
+        # FAKE_CONFIRM_SAME says otherwise for its id (false: another finding; null: the pass says nothing).
+        same = json.loads(os.environ.get("FAKE_CONFIRM_SAME", "{}"))
+        for c, f in zip(checks, candidates):
+            if isinstance(f.get("earlier"), dict) and same.get(f["id"], True) is not None:
+                c["same_as_earlier"] = same.get(f["id"], True)
         if os.environ.get("FAKE_CONFIRM_MISSING") and "-retry" not in source:
             checks = checks[:-1]
         write(out, "Finding confirmation", {"confirmation": "findings", "checks": checks})
@@ -1648,6 +1783,12 @@ def fake_exec(out):
             if part == "raise" and os.environ.get("FAKE_DOC_ITEMS"):
                 open(out, "w").write("<part>\n%s</part>\n" % DOC_RAISE)
                 return
+            if part == "risk" and os.environ.get("FAKE_RISKS"):
+                # A test's Risks part: the table and the block in the file FAKE_RISKS names; the prompt is kept.
+                open(os.path.join(C, "doc-risk-prompt"), "w").write(prompt)
+                given = json.load(open(os.environ["FAKE_RISKS"]))
+                open(out, "w").write("<part>\n%s\n```json\n%s\n```\n</part>\n" % (given["md"], json.dumps(given["block"])))
+                return
             open(out, "w").write("<part>\n### About %s\n\nThe %s section.\n%s</part>\n" % (
                 part, part, "\n```json\n%s\n```\n" % json.dumps(block) if block else ""))
         else:
@@ -1692,7 +1833,9 @@ def fake_exec(out):
             data["findings"] = []
     if DELTA:
         data["findings"] = delta_findings(skill, prefix)
-    manifest = json.loads(re.findall(r"```json\n(.*?)\n```", open(os.path.join(task, "manifest.md")).read(), re.S)[-1])
+    if skill != "simplicity-gate":
+        data["findings"] = given_findings(skill, data["findings"])
+    manifest =json.loads(re.findall(r"```json\n(.*?)\n```", open(os.path.join(task, "manifest.md")).read(), re.S)[-1])
     files = [f["path"] for f in manifest["files"]]
     if scoped:
         files = [f for f in files if f.startswith(scope + ":")] if scope else [f for f in files if ":" not in f]
@@ -1807,6 +1950,10 @@ def fake_chrome():
     port = int(next(a.split("=", 1)[1] for a in args if a.startswith("--remote-debugging-port=")))
     open(os.path.join(C, "chrome-args"), "w").write(json.dumps(args))
     bump("chrome")
+    # A chrome-slow file in the counter dir: Chrome takes that many seconds to open its debugging port.
+    slow = os.path.join(C, "chrome-slow")
+    if os.path.exists(slow):
+        time.sleep(float(open(slow).read().strip() or 0))
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):

@@ -280,6 +280,14 @@ RISK = """### Needs a decision
 - That the file is deleted when its link expires: no automated test covers it.
 """
 
+# The part's JSON block: each risk to decide under its key, which its answer is recorded under, and when the page
+# first asked it (bin/flow risk_since).
+RISK_JSON = {"part": "risk", "decide": [
+    {"id": "RK1", "risk": "A member list leaves the product", "level": "Needs attention",
+     "what": "Anyone with the link can download names and emails for 24 hours.", "since": "2026-12-12T10:40:00"},
+    {"id": "RK2", "risk": "New table for exports", "level": "Low",
+     "what": "A new, empty table; the migration takes no lock on existing tables.", "since": "2026-12-12T10:40:00"}]}
+
 RAISE = """- **Changes what people rely on:** the invoices export queues a second export, but this one refuses it ("An export is already running"). An integrator who wraps both sees two behaviours for one idea. Ask: should both exports agree, and which way? `api/members/export.ts:24`
 - **Reaches outside the feature:** the email goes to whoever asked, even when their role changes before the file is ready. Ask: should the job check the role again before it sends the link? `jobs/members-export.ts:58`
 - **The link lasts 24 hours, not the 7 days invoices give.** Admins used to the invoices link may come back to a dead one. Ask: is 24 hours what the customers asked for? `jobs/members-export.ts:12`
@@ -461,7 +469,7 @@ write("members-csv", "walkthrough.json", {
         {"id": "rules", "title": "Rules", "md": RULES_MD, "raw": RULES_MD, "check": check(7, 0, 1), "data": RULES_JSON},
         {"id": "feel", "title": "How it feels", "md": FEEL_MD, "raw": FEEL_MD, "check": check(4), "data": FEEL_JSON},
         {"id": "flows", "title": "Under the hood", "md": FLOWS, "raw": FLOWS, "check": check(12, 1, 0, 1), "data": FLOWS_JSON},
-        {"id": "risk", "title": "Risks", "md": RISK, "raw": RISK, "check": check(8, 0, 1)},
+        {"id": "risk", "title": "Risks", "md": RISK, "raw": RISK, "check": check(8, 0, 1), "data": RISK_JSON},
         {"id": "raise", "title": "Worth raising", "md": RAISE, "raw": RAISE, "check": check(3)},
     ],
     "reviews": {"summary": "9 reviews; 2 findings fixed, 1 noted", "href": "findings.md"},

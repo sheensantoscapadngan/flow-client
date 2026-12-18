@@ -10,6 +10,8 @@ export interface MenuItem {
   onSelect: () => void
   kbd?: string
   testid?: string
+  /** One quiet line under the label: what choosing it means (Open the PR now: what isn't done yet). */
+  hint?: string
 }
 
 /**
@@ -74,8 +76,14 @@ export function MoreMenu({ items, label = 'More' }: { items: MenuItem[]; label?:
           {items.map((it) => (
             <button key={it.label} role="menuitem" type="button" data-testid={it.testid}
               onClick={() => (setOpen(false), it.onSelect())}
-              className={cn('flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] text-text outline-none hover:bg-hover focus-visible:bg-hover')}>
-              <span className="flex-1">{it.label}</span>
+              className={cn('flex w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] text-text outline-none hover:bg-hover focus-visible:bg-hover',
+                it.hint ? 'min-h-8 py-1.5' : 'h-8')}>
+              {it.hint ? (
+                <span className="flex max-w-72 flex-1 flex-col gap-0.5">
+                  <span>{it.label}</span>
+                  <span className="text-[11px] leading-snug text-muted" data-testid={it.testid ? `${it.testid}-hint` : undefined}>{it.hint}</span>
+                </span>
+              ) : <span className="flex-1">{it.label}</span>}
               {it.kbd && <kbd className="font-sans text-[11px] text-muted">{it.kbd}</kbd>}
             </button>
           ))}

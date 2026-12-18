@@ -5,9 +5,11 @@
 // files are behind "Show where", and a disagreement says what goes wrong in words, without its finding's key.
 import { ArrowLeftRight } from 'lucide-react'
 import { useState } from 'react'
-import { seamOpensWhere, seamReason, seamSide, type Seam } from '../../../../shared/multi'
+import { openDisagreements, seamDecided, seamOpensWhere, seamReason, seamSide, seamsUnchecked, type Seam } from '../../../../shared/multi'
 import { codeRef } from '../../../../shared/behaviour'
 import { Dot } from '../../ui/badge'
+import { cn } from '../../ui/cn'
+import { NotChecked } from '../NotChecked'
 import { RepoTag } from '../RepoChips'
 import { InChapter, useBehaviour } from './context'
 import { Inline, Ref } from './Md'
@@ -33,18 +35,20 @@ function seamRepos(s: Seam, own: string | null, linked: string[]): string[] {
 
 function Contract({ s, own }: { s: Seam; own: string | null }) {
   const c = useBehaviour()
+  const decided = seamDecided(s)
   const reason = s.ok ? null : seamReason(s)
   const [where, setWhere] = useState(() => seamOpensWhere(s))
   return (
     <div className="flex min-w-0 flex-col gap-1 px-3.5 py-2.5" data-testid="cross-repo-contract" data-ok={s.ok}>
       <div className="flex min-w-0 items-start gap-2">
-        <Dot tone={s.ok ? 'ready' : 'failed'} label={s.ok ? 'Agree' : 'Disagree'} className="mt-[7px]" />
+        <Dot tone={s.ok ? 'ready' : decided ? 'neutral' : 'failed'} label={s.ok ? 'Agree' : decided ? 'Disagree, decided' : 'Disagree'} className="mt-[7px]" />
         <p className="m-0 min-w-0 flex-1 text-[13px] first-letter:uppercase" data-testid="seam-what"><Inline text={s.what || (s.ok ? 'They agree here' : 'They disagree here')} /></p>
         <span className="mt-0.5 flex flex-none items-center gap-1">
           {seamRepos(s, own, Object.keys(c.w?.linkBases ?? {})).map((r) => <RepoTag key={r} name={r} />)}
         </span>
       </div>
-      {reason && <p className="m-0 pl-3.5 text-[12px] text-failed first-letter:uppercase" data-testid="seam-finding"><Inline text={reason} /></p>}
+      {reason && <p className={cn('m-0 pl-3.5 text-[12px] first-letter:uppercase', decided ? 'text-muted' : 'text-failed')} data-testid="seam-finding"><Inline text={reason} /></p>}
+      {decided && <p className="m-0 pl-3.5 text-[12px] text-muted" data-testid="seam-decided">{decided}.</p>}
       <div className="pl-3.5">
         <button type="button" aria-expanded={where} onClick={() => setWhere((x) => !x)} data-testid="seam-where-toggle"
           className="cursor-pointer rounded text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
@@ -62,14 +66,17 @@ function Contract({ s, own }: { s: Seam; own: string | null }) {
 }
 
 export function CrossRepoContracts({ seams, own }: { seams: Seam[]; own: string | null }) {
-  const bad = seams.filter((s) => !s.ok).length
+  // Decided disagreements need nothing: they are listed, and not counted.
+  const bad = openDisagreements(seams)
   return (
     <div className="mb-4 flex flex-col gap-2" data-testid="cross-repo-contracts">
       <div className="flex items-baseline gap-2">
         <span className="text-[13px] font-medium">Between the repositories</span>
         <span className="text-[12px] text-muted">
-          {seams.length} place{seams.length === 1 ? '' : 's'} they meet{bad ? `, ${bad} that disagree${bad === 1 ? 's' : ''}` : ', all agreeing'}
+          {seams.length} place{seams.length === 1 ? '' : 's'} they meet{bad ? `, ${bad} that disagree${bad === 1 ? 's' : ''}` : seams.some((s) => !s.ok) ? ', each disagreement decided' : ', all agreeing'}
         </span>
+        {/* The cross-repository review's own reading, where its check against the code did not confirm it. */}
+        {seamsUnchecked(seams) && <NotChecked className="ml-auto" />}
       </div>
       <InChapter>
         <div className="divide-y divide-border overflow-hidden rounded-[10px] border border-border bg-surface">

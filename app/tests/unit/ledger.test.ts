@@ -9,6 +9,27 @@ const entry = (key: string, round: number, decision: string, title = key): Ledge
   ({ key, round, decision, reason: '', id: key.split('@')[0], title, severity: 'medium', review: 'security' })
 const row = (key: string, more: { pending_fix?: boolean; queued?: 'fix' | 'drop' | 'note' | 'defer' } = {}) => ({ key, ...more })
 
+describe('a finding reworded in a later round under a new key (the engine fold, `same`)', () => {
+  it('is one row, with what happened to it last, at the first one’s place, and counts once', () => {
+    const s = ledgerSummary([
+      entry('SEC-1@aaa111', 1, 'deferred', 'Orders list leaks other shops'),
+      entry('IMP-2@bbb222', 1, 'applied'),
+      { ...entry('SEC-4@ddd444', 2, 'applied', 'The orders list shows orders of other shops'), same: 'SEC-1@aaa111' }
+    ])
+    expect(s.rows.map((e) => [e.key, e.decision])).toEqual([['SEC-4@ddd444', 'applied'], ['IMP-2@bbb222', 'applied']])
+    expect(ledgerTotals(s)).toBe('2 found by the reviews in all, 2 fixed by Flow.')
+  })
+
+  it('a reworded one screened later never counts as one more set aside', () => {
+    const s = ledgerSummary([
+      entry('SEC-1@aaa111', 1, 'applied'),
+      { ...entry('SEC-4@ddd444', 2, 'screened'), same: 'SEC-1@aaa111' }
+    ])
+    expect(s.rows).toHaveLength(1)
+    expect(s.screened).toBe(0)
+  })
+})
+
 describe('the review rounds count, inside the fold', () => {
   it('counts a finding seen in several rounds once, with what happened to it last', () => {
     const s = ledgerSummary([

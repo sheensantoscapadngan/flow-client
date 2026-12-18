@@ -23,6 +23,7 @@ import { CommentSheet } from './behaviour/Side'
 import { useBehaviourSlots } from './behaviour/slots'
 import type { Quote } from './behaviour/context'
 import { keys } from '../os'
+import { askHosts } from './ask-hosts'
 
 /** One thread to open: its key (a record uid, a finding's key, `ask:<hash>`), the card it belongs to, what it quotes. */
 export interface InlineTarget {
@@ -38,9 +39,10 @@ export interface InlineTarget {
   session?: 'plan' | 'discuss'
   /**
    * A conversation of its own rather than a thread about something on the page (Repair with Claude on This Mac): its
-   * session, and what sits above its box in place of the record's end slot.
+   * session, and what sits above its box in place of the record's end slot. `title` heads the panel, over the quote
+   * (Fix it with Flow's "Fixing: the app didn't start").
    */
-  conversation?: { session: string; label: string; end?: ReactNode }
+  conversation?: { session: string; label: string; end?: ReactNode; title?: string }
   /** Closing the panel (×, not minimizing) ends it: Repair with Claude checks the machine again. */
   onClose?: () => void
   /** A line over the quote saying where it is from, when the page does not show it beside the panel (a diagram's part). */
@@ -52,6 +54,8 @@ interface InlineCtx {
   open: (from: Element, t: InlineTarget, at?: Element) => void
   /** The key of the thread open now. */
   current: string | null
+  /** Closes the thread `key` as its × does (its onClose runs). */
+  close: (key: string) => void
   /**
    * Asks about `text` as though it were highlighted in `from` and Ask pressed (a diagram's part, clicked in the
    * diagram's full-size view): `where` names it in place of the part of the page, and the panel sits beside `at`.
@@ -174,6 +178,19 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
   const mode: Mode = area.width < NARROW ? 'sheet' : pinned && area.width >= PIN_MIN ? 'pinned' : 'float'
   const now = useRef<string | null>(null)
   now.current = open
+  // The threads as they are now, for a close called from a callback made before its thread was opened (Fix it with
+  // Flow's Try again is made in the same click that opens its panel): `entries` there is from an earlier render.
+  const latest = useRef(entries)
+  latest.current = entries
+  // ⌘. is one host's on a page with two (ask-hosts.ts): the one that minimized a thread last.
+  const [me] = useState(() => ({}))
+  const docked = useRef(0)
+  useEffect(() => {
+    if (dock.length > docked.current) askHosts.docked(me)
+    else if (!dock.length) askHosts.empty(me)
+    docked.current = dock.length
+  }, [dock, me])
+  useEffect(() => () => askHosts.empty(me), [me])
   // Pinned, the page moves over so the panel never covers what it is about (nothing floats over text).
   const push = open && mode === 'pinned' ? pinWidth(area) + 24 : 0
   useLayoutEffect(() => {
@@ -196,7 +213,7 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
   }, [])
   /** Focus back on the row the thread came from, so `a` and `j`/`k` carry on. */
   const refocus = (k: string | null) => {
-    const back = k ? entries[k]?.from.closest<HTMLElement>('[data-ask-row], [data-testid="finding"]') : null
+    const back = k ? latest.current[k]?.from.closest<HTMLElement>('[data-ask-row], [data-testid="finding"]') : null
     if (back?.isConnected) requestAnimationFrame(() => back.focus({ preventScroll: true }))
   }
   const minimize = useCallback(() => {
@@ -208,11 +225,11 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entries])
   const close = useCallback((k: string) => {
-    entries[k]?.t.onClose?.()
+    latest.current[k]?.t.onClose?.()
     setDock((d) => d.filter((x) => x !== k))
     if (now.current === k) (setOpen(null), refocus(k))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries])
+  }, [])
   // A chip (or ⌘.) reopens its thread at its source, brought into view; a source no longer on the page (another tab)
   // is looked for again, and without one the panel opens at the card's top right.
   const reopen = useCallback((k: string) => {
@@ -280,7 +297,7 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
     })
     const clear = () => !window.getSelection()?.toString().trim() && setPill(null)
     const key = (e: KeyboardEvent) => {
-      if (e.key === '.' && (e.metaKey || e.ctrlKey) && last) return (e.preventDefault(), reopen(last))
+      if (e.key === '.' && (e.metaKey || e.ctrlKey) && last) return askHosts.owns(me) ? (e.preventDefault(), reopen(last)) : undefined
       if (e.key !== 'a' || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
       const t = e.target as HTMLElement
       if (t.closest?.('input, textarea, select, [contenteditable=true]')) return
@@ -290,10 +307,10 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
     document.addEventListener('selectionchange', clear)
     document.addEventListener('keydown', key, true)
     return () => (r.removeEventListener('mouseup', up), document.removeEventListener('selectionchange', clear), document.removeEventListener('keydown', key, true))
-  }, [task, askSelection, last, reopen])
+  }, [task, askSelection, last, reopen, me])
 
   const raise = useMemo(() => (kind === 'review' && task ? (q: Quote) => (setPill(null), setComment(q)) : undefined), [kind, task])
-  const ctx = useMemo<InlineCtx>(() => ({ open: openAt, current: open, askAbout, raise }), [openAt, open, askAbout, raise])
+  const ctx = useMemo<InlineCtx>(() => ({ open: openAt, current: open, close, askAbout, raise }), [openAt, open, close, askAbout, raise])
 
   return (
     <Ctx.Provider value={ctx}>
@@ -401,6 +418,7 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
         mode === 'sheet' ? 'rounded-t-[var(--radius)] border-b-0' : 'rounded-[var(--radius)]')}>
       <div className="flex flex-none items-start gap-1.5 border-b border-border py-2 pr-2 pl-3">
         <div className="min-w-0 flex-1">
+          {t.conversation?.title && <div className="mb-1 truncate text-[13px] font-medium text-text" data-testid="inline-title" title={t.conversation.title}>{t.conversation.title}</div>}
           {t.source && <div className="mb-1 truncate text-[11px] text-faint" data-testid="inline-source" title={t.source}>{t.source}</div>}
           <blockquote className="m-0 border-l-2 border-[var(--running)] pl-2.5 text-[12px] leading-[18px] text-muted [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] overflow-hidden"
             data-testid="inline-quote" title={t.quote.where}>

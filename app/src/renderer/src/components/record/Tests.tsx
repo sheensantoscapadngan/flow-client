@@ -20,7 +20,9 @@ import {
   mockLine,
   msLabel,
   RESULT_LABEL,
-  staleNote,
+  keptLine,
+  resultLabel,
+  staleLine,
   testRows,
   testsLine,
   type AddedCase,
@@ -99,6 +101,8 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
   const w = toWorking(working)
   const pass = running && active(w) && w.command === 'test' ? w : null
   const failed = failedIds(rows)
+  // Test everything again's line above the list may already say the code changed: then only what rests on it.
+  const stale = staleLine(rows.filter((r) => r.result !== 'not-run').map((r) => ({ fresh: r.fresh, older: r.older, title: r.name, running: r.result === 'running' })), 'result', Boolean(retest?.line))
   const noRun = cannotRun(test, kind)
   const toggle = (id: string) => setOpened((s) => {
     const n = new Set(s)
@@ -134,7 +138,11 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
       ))}
       {error && <p className="m-0 text-[12px] text-failed" role="alert" data-testid="tests-error">{error}</p>}
       <div className="flex min-h-7 flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 text-[12px] text-muted" data-testid="tests-summary" role={progress ? 'status' : undefined}>{progress ?? testsLine(test)}</span>
+        <span className="min-w-0 flex-1 text-[12px] text-muted" data-testid="tests-summary" role={progress ? 'status' : undefined}>
+          {progress ?? testsLine(test)}
+          {/* Out of date, said once for the list: only the results whose code changed (staleLine), never per row. */}
+          {!progress && stale && <span className="block" data-testid="tests-stale">{stale}.</span>}
+        </span>
         {onRun && !running && failed.length > 0 && (
           <Button variant="outline" size="sm" loading={starting === 'failed'} disabled={Boolean(starting)} onClick={() => void run(failed, 'failed')} data-testid="tests-run-failed">
             <RotateCcw />Run the failed {failed.length === 1 ? 'one' : `${failed.length}`}
@@ -300,7 +308,7 @@ function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, che
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const thumb = r.shots[0] ?? null
-  const state = r.result === 'running' ? 'Running…' : yours ? 'Needs you to try it' : RESULT_LABEL[r.result]
+  const state = r.result === 'running' ? 'Running…' : yours ? 'Needs you to try it' : resultLabel(r)
   const why = yours ? triedBlocker(r.why).why.replace(/[.\s]+$/, '') : r.why
   return (
     <div ref={ref} className="group/ask outline-none" data-testid="test-row" data-id={r.id} data-result={r.result} data-entity={`test:${r.id}`}
@@ -313,9 +321,10 @@ function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, che
             <span className="text-[13px]"><RowText text={r.name} /></span>
             {r.addedBy && <span className="ml-2 rounded-full bg-surface-2 px-1.5 py-0.5 align-[1px] text-[11px] text-muted" data-testid="test-added"
               data-by={r.addedBy}>{addedLabel(r.addedBy)}</span>}
-            <span className={cn('block truncate text-[12px] text-muted', r.result === 'fail' && 'text-failed')} data-testid="test-result"
-              title={r.kept ? `${state}${why ? `: ${why}` : ''}${staleNote(r)}` : undefined}>
-              {state}{why ? `: ${why}` : ''}{staleNote(r)}
+            <span className={cn('block truncate text-[12px] text-muted', r.result === 'fail' && !r.accepted && 'text-failed')} data-testid="test-result"
+              data-accepted={r.accepted ? 'true' : undefined}
+              title={r.kept ? `${state}${why ? `: ${why}` : ''}. ${keptLine(r.kept)}` : undefined}>
+              {state}{why && !r.accepted ? `: ${why}` : ''}
             </span>
           </span>
           <span className="flex-1" />

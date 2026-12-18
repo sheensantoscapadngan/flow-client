@@ -5,7 +5,8 @@
 // same in a second round (design.md section 29): you answered lead's settings question, lead wrote back, and sam's
 // review was left on an earlier commit, so View changes offers "Since sam's review"; "auto", the same after Flow
 // handled them alone (flow address --auto): it made both fixes and skipped the bot's nit, and lead's settings question
-// waits on you, since no recorded decision says why. Posting
+// waits on you, since no recorded decision says why; "decided", the same with a fifth thread from sam that restates a
+// finding you dropped on the card, whose proposal is that decision (design.md "Answered once"). Posting
 // records each call on `globalThis.__flowAddressPosts`, which the e2e spec reads: the stand-in of GitHub.
 import { toAddress, toPosted, type AddressDecision, type AddressView } from '../shared/address'
 
@@ -63,6 +64,19 @@ const THREADS: DemoThread[] = [
       brief: 'A style nit from a bot on a line the change did not otherwise touch; the repository\'s lint does not flag it.', same_as: null } }
 ]
 
+/** The "decided" mode's fifth thread: sam restates a finding you dropped on the card, its code as it was then, so its
+ *  proposal is your decision (written by Flow, no draft) and it needs nobody. */
+const DECIDED_READ = 'Archived accounts still appear in the export list'
+const DECIDED_THREAD: DemoThread = {
+  key: 'PRRT_kwDOa9105-59105', path: 'src/reports/list.ts', line: 23, who: 'sam',
+  said: 'Archived accounts still show up in the export list here. Was that on purpose?',
+  hunk: '@@ -20,4 +20,4 @@ export function exportable(accounts: Account[]) {\n   return accounts.filter((a) => a.reports > 0)',
+  proposal: { action: 'reply', about: DECIDED_READ, change: '',
+    reply: 'We decided to leave this as it is: admins still export the reports of archived accounts.',
+    brief: `You dropped this before, as “${DECIDED_READ}”, and the code here is as it was then.`, same_as: null }
+}
+const DECIDED = { key: 'BUG-3@4f2a9c', choice: 'drop', note: 'Admins still export the reports of archived accounts', read: DECIDED_READ, tier: 'carried' }
+
 type Decision = { decision: 'fix' | 'reply' | 'skip'; note: string; status?: 'decided' | 'applied'; reply: string; by?: 'flow' }
 
 declare global {
@@ -74,15 +88,16 @@ declare global {
 
 export class DemoAddress {
   mode = process.env.FLOW_APP_DEMO_REVIEWERS ?? ''
+  private threads: DemoThread[] = this.mode === 'decided' ? [...THREADS, DECIDED_THREAD] : THREADS
   private decisions = new Map<string, Decision>()
-  private proposals = new Map(THREADS.map((t) => [t.key, { ...(this.rounds && t.key === 'PRRT_kwDOa9103-59103' ? ROUND_TWO_PROPOSAL : t.proposal) }]))
+  private proposals = new Map(this.threads.map((t) => [t.key, { ...(this.rounds && t.key === 'PRRT_kwDOa9103-59103' ? ROUND_TWO_PROPOSAL : t.proposal) }]))
   private posted = new Set<string>()
   private pushed = false
   /** Threads you took back from Flow ("auto"). */
   private undone = new Set<string>()
   constructor(private speed: number) {
     if (this.mode !== 'auto') return
-    for (const t of THREADS.filter((x) => x.key !== AUTO_NEEDS_YOU)) {
+    for (const t of this.threads.filter((x) => x.key !== AUTO_NEEDS_YOU)) {
       this.decisions.set(t.key, { decision: t.proposal.action, note: `Flow decided alone: ${t.proposal.change || t.proposal.about}`,
         reply: t.proposal.reply, by: 'flow', ...(t.proposal.action === 'fix' ? { status: 'applied' as const } : {}) })
     }
@@ -104,15 +119,15 @@ export class DemoAddress {
 
   /** What the inbox's `mine` says of the PR: threads whose last word is the reviewer's. */
   mine(): { url: string; key: string; waiting: number; changes_requested: boolean }[] {
-    const waiting = THREADS.filter((t) => !this.posted.has(t.key) && this.decisions.get(t.key)?.decision !== 'skip').length
+    const waiting = this.threads.filter((t) => !this.posted.has(t.key) && this.decisions.get(t.key)?.decision !== 'skip').length
     return this.mode && waiting ? [{ url: PR, key: 'acme/app#42', waiting, changes_requested: false }] : []
   }
 
   view(): AddressView {
-    const live = THREADS.filter((t) => !this.posted.has(t.key))
+    const live = this.threads.filter((t) => !this.posted.has(t.key))
     const waiting = live.filter((t) => this.decisions.get(t.key)?.reply && this.decisions.get(t.key)?.decision !== 'skip').map((t) => t.key)
     const unmade = live.filter((t) => this.decisions.get(t.key)?.decision === 'fix' && this.decisions.get(t.key)?.status !== 'applied').length
-    const fixed = THREADS.filter((t) => this.decisions.get(t.key)?.status === 'applied')
+    const fixed = this.threads.filter((t) => this.decisions.get(t.key)?.status === 'applied')
     return toAddress({
       pr: { number: 42, url: PR },
       threads: live.map((t) => {
@@ -122,9 +137,9 @@ export class DemoAddress {
             ...(this.rounds && t.key === 'PRRT_kwDOa9103-59103' ? ROUND_TWO.map((c, i) => ({ ...c, url: `${PR}#discussion_r${t.key.slice(-4)}${i + 1}`, created: `2026-12-13T0${i + 9}:00:00Z` })) : [])],
           proposal: this.proposals.get(t.key), decision: d ? { decision: d.decision, note: d.note, status: d.status ?? null, by: d.by ?? null } : null,
           needs_you: d || this.mode !== 'auto' ? null : this.undone.has(t.key) ? 'You took back what Flow decided' : t.key === AUTO_NEEDS_YOU ? AUTO_WHY : null,
-          reply: d?.reply || null, posted: false }
+          reply: d?.reply || null, posted: false, decided: t === DECIDED_THREAD && !d ? DECIDED : null }
       }),
-      answered: THREADS.filter((t) => this.posted.has(t.key)).map((t) => ({ key: t.key, url: `${PR}#discussion_r${t.key.slice(-4)}`, text: this.decisions.get(t.key)?.reply ?? '' })),
+      answered: this.threads.filter((t) => this.posted.has(t.key)).map((t) => ({ key: t.key, url: `${PR}#discussion_r${t.key.slice(-4)}`, text: this.decisions.get(t.key)?.reply ?? '' })),
       waiting, problems: [], held: unmade ? `Waiting for ${unmade} fix${unmade === 1 ? '' : 'es'} to be made` : null,
       push: waiting.length ? {
         files: this.pushed ? [] : [...new Set(fixed.map((t) => t.path))], commits: 0,
@@ -146,7 +161,7 @@ export class DemoAddress {
 
   async decide(key: string, body: AddressDecision) {
     await sleep(200 / this.speed)
-    if (!THREADS.some((t) => t.key === key) || this.posted.has(key)) throw new Error(`No unresolved thread ${key} is waiting on you.`)
+    if (!this.threads.some((t) => t.key === key) || this.posted.has(key)) throw new Error(`No unresolved thread ${key} is waiting on you.`)
     if (body.action !== 'skip' && !body.reply?.trim()) throw new Error(`A ${body.action} needs its reply.`)
     this.undone.delete(key)
     this.decisions.set(key, { decision: body.action, note: body.note ?? 'decided in the app', reply: body.action === 'skip' ? '' : body.reply!.trim(),

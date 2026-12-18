@@ -22,15 +22,22 @@ describe('Repair with Claude', () => {
     expect(repairMachine('fix-login')).toBeUndefined()
   })
   it('reads where the repair stands from its conversation', () => {
-    expect(repairStage([])).toEqual({ started: false, backup: null, undone: false, ended: false })
+    expect(repairStage([])).toEqual({ started: false, backup: null, undone: false, ended: false, fixed: false })
     const started = [{ type: 'user_message' }, { type: 'flow', event: 'backup', backup: 'b1' }, { type: 'flow', event: 'turn_start' }]
-    expect(repairStage(started)).toEqual({ started: true, backup: 'b1', undone: false, ended: false })
+    expect(repairStage(started)).toEqual({ started: true, backup: 'b1', undone: false, ended: false, fixed: false })
     expect(repairStage([...started, { type: 'flow', event: 'undone', backup: 'b1' }]).undone).toBe(true)
     const ended = [...started, { type: 'flow', event: 'done', outcome: 'problems' }]
     expect(repairStage(ended)).toMatchObject({ ended: true, backup: 'b1' })
     // A turn after Done is a new repair: its own backup, under way again.
     expect(repairStage([...ended, { type: 'flow', event: 'backup', backup: 'b2' }, { type: 'flow', event: 'turn_start' }]))
-      .toEqual({ started: true, backup: 'b2', undone: false, ended: false })
+      .toEqual({ started: true, backup: 'b2', undone: false, ended: false, fixed: false })
+  })
+  it("knows when a card's Fix it with Flow says the stop is fixed, until a new conversation starts", () => {
+    const fixed = [{ type: 'flow', event: 'backup', backup: 'b1' }, { type: 'flow', event: 'turn_start' }, { type: 'flow', event: 'fixed', summary: 'Rebuilt' }]
+    expect(repairStage(fixed).fixed).toBe(true)
+    // Later turns keep it: Try again stays offered while the person asks more.
+    expect(repairStage([...fixed, { type: 'flow', event: 'turn_start' }]).fixed).toBe(true)
+    expect(repairStage([...fixed, { type: 'flow', event: 'done' }, { type: 'flow', event: 'backup', backup: 'b2' }]).fixed).toBe(false)
   })
 })
 

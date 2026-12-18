@@ -14,7 +14,8 @@ export function apiError(status: number, body: string): string {
   } catch {
     // plain text
   }
-  if (status === 404 && (!error || /no such endpoint/i.test(error)))
+  // An action an older engine doesn't know (Open the PR now before API level 19) is the same: too old, not a fault.
+  if (status === 404 && (!error || /no such endpoint|unknown action/i.test(error)))
     return 'This copy of Flow is too old for that. Update Flow, then try again.'
   if (!error && !reason) return status >= 500 ? 'Flow ran into a problem. Try again.' : `Flow did not accept that (${status}).`
   return sentence(reason && reason !== error ? (error ? `${clause(error)}: ${clause(reason)}` : reason) : error)
@@ -65,7 +66,8 @@ const VERBS: Record<string, string> = {
   fix: 'make the fixes',
   'update-base': 'bring in the base branch',
   'update-base-push': 'push the update',
-  'update-base-undo': 'undo the update'
+  'update-base-undo': 'undo the update',
+  'pr-now': 'open the pull request'
 }
 
 /** The words for an action in "Couldn't …". */

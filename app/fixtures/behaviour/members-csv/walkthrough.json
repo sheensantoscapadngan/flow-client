@@ -710,6 +710,25 @@
     "flagged": 0,
     "unconfirmed": 1,
     "disputed": 0
+   },
+   "data": {
+    "part": "risk",
+    "decide": [
+     {
+      "id": "RK1",
+      "risk": "A member list leaves the product",
+      "level": "Needs attention",
+      "what": "Anyone with the link can download names and emails for 24 hours.",
+      "since": "2026-12-12T10:40:00"
+     },
+     {
+      "id": "RK2",
+      "risk": "New table for exports",
+      "level": "Low",
+      "what": "A new, empty table; the migration takes no lock on existing tables.",
+      "since": "2026-12-12T10:40:00"
+     }
+    ]
    }
   },
   {
@@ -1346,6 +1365,22 @@
    "part": "flows",
    "id": "DC3",
    "title": "Links last 24 hours",
+   "quote": null
+  },
+  {
+   "key": "risk:RK1",
+   "kind": "item",
+   "part": "risk",
+   "id": "RK1",
+   "title": "A member list leaves the product",
+   "quote": null
+  },
+  {
+   "key": "risk:RK2",
+   "kind": "item",
+   "part": "risk",
+   "id": "RK2",
+   "title": "New table for exports",
    "quote": null
   }
  ]

@@ -160,7 +160,9 @@ test('while the plan is being changed, Your step waits; Cancel brings it back', 
   await page.getByTestId('tab-evidence').click()
   await expect(page.getByTestId('your-step')).toBeVisible()
   await page.getByTestId('tab-conversation').click()
-  await page.getByTestId('change-plan').click()
+  // Built, so the plan is changed only by re-planning from scratch, in ⋯ (design.md section 25).
+  await page.getByTestId('more').click()
+  await page.getByTestId('menu-replan').click()
   const banner = page.getByTestId('replan-banner')
   await expect(banner).toBeVisible({ timeout: 15_000 })
   await page.getByTestId('tab-evidence').click()

@@ -1,7 +1,9 @@
 // The change's one chat (design.md section 25): no Planning | Discussion switch. Messages go to the plan's conversation
 // while the plan is open and to the discussion once it is approved (shared/logic.ts chatSession), and both show as one
-// (shared/timeline.ts). Changing an approved plan stays possible and distinct: Claude proposes it ("This changes the
-// plan: … · Reopen the plan / Just discuss"), and Change the plan is in the chat's tools and in ⌘K. While the plan is
+// (shared/timeline.ts). Changing an approved plan stays possible and distinct before the build: Claude proposes it
+// ("This changes the plan: … · Reopen the plan / Just discuss"), and Change the plan is in the chat's tools and in ⌘K.
+// Once the change is built nobody changes the plan: the same proposal reads "This changes what it does: … · Change what
+// it does / Just discuss", and the tools offer Change what it does (shared/change.ts, design.md section 25). While the plan is
 // open the banner "You're changing the plan" stands in for the Next panel on every tab, with Done changing and Cancel
 // (components/Replan.tsx, shared/replan.ts). Nothing goes on the pull request by itself: Claude proposes "Add this to the pull request?",
 // drafted and editable, and what the person adds waits for Flow to open the PR or push to it.
@@ -9,12 +11,14 @@ import { ChevronRight, GitPullRequest, Sparkles, X } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChatProposal, PlanChangeProposal, PullRequestProposal, UpdateBaseProposal } from '../../../shared/draft'
 import { REPLAN_OPENING } from '../../../shared/replan'
+import { CHANGE_LABEL, canChangeWhatItDoes, isBuilt } from '../../../shared/change'
 import { couldnt } from '../../../shared/errors'
 import type { PrAddition, TaskStatus } from '../../../shared/types'
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { ChatDone, sendTurn } from './Chat'
+import { recordChange, type ChangeRecorded } from './ChangeWhatItDoes'
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms))
 
@@ -38,9 +42,11 @@ export async function reopenPlan(task: string, message?: string | null): Promise
   return "Flow didn't open the plan. Try again in a moment."
 }
 
-/** Whether Change the plan is offered: an approved plan, not open already, on a change that is not finished. */
+/** Whether Change the plan is offered: an approved plan, not open already, on a change that is not finished and not
+ * built yet. Once it is built nobody changes the plan: Change what it does is offered instead (shared/change.ts), and
+ * re-planning from scratch is the ⋯ menu's. */
 export function canChangePlan(s: TaskStatus): boolean {
-  return Boolean(s.plan?.exists) && !s.replan?.open && s.phase !== 'planning' && s.phase !== 'finished' && s.plan?.approved !== false
+  return Boolean(s.plan?.exists) && !s.replan?.open && s.phase !== 'planning' && s.phase !== 'finished' && s.plan?.approved !== false && !isBuilt(s)
 }
 
 // Claude's "This changes the plan" showing, per change: the tools' Change the plan steps aside while it does, so the
@@ -59,16 +65,20 @@ function useProposing(task: string): boolean {
  * The chat's tools, a quiet row over the box: what waits for the pull request, Change the plan, and Done discussing
  * while the change is tested. Change the plan is also ⌘K's (Palette.tsx takes `data-palette` buttons).
  */
-export function ChatTools({ task, s, session, onChanged }: { task: string; s: TaskStatus; session: 'plan' | 'discuss'; onChanged: () => void }) {
+export function ChatTools({ task, s, session, onChanged, onChangeWhat }: { task: string; s: TaskStatus; session: 'plan' | 'discuss'; onChanged: () => void
+  /** Change what it does, on a built change (components/ChangeWhatItDoes.tsx); null while it is open. */
+  onChangeWhat?: (() => void) | null }) {
   const [error, setError] = useState<string | null>(null)
   const [opening, setOpening] = useState(false)
   const waiting = s.pr_additions ?? []
   const proposal = useProposing(task)
   const change = canChangePlan(s) && !proposal
+  // After the build: Change what it does, never Change the plan (design.md section 25).
+  const what = Boolean(onChangeWhat) && canChangeWhatItDoes(s) && !proposal
   // Done discussing stays while a stop waits too: Claude names it whenever the discussion is done (bin/flow
   // app_session_line), so it is never missing when the chat says to click it.
   const done = session === 'discuss' && ['ready_to_test', 'discussing', 'needs_you'].includes(s.phase ?? '')
-  if (!waiting.length && !change && !done && !error) return null
+  if (!waiting.length && !change && !what && !done && !error) return null
   const reopen = async () => {
     setOpening(true)
     setError(null)
@@ -85,6 +95,11 @@ export function ChatTools({ task, s, session, onChanged }: { task: string; s: Ta
         {change && (
           <Button variant="ghost" size="sm" className="text-muted" loading={opening} onClick={() => void reopen()}
             data-testid="change-plan" data-palette="Change the plan">Change the plan</Button>
+        )}
+        {what && (
+          <Button variant="ghost" size="sm" className="text-muted" onClick={() => onChangeWhat?.()}
+            title="Say what it should do differently: Flow makes the code do it and brings the plan in line"
+            data-testid="change-what-open" data-palette={CHANGE_LABEL}>{CHANGE_LABEL}</Button>
         )}
         {done && <ChatDone task={task} session="discuss" onDone={onChanged} />}
       </div>
@@ -129,10 +144,14 @@ function Waiting({ task, items, onChanged }: { task: string; items: PrAddition[]
 }
 
 /** One of the chat's own proposals, drawn above the box by RecordDecision's `chatProposal`. */
-export function ChatProposalCard({ task, p, done, onChanged, base }: { task: string; p: ChatProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void
+export function ChatProposalCard({ task, p, done, onChanged, base, built, onChangeRecorded }: { task: string; p: ChatProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void
   /** The change's base branch as people name it (main), for "Bring this change up to date with main?". */
-  base?: string }) {
+  base?: string
+  /** The change is built: a plan change is a change in what it does, recorded as a decision (design.md section 25). */
+  built?: boolean
+  onChangeRecorded?: (c: ChangeRecorded) => void }) {
   if (p.kind === 'update_base') return <UpdateBaseCard task={task} p={p} done={done} onChanged={onChanged} base={base ?? 'its base branch'} />
+  if (p.kind === 'plan_change' && built) return <BehaviourChangeCard task={task} p={p} done={done} onChanged={onChanged} onRecorded={onChangeRecorded} />
   return p.kind === 'plan_change'
     ? <PlanChangeCard task={task} p={p} done={done} onChanged={onChanged} />
     : <PullRequestCard task={task} p={p} done={done} onChanged={onChanged} />
@@ -196,6 +215,37 @@ function PlanChangeCard({ task, p, done, onChanged }: { task: string; p: PlanCha
       <em className="font-medium text-text not-italic" data-testid="chat-proposal-main">{p.summary}</em>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <Button variant="default" size="sm" loading={busy} onClick={() => void reopen()} data-testid="reopen-plan">Reopen the plan</Button>
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => done('dismissed')} data-testid="just-discuss">Just discuss</Button>
+      </div>
+      {error && <p className="m-0 mt-1 text-[12px] text-failed" role="alert">{error}</p>}
+    </Card>
+  )
+}
+
+/** "This changes what it does: … · Change what it does / Just discuss", on a built change (design.md section 25):
+ * recorded as a decision, which Flow makes as a fix with the plan brought in line. Nothing reopens the plan. */
+function BehaviourChangeCard({ task, p, done, onChanged, onRecorded }: { task: string; p: PlanChangeProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void
+  onRecorded?: (c: ChangeRecorded) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => (setProposing(task, 1), () => setProposing(task, -1)), [task])
+  const record = async () => {
+    setBusy(true)
+    setError(null)
+    const r = await recordChange(task, p.summary, { conversation: 'discuss', quote: p.quote ?? p.summary })
+    setBusy(false)
+    if ('error' in r) return setError(r.error)
+    done('accepted')
+    onRecorded?.(r)
+    onChanged()
+  }
+  return (
+    <Card kind="behaviour_change">
+      <span className="text-muted">This changes what it does: </span>
+      <em className="font-medium text-text not-italic" data-testid="chat-proposal-main">{p.summary}</em>
+      <p className="m-0 mt-0.5 text-[12px] text-muted">Flow records it as a decision, makes the code do it, and brings the plan in line.</p>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <Button variant="default" size="sm" loading={busy} onClick={() => void record()} data-testid="change-what-proposal">{CHANGE_LABEL}</Button>
         <Button variant="ghost" size="sm" disabled={busy} onClick={() => done('dismissed')} data-testid="just-discuss">Just discuss</Button>
       </div>
       {error && <p className="m-0 mt-1 text-[12px] text-failed" role="alert">{error}</p>}

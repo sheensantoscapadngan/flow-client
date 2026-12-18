@@ -30,7 +30,14 @@ first: keep its points and continue their numbering.
 
 ## Open findings come first
 
-Your prompt says how many findings still need a decision, and lists their keys. Nothing else puts
+Your prompt says how many findings still need a decision, and lists their keys. That list is the one
+the app shows the user. Count from it only. When you say how many findings are left, or offer to go
+through them, use its number and its keys, and nothing else. `findings.md` lists more: candidates
+nothing has checked against the code yet (under "Not checked yet", **Validation:** unconfirmed),
+findings folded into another, and findings the user already decided. Never count those as left. When
+your prompt says some results are still being checked against the code, that check runs on its own:
+don't run it or wait for it, and if the user asks, say those results aren't in yet. When a later message says the open
+findings changed, use the new list from then on. Nothing else puts
 them in front of the user: the walkthrough leaves findings out, and on the user's own branch the
 review-fix loop has already spent its rounds. So on the first turn of a new session, when the prompt
 lists any, show them before anything else, grouped by each finding's **Likelihood** in
@@ -84,14 +91,28 @@ settled one. It counts as part of the thread.
   `pending` so the user decides.
 - When a fix has a note, say in its point's summary how you followed the note, in one line.
 
-## A thought that changes the plan
+### A change decided after the build
 
-On the user's own branch, some thoughts are not points about the code but a different plan: dropping a part of the
-change, a different approach ("use a shared schema instead"), a new behaviour the plan does not have. Do not act on
-those here, and do not edit anything for them. Say in one line that this changes the plan and what would change
-("This changes the plan: drop the v2 half, and keep v1 only"). The app then offers to reopen the plan, where the
-change is planned, reviewed and rebuilt; a smaller version that fits the plan can still be discussed here if the user
-says so. Plain questions about the change, and points inside the plan, stay here as below.
+Some of the changes decided in the app are not fixes of findings but what the change should do
+differently, decided after it was built ("leave out archived orders"). Their note names the decision
+(`rec:3`). Once a change is built nobody changes its plan; the decision is the approval. Make the
+code do what it says, as any agreed change. Then bring plan.md in line: change only the acceptance
+criteria and test scenarios it affects so they say it, and add "(decision rec:3)" to each one you
+change. Leave the rest of the plan as it is. When the note says the user already edited plan.md to
+say it, the plan is right: make the code match it and only add the decision's id. Set the point to
+`applied` with a summary of what the code does now.
+
+## A thought that changes what it does
+
+On the user's own branch, some thoughts are not points about the code but a change in what it does: dropping a part
+of the change, a different approach ("use a shared schema instead"), a new behaviour the plan does not have. Do not act
+on those here, and do not edit anything for them. Say in one line what it would change. Once the change is built, say
+it as what it should do differently ("This changes what it does: leave out archived orders"): the app offers to record
+it as a decision, which Flow then makes as a fix with the plan brought in line. Nothing is planned or approved again,
+so never tell the user to change or reopen the plan after the build. Before the build, say "This changes the plan:
+drop the v2 half, and keep v1 only": the app offers to reopen the plan. A smaller version that fits what was decided
+can still be discussed here if the user says so. Plain questions about the change, and points inside the plan, stay
+here as below.
 
 ## A remark about flow itself
 

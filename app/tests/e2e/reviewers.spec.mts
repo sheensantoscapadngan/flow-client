@@ -223,6 +223,38 @@ test.describe('signed out of GitHub', () => {
   })
 })
 
+// "decided": a fifth comment, sam's, restates a finding you dropped on the card, its code as it was then. It says so in
+// a line, its proposal is your decision (no fresh draft), and it does not wait on you (design.md "Answered once").
+test.describe('a comment restating a finding you decided', () => {
+  test.beforeAll(() => launch('decided'))
+  test.afterAll(close)
+
+  test('says what you decided, and offers that as the reply', async () => {
+    await openReviewers()
+    for (const n of [1, 2, 3]) {
+      await expect(thread().getByTestId('thread-at')).toHaveText(`${n} of 4`)
+      await expect(thread().getByTestId('thread-decided')).toHaveCount(0)
+      await expect(thread()).toBeFocused()
+      await page.keyboard.press('Enter')
+    }
+    await expect(thread().getByTestId('thread-at')).toHaveText('4 of 4')
+    await expect(thread().getByTestId('thread-said')).toContainText('Archived accounts still show up in the export list')
+    await expect(thread().getByTestId('thread-decided')).toHaveText('You dropped this as “Archived accounts still appear in the export list”.')
+    await expect(thread().getByTestId('thread-decided')).toHaveAttribute('data-tier', 'carried')
+    // Said once: no "About" repeating the finding's title, and nothing waits on you.
+    await expect(thread().getByTestId('thread-about')).toHaveCount(0)
+    await expect(thread().getByTestId('thread-needs-you')).toHaveCount(0)
+    await expect(thread().getByTestId('proposal')).toHaveAttribute('data-action', 'reply')
+    await expect(thread().getByTestId('proposal-reply')).toHaveText('We decided to leave this as it is: admins still export the reports of archived accounts.')
+    await shot('decided')
+    await page.keyboard.press('Enter')
+    const summary = page.getByTestId('reviewers-summary')
+    await expect(summary.getByTestId('decided')).toHaveCount(4)
+    await expect(summary.getByTestId('decided').last()).toContainText('We decided to leave this as it is')
+    expect(await posts()).toEqual([])
+  })
+})
+
 // "auto": Flow handled the comments alone (flow address --auto). It made both fixes and skipped the bot's nit; lead's
 // settings question waits on you, with why. Undo takes one of Flow's decisions back, and that comment then waits on you.
 test.describe('Flow handled them alone', () => {

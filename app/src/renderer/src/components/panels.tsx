@@ -1,16 +1,19 @@
 // The build card's panels: the plan (with the decisions) and the findings; the changes open over the body from the
 // `⋯` menu. Each reads only what flow wrote, with no engine IDs.
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, CircleCheck } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { stageName } from '../../../shared/logic'
+import { alsoFoundBy, restatedBy } from '../../../shared/also'
 import type { DecisionChoice, Finding, PlanReviewFinding, TaskStatus } from '../../../shared/types'
-import { OUTCOME_WORDS, type PlanReviewWalk } from '../../../shared/planreview'
+import { OUTCOME_WORDS } from '../../../shared/planreview'
 import { plainError } from '../../../shared/errors'
 import { displayText, displayTitle } from '../../../shared/display'
-import { EXPLAIN_SIMPLY, repliesLine } from '../../../shared/record'
+import { answeredAlreadyLine, answeredLine, EXPLAIN_SIMPLY, repliesLine } from '../../../shared/record'
 import { fixesWaiting, fixHow, fixHowSource, queuedRowLine, rowDraft } from '../../../shared/deciding'
-import { LEDGER_FOLD, ledgerSummary, ledgerTotals, reviewsLabel, screenedLine } from '../../../shared/ledger'
+import { LEDGER_FOLD, ledgerSummary, ledgerTotals, reviewsLabelFor, screenedLine } from '../../../shared/ledger'
 import { buildFindings } from '../../../shared/rungate'
+import { checkMark, EXPLAINED_LINE } from '../../../shared/verified'
+import { ASKED_AGAIN, decidedBeforeFold, decidedBeforeLabel, earlierLine, earlierWhyLine, EARLY_MARK, EARLY_TITLE } from '../../../shared/earlier'
 import { fileUrl } from '../api'
 import { Badge, type Tone } from '../ui/badge'
 import { Button } from '../ui/button'
@@ -19,6 +22,7 @@ import { Banner, EmptyState } from '../ui/feedback'
 import { Changes } from './Changes'
 import { Chat } from './Chat'
 import { Markdown } from './Markdown'
+import { NotChecked } from './NotChecked'
 import { openGithub } from './PrChip'
 
 export function useText(task: string, path: string | null, enabled = true): string | null | undefined {
@@ -104,8 +108,8 @@ export function FileChip({ file, line }: { file?: string; line?: number }) {
 
 /**
  * The plan review's findings: each one's title, severity and where it stands (Open, Changed the plan, Kept), its full
- * text folded under it. The plan's Plan review section lists every finding of the review; the card's panel, when the
- * review asks for changes, the ones it left open (PlanReviewOnCard). `answers`: the plan's answer to each, by id.
+ * text folded under it: the plan's Plan review section, every finding of the review, to read. While the review asks
+ * for changes they are answered on Decisions (components/PlanReviewRows.tsx). `answers`: the plan's answer to each, by id.
  */
 export function PlanReviewFindings({ findings, answers, className }: {
   findings: PlanReviewFinding[]
@@ -132,6 +136,7 @@ export function PlanReviewFindings({ findings, answers, className }: {
             </button>
             {shown && (
               <div className="flex min-w-0 flex-col gap-3 px-4 pt-1 pb-4 pl-9" data-testid="plan-review-finding-text">
+                {checkMark(f) && <NotChecked line text={checkMark(f)!} />}
                 {parts.filter(([, text]) => text).map(([label, text]) => (
                   <div key={label}>
                     <div className="mb-0.5 text-[12px] font-medium text-muted">{label}</div>
@@ -144,27 +149,6 @@ export function PlanReviewFindings({ findings, answers, className }: {
         )
       })}
     </Rows>
-  )
-}
-
-/**
- * The plan review's findings on the card, under the Next panel's sentence while it asks for changes (and the banner's
- * while the plan is being changed): the open ones with where each stands. Over the chat they fold to one line, so
- * the chat keeps the room.
- */
-export function PlanReviewOnCard({ walk, folded }: { walk: PlanReviewWalk; folded?: boolean }) {
-  const [open, setOpen] = useState(!folded)
-  if (!walk.findings.length) return null
-  const n = walk.findings.length
-  return (
-    <div className="min-w-0" data-testid="plan-review-walk" data-state={walk.state}>
-      {folded && (
-        <Fold open={open} onToggle={() => setOpen((v) => !v)} testid="plan-review-walk-fold">
-          {open ? 'Hide the findings' : n === 1 ? 'Show the finding' : `Show the ${n} findings`}
-        </Fold>
-      )}
-      {open && <PlanReviewFindings findings={walk.findings} answers={walk.answers} className={folded ? 'mt-2' : undefined} />}
-    </div>
   )
 }
 
@@ -184,8 +168,10 @@ export function PlanPanel({ s, onAnswer, answerAbove, ticket, decisions = 0, onD
       </div>
     )
   const review = plan.review
-  // Settled questions are decisions now: they live in Decisions.
+  // Settled questions are decisions now: they live in Decisions. One already answered on this card another way says
+  // so once, quietly, and is not asked (answeredLine).
   const questions = (plan.open_decisions ?? []).filter((d) => !d.answer)
+  const answered = (plan.open_decisions ?? []).filter((d) => d.answer && d.answered_by)
   const request = s.task?.request?.trim()
   return (
     <div data-testid="plan-panel">
@@ -208,6 +194,14 @@ export function PlanPanel({ s, onAnswer, answerAbove, ticket, decisions = 0, onD
                   <span className="text-[12px] text-muted">Answer it above.</span>
                 ) : (
                   <>
+                    {/* Alike something answered on this card already: that answer, kept in one click. */}
+                    {d.earlier?.answer && (
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted" data-testid="plan-question-earlier">
+                        <span className="min-w-0 [overflow-wrap:anywhere]">{answeredAlreadyLine(d.earlier)}</span>
+                        <button type="button" className="flex-none cursor-pointer font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:underline"
+                          onClick={() => onAnswer(d.id, d.earlier!.answer!)} data-testid="plan-question-use-earlier">Use this answer</button>
+                      </div>
+                    )}
                     {d.recommended && <span className="text-[12px] text-muted [overflow-wrap:anywhere]">Flow recommends {d.recommended}</span>}
                     <OpenDecisionAnswer recommended={d.recommended} onAnswer={(a) => onAnswer(d.id, a)} />
                   </>
@@ -216,6 +210,16 @@ export function PlanPanel({ s, onAnswer, answerAbove, ticket, decisions = 0, onD
             ))}
           </Rows>
         </Section>
+      )}
+      {answered.length > 0 && (
+        <div className="mb-4 flex flex-col gap-1" data-testid="plan-questions-answered">
+          {answered.map((d) => (
+            <div key={d.id} className="flex min-w-0 items-start gap-2 text-[12px] text-muted" data-testid="plan-question-answered">
+              <CircleCheck className="mt-px size-3.5 flex-none text-ready" aria-hidden />
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{answeredLine(d)}</span>
+            </div>
+          ))}
+        </div>
       )}
 
       {(plan.scenarios?.length ?? 0) > 0 && (
@@ -455,10 +459,12 @@ function FixHow({ how, draftId, onSave }: {
   )
 }
 
-function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies, decideAbove, onDecide }: {
+function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, replies, decideAbove, onDecide }: {
   task: string
   f: Finding
   blocking: boolean
+  /** The reviews still run: it may be decided, but needs nobody yet. */
+  early: boolean
   open: boolean
   /** Opened by hand: the thread's box takes the cursor, so the first key types. */
   typing: boolean
@@ -476,6 +482,7 @@ function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies,
   // Decided: a fix waits to be made, or a decision is saved until Flow's current work ends.
   const decided = Boolean(f.pending_fix || f.queued)
   const how = fixHow(f)
+  const mark = checkMark(f)
   // A highlight in the row (InlineAsk) or the palette's Ask about this opens its own thread here.
   const row = useRef<HTMLDivElement>(null)
   const ask = useRef(onAsk)
@@ -487,7 +494,7 @@ function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies,
     return () => el?.removeEventListener('flow-ask', on)
   }, [])
   return (
-    <div ref={row} className="finding min-w-0" data-testid="finding" data-key={f.key} data-above={above || undefined}
+    <div ref={row} className="finding min-w-0" data-testid="finding" data-key={f.key} data-entity={f.key} data-above={above || undefined}
       onKeyDown={(e) => {
         if (e.key !== 'a' || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest('input, textarea, [contenteditable=true]')) return
         e.preventDefault()
@@ -498,9 +505,15 @@ function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies,
           className="flex min-h-10 min-w-0 flex-1 cursor-pointer items-center gap-2 py-2 pl-4 text-left outline-none">
           <ChevronRight className={cn('size-3 flex-none text-faint transition-transform duration-150', open && 'rotate-90')} aria-hidden />
           <Severity s={f.severity} />
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{displayTitle(f.title)}</span>
+          {/* The confirmation's plain title; the review's own words on hover, and in the open row. */}
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium" data-testid="finding-title"
+            title={f.review_title && f.review_title !== f.title ? `The review's words: ${f.review_title}` : undefined}>{displayTitle(f.title)}</span>
+          {/* Asked again with an earlier answer beside it (tier c): never "Decided before", a carried row's word. */}
+          {f.earlier && !decided && <span className="flex-none text-[12px] text-muted" data-testid="finding-asked-again">{ASKED_AGAIN}</span>}
           {/* What a merge from the base branch broke or left stale (`flow merge-check`), beside the reviews' own. */}
           {f.key.startsWith('merge:') && <span className="flex-none text-[12px] text-muted" data-testid="finding-source">{stageName(f.review ?? 'review-merge')}</span>}
+          {/* Nothing checked it against the code (shared/verified.ts): it says so, and needs nobody for it. */}
+          {mark && <NotChecked text={mark} />}
           {!open && replies ? <span className="flex-none rounded-full bg-surface-2 px-2 text-[11px] font-medium leading-5 text-muted" data-testid="ask-replies">{repliesLine(replies)}</span> : null}
         </button>
         {f.queued ? <Badge tone="running" className="flex-none" data-testid="finding-saved">Saved</Badge>
@@ -510,10 +523,26 @@ function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies,
               className="flex-none cursor-pointer rounded text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
               Decide it above ↑
             </button>
-          ) : blocking ? <Badge tone="needs" className="flex-none">Needs you</Badge> : null}
+          ) : early ? <span title={EARLY_TITLE}><Badge tone="neutral" className="flex-none" data-testid="finding-early">{EARLY_MARK}</Badge></span>
+          : blocking ? <Badge tone="needs" className="flex-none">Needs you</Badge> : null}
       </div>
       {open && (
         <div className="flex min-w-0 flex-col gap-3 px-4 pt-1 pb-4 pl-9">
+          {early && !decided && <p className="m-0 text-[12px] text-muted" data-testid="finding-early-line">{EARLY_TITLE}</p>}
+          {f.explained && <p className="m-0 text-[12px] text-muted" data-testid="finding-explained">{EXPLAINED_LINE}</p>}
+          {/* Decided under the key an earlier check gave it; the code there changed since, so it is asked again. */}
+          {f.earlier && !decided && (
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1" data-testid="finding-earlier">
+              <div className="min-w-0 flex-1">
+                <p className="m-0 text-[13px] [overflow-wrap:anywhere]" data-testid="finding-earlier-line">{displayText(earlierLine(f.earlier))}</p>
+                {earlierWhyLine(f.earlier) && (
+                  <p className="m-0 text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="finding-earlier-why" data-why={f.earlier.why ?? undefined}>{earlierWhyLine(f.earlier)}</p>
+                )}
+              </div>
+              <Button variant="outline" size="sm" data-testid="finding-keep-earlier"
+                onClick={() => void onDecide(f.key, f.earlier!.choice, f.earlier!.reason ?? '')}>Keep that decision</Button>
+            </div>
+          )}
           {!above && consequence(f) && (
             <div>
               <div className="mb-0.5 text-[12px] font-medium text-muted">What goes wrong</div>
@@ -542,6 +571,17 @@ function FindingRow({ task, f, blocking, open, typing, onToggle, onAsk, replies,
             <FixHow how={how} draftId={`${task}\0how\0${f.key}`} onSave={f.pending_fix ? (text) => onDecide(f.key, 'fix', text) : null} />
           )}
           <ShowCode f={f} />
+          {/* The same problem from other sources, folded here (bin/flow fold_sources), and the walkthrough's risks and
+              points that restate it (fold_choices): said once, decided with this row. */}
+          {(alsoFoundBy(f) || restatedBy(f)) && (
+            <div className="flex flex-col gap-0.5 text-[12px] text-muted [overflow-wrap:anywhere]">
+              {alsoFoundBy(f) && <p className="m-0" data-testid="finding-found-by">{alsoFoundBy(f)}</p>}
+              {restatedBy(f) && <p className="m-0" data-testid="finding-restated">{restatedBy(f)}</p>}
+            </div>
+          )}
+          {f.review_title && f.review_title !== f.title && (
+            <p className="m-0 text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="finding-review-title">The review's words: {f.review_title}</p>
+          )}
           <div className="thread [&_.convo]:h-auto [&_.convo]:min-h-0 [&_.convo:has([data-testid=turn])]:h-[360px]" data-testid="finding-thread">
             <Chat key={String(typing)} task={task} session={`thread:${f.key}`} empty="" compact chipsFirst autoFocus={typing} className="border-0 bg-transparent"
               suggestions={['Is this real?', 'How would you fix it?', 'What breaks if we leave it?', EXPLAIN_SIMPLY]} />
@@ -575,7 +615,9 @@ export function Findings({ s, onDecide, onFixNow, focus, decideAbove }: {
   decideAbove?: boolean
 }) {
   // Only what was checked against the code; one line for the candidates still waiting for it (shared/rungate.ts).
-  const { open, line } = buildFindings(s)
+  // Early ones (the reviews still run) need nobody yet; ones found again and decided before list apart.
+  const { open, line, early, carried } = buildFindings(s)
+  const [before, setBefore] = useState(false)
   const blocking = new Set(s.findings?.blocking ?? [])
   // Each finding Flow's own rounds saw, once, without the ones the check set aside (shared/ledger.ts).
   const summary = ledgerSummary(s.run?.loop?.ledger ?? [])
@@ -596,24 +638,42 @@ export function Findings({ s, onDecide, onFixNow, focus, decideAbove }: {
     else next.delete(k)
     return next
   })
-  if (!open.length && !ledger.length && !s.findings?.error && !line) return null
+  if (!open.length && !ledger.length && !s.findings?.error && !line && !carried.length) return null
   // Fixes chosen while others still need a decision: they start by themselves once those are decided, or now.
   const waiting = fixesWaiting(s)
   const fixNow = onFixNow && waiting ? (
     <Button variant="outline" size="sm" onClick={onFixNow} data-testid="fix-now">{waiting === 1 ? 'Make the fix now' : `Make the ${waiting} fixes now`}</Button>
   ) : undefined
   return (
-    <Section label={reviewsLabel(open, blocking, Boolean(line || s.findings?.error))} testid="findings" right={fixNow}>
+    <Section label={reviewsLabelFor(s, open, blocking, Boolean(line || s.findings?.error), early)} testid="findings" right={fixNow}>
       {s.findings?.error && <Banner className="mb-2">{plainError(s.findings.error)}</Banner>}
       {line && <p className="m-0 mb-3 text-[12px] text-muted" role="status" data-testid="findings-checking">{line}</p>}
       {open.length > 0 && (
         <Rows className="mb-3">
           {[...open].sort((a, b) => Number(blocking.has(b.key)) - Number(blocking.has(a.key))).map((f) => (
-            <FindingRow key={f.key} task={s.task!.name} f={f} blocking={blocking.has(f.key)} open={shown.has(f.key)} typing={typing === f.key}
+            <FindingRow key={f.key} task={s.task!.name} f={f} blocking={blocking.has(f.key)} early={early} open={shown.has(f.key)} typing={typing === f.key}
               onToggle={() => toggle(f.key)} onAsk={() => toggle(f.key, true)} decideAbove={Boolean(decideAbove && blocking.has(f.key))}
               onDecide={onDecide} replies={s.threads?.[f.key]} />
           ))}
         </Rows>
+      )}
+      {/* A later check worded these anew; what was decided on them stands, the code there unchanged. */}
+      {carried.length > 0 && (
+        <div className="mb-3" data-testid="findings-carried">
+          <Fold open={before} onToggle={() => setBefore((v) => !v)} testid="carried-toggle">{before ? 'Hide' : decidedBeforeFold(carried.length)}</Fold>
+          {before && (
+            <Rows className="mt-2">
+              {carried.map((f) => (
+                <div key={f.key} className="flex min-h-8 min-w-0 items-center gap-2 px-4 py-1.5" data-testid="finding-carried" data-key={f.key}
+                  title={f.review_title && f.review_title !== f.title ? `The review's words: ${f.review_title}` : undefined}>
+                  <Severity s={f.severity} />
+                  <span className="min-w-0 flex-1 truncate text-[13px]">{displayTitle(f.title)}</span>
+                  <span className="flex-none text-[12px] text-muted">{decidedBeforeLabel(f.earlier)}</span>
+                </div>
+              ))}
+            </Rows>
+          )}
+        </div>
       )}
       {ledger.length > 0 && (
         <>

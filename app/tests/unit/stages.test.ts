@@ -241,6 +241,47 @@ describe('the Next panel', () => {
     expect(v.notes[0]).toMatchObject({ text: "A merge from the base branch isn't checked yet", act: { kind: 'action', action: 'merge-check' } })
   })
 
+  it('a hand edit of the plan after the build is a note with Make the code match and Undo my edit, and the card stays in its stage', () => {
+    // After the build nobody changes the plan (design.md section 25): no Approve the change; the decision is the approval.
+    const stop = { code: 'plan_changed', title: 'You edited the plan after the build', action: 'change-match', blocks: false, action_label: 'Make the code match', scope_changed: true }
+    const s = { ...status('6-ready-to-test'), needs_you: [{ ...stop, undo: true }] }
+    const v = nextView(s)
+    expect(buildStage(s)).toBe('discussion')
+    expect(v.state).not.toBe('needs_you')
+    expect(v.notes[0]).toMatchObject({ text: 'You edited the plan after the build', act: { kind: 'action', label: 'Make the code match', action: 'change-match' },
+      second: { kind: 'action', label: 'Undo my edit', action: 'change-undo' } })
+    // No copy of the approved plan kept: no Undo, the plan to read instead.
+    expect(nextView({ ...s, needs_you: [{ ...stop, undo: false }] }).notes[0].second).toEqual({ kind: 'plan', label: 'Read the plan' })
+    // A plan approved by an older Flow, which kept nothing to compare with, is approved as before.
+    const old = nextView({ ...s, needs_you: [{ code: 'plan_changed', title: 'The plan changed since you approved it', action: 'approve', blocks: false, action_label: 'Approve the change', scope_changed: null }] })
+    expect(old.notes[0]).toMatchObject({ text: 'The plan changed since you approved it', act: { kind: 'action', label: 'Approve the change', action: 'approve' } })
+    expect(old.notes[0].second).toBeUndefined()
+    expect(old.primary).toEqual(v.primary)
+  })
+
+  it('a change decided after the build: its fix waiting is said in its own words, and a change of direction suggests a new card', () => {
+    const built = status('6-ready-to-test')
+    const points = [...(built.discuss?.points ?? []), { id: 'D7', decision: 'change', status: 'pending', change_of: 'rec:3', summary: 'Leave out archived orders' }]
+    // Flow makes it by itself: a quiet note with Make it now, never what the card waits on (as the card's tabs read it),
+    // even while the engine's next step is making the fixes.
+    for (const next of [built.next, { action: 'discuss', why: 'fixes to make', state: 'needs_you' }]) {
+      const pending = nextView({ ...built, next, discuss: { points }, needs_you: [{ code: 'fixes_pending', title: 'Fixes you decided are not made yet', action: 'discuss', points: ['D7'] } as never] } as TaskStatus)
+      expect(pending.state).not.toBe('needs_you')
+      expect(pending.says).not.toMatch(/Fixes you decided/)
+      expect(pending.notes[0]).toEqual({ text: "What you changed after the build isn't made yet", needs: false, act: { kind: 'fix', label: 'Make it now' } })
+    }
+    // With a finding's fix waiting too, it is the fixes, as ever.
+    const mixed = nextView({ ...built, discuss: { points }, needs_you: [{ code: 'fixes_pending', title: 'Fixes you decided are not made yet', action: 'discuss', points: ['D7', 'D1'] } as never] })
+    expect(mixed.says).toBe("Fixes you decided on aren't made yet.")
+    expect(mixed.state).toBe('needs_you')
+    const direction = { code: 'change_of_direction', title: 'This changes what the change is for', action: 'change-here', action_label: 'Make it here anyway', blocks: false,
+      decision: 'rec:4', chosen: 'Export invoices instead of orders.' }
+    const v = nextView({ ...built, needs_you: [direction] })
+    expect(v.state).not.toBe('needs_you')
+    expect(v.notes[0]).toMatchObject({ text: '“Export invoices instead of orders” changes what this change is for',
+      act: { kind: 'newcard', label: 'Start a new card', text: 'Export invoices instead of orders.' }, second: { kind: 'action', label: 'Make it here anyway', action: 'change-here' } })
+  })
+
   it('a PR that conflicts with main offers Resolve the conflicts first, and the PR beside it', () => {
     const repo = { name: 'app', base: 'main', base_ref: 'origin/main', primary: true, behind: 2, ahead: 3, conflicts: true, files: ['a.ts'] }
     const v = nextView({ ...status('7-finished'), base: { repos: [repo], update: null } }, { merge: { ready: false, why: 'It has conflicts with its base branch' } })

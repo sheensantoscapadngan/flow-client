@@ -80,11 +80,27 @@ export function keptLine(k: KeptResult): string {
   return [`Not tested again${k.why ? `: ${k.why.replace(/[.\s]+$/, '')}` : ''}`, k.commit ? `ran on commit ${k.commit.slice(0, 7)}` : 'ran on an earlier commit'].join(' · ')
 }
 
-/** What a test's line adds when its result is from older code: " · out of date", or, kept by a pass that reran only
- * what the changes could affect, " · not tested again: … · ran on commit 1a2b3c4". Empty while fresh or running. */
-export function staleNote(r: Pick<TestRow, 'fresh' | 'kept' | 'result'>): string {
-  if (r.fresh || r.result === 'running') return ''
-  return r.kept ? ` · ${keptLine(r.kept).replace(/^./, (c) => c.toLowerCase())}` : ' · out of date'
+const quoted = (t: string) => `‘${t.length > 60 ? `${t.slice(0, 59)}…` : t}’`
+
+/**
+ * Out of date, said once for a list (design.md "Answered once", out of date only on a real change): "The code changed
+ * since 6 results; 2 of them rest on what changed: ‘Export members’ and ‘Sign in’". A result counts as changed under
+ * only when what it rests on changed (`fresh` false, from the engine); one taken on older code the changes do not reach
+ * (`older`) is counted but not called out of date. Null when nothing rests on what changed: then nothing is said, and
+ * no row says anything either. `said`: the list already says the code changed (Test everything again's line), so only
+ * what rests on it is added: "1 result rests on what changed: ‘…’".
+ */
+export function staleLine(items: { fresh: boolean; older?: boolean; title: string; running?: boolean }[], noun = 'result', said = false): string | null {
+  const shown = items.filter((i) => !i.running)
+  const stale = shown.filter((i) => !i.fresh)
+  if (!stale.length) return null
+  const since = shown.filter((i) => !i.fresh || i.older).length
+  const names = [...new Set(stale.map((i) => i.title.trim()).filter(Boolean))]
+  const named = names.length <= 3 ? names.map(quoted) : [...names.slice(0, 2).map(quoted), `${names.length - 2} more`]
+  const list = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0] ?? ''
+  if (said) return `${stale.length === 1 ? `1 ${noun} rests` : `${stale.length} ${noun}s rest`} on what changed${list ? `: ${list}` : ''}`
+  const which = stale.length === since ? (since === 1 ? 'it rests' : 'all of them rest') : `${stale.length} of them rest${stale.length === 1 ? 's' : ''}`
+  return `The code changed since ${since === 1 ? `1 ${noun}` : `${since} ${noun}s`}; ${which} on what changed${list ? `: ${list}` : ''}`
 }
 
 export type CaseOp = { op: 'draft'; words: string; check_of?: string; correct?: string } | { op: 'keep' | 'remove'; id: string }
@@ -112,10 +128,15 @@ export interface TestRow {
   /** Why it failed or could not be tested, in a line. */
   why: string | null
   ranAt: string | null
-  /** False once the code it ran on changed. */
+  /** False once what it rests on changed (bin/flow test_rests), never only because the change moved on. */
   fresh: boolean
-  /** Kept from an earlier commit by a pass that reran only what the changes could affect (not fresh). */
+  /** Ran on other code than now, which does not reach it: still fresh, counted in staleLine. */
+  older: boolean
+  /** Kept from an earlier commit by a pass that reran only what the changes could affect (fresh: they don't reach it). */
   kept?: KeptResult | null
+  /** A failure the person accepted (a discuss point dropped or noted it): "Failed · you accepted it", and not one of
+   * Run the failed ones. Null otherwise. */
+  accepted: string | null
   /** Kept on the card in scenarios.added.json (the person can take it off): theirs, or one Flow wrote itself. */
   added: boolean
   /** Who added it ("you", or "flow" for a test Flow wrote itself to show a behaviour working); null for the pass's own. */
@@ -183,7 +204,9 @@ function fromScenario(sc: Scenario, by: 'you' | 'flow' | null, own?: AddedCase):
     why: result === 'fail' || result === 'untestable' || result === 'needs-you' ? sc.note || sc.actual || null : null,
     ranAt: sc.ran_at ?? null,
     fresh: sc.fresh !== false,
-    ...(sc.kept && sc.fresh === false ? { kept: { why: sc.kept.why ?? null, commit: sc.kept.commit ?? null } } : {}),
+    older: sc.fresh !== false && sc.older === true,
+    ...(sc.kept && (sc.fresh === false || sc.older) ? { kept: { why: sc.kept.why ?? null, commit: sc.kept.commit ?? null } } : {}),
+    accepted: result === 'fail' && sc.accepted ? sc.accepted : null,
     added: by !== null,
     addedBy: by,
     // Flow's own test was asked in Flow's words, not the person's.
@@ -205,7 +228,7 @@ function fromScenario(sc: Scenario, by: 'you' | 'flow' | null, own?: AddedCase):
 
 function fromAdded(c: AddedCase): TestRow {
   return {
-    id: c.id, name: c.name ?? c.id, result: 'not-run', why: null, ranAt: null, fresh: true, added: true, addedBy: addedBy(c),
+    id: c.id, name: c.name ?? c.id, result: 'not-run', why: null, ranAt: null, fresh: true, older: false, accepted: null, added: true, addedBy: addedBy(c),
     asked: addedBy(c) === 'flow' ? null : c.asked ?? null,
     via: c.via ?? null, did: null, steps: (c.steps ?? []).map((text) => ({ text, ms: null })),
     checks: (c.checks ?? []).map((x) => ({ what: x.what, result: 'not-run' as const, actual: null, added: true })),
@@ -241,11 +264,18 @@ export function testedLine(c: TestedCounts): string {
 export function testsLine(test: TestView | null | undefined): string {
   const rows = testRows(test).filter((r) => r.result !== 'not-run' && r.result !== 'running')
   if (!rows.length) return 'Not tested yet'
-  const n = (r: TestResult) => rows.filter((x) => x.result === r).length
-  return testedLine({ cases: rows.length, pass: n('pass'), fail: n('fail'), untestable: n('untestable'), needs_you: n('needs-you') })
+  const n = (r: TestResult) => rows.filter((x) => x.result === r && !x.accepted).length
+  const accepted = rows.filter((x) => x.accepted).length
+  const line = testedLine({ cases: rows.length, pass: n('pass'), fail: n('fail'), untestable: n('untestable'), needs_you: n('needs-you') })
+  return accepted ? `${line}${/:/.test(line) ? ',' : ':'} ${accepted} failed as you accepted` : line
 }
 
-export const failedIds = (rows: TestRow[]) => rows.filter((r) => r.result === 'fail').map((r) => r.id)
+/** The failed ones to run again: a failure the person accepted is not one of them. */
+export const failedIds = (rows: TestRow[]) => rows.filter((r) => r.result === 'fail' && !r.accepted).map((r) => r.id)
+
+/** A failing test's result in words: "Failed", or "Failed · you accepted it" once the person accepted the failure. */
+export const resultLabel = (r: Pick<TestRow, 'result' | 'accepted'>): string =>
+  r.result === 'fail' && r.accepted ? 'Failed · you accepted it' : RESULT_LABEL[r.result]
 
 /** "420 ms", "3.6 s". */
 export function msLabel(ms: number | null): string | null {

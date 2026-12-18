@@ -7,7 +7,7 @@
 import { ChevronRight, ExternalLink } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import {
-  autoLine, decided, decisionsFor, fixCount, handledByFlow, fixesToMake, fixMessage, groupsOf, postHeld, postList, reviewersLine, threadsOf, whereOf,
+  autoLine, decided, decidedLine, decisionsFor, fixCount, handledByFlow, fixesToMake, fixMessage, groupsOf, postHeld, postList, reviewersLine, threadsOf, whereOf,
   type AddressAction, type AddressView, type ReviewThread, type ThreadGroup
 } from '../../../../shared/address'
 import { couldnt } from '../../../../shared/errors'
@@ -264,7 +264,15 @@ function Thread({ g, at, of, task, me, onDecide, onView, onError, onAsk }: {
       </div>
 
       {t.needsYou && <div className="text-[13px] font-medium" data-testid="thread-needs-you">Needs you: {t.needsYou}</div>}
-      {p?.about && <div className="text-[13px]" data-testid="thread-about"><span className="text-muted">About: </span>{p.about}</div>}
+      {/* The finding you decided on the change that this thread restates: said once, with your reason when it is
+          only close (a sure one's reason is in the reply below). */}
+      {t.decided && (
+        <div className="text-[13px]" data-testid="thread-decided" data-tier={t.decided.tier}>
+          {decidedLine(t.decided)}
+          {t.decided.tier === 'earlier' && t.decided.note && <span className="text-muted"> Your reason then: {t.decided.note}</span>}
+        </div>
+      )}
+      {p?.about && p.about !== t.decided?.read && <div className="text-[13px]" data-testid="thread-about"><span className="text-muted">About: </span>{p.about}</div>}
 
       <div>
         <button type="button" aria-expanded={code} onClick={() => setCode((v) => !v)} data-testid="thread-code"

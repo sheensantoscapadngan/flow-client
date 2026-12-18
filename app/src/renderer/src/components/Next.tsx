@@ -1,7 +1,8 @@
 // Where a change or a review is, and what to do next (design.md section 24): the labelled stepper, then the Next
 // panel, the first thing on the page. The panel is one sentence, what else needs the person (each opening where it is
-// settled), and at most two buttons; while Flow works it shows how far along it is. shared/stages.ts decides all of it.
-import { Check, ChevronRight } from 'lucide-react'
+// settled), and at most two buttons (three on a stop of Flow's own running, with Fix it with Flow); while Flow works it
+// shows how far along it is. shared/stages.ts decides all of it.
+import { Check, ChevronRight, Minus } from 'lucide-react'
 import type { NextAct, NextNote, NextView, ReviewAct, StepView } from '../../../shared/stages'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -13,18 +14,24 @@ export function Stepper({ steps, className }: { steps: StepView[]; className?: s
     <ol className={cn('m-0 flex min-w-0 list-none flex-wrap items-center gap-x-1.5 gap-y-1 p-0', className)} data-testid="stepper" aria-label="Stages">
       {steps.map((x, i) => (
         <li key={x.id} className={cn('flex min-w-0 items-center gap-1.5', x.kept && 'opacity-60')} data-testid="step" data-step={x.id} data-status={x.status}
-          data-kept={x.kept ? '' : undefined} title={x.kept ? 'Kept while you change the plan. Flow redoes only the parts your change touches.' : undefined}
+          data-kept={x.kept ? '' : undefined}
+          title={x.kept ? 'Kept while you change the plan. Flow redoes only the parts your change touches.'
+            : x.status === 'skipped' ? 'Skipped: you opened the pull request before this finished.' : undefined}
           aria-current={x.status === 'now' || x.status === 'needs' ? 'step' : undefined}>
           {i > 0 && <span aria-hidden className={cn('h-px w-5 flex-none', x.status === 'later' ? 'bg-border-strong' : 'bg-text/30')} />}
           <span aria-hidden className={cn('flex size-4 flex-none items-center justify-center rounded-full [&_svg]:size-2.5',
             x.status === 'done' && 'bg-text/80 text-bg',
             x.status === 'now' && 'bg-running ring-[3px] ring-running/20',
             x.status === 'needs' && 'bg-needs ring-[3px] ring-needs/20',
-            x.status === 'later' && 'border border-border-strong')}>
+            x.status === 'later' && 'border border-border-strong',
+            // Passed over on the way to the PR: an outline, crossed by a dash, never a tick.
+            x.status === 'skipped' && 'border border-dashed border-text/50 text-muted')}>
             {x.status === 'done' && <Check strokeWidth={3} />}
+            {x.status === 'skipped' && <Minus strokeWidth={3} />}
           </span>
-          <span className={cn('text-[12px] whitespace-nowrap', x.status === 'later' ? 'text-muted' : 'text-text', (x.status === 'now' || x.status === 'needs') && 'font-medium')}>
+          <span className={cn('text-[12px] whitespace-nowrap', x.status === 'later' || x.status === 'skipped' ? 'text-muted' : 'text-text', (x.status === 'now' || x.status === 'needs') && 'font-medium')}>
             {x.label}
+            {x.status === 'skipped' && <span className="sr-only">, skipped</span>}
             {x.status === 'needs' && <span className="sr-only">, needs you</span>}
             {x.kept && <span className="sr-only">, kept</span>}
           </span>
@@ -49,8 +56,8 @@ type Act = NextAct | ReviewAct
  * The Next panel, a change's or a review's. `onAct` does what a button says; `busy` names the action starting (its button shows it); `disabled`
  * holds every button (Flow unreachable, or Claude still answering in the chat).
  */
-export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, extra, onStop, onRetry, compact }: {
-  view: Omit<NextView, 'primary' | 'secondary'> & { primary: A | null; secondary: A | null }
+export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, extra, onStop, onRetry, compact, fix }: {
+  view: Omit<NextView, 'primary' | 'secondary' | 'fix'> & { primary: A | null; secondary: A | null }
   onAct: (a: A) => void
   onNote: (n: NextNote) => void
   busy?: string | null
@@ -63,6 +70,8 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, 
   /** Over the chat: no notes and less padding, so the chat keeps the room (2026-12-14). The notes' counts are
    * on the tabs. */
   compact?: boolean
+  /** Fix it with Flow (components/Repair.tsx), first of the buttons on a stop whose cause is Flow's own running. */
+  fix?: React.ReactNode
 }) {
   const button = (a: A | null, primary: boolean) =>
     a && (
@@ -96,14 +105,22 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, 
                         {n.act ? <span className="ml-1 flex-none text-muted"> · {n.act.label}</span> : <ChevronRight className="size-3 flex-none text-faint" aria-hidden />}
                       </button>
                     ) : <span className="text-muted" data-testid="next-note">{n.text}</span>}
+                    {/* A second way to settle it (Undo my edit beside Make the code match), as quiet as the first. */}
+                    {n.second && (
+                      <button type="button" onClick={() => onNote({ ...n, act: n.second })} data-testid="next-note-second" data-palette={n.second.label}
+                        className="flex-none cursor-pointer rounded-sm text-muted outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2">
+                        · {n.second.label}
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
             )}
           </div>
         </div>
-        {(view.primary || view.secondary) && (
-          <div className="flex flex-none items-center gap-2">
+        {(view.primary || view.secondary || fix) && (
+          <div className="flex max-w-full flex-none flex-wrap items-center gap-2">
+            {fix}
             {button(view.secondary, false)}
             {button(view.primary, true)}
           </div>

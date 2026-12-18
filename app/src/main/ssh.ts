@@ -383,6 +383,13 @@ class Machine {
     }
   }
 
+  /** ssh's arguments for an interactive terminal on the machine (design.md, "Terminals"): a pseudo-terminal there
+   * (`-tt`), over this connection, running `command` in the person's own shell. */
+  async ttyArgs(command: string): Promise<string[]> {
+    await this.connected()
+    return [...this.base(), '-o', 'ControlMaster=no', '-tt', this.host, command]
+  }
+
   async run(command: string, input?: string, timeout?: number): Promise<RunResult> {
     await this.connected()
     const args = [...this.base(), '-o', 'ControlMaster=no', this.host, `sh -c ${shellQuote(REMOTE_PATH + command)}`]
@@ -533,6 +540,12 @@ export class SshManager extends EventEmitter {
 
   run(host: string, command: string, input?: string, timeout?: number): Promise<RunResult> {
     return this.get(host).run(command, input, timeout)
+  }
+
+  /** The command line for an interactive terminal on `host`, running `command` there: ssh and its arguments. It
+   * connects first, so a machine that can't be reached says so (a MachineError) before anything starts. */
+  async ttyCommand(host: string, command: string): Promise<string[]> {
+    return [this.ssh, ...(await this.get(host).ttyArgs(command))]
   }
 
   /** The machine's flow home as this Mac reaches it. */

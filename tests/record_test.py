@@ -206,8 +206,9 @@ def unit_test():
                    "at": "2026-12-03T10:00:00", "why": "opposite"}])
     rec = fr.build(d, status, diff_hash="abc", head="h1")
     stop = fr.conflict_stop(rec)
-    check(rec["summary"]["conflicts"] == 1 and stop and stop["code"] == "decision_conflict" and len(stop["items"]) == 2,
-          "a decision's conflicts make one needs-you stop")
+    # Counted per conflict, not per decision (design.md "Answered once"): two different ones on one decision are two.
+    check(rec["summary"]["conflicts"] == 2 and stop and stop["code"] == "decision_conflict" and len(stop["items"]) == 2,
+          "a decision's conflicts make one needs-you stop, each conflict counted once")
     check(any("never error" in i["label"] and "decided 2026-12-03" in i["label"] and "Org invites" in i["label"]
               for i in stop["items"]), "the stop names the other decision, when, and its card")
     fr.add_decision(d, {"question": "Error after all?", "chosen": "No", "supersedes": "rec:2"})
@@ -652,8 +653,61 @@ def proven_rule_unit_test():
     b, s = by_id(rec["behaviours"]), rec["summary"]
     check(b["A4"]["status"] == "built" and s["proven"] == 4 and s["stale"] == 1,
           "a piece the code has since outrun makes its behaviour out of date, not proven (%r)" % s)
-    check("\u201cToo-long name\u201d is out of date: the code changed after it ran." in (b["A4"]["why_not"] or "")
+    check("The test \u201cToo-long name\u201d ran on older code." in (b["A4"]["why_not"] or "")
           and "test:T5" in b["A4"]["why_not_refs"], "and says which is out of date (%r)" % b["A4"]["why_not"])
+
+
+def settled_unit_test():
+    print("== record: what the conflict check says a newer decision answers again, and how the stop names a deviation")
+    given = {"card_decisions": [{"id": "rec:1"}, {"id": "deviation:1"}], "repo_decisions": [{"id": "shop/rec:4"}]}
+    check(fr.parse_replaces({"replaces": [{"id": "rec:1"}, {"id": "shop/rec:4"}, {"id": "rec:9"}, "rec:1"]}, given)
+          == ["rec:1"], "only this card's decisions it was given are replaced, each once")
+    check(fr.parse_replaces({"verdict": "clear"}, given) == [] and fr.parse_replaces(None, given) == [],
+          "a verdict that names none replaces nothing")
+    decisions = [{"id": "deviation:1", "source": "deviation", "question": "Kept empty exports as files",
+                  "chosen": "deviated", "status": "current", "conflicts": []},
+                 {"id": "rec:1", "source": "recorded", "question": "Risk: an empty export reads as an error",
+                  "chosen": "Fix it first", "status": "current", "conflicts": ["deviation:1"]}]
+    stop = fr.conflict_stop({"decisions": decisions})
+    check(stop and "Fix it first conflicts with 'Kept empty exports as files'" in stop["items"][0]["label"],
+          "the stop names a deviation by what it did, not its answer (%r)" % (stop or {}).get("detail"))
+    for d in decisions:
+        d.update(supersedes=None, superseded_by=None, at=None)
+    newer = {"id": "rec:2", "source": "recorded", "question": "Should an empty export show an error?",
+             "chosen": "No", "conflicts": [], "replaces": ["rec:1"], "supersedes": None, "superseded_by": None,
+             "at": None}
+    out = decisions + [newer]
+    by = {d["id"]: d for d in out}
+    fr.answered_again(out, by)
+    for d in out:
+        d["status"] = "superseded" if d["superseded_by"] else "current"
+    fr.settled_conflicts(out, by)
+    check(by["rec:1"]["superseded_by"] == "rec:2" and newer["supersedes"] == "rec:1"
+          and newer.get("settled") == [{"decision": "rec:1", "with": "deviation:1"}]
+          and fr.live_conflicts(out) == {}, "the newer answer replaces the earlier one and settles its conflict")
+
+
+def older_code_unit_test():
+    print("== record: a row's out-of-date proof is one line, however many pieces ran on older code")
+    tests = [{"id": "test:T%d" % i, "kind": "test", "name": "Export %d" % (i % 6), "result": "holds", "fresh": False}
+             for i in range(1, 10)]
+    why, refs = fr.why_not({"id": "A1", "origin": "built"}, "built", tests)
+    check(why == "6 tests ran on older code." and len(refs) == 9,
+          "nine stale runs of six tests read as one line that counts the tests once each (%r)" % why)
+    mixed = tests[:2] + [{"id": "codex:rules", "kind": "codex", "name": "Rules", "result": "holds", "fresh": False}]
+    why, _ = fr.why_not({"id": "A1", "origin": "built"}, "built", mixed)
+    check(why == "3 checks ran on older code.", "tests and a code check together are checks (%r)" % why)
+    held = [{"id": "test:T9", "kind": "test", "name": "Export 9", "result": "holds", "fresh": True}]
+    why, _ = fr.why_not({"id": "A1", "origin": "built"}, "built", held + tests[:1])
+    check(why == "The test \u201cExport 9\u201d holds. The test \u201cExport 1\u201d ran on older code.",
+          "what holds comes first, then the one piece on older code by name (%r)" % why)
+    seen = [{"id": "obs:1", "kind": "observation", "result": "holds", "fresh": False}]
+    why, _ = fr.why_not({"id": "A1", "origin": "built"}, "built", seen)
+    check(why == "What you saw was on older code.", "what the person saw reads as theirs (%r)" % why)
+    fails = [{"id": "test:T%d" % i, "kind": "test", "name": "Export", "result": "fails", "observed": "No file",
+              "fresh": True} for i in (1, 2)]
+    why, _ = fr.why_not({"id": "A1", "origin": "built"}, "threatened", fails)
+    check(why == "The test \u201cExport\u201d fails: No file.", "two runs failing the same way say it once (%r)" % why)
 
 
 def code_refs_unit_test():
@@ -1188,8 +1242,13 @@ if want == "repo" and given["repo_decisions"]:
 if want == "lineage":
     want = given["lineage_decisions"][0]["id"] if given["lineage_decisions"] else None
 conflicts = [{"id": want, "why": "they cannot both hold"}] if want else []
+# FAKE_REPLACES "conflict": the new decision answers again the first side of the card's first standing conflict.
+again = os.environ.get("FAKE_REPLACES")
+if again == "conflict":
+    again = given["card_conflicts"][0]["decision"] if given.get("card_conflicts") else None
+replaces = [{"id": again, "why": "it answers the same question again"}] if again else []
 print("Checked.\n\n```json\n%%s\n```" %% json.dumps({"verdict": "conflict" if conflicts else "clear",
-                                                  "conflicts": conflicts}))
+                                                  "conflicts": conflicts, "replaces": replaces}))
 """ % os.path.join(HERE, "fake_agent.py")
 
 
@@ -1384,6 +1443,40 @@ def cli_test():
     check("half up" in stop.get("label", "") and "card 'TEST-30'" in stop.get("label", ""),
           "the stop names the other card's decision (%r)" % stop.get("label"))
     return e2
+
+
+def settled_test():
+    print("== record: a newer decision that answers a conflict again settles it")
+    e = Env("settled")
+    new_card(e, "TEST-36")
+    e.run("approve")
+    # A risk answered one way goes against the plan's answer; a later decision, asked in other words, settles it the
+    # other way. Its conflict check says it answers the risk again, so the risk's answer is replaced and the stop goes.
+    risk = e.json("record", "--add-decision", e.body({"question": "Risk: an empty export reads as an error",
+                                                      "options": ["Fix it first", "Accept it"], "chosen": "Fix it first",
+                                                      "kind": "process"}), "--json", env={"FAKE_CONFLICT": "plan:Q1"})
+    s = e.json("status", "--json")
+    check(any(x["code"] == "decision_conflict" for x in s.get("needs_you") or []), "the risk's answer conflicts")
+    later = e.json("record", "--add-decision", e.body({"question": "Should an empty export show an error?",
+                                                       "chosen": "No, it shows an empty file", "about": ["A1"]}),
+                   "--json", env={"FAKE_REPLACES": "conflict"})
+    given = json.load(open(e.count + "/check-decision-given.json"))
+    check(given.get("card_conflicts") == [{"decision": risk["id"], "with": "plan:Q1", "why": "they cannot both hold"}],
+          "the check of a newer decision is given the card's standing conflicts (%r)" % given.get("card_conflicts"))
+    s = e.json("status", "--json")
+    dec = by_id(s["record"]["decisions"])
+    check(later.get("replaces") == [risk["id"]] and dec[risk["id"]]["status"] == "superseded"
+          and dec[risk["id"]]["superseded_by"] == later["id"] and dec[later["id"]].get("settled") == [
+              {"decision": risk["id"], "with": "plan:Q1"}]
+          and not any(x["code"] == "decision_conflict" for x in s.get("needs_you") or []),
+          "a newer decision its check finds answers the conflict again replaces that answer, settles the conflict, "
+          "and says so (%r)" % dec[later["id"]].get("settled"))
+    again = e.json("record", "--add-decision", e.body({"question": "Should an empty export show an error?",
+                                                       "chosen": "Yes, a short note"}), "--json")
+    dec = by_id(e.json("status", "--json")["record"]["decisions"])
+    check(dec[later["id"]]["superseded_by"] == again["id"] and dec[again["id"]]["supersedes"] == later["id"],
+          "a decision recorded on the same question in the same words takes the earlier one's place, whatever its "
+          "check says")
 
 
 def lineage_test():
@@ -1838,6 +1931,8 @@ def main():
             facts_unit_test()
             decided_unit_test()
             proven_rule_unit_test()
+            older_code_unit_test()
+            settled_unit_test()
             code_refs_unit_test()
             dispute_unit_test()
             followed_unit_test()
@@ -1851,6 +1946,7 @@ def main():
             decided_test()
             if "cli" in which:
                 prove_test()
+                settled_test()
             if "api" in which:
                 api_test(e)
     finally:

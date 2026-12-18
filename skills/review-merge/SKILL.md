@@ -13,7 +13,9 @@ The branch already had its full reviews before this merge, and the base branch's
 on their own PRs. Neither is yours to review again. You own one question: **is anything wrong now because
 these two lines of work met?** A problem the branch had before the merge, or that the incoming code has on
 its own, is not a finding here, however real. The user reads this report right after merging, and a report
-that repeats the full review teaches them to skip it.
+that repeats the full review teaches them to skip it. Flow then checks each finding against the code
+(confirm-findings, "Merge check findings") before the user sees it: what that check disproves is never
+shown, and only what it confirms can hold up the pull request.
 
 ## Your inputs
 

@@ -43,7 +43,7 @@ describe('the banner while the plan is being changed', () => {
     expect(at({ changed: true }, { unanswered: ['Q2'] }).says).toBe('Flow needs your answer to a question before the new plan is ready.')
     expect(at({ changed: true }, { unanswered: ['Q2', 'Q3'] }).primary).toBeNull()
     expect(at({ changed: true }, { valid: false }).says).toBe('Flow is still updating the plan. Answer in the chat.')
-    expect(at({ changed: true }, { review: { verdict: 'revise', findings: [] } }).says).toMatch(/^The plan review asked for changes/)
+    expect(at({ changed: true }, { review: { verdict: 'revise', findings: [{ id: 'PLAN-1', severity: 'high', status: 'open' }] } }).says).toMatch(/^The plan review asked for changes/)
   })
 
   it('offers Done changing once the new plan is ready, saying the plan review checks it first', () => {

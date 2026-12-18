@@ -5,14 +5,16 @@
 // the person's own pull request). The risks with nothing to decide are one quiet line, with the list a click away.
 import { MessageSquare } from 'lucide-react'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
-import { behaviourModel, changeChoices, plain, type ChangeChoice } from '../../../../shared/behaviour'
+import { behaviourModel, changeChoices, matchChoices, orphanLine, plain, riskChoiceId, type ChangeChoice, type ChoiceAnswer, type ChoiceMatches, type ChoiceStanding } from '../../../../shared/behaviour'
 import { couldnt } from '../../../../shared/errors'
-import { decisionMessage, decisionRequest, type CardRecord } from '../../../../shared/record'
+import { CANT_RECORD, choiceDoneLine, choiceHint, opensConversation, riskFixOf, type RiskFix } from '../../../../shared/choicewords'
+import { ASKED_AGAIN } from '../../../../shared/earlier'
+import { decisionRequest, type CardRecord } from '../../../../shared/record'
 import type { TaskStatus } from '../../../../shared/types'
 import { flow } from '../../api'
+import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
-import { sendTurn } from '../Chat'
 import { cardEnded } from '../Done'
 import { Shell, unchecked, useWalkthrough } from './Behaviour'
 import { useBehaviour } from './context'
@@ -32,8 +34,12 @@ export interface ToDecide {
   quiet: ReactNode
 }
 
-/** The choice already made for one, as the record has it. */
-const madeFor = (record: CardRecord, c: ChangeChoice) => record.decisions.find((d) => !d.superseded_by && d.chosen !== null && d.title === c.question)
+/** Whether the record already answers it: under its risk's key, or in its words. One answered before in other words
+ * waits for the person to keep that answer in a click (shared/behaviour.ts matchChoices). */
+const answered = (m: ChoiceMatches, c: ChangeChoice) => m.of.get(c.id)?.state === 'answered'
+/** Whether it restates a finding (decided with that finding, on its row) or a risk (shown on the risk's card): the
+ * engine placed it there (bin/flow fold_choices), so it is not asked on its own. */
+const placed = (m: ChoiceMatches, c: ChangeChoice) => Boolean(m.under?.get(c.id))
 
 /**
  * How many of the change's choices still need the person (a risk or a point worth raising marked as one): the page
@@ -44,7 +50,9 @@ export function useChoicesLeft(task: string, kind: 'build' | 'review', s: TaskSt
   const ended = s ? cardEnded(s) : true
   return useMemo(() => {
     if (!s || !w || !record || ended) return 0
-    return changeChoices(behaviourModel(w, null), kind).filter((c) => c.stake && !madeFor(record, c)).length
+    const all = changeChoices(behaviourModel(w, null), kind)
+    const m = matchChoices(all, record.decisions, record.choices)
+    return all.filter((c) => c.stake && !answered(m, c) && !placed(m, c)).length
   }, [s, w, record, ended, kind])
 }
 /** What useChoicesLeft reads before the page has its status: nothing, and nothing is read. */
@@ -68,8 +76,17 @@ export function useToDecide({ task, kind, s, session, record, onRecorded }: {
   // must not leave the list in between and come back (2026-12-15).
   const [made, setMade] = useState<Record<string, string>>({})
   const [choosing, setChoosing] = useState<Record<string, true>>({})
-  const left = all.filter((c) => !madeFor(record, c))
-  const shown = all.filter((c) => made[c.id] || choosing[c.id] || !madeFor(record, c))
+  // Answers from before a later pass reworded or reordered the risks are found again; those nothing matches any more
+  // are listed, never silently dropped.
+  const matches = useMemo(() => matchChoices(all, record.decisions, record.choices), [all, record])
+  const orphans = m && !ended ? matches.orphans : []
+  const left = all.filter((c) => !answered(matches, c) && !placed(matches, c))
+  const shown = all.filter((c) => made[c.id] || choosing[c.id] || (!answered(matches, c) && !placed(matches, c)))
+  // A point worth raising that restates a risk shows on the risk's card, once.
+  const alsoRaised = (c: ChangeChoice) => all.filter((x) => matches.under?.get(x.id)?.choice === c.id)
+  // Risks checked lists what the page checked, never again a risk the choices above already ask (riskChoiceId).
+  const asked = new Set(shown.filter((c) => c.kind === 'risk').map((c) => c.id))
+  const checked = (m?.risks?.decide ?? []).filter((r, i) => !asked.has(riskChoiceId(r, i)))
   const top = slots.toDecide?.({ task, kind, s }) ?? null
   const frame = (testid: string, children: ReactNode) => (
     <Shell task={task} kind={kind} session={session} w={w} ended={ended} testid={testid}>{children}</Shell>
@@ -79,29 +96,54 @@ export function useToDecide({ task, kind, s, session, record, onRecorded }: {
     count: left.length,
     choices: shown.length > 0 ? frame('change-choices', (
       <div className="flex flex-col gap-2">
-        {shown.map((c) => <Choice key={c.id} c={c} task={task} session={session} chosen={made[c.id] ?? null}
+        {shown.map((c) => <Choice key={c.id} c={c} standing={matches.of.get(c.id)} also={alsoRaised(c)} task={task} session={session} chosen={made[c.id] ?? null}
           onChoosing={() => setChoosing((x) => ({ ...x, [c.id]: true }))}
           onRecorded={(o) => (setMade((x) => ({ ...x, [c.id]: o })), onRecorded?.())} />)}
       </div>
     )) : null,
-    quiet: m?.risks ? frame('risks-checked', (
-      <ShowRow label="Risks checked" testid="risks-fold" attrs={{ 'data-part': 'Risks' }}
-        detail={all.some((c) => c.kind === 'risk') ? undefined : m.risks.none ? plain(m.risks.none).split(/(?<=\.)\s/)[0] : 'none needs you'}>
-        {unchecked(m, 'risk') && <Unchecked />}
-        {m.risks.intro && <Md text={m.risks.intro} where="Risks" />}
-        {m.risks.decide?.length ? <RiskRows rows={m.risks.decide} /> : null}
-        {m.risks.rest && <Md text={m.risks.rest} where="Risks" className="mt-3" />}
-      </ShowRow>
+    quiet: m?.risks || orphans.length ? frame('risks-checked', (
+      <>
+        {orphans.length > 0 && <EarlierAnswers orphans={orphans} />}
+        {m?.risks && (
+          <ShowRow label="Risks checked" testid="risks-fold" attrs={{ 'data-part': 'Risks' }}
+            detail={all.some((c) => c.kind === 'risk') ? undefined : m.risks.none ? plain(m.risks.none).split(/(?<=\.)\s/)[0] : 'none needs you'}>
+            {unchecked(m, 'risk') && <Unchecked />}
+            {m.risks.intro && <Md text={m.risks.intro} where="Risks" />}
+            {checked.length ? <RiskRows rows={checked} /> : null}
+            {m.risks.rest && <Md text={m.risks.rest} where="Risks" className="mt-3" />}
+          </ShowRow>
+        )}
+      </>
     )) : null
   }
+}
+
+/** The earlier answers no risk or point on the page matches any more (a later pass dropped it, or reworded it past
+ * recognising): one line, each answer a click away, so none is lost without a word. */
+function EarlierAnswers({ orphans }: { orphans: ChoiceAnswer[] }) {
+  return (
+    <ShowRow label={orphanLine(orphans)} testid="choice-orphans">
+      <ul className="m-0 flex list-none flex-col gap-1 p-0 pb-2 pl-5 text-[13px]">
+        {orphans.map((a) => (
+          <li key={a.id} className="min-w-0 break-words" data-testid="choice-orphan">
+            <span className="text-text">{a.title}</span><span className="text-muted"> · {a.chosen}</span>
+          </li>
+        ))}
+      </ul>
+    </ShowRow>
+  )
 }
 
 /**
  * One choice: what it asks, what it is, then its two answers. Either records the decision; the first also opens its
  * conversation (the discussion to act on it, or on a review the comment to draft), and nothing goes to GitHub here.
  */
-function Choice({ c, task, session, chosen, onChoosing, onRecorded }: {
+function Choice({ c, standing, also = [], task, session, chosen, onChoosing, onRecorded }: {
   c: ChangeChoice
+  /** How it stands against the earlier answers: new since them, or answered before in other words. */
+  standing: ChoiceStanding | undefined
+  /** The points worth raising that restate this risk: answered with it, never asked on their own. */
+  also?: ChangeChoice[]
   task: string
   session: 'plan' | 'discuss'
   chosen: string | null
@@ -112,7 +154,13 @@ function Choice({ c, task, session, chosen, onChoosing, onRecorded }: {
   const b = useBehaviour()
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // What became of a risk's Fix it first, as the engine answered: a fix to make now, or once Flow's work ends.
+  const [fix, setFix] = useState<RiskFix | null>(null)
   const box = useRef<HTMLDivElement>(null)
+  // Answered before in other words: that answer, to keep in a click or change. Kept from the click on, so the card can
+  // say an answer changed it once the record no longer lists it.
+  const earlier = standing?.state === 'earlier' ? standing.earlier : null
+  const [replaced, setReplaced] = useState<ChoiceAnswer | null>(null)
   const item = c.kind === 'raise' ? b.keys?.raise({ md: c.md }) ?? null : null
   const quote = { text: c.md, where: c.kind === 'risk' ? 'Risks' : 'Worth raising', item }
   // Asking Flow about it before choosing, in line under the choice, so the person
@@ -126,14 +174,20 @@ function Choice({ c, task, session, chosen, onChoosing, onRecorded }: {
     setBusy(option)
     setError(null)
     // Raising a point or accepting a risk is about the work: nobody would see it in the running app.
-    const req = decisionRequest({ task, question: c.question, chosen: option, why: '', options: c.options, conversation: session, kind: 'process' })
+    // Recorded under the risk's key, so a later rewording finds it; an answer from before in other words is replaced.
+    // A risk keeps what happens if it goes wrong, which the fix Flow makes for Fix it first goes by.
+    const req = decisionRequest({ task, question: c.question, chosen: option, why: '', options: c.options, conversation: session, kind: 'process',
+      subject: c.subject, supersedes: earlier?.id, quote: c.kind === 'risk' ? c.detail : null })
     if ('error' in req) return (setBusy(null), setError(req.error))
     const r = await flow().recordDecision(req)
     setBusy(null)
     if (!r.ok) return setError(couldnt('record that', r.error))
-    // Flow without the record's route: say it in the conversation, which keeps it in the notes.
-    if (r.value?.recorded === false) void sendTurn(task, session, decisionMessage(req))
-    if (act) {
+    // Flow without the record's route (an older engine, or one on another machine): nothing was recorded, so the row
+    // says so and keeps its buttons, rather than reading as answered while nothing holds the answer.
+    if (r.value?.recorded === false) return setError(CANT_RECORD)
+    setReplaced(earlier)
+    setFix(riskFixOf(r.value))
+    if (opensConversation(option, act)) {
       // Asked from the choice, which stays once its buttons go, so the thread opens beside it.
       box.current?.focus({ preventScroll: true })
       b.ask(quote, b.kind === 'review' ? 'comment' : 'discuss')
@@ -146,22 +200,48 @@ function Choice({ c, task, session, chosen, onChoosing, onRecorded }: {
       <div className="flex items-start gap-2.5">
         <span className={cn('mt-[7px] size-1.5 flex-none rounded-full', c.stake ? 'bg-needs' : 'bg-faint')} aria-hidden />
         <div className="min-w-0 flex-1 text-[13px]">
-          <div className="text-muted" data-testid="choice-ask">{c.ask}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-muted" data-testid="choice-ask">{c.ask}</span>
+            {/* Asked since the person's earlier answers, none of which is about it. */}
+            {standing?.state === 'new' && !chosen && <Badge data-testid="choice-new">New</Badge>}
+            {/* Answered before in other words (tier c): asked again with that answer to keep, as a finding is. */}
+            {earlier && !chosen && <span className="text-[12px] text-muted" data-testid="choice-asked-again">{ASKED_AGAIN}</span>}
+          </div>
           <div className="font-medium text-text" data-testid="choice-title">{c.title}</div>
           {c.detail && <div className="mt-0.5 text-muted">{c.detail}</div>}
+          {also.length > 0 && (
+            <p className="m-0 mt-1 break-words text-[12px] text-muted" data-testid="choice-also">
+              Also a point worth raising: {also.map((x) => x.title).join('; ')}
+            </p>
+          )}
+          {earlier && !chosen && (
+            <div className="mt-1.5 text-[12px] text-muted" data-testid="choice-earlier">
+              <p className="m-0">You answered this before as: <span className="font-medium text-text" data-testid="choice-earlier-answer">{earlier.chosen}</span></p>
+              {earlier.title !== c.title && <p className="m-0 break-words" data-testid="choice-earlier-words">It read then: {earlier.title}</p>}
+            </div>
+          )}
         </div>
       </div>
       {chosen ? (
         <div className="flex flex-wrap items-center gap-2 pl-4">
-          <p className="m-0 text-[12px] text-muted" role="status" data-testid="choice-made">Recorded: {chosen}</p>
+          <p className="m-0 text-[12px] text-muted" role="status" data-testid="choice-made">{choiceDoneLine(chosen, fix)}</p>
+          {/* A new answer that goes against the earlier one on the same risk says so: it replaces that answer. */}
+          {replaced && replaced.chosen !== chosen && (
+            <p className="m-0 basis-full text-[12px] text-needs" data-testid="choice-changed">This changes your earlier answer, {replaced.chosen}.</p>
+          )}
           {askButton}
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2 pl-4">
-          {c.options.map((o, i) => (
-            <Button key={o} size="sm" variant={i === 0 ? 'outline' : 'ghost'} disabled={busy !== null} loading={busy === o}
-              onClick={() => void choose(o, i === 0)} data-testid={i === 0 ? 'choice-act' : 'choice-drop'}>{o}</Button>
-          ))}
+          {/* Answered before in other words: keeping that answer is one click, and opens nothing it opened then. */}
+          {earlier && (
+            <Button size="sm" variant="outline" disabled={busy !== null} loading={busy === earlier.chosen}
+              title="Records the same answer for the risk as it reads now." onClick={() => void choose(earlier.chosen, false)} data-testid="choice-keep">Keep “{earlier.chosen}”</Button>
+          )}
+          {c.options.map((o, i) => (earlier?.chosen === o ? null : (
+            <Button key={o} size="sm" variant={i === 0 && !earlier ? 'outline' : 'ghost'} disabled={busy !== null} loading={busy === o}
+              title={choiceHint(b.kind, o)} onClick={() => void choose(o, i === 0)} data-testid={i === 0 ? 'choice-act' : 'choice-drop'}>{o}</Button>
+          )))}
           {busy && <span className="text-[12px] text-muted" role="status">Checking it against earlier decisions…</span>}
           {error && <span className="text-[12px] text-failed" role="alert">{error}</span>}
           {askButton}

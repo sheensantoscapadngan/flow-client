@@ -5,7 +5,7 @@
 // are offered as places to start. No I/O: unit tested.
 import type { NextAct, NextView, StepView } from './stages'
 import type { TaskStatus } from './types'
-import { planReviewWalk, WALK_MESSAGE } from './planreview'
+import { planFindingKey, planReviewSection, planReviewWalk } from './planreview'
 
 /** What Change the plan sends for the person: Claude answers with what the plan does now and asks what should change
  * (lib/flowreplan.py's prompt). */
@@ -32,7 +32,7 @@ export function changingSteps(list: readonly { id: string; label: string }[], s:
  * review checks it, then Flow redoes what it changes) once there is a new plan to approve, and Cancel (the old plan back,
  * as it was) always. `stopped`: why Done changing's last try stopped, said instead of the line.
  */
-export function changingView(s: TaskStatus, stopped: string | null = null): Pick<NextView, 'state' | 'says' | 'primary' | 'secondary' | 'planReview'> {
+export function changingView(s: TaskStatus, stopped: string | null = null): Pick<NextView, 'state' | 'says' | 'primary' | 'secondary'> {
   const cancel: NextAct = { kind: 'keep', label: 'Cancel' }
   const done: NextAct = { kind: 'action', label: 'Done changing', action: 'approve' }
   const plan = s.plan
@@ -41,22 +41,28 @@ export function changingView(s: TaskStatus, stopped: string | null = null): Pick
   const unanswered = plan?.unanswered ?? (plan?.open_decisions ?? []).filter((d) => !d.answer).map((d) => d.id)
   const wait = (says: string) => ({ state: 'needs_you' as const, says: stopped ?? says, primary: null, secondary: cancel })
   if (!changed || !plan?.exists) return wait(REPLAN_START)
-  // The plan review's findings, as on a plan not approved yet (shared/planreview.ts): Go through them starts the
-  // walk-through at once; once every one is answered, Done changing sends the new plan for review again.
+  // The plan review's findings, as on a plan not approved yet (shared/planreview.ts): each answered on its row on
+  // Decisions; once every serious one is, Flow revises the new plan and the plan review checks it again.
   const walk = planReviewWalk(plan)
-  if (walk?.state === 'asked')
-    return { state: 'needs_you', says: stopped ?? 'The plan review asked for changes to the new plan.', planReview: walk, secondary: cancel,
-      primary: { kind: 'tab', label: 'Go through them', tab: 'conversation', message: WALK_MESSAGE, send: true } }
+  const section = planReviewSection(plan)
+  const answer = (label: string): NextAct => walk?.needed[0] ? { kind: 'tab', label, tab: 'decisions', focus: planFindingKey(walk.needed[0]) } : { kind: 'tab', label, tab: 'decisions' }
+  if (walk?.state === 'asked' && section?.phase !== 'answered') {
+    if (section?.phase === 'due' || section?.phase === 'failed')
+      return { state: 'needs_you', secondary: cancel, primary: { kind: 'action', label: section.phase === 'failed' ? 'Try again' : 'Revise the plan', action: 'revise-plan' },
+        says: stopped ?? (section.phase === 'failed' ? "Flow couldn't revise the new plan with your answers." : 'Every finding from the plan review has your answer. Revise the new plan with them, and the plan review checks it again.') }
+    return { state: 'needs_you', says: stopped ?? 'The plan review asked for changes to the new plan.', secondary: cancel,
+      primary: answer(walk.needed.length === 1 ? 'Answer it' : 'Answer them') }
+  }
   if (unanswered.length)
     return wait(`Flow needs your answer to ${unanswered.length === 1 ? 'a question' : `${unanswered.length} questions`} before the new plan is ready.`)
   if (!plan.valid) return wait('Flow is still updating the plan. Answer in the chat.')
   if (walk?.state === 'going')
-    return { state: 'needs_you', primary: done, secondary: cancel, planReview: walk,
-      says: stopped ?? `${walk.settled} of ${walk.findings.length} ${walk.findings.length === 1 ? 'finding' : 'findings'} from the plan review settled. Go on in the chat.` }
+    return { state: 'needs_you', primary: answer('Answer the rest'), secondary: cancel,
+      says: stopped ?? `${walk.settled} of ${walk.findings.length} ${walk.findings.length === 1 ? 'finding' : 'findings'} from the plan review answered.` }
   if (walk?.state === 'settled')
-    return { state: 'needs_you', primary: done, secondary: cancel, planReview: walk,
-      says: stopped ?? 'Every finding from the plan review is settled. Click Done changing: the plan review checks the new plan again, then Flow redoes only the parts it changes.' }
-  const reviewed = plan.review?.verdict === 'approve' || plan.plan_review_enabled === false
+    return { state: 'needs_you', primary: done, secondary: cancel,
+      says: stopped ?? 'Every finding from the plan review is answered. Click Done changing: the plan review checks the new plan again, then Flow redoes only the parts it changes.' }
+  const reviewed = plan.review?.verdict === 'approve' || plan.plan_review_enabled === false || (plan.review?.verdict === 'revise' && Boolean(plan.review.answered))
   return { state: 'needs_you', primary: done, secondary: cancel,
     says: stopped ?? (reviewed ? 'The new plan is ready. Read it, then click Done changing: Flow redoes only the parts it changes.'
       : 'The new plan is ready. Click Done changing: the plan review checks it, then Flow redoes only the parts it changes.') }

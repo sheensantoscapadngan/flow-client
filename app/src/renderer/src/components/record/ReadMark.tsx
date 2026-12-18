@@ -148,9 +148,10 @@ async function askMeaning(task: string, asks: MeaningAsk[]) {
   const fresh = asks.filter((a) => !done.has(a.key))
   if (!fresh.length) return
   for (const a of fresh) done.add(a.key)
-  // A Flow from before the check has none (an error here): the rows say what changed word by word.
+  // A Flow from before the check has none (an error here): the rows say what changed word by word, as for a verdict the
+  // check could not give (until then a row only reworded says nothing: whatChanged holds it for the verdict).
   const r = await flow().readMeaning(task, fresh).catch(() => null)
-  if (!r?.ok || !r.value) return
+  if (!r?.ok || !r.value) return gaveUp(task, fresh.map((a) => a.key))
   const e = entry(task)
   e.meaning = { ...e.meaning, ...r.value.meaning }
   changed(task)
@@ -168,8 +169,19 @@ function awaitMeaning(task: string, keys: Set<string>, tries: number) {
       }
       const left = new Set([...keys].filter((k) => !e.meaning[k]))
       if (left.size && tries > 1) awaitMeaning(task, left, tries - 1)
-    }, () => {})
+      else if (left.size) gaveUp(task, [...left])
+    }, () => gaveUp(task, [...keys]))
   }, MEANING_EVERY)
+}
+
+/** No verdict will come for these pairs (no check, or it never answered): they read as a failed check, so their rows
+ * say what changed word by word. */
+function gaveUp(task: string, keys: string[]) {
+  const e = entry(task)
+  const left = keys.filter((k) => !e.meaning[k])
+  if (!left.length) return
+  e.meaning = { ...e.meaning, ...Object.fromEntries(left.map((k) => [k, { failed: true }])) }
+  changed(task)
 }
 
 /** Cards in a later review round: there a mark that no longer matches changed in the author's new commits. */

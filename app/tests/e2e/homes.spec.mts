@@ -112,6 +112,9 @@ test('the machine’s card opens from its own home, its head says where it runs,
   await page.getByTestId('tile').filter({ hasText: 'Search the GPU logs' }).click()
   await expect(page.getByTestId('head-row').getByTestId('machine-label')).toHaveText(HOST)
   expect(calls).toContain('GET /api/tasks/gpu-search')
+  // An open card no longer reads its events itself (its Activity tab went in 0.3.9): they are read when Flow catches up,
+  // after the Mac wakes or the machine comes back (catchup.ts). A wake, as the system sends it, catches this card up.
+  await app.evaluate(({ powerMonitor }) => void powerMonitor.emit('resume'))
   await expect.poll(() => calls.includes('GET /api/tasks/gpu-search/events'), { timeout: 10_000 }).toBe(true)
   // The cursor is saved (debounced) in the user data folder, per machine.
   const file = join(dir, 'user-data', 'machine-cursors.json')

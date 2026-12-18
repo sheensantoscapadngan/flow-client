@@ -2,10 +2,13 @@
 it is about, and read a file of the task's worktrees at a commit.
 
 Keys name an item the way the app does:
-- `raise:N`: the Nth point under Worth raising (from 1);
+- `raise:RP1`: a point under Worth raising, by the key its JSON block gives it (the walkthrough-doc skill keeps it
+  across versions, so an answer, a thread or a comment draft stays on its point); `raise:N`, the Nth point (from 1),
+  on a page from before those keys, and still found by place on any page;
 - `disputed:<part>:N`: the Nth "Disputed" note in a part (`overview`, a reading section such as `rules`, a chapter
   ID such as `G2`, or `testing`);
-- `<part>:<id>`: an item of a part's JSON block, by its stable id (`rules:R2`, `surface:S1`, `flows:J1`, `feel:FW1`).
+- `<part>:<id>`: an item of a part's JSON block, by its stable id (`rules:R2`, `surface:S1`, `flows:J1`, `feel:FW1`,
+  `risk:RK2`, a risk to decide, which is also the subject its answer is recorded under).
 An item can also be named by a quote from the page (`{"quote": ..., "part": ...}`).
 
 Stdlib only; flow (bin/flow) and its service (lib/flowapi.py) both use it.
@@ -23,7 +26,8 @@ ITEM_ID = re.compile(r"^[A-Z]{1,3}\d+$")
 # The parts whose JSON block holds items, and the lists in each block.
 DATA_LISTS = {"surface": ("inventory", "screens", "contracts", "existing_users", "outputs"),
               "flows": ("journeys", "decisions"), "rules": ("rules", "states"), "feel": ("waits", "states", "copy"),
-              "underneath": ("schema", "migrations", "backfills", "json_keys", "routes", "also")}
+              "underneath": ("schema", "migrations", "backfills", "json_keys", "routes", "also"),
+              "risk": ("decide",)}
 FILE_MAX = 1000000
 REV = re.compile(r"^(?!-)[A-Za-z0-9._/^~@{}-]{1,100}$")
 
@@ -104,6 +108,20 @@ def raise_points(text):
         elif points and not u.startswith("#"):
             points[-1] += "\n\n" + u
     return points
+
+
+def raise_items(data):
+    """Worth raising's points with their keys, in page order: [(key, id, text, block row or None)]. A point's key is
+    `raise:<id>` when the part's JSON block gives one id per point (`points`, the walkthrough-doc skill), each unique;
+    otherwise (a page from before those keys, or a block that does not line up with the points) `raise:N` by place."""
+    points = raise_points(part_text(data, "raise") or "")
+    section = next((s for s in data.get("sections") or [] if isinstance(s, dict) and s.get("id") == "raise"), None)
+    block = (section or {}).get("data") if isinstance((section or {}).get("data"), dict) else {}
+    rows = [r for r in block.get("points") or [] if isinstance(r, dict)] if isinstance(block.get("points"), list) else []
+    ids = [str(r.get("id") or "") for r in rows]
+    durable = bool(points) and len(ids) == len(points) and len(set(ids)) == len(ids) and all(ITEM_ID.match(i) for i in ids)
+    return [("raise:%s" % ids[i], ids[i], text, rows[i]) if durable else ("raise:%d" % (i + 1), str(i + 1), text, None)
+            for i, text in enumerate(points)]
 
 
 def disputed_notes(text):
@@ -196,6 +214,12 @@ def resolve(data, about):
         raise ItemError("name the item: a key such as raise:2 or rules:R1, {part, id}, or {quote}", 400)
     key = about.strip()
     bits = key.split(":")
+    if bits[0] == "raise" and len(bits) == 2 and ITEM_ID.match(bits[1]):
+        found = next((x for x in raise_items(data) if x[0] == key), None)
+        if not found:
+            raise ItemError("Worth raising has no point %s" % bits[1])
+        return {"key": key, "kind": "raise", "part": "raise", "part_title": part_title(data, "raise"), "id": found[1],
+                "title": point_title(found[2]), "text": found[2], "item": found[3], "refs": refs_in(found[2])}
     if bits[0] == "raise" and len(bits) == 2 and bits[1].isdigit():
         points = raise_points(part_text(data, "raise") or "")
         n = int(bits[1])
@@ -237,7 +261,8 @@ def point_title(text):
 
 def item_title(item):
     return str(next((item.get(k) for k in ("statement", "title", "screen", "surface", "step", "choice", "situation",
-                                           "name", "where", "path", "key", "what") if item.get(k)), item.get("id")))
+                                           "risk", "name", "where", "path", "key", "what") if item.get(k)),
+                    item.get("id")))
 
 
 def page_parts(data):
@@ -251,8 +276,8 @@ def listing(data):
     numbers them itself: [{key, kind, part, id, title, quote}]. `quote` is the item's text on the page (Worth
     raising's point, or the Disputed note, with `claim` the passage it disputes); a JSON block's item has none."""
     out = []
-    for n, text in enumerate(raise_points(part_text(data, "raise") or ""), 1):
-        out.append({"key": "raise:%d" % n, "kind": "raise", "part": "raise", "id": str(n), "title": point_title(text),
+    for key, ident, text, _ in raise_items(data):
+        out.append({"key": key, "kind": "raise", "part": "raise", "id": ident, "title": point_title(text),
                     "quote": text})
     for part in page_parts(data):
         for n, (note, claim) in enumerate(disputed_notes(part_text(data, part) or ""), 1):

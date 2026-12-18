@@ -87,6 +87,11 @@ def seed():
          "at": NOW},
         {"type": "command", "command": "plan", "status": "start", "at": LONG_AGO},
         {"type": "command", "command": "plan", "status": "exit", "code": 0, "at": LONG_AGO},
+        # A chat turn's timing (bin/flow turn_timing): its numbers and Flow's step names go in, nothing else.
+        {"type": "turn_timing", "conversation": "discuss", "runner": "claude", "browser": False, "code": 0,
+         "steps": {"queued_decisions": 12, "findings": 40, "CHAT-MARKER Nightingale": 5}, "meanwhile": {"manifest": 30},
+         "before_spawn": 420, "first_event": 900, "first_text": 1500, "total": 9000,
+         "message": "CHAT-MARKER the person's words", "at": NOW},
     ]
     write(card / "events.jsonl", "".join(json.dumps(dict(e, seq=i + 1)) + "\n" for i, e in enumerate(events)))
     write(card / "logs" / ("app-run-%s.log" % STAMP), "\n".join([
@@ -211,6 +216,11 @@ def bundle_test():
           "runs.jsonl: the stage change")
     check(not any(x.get("command") == "plan" for x in runs), "runs.jsonl: runs older than the last 7 days are left out")
     check(not any(x["type"] in ("decision", "record") for x in runs), "runs.jsonl: decisions and the record are left out")
+    timing = next((x for x in runs if x["type"] == "turn_timing"), {})
+    check(timing.get("card") == "card-1" and timing.get("conversation") == "discuss" and timing.get("before_spawn") == 420
+          and timing.get("first_text") == 1500 and timing.get("total") == 9000
+          and timing.get("steps") == {"queued_decisions": 12, "findings": 40} and timing.get("meanwhile") == {"manifest": 30}
+          and "message" not in timing, "runs.jsonl: a chat turn's timing, Flow's step names and numbers only (%s)" % timing)
     output = next((x for x in runs if x["type"] == "output"), {})
     lines = output.get("lines") or []
     check('  File "bin/flow", line 4100, in cmd_run' in lines and "KeyError: 'card-1'" in lines,

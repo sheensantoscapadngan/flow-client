@@ -732,6 +732,21 @@ calls").
    claims nobody could confirm, so the reader knows where the evidence ends. Leave it out when there
    is nothing.
 
+End the part with its JSON block, one row per row of the Needs a decision table, in the same order
+and the same words, with `decide` empty when the table has no rows:
+
+```json
+{"part": "risk", "decide": [{"id": "RK1", "risk": "An order id the importer won't accept stops it at start", "level": "Needs attention", "what": "The import stops at the first order whose id has a space, and imports nothing."}]}
+```
+
+Each risk's `id` (`RK1`, `RK2`) is its key: the person answers each risk ("Fix it first", "Accept
+it") and Flow records the answer under that key, so the answer must follow the risk, not its words or
+its place. When your prompt lists the risks an earlier walkthrough asked the person to decide, each
+with its key, a risk that is still the same risk keeps its key even when you reword it, move it, or
+change its level; a risk that is new takes the next number never used; a key whose risk is gone is
+never given to another risk. Never give a risk an earlier key only because it sits in that place or
+reads alike: if you are not sure it is the same risk, give it a new key, and Flow asks the person.
+
 ## Worth raising
 
 The section headed "Worth raising" on the page: three to five points across the whole change, most
@@ -749,7 +764,22 @@ Include accepted downsides a reviewer should consciously sign off on, surprising
 intended, a contract that differs from its siblings, important behavior no test covers, and a rule the
 change keeps that now disagrees with it (the server still answers an empty name with the old message
 the page no longer shows; a sibling form keeps the old wording). Leave out
-minor points entirely. Never repeat a point from another section at length: link to it.
+minor points entirely. Never repeat a point from another section at length: link to it, and never
+raise again a risk the Risks part already asks the person to decide.
+
+End the part with its JSON block, one row per point, in the same order, `point` the bold claim as
+written:
+
+```json
+{"part": "raise", "points": [{"id": "RP1", "point": "Changes what people rely on: both exports now differ"}]}
+```
+
+Each point's `id` (`RP1`, `RP2`) is its key, as a risk's is: the person answers each point ("Raise
+it", "Comment on it"), and its thread and comment draft are kept under that key, so the key must
+follow the point, not its words or its place. When your prompt lists the points an earlier
+walkthrough raised, each with its key, a point that is still the same point keeps its key even
+reworded or moved; a new point takes the next number never used; a key whose point is gone is never
+given to another point. If you are not sure it is the same point, give it a new key.
 
 ## Manual tests
 
@@ -1057,9 +1087,10 @@ Make an edit only for a real change in what the part says:
   paragraph, list item, or row where it belongs (a new client-facing change in the Contract, a
   new step on a diagram in Under the hood, a new rule in Rules, a new risk row in Risks, a new point
   in Worth raising). The reader must not learn about new behavior only from the code.
-- A part that ends with a JSON block (Contract, Under the hood, Rules, Feel): every edit that changes a row, rule,
-  contract, or screen also replaces the JSON block (one fenced unit) so the two still agree, keeping
-  every unchanged item's id and giving a new item the next unused number.
+- A part that ends with a JSON block (Contract, Under the hood, Rules, Feel, Risks): every edit that changes a row,
+  rule, contract, screen, or risk also replaces the JSON block (one fenced unit) so the two still agree, keeping
+  every unchanged item's id (a reworded risk is unchanged: it keeps its key) and giving a new item the next unused
+  number.
 - A diagram the round makes wrong: replace its fenced block with the corrected diagram.
 - A Worth raising point the round fixes: remove it, or replace it if part of it still stands.
 

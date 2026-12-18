@@ -342,6 +342,11 @@ def failed_test():
     check(flowpreview.reason("Cannot connect to the Docker daemon at unix:///x. Is the docker daemon running?")
           == "Docker isn't running. Start Docker, then try again.", "Docker being off reads plainly")
     check(flowpreview.reason("", 2) == "Starting it stopped without saying why.", "no output still gives a reason")
+    check(flowpreview.reason("flow stack: slot 1 started, but the app is not ready: /api/health answers 502, not 200.\n"
+                             "Read why with `flow stack logs backend`.\nbackend is missing @acme/widgets, even after its "
+                             "image was built again from this worktree. Its log says: Error: Cannot find module "
+                             "'@acme/widgets'", 1) == "Backend can't find @acme/widgets, even after a rebuild.",
+          "a service that stopped on a missing module says which, not only where to read the logs")
 
 
 def stop_test():

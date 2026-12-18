@@ -119,9 +119,9 @@ describe('the one primary button', () => {
     expect(nowDoing('review-lane-rate-limits')).toBe('checking rate limits')
     expect(stageName('review-lane-auth-codex')).toBe('Auth codex review')
   })
-  it('sends the plan review\'s findings to the conversation with a starting message, without naming Fable', () => {
+  it('sends the plan review\'s findings to their rows on Decisions, not the conversation, without naming Fable', () => {
     const p = nextView({ ...status('2-plan-ready'), needs_you: [{ code: 'plan_revise', title: 'Fable asked for changes', action: 'plan' }] }).primary!
-    expect(p.kind === 'tab' && p.tab === 'conversation' && 'message' in p && p.message).toBeTruthy()
+    expect(p.kind === 'tab' && p.tab === 'decisions' && !('message' in p)).toBe(true)
     expect(JSON.stringify(p)).not.toContain('Fable')
   })
 })

@@ -23,6 +23,7 @@ import { Page, PageHeader } from '../ui/page'
 import { CardEnd, cardEnded, cardEndLine, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
 import { useDeleteCard } from '../components/DeleteCard'
 import { actKey, NextPanel, Stepper } from '../components/Next'
+import { FixHost, FixWithFlowButton } from '../components/Repair'
 import { useAction, type Toast } from '../starting'
 import { BrowserPane, BrowserSplit, ScreenNote, useAppState, usePaneLayout } from '../components/BrowserPane'
 import { TryItButton } from '../components/TryIt'
@@ -377,8 +378,11 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       </header>
 
       {ended ? <CardEnd s={s} stale={stale} onChanged={refresh} toast={toast} /> : (
+        // Fix it with Flow beside a stop of Flow's own running (design.md section 13), as on a change.
+        <FixHost kind="review">
         <NextPanel view={shown} onAct={onAct} onNote={onNote} disabled={stale || acting} compact={chat}
           busy={starting === 'stop' ? 'stop' : starting && next.primary && actKey(next.primary) === starting ? starting : null}
+          fix={next.fix ? <FixWithFlowButton task={name} fix={next.fix} says={next.says} onTryAgain={onAct} disabled={stale || acting} /> : null}
           onRetry={shown.working?.command === 'review' ? () => void act('review') : undefined}
           extra={failed && failLog ? <FailedReviews task={name} reviews={failed} /> : noStack ? (
             <NoStackReview name={name} title={noStack.title}
@@ -393,6 +397,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
               })} />
           // Before posting the review: a last Test everything again (shared/retest.ts).
           ) : retest && lastStep(next.primary) && s.test?.scenarios.length ? <FullRetest retest={retest} place="next" /> : null} />
+        </FixHost>
       )}
 
       {relating && (
@@ -463,9 +468,9 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
         <RunTheirCode why={notRun} busy={starting === 'run-code'} disabled={stale || acting || running} onRun={() => void act('run-code')} />
       )}
       {current === 'evidence' && !ended && (
-        <YourStepPanel task={name} steps={step.steps} at={step.at} onMarked={refresh} className="mb-4"
+        <YourStepPanel task={name} steps={step.steps} groups={step.groups} at={step.at} onMarked={refresh} className="mb-4"
           onWalk={(st) => (setTab('conversation'), setPending({ message: stepMessage(st), nonce: Date.now(), send: false }))}
-          onRerun={retest ? (id) => runTests([id]) : null} />
+          onRerun={retest ? (ids) => runTests(ids) : null} />
       )}
       {current === 'evidence' && record && (
         <RunGate s={s} kind="review" tab="evidence">

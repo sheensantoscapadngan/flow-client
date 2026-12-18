@@ -25,7 +25,8 @@ const FINDING: Finding = {
   who: 'Any team with a member whose name has an emoji or a letter from outside Western European alphabets',
   trigger: 'Import a members file with an emoji in one name.',
   fix: 'Import every name as written, and say which rows were left out and why. `parseRows` should read the file as UTF-8.',
-  file: 'src/members/import.ts', line: 57, confirmation_verdict: 'valid', confirmation_reach: 'realistic',
+  // Seen failing by the test (observed); the title, cause and fix are the explain pass's reading (explained).
+  file: 'src/members/import.ts', line: 57, confirmation_verdict: 'observed', verified: 'observed', explained: true, confirmation_reach: 'realistic',
   confirmation_reach_why: 'names with emoji are common in team directories',
   confirmation_evidence: 'Observed in the running app; see the test report.',
   scenarios: [{ id: 'H1', key: 'TEST-3@5d2c71', name: 'A name with an emoji is imported', did: 'imported members.csv with an emoji in a name on row 4',

@@ -8,7 +8,10 @@ skills.
 
 `sections` holds the parts in this order: surface, flows, rules, feel, risk, raise.
 - Each part is `{id, title, md, raw, check, data}`. `md` never contains the JSON block; `raw` does.
-- `data` is null for risk and raise, and for any part written before D2.
+- `data` is null for risk written before 2026-12-18, and for any part written before D2. Raise's `data` is
+  `{part: "raise", points: [{id: "RP1", point, since}]}` from 2026-12-18 (the bullets' order and count; flow fills
+  `since` as for risks, bin/flow `raise_since`), else null; a point's answer is recorded under `raise:RP1` when the
+  block lines up with the bullets, else under the positional `raise:<n>` (lib/flowitems.py `raise_items`).
 - When there was no test pass, feel's `data` is null and its `md` is "".
 - A feel wait or state whose scenario did not pass has `result` (`fail`, `needs-you`, `untestable`), and a wait's
   `shows` is then what the test saw. A row from a staged scenario (data, a trigger or a clock set by hand) has
@@ -48,7 +51,15 @@ feel.data = {part:"feel", summary,                       // written after the te
  states:[{id:"FS1", state, where, shows, scenario:"T2"|null (null = not met in the test pass), criteria:[..],
           result?, stands_in?, background?}],
  copy:[{id:"FC1", where, text}]}
+
+risk.data = {part:"risk",                                // the Needs a decision table's rows, same order and words
+ decide:[{id:"RK1", risk, level, what,
+          since: "2026-12-18T09:30:00"}]}                // flow fills since: kept from the page before for a kept key
 ```
+
+- A risk's `id` is the key its answer is recorded under (the decision's `subject`, `risk:RK1`). A rewrite keeps the
+  key of a risk that is still the same risk, however it is worded or moved: its writer is given the earlier risks
+  with their keys (bin/flow `earlier_risks`). `items` lists each as `risk:RK1`.
 
 ## What the last build left unwritten
 
@@ -90,6 +101,12 @@ feel.data = {part:"feel", summary,                       // written after the te
   as `review_fix`. `trigger` stays the review's steps to reach it. All absent on a finding confirmed before.
 - `also_found_by` and `merged` (`[{id, key, review, title, file, line}]`): the repeats merged under a finding,
   with where each was found; a decision made on one of them counts for the finding (bin/flow carry_decisions).
+- `found_in` and `also` (a build card's `findings.open`, 2026-12-18): which source the finding came from (`current`,
+  `test`, `own_review`, `stale`, `deferred`, `merge`), and the other sources folded under it as one problem (bin/flow
+  `fold_sources`): `[{found_in, review?, key?, title?, scenario?, name?}]`, a failing test with its scenario's id and
+  name. Absent when nothing else found it.
+- `choices` (`[{id, kind: risk|raise, title}]`, 2026-12-18): the walkthrough's choices that restate the finding
+  (bin/flow `fold_choices`), decided with it and not asked on their own.
 - A failing test scenario gets `question` "behaves" (or its plan scenario's question) and `failure_scenario`
   "<did>: expected <x>, but <y>." Once the explain-failure pass has read it (lib/flowexplain.py, design.md section
   32), it has the pass's `title` and `failure_scenario` instead, `context` when given, `who` and `trigger` (who it
@@ -110,7 +127,7 @@ feel.data = {part:"feel", summary,                       // written after the te
 
 - Plan: criteria `A1..`, scenarios `T1..` (with `proves: [A ids]`), decisions `Q1..`.
 - Test-pass scenarios: `T` ids (the plan's own) and `X1..` (added), each with `proves`.
-- Walkthrough: `J`, `DC`, `I`, `S`, `C`, `U`, `O`, `R`, `ST`, `FW`, `FS`, `FC`, each numbered from 1.
+- Walkthrough: `J`, `DC`, `I`, `S`, `C`, `U`, `O`, `R`, `ST`, `FW`, `FS`, `FC`, `RK`, each numbered from 1.
 - Findings: the existing `key` (`ID@hash`).
 
 How ids stay stable:

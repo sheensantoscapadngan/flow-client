@@ -478,11 +478,14 @@ class Inbox:
     stops counting until the reviewer writes again (a new comment is a new key); `alone(owner/name)`,
     whether only you can push to that repository (yours())."""
 
-    def __init__(self, state, cards, ask=None, every=EVERY, glances=None, skipped=None, alone=None, on_mine=None):
+    def __init__(self, state, cards, ask=None, every=EVERY, glances=None, skipped=None, alone=None, on_mine=None,
+                 repeats=None):
         self.state = Path(state)
         # Called after each refresh with your PRs that wait on you (yours()), to handle their comments.
         self.on_mine = on_mine
         self.skipped = skipped or (lambda: set())
+        # {thread key: the thread it asks the same as} (Reviewers said's `same_as`): one thing to address counts once.
+        self.repeats = repeats or (lambda: {})
         self.alone = alone
         self.glances = glances
         self.cards = cards
@@ -574,9 +577,12 @@ class Inbox:
             prs.append(e)
         with self.lock:
             mine = list(self.mine.values())
-        skipped = self.skipped()
+        skipped, repeats = self.skipped(), self.repeats()
+        # A thread that asks the same as another still waiting is one thing to address with it, never one more.
         mine = [dict({k: v for k, v in m.items() if k != "threads"},
-                     waiting=sum(1 for k in m["threads"] if k not in skipped)) for m in mine]
+                     waiting=sum(1 for k in m["threads"] if k not in skipped and not (
+                         repeats.get(k) and repeats[k] in m["threads"])))
+                for m in mine]
         mine = [m for m in mine if m["waiting"] or m["changes_requested"]]
         return dict(answer, prs=prs, hidden=gone, seq=seq,
                     count=sum(1 for e in prs if not e["card"] and e.get("turn") != "author"),
@@ -948,5 +954,7 @@ class Glances:
                 s.get("what"), list) else []
             out[a] = {"changed": bool(found[a]["changed"] or s.get("changed")),
                       "what": what or found[a]["what"]}
+        # A model's reading of the description and diff before anyone reviewed it: never checked against the code, and
+        # the app says so beside it.
         return {"state": "ready", "summary": [str(x).strip()[:400] for x in answer["summary"] if str(x).strip()][:4],
-                "underneath": out, "truncated": truncated, "diff_error": error}
+                "underneath": out, "truncated": truncated, "diff_error": error, "verified": "unchecked"}

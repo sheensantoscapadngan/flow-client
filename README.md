@@ -30,6 +30,8 @@ Flow has two parts, both in this repository:
 - **Answers your reviewers.** Drafts a fix or a reply for each unresolved comment on your own pull request.
 - **Runs where there is room.** Work can run on this Mac or on any linked Linux server over SSH, set up from
   the app with the same checklist.
+- **Has a terminal when you need one.** Real terminals inside the app, several at once: in a change's folder
+  (on its machine, over SSH) from its pane, or anywhere with Ctrl+`. They keep running while you look elsewhere.
 
 Flow never commits, pushes or writes to GitHub or Linear without your confirmation.
 
@@ -117,8 +119,17 @@ fresh session, marking each earlier finding `resolved`, `withdrawn` (it accepts 
 `open`, and checking the revision itself. This repeats until Fable approves; exiting without
 changing `plan.md` stops the loop.
 
-`flow approve` refuses until Fable has approved the current `plan.md`, and reviews it first if you
-edited the plan by hand. `flow approve --skip-plan-review` approves anyway; `"plan_review": false`
+You can also answer each finding on its own: `flow plan-answer PLAN-2 change [--text "how"]`, or
+`flow plan-answer PLAN-2 keep --text "why"` (the desktop app's Plan review rows on Decisions do the
+same). The answers are kept beside `plan.md` until every high and medium finding has one; then
+`flow revise-plan` (which the app starts by itself) has the planning conversation revise the plan
+for the ones to change in one pass, records every answer under `## Plan review responses`, and has
+Fable review it again. A finding you kept with a reason counts as answered: when what Fable still
+raises is only findings you kept, `flow approve` approves without `--skip-plan-review`.
+
+`flow approve` refuses until Fable has approved the current `plan.md` (or what it still raises is
+only findings you kept with a reason), and reviews it first if you edited the plan by hand. `flow
+approve --skip-plan-review` approves anyway; `"plan_review": false`
 in the settings turns the step off. The model is set by the `plan-review` entry in `claude_models`.
 
 ### The walkthrough page
@@ -328,8 +339,10 @@ alone; `flow status` says whether the hook is on, and `"merge_check_hook": false
 the hook, `flow` and `flow next` make it the next step, `flow finish` runs it first, and `flow pr`
 refuses until every merge is checked (`--skip-merge-check` on either goes on without it).
 
-Its findings wait for a decision like any other: `flow discuss` shows them first, keyed `merge:MRG-n@...`,
-and `flow finish` and `flow pr` wait until each is decided. `flow merge-check --again` checks every merge
+Its findings are checked against the code before you see them, and what that check disproves is dropped.
+They wait for a decision like any other: `flow discuss` shows them first, keyed `merge:MRG@...` (the same
+finding from a later merge keeps its key, and your decision), and `flow finish` and `flow pr` wait until each
+confirmed high one is decided. One the check could not confirm is shown as not checked and holds nothing up. `flow merge-check --again` checks every merge
 again, and `flow merge-check <commit>` checks one. A rebase onto the base branch is not a merge and is
 not checked.
 

@@ -773,8 +773,16 @@ def bundled(root):
 # and a follow-up round's own findings decided like any other (/api/tasks/<task>/decisions takes their `round<n>:` keys).
 # 16: how Flow tests on a machine (GET and POST /api/machine/testing {auto_setup}, whether it sets up a blocked test by
 # itself); with it, a card chat's turn (/api/tasks/<task>/chats/<id>/turn, and the main chat's) takes `at`, the page the
-# pane shows, for a chat that drives the browser, which an older flow ignores.
-API_LEVEL = 16
+# pane shows, for a chat that drives the browser, which an older flow ignores. 17: the plan review's findings answered
+# one by one (POST /api/tasks/<task>/plan-review/answers) and the revise-plan action that revises the plan with them.
+# 18: Fix it with Flow, a card's repair conversation (GET /api/tasks/<task>/sessions/repair, and its turn, stop, done
+# and undo).
+# 19, with what came with it: Open the PR now (the pr-now action, `flow pr --now`), with `pr_now` in a build card's
+# status: what it passes over while it is offered, and what still runs once it opened the PR (an older flow has
+# neither, so the app offers nothing); Change what it does after the build (`after_build` on POST /api/decisions, and
+# the change-* actions taking an optional `decision`); Keep both and This one wins on a decision conflict
+# (`settle_conflict` on POST /api/decisions); and `reached` on /api/tasks items, the furthest stage a card reached.
+API_LEVEL = 19
 
 
 def version(root):

@@ -5,7 +5,7 @@
 // own findings (Add a finding, a highlight, the pane) join the list as Yours. Each row ends as your comment on the PR
 // or dropped; nothing is decided by default. A review goes in rounds (design.md section 31): what turns up after your
 // comments are up (a case you added that fails, a follow-up round's own review) is the next round's, decided the same way.
-import type { ChangeChoice } from './behaviour'
+import type { ChangeChoice, ChoiceUnder } from './behaviour'
 import { displayText } from './display'
 import { LIKELIHOOD_LABEL, type ReviewView } from './review'
 import type { CarriedDecision, DiscussPoint, Finding, FindingScenario, OwnFinding, RoundFinding } from './types'
@@ -159,11 +159,14 @@ export interface FindingsInput {
   choices?: ChangeChoice[]
   /** What was answered for a walkthrough choice ("Comment on it", "Drop it"), as the record has it. */
   answered?: (c: ChangeChoice) => string | null
+  /** Where the engine placed each choice that restates a finding or a risk (the record's `choices`, bin/flow
+   * fold_choices); absent from an older engine, when the app matches them itself (matchChoice). */
+  under?: Map<string, ChoiceUnder>
 }
 
 const isOwn = (p: DiscussPoint) => !p.finding && !p.round && (p.decision === 'comment' || p.decision === 'ask')
 
-export function findingsModel({ v, points = [], choices = [], answered = () => null }: FindingsInput): FindingsModel {
+export function findingsModel({ v, points = [], choices = [], answered = () => null, under: placed }: FindingsInput): FindingsModel {
   const keys = (['judgment', 'defect', 'cleanup', 'unsure'] as const).flatMap((g) => v.groups[g])
   const found = keys.map((k) => v.findings.get(k)).filter((f): f is Finding => Boolean(f))
   // A comment's text: the draft once written (posted or not), else the point you raise.
@@ -178,7 +181,13 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
   const folded = new Set<string>()
   const alone: ChangeChoice[] = []
   for (const c of choices) {
-    const f = matchChoice(c, found)
+    // The engine's placing when it sent one (the same rule, run once there); a point that restates a risk goes with it.
+    const p = placed?.get(c.id)
+    if (p?.choice) {
+      folded.add(c.id)
+      continue
+    }
+    const f = placed ? (p?.finding ? found.find((x) => x.key === p.finding) ?? null : null) : matchChoice(c, found)
     if (f) (under.set(f.key, [...(under.get(f.key) ?? []), c]), folded.add(c.id))
     else alone.push(c)
   }
@@ -196,10 +205,15 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
   }
   // One that restates an earlier round's finding (`same_as`) is not new: the earlier decision stands, so it is not shown
   // to decide. One whose earlier finding was dropped, and is not a row of its own any more, shows in Dropped with the
-  // drop's note or reason (`carried`), so the reason is not lost with the words it was first found in.
+  // drop's note or reason (`carried`), so the reason is not lost with the words it was first found in; one whose
+  // earlier finding was commented on (or posted) shows under Comments, "Raised in round 1", never vanishing unseen.
   const restated: FindingRow[] = []
   const carriedDrop = (f: Finding, round: number, draftId: string) => {
-    if (f.carried?.decision === 'drop') restated.push({ ...foundRow(f, 'drop', null, round, draftId), carried: f.carried })
+    const c = f.carried
+    if (!c) return
+    if (c.decision === 'drop') restated.push({ ...foundRow(f, 'drop', null, round, draftId), carried: c })
+    else restated.push({ ...foundRow(f, 'comment', c.said, round, draftId, c.said), carried: c,
+      comment: { text: c.said || f.title, drafted: false, posted: c.decision === 'posted' } })
   }
   for (const f of found) {
     if (f.same_as) {
@@ -262,7 +276,8 @@ export function carriedLine(c: CarriedDecision): string {
   const m = /^round(\d+)$/.exec(c.source ?? '')
   const round = m ? Number(m[1]) + 1 : 1
   const words = sentence(upperFirst((c.said || c.reason || '').trim()))
-  return `Dropped in round ${round}${words ? `: ${words}` : ''}`
+  const how = c.decision === 'drop' ? 'Dropped' : c.decision === 'ask' ? 'Asked' : 'Raised'
+  return `${how} in round ${round}${words ? `: ${words}` : ''}`
 }
 
 /** A follow-up round's findings the Findings tab lists: each one decided, and the latest round's not decided yet (an

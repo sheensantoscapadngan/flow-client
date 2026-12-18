@@ -286,6 +286,26 @@ describe('changed only in meaning or result (design.md section 28)', () => {
     expect(meaningAsks([item(reworded)], marks, { 'b:A1': was }, failed)).toEqual([])
   })
 
+  it('holds "Reworded. It said …" until the verdict comes: a row only reworded stays read meanwhile', () => {
+    const reworded = { ...was, words: 'A shopper tries to create a coupon' }
+    // Asked, not answered yet: nothing to say yet, and the row stays read.
+    expect(whatChanged(was, reworded, {})).toEqual([])
+    expect(readState(marks, item(reworded), { 'b:A1': was }, {})).toBe('read')
+    // Its result still says itself at once: only words wait.
+    expect(whatChanged(was, { ...reworded, status: 'Fails' }, {})).toEqual(['Proven then, fails now'])
+  })
+
+  it('reopens a row for its status only when what it rests on changed, never for coming back from out of date', () => {
+    expect(whatChanged({ ...was, status: 'Proven' }, { ...was, status: 'Out of date' })).toEqual(['Proven then, out of date now'])
+    expect(whatChanged({ ...was, status: 'Out of date' }, { ...was, status: 'Proven' })).toEqual([])
+  })
+
+  it('compares a diagram or a contract by its normalised text, never a bare hash with a normalised one', () => {
+    expect(whatChanged({ ...was, diagram: 'aa' }, { ...was, diagram: 'n:bb' })).toEqual([])
+    expect(whatChanged({ ...was, contract: 'n:aa' }, { ...was, contract: 'n:bb' })).toEqual(['Its request or response changed'])
+    expect(whatChanged({ ...was, diagram: 'n:aa' }, { ...was, diagram: 'n:aa' })).toEqual([])
+  })
+
   it('rows read as they are, marked before the words were kept, or never read, are not asked about', () => {
     const reworded = { ...was, words: 'A shopper tries to create a coupon' }
     expect(meaningAsks([{ ...item(reworded), hash: 'old' }], marks, { 'b:A1': was }, {})).toEqual([])

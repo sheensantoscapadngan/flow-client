@@ -202,7 +202,8 @@ def as_finding(f, e):
     what this part of the product does (context), what goes wrong, who it hits, the cause and where, the fix, and how
     likely and how bad. What the test saw stays as
     the evidence; its own title and file stay in review_title and review_file, which its key is made from, so a
-    decision made on it before it was explained stays on it."""
+    decision made on it before it was explained stays on it. The failure stays `observed` (the test saw it); the
+    explanation is the pass's reading, never checked against the code, so `explained` marks it for the app to say so."""
     out = dict(f, title=e["title"], review_title=f.get("review_title") or f.get("title"), review_file=f.get("file"),
                failure_scenario=e["failure_scenario"], explained=True,
                confirmation_evidence="Seen in the running app: %s" % (f.get("failure_scenario") or f.get("problem")))
@@ -227,16 +228,21 @@ def as_finding(f, e):
 
 # ---------------------------------------------------------------------------------------------- later findings
 
-def settled_entry(key, f, decision, source, comment=None, said=None, reason=None):
+def settled_entry(key, f, decision, source, comment=None, said=None, reason=None, code=None):
     """One finding the person decided or posted, with its words as they are now. `source`: "review" for the review's
     own findings, "round<n>" for a follow-up round's. `said`: the person's own note on the decision; `reason`: why it
-    was dropped, as recorded. A later finding that restates it carries both over (carried)."""
+    was dropped, as recorded. A later finding that restates it carries both over (carried). `code`: the code at its
+    line when it was first kept (lib/flowcarry.py code_at), which the deterministic match rests on; `review` and
+    `review_title` say which review raised it, in its own words."""
     where = f.get("file")
     e = {"key": key, "id": f.get("id"), "title": _text(f.get("title"), 300),
+         "review": f.get("review") if isinstance(f.get("review"), str) else None,
+         "review_title": _text(f.get("review_title"), 300),
          "what": _text(f.get("failure_scenario") or f.get("consequence") or f.get("problem")),
          "fix": _text(f.get("fix"), 600), "file": where if isinstance(where, str) else None,
          "line": f.get("line") if isinstance(f.get("line"), int) else None, "decision": decision, "source": source,
-         "comment": _text(comment), "said": _text(said, 500), "reason": _text(reason, 300)}
+         "comment": _text(comment), "said": _text(said, 500), "reason": _text(reason, 300),
+         "code": code if isinstance(code, dict) else None}
     return {k: v for k, v in e.items() if v not in (None, "")}
 
 
@@ -269,6 +275,9 @@ def remember(task_dir, live, considered):
     for e in live:
         old = by.get(e["key"])
         new = dict(e, at=(old or {}).get("at") or _now())
+        # The code it was decided on stays what it was then, so a later match knows when the code there changed.
+        if old and isinstance(old.get("code"), dict):
+            new["code"] = old["code"]
         if old != new:
             by[e["key"]] = new
             changed = True
@@ -324,6 +333,13 @@ def keep_matches(task_dir, given, found):
     for k, same in found.items():
         cache[k] = {"against": _against(compared[k]), "same_as": same, "at": _now()}
     _write(task_dir, SAME, {"checked": _newest(cache, MAX_SAME)})
+
+
+def checked(task_dir):
+    """The later findings the same-finding pass has answered, whatever it answered: its verdict stands over the
+    deterministic match's (bin/flow restated_by_match)."""
+    cache = _read(task_dir, SAME).get("checked") or {}
+    return {k for k, v in cache.items() if isinstance(v, dict)}
 
 
 def same_as(task_dir):

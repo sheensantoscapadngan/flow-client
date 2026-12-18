@@ -20,12 +20,16 @@ const LINKED_FILES = ['dashboard:src/members/ExportButton.tsx', 'dashboard:src/a
 /** The apps each of the demo card's test scenarios exercised. */
 const APPS: Record<string, string[]> = { T1: ['app', 'dashboard'], T2: ['app', 'dashboard'], T3: ['app'], T4: ['app', 'dashboard'], T5: ['app', 'cli'] }
 
-/** The cross-repository review's seam ledger for the demo card, as lib/flowmulti.py seams reads it. */
+/** The cross-repository review's seam ledger for the demo card, as lib/flowmulti.py seams reads it and checked_seams
+ * passes it on: each agreement the review's own word (unchecked), one disagreement its finding's check confirmed, and
+ * one the person decided (dropped). */
 const SEAMS: Raw[] = [
-  { sides: ['dashboard:src/api/exports.ts:14', 'api/members/export.ts:22'], what: "The dashboard's Export button and the app agree on what an export request carries", ok: true, finding: null, title: null },
-  { sides: ['dashboard:src/members/ExportButton.tsx:41', 'api/members/export.ts:58'], what: 'The dashboard reads the export the way the app reports it while it runs', ok: true, finding: null, title: null },
+  { sides: ['dashboard:src/api/exports.ts:14', 'api/members/export.ts:22'], what: "The dashboard's Export button and the app agree on what an export request carries", ok: true, finding: null, title: null, verified: 'unchecked' },
+  { sides: ['dashboard:src/members/ExportButton.tsx:41', 'api/members/export.ts:58'], what: 'The dashboard reads the export the way the app reports it while it runs', ok: true, finding: null, title: null, verified: 'unchecked' },
   { sides: ['cli:src/commands/members-export.ts:30', 'docs/api/exports.md:12'], what: "The CLI's format option and the API docs on which file types an export can be", ok: false, finding: 'XR-1',
-    title: 'The docs promise Excel files; the app refuses anything but CSV' }
+    title: 'The docs promise Excel files; the app refuses anything but CSV', verified: 'confirmed' },
+  { sides: ['cli:src/commands/members-export.ts:44', 'api/members/export.ts:71'], what: 'The CLI and the app on how many members one export holds', ok: false, finding: 'XR-2',
+    title: 'The CLI stops at 10,000 members; the app sends up to 50,000', verified: 'confirmed', decided: 'drop' }
 ]
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const nameOf = (full: string) => full.split('/').pop()!.replace(/\.git$/, '').toLowerCase()

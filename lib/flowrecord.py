@@ -243,7 +243,8 @@ def clip(text, n=QUOTE_MAX):
 def own(task_dir):
     """The decisions and observations people recorded on this card, and the conflict checks of decisions made
     elsewhere (`flow decide`, plan answers): {decisions, evidence, checks: {decision id: {check, conflicts,
-    conflict_details, key}}, stale: {evidence id: {basis, at}}}."""
+    conflict_details, key}}, stale: {evidence id: {basis, at}}, conflicts_kept: [the conflicts the person settled
+    without a new decision: {pair, keys, how: both|wins, winner?, at}] (settle_conflict)}."""
     data = read_json(Path(task_dir) / RECORD_FILE)
     data = data if isinstance(data, dict) else {}
     checks = data.get("checks") if isinstance(data.get("checks"), dict) else {}
@@ -251,7 +252,9 @@ def own(task_dir):
     return {"decisions": [d for d in data.get("decisions") or [] if isinstance(d, dict)],
             "evidence": [e for e in data.get("evidence") or [] if isinstance(e, dict)],
             "checks": {k: v for k, v in checks.items() if isinstance(v, dict)},
-            "stale": {k: v for k, v in stale.items() if isinstance(v, dict)}}
+            "stale": {k: v for k, v in stale.items() if isinstance(v, dict)},
+            "conflicts_kept": [c for c in data.get("conflicts_kept") or [] if isinstance(c, dict)
+                               and isinstance(c.get("pair"), list) and len(c["pair"]) == 2]}
 
 
 def _next_id(items, prefix):
@@ -322,8 +325,9 @@ def normal_from(task_dir, value):
 
 def add_decision(task_dir, body, diff_hash=None):
     """Records a decision a person made in any conversation: {question, options?, chosen, why, about?, from?,
-    supersedes?, settles?, who?, kind?, expect?}. `expect` is what you would see if it is followed ([{what, via}]),
-    `kind` behaviour, build or process. Returns it as stored (id rec:N), before its conflict check."""
+    supersedes?, settles?, who?, kind?, expect?, subject?}. `expect` is what you would see if it is followed ([{what,
+    via}]), `kind` behaviour, build or process, `subject` the walkthrough risk it answers (`risk:RK2`). Returns it as
+    stored (id rec:N), before its conflict check."""
     if not isinstance(body, dict):
         raise RecordError("the body is a JSON object")
     question, chosen = _text(body, "question", True), _text(body, "chosen", True)
@@ -348,6 +352,16 @@ def add_decision(task_dir, body, diff_hash=None):
     expect = body.get("expect")
     if expect is not None and (not isinstance(expect, list) or len(expect_list(expect)) != len(expect)):
         raise RecordError("expect is a list of {what, via}: what you would see if this is followed")
+    # What it answers, kept however the question's words change: a walkthrough risk's key (`risk:RK2`). A later answer
+    # under the same subject supersedes this one (build_decisions).
+    subject = body.get("subject")
+    if subject is not None and (not isinstance(subject, str) or not RISK_SUBJECT.match(subject)):
+        raise RecordError("subject is a walkthrough risk's or point's key, such as risk:RK2 or raise:RP1")
+    # A change in what the change does, made after it was built (design.md section 25): the person asked for it (Change
+    # what it does) or edited the plan by hand and chose Make the code match. Flow makes the code follow it as a fix.
+    after_build = body.get("after_build")
+    if after_build is not None and after_build not in AFTER_BUILD:
+        raise RecordError("after_build is one of %s" % ", ".join(AFTER_BUILD))
 
     def change(data):
         d = {"id": _next_id(data["decisions"], "rec"), "question": question, "options": [o.strip() for o in options or [] if o.strip()],
@@ -356,10 +370,26 @@ def add_decision(task_dir, body, diff_hash=None):
              "check": None}
         if kind:
             d["kind"] = kind
+        if subject:
+            d["subject"] = subject
+        if after_build:
+            d["after_build"] = after_build
         if expect is not None:
             d["expect"] = [{"what": x["what"], "via": x["via"]} for x in expect_list(expect)]
         data["decisions"].append(d)
         return d
+    return _with_lock(task_dir, change)
+
+
+def mark_check(task_dir, decision_id, **fields):
+    """Adds fields to a recorded decision's conflict check (`direction`, `here`), keeping the rest of it. Returns the
+    decision, or None when the card has no decision by that id or it was not checked yet."""
+    def change(data):
+        for d in data["decisions"]:
+            if d.get("id") == decision_id and isinstance(d.get("check"), dict):
+                d["check"] = dict(d["check"], **fields)
+                return d
+        return None
     return _with_lock(task_dir, change)
 
 
@@ -368,11 +398,13 @@ def decision_key(d):
     return hashlib.sha1(json.dumps([d.get("question"), d.get("chosen"), d.get("why")]).encode()).hexdigest()[:12]
 
 
-def set_check(task_dir, decision_id, check, conflicts=(), details=(), key=None):
-    """Keeps the conflict check's outcome: check {at, verdict: clear|conflict|failed, error?}. On a recorded decision
+def set_check(task_dir, decision_id, check, conflicts=(), details=(), key=None, replaces=()):
+    """Keeps the conflict check's outcome: check {at, verdict: clear|conflict|failed, error?}, and `replaces`, the
+    card's earlier decisions it found this one answers again (build_decisions supersedes them). On a recorded decision
     it is kept on the decision; for a decision made elsewhere, in `checks` under its id with its `key`."""
     def change(data):
-        outcome = {"check": check, "conflicts": list(conflicts), "conflict_details": list(details)}
+        outcome = {"check": check, "conflicts": list(conflicts), "conflict_details": list(details),
+                   "replaces": list(replaces)}
         for d in data["decisions"]:
             if d.get("id") == decision_id:
                 d.update(outcome)
@@ -382,10 +414,11 @@ def set_check(task_dir, decision_id, check, conflicts=(), details=(), key=None):
     return _with_lock(task_dir, change)
 
 
-def add_evidence(task_dir, body, diff_hash=None):
+def add_evidence(task_dir, body, diff_hash=None, since=None):
     """Records a person's own observation: {proves: [behaviour ids], decisions?: [decision ids, or id/E2 for one
     expectation], observed, result?, screenshot?}, where screenshot is a file inside the task folder (an attachment).
-    Returns it as stored (id obs:N)."""
+    `since`: the tree of the code it was seen on, so it goes out of date only when the app's code changes since
+    (build_evidence), as a test's result does. Returns it as stored (id obs:N)."""
     if not isinstance(body, dict):
         raise RecordError("the body is a JSON object")
     proves = body.get("proves")
@@ -420,6 +453,8 @@ def add_evidence(task_dir, body, diff_hash=None):
     def change(data):
         e = {"id": _next_id(data["evidence"], "obs"), "kind": "observation", "proves": proves, "result": result, "observed": observed,
              "media": {"screenshots": shots, "video": None}, "at": now(), "diff": diff_hash, "who": "user"}
+        if since:
+            e["since"] = since
         if decisions:
             e["decisions"] = decisions
         data["evidence"].append(e)
@@ -729,7 +764,14 @@ SEEN = ("test", "observation", "ci")
 # The app's choices on what the walkthrough leaves the person (app/src/shared/behaviour.ts changeChoices): whether to
 # raise a point or accept a risk, recorded as "Raise: <point>" or "Risk: <risk>" with these two answers.
 CHANGE_CHOICES = {"Raise": ({"Raise it", "Drop it"}, {"Comment on it", "Drop it"}),
-                  "Risk": ({"Fix it first", "Accept it"}, {"Raise it", "Accept it"})}
+                  "Risk": ({"Fix it first", "Accept it"}, {"Raise it", "Accept it"}, {"Comment on it", "Drop it"})}
+# The subject a risk's answer is recorded under: the risk's key in the walkthrough's Risks part, which a later pass
+# keeps for the same risk however it rewords or moves it (skills/walkthrough-doc, Platform risk), and a point worth
+# raising's key in its block (`raise:RP1`), kept the same way.
+RISK_SUBJECT = re.compile(r"^(?:risk|raise):[A-Z]{1,3}\d{1,4}$")
+# How a decision made after the build came (add_decision's `after_build`): the person said what it should do instead
+# (Change what it does), or edited plan.md by hand and chose Make the code match.
+AFTER_BUILD = ("asked", "plan_edit")
 
 
 def is_change_choice(d):
@@ -985,7 +1027,7 @@ def plain_words(v):
     return v.strip() if isinstance(v, str) and v.strip() else None
 
 
-def build_evidence(task_dir, status, walk, behaviours, diff_hash, head):
+def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=None):
     """Everything that says whether a behaviour holds, each with what it proves and whether the code moved on since."""
     out = []
     by_scenario = {}
@@ -1039,7 +1081,11 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head):
                     # What an API or command-line test sent and got back: its proof to look at, as a screenshot is.
                     "exchanges": flowscenarios.exchanges(sc),
                     "decisions": ids(sc.get("decisions")),
+                    # Current while what it rests on stands (bin/flow test_rests); `older`: it ran on other code that
+                    # does not reach it, which the app counts in its one line over the list.
                     "at": test_at, "fresh": view["fresh"] if isinstance(view.get("fresh"), bool) else test_fresh,
+                    **({"older": True} if view.get("older") else {}),
+                    **({"accepted": view["accepted"]} if view.get("accepted") else {}),
                     # Kept from an earlier pass by one that reran only what the changes could affect: why, and the
                     # commit it ran on (bin/flow test_view), with when it ran rather than when the last pass ended.
                     **({"kept": view["kept"], "at": view.get("ran_at") or test_at}
@@ -1048,6 +1094,14 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head):
     wt = status.get("walkthrough") or {}
     # Codex's checks and the contracts are about the code: a test pass since the page was built does not age them.
     walk_fresh = bool(wt.get("code_fresh", wt.get("fresh")))
+    # Each part rests on the code it names (bin/flow walkthrough_view `parts`): a code check or a contract goes out of
+    # date only with its own code. `older`: the page was written on other code that does not reach it.
+    parts = wt.get("parts") if isinstance(wt.get("parts"), dict) else {}
+    moved = bool(wt.get("diff")) and bool(diff_hash) and wt.get("diff") != diff_hash
+
+    def part_fresh(section):
+        held = parts[section] if isinstance(parts.get(section), bool) else walk_fresh
+        return {"fresh": held, **({"older": True} if held and moved else {})}
     by_section = {}
     for b in behaviours:
         if b["_section"]:
@@ -1061,7 +1115,7 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head):
             continue
         doubtful = (c.get("disputed") or 0) + (c.get("unconfirmed") or 0)
         piece = {"kind": "codex", "section": section["id"], "name": section.get("title"), "check": c, "media": None,
-                 "at": walk.get("generated") or wt.get("generated"), "fresh": walk_fresh}
+                 "at": walk.get("generated") or wt.get("generated"), **part_fresh(section["id"])}
         checked = "%d claims checked against the code, %d corrected, %d disputed, %d not confirmed" % (
             c.get("claims") or 0, c.get("flagged") or 0, c.get("disputed") or 0, c.get("unconfirmed") or 0)
         doubts = c.get("doubts") if isinstance(c.get("doubts"), list) else None
@@ -1096,7 +1150,7 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head):
                     "name": sib.get("name"), "observed": "Beside %s: %s" % (
                         sib.get("name") or "its nearest sibling", "; ".join(diffs) or "no differences"),
                     "sibling": sib, "media": None, "at": walk.get("generated") or wt.get("generated"),
-                    "fresh": walk_fresh})
+                    **part_fresh("surface")})
 
     pr = status.get("pr") or {}
     details = pr.get("details") if isinstance(pr.get("details"), dict) else {}
@@ -1118,6 +1172,10 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head):
         if e.get("kind") == "read" and not item["fresh"] and e.get("root"):
             # Flow's reading of a file holds while the file still says those words, whatever else the code changes.
             item["fresh"] = bool(flowshowplan.found_in([e["root"]], e.get("file"), e.get("quote")))
+        elif e.get("kind") == "observation" and not item["fresh"] and e.get("since") and rests:
+            # What the person saw running rests on the app's code it ran on, as a test's result does (the test kind's
+            # rests_on): out of date only when app code changed since, never for a docs or test edit.
+            item["fresh"] = carry().holds("test", {"diff": e.get("diff"), "since": e["since"]}, rests) is True
         out.append(item)
     return out
 
@@ -1209,7 +1267,10 @@ def build_decisions(task_dir, status, walk, behaviours):
                     "about": r.get("about") or [], "settles": r.get("settles"), "explicit_supersedes":
                     r.get("supersedes"), "conflicts": r.get("conflicts") or [],
                     "conflict_details": r.get("conflict_details") or [], "check": r.get("check"),
-                    "kind": r.get("kind"), "expect_given": expect_list(r.get("expect"))})
+                    "replaces": r.get("replaces") or [],
+                    "kind": r.get("kind"), "expect_given": expect_list(r.get("expect")),
+                    **({"after_build": r["after_build"]} if r.get("after_build") else {})})
+    out = fold_said_choices(out)
 
     # Newest wins: a later decision on the same subject, or one that names an earlier one, supersedes it.
     by_id = {d["id"]: d for d in out}
@@ -1229,12 +1290,17 @@ def build_decisions(task_dir, status, walk, behaviours):
         last[d["subject"]] = d
     checks = own(task_dir)["checks"]
     for d in out:
-        d["kind"] = decision_kind(d, pq)
-        d["status"] = "superseded" if d["superseded_by"] else "current"
         c = checks.get(d["id"])
         if d["source"] != "recorded" and c and c.get("key") == decision_key(d):
             d.update(check=c.get("check"), conflicts=list(c.get("conflicts") or []),
-                     conflict_details=list(c.get("conflict_details") or []))
+                     conflict_details=list(c.get("conflict_details") or []), replaces=list(c.get("replaces") or []))
+    answered_again(out, by_id)
+    for d in out:
+        d["kind"] = decision_kind(d, pq)
+        d["status"] = "superseded" if d["superseded_by"] else "current"
+    settled_conflicts(out, by_id)
+    kept_conflicts(out, own(task_dir)["conflicts_kept"])
+    for d in out:
         if d["kind"] in ("build", "process"):
             d["settles"] = None
         elif not d.get("settles"):
@@ -1265,6 +1331,170 @@ def build_decisions(task_dir, status, walk, behaviours):
                        "supersedes": None, "superseded_by": None, "conflicts": [], "conflict_details": [],
                        "status": "open", "kind": "behaviour"})
     return opened + out
+
+
+def fold_said_choices(out):
+    """Folds each walkthrough choice a decision the person recorded (in a chat, with no link to it) restates into that
+    decision, so How it's built lists the choice once (lib/flowcarry.py build_choice kind: the same words, or alike
+    words about the same behaviour; never a weak match), and only when both chose the same (build_choice_agrees: the
+    same question with another answer stays two decisions, so the conflict shows). The recorded decision keeps the
+    walkthrough's in `also`, as fold_restated does for the plan's."""
+    walks = [d for d in out if d["source"] == "walkthrough"]
+    said = [d for d in out if d["source"] == "recorded" and d.get("chosen")]
+    if not walks or not said:
+        return out
+    m = carry().match("build_choice", said, walks)
+    gone = set()
+    for i, p in m["of"].items():
+        if p["tier"] != carry().CARRIED:
+            continue
+        d, w = said[i], walks[p["earlier"]]
+        d["sources"] = list(dict.fromkeys((d.get("sources") or [d["source"]]) + ["walkthrough"]))
+        d.setdefault("also", []).append({k: w.get(k) for k in ("id", "source", "ref", "question", "options", "chosen",
+                                                               "why", "precedent")})
+        d["about"] = list(dict.fromkeys((d.get("about") or []) + (w.get("about") or [])))
+        gone.add(id(w))
+    return [d for d in out if id(d) not in gone]
+
+
+def carry():
+    import flowcarry
+    return flowcarry
+
+
+def same_words(text):
+    """A question as compared for "asked again": case, apostrophes, spaces and punctuation aside."""
+    return carry().same_words(text)
+
+
+def answered_again(decisions, by_id):
+    """Newest wins beyond one subject: a decision takes the place of an earlier one of this card when a person records
+    it on the question that one asked, in the same words (lib/flowcarry.py's decision kind: tier b on the question,
+    design.md "Answered once"; a risk answered again), or when its conflict check found it answers that one again
+    (`replaces`, skills/check-decision: the explicit link). Each earlier one is marked superseded by it, so a conflict
+    the earlier one stood in no longer stands (settled_conflicts). Never a later decision, nor one already
+    superseded. The same subject is the record's own newest-wins (tier a), before this."""
+    fc = carry()
+    asked = {}
+    for d in decisions:
+        q = same_words(d.get("question"))
+        earlier = [by_id[r] for r in d.get("replaces") or [] if r in by_id]
+        e = asked.get(q)
+        # Every change made after the build is asked on one shared question ("What should it do differently?"), each
+        # its own fix (bin/flow sync_change_fixes): one replaces another only by its subject, `supersedes` or
+        # `replaces`, or when it says the same (chosen in the same words), never by the shared question alone.
+        shared = e is not None and (e.get("after_build") or d.get("after_build")) \
+            and same_words(e.get("chosen")) != same_words(d.get("chosen"))
+        if d["source"] == "recorded" and e is not None and not shared \
+                and (fc.pair("decision", e, d) or {}).get("tier") == fc.CARRIED:
+            earlier.append(e)
+        for e in earlier:
+            if e is d or e["superseded_by"] or d["superseded_by"] == e["id"] \
+                    or (e.get("at") and d.get("at") and str(e["at"]) > str(d["at"])):
+                continue
+            e["superseded_by"] = d["id"]
+            d["supersedes"] = d["supersedes"] or e["id"]
+        if q:
+            asked[q] = d
+
+
+def settled_conflicts(decisions, by_id):
+    """On each current decision, `settled`: the conflicts that stood until it took an earlier decision's place,
+    [{decision: the one it replaced, with: the decision that one went against}], so the newer decision is shown as
+    the answer to them. One it goes against itself is not settled."""
+    current = {d["id"] for d in decisions if d["status"] == "current"}
+    for d in decisions:
+        if d["status"] != "current":
+            continue
+        out = []
+        for e in decisions:
+            if e["superseded_by"] != d["id"]:
+                continue
+            against = list(e.get("conflicts") or []) + [x["id"] for x in decisions if e["id"] in (x.get("conflicts") or [])]
+            for other in dict.fromkeys(against):
+                if other != d["id"] and other not in (d.get("conflicts") or []) and (other in current or "/" in other):
+                    out.append({"decision": e["id"], "with": other})
+        if out:
+            d["settled"] = out
+
+
+def conflict_item(d, other_id, by_id):
+    """A conflict as lib/flowcarry.py's `conflict` kind reads it: its two sides, their words and why."""
+    other = by_id.get(other_id) or next((c for c in d.get("conflict_details") or [] if isinstance(c, dict)
+                                         and c.get("id") == other_id), {}) or {}
+    why = next((c.get("why") for c in d.get("conflict_details") or [] if isinstance(c, dict)
+                and c.get("id") == other_id), None) or ""
+    sides = sorted([same_words(d.get("chosen")), same_words(other.get("chosen"))])
+    return {"decision": d["id"], "with": other_id, "why": why, "sides": " || ".join(sides)}
+
+
+def kept_conflicts(decisions, kept):
+    """Each conflict once, and none the person settled (design.md "Answered once", lib/flowcarry.py `conflict`):
+    - a conflict both of this card's decisions name (each check names the other) stays on the newer one only;
+    - one the person settled without a new decision ("Keep both", or one side wins: settle_conflict) leaves both
+      decisions while both say what they said then (decision_key); the side that lost to a winner is superseded by
+      it. Each such decision says so in `kept_conflicts` [{with, how, winner, at}]. Once either side changed, the
+      conflict stands again: a new check of the changed decision raises it."""
+    fc = carry()
+    by_id = {d["id"]: d for d in decisions}
+    keys = {d["id"]: decision_key(d) for d in decisions}
+    for d in decisions:
+        for other in list(d.get("conflicts") or []):
+            o = by_id.get(other)
+            if o is not None and d["id"] in (o.get("conflicts") or []) and (str(o.get("at") or ""), o["id"]) > \
+                    (str(d.get("at") or ""), d["id"]):
+                d["conflicts"] = [c for c in d["conflicts"] if c != other]
+    for d in decisions:
+        for other in list(d.get("conflicts") or []):
+            s = fc.conflict_settled(conflict_item(d, other, by_id), kept, keys)
+            if s is None:
+                continue
+            d["conflicts"] = [c for c in d["conflicts"] if c != other]
+            note = {"with": other, "how": s.get("how"), "winner": s.get("winner"), "at": s.get("at")}
+            d.setdefault("kept_conflicts", []).append(note)
+            loser = other if s.get("winner") == d["id"] else d["id"] if s.get("winner") == other else None
+            winner = s.get("winner")
+            if s.get("how") == "wins" and loser in by_id and winner in by_id and not by_id[loser]["superseded_by"]:
+                by_id[loser]["superseded_by"] = winner
+                by_id[loser]["status"] = "superseded"
+                by_id[winner]["supersedes"] = by_id[winner].get("supersedes") or loser
+
+
+def conflict_groups(record_or_decisions):
+    """The conflicts standing on a card, folded (lib/flowcarry.py conflict_groups): [[{decision, with, why}, ...]],
+    each group one conflict to settle, however many decisions name it."""
+    decisions = record_or_decisions.get("decisions") if isinstance(record_or_decisions, dict) else record_or_decisions
+    decisions = [d for d in decisions or [] if isinstance(d, dict)]
+    by_id = {d["id"]: d for d in decisions if d.get("id")}
+    items = [conflict_item(by_id[did], other, by_id) for did, against in live_conflicts(decisions).items()
+             for other in against]
+    return [[items[i] for i in g] for g in carry().conflict_groups(items)]
+
+
+def settle_conflict(task_dir, decisions, decision, other, how, winner=None, said=None):
+    """The person settled a conflict without a new decision: both stand (`both`), or one side wins (`wins`, `winner`
+    one of the two). Kept with what both said then (decision_key), so it is never raised again unless one of them
+    changes (kept_conflicts). `decisions`: the card's record decisions now."""
+    by_id = {d.get("id"): d for d in decisions if isinstance(d, dict)}
+    if decision not in by_id:
+        raise RecordError("no decision %s on this card" % decision)
+    if how not in ("both", "wins"):
+        raise RecordError("a conflict is settled by keeping both, or by one side winning")
+    if how == "wins" and winner not in (decision, other):
+        raise RecordError("the winner is one of the two decisions")
+    if how == "wins" and (other not in by_id or "/" in str(other)):
+        raise RecordError("another change's decision is replaced by recording what holds now on this one")
+    keys = {i: decision_key(by_id[i]) for i in (decision, other) if i in by_id}
+
+    def change(data):
+        pair_ = sorted([decision, other])
+        data["conflicts_kept"] = [c for c in data["conflicts_kept"] if sorted(c["pair"]) != pair_]
+        entry = {"pair": pair_, "keys": keys, "how": how, "winner": winner if how == "wins" else None, "at": now()}
+        if said:
+            entry["said"] = clip(said, 300)
+        data["conflicts_kept"].append(entry)
+        return entry
+    return _with_lock(task_dir, change)
 
 
 def live_conflicts(decisions):
@@ -1332,11 +1562,23 @@ def evidence_words(e):
     return name or "a check"
 
 
+def older_code(stale):
+    """What ran on code since changed, in one line however many pieces it is: the one piece by name ("the test
+    “Too-long name” ran on older code"), else how many ("8 checks ran on older code"). `stale` holds them by the
+    words they read as, so the same test from two runs counts once."""
+    words = list(dict.fromkeys(evidence_words(e) for e in stale))
+    if len(words) == 1:
+        return "%s %s on older code" % (words[0], "was" if stale[0].get("kind") == "observation" else "ran")
+    tests = all(e.get("kind") == "test" for e in stale)
+    return "%d %s ran on older code" % (len(words), "tests" if tests else "checks")
+
+
 def why_not(b, status, evidence):
     """Why a behaviour is not proven, in the user's words and without ids, and the evidence ids it speaks of:
     (text, refs), or (None, []) for a proven or dropped one. What holds comes first, then what fails, could not be
-    tested (with the test report's reason), did not confirm it, or is out of date since the code changed. Each is
-    its own short sentence, by skills/writing-rules.md: one fact per sentence, in the active voice."""
+    tested (with the test report's reason), or did not confirm it, then, in one line, what ran on older code
+    (older_code). Each is its own short sentence, by skills/writing-rules.md: one fact per sentence, in the active
+    voice."""
     if status in ("proven", "dropped"):
         return None, []
     fresh = [e for e in evidence if e.get("fresh")]
@@ -1352,11 +1594,12 @@ def why_not(b, status, evidence):
     def reason(e):
         said = clip(" ".join(str(e.get("observed") or "").split()).rstrip("."), 160)
         return ": %s" % said if said else ""
+    stale = [e for e in evidence if not e.get("fresh")]
     for e in evidence:
         words = evidence_words(e)
         if not e.get("fresh"):
-            parts.append("%s is out of date: the code changed after it ran" % words)
-        elif e.get("result") == "fails":
+            continue  # said once, after the rest
+        if e.get("result") == "fails":
             parts.append("%s fails%s" % (words, reason(e)))
         elif e.get("result") == "unsure" and e.get("your_step"):
             # Never a dead end: it is the person's to try; why Flow couldn't is for the step's own Details.
@@ -1368,11 +1611,15 @@ def why_not(b, status, evidence):
         else:
             continue
         refs.append(e["id"])
+    if stale:
+        parts.append(older_code(stale))
+        refs += [e["id"] for e in stale]
     if b.get("origin") == "threatened":
         parts.insert(0, "a review finding says this can break")
     if not evidence and b.get("origin") != "threatened":
         parts.append("no test or check shows it yet")
-    text = " ".join((p[0].upper() + p[1:]).rstrip(".") + "." for p in parts)
+    # Two runs of one test that fail the same way say it once.
+    text = " ".join((p[0].upper() + p[1:]).rstrip(".") + "." for p in dict.fromkeys(parts))
     return text or None, list(dict.fromkeys(refs))
 
 
@@ -1519,15 +1766,99 @@ def followed_stop(record):
             "action": "decisions", "items": items, "decisions": [i["key"] for i in items]}
 
 
-def build(task_dir, status, diff_hash=None, head=None):
+RISK_KEY = re.compile(r"^[A-Z]{1,3}\d+$")
+# A point worth raising that opens with what is at stake (skills/walkthrough-doc): its title is what follows.
+STAKES = ("Could take down the platform", "Reaches outside the feature", "Breaks existing clients",
+          "Changes what people rely on")
+
+
+def plain_md(text):
+    """Markdown as plain text, as the app's plain() reads a title: no code marks, emphasis, links or tags."""
+    s = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", str(text or ""))
+    s = re.sub(r"<[^>]+>", "", s)
+    return " ".join(re.sub(r"[`*_]+", "", s).split())
+
+
+def raise_claim(point):
+    """A point worth raising's claim: its bold opening, else its first sentence (the app's parseRaise)."""
+    body = re.sub(r"^\s*[-*]\s+", "", point)
+    bold = re.match(r"^\s*\*\*([\s\S]+?)\*\*", body)
+    return re.sub(r"[:.]$", "", plain_md(bold.group(1))) if bold else re.split(r"(?<=\.)\s", plain_md(body))[0]
+
+
+def raise_stake(point):
+    """What a point worth raising says is at stake (one of STAKES, its opening words), or None."""
+    claim = raise_claim(point)
+    return next((s for s in STAKES if claim.lower().startswith(s.lower())), None)
+
+
+def raise_title(point):
+    """A point worth raising's title, as the app's changeChoices words it: its bold claim without the stake it opens
+    with, else its first sentence."""
+    claim = raise_claim(point)
+    stake = raise_stake(point)
+    rest = re.sub(r"^[:\s]+", "", claim[len(stake):]) if stake else ""
+    title = plain_md(rest or claim)
+    return title[:1].upper() + title[1:]
+
+
+def walk_choices(walk):
+    """The walkthrough's choices as the app's changeChoices makes them ({id, kind, title, key, since}): each risk to
+    decide from the Risks part's block, each point worth raising. None when the risks are only a table with no block
+    (a page from before keys): the app matches those itself."""
+    sections = {s.get("id"): s for s in walk.get("sections") or [] if isinstance(s, dict)}
+    out = []
+    risk = sections.get("risk")
+    if risk:
+        block = section_block(risk)
+        rows = block.get("decide") if isinstance(block, dict) else None
+        if not isinstance(rows, list):
+            if re.search(r"needs a decision[^\n]*\n+\s*\|", risk.get("md") or "", re.I):
+                return None
+            rows = []
+        seen = set()
+        for i, r in enumerate(x for x in rows if isinstance(x, dict)):
+            k = str(r.get("id") or "").strip()
+            key = "risk:%s" % k if RISK_KEY.match(k) and k not in seen else None
+            seen.add(k)
+            # `stake`: it needs the person (the app's amber dot, behaviour.ts changeChoices): a risk whose level asks
+            # for attention.
+            out.append({"id": key or "risk:%d" % (i + 1), "kind": "risk", "title": plain_md(r.get("risk")),
+                        "key": key, "since": r.get("since") if isinstance(r.get("since"), str) else None,
+                        "detail": plain_md(r.get("what")) or None,
+                        "stake": bool(re.search(r"attention|high|medium", str(r.get("level") or ""), re.I))})
+    if sections.get("raise"):
+        import flowitems
+        # A point's key is the one its block gives it (raise:RP1, kept across versions), else its place (raise:2),
+        # which is no key at all: it is then known by its words.
+        for key, _, p, row in flowitems.raise_items(walk):
+            refs = flowitems.refs_in(p)
+            out.append({"id": key, "kind": "raise", "title": raise_title(p), "key": key if row else None,
+                        "stake": raise_stake(p) is not None,
+                        "since": row.get("since") if row and isinstance(row.get("since"), str) else None,
+                        "detail": plain_md(re.sub(r"^\s*[-*]\s+(\*\*[\s\S]+?\*\*)?", "", p)) or None,
+                        "ref": "%s%s:%d" % (refs[0][0] + ":" if refs[0][0] else "", refs[0][1], refs[0][2])
+                        if refs else None})
+    return out
+
+
+def choice_standing(walk, decisions):
+    """Each of the walkthrough's choices against the answers the record holds (lib/flowcarry.py choice_standing,
+    design.md "Answered once"), or None when the engine cannot list the page's choices."""
+    cards = walk_choices(walk) if walk else None
+    return carry().choice_standing(cards, decisions) if cards is not None else None
+
+
+def build(task_dir, status, diff_hash=None, head=None, rests=None):
     """The card's record:{behaviours, decisions, evidence, summary: {decisions, open, behaviours, proven, stale,
     threatened, conflicts}}. `status` is what `flow status --json` computes for the task; `diff_hash` and `head` are
-    the code's fingerprint and HEAD commit now, for freshness."""
+    the code's fingerprint and HEAD commit now, for freshness; `rests` what lib/flowcarry.py `holds` reads to say
+    whether what a piece of evidence rests on changed (bin/flow rests_ctx), for a person's own observation."""
     task_dir = Path(task_dir)
     status = status or {}
     walk = walkthrough_data(task_dir)
     behaviours = build_behaviours(task_dir, status, walk)
-    evidence = build_evidence(task_dir, status, walk, behaviours, diff_hash, head)
+    evidence = build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests)
     decisions = build_decisions(task_dir, status, walk, behaviours)
     # What a later plan changed (flow plan --reopen, then approve) is kept, marked out of date (lib/flowreplan.py).
     import flowreplan
@@ -1562,7 +1893,8 @@ def build(task_dir, status, diff_hash=None, head=None):
     follow_decisions(decisions, out, evidence, task)
     for e in out + decisions + evidence:
         e["uid"] = "%s/%s" % (task, e["id"])
-    conflicts = live_conflicts(decisions)
+    # Each conflict counted once, however many decisions name it (conflict_groups).
+    conflicts = conflict_groups(decisions)
     standalone = [b for b in out if not b.get("shows") and not b.get("context")]
     counted = [b for b in standalone if b["origin"] != "threatened" and b["status"] != "dropped"]
     summary = {"decisions": sum(1 for d in decisions if d["status"] == "current"),
@@ -1575,30 +1907,45 @@ def build(task_dir, status, diff_hash=None, head=None):
                                       for s in FOLLOW_ORDER}}
     for b in out:
         del b["_state"]
-    return {"behaviours": out, "decisions": decisions, "evidence": evidence, "summary": summary}
+    record = {"behaviours": out, "decisions": decisions, "evidence": evidence, "summary": summary}
+    # Each walkthrough choice's standing against the earlier answers: the app renders it (shared/behaviour.ts
+    # matchChoices reads it, and matches itself only for an engine that does not send it).
+    choices = choice_standing(walk, decisions)
+    if choices is not None:
+        record["choices"] = choices
+    return record
 
 
 def conflict_stop(record):
-    """The needs-you stop for decisions that conflict with another, or None."""
+    """The needs-you stop for decisions that conflict with another, or None. One item per conflict: the same pair named
+    from both sides, or the same contradiction reported against several decisions, is one (conflict_groups); its item
+    lists the other decisions it folds (`also`)."""
     decisions = {d["id"]: d for d in record.get("decisions") or []}
     standing = live_conflicts(list(decisions.values()))
     if not standing:
         return None
     items = []
-    for did, against in standing.items():
+    for group in conflict_groups(list(decisions.values())):
+        lead = group[0]
+        did, cid = lead["decision"], lead["with"]
         d = decisions[did]
         details = {c.get("id"): c for c in d.get("conflict_details") or [] if isinstance(c, dict)}
-        for cid in against:
+        also = [x for x in dict.fromkeys(i for g in group[1:] for i in (g["decision"], g["with"]))
+                if x not in (did, cid)]
+        for cid in [cid]:
             c = details.get(cid) or {}
             other = decisions.get(cid) or {}
-            what = c.get("chosen") or other.get("chosen") or cid
+            # A deviation's answer is only "deviated": it is named by what it did.
+            what = other.get("question") if other.get("source") == "deviation" else \
+                c.get("chosen") or other.get("chosen") or cid
             when = (c.get("at") or other.get("at") or "")[:10]
             card = c.get("card_title") or c.get("card")
             label = "%s conflicts with '%s'%s" % (
                 clip(d.get("chosen"), 80), clip(what, 80),
                 " (%s)" % ", ".join(x for x in ("decided %s" % when if when else "", "card '%s'" % card if card
                                                 else "") if x) if when or card else "")
-            items.append({"key": did, "label": label, "with": cid, "why": c.get("why")})
+            items.append(dict({"key": did, "label": label, "with": cid, "why": c.get("why")},
+                              **({"also": also} if also else {})))
     return {"code": "decision_conflict", "title": "A decision conflicts with another",
             "detail": "; ".join(i["label"] for i in items), "action": "decisions", "items": items,
             "decisions": sorted(standing)}
@@ -1626,9 +1973,17 @@ def check_input(record, decision, plan_file=None, repo_cards=(), card=None):
     others.sort(key=lambda d: d.get("at") or "", reverse=True)
     lineage = lineage_decisions(record, decision, repo_cards, card)
     on_lineage = {d["id"] for d in lineage}
+    # The card's conflicts still standing, so the check can say the new decision answers one (`replaces`).
+    all_decisions = {d.get("id"): d for d in record.get("decisions") or []}
+    standing = []
+    for did, against in live_conflicts(list(all_decisions.values())).items():
+        why = {c.get("id"): c.get("why") for c in all_decisions[did].get("conflict_details") or [] if isinstance(c, dict)}
+        standing += [{"decision": did, "with": other, "why": why.get(other)} for other in against
+                     if decision["id"] not in (did, other)]
     return {"decision": {k: decision.get(k) for k in ("id", "question", "options", "chosen", "why", "about", "from",
-                                                      "supersedes")},
-            "card_decisions": mine, "behaviours": behaviours, "plan": str(plan_file) if plan_file else None,
+                                                      "supersedes", "after_build")},
+            "card_decisions": mine, "card_conflicts": standing, "behaviours": behaviours,
+            "plan": str(plan_file) if plan_file else None,
             "lineage_decisions": lineage, "repo_decisions": [d for d in others if d["id"] not in on_lineage][:300]}
 
 
@@ -1649,6 +2004,19 @@ def parse_verdict(data, given):
                         "question": d.get("question"), "chosen": d.get("chosen"), "at": d.get("at"),
                         "why": clip(c.get("why") or "", 400)})
     return found, details
+
+
+def parse_replaces(data, given):
+    """The card's own decisions a verdict says the new one answers again (`replaces`), as ids it was given: only this
+    card's, since another card's decision is replaced on purpose (`supersedes`), never by a guess. [] when none."""
+    known = {d["id"] for d in given.get("card_decisions") or []}
+    items = data.get("replaces") if isinstance(data, dict) else None
+    out = []
+    for r in items if isinstance(items, list) else []:
+        rid = r.get("id") if isinstance(r, dict) else r
+        if isinstance(rid, str) and rid in known and rid not in out:
+            out.append(rid)
+    return out
 
 
 # ---------------------------------------------------------------------------------------------- lineage

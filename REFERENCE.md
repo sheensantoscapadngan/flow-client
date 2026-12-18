@@ -103,7 +103,8 @@ does.
   Flow's developer (default `./flow-logs-<date>.zip`, the last 7 days). It holds `README.txt` (what is and isn't in
   it), `summary.json` (versions of the app, Flow, the system and tools; `flow doctor`'s checks; which settings are
   set; card counts), `cards.json` (each card's stages with status, times and counts), `runs.jsonl` (each command run
-  with its start, length and exit code, stage changes, and Flow's own error lines and tracebacks), `service.log`
+  with its start, length and exit code, stage changes, how long each chat turn's steps took before its agent started
+  and how long the agent took to answer, and Flow's own error lines and tracebacks), `service.log`
   (`flow home`'s errors), `app.log` (the app's `main.log`, with `--app-logs DIR`) and `machines.json` (other
   machines and setup step results). It is built from known-safe fields only, never by copying a file, so no code,
   plan, finding, decision, chat, agent output, PR text, test report, title, branch, repository, path, host, account,
@@ -147,6 +148,15 @@ does.
 
 ## Commands for scripts and the desktop app
 
+- `flow pr --now [task] [--yes]`: Open the PR now (app/docs/design.md section 24). On a built change with no PR, it
+  commits and pushes what is there, writes the PR text with raise-pr from what exists, and opens a normal PR, without
+  waiting for reviews, tests, final checks, the merge check or undecided findings. What wasn't done is recorded once
+  as a process decision; nothing asks about it again. Work still running carries on and reports to the card, but
+  edits nothing by itself from then on (the review-fix loop and the check of fixes only report). While a step is
+  changing the code (a round of fixes, the build, a chat turn) it says so in one line and opens the PR when that
+  ends; it refuses while `flow discuss` is open in a terminal. Run again once the PR is open, it commits and pushes
+  what changed since (fixes you made later are pushed this way by themselves, after their check). `pr_now` in
+  `flow status --json` says what isn't done (`left`), what still runs, and whether it was opened early.
 - `flow merge [task] [--method squash|merge|rebase] [--check] [--yes] [--json] [--no-done]`: merges the card's
   open PRs with your own gh. The card's other repositories go first, then its own. Each PR is pinned to the head
   that was checked, never `--admin` or `--auto`, and the first failure stops it. `--check` only says whether they
@@ -202,7 +212,9 @@ does.
   `--same-as` does. `flow findings --same-as`: on a review, marks each later finding (a follow-up round's, or one
   that came after you posted) that restates a finding you already decided or posted with `same_as`
   (skills/same-finding); the earlier decision stands for it. Flow runs both in the background after a test pass, a
-  review and a follow-up round.
+  review and a follow-up round. `flow findings --confirm`: checks the reviews' candidates against the code
+  (skills/confirm-findings) when nothing has yet, then writes `findings.md`; one at a time per card. Flow runs it in
+  the background after a chat turn, so no turn waits for it.
 - `flow record --plain`: says again in one plain sentence what each test of the last pass saw, where the test wrote
   it only in shorthand ("6 ticks, next run now+1h") and gave no `seen` (skills/plain-words). Kept in the task
   folder's `plain-seen.json` per test as reported; the record shows it as what the test saw, the test's own words

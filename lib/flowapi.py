@@ -33,6 +33,9 @@ ACTIONS = {"approve": ["approve"], "run": ["run"], "test": ["test"], "finish": [
            # Open the pull request once final checks passed, where Flow does not open it by itself (autopilot off). The
            # click in the app is the confirmation the terminal asks for.
            "pr": ["pr", "--yes"],
+           # Open the PR now (design.md section 24): commit, push and open it while Flow's checks still run, which carry
+           # on beside it and only report from then on. It holds a lock of its own, `pr`, so it never waits on the run.
+           "pr-now": ["pr", "--now", "--yes"],
            # Reviews of someone else's PR.
            "review": ["review", "--yes", "--no-triage"], "draft-comments": ["comments", "--draft-only"],
            "post-comments": ["comments", "--yes"], "followup": ["followup"],
@@ -48,19 +51,31 @@ ACTIONS = {"approve": ["approve"], "run": ["run"], "test": ["test"], "finish": [
            # then the person's Push or Undo of an update that waits for them. The click is the confirmation.
            "update-base": ["update-base"], "update-base-push": ["update-base", "--push"],
            "update-base-undo": ["update-base", "--undo"],
-           # Changing an approved plan (design.md section 25): open it to change, or keep the one approved before.
-           "reopen-plan": ["plan", "--reopen", "--open-only"], "keep-plan": ["plan", "--keep"]}
+           # Changing an approved plan (design.md section 25): open it to change, or keep the one approved before. After
+           # the build this is the rare Re-plan from scratch; a change in what it does is a decision instead.
+           "reopen-plan": ["plan", "--reopen", "--open-only"], "keep-plan": ["plan", "--keep"],
+           # After the build (design.md section 25): a hand edit of the plan's criteria made into a decision and a fix
+           # (Make the code match), or put back (Undo my edit); a change that changes what the change is for, made
+           # here anyway or left for a new change. Change what it does itself is POST /api/decisions (after_build).
+           "change-match": ["change", "--match-plan"], "change-undo": ["change", "--undo-plan-edit"],
+           "change-here": ["change", "--here"], "change-new-card": ["change", "--new-card"],
+           # The plan revised with the person's answers to the plan review's findings, then reviewed again (design.md
+           # section 24): started by itself as the last answer lands (plan_review_answer), or by Revise the plan.
+           "revise-plan": ["revise-plan"]}
 # Drafting and posting a review's comments, which run beside whatever else runs on the card.
 COMMENT_ACTIONS = ("draft-comments", "post-comments")
 ACTION_ARGS = ("--skip-plan-review", "--again", "--accept-findings", "--no-run", "--light", "--no-test", "--force",
                "--redraft", "--on-triaged-commit")
 # The flags an action takes when it takes fewer than ACTION_ARGS: the rest are dropped, as unknown ones are.
-ACTION_ONLY_ARGS = {"merge-check": ("--again",), "reopen-plan": (), "keep-plan": (), "update-base": (),
-                    "update-base-push": (), "update-base-undo": (), "run-code": ()}
+ACTION_ONLY_ARGS = {"merge-check": ("--again",), "reopen-plan": (), "keep-plan": (), "revise-plan": (), "update-base": (),
+                    "change-match": (), "change-undo": (), "change-here": (), "change-new-card": (),
+                    "update-base-push": (), "update-base-undo": (), "run-code": (), "pr-now": ()}
 # One merge to check (`merge` in the body of merge-check): a commit by its hash, never a ref or an option.
 MERGE_SHA = re.compile(r"^[0-9a-f]{7,40}$")
 # A test scenario by its id: the plan's T3, a pass's X1, a case the person added H1.
 SCENARIO_ID = re.compile(r"^[A-Z]{1,3}\d{1,4}$")
+# A decision on the card's record by its id (lib/flowrecord.py: rec:3), never an option.
+DECISION_ID = re.compile(r"^[A-Za-z][A-Za-z0-9:._-]{0,60}$")
 TASK_NAME = re.compile(r"^[A-Za-z0-9._@-]+$")
 # A follow-up review of the author's new commits (bin/flow Task: `review-<branch>-since-<sha>`, with `@<repo>` when
 # another repository has the same branch name): group 1 and 2 name the PR's own review folder.
@@ -650,6 +665,66 @@ class Api:
         except (ValueError, IndexError):
             raise ApiError(500, "flow fix --undo printed no JSON: %s" % r.stdout[-300:])
 
+    def card_repair(self, name):
+        """GET /api/tasks/<t>/sessions/repair: the card's Fix it with Flow so far (bin/flow CardRepair, in the card's
+        repair/ folder): its session, every line, its backup, whether Undo put it back, and when the agent said the
+        stop is fixed. Read from the files: nothing starts."""
+        d = self.task_dir(name) / "repair"
+        try:
+            state = json.loads((d / "repair.json").read_text())
+        except (OSError, ValueError):
+            state = {}
+        sid = state.get("session_id")
+        return {"kind": "repair", "session": sid, "status": state.get("status"), "backup": state.get("backup"),
+                "undone": state.get("undone"), "fixed": state.get("fixed"), "stop": state.get("stop"),
+                "lines": self.transcript(d, "repair", sid) if sid else []}
+
+    def card_repair_route(self, name, method, rest, body):
+        """/api/tasks/<t>/sessions/repair[/turn|/stop|/done|/undo]: Fix it with Flow on a card's failure stop, `flow fix
+        --task <t>` run in the card's worktree on its own machine. Its turns stream as Repair's do; done ends the
+        conversation and leaves the card's stop as it was; undo is `flow fix --undo` for this conversation's backup
+        only. A turn may name the stop (`stop`); without one it is the card's first failure stop."""
+        td = self.task_dir(name)
+        d = td / "repair"
+        busy = [h for h in self.lock_holders(d) if h["lock"] == ".lock-repair"] if d.is_dir() else []
+        if method == "GET" and not rest:
+            return 200, self.card_repair(name)
+        if method == "POST" and rest == ["stop"]:
+            return 200, self.stop_turn(d, ".lock-repair", "fix") if d.is_dir() else {"stopped": False}
+        if method != "POST" or rest not in (["turn"], ["done"], ["undo"]):
+            raise ApiError(404, "no such route")
+        if busy:
+            raise ApiError(409, "a turn of Fix it with Flow is already running (pid %d)" % busy[0]["pid"])
+        # The card's own command (a Try again, the test pass) may be starting or changing the same slot: a turn waits
+        # for it to end, as Try again waits for a turn (bin/flow wait_for_repair).
+        running = [h for h in self.lock_holders(td) if h["lock"] == ".lock"] if rest == ["turn"] else []
+        if running:
+            raise ApiError(409, "Flow is running `flow %s` on this card; Fix it with Flow can go on once it ends."
+                           % running[0]["command"], "busy")
+        wt = self.worktree(td)
+        if rest == ["turn"]:
+            stop = (body or {}).get("stop")
+            if stop is not None and not (isinstance(stop, str) and re.match(r"^[a-z_]{1,40}$", stop)):
+                raise ApiError(400, "stop is a stop's code")
+            attached = self.turn_attachments(td, body)
+            msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
+            args = ["fix", "--task", name, "--turn", "--message-file", msg] + (["--stop", stop] if stop else []) \
+                + (["--new"] if (body or {}).get("new") else []) + attached
+            return 200, self.stream(args, wt, name, self.app_log(td, "repair-turn"), [msg])
+        if rest == ["done"]:
+            return 200, self.stream(["fix", "--task", name, "--done"], wt, name, self.app_log(td, "repair-done"))
+        backup = self.card_repair(name).get("backup")
+        if not backup:
+            raise ApiError(409, "this conversation has not changed anything to undo")
+        r = self.flow(["fix", "--task", name, "--undo", "--json", "--if-latest", backup], wt, name)
+        if r.returncode != 0:
+            why = (r.stderr or r.stdout).strip().splitlines()
+            raise ApiError(409, (why[-1] if why else "flow fix --undo failed").replace("flow fix: ", "", 1)[-500:])
+        try:
+            return 200, json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow fix --undo printed no JSON: %s" % r.stdout[-300:])
+
     # ---------------------------------------------------------------------------------------- chats
     # More chats on a card beside its main one, and chats about repositories before there is a card (lib/flowchats.py,
     # design.md section 37). Lists and transcripts are read from the files; everything that changes a chat runs `flow
@@ -718,30 +793,55 @@ class Api:
         if what == "done":
             return 200, self.stream(["chat", cid, "--done"], wt, name, self.app_log(d, "chat-done"))
         attached = self.turn_attachments(d, body)
-        pane = self.chat_browser_up(d, body)
+        pane = self.chat_browser_up(d, body, chat.get("session_id"))
         msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
         args = ["chat", cid, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) \
             + attached + pane
         return 200, self.stream(args, wt, name, self.app_log(d, "chat-turn"), [msg])
 
-    def chat_browser_up(self, d, body):
-        """Before a turn of a card's chat: Flow's browser open while the card's app runs and Flow may run its code, so
-        the chat drives the browser the pane shows live (bin/flow chat_browser, design.md section 16). Returns the
-        turn's --pane-url arguments for the page the pane shows (`at` in the body). A browser that does not open
-        leaves the chat without one, never the turn failed."""
-        import flowpreview
-        import flowtrust
+    def chat_browser_up(self, d, body, session=None):
+        """Before a turn of a card's chat: Flow's browser opened for a turn that needs it, while the card's app runs and
+        Flow may run its code, so the chat drives the browser the pane shows live (bin/flow chat_browser, design.md
+        section 16). Returns the turn's --pane-url arguments for the page the pane shows (`at` in the body).
+
+        Never holds the turn up: a turn that goes without the browser (lib/flowchatbrowser.py wanted, the engine's own
+        decision, from the message and the conversation's `session`; None for a new one) opens nothing, and for one
+        that gets it Chrome opens in the background, with BROWSER_STARTING beside its state for the engine to wait on
+        a few seconds (bin/flow service_browser). A browser that does not open leaves the chat without one, never the
+        turn failed. The pane opens the browser itself when the person opens it, as before."""
+        import flowchatbrowser
         at = (body or {}).get("at")
         pane = ["--pane-url", at] if isinstance(at, str) and re.match(r"^https?://", at) and len(at) <= 2048 else []
         if not self.browser_dir:
             return pane
+        words = (body or {}).get("message")
+        if not flowchatbrowser.wanted(d, words if isinstance(words, str) else "",
+                                      None if (body or {}).get("new") else session):
+            return pane
+        starting = self.browser_dir / flowchatbrowser.STARTING
+        try:
+            self.browser_dir.mkdir(parents=True, exist_ok=True)
+            starting.write_text("%d\n" % os.getpid())
+        except OSError:
+            return pane
+        threading.Thread(target=self.chat_browser_open, args=(d, starting), daemon=True).start()
+        return pane
+
+    def chat_browser_open(self, d, starting):
+        """chat_browser_up's background half: Chrome opened when Flow may run the card's code and its app runs."""
+        import flowpreview
+        import flowtrust
         try:
             if flowtrust.verdict(self.task_state(d))["allowed"] and \
                     self.apps().state(d, emit_changes=False).get("state") == "running":
                 self.browser_start()
         except (ApiError, flowpreview.PreviewError, OSError, ValueError):
             pass
-        return pane
+        finally:
+            try:
+                starting.unlink()
+            except OSError:
+                pass
 
     def repo_chat_dir(self, cid):
         import flowchats
@@ -1527,7 +1627,8 @@ class Api:
         except (OSError, ValueError, subprocess.SubprocessError):
             return s
         # Where the repositories meet, from the cross-repository review: the Behaviour view's cross-repo contracts.
-        found = flowmulti.seams(d) if len(s["repos"]) > 1 else []
+        # A disagreement the check against the code disproved is left out, one decided says so (checked_seams).
+        found = flowmulti.checked_seams(flowmulti.seams(d), s.get("seam_findings")) if len(s["repos"]) > 1 else []
         return dict(s, seams=found) if found else s
 
     # What waits for a busy card to be free: Show it working and Test again, in one file per card.
@@ -1768,7 +1869,10 @@ class Api:
                              "progress": {"done": sum(1 for x in s.get("stages") or [] if x["status"] == "done"),
                                           "total": len(s.get("stages") or [])},
                              "working": s.get("working"),
-                             "record_needs": record_needs(s.get("record"))})
+                             "record_needs": record_needs(s.get("record")),
+                             # The furthest stage it reached (reached_view): its board column, which never moves
+                             # back, and a run on a change already in Discussion is a re-check, not "Building".
+                             "reached": s.get("reached")})
                 try:
                     # The card's app, as GET /api/tasks/<id>/app has it, for the board and the pane's toggle.
                     item["slot"] = self.apps().state(d)
@@ -1949,9 +2053,17 @@ class Api:
         # waits for everything, a chat turn included: either could be changing the code it merges into. A review's
         # comments are text only: drafting and posting them wait only for each other (`flow comments` holds a lock of
         # its own), never for a test pass or anything else running on the card.
+        # Open the PR now runs beside whatever runs on the card (the reviews, the test pass, a check of fixes): only
+        # another opening holds it up, or finishing (`flow finish`, `flow pr`), which opens the PR itself; it waits by
+        # itself while something changes the code (bin/flow wait_for_code, finishing_now).
         locks = (".lock", ".lock-merge-check") if action == "merge-check" else (
-            (".lock-comments",) if action in COMMENT_ACTIONS else (".lock",))
-        busy = [h for h in self.lock_holders(d) if h["lock"] in locks or action.startswith("update-base")]
+            (".lock-comments",) if action in COMMENT_ACTIONS else (".lock-pr",) if action == "pr-now" else (".lock",))
+        holders = self.lock_holders(d)
+        finishing = [h for h in holders if action == "pr-now" and h["lock"] == ".lock" and h["command"] in ("finish", "pr")]
+        if finishing:
+            raise ApiError(409, "Flow is finishing this change (flow %s), which opens the pull request itself."
+                           % finishing[0]["command"], "busy")
+        busy = [h for h in holders if h["lock"] in locks or action.startswith("update-base")]
         if busy and action.startswith("update-base"):
             raise ApiError(409, "Flow is busy with this change (flow %s). Update it once that is done."
                            % busy[0]["command"], "busy")
@@ -1990,6 +2102,12 @@ class Api:
             if not isinstance(merge, str) or not MERGE_SHA.match(merge):
                 raise ApiError(400, "merge is the hash of one merge commit, 7 to 40 hex digits")
             extra.append(merge)
+        decision = body.get("decision")
+        if action in ("change-new-card", "change-here") and decision is not None:
+            # Only this change of direction (Start a new card once the new card exists), never every one held.
+            if not isinstance(decision, str) or not DECISION_ID.match(decision):
+                raise ApiError(400, "decision is one decision's id, such as \"rec:3\"")
+            extra += ["--decision", decision]
         return extra
 
     def stop(self, name, wait=5.0):
@@ -2109,7 +2227,8 @@ class Api:
             raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
         attached = self.turn_attachments(d, body)
         # The card's main chat drives the browser too (chat_browser_up); planning has none.
-        pane = self.chat_browser_up(d, body) if kind == "discuss" else []
+        pane = self.chat_browser_up(d, body, ((self.task_state(d).get("stages") or {}).get("discuss") or {})
+                                    .get("session_id")) if kind == "discuss" else []
         msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
         args = [kind, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached \
             + pane
@@ -2538,6 +2657,41 @@ class Api:
         except (ValueError, IndexError):
             raise ApiError(500, "flow decide printed no JSON: %s" % r.stdout[-300:])
 
+    PLAN_FINDING_ID = re.compile(r"^PLAN-\d{1,4}$")
+
+    def plan_review_answer(self, name, body):
+        """POST /api/tasks/<task>/plan-review/answers {id, answer: change|keep|undo, text?}: the person's answer to one
+        finding of the plan review (`flow plan-answer`): Change the plan (`text`: how, optional), Keep the plan (`text`:
+        why, needed) or undo. Once every serious finding has an answer (`due`), it starts `flow revise-plan`, which
+        revises the plan for them in one pass and has it reviewed again: `revise` says {started: true}, or
+        {started: false, error} when Flow is busy on the card (the Next panel then offers Revise the plan)."""
+        d = self.task_dir(name)
+        wt = self.worktree(d)
+        body = body or {}
+        fid, answer, text = body.get("id"), body.get("answer"), body.get("text") or ""
+        if not isinstance(fid, str) or not self.PLAN_FINDING_ID.match(fid) or answer not in ("change", "keep", "undo") \
+                or not isinstance(text, str):
+            raise ApiError(400, "the body needs a plan review finding's id (PLAN-2), an answer (change, keep or undo) "
+                                "and an optional text")
+        path = self.message_file(text.strip(), allow_empty=True)
+        try:
+            r = self.flow(["plan-answer", "--json", fid, answer, "--text-file", path], wt, name)
+        finally:
+            os.unlink(path)
+        if r.returncode != 0:
+            raise ApiError(409, flow_error(r) or "flow plan-answer failed")
+        try:
+            out = json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow plan-answer printed no JSON: %s" % r.stdout[-300:])
+        if out.get("due"):
+            try:
+                self.start(name, "revise-plan")
+                out["revise"] = {"started": True}
+            except ApiError as e:
+                out["revise"] = {"started": False, "error": str(e)}
+        return out
+
     def comment_draft(self, name, body):
         """POST /api/tasks/<id>/comment-drafts {about?, text?, screenshot?, path?}: a review comment draft on a
         walkthrough item or passage, or on a screen of the PR's running app (the browser pane's "Comment on this
@@ -2720,8 +2874,28 @@ class Api:
                 self._glances = flowinbox.Glances(self.work / ".inbox" / "glances", self.config_dir)
                 self._inbox = flowinbox.Inbox(self.work / ".inbox.json", self.review_cards, glances=self._glances,
                                               skipped=self.address_skipped, alone=self.only_you,
-                                              on_mine=self.address_auto_start)
+                                              on_mine=self.address_auto_start, repeats=self.address_repeats)
             return self._inbox
+
+    def address_repeats(self):
+        """{thread key: the key of the thread it asks the same as} on your own PRs: each address task's prepared
+        proposals' `same_as` (bin/flow address_proposal), from its latest round of briefs. The board's chip counts one
+        thing to address once, as Reviewers said folds them."""
+        out = {}
+        for folder in self.work.glob("address-*/address-briefs") if self.work.is_dir() else []:
+            try:
+                rounds = sorted((d for d in folder.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime)
+            except OSError:
+                continue
+            for f in rounds[-1].glob("*.md") if rounds else []:
+                try:
+                    block = re.findall(r"```json[^\n]*\n(.*?)\n```", f.read_text(), re.S)
+                    same = json.loads(block[-1]).get("same_as") if block else None
+                except (OSError, ValueError, AttributeError):
+                    continue
+                if isinstance(same, str) and same:
+                    out[f.name[:-3].replace("__", "/")] = same
+        return out
 
     @staticmethod
     def only_you(repo):
@@ -4173,25 +4347,33 @@ class Api:
         what it needed (an inbox, a third-party service), or a key or login given (`value`, kept owner-only in the
         card's folder; the agent never sees it: `flow stack env set <NAME> --given <id>` puts it in the slot's
         environment). Flow then reruns just that scenario (`flow test --only`), told
-        what the person did. Answers {unblocked, started}."""
+        what the person did. `scenarios` (optional): the other scenarios the same blocker holds up (Your step's one ask
+        per blocker, lib/flowcarry.py step_groups), unblocked alike and rerun in the same pass. Answers {unblocked,
+        started}."""
         import flowrecord
         import flowscenarios
         d = self.task_dir(name)
         body = body if isinstance(body, dict) else {}
-        if not re.match(r"^[A-Z]+\d+$", case or ""):
-            raise ApiError(400, "%r is not a scenario id" % case)
-        sc = next((x for x in flowrecord.last_block(d / "test-report.md").get("scenarios") or []
-                   if isinstance(x, dict) and str(x.get("id")) == case), None)
-        if not flowscenarios.your_step(sc):
-            raise ApiError(400, "%s is not waiting on a step from you" % case)
+        also = body.get("scenarios") if isinstance(body.get("scenarios"), list) else []
+        cases = list(dict.fromkeys([case] + [str(x) for x in also]))
+        report = flowrecord.last_block(d / "test-report.md").get("scenarios") or []
+        for c in cases:
+            if not re.match(r"^[A-Z]+\d+$", c or ""):
+                raise ApiError(400, "%r is not a scenario id" % c)
+            sc = next((x for x in report if isinstance(x, dict) and str(x.get("id")) == c), None)
+            if not flowscenarios.your_step(sc):
+                raise ApiError(400, "%s is not waiting on a step from you" % c)
         busy = [h for h in self.lock_holders(d) if h["lock"] == ".lock"]
         if busy:
             raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
         try:
-            entry = flowscenarios.unblock(d, case, body.get("kind"), body.get("value"))
+            entry = None
+            for c in cases:
+                got = flowscenarios.unblock(d, c, body.get("kind"), body.get("value"))
+                entry = entry or got
         except flowscenarios.ScenarioError as e:
             raise ApiError(400, str(e))
-        started = self.start(name, "test", ["--only", case])
+        started = self.start(name, "test", ["--only", ",".join(cases)])
         self.forget_status(name)
         return {"unblocked": {k: v for k, v in entry.items() if k != "file"}, "started": started}
 
@@ -4439,6 +4621,8 @@ class Api:
                 return 202, self.retest(name, body)
             if rest == ["retest", "cancel"] and method == "POST":
                 return 200, self.retest_cancel(name, body)
+            if rest[:2] == ["sessions", "repair"]:
+                return self.card_repair_route(name, method, rest[2:], body)
             if rest[:1] == ["sessions"] and len(rest) == 2 and method == "GET":
                 return 200, self.session(name, rest[1])
             if rest[:1] == ["sessions"] and len(rest) == 3 and method == "POST" and rest[2] == "turn":
@@ -4461,6 +4645,8 @@ class Api:
                 return 200, self.fix(name, body)
             if rest == ["decisions"] and method == "POST":
                 return 200, self.decide(name, body)
+            if rest == ["plan-review", "answers"] and method == "POST":
+                return 200, self.plan_review_answer(name, body)
             if rest == ["title"] and method == "POST":
                 return 200, self.rename(name, body)
             if rest == ["record", "draft"] and method == "POST":

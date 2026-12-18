@@ -60,6 +60,8 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(view.locator('section > h3').first()).toHaveText('What it touches')
     const from = view.getByTestId('deviations')
     await expect(from.locator('h3')).toHaveText('Built differently from the plan · 2 changes')
+    // The build's own account, and it says so.
+    await expect(from.getByTestId('not-checked')).toHaveText('As the build reported it, not checked against the code')
     const rows = from.getByTestId('deviation')
     await expect(rows).toHaveCount(2)
     await expect(rows.first().getByTestId('deviation-summary')).toHaveText('The export job reads members a page of 1,000 at a time, not the whole list in one query as the plan said.')

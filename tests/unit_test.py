@@ -1058,7 +1058,7 @@ def doc_part_failure_test():
             raise AttributeError("'str' object has no attribute 'removesuffix'")
         return "sig-" + key
     try:
-        flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig = (lambda p: groups), (lambda t: ""), sig
+        flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig = (lambda p: groups), (lambda t, key=None: ""), sig
         b = builder("doc-collect")
         b.build()
         written = sorted(p.stem for p in b.dir.glob("*.md"))
@@ -1679,8 +1679,8 @@ def flow_update_keeps_work_test():
     root = TMP / "update-keeps"
     root.mkdir(parents=True, exist_ok=True)
     t = T(root)
-    real = flow.earlier_decisions
-    flow.earlier_decisions = lambda task: None
+    real = flow.earlier_decisions_text
+    flow.earlier_decisions_text = lambda task, candidates=None: None
     try:
         candidates = [{"id": "SEC-1", "title": "x"}]
         folder = root / "finding-confirmations"
@@ -1691,7 +1691,7 @@ def flow_update_keeps_work_test():
         check(path.read_text() == "an earlier Flow's confirmation\n" and path.name == flow.confirmation_key(t, candidates) + ".md",
               "a confirmation an earlier Flow wrote under its skill-keyed name is found, and kept under today's name")
     finally:
-        flow.earlier_decisions = real
+        flow.earlier_decisions_text = real
     briefs = root / "address-briefs"
     (briefs / "0123456789ab-1a2b3c4d").mkdir(parents=True)
     check(flow.kept_version(t, "address-briefs", "0123456789ab") == "0123456789ab-1a2b3c4d",
@@ -1721,20 +1721,22 @@ def trust_test():
 
 
 def confirmation_due_test():
-    print("== a chat turn that has the findings confirmed first says so before it starts")
+    print("== a chat turn never waits for the findings check: it is told one is due, and prints nothing")
     flow = load_flow()
     flow.collect_candidates = lambda t: [{"id": "SEC-1", "title": "x"}]
     root = TMP / "confirmation-due"
     root.mkdir(parents=True, exist_ok=True)
     flow.confirmation_cache = lambda t, candidates: root / "confirmed.md"
-    said = lambda: [json.loads(l) for l in run_out(lambda: flow.note_confirmation_due(None)).splitlines()]
-    lines = said()
-    check(len(lines) == 1 and lines[0]["type"] == "flow" and lines[0]["event"] == "warning"
-          and "Checking the review's findings" in lines[0]["message"], "a confirmation still to make: a line the chat shows")
+    flow.cached_findings = lambda t: []
+    said = []
+    out = run_out(lambda: said.append(flow.turn_findings(None)))
+    line, write = said[0]
+    check(out == "" and line == flow.CHECKING_LINE and write[0] == "findings" and callable(write[1]),
+          "a check still to make: a line for the chat's prompt, findings.md left to write while the agent starts")
     (root / "confirmed.md").write_text("checks\n")
-    check(said() == [], "confirmed already: nothing to say")
+    check(flow.turn_findings(None)[0] is None and not flow.confirmation_due(None), "confirmed already: nothing to say")
     flow.collect_candidates = lambda t: []
-    check(said() == [], "no findings: nothing to say")
+    check(flow.turn_findings(None)[0] is None, "no findings: nothing to say")
 
 
 def state_merge_test():

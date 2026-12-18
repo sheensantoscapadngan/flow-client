@@ -18,7 +18,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { autoProveOf } from '../../../shared/autoprove'
 import { chatBusy, toChat } from '../../../shared/chat'
 import { couldnt } from '../../../shared/errors'
-import { pathEnds, yourSteps, type Unblock, type YourStep } from '../../../shared/step'
+import { pathEnds, stepGroups, yourSteps, type Unblock, type YourStep } from '../../../shared/step'
 import type { TaskStatus } from '../../../shared/types'
 import { canGoAhead, canSetUp, GO_AHEAD, selfSetupLine, selfSetupWorking, SETUP_FIRST, SETUP_LABEL, setupLine, setupSession, setupState } from '../../../shared/unblock'
 import { fileUrl, flow } from '../api'
@@ -52,6 +52,8 @@ export function useYourStep(task: string, s: TaskStatus | null | undefined, pane
     const tried = yourSteps(s.test, null, autoProveOf(s)).filter((x) => x.tried && !listed.some((l) => l.id === x.id))
     return [...listed, ...tried].filter((x) => !run || (run.only !== null && !run.only.includes(x.id)))
   }, [s, stop, run])
+  // One ask per blocker: the steps the same login or inbox holds up, together (status `test.steps`).
+  const groups = useMemo(() => stepGroups(steps, s?.test?.steps), [steps, s])
   const show = () => {
     setAt((n) => n + 1)
     // The card in sight first: the pane alone (or its sheet) would hide the step.
@@ -61,21 +63,23 @@ export function useYourStep(task: string, s: TaskStatus | null | undefined, pane
     if (start) openInPane(task, start)
     else pane.cycle()
   }
-  return { steps, at, show }
+  return { steps, groups, at, show }
 }
 
 // The See what it needs each card has handled: a tab opened again later does not scroll and mark it again.
 const handled = new Map<string, number>()
 
-export function YourStepPanel({ task, steps, at, onWalk, onRerun, onMarked, className }: {
+export function YourStepPanel({ task, steps, groups, at, onWalk, onRerun, onMarked, className }: {
   task: string
   steps: YourStep[]
+  /** The steps folded by what blocks them (shared/step.ts stepGroups): one ask per blocker. Absent: one per step. */
+  groups?: YourStep[][]
   /** Bumped by See what it needs: the panel scrolls into view and shows marked. */
   at: number
   /** Walk me through it: the step, in the chat's composer. */
   onWalk: (step: YourStep) => void
-  /** Let Flow do it: just that scenario again (test --only); null while the card cannot test now. */
-  onRerun: ((id: string) => Promise<void>) | null
+  /** Let Flow do it: just those scenarios again (test --only); null while the card cannot test now. */
+  onRerun: ((ids: string[]) => Promise<void>) | null
   onMarked: () => void
   className?: string
 }) {
@@ -105,7 +109,9 @@ export function YourStepPanel({ task, steps, at, onWalk, onRerun, onMarked, clas
         </span>
       </header>
       <div className="divide-y divide-border/70">
-        {steps.map((st) => <Step key={st.id} task={task} st={st} onZoom={setZoom} onWalk={() => onWalk(st)} onRerun={onRerun} onMarked={onMarked} />)}
+        {(groups ?? steps.map((st) => [st])).map((g) => (g.length === 1
+          ? <Step key={g[0].id} task={task} st={g[0]} onZoom={setZoom} onWalk={() => onWalk(g[0])} onRerun={onRerun} onMarked={onMarked} />
+          : <StepGroup key={g[0].id} task={task} steps={g} onZoom={setZoom} onWalk={onWalk} onRerun={onRerun} onMarked={onMarked} />))}
       </div>
       {zoom && <MediaViewer zoom={zoom} onClose={() => setZoom(null)} />}
     </section>
@@ -134,12 +140,67 @@ function Disclose({ open, onToggle, children, testid }: { open: boolean; onToggl
 
 type Busy = 'pass' | 'fail' | 'skip' | 'unblock' | null
 
-function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
+/**
+ * Several tests one blocker holds up (the same login, the same inbox): asked once. Why Flow couldn't check them and
+ * the one thing that unblocks them all lead; giving it unblocks every one and Flow runs them again in one pass. Each
+ * test follows with its own way to check it by hand.
+ */
+function StepGroup({ task, steps, onZoom, onWalk, onRerun, onMarked }: {
+  task: string
+  steps: YourStep[]
+  onZoom: (z: Zoomed) => void
+  onWalk: (step: YourStep) => void
+  onRerun: ((ids: string[]) => Promise<void>) | null
+  onMarked: () => void
+}) {
+  const lead = steps[0]
+  const ids = steps.map((x) => x.id)
+  const [busy, setBusy] = useState<Busy>(null)
+  const [error, setError] = useState<string | null>(null)
+  const unblock = lead.unblock?.kind === 'flow' && !onRerun ? null : lead.unblock
+  const doUnblock = async (value?: string) => {
+    if (!unblock) return
+    setBusy('unblock')
+    setError(null)
+    try {
+      if (unblock.kind === 'flow') return await onRerun?.(ids)
+      const r = await flow().unblockStep(task, lead.id, { kind: unblock.kind, ...(value ? { value } : {}), scenarios: ids.slice(1) })
+      if (!r.ok) return setError(couldnt('hand it to Flow', r.error))
+      if (r.value === false) return setError('This Flow can’t take that over yet. Update it on the machine that runs this change.')
+      onMarked()
+    } finally {
+      setBusy(null)
+    }
+  }
+  return (
+    <div className="flex flex-col text-[13px]" data-testid="your-step-group" data-blocker={lead.blocker.kind} data-count={steps.length}>
+      <div className="flex flex-col gap-3 px-4 pt-3 pb-2">
+        <Part title={`Why Flow couldn’t check ${steps.length} tests`} testid="your-step-group-blocker">
+          <p className="m-0 leading-5" data-testid="your-step-group-why">{lead.blocker.why}</p>
+        </Part>
+        <Part title="The tests it holds up" testid="your-step-group-tests">
+          <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4">
+            {steps.map((x) => <li key={x.id} data-testid="your-step-group-test" data-id={x.id}><RowText text={x.name} /></li>)}
+          </ul>
+        </Part>
+        {unblock && <UnblockRow u={unblock} busy={busy} onGo={(v) => void doUnblock(v)} onWalk={() => onWalk(lead)} setUp={null} />}
+        {error && <p className="m-0 text-[12px] text-failed" role="alert" data-testid="your-step-error">{error}</p>}
+      </div>
+      <div className="divide-y divide-border/50 border-l-2 border-border/70 ml-4">
+        {steps.map((st) => <Step key={st.id} task={task} st={st} grouped onZoom={onZoom} onWalk={() => onWalk(st)} onRerun={onRerun} onMarked={onMarked} />)}
+      </div>
+    </div>
+  )
+}
+
+function Step({ task, st, grouped, onZoom, onWalk, onRerun, onMarked }: {
   task: string
   st: YourStep
+  /** One of several tests one blocker holds up: the group says why and how to unblock it, once (StepGroup). */
+  grouped?: boolean
   onZoom: (z: Zoomed) => void
   onWalk: () => void
-  onRerun: ((id: string) => Promise<void>) | null
+  onRerun: ((ids: string[]) => Promise<void>) | null
   onMarked: () => void
 }) {
   const [saw, setSaw] = useState('')
@@ -148,6 +209,8 @@ function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
   const [details, setDetails] = useState(false)
   // A way to unblock Flow puts checking it by hand behind a quiet link; with none, it is the way.
   const unblock = st.unblock?.kind === 'flow' && !onRerun ? null : st.unblock
+  // In a group the one way to unblock Flow is the group's: here only checking it by hand, and setting it up.
+  const ask = grouped ? null : unblock
   const [manual, setManual] = useState(!unblock)
   const media: Media[] = [...(st.video ? [{ src: fileUrl(task, st.video), video: true, caption: st.name }] : []), ...st.shots.map((p) => ({ src: fileUrl(task, p), caption: st.name }))]
   const mark = async (result: 'pass' | 'fail' | 'skip') => {
@@ -164,7 +227,7 @@ function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
     setBusy('unblock')
     setError(null)
     try {
-      if (unblock.kind === 'flow') return await onRerun?.(st.id)
+      if (unblock.kind === 'flow') return await onRerun?.([st.id])
       const r = await flow().unblockStep(task, st.id, { kind: unblock.kind, ...(value ? { value } : {}) })
       if (!r.ok) return setError(couldnt('hand it to Flow', r.error))
       if (r.value === false) return setError('This Flow can’t take that over yet. Update it on the machine that runs this change.')
@@ -174,7 +237,8 @@ function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
     }
   }
   return (
-    <div className="flex flex-col gap-3 px-4 py-3 text-[13px]" data-testid="your-step-item" data-id={st.id} data-blocker={st.blocker.kind}>
+    <div className={cn('flex flex-col gap-3 py-3 text-[13px]', grouped ? 'pr-4 pl-3' : 'px-4')} data-testid="your-step-item" data-id={st.id} data-blocker={st.blocker.kind}
+      data-grouped={grouped ? 'true' : undefined}>
       {/* In plain parts (2026-12-15: the box read as the test's log): what Flow wants to know, why it couldn't check
           it, then how to check it and what you should see. */}
       <div className="font-medium" data-testid="your-step-name"><RowText text={st.name} /></div>
@@ -183,17 +247,19 @@ function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
           <p className="m-0 leading-5"><RowText text={st.want} /></p>
         </Part>
       )}
-      <Part title="Why Flow couldn’t check it" testid="your-step-blocker">
-        <p className="m-0 leading-5" data-testid="your-step-why">{st.blocker.why}</p>
-      </Part>
+      {!grouped && (
+        <Part title="Why Flow couldn’t check it" testid="your-step-blocker">
+          <p className="m-0 leading-5" data-testid="your-step-why">{st.blocker.why}</p>
+        </Part>
+      )}
       {st.selfSetup && <SelfSetupRow task={task} st={st} onStopped={onMarked} />}
 
-      {unblock && <UnblockRow u={unblock} busy={busy} onGo={(v) => void doUnblock(v)} onWalk={onWalk}
+      {ask && <UnblockRow u={ask} busy={busy} onGo={(v) => void doUnblock(v)} onWalk={onWalk}
         setUp={canSetUp(st) ? <SetupButton task={task} st={st} disabled={Boolean(busy)} onDone={onMarked} /> : null} />}
-      {/* With no one thing that unblocks Flow, Let Flow set it up leads, above checking it by hand. */}
-      {!unblock && canSetUp(st) && (
+      {/* With no one thing that unblocks Flow here, Let Flow set it up leads, above checking it by hand. */}
+      {!ask && canSetUp(st) && (
         <div className="flex flex-wrap items-center gap-1.5" data-testid="your-step-setup-row">
-          <SetupButton task={task} st={st} disabled={Boolean(busy)} onDone={onMarked} primary />
+          <SetupButton task={task} st={st} disabled={Boolean(busy)} onDone={onMarked} primary={!unblock} />
         </div>
       )}
 
@@ -231,7 +297,7 @@ function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
         )}
       </div>
 
-      {unblock && <Disclose open={manual} onToggle={() => setManual((m) => !m)} testid="your-step-manual-toggle">Or check it yourself</Disclose>}
+      {unblock && <Disclose open={manual} onToggle={() => setManual((m) => !m)} testid="your-step-manual-toggle">{grouped ? 'Check this one yourself' : 'Or check it yourself'}</Disclose>}
       {manual && (
         <div className={cn('flex flex-col gap-3', unblock && 'border-l-2 border-border pl-3')} data-testid="your-step-manual">
           <Part title="How to check it" testid="your-step-todo">
@@ -272,11 +338,11 @@ function Step({ task, st, onZoom, onWalk, onRerun, onMarked }: {
               <span className="flex-1" />
               {/* Flow's other go at a test it couldn't run: just that test again (test --only). */}
               {st.tried && onRerun && (
-                <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => void onRerun(st.id)} data-testid="your-step-retry" title="Flow runs this test again">
+                <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => void onRerun([st.id])} data-testid="your-step-retry" title="Flow runs this test again">
                   <Play />Try again
                 </Button>
               )}
-              {!unblock && <WalkButton onWalk={onWalk} disabled={Boolean(busy)} />}
+              {!ask && <WalkButton onWalk={onWalk} disabled={Boolean(busy)} />}
             </div>
           </div>
         </div>

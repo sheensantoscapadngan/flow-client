@@ -2,6 +2,7 @@ import type { CardRepo, CardRepoRequest } from './multi'
 import type { TicketRef } from './tickets'
 import type { Working } from './progress'
 import type { SignInEnd } from './signins'
+import type { OpenView } from './open'
 import type { AddedCases, KeptResult, ScenarioCheck, ScenarioMock, TestedCounts, TestRun } from './tests'
 // The shapes flow's engine produces. These mirror `flow status --json`, events.jsonl, and `flow doctor --json`
 // exactly as captured in app/fixtures/ (regenerate them with `npm run fixtures`); never add a field here that the
@@ -52,6 +53,18 @@ export interface NeedsYou {
   decisions?: string[]
   /** merges_unchecked: the merges from the base branch no merge check has passed over (Check the merge). */
   merges?: string[]
+  /** plan_changed: whether the hand edit, made after the build, changes the plan's criteria or decisions (Make the
+   * code match, `action` change-match); a wording edit is accepted with no stop; null: a plan approved by an older
+   * Flow, so unknown (Approve the change, as before). */
+  scope_changed?: boolean | null
+  /** plan_changed: Flow kept the approved plan, so Undo my edit can put it back. */
+  undo?: boolean
+  /** change_of_direction: the decision made after the build that changes what the change is for, and its words. */
+  decision?: string
+  chosen?: string | null
+  /** app_not_started: why it didn't start, in a few plain words, when Flow can tell from the service's log
+   * ("backend can't find @acme/widgets, even after a rebuild"); `detail` keeps the log's own line. */
+  cause?: string | null
   /** review_failed: each review that did not finish, with why (bin/flow failed_reviews, lib/flowfailure.py). */
   reviews?: FailedReview[]
 }
@@ -78,6 +91,19 @@ export interface OpenDecision {
   /** The answers worth choosing between, the recommended one among them; empty on a plan written without them. */
   options?: string[]
   answer: string | null
+  /** Answered already on this card another way (bin/flow questions_answered): where its `answer` comes from. */
+  answered_by?: QuestionAnswer | null
+  /** Open, but alike something the person answered on this card: offered in one click ("Use this answer"). */
+  earlier?: QuestionAnswer | null
+}
+
+/** An answer on the card that answers a plan question (lib/flowcarry.py question_answer). */
+export interface QuestionAnswer {
+  id: string | null
+  kind: string | null
+  question: string | null
+  answer: string | null
+  at?: string | null
 }
 
 export interface PlanReviewFinding {
@@ -88,6 +114,76 @@ export interface PlanReviewFinding {
   problem?: string
   consequence?: string
   suggestion?: string
+  /** How it is known (shared/verified.ts): `confirmed` (its claim about the code checked), `plan` (about the plan's own
+   * text: nothing to check), or `unchecked` (the check failed, or left it `unsure`: shown with the quiet mark). */
+  verified?: 'confirmed' | 'observed' | 'unchecked' | 'plan'
+  /** `about: plan`: the review said it is about the plan's own text. */
+  about?: string
+  confirmation_verdict?: string | null
+  confirmation_evidence?: string | null
+  /** false: the check left it unsure, so it asks nothing (bin/flow plan_finding_checked). */
+  counts?: boolean
+}
+
+/** The person's answer to one plan review finding: change the plan (`text`: how, may be empty) or keep it (`text`: why). */
+export interface PlanFindingAnswer {
+  answer: 'change' | 'keep'
+  text: string
+  at?: string
+}
+
+/** `flow revise-plan` for a round's answers: running, done, failed (`error`) or stopped part-way; `review_error`: the
+ * plan was revised but the plan review after it did not finish. */
+export interface PlanRevise {
+  round?: number | null
+  status: 'running' | 'done' | 'failed' | 'stopped'
+  error?: string
+  review_error?: string
+}
+
+/** What answering a plan review finding answered (POST /api/tasks/<id>/plan-review/answers): how many are answered,
+ * which serious ones still need one, and whether the revise pass started (`revise`) once none do. */
+export interface PlanAnswerResult {
+  id: string
+  answer: 'change' | 'keep' | null
+  text: string
+  round?: number | null
+  answered: number
+  needed: string[]
+  due: boolean
+  revise?: { started: boolean; error?: string }
+}
+
+/** A plan review finding the change had already settled (bin/flow plan_review_syncs): never asked. `source` says where
+ * (discussion: discuss-notes.md's point `ref`; deviation: deviations.md's DEV-n; record: a decision on the record;
+ * built: a file of the built code), `quote` what was settled, `applied` whether Flow brought the plan in line with it
+ * yet (`error` when that pass failed). */
+export interface PlanSynced {
+  id: string
+  title?: string
+  severity?: string
+  source: 'discussion' | 'deviation' | 'record' | 'built' | string
+  ref: string
+  quote?: string
+  by?: 'review' | 'cited' | 'criteria'
+  applied: boolean
+  error?: string | null
+}
+
+/** An earlier round's answer to a plan review finding the engine knows again (bin/flow plan_review_answers `earlier`,
+ * lib/flowcarry.py): `id` the finding it was given to then, `answer` what it was, `text` the person's words, `tier`
+ * earlier (reworded) or carried (the same finding, its answer a Change the review still raises), `why` changed when
+ * the plan text it rested on changed. */
+export interface PlanEarlierAnswer {
+  id: string
+  round: number
+  answer: 'change' | 'keep'
+  outcome?: string
+  text: string
+  title?: string
+  tier?: 'carried' | 'earlier'
+  why?: 'changed' | 'reworded' | null
+  unchanged?: boolean | null
 }
 
 export interface PlanView {
@@ -105,6 +201,38 @@ export interface PlanView {
     round?: number | null
     current?: boolean
     findings: PlanReviewFinding[]
+    /** The person's answers to its open findings this round, from the Plan review rows (bin/flow plan_review_answers);
+     * absent from an older engine. */
+    answers?: Record<string, PlanFindingAnswer>
+    /** Open findings the plan keeps from an earlier round's Keep the plan, with its reason (they count as answered). */
+    kept?: string[]
+    /** The serious open findings with no answer yet. */
+    needed?: string[]
+    /** Every serious one answered and the plan not revised for them yet: `flow revise-plan` has work to do. */
+    due?: boolean
+    /** The pass that revises the plan with this round's answers. */
+    revise?: PlanRevise | null
+    /** The review of the current plan stands only on findings the person kept: the plan can be approved. */
+    answered?: boolean
+    /** The way to change the plan a finding's thread settled ("Say how:"), by finding id. */
+    agreed?: Record<string, string>
+    /** Open findings the change had already settled, with their source: listed, never asked, never blocking. */
+    synced?: PlanSynced[]
+    /** The review is about the plan as it stands for approving (a change built on the approved plan whose plan changed
+     * since included); absent from an older engine. */
+    live?: boolean
+    /** A finding the round raised twice, under the one it repeats (by id): never a row of its own. */
+    folded?: Record<string, string>
+    /** A finding that asks what an open plan question asks, under that question (by id): the question's answer settles
+     * it, so it is never a row of its own. */
+    asks?: Record<string, string>
+    /** An earlier round's answer to the same finding that does not carry by itself (reworded, or the plan text it rested
+     * on changed since: `unchanged` false), by finding id: the row offers it, kept in one click. */
+    earlier?: Record<string, PlanEarlierAnswer>
+    /** The rounds whose answers are asked again because the plan text they rested on changed since. */
+    changed?: number[]
+    /** A finding kept before (an earlier round's Keep the plan carried over, under its id or reworded): its reason. */
+    kept_text?: Record<string, string>
   } | null
   /** The plan's answers to the plan review's findings; `round` is the review round answered (shared/planreview.ts). */
   responses?: { id: string; outcome: string; text: string; round?: number | null }[]
@@ -121,6 +249,9 @@ export interface LedgerEntry {
   title?: string
   severity?: string
   review?: string
+  /** The key of the finding this one repeats, reworded in a later round under a new key (bin/flow ledger_same,
+   * lib/flowcarry.py fold): counted once with it. */
+  same?: string
 }
 
 export interface RunView {
@@ -135,6 +266,18 @@ export interface RunView {
     ledger: LedgerEntry[]
   }
   alarm: unknown
+}
+
+/** One place a folded finding was also found (bin/flow also_entry): the current reviews, a review of older code, the
+ * branch's own `flow review`, the fix rounds' deferred list, a merge check, or a failing test. */
+export interface FindingAlso {
+  found_in: 'current' | 'stale' | 'own_review' | 'deferred' | 'merge' | 'test'
+  review?: string
+  key?: string
+  title?: string
+  /** A failing test's scenario id and name. */
+  scenario?: string
+  name?: string
 }
 
 export interface Finding {
@@ -163,6 +306,11 @@ export interface Finding {
   deferred_reason?: string
   confirmation_verdict?: string
   confirmation_evidence?: string
+  /** How it is known, set by the engine (shared/verified.ts): confirmed against the code, observed in a test run, or
+   * unchecked (shown with the quiet "Not checked against the code" mark, never holding anything up). */
+  verified?: 'confirmed' | 'observed' | 'unchecked'
+  /** A failing test Flow explained: its title, cause and fix are the model's reading of it, not checked. */
+  explained?: boolean
   confirmation_reach?: string
   confirmation_reach_why?: string
   confirmation_impact?: string
@@ -182,6 +330,11 @@ export interface Finding {
   fix_how?: { text: string; from: 'you' | 'thread' }
   /** A decision saved while Flow was busy, applied when its work ends (bin/flow decide): its choice. */
   queued?: 'fix' | 'drop' | 'note' | 'defer'
+  /** The review's own title, when the confirmation gave the finding a plain one (`title`). */
+  review_title?: string
+  /** Decided under the key an earlier check gave it, the code there changed since (bin/flow with_earlier): Keep that
+   * decision records it again. */
+  earlier?: EarlierDecision
   // review findings
   unsure?: boolean
   link?: string | null // the PR's code at file:line
@@ -195,6 +348,12 @@ export interface Finding {
   scenario?: string
   /** It restates a finding of an earlier round (that one's key), whose decision stands: not shown as new. */
   same_as?: string
+  /** Where else the same problem was found, folded under this one (bin/flow fold_sources, design.md "Answered
+   * once"): its row says "Also found by …" once, and a decision on it settles them all. */
+  also?: FindingAlso[]
+  /** The walkthrough's risks and points worth raising that restate it (bin/flow fold_choices): decided with it, never
+   * asked on their own. */
+  choices?: { id: string; kind: 'risk' | 'raise'; title: string }[]
   /** With `same_as`: the decision that stands for it, with the person's note on it or the reason it was dropped
    * (bin/flow carried_from). A drop shows in Dropped with its reason. */
   carried?: CarriedDecision
@@ -206,6 +365,33 @@ export interface Finding {
   impact?: 'serious' | 'moderate' | 'minor' | string | null
   impact_why?: string
   evidence?: string
+}
+
+/** A decision made on a finding under the key an earlier check gave it (bin/flow with_earlier). */
+export interface EarlierDecision {
+  /** The key it was decided under. */
+  key: string
+  point?: string
+  choice: 'fix' | 'drop' | 'note' | 'defer'
+  /** What was recorded with it: the person's words, or Flow's line for it. */
+  note?: string
+  /** What Keep that decision records: the person's own words, if they gave any. */
+  reason?: string
+  decided?: string
+  /** The code the decision saw is still there, as it was. */
+  unchanged: boolean
+  /** Its tier (lib/flowcarry.py, design.md "Answered once"): `carried` stands, settled silently; `earlier` is asked
+   * again with this decision to keep. Absent from an older engine, where `unchanged` said it. */
+  tier?: 'carried' | 'earlier'
+  /** Why a tier `earlier` one is asked again: the code it rested on `changed`, or it is `reworded` past a silent
+   * carry. */
+  why?: 'changed' | 'reworded'
+  /** What it read then: the title decided on. */
+  read?: string
+  /** A fix decided then was made. */
+  made?: boolean
+  /** A fix decided then is not made yet. */
+  pending?: boolean
 }
 
 /** A failing scenario under the finding it shows, in its own words. `key` is the finding it was before. */
@@ -250,11 +436,16 @@ export interface Scenario {
   video: string | null
   /** What an API or command-line test sent and what came back, where a UI test has screenshots. */
   exchanges?: Exchange[]
-  /** false once the code it ran against changed (test.scenario_diffs); each scenario goes stale on its own. */
+  /** false once what its result rests on changed (bin/flow test_rests: the app's code since it ran; docs and tests do
+   * not count, and a result a scoped pass kept rests on that pass's code). Each scenario goes stale on its own. */
   fresh?: boolean
+  /** It ran on other code than now, which does not reach it (still fresh): counted in the list's one line. */
+  older?: boolean
   /** A pass that reran only what the changes since could affect kept this result: why the changes don't reach it, and
-   * the commit it ran on (bin/flow test_view). Still not fresh: it ran on older code. */
+   * the commit it ran on (bin/flow test_view). Fresh: the changes do not reach it. */
   kept?: KeptResult
+  /** A failure the person accepted (a discuss point on its failing-test finding): the decision, "drop" or "note". */
+  accepted?: string
   /** Each step a person or client waited on, with how long the app took (null: not measured). */
   steps?: { name: string; ms: number | null }[] | null
   states_seen?: string[]
@@ -278,6 +469,15 @@ export interface Scenario {
   buildable?: boolean
   /** Flow setting this waiting test up by itself after its pass (shared/unblock.ts, lib/flowunblock.py auto_view). */
   self_setup?: SelfSetup
+}
+
+/** One blocker and the scenarios it holds up, as status gives it (`test.steps`, lib/flowcarry.py step_groups). */
+export interface StepGroupView {
+  /** What folds them: `login:acme`, `inbox`; null for a reason only the same words fold. */
+  key: string | null
+  kind: string
+  service: string | null
+  scenarios: string[]
 }
 
 /** Flow setting a blocked test up by itself, as status gives it (`test.scenarios[].self_setup`). */
@@ -311,6 +511,8 @@ export interface DiscussPoint {
   about?: string | { quote?: string | null; part?: string | null } | null
   page?: string
   screenshot?: { id: string; name: string } | null
+  /** A change in what it does decided after the build (design.md section 25): the record's decision it makes. */
+  change_of?: string
 }
 
 export interface Decision {
@@ -349,7 +551,11 @@ export interface TaskStatus {
   /** The card's extra chats, open and closed (shared/chats.ts toCardChats reads them); absent from an older flow. */
   chats?: unknown
   /** The engine's next step; `state` and `stopped` feed the Next panel (shared/stages.ts EngineNext). */
-  next?: { action: string; why: string; state?: string; stopped?: { command: string; why: 'interrupted' | 'failed' | 'signin_expired'; tool?: 'claude' | 'codex' | null; error: string | null; action: string | null } | null }
+  next?: { action: string; why: string; state?: string; stopped?: { command: string; why: 'interrupted' | 'failed' | 'signin_expired'; tool?: 'claude' | 'codex' | null; error: string | null; action: string | null
+    /** A sign-in stop said once (bin/flow stopped_view): the card it stopped first, on every other card it stopped. */
+    first?: { name: string; title: string } | null
+    /** On that first card: how many more cards the same ended sign-in stopped. */
+    others?: number } | null }
   running?: { lock: string; command: string; pid: number }[]
   events?: number | false
   phase?: Phase
@@ -359,11 +565,20 @@ export interface TaskStatus {
   dismissed_stops?: string[]
   plan?: PlanView | null
   run?: RunView
+  /** What needs the person on the card now, as one list (bin/flow open_items, design.md "One list of what needs you"):
+   * every tab count, the Reviews label and the Next panel read it (shared/open.ts). Absent from an older engine. */
+  open?: OpenView
   findings?: { open: Finding[]; blocking?: string[]; error?: string | null; folded?: unknown[]; stale?: unknown[] | boolean
     /** Findings with a decision saved while Flow was busy, waiting for its work to end. */
     queued?: string[]
     /** Every finding that needs the person is decided and a fix waits: the fixes start (one pass for all of them). */
-    fixes_due?: boolean }
+    fixes_due?: boolean
+    /** The build's reviews or fix rounds still run: what shows is early, needs nobody yet, and `blocking` is empty
+     * (bin/flow findings_early). */
+    early?: boolean
+    /** Found again under a new key and settled by what was decided before, the code there unchanged (bin/flow
+     * carried_view): listed apart, needing nothing. */
+    carried?: (Pick<Finding, 'key' | 'id' | 'severity' | 'title' | 'review' | 'review_title' | 'file' | 'line'> & { earlier: EarlierDecision })[] }
   test?: {
     status: string
     skipped: string | null
@@ -375,6 +590,9 @@ export interface TaskStatus {
     added?: AddedCases
     /** The last pass ran only the project's own tests (no app to run). */
     suite_only?: boolean
+    /** Your step, one ask per blocker: the scenarios waiting on the person folded by what blocks them (the same login,
+     * the same inbox; lib/flowcarry.py step_groups). Absent from an engine before it: one box per scenario. */
+    steps?: StepGroupView[]
     /** While a pass runs: which scenarios, and their results so far. */
     running?: TestRun | null
     /** Behaviours Show it working was asked for while something held the card: they go as one run once it is free
@@ -420,8 +638,17 @@ export interface TaskStatus {
    * nothing builds until the new plan is approved or the old one kept. Absent, or null, otherwise. `changed`: plan.md
    * differs from the approved plan (absent from an older engine). */
   replan?: { open: boolean; at: string | null; why: string | null; changed?: boolean } | null
+  /** The furthest stage the change has reached, which the stage strip and the board show (design.md section 24): it
+   * never goes back, the plan reopened included (that is `replan`). Absent from an older engine. */
+  reached?: Reached | null
   /** What the person chose in the chat to put on the pull request, waiting for Flow to open the PR or push to it. */
   pr_additions?: PrAddition[]
+  /** Open the PR now: what it passes over while offered, what still runs once it opened the PR. */
+  pr_now?: PrNow | null
+}
+
+export interface Reached {
+  stage: string
 }
 
 /** A comment, or a line for the description, kept for the pull request (`flow pr --add`); nothing is posted yet. */
@@ -512,6 +739,8 @@ export interface TaskSummary {
   done?: DoneView | null
   /** What a running command is doing now: how far along, and roughly how long is left (shared/progress.ts). */
   working?: Working | null
+  /** The furthest stage the change reached (TaskStatus `reached`): its column, which never moves back on its own. */
+  reached?: Reached | null
 }
 
 export interface MachineInfo {
@@ -537,6 +766,29 @@ export type ActionName = 'approve' | 'run' | 'test' | 'finish' | 'pr' | 'stop' |
   | 'run-code'
   /** Changing an approved plan: open it to change, or keep the one approved before. */
   | 'reopen-plan' | 'keep-plan'
+  /** After the build (design.md section 25): a hand edit of the plan made into a decision and a fix, or put back; a
+   * change of direction made here anyway, or left for a new card (`flow change`). */
+  | 'change-match' | 'change-undo' | 'change-here' | 'change-new-card'
+  /** The plan revised with the person's answers to the plan review's findings, then reviewed again. */
+  | 'revise-plan'
+  /** Open the PR now (design.md section 24): commit, push and open it while Flow's checks still run (`flow pr --now`). */
+  | 'pr-now'
+
+/**
+ * Open the PR now on a build card (`pr_now` in its status, API level 19; an older engine sends none and the app offers
+ * nothing). `left`: what is not done yet, in short phrases, while it is offered (the card is built, has no PR, and
+ * something still runs or waits on the person); `running`: what Flow still runs ("reviews", "tests"); `waiting`: what
+ * the opening waits for (a round of fixes changing the code); `opened`: when it opened the PR; `from`: the stage it was
+ * opened from (the stages after it, before In review, were passed over: skipped on the stepper).
+ */
+export interface PrNow {
+  left: string[]
+  running: string[]
+  waiting?: string | null
+  opened?: string | null
+  url?: string | null
+  from?: string | null
+}
 
 export interface RunCode {
   allowed: boolean
@@ -552,6 +804,8 @@ export interface ActionOptions {
   only?: string[]
   /** test: show these behaviours working in the app (R6, J1), with a test Flow writes for each one that has none. */
   show?: string[]
+  /** change-new-card, change-here: only this change of direction (a decision's id), never every one held. */
+  decision?: string
 }
 
 /** A new card: a description in the person's words, or a ticket ref (an ID or a link) a connected source reads. */

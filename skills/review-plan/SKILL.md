@@ -1,6 +1,6 @@
 ---
 name: review-plan
-description: Review a flow plan before anything is built, against the code it will change, for what it would break, edge cases it misses, and anything left unaccounted for, and say whether it is ready to implement. Runs on Fable after each `flow plan` session and before `flow approve`; the plan is revised until this review approves it.
+description: Review a flow plan before anything is built, against the code it will change, for what it would break, edge cases it misses, and anything left unaccounted for, and say whether it is ready to implement; on a plan changed after the change was built or discussed, mark what the change already settled as a sync of the plan instead of a question. Runs on Fable after each `flow plan` session and before `flow approve`; the plan is revised until this review approves it.
 ---
 
 # Review plan
@@ -66,15 +66,45 @@ When your prompt names an earlier review, this is a later round: the plan was re
     agree. Say why in one sentence.
   - `open`: still unhandled, or the response does not hold up. Say what is still missing, against the
     code, in the `problem` field.
+- A `kept` response is the user's own decision, with their reason (given in the planning chat, or
+  with Keep the plan in the app, which flow writes into the plan as given). Withdraw the finding when
+  the reason holds. When it does not, keep it `open` and say in `problem` exactly what the reason
+  misses, against the code: the user reads that and decides again. A finding they kept still counts
+  as answered when they approve the plan, so never raise its severity to force a change.
 - Then check the revision itself: changes made to answer a finding can break something else.
 - Do not reopen a point you withdrew or one the user decided, unless the revision changed what it
   rests on. Keep earlier finding IDs; number new findings after the highest earlier one.
+- In every round, name the plan's criteria a finding is about in `criteria` (`["A2"]`) whenever it
+  is about some: Flow knows a finding it rewords again by them, with the user's earlier answer.
+
+## 3b. A plan changed after the change was approved, built or discussed
+
+When your prompt says where the change is (approved, built, discussed) and lists what it settled since
+(the places the build left the plan, by `DEV-n`; the points the user decided in discussion, by their
+id; the decisions on the change's record, by their id; and the built code in the worktree), that is
+settled. The plan may lag behind it; that is not a question for the user.
+
+- A finding the plan gets wrong only because it does not say what was already decided or built is a
+  sync: give it `answered_by` with the `source` (`discussion`, `deviation`, `record` or `built`), the
+  `ref` (the point's id such as `D2`, `DEV-1`, the decision's id, or the file of the built code as
+  `path/to/file.ts:42`) and a short `quote` of what was settled. Flow checks the source is there,
+  brings the plan in line with it, and never asks the user. Cite only what your prompt lists or the
+  code shows; a source Flow cannot find makes the finding one the user answers.
+- After the build nobody changes the plan by hand: a change in behaviour is a decision on the record,
+  and the fix that makes the code follow it also updates the plan, citing the decision. A finding about
+  what such a decision settled is a sync with `source` `record` and the decision's id, even while the
+  code or the plan still lags behind it: the decision stands, and catching up is the fix's job, not a
+  question for the user.
+- Name the plan's criteria a finding is about in `criteria` (`["A2"]`) whenever it is about some.
+- A finding that needs a decision nobody has made yet is asked: give it `"needs_you": true` and no
+  `answered_by`, and say in `problem` what is left to decide. After the build this should be rare.
+- Do not raise again what the change settled unless the new plan changes what it rests on.
 
 ## 4. Verdict
 
-- `approve` when no `high` or `medium` finding is open. Open `low` findings may remain; they are listed
-  for the author to take or leave.
-- `revise` otherwise.
+- `approve` when no `high` or `medium` finding is open, not counting syncs (`answered_by`). Open
+  `low` findings may remain; they are listed for the author to take or leave.
+- `revise` otherwise. Syncs alone never make a plan `revise`.
 
 Severity: `high` for a plan that would break existing behavior, lose or corrupt data, open a security
 hole, or not solve the problem; `medium` for a missed edge case or consumer that real use will hit, or
@@ -107,4 +137,12 @@ Your final message is the complete review. Never use em dashes.
 ~~~
 
 The JSON block comes last and is read by a script. It lists every finding from this and earlier
-rounds, each with its `status` (`open`, `resolved`, or `withdrawn`).
+rounds, each with its `status` (`open`, `resolved`, or `withdrawn`). Give a finding that is only
+about the plan's own text, with no claim about the code (a missing criterion or scenario, an unclear
+step, a question the plan leaves open), `"about": "plan"`. Every other finding claims something
+about the code: Flow checks each serious one against the code before it asks the user, and drops one
+the code does not bear out. After the change was approved,
+built or discussed, a finding may also carry `criteria`, `answered_by` (`{"source": "discussion",
+"ref": "D2", "quote": "..."}`) or `"needs_you": true`, as section 3b says. A `synced` response in the
+plan is Flow bringing the plan in line with such a finding: treat it as `resolved` when the plan now
+says what was settled.

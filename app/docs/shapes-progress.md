@@ -14,8 +14,21 @@ its end. A streamed route (`flow machine add|update --json`) sends the same obje
 ```
 {type: "progress", command, phase, step, of, label, steps: [label], count: {done, of, unit}|null,
  detail: {unit, now?, listed?, items}|null, started (this step), command_started, estimate_s|null, later_s,
- eta_s|null, took: [seconds per step done], last_output, pid, state: running|done|failed|stopped}
+ eta_s|null, took: [seconds per step done], last_output, pid, state: running|done|failed|stopped,
+ round: {kind, n, of, why, doing, count, started, estimate_s}|null, rework: "edits"|"plan"|null}
 ```
+
+- `round` is a round of rework inside the current step (`flow run` only, lib/flowprogress.py `set_round`), or null:
+  another build attempt after the simplicity check sent it back (`kind: "build"`, `n` the attempt, 2 or more; `doing`
+  "building" or "checking"; `why: "simplicity"`), or a round of the review-fix loop (`kind: "fix"`, `n` the round;
+  `doing` "fixing" `count` findings, or "reviewing" `count` fixes). `of` is the most there can be. It belongs to its
+  step (a build attempt to "Check it is as simple as it can be", a fix round to "Fix what the reviews found") and ends
+  when the command moves past it or the next round starts. `started` and `estimate_s` are the round's own: the
+  median of earlier rounds of the same kind and doing (`round-<kind>-<doing>` in durations.jsonl), so `eta_s` and
+  "longer than usual" (status's `over`) are against the round while there is one.
+- `rework` says why a run redoes work on a change that already reached Discussion (bin/flow `progress_rework`):
+  "edits" (the code changed after it was tested) or "plan" (what an approved change to the plan needs). Null for a
+  first build.
 
 - `step` is 1-based. The steps are fixed per command, and a command never goes back a step.
 - `count` is a step's inner count: reviews (6 of 10), a test pass's scenarios, and the walkthrough's parts.

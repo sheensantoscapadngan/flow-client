@@ -292,11 +292,18 @@ def check_docker(rest, cwd):
 
 def own_slot_reset(rest, cwd):
     """A test pass (FLOW_TEST_PASS) resetting the change's own slot, `flow stack reset` run in its own worktree, for a
-    scenario that needs a fresh one (skills/implement-plan, needs-you): Flow does that itself, not the person."""
-    if rest[:1] != ["reset"] or not os.environ.get("FLOW_TEST_PASS") or not cwd:
+    scenario that needs a fresh one (skills/implement-plan, needs-you): Flow does that itself, not the person. Or a
+    card's Fix it with Flow (FLOW_REPAIR_SLOT, the card's worktrees) resetting or stopping that card's slot, which the
+    flow-repair skill runs only once the person said yes in the conversation."""
+    if not cwd:
+        return False
+    if os.environ.get("FLOW_REPAIR_SLOT") and rest[:1] in (["reset"], ["down"]):
+        own = os.environ["FLOW_REPAIR_SLOT"].split(os.pathsep)
+    elif rest[:1] == ["reset"] and os.environ.get("FLOW_TEST_PASS"):
+        own = [os.environ.get("FLOW_WORKTREE")] + os.environ.get("FLOW_LINKED_WORKTREES", "").split(os.pathsep)
+    else:
         return False
     here = os.path.realpath(cwd)
-    own = [os.environ.get("FLOW_WORKTREE")] + os.environ.get("FLOW_LINKED_WORKTREES", "").split(os.pathsep)
     return any(here == r or here.startswith(r + os.sep) for r in (os.path.realpath(w) for w in own if w))
 
 
@@ -364,6 +371,11 @@ def check_stack(rest, tool="flow stack", cwd=None):
                 "runs now, and report what needs the app changed as not testable, with why" % (tool, " ".join(rest[:2])))
     if rest[:1] and rest[0] in ("reset", "down") and not setup and not own_slot_reset(rest, cwd):
         return "%s %s would wipe or stop the slot the user may be testing in by hand" % (tool, rest[0])
+    # Fix it with Flow keeps the slot's data unless the person said otherwise: starting a slot without --keep-data
+    # resets it to the baseline, which is `flow stack reset`'s to do once they agreed.
+    if os.environ.get("FLOW_REPAIR_SLOT") and rest[:1] == ["up"] and "--keep-data" not in rest:
+        return ("%s up without --keep-data resets the slot's data; add --keep-data, or ask the person and, once they "
+                "agree, run %s reset" % (tool, tool))
     if unblock_prefix() and rest[:2] == ["mocks", "add"]:
         return ("%s mocks add changes the repository's stack profile; a setup for one test starts what it needs for "
                 "this card, and proposes a profile change for the person to keep" % tool)

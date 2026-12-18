@@ -18,6 +18,9 @@ import { chatFileRequest, chatFileResponse, lockDownFiles } from './chat-files'
 import { FILES_PARTITION } from '../shared/pane-tabs'
 import { MachineResolvers } from './preview-ssh'
 import { SshManager } from './ssh'
+import { helperScript, registerTerminalIpc, resolveWhere, terminalEnv, Terminals } from './terminals'
+import { findPython, pythonProblem } from './python'
+import { spawn } from 'node:child_process'
 import { appCursorStore, Homes, machineSource, mergedSource } from './homes'
 import { CatchUp } from './catchup'
 import { IMAGE_TYPES, MAX_IMAGE, offlineSource, type ChatOp, type DataSource, type SessionKind, type Upload } from './datasource'
@@ -622,6 +625,12 @@ app.whenReady().then(() => {
     result(async () => (await ds()).decide(name, subject, choice, reason)))
   ipcMain.handle('decide-batch', async (_e, name: string, items: BatchDecision[]) =>
     result(async () => (await ds()).decideBatch(name, items)))
+  // A plan review finding's answer: an engine older than the route has none (the row says why it was refused).
+  ipcMain.handle('plan-answer', async (_e, name: string, id: string, answer: 'change' | 'keep' | 'undo', text: string) => result(async () => {
+    const d = await ds()
+    if (!d.planAnswer) throw new Error("This Flow can't take answers to the plan review here yet. Update Flow.")
+    return d.planAnswer(name, id, answer, text)
+  }))
   ipcMain.handle('rename', async (_e, name: string, title: string) => result(async () => (await ds()).rename(name, title)))
   ipcMain.handle('dismiss-stop', async (_e, name: string, code: string) => result(async () => (await ds()).dismissStop(name, code)))
   // Read marks: an engine older than the route has none, and keeps none (the app says so where it marks).
@@ -650,10 +659,22 @@ app.whenReady().then(() => {
     return d as Required<Pick<DataSource, 'mergeCheck' | 'merge' | 'markDone' | 'reopen'>> & DataSource
   }
   ipcMain.handle('merge-check', async (_e, name: string, fresh?: boolean) => result(async () => (await ending()).mergeCheck(name, Boolean(fresh))))
+  // A card's terminals (its pane, keyed by the card's key) end with it: here or over ssh on its machine, their shells
+  // would otherwise outlive the card in a worktree that is gone. Done and delete close them before the worktree is
+  // removed; a merge only once it went through, so a merge GitHub refused keeps them.
   ipcMain.handle('card-merge', (e, id: string, name: string, method: MergeMethod | null) =>
-    streamed(e.sender, id, async (onLine) => ((await (await ending()).merge(name, METHODS.includes(method as MergeMethod) ? method : null, onLine)), {})))
+    streamed(e.sender, id, async (onLine) => {
+      await (await ending()).merge(name, METHODS.includes(method as MergeMethod) ? method : null, onLine)
+      terminals.closePane(name)
+      return {}
+    }))
   ipcMain.handle('card-done', (e, id: string, name: string, force: boolean) =>
-    streamed(e.sender, id, async (onLine) => ((await (await ending()).markDone(name, force === true, onLine)), {})))
+    streamed(e.sender, id, async (onLine) => {
+      const d = await ending()
+      terminals.closePane(name)
+      await d.markDone(name, force === true, onLine)
+      return {}
+    }))
   ipcMain.handle('card-reopen', async (_e, name: string) => result(async () => (await ending()).reopen(name)))
   // Deleting a card (design.md section 23): what it removes, for the confirm (null from an engine without the route),
   // then the delete itself, only once the person confirmed.
@@ -662,6 +683,7 @@ app.whenReady().then(() => {
     streamed(e.sender, id, async (onLine) => {
       const d = await ds()
       if (!d.deleteCard) throw new Error("This Flow can't delete cards yet. Update Flow.")
+      terminals.closePane(name)
       await d.deleteCard(name, force === true, onLine)
       return {}
     }))
@@ -1020,6 +1042,29 @@ app.whenReady().then(() => {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('caught-up', c)
   })
   powerMonitor.on('resume', () => void catchUp.resume())
+  // Terminals (design.md, "Terminals"): lib/flowpty.py per terminal, run by the Python flow runs on; a card's opens in
+  // its folder, on its machine over that machine's connection. They outlive the window and end when the app quits.
+  const terminals = new Terminals({
+    resolve: (where) => resolveWhere(where, {
+      demo: demo(), home: home(),
+      task: async (key) => (await ds()).task(key),
+      repos: async () => { const r = await (await ds()).repos('', readSettings().repos ?? []); return [...r.recent, ...r.local] },
+      sshCommand: (host, command) => ssh.ttyCommand(host, command)
+    }),
+    spawn: async (args) => {
+      const env = terminalEnv(await loginEnv())
+      const py = await findPython(env)
+      if (!py.python) throw new Error(pythonProblem(py.tried))
+      const helper = helperScript(getEngine()?.root ?? null, app.getAppPath(), app.isPackaged)
+      if (!helper) throw new Error('This copy of the app has no terminal in it.')
+      return spawn(py.python, [helper, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    },
+    emit: (channel, payload) => {
+      for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, payload)
+    }
+  })
+  registerTerminalIpc(ipcMain, terminals)
+  app.on('before-quit', () => terminals.dispose())
   app.on('before-quit', () => {
     homes.flush()
     previews.dispose()

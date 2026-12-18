@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  attention, boardMachines, cardShort, LOCAL, localStatus, machineIdOf, onMachine, remoteStatus, runsOn, workOn
+  attention, boardMachines, cardEngine, cardShort, LOCAL, localStatus, machineIdOf, onMachine, remoteStatus, runsOn, updateToUse, workOn
 } from '../../src/shared/fleet'
 import type { MachineEntry } from '../../src/shared/machines'
 import type { TaskSummary } from '../../src/shared/types'
@@ -98,5 +98,25 @@ describe("the boards' machine filter", () => {
     expect(onMachine(tasks, 'inference-2', [here, m()]).map((x) => x.name)).toEqual(['b', 'c'])
     expect(onMachine(tasks, LOCAL, [here, m()]).map((x) => x.name)).toEqual(['a'])
     expect(onMachine(tasks, null, []).length).toBe(4)
+  })
+})
+
+describe('what the Flow a card runs on can do', () => {
+  const old = m({ flow: { commit: 'abc', api: 16 } })
+  const now = { ...here, flow: { commit: 'def', api: 19 } }
+  it('offers the new features only where its Flow has them, and names the machine to update', () => {
+    const there = cardEngine('inference-2', [now, old])
+    for (const f of ['changeWhatItDoes', 'settleConflict', 'fixWithFlow'] as const) {
+      expect(there.has(f)).toBe(false)
+      expect(cardEngine(null, [now, old]).has(f)).toBe(true)
+    }
+    expect(updateToUse(there.machine)).toBe('Update Flow on inference-2 to use this.')
+    expect(cardEngine(null, [now]).machine).toBe('this Mac')
+  })
+
+  it('a level not known offers everything, as before', () => {
+    expect(cardEngine('inference-2', undefined).has('fixWithFlow')).toBe(true)
+    expect(cardEngine('inference-2', [m({ flow: null })]).has('changeWhatItDoes')).toBe(true)
+    expect(cardEngine('gone', [now]).machine).toBe('gone')
   })
 })

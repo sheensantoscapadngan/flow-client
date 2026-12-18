@@ -446,9 +446,17 @@ test('every kind of row can be asked about', async () => {
   await ask(view.getByTestId('facet').first())
   await ask(view.getByTestId('behaviour-detail').first().locator('.askable >> visible=true').first())
   await page.getByTestId('tab-decisions').click()
+  // A risk to decide is asked about from its choice; Risks checked never lists it again (ToDecide.tsx).
+  const choice = page.getByTestId('change-choice').and(page.locator('[data-kind="risk"]')).first()
+  await choice.scrollIntoViewIfNeeded()
+  await choice.getByTestId('choice-ask-flow').click()
+  await expect(thread).toBeVisible()
+  await expect(thread.getByTestId('inline-quote')).not.toBeEmpty()
+  await page.keyboard.press('Escape')
+  await expect(thread).toBeHidden()
   const risks = page.getByTestId('risks-fold')
   await risks.getByTestId('show-row').click()
-  await ask(risks.locator('.askable').first())
+  await expect(risks.getByTestId('risks')).toHaveCount(0)
   await page.getByTestId('tab-behaviour').click()
 })
 

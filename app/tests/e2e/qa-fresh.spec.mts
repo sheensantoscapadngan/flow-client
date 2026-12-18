@@ -243,11 +243,14 @@ test.describe('the whole app on demo data', () => {
     await page.getByTestId('tab-conversation').click()
     await page.getByTestId('composer-input').fill("Let's drop the joined column instead of renaming it")
     await page.getByTestId('composer-input').press('Enter')
-    await maybe('replan proposal', async () => {
-      await expect(page.getByTestId('reopen-plan')).toBeVisible({ timeout: 15_000 })
+    // Built, so it is a change in what it does (design.md section 25); re-planning from scratch is the rare way, in ⋯.
+    await maybe('change proposal', async () => {
+      await expect(page.getByTestId('change-what-proposal')).toBeVisible({ timeout: 15_000 })
       await page.waitForTimeout(400)
-      await shot('c5-replan-proposal')
-      await page.getByTestId('reopen-plan').click()
+      await shot('c5-change-proposal')
+      await page.getByTestId('just-discuss').click()
+      await page.getByTestId('more').click()
+      await page.getByTestId('menu-replan').click()
       await expect(page.getByTestId('replan-banner')).toBeVisible()
       await page.waitForTimeout(1500)
       await shot('c6-replanning')

@@ -163,6 +163,7 @@ export type TabIcon = StackPageKind | 'file' | 'web' | 'live'
 /** One key per thing a tab can show, so asking for it again switches to it. */
 export function targetKey(t: PaneTarget): string {
   if (t.kind === 'live') return 'live'
+  if (t.kind === 'terminal') return 'terminal'
   if (t.kind === 'page') return `page:${t.id}`
   if (t.kind === 'file') return `file:${t.chat}\n${t.path.replace(/^\/+/, '')}`
   return `web:${fullAddress(t.url) || t.url}`
@@ -265,10 +266,13 @@ export type Suggestion =
   | { kind: 'app'; repo: string | undefined; name: string }
   | { kind: 'page'; id: string; name: string; icon: StackPageKind }
   | { kind: 'file'; chat: string; path: string; name: string }
+  /** A new terminal in the card's folder (design.md, "Terminals"). */
+  | { kind: 'terminal'; name: string }
 
 /**
  * What "+" offers for what has been typed: an address first when it is one, then the card's apps and the stack's
- * pages, then the recent files of this pane's chats, each matching the words typed (all of them before anything is).
+ * pages, then the recent files of this pane's chats, each matching the words typed (all of them before anything is),
+ * and in a card's pane New terminal last.
  */
 export function suggest(query: string, ctx: {
   apps: { repo: string | undefined; name: string }[]
@@ -276,6 +280,8 @@ export function suggest(query: string, ctx: {
   recent: RecentFile[]
   /** This pane's key: only the files of its own chats are offered. */
   pane: string
+  /** The pane opens terminals (a card's): "New terminal" is offered last, whatever else there is. */
+  terminal?: boolean
 }, max = 8): Suggestion[] {
   const q = query.trim().toLowerCase()
   const hit = (...words: string[]) => !q || words.some((w) => w.toLowerCase().includes(q))
@@ -287,7 +293,9 @@ export function suggest(query: string, ctx: {
   for (const p of ctx.pages) if (p === pageOwn || hit(p.name)) out.push({ kind: 'page', id: p.id, name: p.name, icon: p.kind })
   for (const r of ctx.recent)
     if (paneOf(r.chat) === ctx.pane && hit(fileName(r.path), r.path)) out.push({ kind: 'file', chat: r.chat, path: r.path, name: fileName(r.path) })
-  return out.slice(0, max)
+  const shown = out.slice(0, max)
+  if (ctx.terminal && !url && hit('New terminal', 'shell', 'console')) shown.push({ kind: 'terminal', name: 'New terminal' })
+  return shown
 }
 
 

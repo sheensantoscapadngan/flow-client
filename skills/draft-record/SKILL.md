@@ -17,8 +17,8 @@ must never put words in their mouth.
 
 You get one JSON file (its path is in your prompt):
 
-- `card`: `kind` (`build`: the person's own change; `review`: someone else's PR they are reviewing)
-  and `title`.
+- `card`: `kind` (`build`: the person's own change; `review`: someone else's PR they are reviewing),
+  `title`, and `built: true` once the person's own change is built.
 - `kinds`: what you may propose here: `decision` and `evidence` always, `finding` on a review, and on the
   person's own change `pull_request` and `update_base` (from its chat) and `plan_change` (from the discussion, once
   the plan is approved). Propose no kind that is not listed.
@@ -36,6 +36,10 @@ You get one JSON file (its path is in your prompt):
   and `statement`.
 - `decisions`: the change's current decisions, each with `id`, `question`, `chosen` and `why`.
 - `findings`: on a review, the findings already on it, so you do not propose one twice.
+- `answered`: what the person already decided or answered on this card, newest first, each with its
+  `kind`, `about` (the question or item) and `answer`. `answer: "not now"` means they dismissed it. Never
+  propose any of these again, in these words or others; propose one only when the conversation changes it
+  (then it is a new decision that `supersedes` the old one, when it is in `decisions`).
 - `plan`: the path of the change's plan.md, when it has one. Read it only when the behaviours above
   leave unclear what the conversation is about.
 
@@ -99,9 +103,12 @@ when the newest turn holds it, never for ordinary back and forth:
 
 **A plan change** (`plan_change`, only when listed) is the person's newest message asking for something the
 approved plan does not say: dropping part of the change, a different approach, a new behaviour. Claude's reply
-usually says "This changes the plan". `summary` says what would change, in a short sentence in the person's terms
-("Drop the v2 half and keep v1 only"); `quote` and `turn` are the person's words, as for a decision. Not for a
-question about the change, a small fix inside the plan, or a point Claude can simply make on the branch.
+usually says "This changes the plan", or "This changes what it does" once the change is built. `summary` says what
+would change, in a short sentence in the person's terms ("Drop the v2 half and keep v1 only"); `quote` and `turn` are
+the person's words, as for a decision. When `card.built` is true, nobody changes the plan any more: the person's
+confirmation records it as a decision that Flow makes as a fix. Then `summary` says what it should do from now on,
+as that decision would read ("Leave out archived orders"), never "change the plan to...". Not for a question about the
+change, a small fix inside the plan, or a point Claude can simply make on the branch.
 
 **Bring in the base branch** (`update_base`, only when listed) is the person's newest message asking to bring the
 change up to date with its base branch: "update this against main", "merge main in", "rebase on main", "fix the

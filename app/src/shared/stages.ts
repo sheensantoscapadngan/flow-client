@@ -3,22 +3,25 @@
 // sentence, what else needs the person, and at most two buttons. The engine says the panel's state
 // (`next.state`, `next.stopped`); an older engine (another machine's) is read from its phase. No I/O: unit tested.
 import { autoPending, autoProveSays, type AutoProve } from './autoprove'
-import type { Phase, TaskStatus, TaskSummary } from './types'
+import type { NeedsYou, Phase, Reached, TaskStatus, TaskSummary } from './types'
 import { runs } from './running'
 import { unreadNote } from './readmarks'
 import { besideDocRun, onlyDocRuns } from './autodoc'
-import { commandWords, retestWords, toWorking, type Working } from './progress'
+import { asRework, commandWords, retestWords, runWords, toWorking, type Working } from './progress'
 import type { Primary, TabId } from './logic'
 import { autoReviewSoon, drafting, draftsDueKey, newToDecide, reviewPrimary, triageCounts, triageLeft, type ReviewPhase, type ReviewPrimary, type ReviewView } from './review'
 import { currentRound, reviewConversations, sinceLine, stateCounts } from './rounds'
 import { changingView } from './replan'
-import { stopText } from './signins'
+import { stopOnceText, stopText } from './signins'
 import { tallyLine, type Tally } from './findings'
 import { findingsStopSays, fixesWaiting } from './deciding'
 import { baseLine, toBase } from './base'
-import { failedReviews, failedSays } from './failed'
+import { failedNames, failedReviews, failedSays } from './failed'
 import { settingUp } from './unblock'
-import { planReviewWalk, WALK_MESSAGE, type PlanReviewWalk } from './planreview'
+import { planFindingKey, planReviewSection, planReviewWalk } from './planreview'
+import { onlyChangesPending } from './change'
+import { openOf, planFindingsOpen, questionsOpen } from './open'
+import { afterPrLine, openedEarly, PR_NOW_LABEL, prNowLine, prNowWaiting } from './prnow'
 
 // ------------------------------------------------------------------------------------------------ stages
 
@@ -49,7 +52,11 @@ export interface EngineNext {
   why: string
   state?: NextState
   /** `signin_expired`: an agent was refused because Claude's or Codex's sign-in ended (`tool`); `error` is its line. */
-  stopped?: { command: string; why: 'interrupted' | 'failed' | 'signin_expired'; tool?: 'claude' | 'codex' | null; error: string | null; action: string | null } | null
+  stopped?: { command: string; why: 'interrupted' | 'failed' | 'signin_expired'; tool?: 'claude' | 'codex' | null; error: string | null; action: string | null
+    /** The card the same ended sign-in stopped first: it carries the stop, this one only carries on (signins.ts). */
+    first?: { name: string; title: string } | null
+    /** On that first card: how many more cards it stopped. */
+    others?: number } | null
 }
 
 const PHASE_STAGE: Partial<Record<Phase, BuildStage>> = {
@@ -63,11 +70,27 @@ const ACTION_STAGE: Record<string, BuildStage> = {
   finish: 'discussion', discuss: 'discussion', pr: 'discussion', done: 'in_review'
 }
 
-/** A build change's stage, from the engine's phase and next step. */
+/** Where a build change's work is now, from the engine's phase and next step: what the Next panel says and offers. It
+ * can be behind the stage the card shows (shownStage) while earlier work is redone. */
 export function buildStage(s: { phase?: Phase | null; next?: { action?: string } | null }): BuildStage {
   const phase = s.phase ?? 'planning'
   if (phase === 'planning' || phase === 'finished') return PHASE_STAGE[phase]!
   return ACTION_STAGE[s.next?.action ?? ''] ?? PHASE_STAGE[phase] ?? 'building'
+}
+
+const rank = (stage: string | null | undefined) => BUILD_STAGES.findIndex((x) => x.id === stage)
+
+/**
+ * The stage a build change shows, on its stage strip and as its board column (design.md section 24): the furthest it
+ * has reached (the engine's `reached`). Stages are milestones, not modes: it never goes back, from any path. Going back
+ * to earlier work (another build attempt, a re-check of edits made in Discussion, the plan reopened to change it, the
+ * build started over) is rework inside this stage, said by the Next panel and the progress line. An older engine says
+ * nothing reached: where the work is.
+ */
+export function shownStage(s: { phase?: Phase | null; next?: { action?: string } | null; reached?: Reached | null }): BuildStage {
+  const now = buildStage(s)
+  const reached = s.reached?.stage
+  return rank(reached) > rank(now) ? (reached as BuildStage) : now
 }
 
 /** A review's step, from where the review is (reviewView's stage) and whether Flow is working on it. */
@@ -78,28 +101,31 @@ export function reviewStage(stage: ReviewPhase | string, running = false): Revie
 }
 
 /** A board tile's column: its stage, by kind. */
-export function columnOf(t: Pick<TaskSummary, 'kind' | 'phase' | 'next' | 'running'>): Stage {
-  return (t.kind ?? 'build') === 'review' ? reviewStage(t.phase, t.running) : buildStage(t)
+export function columnOf(t: Pick<TaskSummary, 'kind' | 'phase' | 'next' | 'running' | 'reached'>): Stage {
+  return (t.kind ?? 'build') === 'review' ? reviewStage(t.phase, t.running) : shownStage(t)
 }
 
 export interface StepView {
   id: string
   label: string
   /** done (ticked), now (highlighted), needs (now, and it needs the person) or later. */
-  status: 'done' | 'now' | 'needs' | 'later'
+  /** skipped: passed over when the person opened the PR before Flow's checks finished (shared/prnow.ts passedOver). */
+  status: 'done' | 'now' | 'needs' | 'later' | 'skipped'
   /** A word beside the label, for a step being redone in part ("Changing": the plan reopened, shared/replan.ts). */
   note?: string
   /** Done before the plan was reopened, and kept: ticked, quieter, saying only what the change touches is redone. */
   kept?: boolean
 }
 
-/** The stepper: every step named, those before the current one done, the current one now (or needs). */
-export function steps(list: readonly { id: string; label: string }[], current: string, needsYou: boolean, ended = false): StepView[] {
+/** The stepper: every step named, those before the current one done, the current one now (or needs). `skipped`: steps
+ * before the current one that were passed over (the PR opened before Flow's checks finished): skipped, not done. */
+export function steps(list: readonly { id: string; label: string }[], current: string, needsYou: boolean, ended = false,
+  skipped: readonly string[] = []): StepView[] {
   const at = list.findIndex((x) => x.id === current)
   return list.map((x, i) => ({
     id: x.id,
     label: x.label,
-    status: ended || i < at ? 'done' : i === at ? (needsYou ? 'needs' : 'now') : 'later'
+    status: (ended || i < at) && skipped.includes(x.id) ? 'skipped' : ended || i < at ? 'done' : i === at ? (needsYou ? 'needs' : 'now') : 'later'
   }))
 }
 
@@ -132,6 +158,9 @@ export type NextAct =
   | { kind: 'signin'; label: string; tool: 'claude' | 'codex' }
   /** A review that did not finish: its log, under the panel (components/FailedReviews.tsx). */
   | { kind: 'details'; label: string }
+  /** A change decided after the build that changes what the change is for: New change, with its words (design.md
+   * section 25); once that card exists, this change leaves this one decision (`flow change --new-card --decision`). */
+  | { kind: 'newcard'; label: string; text: string; decision?: string | null }
 
 /** Something else that needs the person, or would surprise them: one short line, opening where it is settled. */
 export interface NextNote {
@@ -141,6 +170,8 @@ export interface NextNote {
   needs?: boolean
   /** A note that is settled by doing something (set up how to run it, check a merge), not by reading a tab. */
   act?: NextAct
+  /** A second way to settle it, beside `act` (Undo my edit beside Make the code match). */
+  second?: NextAct
 }
 
 export interface NextView {
@@ -152,8 +183,8 @@ export interface NextView {
   secondary: NextAct | null
   /** While it runs: the progress the panel shows under the sentence. */
   working: Working | null
-  /** The plan review asked for changes: its findings, listed under the sentence (shared/planreview.ts). */
-  planReview?: PlanReviewWalk | null
+  /** Fix it with Flow, beside the buttons of a stop whose cause is Flow's own running (set only then). */
+  fix?: FixWithFlow
 }
 
 /** What the page knows beyond the status: the record, the PR on GitHub, the setup. */
@@ -221,13 +252,22 @@ const errorLine = (s: string) => lowerFirst(stripEnd(s.trim().split('\n')[0]))
 /** The engine's state, or for an older engine the same rules from what its status has. */
 export function nextState(s: TaskStatus): NextState {
   const n = s.next as EngineNext | undefined
+  // A step that stopped on the person (its progress ended failed, with a stop that holds the card) while its command
+  // finishes the rest, the walkthrough say: the stop is what the card is at, not "running" (an older engine said so).
+  if (n?.state === 'running' && stoppedOnYou(s)) return 'needs_you'
   if (n?.state) return n.state
   const w = toWorking(s.working)
-  if (runs(s).length && w?.state !== 'stopped') return 'running'
+  if (runs(s).length && w?.state !== 'stopped' && !stoppedOnYou(s)) return 'running'
   if (stoppedOf(s)) return 'stopped'
   if ((s.needs_you ?? []).some((x) => x.blocks !== false)) return 'needs_you'
   if (s.task?.kind === 'review') return s.phase === 'waiting_on_author' ? 'ready' : 'needs_you'
   return ['plan', 'approve', 'needs-you', 'discuss'].includes(n?.action ?? 'plan') ? 'needs_you' : 'ready'
+}
+
+/** Whether the running command's step ended failed on a stop that holds the card (bin/flow run_test: It didn't
+ * start), so the card waits on the person even while the command goes on. */
+function stoppedOnYou(s: TaskStatus): boolean {
+  return toWorking(s.working)?.state === 'failed' && (s.needs_you ?? []).some((x) => x.blocks !== false)
 }
 
 /** Why the last command stopped (the engine's `next.stopped`; an older engine's progress says interrupted). */
@@ -259,18 +299,72 @@ export function reviewReading(s: TaskStatus) {
 /** Show details, beside Try again on a review that did not finish: its log under the panel. */
 const SHOW_DETAILS = { kind: 'details', label: 'Show details' } as const
 
+/**
+ * Fix it with Flow (design.md section 13): beside a stop whose cause is Flow's own running rather than a decision about
+ * the change, a conversation with Flow's repair agent about it (components/Repair.tsx, `flow fix --task`). `retry` is
+ * the stop's own Try again, which the conversation offers once the agent says it is fixed.
+ */
+export interface FixWithFlow<A = NextAct> {
+  /** The stop's code, or `failed` / `signin_expired` for a command that stopped (bin/flow FIX_STOPS, FIX_STOPPED). */
+  code: string
+  /** What it is fixing, after "Fixing: " in the conversation's title. */
+  title: string
+  retry: A | null
+}
+
+/** The stops Fix it with Flow is offered on: never one the person decides (questions, findings, the plan, a step). */
+const FIX_STOPS = new Set(['app_not_started', 'review_failed'])
+
+/** Fix it with Flow for a stop that holds the card, when it is one of Flow's own running. */
+function fixStop<A>(n: NonNullable<TaskStatus['needs_you']>[number] | undefined, act: A | null | undefined): { fix: FixWithFlow<A> } | object {
+  if (!n || !FIX_STOPS.has(n.code)) return {}
+  const title = n.code === 'app_not_started' ? "the app didn't start" : `${lowerFirst(failedNames(failedReviews(n)))} didn't finish`
+  return { fix: { code: n.code, title, retry: isAction(act) ? act : null } }
+}
+
+/** Fix it with Flow for a command that stopped on an error, or because a sign-in ended; not one that was interrupted. */
+function fixStopped<A>(st: NonNullable<EngineNext['stopped']> | null, act: A | null | undefined): { fix: FixWithFlow<A> } | object {
+  if (st?.why !== 'failed' && st?.why !== 'signin_expired') return {}
+  // "Claude's sign-in expired", the stop's own first sentence; "building stopped", "final checks stopped".
+  const title = st.why === 'signin_expired' ? stripEnd(stopText(st.tool, null, st.error).split('. ')[0]) : `${lowerFirst(commandWords(st.command))} stopped`
+  return { fix: { code: st.why, title, retry: isAction(act) ? act : null } }
+}
+
+const isAction = <A>(a: A | null | undefined): a is A => Boolean(a) && (a as { kind?: string }).kind === 'action'
+
+/**
+ * The plan review asking for changes (design.md section 24): each finding is a row on Decisions, answered there (Change
+ * the plan, Keep the plan, Ask); Answer them opens it at the first one still to answer. Once every serious one is
+ * answered Flow revises the plan by itself; when that could not start (Flow was busy) or stopped, Revise the plan.
+ */
+function planReviseSays(s: TaskStatus): { says: string; act: NextAct | null; second?: NextAct | null } {
+  const section = planReviewSection(s.plan)
+  const revise: NextAct = { kind: 'action', label: 'Revise the plan', action: 'revise-plan' }
+  const rows: NextAct = { kind: 'tab', label: 'See the answers', tab: 'decisions' }
+  if (section?.phase === 'due')
+    return { says: 'Every finding from the plan review has your answer. Revise the plan with them, and the plan review checks it again.', act: revise, second: rows }
+  if (section?.phase === 'failed')
+    return { says: `Flow couldn't revise the plan with your answers${section.error ? `: ${errorLine(section.error)}` : ''}.`, act: { ...revise, label: 'Try again' }, second: rows }
+  const first = section?.rows.find((r) => r.serious && r.state === 'open') ?? section?.rows.find((r) => r.state === 'open')
+  // How many still need an answer: the card's open list (shared/open.ts), as the tab counts them.
+  const o = openOf(s)
+  const n = o ? planFindingsOpen(o) : section?.needed ?? 0
+  const answer: NextAct = first ? { kind: 'tab', label: n === 1 ? 'Answer it' : 'Answer them', tab: 'decisions', focus: first.key } : { kind: 'tab', label: 'Answer them', tab: 'decisions' }
+  return { says: section?.answered && n ? `The plan review asked for changes to the plan. ${plural(n, 'finding')} still need${n === 1 ? 's' : ''} your answer.` : 'The plan review asked for changes to the plan.', act: answer }
+}
+
 function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string; act: NextAct | null; second?: NextAct | null; working?: boolean } | null {
   const n = (s.needs_you ?? []).find((x) => x.code === code)
   if (!n) return null
   const many = (k: string[] | undefined) => k?.length ?? n.items?.length ?? 1
   switch (code) {
     case 'open_decisions': {
-      const q = (s.plan?.open_decisions ?? []).filter((d) => !d.answer).length || many(undefined)
+      const o = openOf(s)
+      const q = (o ? questionsOpen(o) : (s.plan?.open_decisions ?? []).filter((d) => !d.answer).length) || many(undefined)
       return { says: `Flow needs your answer to ${plural(q, 'question')} before the plan can go on.`, act: { kind: 'tab', label: q === 1 ? 'Answer it' : 'Answer them', tab: 'decisions' } }
     }
     case 'plan_revise':
-      // Go through them starts the walk-through at once: Flow presents the first finding (shared/planreview.ts).
-      return { says: 'The plan review asked for changes to the plan.', act: { kind: 'tab', label: 'Go through them', tab: 'conversation', message: WALK_MESSAGE, send: true } }
+      return planReviseSays(s)
     case 'plan_invalid':
       return { says: "The plan isn't complete yet.", act: { kind: 'tab', label: 'Keep planning', tab: 'conversation' } }
     case 'implement_blocked':
@@ -278,12 +372,17 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
     case 'high_findings': {
       // Each button only records the choice; the fixes chosen start once the rest are decided, or now if asked.
       const waiting = fixesWaiting(s)
-      return { says: findingsStopSays(many(n.keys), waiting), act: { kind: 'tab', label: 'Decide', tab: 'decisions' },
+      // Decide opens Decisions at the first one still to decide, below the open questions and the walkthrough's
+      // choices, in whatever stage the card is (Planning too).
+      const first = (n.keys ?? []).find((k) => !(s.findings?.open ?? []).some((f) => f.key === k && f.pending_fix))
+      return { says: findingsStopSays(many(n.keys), waiting), act: first ? { kind: 'tab', label: 'Decide', tab: 'decisions', focus: first } : { kind: 'tab', label: 'Decide', tab: 'decisions' },
         second: waiting ? { kind: 'fix', label: 'Make the fixes now' } : null }
     }
     case 'decision_conflict':
       return { says: `${many(undefined) === 1 ? 'A decision goes' : `${many(undefined)} decisions go`} against one made before.`, act: conflictAt(n.items?.[0]?.key ?? n.decisions?.[0]) }
     case 'fixes_pending':
+      // Only changes in what it does, decided after the build (shared/change.ts): said as such, made the same way.
+      if (onlyChangesPending(s, n)) return { says: "What you changed after the build isn't made yet.", act: { kind: 'fix', label: 'Make it now' } }
       return { says: "Fixes you decided on aren't made yet.", act: { kind: 'fix', label: 'Make the fixes' } }
     case 'rework_alarm':
       return { says: 'The fixes keep needing fixes. Keep patching that code, or rethink it?', act: { kind: 'tab', label: 'Decide in the chat', tab: 'conversation' } }
@@ -304,13 +403,30 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
         ? { says: 'Setting up how it runs, in the pane.', act: { kind: 'setup', label: 'Show the setup' } }
         : { says: "Flow can't run it yet, so nothing was tried live.", act: { kind: 'setup', label: 'Set up how it runs' } }
     case 'app_not_started':
-      return { says: "It didn't start for the tests.", act: { kind: 'action', label: 'Try again', action: 'test' } }
+      // Why, when Flow could tell from the service's log (a missing package, after a rebuild): bin/flow app_not_started_stop.
+      return { says: n.cause ? `It didn't start for the tests: ${stripEnd(n.cause)}.` : "It didn't start for the tests.", act: { kind: 'action', label: 'Try again', action: 'test' } }
     case 'added_test_failed':
       return n.action === 'discuss'
         ? { says: 'A case you added fails.', act: { kind: 'tab', label: n.action_label || 'Fix it', tab: 'conversation', message: `The case I added fails: ${n.items?.map((i) => i.label).join('; ') || n.detail || ''}. Fix it, then run it again.` } }
         : { says: 'A case you added fails.', act: { kind: 'tab', label: n.action_label || 'Raise it', tab: 'decisions' } }
     case 'merges_unchecked':
       return { says: "A merge from the base branch isn't checked yet.", act: { kind: 'action', label: n.action_label || 'Check the merge', action: 'merge-check' } }
+    case 'plan_changed':
+      // plan.md edited by hand after the change was built on it (bin/flow plan_changed_stop): a note that never holds
+      // the card, which keeps its stage and what's built. After the build nobody changes the plan (design.md section
+      // 25): an edit of its criteria is made into a decision the code follows (Make the code match), or undone. A
+      // wording edit is accepted with no note; a plan approved by an older Flow is approved as before.
+      if (n.action === 'change-match')
+        return { says: 'You edited the plan after the build.', act: { kind: 'action', label: n.action_label || 'Make the code match', action: 'change-match' },
+          second: n.undo ? { kind: 'action', label: 'Undo my edit', action: 'change-undo' } : { kind: 'plan', label: 'Read the plan' } }
+      return { says: 'The plan changed since you approved it.',
+        act: { kind: 'action', label: n.action_label || 'Approve the change', action: 'approve' }, second: { kind: 'plan', label: 'Read the plan' } }
+    case 'change_of_direction':
+      // A change decided after the build that changes what the change is for (bin/flow change_of_direction_stop): its
+      // own card, or here anyway. One line; it never holds the card.
+      return { says: n.chosen ? `“${stripEnd(n.chosen)}” changes what this change is for.` : 'What you changed changes what this change is for.',
+        act: { kind: 'newcard', label: 'Start a new card', text: n.chosen ?? '', decision: n.decision ?? null },
+        second: { kind: 'action', label: n.action_label || 'Make it here anyway', action: 'change-here' } }
     case 'base_update_waiting':
       // Flow brought the base in and resolved what conflicted: what it kept, then Push or Undo (design.md section 36).
       return { says: stripEnd(n.title) + '.', act: { kind: 'base', label: n.action_label || 'Review the update' } }
@@ -371,23 +487,49 @@ function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNo
 
 /**
  * The Next panel of a build change (design.md section 24): running, stopped, needs you or ready, with the sentence,
- * the notes and the buttons. `ended`: merged and cleaned up (the kept record, opened from Done · N).
+ * the notes and the buttons. `ended`: merged and cleaned up (the kept record, opened from Done · N). Open the PR now
+ * (shared/prnow.ts) joins whatever the panel says: one line of what isn't done, settled by one click while it is
+ * offered; "Opening the pull request" while it opens; and once it opened the PR, one quiet line while what was still
+ * running goes on.
  */
 export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | null = null): NextView {
+  const v = changeNextView(s, ctx, ended)
+  if (ended) return v
+  if (runs(s).some((r) => r.command === 'pr')) {
+    const waiting = prNowWaiting(s)
+    return { ...v, state: 'running', says: 'Opening the pull request. Nothing needed from you.', notes: waiting ? [{ text: waiting }] : [],
+      primary: null, secondary: null, working: null, fix: undefined }
+  }
+  if (openedEarly(s)) {
+    const line = afterPrLine(s)
+    if (!line) return v
+    if (v.state === 'running')
+      return { ...v, says: 'The pull request is open.', notes: [{ text: line }], primary: prLink(s), secondary: null, working: null }
+    return { ...v, notes: [...v.notes, { text: line }] }
+  }
+  const line = prNowLine(s)
+  return line ? { ...v, notes: [...v.notes, { text: line, act: { kind: 'action', label: PR_NOW_LABEL, action: 'pr-now' } }] } : v
+}
+
+function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): NextView {
   const stage = buildStage(s)
-  const working = toWorking(s.working)
+  // A run on a change already in Discussion is a re-check, said so from its first progress event (asRework).
+  const working = asRework(toWorking(s.working), s.reached?.stage)
   const base = { notes: [] as NextNote[], primary: null as NextAct | null, secondary: null as NextAct | null, working: null as Working | null }
   if (ended) return { ...base, state: 'ready', says: ended }
   const state = nextState(s)
   const plain = ctx.plainError ?? ((t: string) => t)
+  // The fix of a change the person decided after the build, and nothing else waiting to be made, is Flow's to make
+  // (Change what it does starts it): a quiet note with Make it now, never what the card waits on (Card.tsx blockingStop).
+  const flowMakes = (n: NeedsYou) => n.code === 'fixes_pending' && onlyChangesPending(s, n)
   // A decision not followed is said from the record (ctx.notFollowed), with its evidence and its two ways on.
-  const blocking = (s.needs_you ?? []).filter((n) => n.blocks !== false && !(n.code === 'decision_not_followed' && ctx.notFollowed?.length))
+  const blocking = (s.needs_you ?? []).filter((n) => n.blocks !== false && !flowMakes(n) && !(n.code === 'decision_not_followed' && ctx.notFollowed?.length))
 
   if (state === 'running') {
     // The walkthrough being written is no reason to wait while something else is there to do (shared/autodoc.ts), and
     // no note: Behaviour's own quiet mark says it is updating.
     if (onlyDocRuns(s)) {
-      const beside = nextView(besideDocRun(s), ctx, ended)
+      const beside = changeNextView(besideDocRun(s), ctx, ended)
       if (beside.state === 'needs_you' || beside.primary) return beside
     }
     // `flow approve` goes on into the run in the same process, so its lock still says approve: once the run's own steps
@@ -398,7 +540,10 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
     const own = what === 'test' ? autoProveSays(ctx.autoProve ?? null) : null
     if (own) return { ...base, state, working: working && working.state !== 'done' && working.state !== 'failed' ? working : null,
       says: `${own} Nothing needed from you.`, secondary: ctx.canStop ? { kind: 'stop', label: 'Stop' } : null }
-    const doing = what === 'test' && stage === 'discussion' ? 'Testing it again' : commandWords(what === 'next' ? 'run' : what)
+    // A run on a change already in Discussion is rework inside it, said as such ("Re-checking your edits"), never
+    // "Building" (shownStage).
+    const doing = what === 'test' && shownStage(s) === 'discussion' ? 'Testing it again'
+      : what === 'run' || what === 'next' ? runWords(working) : commandWords(what)
     const going = working && working.state !== 'done' && working.state !== 'failed' ? working : null
     // The step and the time left are the progress line's, under the sentence (the engine's progress.json). Without
     // one (an older engine), the sentence names the step from the stages (QA fresh P14).
@@ -413,15 +558,19 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
     // A sign-in that ended (signins.ts): Sign in again, here; Carry on runs the same step again once it holds.
     if (st?.why === 'signin_expired') {
       const carry: NextAct | null = st.action ? { kind: 'action', label: 'Carry on', action: st.action as 'run' } : null
+      // Said once: the card it stopped first carries the stop; another it stopped only waits on it, with Carry on.
+      if (st.first) return { ...base, state, says: stopOnceText(st.tool, ctx.elsewhere ?? null, st.error, st.first, 0), primary: carry, secondary: null }
       const signin: NextAct | null = !ctx.elsewhere && st.tool ? { kind: 'signin', label: 'Sign in again', tool: st.tool } : null
-      return { ...base, state, says: stopText(st.tool, ctx.elsewhere ?? null, st.error), primary: signin ?? carry, secondary: signin ? carry : null }
+      return { ...base, state, says: stopOnceText(st.tool, ctx.elsewhere ?? null, st.error, null, st.others), primary: signin ?? carry, secondary: signin ? carry : null,
+        ...fixStopped(st, carry) }
     }
     const says = st?.why === 'failed' && st.error ? `${what} stopped: ${errorLine(plain(st.error))}.` : `${what} stopped before finishing.`
     // While the plan is being changed, a stop is a line in its banner, which keeps Done changing and Cancel.
     if (s.replan?.open) return { ...base, ...changingView(s, says) }
     const retry: NextAct | null = st?.action ? { kind: 'action', label: 'Try again', action: st.action as 'run' } : null
     return { ...base, state, says, primary: retry,
-      secondary: st?.why === 'failed' ? { kind: 'tab', label: 'Ask Flow', tab: 'conversation', message: `${what} stopped: ${st.error ?? ''}. What went wrong, and what should we do?` } : null }
+      secondary: st?.why === 'failed' ? { kind: 'tab', label: 'Ask Flow', tab: 'conversation', message: `${what} stopped: ${st.error ?? ''}. What went wrong, and what should we do?` } : null,
+      ...fixStopped(st, retry) }
   }
 
   // The approved plan reopened (design.md section 25): the page's banner, on every tab, until Done changing or Cancel.
@@ -432,10 +581,16 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
   // A step stop, blocking or not, already says what the person has to try (its sentence or its own note).
   if ((s.needs_you ?? []).some((n) => n.code === 'test_needs_you')) skip.add('test_needs_you')
   // A stop that does not hold the card (no way to run it yet, a merge not checked) is a note, settled by its button.
-  const quiet = (s.needs_you ?? []).filter((n) => n.blocks === false).flatMap((n): NextNote[] => {
+  const quiet = (s.needs_you ?? []).filter((n) => n.blocks === false || flowMakes(n)).flatMap((n): NextNote[] => {
     const x = stopSays(n.code, s, ctx)
-    return x ? [{ text: stripEnd(x.says), needs: true, ...(x.act ? { act: x.act } : {}) }] : []
+    // A change after the build is settled one of two ways, both on the note (Make the code match or Undo my edit;
+    // Start a new card or Make it here anyway).
+    const second = x?.second && (n.code === 'change_of_direction' || (n.code === 'plan_changed' && n.action === 'change-match')) ? { second: x.second } : {}
+    // A change Flow makes by itself needs nothing of the person: its note only offers to make it now.
+    return x ? [{ text: stripEnd(x.says), needs: !flowMakes(n), ...(x.act ? { act: x.act } : {}), ...second }] : []
   })
+  // Only Flow's own changes wait to be made: the engine's "make the fixes" step is not the person's either.
+  const flowsOnly = (s.needs_you ?? []).some(flowMakes) && !blocking.some((n) => n.code === 'fixes_pending')
   const notes = [...quiet, ...notesOf(stage, ctx, skip)]
 
   // Comments on the person's own pull request come first in review: they are what the reviewers are waiting on.
@@ -451,8 +606,7 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
     // Flow setting up every blocked test by itself, and nothing else holding the card: it is working, not waiting.
     return { ...base, state: first?.working && more === 0 ? 'running' : state, notes: more > 0 ? [{ text: `${plural(more, 'other thing')} also need${more === 1 ? 's' : ''} you`, tab: 'decisions', needs: true }, ...notes] : notes,
       says: first?.says ?? 'Flow needs you before it can go on.', primary: first?.act ?? null, secondary: first?.second ?? null,
-      // The plan review's findings, under its sentence, where the person looks when it asks for changes.
-      ...(said?.[0] === 'plan_revise' ? { planReview: planReviewWalk(s.plan) } : {}) }
+      ...fixStop(blocking.find((n) => n.code === said?.[0]), first?.act) }
   }
   if (ctx.notFollowed?.length && stage !== 'planning') {
     const d = ctx.notFollowed
@@ -473,22 +627,33 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
       if (!plan?.exists) return { ...base, state: 'needs_you', notes, says: 'Tell Flow about the change. It asks what it needs, then writes the plan.', primary: { kind: 'tab', label: 'Open the chat', tab: 'conversation' } }
       const approve = plan.review?.verdict === 'approve' || (plan.ready && !plan.plan_review_enabled)
       if (plan.valid && approve) return { ...base, state: 'needs_you', notes, says: 'The plan is ready. Read it, then approve it to start the build.', primary: { kind: 'action', label: 'Approve plan', action: 'approve' }, secondary: { kind: 'plan', label: 'Read the plan' } }
+      // The review stands only on findings the person kept, each with its reason: that is answered (shared/planreview.ts).
+      if (plan.valid && plan.review?.verdict === 'revise' && plan.review.answered)
+        return { ...base, state: 'needs_you', notes, says: 'You kept the plan on what the plan review still raises. Read it, then approve it to start the build.',
+          primary: { kind: 'action', label: 'Approve plan', action: 'approve' }, secondary: { kind: 'plan', label: 'Read the plan' } }
       const unanswered = plan.unanswered ?? (plan.open_decisions ?? []).filter((d) => !d.answer).map((d) => d.id)
-      // The plan changed after the plan review asked for changes: going through its findings, then sending it again.
+      // The plan changed after the plan review asked for changes (in the chat, or Flow revised it and the review after
+      // did not finish): the rest answered on their rows, then sent again.
       const walk = !unanswered.length ? planReviewWalk(plan) : null
       const send: NextAct = { kind: 'action', label: 'Send plan for review', action: 'approve' }
       if (walk?.state === 'going')
-        return { ...base, state: 'needs_you', notes, planReview: walk, says: `${walk.settled} of ${plural(walk.findings.length, 'finding')} from the plan review settled. Go on in the chat.`,
-          primary: { kind: 'tab', label: 'Go on in the chat', tab: 'conversation' }, secondary: send }
-      if (walk?.state === 'settled')
-        return { ...base, state: 'needs_you', notes, planReview: walk, says: 'Every finding from the plan review is settled. Send the plan for review again.',
+        return { ...base, state: 'needs_you', notes, says: `${walk.settled} of ${plural(walk.findings.length, 'finding')} from the plan review answered.`,
+          primary: walk.needed[0] ? { kind: 'tab', label: 'Answer the rest', tab: 'decisions', focus: planFindingKey(walk.needed[0]) } : { kind: 'tab', label: 'Answer the rest', tab: 'decisions' },
+          secondary: send }
+      if (walk?.state === 'settled') {
+        const why = planReviewSection(plan)?.phase === 'revised' ? "Flow revised the plan with your answers, but the plan review didn't finish." : 'Every finding from the plan review is answered.'
+        return { ...base, state: 'needs_you', notes, says: `${why} Send the plan for review again.`,
           primary: send, secondary: { kind: 'plan', label: 'Read the plan' } }
+      }
       if (plan.valid && (plan.ready || !unanswered.length)) return { ...base, state: 'needs_you', notes, says: 'Every question is answered. The plan review checks the plan before you approve it.', primary: { kind: 'action', label: 'Send plan for review', action: 'approve' }, secondary: { kind: 'plan', label: 'Read the plan' } }
       return { ...base, state: 'needs_you', notes, says: 'Flow is writing the plan with you. Answer in the chat.', primary: { kind: 'tab', label: 'Open the chat', tab: 'conversation' } }
     }
     case 'building':
       if (action === 'merge-check') return { ...base, state: 'ready', notes, says: "A merge from the base branch isn't checked yet.", primary: { kind: 'action', label: 'Check the merge', action: 'merge-check' } }
       if (s.phase === 'approved') return { ...base, state: 'ready', notes, says: 'The plan is approved. Flow builds, reviews and tests it next.', primary: { kind: 'action', label: 'Start building', action: 'run' } }
+      // Built and tested once, then changed (edits made while discussing it): a re-check inside Discussion, not a build.
+      if (shownStage(s) === 'discussion')
+        return { ...base, state: 'ready', notes, says: 'The code changed after Flow tested it. Flow re-checks the changes before the pull request.', primary: { kind: 'action', label: 'Re-check it', action: 'run' } }
       return { ...base, state: 'ready', notes, says: "The build hasn't finished.", primary: { kind: 'action', label: 'Resume', action: 'run' } }
     case 'discussion': {
       // Where Flow proves behaviours by itself, the panel never asks the person to: each row says what Flow does.
@@ -497,7 +662,7 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
       notes.unshift(...readNote(ctx.unread, 'pr'))
       if (action === 'pr')
         return { ...base, state: 'ready', notes, says: 'Final checks passed. It is ready for its pull request.', primary: { kind: 'action', label: 'Open the pull request', action: 'pr' }, secondary: prove }
-      if (action === 'discuss')
+      if (action === 'discuss' && !flowsOnly)
         return { ...base, state: 'needs_you', notes, says: 'Fixes you decided on are waiting to be made.', primary: { kind: 'tab', label: 'Make them in the chat', tab: 'conversation' } }
       return { ...base, state: 'ready', notes, says: 'Built and tested by Flow. Try it, ask about it, then open the pull request.',
         primary: { kind: 'action', label: 'Open the pull request', action: 'finish' }, secondary: prove }
@@ -549,6 +714,8 @@ export interface ReviewNextView {
   primary: ReviewAct | null
   secondary: ReviewAct | null
   working: Working | null
+  /** Fix it with Flow, as on a change's panel. */
+  fix?: FixWithFlow<ReviewAct>
 }
 
 /**
@@ -600,10 +767,11 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
   if (state === 'stopped') {
     const st = stoppedOf(s)
     const what = commandWords(st?.command ?? 'review')
-    const says = st?.why === 'signin_expired' ? stopText(st.tool, null, st.error)
+    const says = st?.why === 'signin_expired' ? stopOnceText(st.tool, null, st.error, st.first, st.others)
       : st?.why === 'failed' && st.error ? `${what} stopped: ${errorLine(plain(st.error))}.` : `${what} stopped before finishing.`
     const again = st?.action && ['review', 'followup', 'draft', 'post'].includes(st.action) ? st.action as 'review' : 'review'
-    return { ...base, state, says, primary: { kind: 'action', label: 'Try again', action: again } }
+    const retry: ReviewAct = { kind: 'action', label: 'Try again', action: again }
+    return { ...base, state, says, primary: retry, ...fixStopped(st, retry) }
   }
   if (ctx.closed) return { ...base, state: 'ready', says: `${ctx.closed === 'merged' ? 'Merged' : 'Closed'} on GitHub. Mark it done to remove its worktree and test files; the record stays.`, primary: { kind: 'clean', label: 'Mark done' } }
 
@@ -620,7 +788,8 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
   const holding = stops.find((n) => n.blocks !== false && n.code !== 'decision_not_followed')
   if (holding) {
     const x = reviewStopSays(holding, s)
-    return { ...base, state: x?.working && stops.filter((n) => n.blocks !== false && n.code !== 'decision_not_followed').length === 1 ? 'running' : 'needs_you', notes, says: x?.says ?? 'Flow needs you before it can go on.', primary: x?.act ?? null, secondary: x?.second ?? null }
+    return { ...base, state: x?.working && stops.filter((n) => n.blocks !== false && n.code !== 'decision_not_followed').length === 1 ? 'running' : 'needs_you', notes, says: x?.says ?? 'Flow needs you before it can go on.', primary: x?.act ?? null, secondary: x?.second ?? null,
+      ...fixStop(holding, x?.act) }
   }
   const out = reviewStageView(v, primary, author, ctx.merge, ctx.findings ?? null, ctx.unread ?? 0)
   // One path through a review (2026-12-14): the findings first, as they are what you post; then what is left to
@@ -652,7 +821,7 @@ function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number], s: Task
       return { ...x, act: { kind: 'step', label: x.working ? 'See how it goes' : 'See what it needs' } }
     }
     case 'app_not_started':
-      return { says: "It didn't start for the tests, so only the code was reviewed.", act: { kind: 'action', label: 'Try again', action: 'test' } }
+      return { says: n.cause ? `It didn't start for the tests (${stripEnd(n.cause)}), so only the code was reviewed.` : "It didn't start for the tests, so only the code was reviewed.", act: { kind: 'action', label: 'Try again', action: 'test' } }
     case 'untrusted_author':
       // Someone else's PR whose author Flow does not trust: the reason, leading to Evidence, where Run their code is.
       return { says: n.title, act: { kind: 'tab', label: 'See why', tab: 'evidence' } }

@@ -1,0 +1,129 @@
+// The stage strip only moves forward (design.md section 24): the card shows the furthest stage it reached, rework is
+// said inside it, and long steps say which round they are on, with an estimate per round.
+import { describe, expect, it } from 'vitest'
+import { BUILD_STAGES, buildStage, columnOf, nextView, shownStage } from '@shared/stages'
+import { fraction, progressLine, stepList, toWorking, whenWords } from '@shared/progress'
+import { summarize } from '@shared/logic'
+import type { Phase, TaskStatus } from '@shared/types'
+
+const T0 = Date.parse('2026-12-18T10:00:00Z')
+const iso = (s: number) => new Date(T0 + s * 1000).toISOString().replace(/\.\d+Z$/, '+00:00')
+
+function card(phase: Phase, action: string, reached: string | null, extra: Partial<TaskStatus> = {}): TaskStatus {
+  return {
+    task: { name: 'ABC-123', folder: '/x', kind: 'build', title: 'Export orders', ticket: null, request: null, branch: 'ABC-123', worktree: '/x' },
+    phase, next: { action, why: '' }, needs_you: [], running: [], stages: [],
+    ...(reached ? { reached: { stage: reached, back: null } } : {}),
+    ...extra
+  } as unknown as TaskStatus
+}
+
+const order = (id: string) => BUILD_STAGES.findIndex((x) => x.id === id)
+
+describe('the stage strip only moves forward', () => {
+  it('stays where the card reached across rework the person did not choose', () => {
+    // One change's life as the engine reports it, step by step.
+    const seq: TaskStatus[] = [
+      card('planning', 'plan', 'planning'),
+      // The plan review asked for changes before approval: still Planning, its reason on the Next panel.
+      card('needs_you', 'plan', 'planning', { needs_you: [{ code: 'plan_revise', detail: '', action: 'plan' }] as TaskStatus['needs_you'] }),
+      card('building', 'run', 'building', { running: [{ lock: 'run', command: 'approve', pid: 1 }] as TaskStatus['running'] }),
+      // The simplicity check sent the build back: the engine's next step is run again.
+      card('building', 'run', 'building', { running: [{ lock: 'run', command: 'run', pid: 1 }] as TaskStatus['running'] }),
+      card('ready_to_test', 'finish', 'discussion'),
+      // Edits made while discussing it: the reviews and the test are stale, so the next step is run.
+      card('discussing', 'run', 'discussion', { running: [{ lock: 'discuss', command: 'discuss', pid: 2 }] as TaskStatus['running'] }),
+      card('building', 'run', 'discussion', { running: [{ lock: 'run', command: 'run', pid: 3 }] as TaskStatus['running'] }),
+      // A plan edit on the built change waits for approval (the plan_changed stop) without leaving Discussion.
+      card('needs_you', 'run', 'discussion'),
+      card('ready_to_test', 'finish', 'discussion'),
+      card('finished', 'done', 'in_review')
+    ]
+    const shown = seq.map((s) => shownStage(s))
+    expect(shown).toEqual(['planning', 'planning', 'building', 'building', 'discussion', 'discussion', 'discussion', 'discussion', 'discussion', 'in_review'])
+    for (let i = 1; i < shown.length; i++) expect(order(shown[i])).toBeGreaterThanOrEqual(order(shown[i - 1]))
+    // Where the work is can go back; the strip cannot.
+    expect(buildStage(seq[6])).toBe('building')
+  })
+
+  it('is the board column too, and an older engine without `reached` keeps where the work is', () => {
+    expect(columnOf({ kind: 'build', phase: 'building', next: { action: 'run', why: '' }, running: true, reached: { stage: 'discussion' } })).toBe('discussion')
+    expect(shownStage(card('building', 'run', null))).toBe('building')
+    expect(shownStage(card('ready_to_test', 'finish', 'building'))).toBe('discussion')
+  })
+
+  it('never moves back, not even when the plan of a built card is reopened', () => {
+    // The engine's phase is planning while the plan is open to change; the card stays where it reached.
+    const reopened = card('planning', 'plan', 'discussion', { replan: { open: true, at: null, why: null, changed: false } })
+    expect(shownStage(reopened)).toBe('discussion')
+    expect(columnOf({ kind: 'build', phase: 'planning', next: { action: 'plan', why: '' }, running: false, reached: { stage: 'discussion' } })).toBe('discussion')
+    // The new plan approved and built: rework inside Discussion, said as such.
+    const w = { command: 'run', phase: 'implement', step: 1, of: 5, label: 'Build it', state: 'running', pid: 1, started: iso(0), estimate_s: 1200, rework: 'plan' }
+    const building = card('building', 'run', 'discussion', { running: [{ lock: 'run', command: 'run', pid: 4 }] as TaskStatus['running'], working: w, next: { action: 'run', why: '', state: 'running' } as TaskStatus['next'] })
+    expect(shownStage(building)).toBe('discussion')
+    expect(nextView(building).says).toBe('Building what the plan change needs. Nothing needed from you.')
+  })
+
+  it('says a re-check in Discussion as rework, never Building', () => {
+    const w = { command: 'run', phase: 'reviews', step: 3, of: 5, label: 'Review it', state: 'running', pid: 1, started: iso(0), estimate_s: 600, rework: 'edits' }
+    const running = card('building', 'run', 'discussion', { running: [{ lock: 'run', command: 'run', pid: 3 }] as TaskStatus['running'], working: w, next: { action: 'run', why: '', state: 'running' } as TaskStatus['next'] })
+    expect(nextView(running).says).toBe('Re-checking your edits. Nothing needed from you.')
+    expect(progressLine(toWorking(w)!, T0 + 60_000)).toMatch(/^Re-checking your edits · 3 of 5: review it/)
+    // Not running: the panel offers the re-check, inside Discussion.
+    const waiting = card('ready_to_test', 'run', 'discussion', { next: { action: 'run', why: '', state: 'ready' } as TaskStatus['next'] })
+    const v = nextView(waiting)
+    expect(v.says).toMatch(/changed after Flow tested it/)
+    expect(v.primary).toMatchObject({ kind: 'action', action: 'run', label: 'Re-check it' })
+    // An engine that does not mark the run as rework (an older one, or a first event before it did): a run on a card
+    // that reached Discussion is still a re-check, on the panel and the board tile, never "Building".
+    const bare = { ...w, step: 1, label: 'Build it', rework: undefined }
+    const older = card('building', 'run', 'discussion', { running: [{ lock: 'run', command: 'run', pid: 3 }] as TaskStatus['running'], working: bare, next: { action: 'run', why: '', state: 'running' } as TaskStatus['next'] })
+    const view = nextView(older)
+    expect(view.says).toBe('Re-checking your edits. Nothing needed from you.')
+    expect(progressLine(view.working!, T0 + 60_000)).toMatch(/^Re-checking your edits · /)
+    expect(progressLine(summarize(older)!.working!, T0 + 60_000)).toMatch(/^Re-checking your edits · /)
+    expect(progressLine(summarize(older)!.working!, T0 + 60_000)).not.toMatch(/Building/)
+    // A first build still says Building.
+    expect(nextView(card('building', 'run', 'building', { phase: 'approved' })).primary).toMatchObject({ label: 'Start building' })
+  })
+})
+
+describe('rounds: which attempt or round a long step is on, with an estimate per round', () => {
+  const run = (round: Record<string, unknown>, extra: Record<string, unknown> = {}) => toWorking({
+    command: 'run', phase: 'simplicity', step: 2, of: 5, label: 'Check it is as simple as it can be', state: 'running', pid: 1,
+    steps: ['Build it', 'Check it is as simple as it can be', 'Review it', 'Fix what the reviews found', 'Try it end to end'],
+    started: iso(0), estimate_s: 300, later_s: 2400, round, ...extra
+  })!
+
+  it('names a build attempt and why it was sent back', () => {
+    const w = run({ kind: 'build', n: 3, of: 3, why: 'simplicity', doing: 'building', count: null, started: iso(1800), estimate_s: 600 })
+    expect(progressLine(w, T0 + 1900_000)).toBe('Building, attempt 3: the simplicity check asked for a simpler change · about 48 min left')
+    expect(progressLine(w, T0 + 1900_000, false)).toBe('Attempt 3: the simplicity check asked for a simpler change · about 48 min left')
+    const checking = run({ kind: 'build', n: 2, of: 3, why: 'simplicity', doing: 'checking', started: iso(600), estimate_s: 300 })
+    expect(progressLine(checking, T0 + 660_000)).toMatch(/^Building, attempt 2: checking it is as simple as it can be · /)
+    expect(stepList(checking, T0 + 660_000)[1]).toMatchObject({ label: 'Check it is as simple as it can be · attempt 2', state: 'current', took: 660 })
+  })
+
+  it('names a fix round and what it is doing', () => {
+    const fix = (doing: string, count: number) => run({ kind: 'fix', n: 2, of: 3, doing, count, started: iso(3000), estimate_s: 600 },
+      { phase: 'autofix', step: 4, label: 'Fix what the reviews found', later_s: 900 })
+    expect(progressLine(fix('reviewing', 3), T0 + 3060_000)).toBe('Building · Fixing what the reviews found, round 2: re-reviewing 3 fixes · about 24 min left')
+    expect(progressLine(fix('fixing', 1), T0 + 3060_000)).toMatch(/round 2: fixing 1 finding · /)
+    expect(progressLine({ ...fix('reviewing', 3), rework: 'edits' }, T0 + 3060_000)).toMatch(/^Re-checking your edits · Fixing what the reviews found, round 2/)
+  })
+
+  it('says longer than usual only against the round’s estimate, and the bar never goes back for a new round', () => {
+    // An hour into the step, but only five minutes into its second round: on time.
+    const w = run({ kind: 'fix', n: 2, of: 3, doing: 'fixing', count: 2, started: iso(3300), estimate_s: 600 }, { estimate_s: 900, step: 4, later_s: 0 })
+    expect(whenWords(w, T0 + 3600_000)).toBe('about 5 min left')
+    expect(whenWords(w, T0 + 4000_000)).toBe('longer than usual')
+    const before = fraction({ ...w, round: null }, T0 + 3600_000)
+    expect(fraction(w, T0 + 3600_000)).toBe(before)
+  })
+
+  it('reads a progress event with no round, from an older engine, as before', () => {
+    const w = toWorking({ command: 'run', phase: 'reviews', step: 3, of: 5, label: 'Review it', state: 'running', started: iso(0), estimate_s: 600 })!
+    expect(w.round).toBeNull()
+    expect(progressLine(w, T0 + 60_000)).toBe('Building · 3 of 5: review it · about 9 min left')
+  })
+})

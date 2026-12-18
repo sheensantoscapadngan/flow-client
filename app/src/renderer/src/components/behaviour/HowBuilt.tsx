@@ -10,16 +10,18 @@
 // "N of M read" and its quiet count, never part of what is read before opening the PR or posting a review.
 import { useCallback, useMemo } from 'react'
 import { behaviourModel, behaviourRef, freshness, repoRef, underneathAnswer, type BehaviourModel, type ContractCard, type Flows, type Underneath } from '../../../../shared/behaviour'
-import { builtPartsOf, builtReadItems, choiceKey, flowKey, FLOWS_INTRO_KEY, INVENTORY_KEY } from '../../../../shared/builtread'
+import { builtPartsOf, builtReadItems, choiceKey, codeKeysOf, flowKey, FLOWS_INTRO_KEY, INVENTORY_KEY } from '../../../../shared/builtread'
 import { buildChoices, deviationsOf, howItWorksPending, type BuildChoice, type Deviation, type HowItWorksPending } from '../../../../shared/built'
 import { displayText } from '../../../../shared/display'
 import { seamsOf, type Seam } from '../../../../shared/multi'
 import { followedOf, type CardRecord } from '../../../../shared/record'
 import type { TaskStatus } from '../../../../shared/types'
+import { DEVIATIONS_ASIDE } from '../../../../shared/verified'
 import { cn } from '../../ui/cn'
 import { Banner, Skeleton } from '../../ui/feedback'
 import { Button } from '../../ui/button'
 import { cardEnded } from '../Done'
+import { NotChecked } from '../NotChecked'
 import { FollowedChip, FollowedDetail } from '../record/Followed'
 import { ReadBar } from '../record/ReadMark'
 import { useFocus } from '../record/Decisions'
@@ -102,7 +104,8 @@ export function HowBuilt({ task, kind, s, session, record }: {
     ? <StaleMark s={s} written={fresh?.written ?? null} ended={ended} writing={update.writing} onUpdate={update.run} />
     : null
   // What can be marked read, in page order: only once something built is written, and never on a done card.
-  const reads = useMemo(() => (w && !ended ? builtReadItems(touches ? builtPartsOf(touches.m) : null, choices, record, flows) : []), [w, ended, touches, choices, record, flows])
+  const codeKeys = useMemo(() => codeKeysOf(s), [s])
+  const reads = useMemo(() => (w && !ended ? builtReadItems(touches ? builtPartsOf(touches.m) : null, choices, record, flows, codeKeys) : []), [w, ended, touches, choices, record, flows, codeKeys])
   const readsValue = useMemo((): BuiltReadsValue => ({ task, byKey: new Map(reads.map((i) => [i.key, i])) }), [task, reads])
   // Next unread opens What it touches first when a row in it is folded away.
   const reveal = useCallback(() => {
@@ -235,9 +238,12 @@ function NotWritten({ task, s, state }: { task: string; s: TaskStatus; state: Ho
 function FromThePlan({ deviations }: { deviations: Deviation[] }) {
   return (
     <section className="mt-5" data-testid="deviations" data-part="Built differently from the plan">
-      <h3 className="m-0 mb-2 text-[12px] font-medium text-muted">
+      <h3 className="m-0 text-[12px] font-medium text-muted">
         Built differently from the plan · {deviations.length} {deviations.length === 1 ? 'change' : 'changes'}
       </h3>
+      {/* The build's own account: nothing checks a deviation against the code (shared/verified.ts). */}
+      <NotChecked line text={DEVIATIONS_ASIDE} className="mb-2" />
+
       <div className="divide-y divide-border rounded-[10px] border border-border bg-surface">
         {deviations.map((d, i) => (
           <Askable key={i} attrs={{ 'data-testid': 'deviation' }} quote={() => ({ text: [d.summary, d.reason && `Why: ${d.reason}`].filter(Boolean).join('. '), where: 'Built differently from the plan', item: null })}

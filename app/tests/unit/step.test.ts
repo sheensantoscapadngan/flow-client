@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { blockerOf, flowCanDo, pathEnds, plainTodo, startPath, stepMessage, triedBlocker, triedForYou, yourSteps } from '@shared/step'
+import { blockerOf, flowCanDo, pathEnds, plainTodo, startPath, stepGroups, stepMessage, triedBlocker, triedForYou, yourSteps } from '@shared/step'
 import { testRows } from '@shared/tests'
 import type { AutoProve } from '@shared/autoprove'
 import { nextView, reviewNextView } from '@shared/stages'
@@ -73,6 +73,16 @@ describe('your step', () => {
     expect(step('Decide whether the chart looks right to you.')).toMatchObject({ blocker: { kind: 'judge', why: 'Only you can judge this.' }, unblock: null })
     expect(blockerOf(null)).toEqual({ kind: 'other', why: 'Flow couldn’t finish this step by itself.' })
     expect(plainTodo('Captured and aborted the POST in pass 2.')).toBeNull()
+  })
+
+  it('asks once per blocker: the steps the engine folds by what blocks them are one group, in the order of their first', () => {
+    const login = (id: string, name: string): Scenario => ({ ...T1, id, name, note: 'Flow has no login for the Acme sandbox, which only you have. Sign in at /billing and check the invoice total.', checks: [] })
+    const steps = yourSteps(test([login('T1', 'Invoice total'), { ...T1, id: 'T2', name: 'Reset', checks: [] }, login('T3', 'Refund total')]), null)
+    const groups = stepGroups(steps, [{ key: 'login:acme', kind: 'login', service: 'Acme', scenarios: ['T1', 'T3'] }, { key: null, kind: 'other', service: null, scenarios: ['T2'] }])
+    expect(groups.map((g) => g.map((x) => x.id))).toEqual([['T1', 'T3'], ['T2']])
+    // An engine that sends no groups, or a step none names: each a group of its own.
+    expect(stepGroups(steps, undefined).map((g) => g.map((x) => x.id))).toEqual([['T1'], ['T2'], ['T3']])
+    expect(stepGroups(steps, [{ key: 'login:acme', kind: 'login', service: 'Acme', scenarios: ['T3', 'T9'] }]).map((g) => g.map((x) => x.id))).toEqual([['T1'], ['T2'], ['T3']])
   })
 
   it('lists only the stop\'s scenarios, or every one waiting when the stop names none', () => {

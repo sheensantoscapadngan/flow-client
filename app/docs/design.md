@@ -72,8 +72,19 @@ A read-only snapshot computed by flow (never starts an agent), one JSON object:
   `answer_decisions`, `discuss`, `revise_plan`, `test_handoff`, ...).
 - `plan`: title, open decisions `{id, question, recommended, options, answer}` (`options`: the answers to choose
   between, empty for a plan written without them), scenarios, the plan review
-  `{verdict, last_verdict, round, current, findings[]}`, and responses `{id, outcome: changed|kept, text, round?}`
-  (`round`: the review round the answer is to, which the card counts settled findings by, section 24).
+  `{verdict, last_verdict, round, current, findings[], answers, kept, needed, due, revise, answered, agreed, synced,
+  live}`, and responses `{id, outcome: changed|kept|synced, text, round?}` (`round`: the review round the answer is to, which the card
+  counts settled findings by, section 24). `answers`: the person's answers on the Plan review rows this round,
+  `{<PLAN-n>: {answer: change|keep, text, at}}`; `kept`: open findings an earlier round's Keep the plan answers;
+  `needed`: the serious ones with no answer; `due`: every serious one answered and the plan not revised for them yet;
+  `revise`: `flow revise-plan` for this round `{round, status: running|done|failed|stopped, error?, review_error?}`;
+  `answered`: the review of the current plan stands only on findings the person kept (it can be approved);
+  `agreed`: a finding thread's "Say how:" line, by id (bin/flow `plan_review_answers`); `synced`: open findings the
+  change had already settled `{id, title, severity, source, ref, quote, by, applied, error}`, never asked (section
+  24); `live`: the review is of the plan as it stands for approving; `folded` `{PLAN-n: the finding it repeats}` and
+  `asks` `{PLAN-n: Qn}`, never rows; `earlier` `{PLAN-n: {id, round, answer, outcome, text, title, tier, why,
+  unchanged}}`, an earlier round's answer offered; `kept_text` a kept-before finding's reason; `changed` the rounds
+  whose answers are asked again because the plan text they rested on changed ("Answered once").
 - `run`: deviations, gate verdict and retries, the loop's history and ledger, rework alarm.
 - `findings`: `open_findings()` with key, severity, kind, likelihood, impact, title, problem, fix,
   trigger, file, line, source review; plus `blocking` keys.
@@ -153,6 +164,12 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   While the fix waits, the open finding shows it under **How you want it fixed** (status `findings.open[].fix_how`,
   below); once made, the decided row on Decisions says it as its title, with what changed under it. Make the fixes
   (every fix decided) takes no line: each fix keeps its own.
+- **Findings in every stage (2026-12-18).** Once a change's build has started (bin/flow `built_once`: its plan is
+  approved, open to change, or was approved and the build started on it), its open findings are in the status and on
+  its Decisions tab whatever its stage, Planning included: a plan that needs approving again never hides them, and
+  each is decided there as anywhere (`flow decide` never asks the stage). The serious ones' stop says so in
+  Planning too, and its **Decide** opens Decisions at the first one still to decide (`focus`, the row's
+  `data-entity`), below the open questions and the walkthrough's choices.
 - **Deciding never blocks (2026-12-18).** Every button on a finding only records the choice (`flow decide`), Fix it
   as much as Drop, Note and Later: the row then says **Fix pending**, and the person goes down the list. The fixes
   start by themselves once every finding that needs the person (the high-severity ones the stop lists,
@@ -388,7 +405,8 @@ is made until the person starts work on one.
 - **The preview.** A tile opens a light preview in the card frame, read from GitHub only. Nothing is read with AI
   until the person asks, so no tokens are spent on a PR they may not take on: the
   preview opens on one quiet **Read what it changes** button. Clicked, it becomes **What it
-  changes**, marked "From the diff, before the review" so it is not taken for the walkthrough: two to four plain
+  changes**, marked "From the diff, before the review. Not checked against the code" so it is not taken for the
+  walkthrough or for anything checked (section 19, "Verified, on every item"): two to four plain
   sentences on what the PR changes in behaviour, then what it changes underneath (Database, API, Config and env,
   Permissions, Dependencies), each one "None" when untouched. One read before shows at once. Then the description, the areas of code it touches
   (files grouped two folders deep, most changed first) with the files behind "Files (n)", the checks, the reviewers
@@ -986,10 +1004,76 @@ sign-in step is done only when doctor agrees with the CLI; when it doesn't, the 
   generic failure: "Claude's sign-in expired. Sign in again, then Flow carries on." **Sign in again** starts the
   sign-in under the panel and, once it is done, runs the stopped step again; **Carry on** does that alone (signed in
   elsewhere). The stop ends when the command starts again. The terminal says the same and the exit event carries
-  `signin_expired`. Not yet: a review card's own commands and the chat turns are not caught this way (the banner
+  `signin_expired`. **Said once** (2026-12-18): one sign-in that ended stops every card that ran on it, so the stop
+  shows on the card it stopped first, with how many more it stopped ("… 2 more changes stopped on it too.",
+  `stopped.others`); each other card only says "Stopped on the same Claude sign-in as “<title>”. Sign in again there
+  or from the banner, then carry on." with **Carry on** (`stopped.first`; bin/flow `signin_peers` reads the other
+  cards' `signin_stop`, same tool, first stopped first). The boards' banner stays the one app-wide notice. Not yet: a review card's own commands and the chat turns are not caught this way (the banner
   still shows the sign-in).
 
 Shots: `test-results/shots/signins/`.
+
+### Fix it with Flow: a card that stopped on Flow's own running (2026-12-18)
+
+Flow heals itself. When a card stops because of how Flow runs rather than a decision about the change, the person
+gets no dead end, no "read why with `flow stack logs`" and no terminal command: **Fix it with Flow**, one click, and
+Flow's repair agent looks and fixes what it can. It is Repair with Claude (section 22) about one card's stop.
+
+- **Where.** A secondary button beside the stop's own ones (Try again, Show details, Ask Flow, Carry on), on the
+  stops whose cause is Flow's own running (shared/stages.ts `FixWithFlow`, `nextView` and `reviewNextView`'s `fix`):
+  the app that didn't start for the tests (`app_not_started`, its wording M's), reviews that didn't finish
+  (`review_failed`), and a command that stopped on an error or because a sign-in ended (`next.stopped.why` `failed`,
+  `signin_expired`). Never on one the person decides (questions, findings, the plan, conflicts, Your step, final
+  checks that found problems, a case they added), never on a command that was only interrupted, never while Flow
+  works, and only for the stop the panel's sentence is about. No way to run it yet keeps its own Set up how it runs
+  (that is the stack-init agent already). A review whose app didn't start keeps its code-only results as a note, so
+  nothing to fix there.
+- **The conversation** opens over the card in the same Ask overlay as Repair (components/Repair.tsx
+  `FixWithFlowButton`, in a panel host around the Next panel, `FixHost`), anchored to the button, titled with what it
+  fixes ("Fixing: the app didn't start", "Fixing: the security review didn't finish", "Fixing: final checks stopped",
+  "Fixing: Claude's sign-in expired") over the stop's sentence quoted. It starts at once with "Find out why this
+  stopped, and fix what you can.": the click is the request. The person can type, attach and stop as in any chat.
+- **Engine: `flow fix --task <card> --turn|--done|--undo [--stop <code>]`** (bin/flow `CardRepair`), run in the
+  card's worktree on the card's machine, behind `GET /api/tasks/<id>/sessions/repair` and `POST .../turn`, `/stop`,
+  `/done`, `/undo` (a turn may name `stop`; without one it is the card's first failure stop). The conversation lives
+  in the card's `repair/` folder, outside the card's locks, so the card stays at its stop while it runs. The first
+  turn backs the private folder up (`.fix-backups/<stamp>-fix`, as Repair does) and opens from the card, not doctor:
+  the stop's code and words (its cause and detail), the command that stopped and its error, what Try again reruns,
+  the last lines of the logs that matter (the slot's own log and `flow stack logs` for an app that didn't start, each
+  failed review's log, the stopped command's log otherwise), the card's worktree and branch, its slot, the stack
+  profile, and this machine. Reading it (`GET`) starts nothing.
+- **What the agent may do** (skills/flow-repair, "A card's stop"): read logs and Flow's state; edit the private folder
+  (stack profile, repo settings, settings, notes); run Flow's own stack commands from the card's worktree (`logs`,
+  `ps`, `health`, `restart`, `up --build --keep-data`); install or rebuild what the stack needs. It never edits the
+  person's code or branch, never pushes, never signs in for anyone (it names Sign in on the Machines page). Anything
+  that loses data (`flow stack reset`, `up` without `--keep-data`, `down`, a volume or a slot's data) it proposes in a
+  sentence and runs only once the person says yes in the conversation. The engine holds what it can: the agent runs in
+  the private folder with the guard's writable folders the private folder and its own (`FLOW_WORKTREE`,
+  `FLOW_TASK_DIR`, no linked worktrees), so an edit to the card's code is refused; `FLOW_REPAIR_SLOT` names the card's
+  worktrees, where the guard lets `flow stack reset`/`down` run (the skill's yes first) and refuses `flow stack up`
+  without `--keep-data`; push, purge, baseline and sign-ins stay refused as for every agent.
+- **Try again.** When the agent believes it is fixed it writes `{"summary": ...}` to `repair/fixed.json`; the turn
+  then says so (`fixed`), and the conversation's line reads "Fixed, Flow says. Try again runs the step that stopped."
+  with **Try again**, which closes the overlay and runs the stop's own retry (`fix.retry`: `flow test`, `flow run`,
+  `flow review`, Carry on). **Done**, or closing the overlay, ends the conversation ("Ended. The card stays where it
+  stopped.") and leaves the stop as it was; a turn after that is a new conversation with a new backup. **Undo** puts
+  the private folder back from this conversation's backup only (`flow fix --task <card> --undo --if-latest <backup>`).
+- **One at a time with the card's own commands.** The conversation runs outside the card's locks, so the two wait for
+  each other: a turn is refused in a line while a command holds the card ("Flow is running `flow test` on this card;
+  Fix it with Flow can go on once it ends.", the repair route and `flow fix --task --turn`), and a command taking the
+  card, Try again included, waits while a turn holds `repair/.lock-repair` (bin/flow `wait_for_repair`, once said;
+  never the commands that turn runs itself). The slot itself takes one starting or changing command at a time
+  (lib/flowstack.py `slot_lock`, a per-slot flock around `up` and its rebuild, `restart` and `reset`): a second one
+  waits, saying so, and finds the slot as the first left it.
+- The conversation pieces take what they are about as props (`RepairEnd`'s `card`), so a later general "?" help chat
+  can open the same assistant; not built.
+
+Demo: `FLOW_APP_DEMO_NOT_STARTED=<card>` (src/main/fixtures-repair.ts): web can't find a package even after a rebuild;
+the stand-in finds the stack profile building web from a Dockerfile that installs nothing, points it at the one that
+does, rebuilds with the data kept and says it is fixed; Try again runs the tests and the stop goes. Tests:
+`app/tests/unit/fixwithflow.test.ts`, `machines.test.ts`, tests/run.py `card_repair_test`,
+`app/tests/e2e/fix-with-flow.spec.mts`. Shots: `docs/ux/fix-with-flow-{stop,fixed}-{light,dark}.png`,
+`fix-with-flow-narrow-light.png`.
 
 ## 14. New card, integrated
 
@@ -1224,8 +1308,12 @@ asked: "click through checkout and tell me what breaks", and the person watches 
 - *Which browser.* The agent browser Flow already shows live in the pane (the service's headless Chrome, section 4),
   through the Playwright MCP (`config.playwright_mcp`, pinned) on its debugging port (`--cdp-endpoint`), the one the
   tests use. Never Electron's own debugging port, and never the person's Chrome: the pane, its sign-ins and the
-  person's own accounts stay out of reach. The service starts the agent browser for the turn when the app runs and
-  its code may run (`chat_browser_up`). With the browser set to Claude in Chrome (`browser_mode() ==
+  person's own accounts stay out of reach. For a turn that gets the browser (below), the service opens the agent
+  browser when the app runs and its code may run (`chat_browser_up`), in the background, so the turn never waits
+  for Chrome: it leaves `starting` beside the browser's state while it opens it, and the engine waits for the
+  debugging port at most 5 seconds, only on such a turn (bin/flow `service_browser`, lib/flowchatbrowser.py). A
+  turn that goes without opens nothing; the pane still opens the browser itself when the person opens it. With the
+  browser set to Claude in Chrome (`browser_mode() ==
   "chrome-extension"`, a terminal's choice) there is no shared agent browser, so the chat gets an isolated headless
   one that nobody watches.
 - *Where it starts.* A turn sends the page the pane shows (`at` in the turn's body, the app's or a stack page's
@@ -1242,14 +1330,34 @@ asked: "click through checkout and tell me what breaks", and the person watches 
   running apps and web apps of a card across repositories, and the stack's pages; never its mocks), joined with `;`.
   In the pinned 0.0.86 it routes every request of the browser's contexts, subresources included, and blocks the
   rest. It is not a security boundary (redirects are not checked), and an app that needs an outside page (a CDN, an
-  identity provider outside the stack) cannot load it in this chat. Claude goes without `browser_run_code_unsafe`
-  (`CHAT_BROWSER_OFF`); Codex and Gemini cannot be denied one MCP tool, so they keep it.
+  identity provider outside the stack) cannot load it in this chat. Every tool goes without `browser_run_code_unsafe`
+  (`CHAT_BROWSER_OFF`), which runs code past `--allowed-origins`: the pinned 0.0.86 has no switch for one of its core
+  tools, so Claude gets it in `--disallowedTools`, Codex in the server's `disabled_tools`, and Gemini in its
+  `excludeTools` (bin/flow `mcp_servers`, lib/flowrunners.py).
 - *Signing in.* With test accounts only, named to the agent in this order: the logins saved for the change, the
   `logins` of its test report, then the stack's login file or accounts (`chat_login_lines`). Never a password in the
   prompt, and never the person's own accounts.
 - *Told when it changes.* What the chat may do in the app is told on its first turn and again only when that changed
   (the app stopped or started, the code became runnable); when only the pane's page changed, one line says where it
   is now. Kept with the chat (`browser` on a chat's record and on the main chat's state).
+- *Only when the turn needs it.* Starting the browser's MCP server costs every turn time, so a turn gets it only when
+  it needs it, on every tool alike (Claude's `--mcp-config`, Codex's `-c mcp_servers.*`, Gemini's settings file;
+  lib/flowchatbrowser.py `wanted`, which the service asks too before it opens Chrome): the message asks to try,
+  check, click, open or look at something in the app (the
+  browser, the app or the page named, "try it", a click, a screenshot, an address; or a verb of doing or looking
+  next to a thing only the app has, such as a page, button, form or setting), or the conversation's last turn drove
+  the browser or asked for it, or it drove it within the last 15 minutes (`browser-use.json` in the task folder, by
+  session, written after each turn from the tool calls in its stream). Any other turn starts without it, without even
+  reading the app's state, and is told once: when the person asks for something in the app, say in a line what it
+  is about to do and end the reply with the line "I need the browser for that." (`BROWSER_ASK`). The person never
+  has to ask again: Flow reads that line when the agent finishes, says `browser_continue` in the stream, and runs
+  one more turn of the same session with the browser ("You have the browser now; carry on with what they asked.",
+  bin/flow `run_turn` `browser_later`, `browser_follow`), opening Flow's browser itself when it isn't open, on
+  Claude, Codex and Gemini alike. It is one turn: no `turn_start` of its own, one `turn_end`, never carried on
+  twice. The app reads it as one answer (`shared/chat.ts`, `browser_continue`): the ask line is dropped, the turn
+  runs on, and its time is both parts'. When the browser can't be had after all (the app stopped, the code may not
+  run), the carried-on turn is told why and says so instead. The heuristic only decides how fast a turn starts: a
+  miss costs a second start of the agent, not a message.
 - *No app running.* The chat has no browser and is told to say the app is not running and to offer **Try it** at the
   top of the card.
 - *Code that may not run.* A review of a PR whose author Flow does not trust gets no browser until Run their code
@@ -1522,10 +1630,61 @@ Whatever needs deciding belongs in Decisions (2026-12-13).
     **Drop it**.
 
   Either answer records the decision (question `Risk: …` or `Raise: …`): the choice then says what was recorded, and
-  on the next visit it is with the decided ones. The first answer also opens its conversation, the discussion on a
-  build or the drafted comment on a review. Nothing goes to GitHub from here. Every choice also has **Ask about
+  on the next visit it is with the decided ones. Raise it and Comment on it also open their conversation, the
+  discussion on a build or the drafted comment on a review. Nothing goes to GitHub from here.
+
+  **What each answer does, said on it (2026-12-18).** Each button's hint says what it does (shared/choicewords.ts
+  `choiceHint`), and once recorded the row says it and what follows (`choiceDoneLine`), in place, in every stage:
+  - **Fix it first** (a risk, on a build) is a fix to make, not a note. The engine writes it into the discussion's
+    notes as a pending `change` point that names the risk (`risk`, the answer's `subject` or question; `record`, the
+    decision's id; its note says what happens if it goes wrong, from the answer's quote), and the discussion makes it
+    with the findings' fixes (bin/flow `sync_risk_fixes`, `pending_changes_line`). The card's stop then says a fix is
+    not made yet, with **Make the fixes**. `POST /api/decisions` answers the decision with `fix: "pending"`, or
+    `"waiting"` while another process holds the discussion: the answer is recorded at once and its point written once
+    that work ends (`apply_queued_decisions`). The row says "Recorded: Fix it first. Flow makes this fix with the
+    other fixes you chose, or now with Make the fixes." It opens no thread: **Ask about this** is there for that.
+    Answered again with Accept it before the fix is made, the point is taken out; Fix it first twice is one fix. The
+    risk's point is not listed again among the decisions (the record's `Risk: …` decision is the one).
+  - **Accept it** records only: "Recorded: Accept it. Nothing in the code changes."
+  - An engine that cannot record the answer (no `/api/decisions`, `recorded: false`) is said in the row, and the
+    buttons stay: the answer is never shown as recorded, nor sent to the chat in its place.
+
+  The just-answered rows stay on the page until it is left, also when no other choice is left, so a click always
+  shows that it took; the answer itself lists under About the work. Every choice also has **Ask about
   this**, in view, which opens a thread with Flow about it in line under the choice, before or after choosing; the decided rows' Ask is in view too, not only on hover. The
-  risks with nothing to decide are one quiet line, "Risks checked", with the list a click away.
+  risks with nothing to decide are one quiet line, "Risks checked", with the list a click away; that list never
+  shows again a risk the choices above it still ask (`riskChoiceId`), only the ones answered or with nothing to decide.
+
+  **Earlier answers to the walkthrough's choices** (2026-12-18). A later pass (a review round, a test pass, a fix)
+  rewrites the walkthrough and may reword and reorder its risks; an answer the person gave stays theirs. Each risk to
+  decide has a key in the Risks part's JSON block (`{"part": "risk", "decide": [{id: "RK2", risk, level, what,
+  since}]}`, skills/walkthrough-doc Platform risk): the writer of a rewrite is given the risks the page asked before,
+  each with its key, and keeps the key of a risk that is still the same risk however it is worded (bin/flow
+  `earlier_risks`); a new risk takes the next unused number. `since`, when the page first asked the risk, is carried
+  from the page written before for a key it keeps, else stamped when the page is built (`risk_since`). A risk's card is
+  `risk:RK2`, and its answer is recorded with that key as the decision's `subject` (lib/flowrecord.py add_decision
+  takes `risk:<key>` or a point worth raising's `raise:<key>` only); a later answer under the same subject replaces it, newest wins. Which earlier answer is
+  about which card is the engine's, as for every kind ("Answered once", section 19): the record's `choices` carries
+  each card's standing, and `matchChoices` reads it.
+  1. **By key** (tier a): the answer recorded under the card's subject, counted as answered with no click while the
+     wordings still share a fifth of their meaning words; the writer was handed the earlier table and said it is the
+     same risk, and the floor catches a key given to a different risk by mistake, which then asks as below.
+  2. **By words** (tier b): the answer whose question has the same words: an answer from before keys, and a point
+     worth raising, which has no key.
+  3. **In other words** (tier c): the card shows "You answered this before as: Accept it" and "It read then: …",
+     with **Keep "Accept it"** and the other answer. Keeping records the same answer for the card as it reads now and
+     replaces the earlier one (`supersedes`), and opens no conversation. Until then the card counts as open, for the
+     tab's count and Approve's.
+
+  An answer goes to one card only. A card none of them matches is **New** (a badge beside its ask) when the page first
+  asked it after the person first answered the page's choices, else simply open: it was there when they went through
+  them, or when it was first asked is not known (a point worth raising, a page from before keys). Answers nothing on the page matches any more are one line above "Risks checked", "2 earlier answers no
+  longer match a risk on the page", which opens to each, its words then and what was chosen: never dropped without a
+  word. A new answer on a card that was answered before in other words, and goes against that answer, says so under
+  it: "This changes your earlier answer, Accept it." It replaces the earlier answer, so the two never stand as a
+  conflict; the conflict banner (section 19) is for decisions that disagree across questions, and this line is the
+  same thing said where the person just clicked. A review's Findings tab reads the risks and points it restates the
+  same way (`answerOf` in record/Findings.tsx).
 - **Evidence** answers one question: is each behaviour proven, and how? There are no separate "across the change"
   and "about the whole change" groups. By behaviour is **one list**: first the code checks in one
   line, "Code checks · lint, format and type check, all passed" (a failure in plain words, opened at first), which opens
@@ -1571,7 +1730,12 @@ members-csv).
    "Proven · test, code check", and no "Seen in N screens…" line. A line wraps to two lines before it is cut, and
    shows in full when open; beside it, the chips go under the words, lined up with them, when the card's column is
    narrow (the browser pane beside it, section 16), with Ask and Raise on that line too. A row that isn't
-   proven says why (`why_not`) in one muted line. Past seven rows, the first six show, then "+N more". The
+   proven says why (`why_not`) in one muted line. What ran on code that changed since is one sentence there, however
+   many pieces it is: the one piece by name ("The test ‘Too-long name’ ran on older code."), else how many ("6
+   checks ran on older code."), each piece counted once (lib/flowrecord.py `older_code`; the app says an older
+   engine's sentence-per-piece the same way, record.ts `olderCode`). While a test run goes on that tests the row
+   again, "Retesting now." follows it (autoprove.ts `rowTesting`). Which pieces they are is the row's evidence
+   chips, once it is open, each named once. Past seven rows, the first six show, then "+N more". The
    things around the change are one quiet line at the end ("+ 5 things around it, unchanged"), which opens them in
    place: the record's `context` rows, a rule the change keeps and a case for existing users that stays the same
    when either stands alone (record.ts `isAround`, lib/flowrecord.py marks them `context` too), and what the
@@ -1790,7 +1954,17 @@ screen. Where it conflicts with an earlier section, it wins.
 - **Conflicts are flagged automatically.** This is no longer deferred. Each new decision is checked against
   the card's current decisions, the plan, and the repo's record. It runs as a cheap agent pass with a
   structured verdict. A conflict is a needs-you item: "Conflicts with 'invites never expire' (decided
-  3 Dec, card 'Org invites')".
+  3 Dec, card 'Org invites')". A deviation is named by what it did, never by its answer "deviated".
+  - **A newer decision settles a conflict it answers.** Newest wins beyond one subject: a decision takes the place of
+    an earlier one of the card when the person records it on the same question in the same words (a risk answered
+    again; tier b of "Answered once", below), or when its own conflict check (the same cheap pass, given the card's standing conflicts as
+    `card_conflicts`) says it answers that one again (`replaces`). The earlier one is superseded, so the conflict it
+    stood in no longer stands: the stop and the amber line go. The newer decision says so in one quiet line, "Settles
+    a conflict: it replaces ‘Yes, an error’, which went against ‘Kept an empty export as a file’.", and what it
+    replaced folds under it as any earlier answer does (lib/flowrecord.py `answered_again`, `settled_conflicts`;
+    record.ts `settledLine`). Nothing is asked of a model on a status read: the check runs once, when the decision
+    is made, and its verdict is kept with it. A conflict nothing answered stays, with **Settle it**.
+    `docs/ux/decision-settled-*.png`.
 - **Per repo: the Record.** A top-level page beside Build and Review.
   - It searches every behaviour, decision and piece of evidence across all cards in a repo, finished ones
     included. Questions like "why do invites expire after 7 days?" land on the decision, its why, its card,
@@ -1917,7 +2091,10 @@ minimised and opened again.
   and keeps the candidates the confirmation threw out as `screened`; the fold counts and lists each finding once, by
   its `key` (bin/flow `finding_key`, the same across rounds), with what happened to it last, and leaves out screened
   entries. Under the rows, quietly, "4 more were raised and set aside: they did not hold up against the code" for
-  the ones only ever screened.
+  the ones only ever screened. A finding a later round words anew gets a new key; the engine folds it with the one it
+  repeats (bin/flow `ledger_same`, flowcarry `fold("finding")`, "Answered once": the same review and file, lines
+  close, words alike, the code there unchanged) and marks it `same: <that key>`, so shared/ledger.ts counts and
+  lists the two once, with what happened last.
 - **Only checked findings, ever (2026-12-18).** A review's raw candidates (a dozen reviews, several naming the same
   problem, some wrong) are never listed or counted, on either card, until confirm-findings has checked them against
   the code and folded the repeats. The engine marks one nothing checked yet `confirmation_verdict: "unconfirmed"`:
@@ -1926,13 +2103,110 @@ minimised and opened again.
   `findings.blocking` (so no "serious findings need your decision" stop for them) and a review's `triage.groups`
   and `triage.undecided` (its rows, its "to go" and the Next panel's "new findings"). The status starts no
   confirmation; the run does. On a build, shared/rungate.ts `buildFindings` lists only the checked ones (a merge
-  check's findings, which no confirmation covers, count as checked) and puts one muted line in place of the rest:
+  check's finding its confirmation did not get to is listed, marked not checked: see "Verified", below) and puts one
+  muted line in place of the rest:
   "Reviewing. Findings show here once Flow has checked them against the code." while the build's run is in its
   reviews or has candidates to check, else "Some of what the reviews found isn't checked against the code yet. It
   shows here once Flow checks it." The tab waits whole (RunGate) only while there is nothing checked to show. A run
   is the build's whether `flow run`, `flow next` or `flow approve` started it (the lock names the command the person
   ran; before 2026-12-18 only `run` held the tab, so a build started from Next listed raw candidates). Changing the
   plan's starting points (shared/replan.ts) skip them too.
+- **Verified, on every item (2026-12-18).** Nothing a model wrote about the code or the change reaches the person as
+  if it were checked. The engine sets one `verified` on every item it shows that claims something about the code:
+  `confirmed` (confirm-findings held it up against the code: `confirmation_verdict: "valid"`), `observed` (a test run
+  saw it: a failing test), or `unchecked` (anything else: a candidate not checked yet, one the check left `unsure`, a
+  merge check's finding no confirmation covers, a plan review's finding the check did not cover, a deviation, a seam
+  between repositories, a PR's glance); a plan review's finding about the plan's own text is `plan`, with nothing to
+  check. bin/flow `verified_of` sets it on findings (`compact_finding`, so both cards have it), `holds_pr` says
+  which can hold anything up: only `confirmed` and `observed`. So `findings.blocking`, the status's serious count,
+  `blocking_findings` (finish and PR) and the chat's "N high, which hold up the pull request" all need a verdict, not
+  just the absence of "unsure". The app renders `unchecked` one way everywhere (components/NotChecked.tsx,
+  shared/verified.ts): a quiet muted **Not checked against the code** (for an `unsure` finding, **Not confirmed in the
+  code**), beside a finding's title, at the top of an opened plan review row, beside the seams' count, and as the
+  label of the deviations and the glance. Where it is:
+  - **Merge check findings.** `flow merge-check` (and Update's merges, run_merge_checks) runs confirm-findings over
+    what the merge checks raised, in one pass for all of them, right after the checks: never in a status read
+    (bin/flow `confirm_merge_findings`, the skill's "Merge check findings"). Each merge's checks are kept beside its
+    report (`merge-check/<merge>/confirmation-<hash of the merge and its findings>.md`), so the same findings are
+    never asked twice; a merge check whose confirmation failed is confirmed by the next `flow merge-check`. The key
+    names no merge: `merge:MRG@<hash of review-merge, file and the check's title>` (bin/flow `merge_key`), and the
+    review is `review-merge`, so the same finding raised by two merges is one row (the newest merge's), a decision on
+    it stands for the next merge's, and lib/flowcarry.py takes it as a finding's plain key (an earlier Flow's
+    `merge:MRG-1@…` too, its review read without the merge), so a reworded one is known again as any finding is. One
+    the confirmation disproved is left out (by the newest merge that raised it); one whose code is gone is left out
+    too: each merge check keeps the code each finding pointed at (`marks.json`), and once its line is nowhere in the
+    file, or the file is gone, the finding goes. A confirmed one has the confirmation's plain title and words; one
+    nothing confirmed shows, marked, and holds up nothing.
+  - **Failing tests.** A failing test is `observed` (its `confirmation_verdict` is `observed`, never a hard-coded
+    `valid`) and still holds the PR. Its explanation (lib/flowexplain.py, the cheap explain-failure pass) is the
+    model's reading of why, so the finding says `explained` and the opened row says "The test saw this fail. Why it
+    fails, and the fix, are Flow's reading of it, not checked against the code." It is marked rather than confirmed
+    by cost: a second confirmation of each explanation would cost a review's pass after every test pass, for words
+    the observed failure already holds up.
+  - **Plan review findings** are checked in the plan review's own run (bin/flow `run_plan_review`, never a status
+    read): one batched confirm-findings pass (`confirm_plan_findings`, the skill's "Plan review findings") over the
+    open serious findings that claim something about the code, asking whether the code really is as the finding says
+    and whether the plan as written runs into it. Its checks are kept beside the rounds
+    (`plan-review/confirmation-<hash of the plan and the findings>.md`), so the same review is never asked twice. A
+    finding only about the plan's own text (review-plan marks it `"about": "plan"`: a missing criterion, an unclear
+    step) needs no check: it is `verified: "plan"` and shows no mark. One the check rules out is dropped (from the
+    rows, the verdict and `needed`); one it leaves `unsure` is shown **Not confirmed in the code** and asks nothing
+    (`counts: false`); only a confirmed one, or one about the plan's text, makes the verdict `revise` and is in
+    `needed`, so only those hold up approving. A pass that fails leaves them `unchecked` (2026-12-18: before, they
+    counted as the review gave them): **Not checked against the code**, and on the row **To look at** rather than
+    Needs you, out of `needed`, the plan_revise stop and the approve gate (bin/flow `plan_finding_asks`, app
+    shared/planreview.ts `toLookAt`); a low finding is never checked and carries the mark.
+  - **Base update.** The panel's "The merge check found N things" counts its merges' findings as they stand now
+    (bin/flow `base_view`, through `merge_findings`): one the confirmation disproved, or whose code is gone, no longer
+    counts, whatever the merge counted when it was checked.
+  - **Deviations** (How it's built › Built differently from the plan): "As the build reported it, not checked against
+    the code" under the heading.
+  - **Seams between repositories**: lib/flowmulti.py `checked_seams` reads each disagreement through its XR finding
+    as the status says it stands (`seam_findings`: bin/flow `seam_findings_view`, `{checked, findings: {XR id:
+    {verified, decided}}}`): one the check disproved or set aside is left out once the check covered the review; one
+    the person decided says so ("You dropped it.") and is not counted among those that disagree; the rest carry
+    `verified`, and every agreement is the review's own word. The list says **Not checked against the code** once,
+    beside its count, when any seam is unchecked.
+  - **The inbox glance**: "From the diff, before the review. Not checked against the code", and its file says
+    `verified: unchecked`.
+- **Decided once (2026-12-18).** A finding's key is its review's ID and a hash of its review, file and title
+  (bin/flow `finding_key`), so a review that runs again and words the same problem differently gives it a new key.
+  A decision is not lost to that. Each decision on a finding (`flow decide`, the app's buttons, a decision saved
+  while Flow was busy) keeps what the finding was in its discussion point (`seen`: review, ID, file, line, the
+  review's title and problem, and the code it saw, the line and three either side, lib/flowcarry.py `mark`). When a
+  finding has no decision under its own key, the status matches it to a decided finding no current one has the key
+  of, by the one model of "Answered once" (below; bin/flow `with_earlier`, lib/flowcarry.py `match_findings`): the
+  same review, the same file, lines within 40 of each other (the code the decision saw found again where it moved
+  counts), and words alike (more needed further apart). A decision an earlier Flow recorded, with no `seen`, is
+  matched by what the review-fix loop's ledger kept of its finding, else by the point's own file, line and words, and
+  stands while the file is unchanged since it was made. Carried (tier b: words alike, and the code the decision saw
+  still there as it was where the new finding points), the finding is settled: it leaves `findings.open` (so no Needs
+  you, no count, no stop, and the main chat's count, decidable_findings, leaves it out too) and is listed in
+  `findings.carried`, which the Reviews section shows under a closed fold, **Found again, decided before · 2**, each
+  row "Decided before: Drop". Matched at tier c (the code there changed, or it reads too differently to carry
+  silently), it is open, with `earlier` (the decision, its words, `tier`, `why`, `read`): its row says **Decided
+  before**, and opened, "You answered this before as: Drop, <its words>." then "The code it points at changed since,
+  so Flow asks again." (or, reworded, "It read then: …"), with **Keep that decision**, which records the same choice
+  and words. A decision on such a finding takes the earlier
+  one's place (the same point, `before` naming the old key), so the record holds it once; a fix already made there
+  stays beside it. A decision queued while Flow was busy whose finding a check reworded meanwhile is written under its
+  old key with what the finding was, and so lands on the new one too.
+- **Early findings (2026-12-18).** While the build's run is still in its reviews or its review-fix rounds (bin/flow
+  `findings_early`: the run's lock, and its progress in implement, simplicity, reviews or autofix, else one of those
+  stages running), the checked findings show and can be decided, but they are early: the status says
+  `findings.early` and leaves `findings.blocking` empty, so no row says Needs you, the Decisions tab counts none, and
+  no stop asks for them until the step settles. The fixes still wait for every serious finding (`fixes_due` counts the
+  early ones). Each row says **Early** (hover: "Early: the reviews are still running."), the section's line says "The
+  reviews are still running. You can decide what shows here now, but none of it needs you until they finish.", and
+  its label is "Reviews · still running".
+- **Plain titles (2026-12-18).** A finding's title on its row is the one confirm-findings wrote (`title`, already
+  checked against the code and cached with the confirmation, so nothing runs when a row shows): what a person sees or
+  loses, in everyday words, with no names from inside the code. The review's own title is `review_title` (the key is
+  made from it), shown on hover over the row's title and as "The review's words: …" in the open row; findings.md
+  lists it as "The review's title". Findings from reviews of older code take the same words from the confirmation
+  that covered them. A confirmation an earlier Flow wrote without a title leaves the review's. Repeats are folded by
+  the confirmation (fold_findings), and repeats of what was decided before by the match above, so neither is a row
+  of its own.
 - The thread ends in the conversation's end slot, where the record's proposal ("Record this decision?") sits.
 - Kind icons say what evidence is and never look like an action: a flask for a test, not a play triangle.
 
@@ -2055,6 +2329,15 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   `skip`): it stays untested as the person's choice, with the line they typed as why, and is not asked again. The
   test pass first tries every way round (including any a review or the walkthrough found) and never hands over a
   step the same block stops the person from doing (skills/implement-plan).
+- **One ask per blocker** (2026-12-18). Several tests held up by the same thing (one missing login, one inbox) are
+  one box, not one each: **Why Flow couldn't check N tests** (the line once), **The tests it holds up** (their
+  names), and the one thing that unblocks them all (Give Flow a login, pasted once): it unblocks every one and Flow
+  runs them again in one pass (the unblock route's `scenarios`). Each test follows with **Check this one yourself**.
+  The engine folds them (status `test.steps`: `[{key, kind, service, scenarios}]`, lib/flowcarry.py `step_groups`,
+  the `step` kind of "Answered once"): the blocker is read from the pass's note as shared/step.ts `blockerOf` reads it,
+  keyed by its kind and, for a login, the service's name (`login:acme`: "the Acme sandbox" and "Acme's test mode" are
+  one login); a reason with no key folds only on the same words, and a judgement never does. An engine without
+  `test.steps` gives one box per step, as before; a step the person left untested is still never asked again.
 - **A test Flow couldn't run is your step, never a dead end** (2026-12-14, after a row read "Not proven · Flow
   couldn't test this" with only the technical reason under it). A scenario Flow ran and couldn't (`untestable`) that shows a behaviour is in Your step like a `needs-you`
   one (`yourSteps`, `triedForYou` in shared/step.ts), unless the person chose to leave it untested (`by: "you"`), it ran
@@ -2201,6 +2484,211 @@ details are a section of their own, after Evidence, so Behaviour stays light.
   as that decision (`d:<id>`), one mark wherever it is read; decisions about the code are no longer counted by
   Decisions, which never listed them. Code: shared/builtread.ts, behaviour/BuiltRead.tsx; demo views:
   docs/ux/read-marks-built-*.png (read-marks-built.spec.mts).
+
+### Answered once (2026-12-18)
+
+Flow never asks again about something the person already answered because a later pass worded, numbered or placed it
+anew. One engine module, lib/flowcarry.py, answers "is this the same item the person already answered?" for every kind
+of item, with one model, one similarity and one set of thresholds; the app renders what the status says.
+
+- **Identity in three tiers**, the same for every kind:
+  - **(a) Key.** The item's own durable key is the earlier one's (a risk's `risk:RK2`, a decision's subject, a
+    decision id a plan review finding names). It is the same item; the answer carries while the two wordings still
+    share KEY_FLOOR of their meaning words, and below that (a key reused for another item) it is offered as in (c).
+  - **(b) Carried.** The same kind at the same anchor (a finding's review, file and nearby lines), words alike enough
+    for how close the anchor is, and what the answer rested on unchanged: the code at a finding's line; for an item
+    whose own wording is what was answered (a risk with no key, a point worth raising, a decision's question), the same
+    words. The answer carries over silently: **Decided before**.
+  - **(c) Earlier.** A close match where what it rested on changed, or whose words differ more. The item stays open
+    with `earlier` (the answer, its reason, when, and what it read then), marked **Asked again** (never tier b's
+    "Decided before", on findings and on risk cards alike; shared/earlier.ts `ASKED_AGAIN`), and one click keeps it:
+    **You answered this before as: <answer>**, then why it is asked, from `why` (`earlierWhyLine`): changed, "The code
+    it points at changed since, so Flow asks again."; reworded, "Reworded since you decided it. It read then: …",
+    never the code line when the code is the same.
+  - Each earlier answer goes to one item at most, the best pair first (a key, then the same words, then the most
+    alike, then the nearest). Never across kinds: a risk's answer is never a point worth raising's. Earlier answers
+    nothing matches are **orphans**, listed ("2 earlier answers no longer match a risk on the page"), never dropped.
+- **Similarity**: the share of meaning words two wordings have in common (Dice over stemmed words, case,
+  punctuation and filler words aside; negations kept, so "sent" and "not sent" differ); 1 only for the same words.
+- **Thresholds** (named in lib/flowcarry.py; tier b is conservative, since carrying an answer wrongly is worse than
+  asking again): KEY_FLOOR 0.2; OFFER 0.35, the least for (c); for (b), SIMILAR_NEAR 0.46 within 6 lines,
+  SIMILAR_FAR 0.62 within 40, SIMILAR_LOOSE 0.71 when one side names no line, and the same words where only the kind
+  is in common. A decision has no (c): a question in other words is a new decision, and only its conflict check's
+  `replaces` says it answers an earlier one again.
+- **Where each kind gets it.** Findings: bin/flow `with_earlier` puts `earlier` (`tier`, `why`: changed|reworded,
+  `read`) on each finding; tier b leaves `findings.open` for `findings.carried`. Walkthrough choices: the record
+  carries `choices` (`{cards: {id: {carried, by} | {earlier} | {isNew} | {}}, orphans}`, lib/flowrecord.py
+  `choice_standing`), which shared/behaviour.ts `matchChoices` reads; it matches in the app only for an engine that
+  does not send it, or a page from before risk keys. Decisions: lib/flowrecord.py `answered_again` (the same subject is
+  the record's newest-wins). Plan review findings: bin/flow `plan_review_syncs` checks a reviewer's own `answered_by`,
+  then asks the module which decision answers the finding (`plan_finding_answer`: one it names by id, else one per
+  criterion made since approval).
+- **Plan review findings across rounds** (bin/flow `plan_review_standing`, lib/flowcarry.py `plan_findings_standing`),
+  before approval too. Each round keeps the plan it read (`plan-review/round-N.plan.md`). A round's open findings are
+  matched with `match("plan_finding", …)` against every earlier round's answers (plan.md's responses with their round,
+  each the finding that round raised): by its `PLAN-n` id (a), else its words at the criteria it names (overlapping
+  criteria near; neither naming any, only the same words carry), resting on the plan text of those criteria then and
+  now. Tier a/b of a Keep: **Kept before**, with the reason (`kept`, `kept_text`), and the review's answer to that
+  reason shown first on the row. Tier c is settled by the plan review's own confirm pass (bin/flow
+  `confirm_plan_findings`, skills/confirm-findings "Answered before"), as the build's confirmation settles a review
+  finding with `already_decided`: it is given each finding only offered an earlier answer, with that earlier finding
+  and answer, and says `same_as_earlier`. The same: the earlier answer carries as tier b (a Keep is **Kept before**,
+  never in `needed`), unless the plan text it rested on changed. Another finding: a new one, asked with no earlier
+  answer. Kept by what was compared (`plan-review/same-earlier.json`, bin/flow `plan_offers_judged`), so a pair is
+  judged once. Only when the pass failed or said nothing, or for a Change the review still raises: asked, with **You
+  answered this in round N as …** and Keep that answer (`earlier`). Asked again because the cited plan text changed: one line for the section,
+  "Changed since round N: …" (`changed`), never a note per row. Repeats within a round fold under the first
+  (`folded`; the revise records the lead's answer for them), and a finding that asks what an open plan question asks
+  goes under that question (`asks`, kind `question`: its id, its words, the criteria either names; tier a or b only,
+  since it then leaves `needed`: one merely alike a question stays asked on its own): neither is a row, on the stop,
+  or counted.
+- **PR threads on your own PR** (the registry's `thread` kind, bin/flow `thread_decisions`): a reviewer's thread is
+  matched against the findings you decided on the change (their `seen` marks), anchored to the same file within NEAR
+  lines of the decided line or where its code moved, its comment (code blocks aside) against the finding's words,
+  resting on the code the decision saw. Tier b: it shows "You dropped this as “…”." with your decision as its reply,
+  no fresh draft, needing nobody; tier c: drafted, waiting on you, the decision beside it (section 21). A proposal is
+  kept per thread and the code at its line, never per commit.
+- **One row per problem on a build card's Decisions tab, whatever found it** (bin/flow `fold_sources`, right after
+  `all_findings` gathers them). Every source the tab shows (this round's reviews, a failing test's finding, your own
+  review of the branch, a review on older code, the fix rounds' deferred findings, the merge check) is tagged
+  `found_in` and folded in one pass: a failing test goes under the finding it fails on (`attach_scenarios`, as on
+  review cards; a finding on the code as it is, this round's or one the fix rounds left to the person, `deferred`),
+  then `fold("finding")` folds the rest, so the lead keeps the worst severity and lists the others in
+  `also` ({found_in, review, key, title, scenario, name}). Nothing raw: a checked finding (confirmed or observed) leads
+  its group, and only checked repeats raise its severity, so an unchecked claim never makes a row high nor hides a
+  confirmed repeat from the gates. A fix decided, or a decision queued, on any folded key settles the row
+  (`finding_keys`). Its row says it once: "Also found by the robustness review
+  on older code and the failing test “…”." (shared/also.ts `alsoFoundBy`). The folded keys are its repeats, decided
+  with it. `docs/ux/findings-carried-*.png`.
+- **Walkthrough choices that restate a finding or a risk** (lib/flowcarry.py `choices_under`, bin/flow
+  `fold_choices`, both cards). A risk or a point worth raising that names a finding's key or its spot (a code reference
+  within 3 lines, the same file), or else whose title is alike the finding's title or problem (the registry's
+  similarity, SIMILAR_LOOSE or more, the best finding only and only when no other scores as well), answers to that
+  finding (`answers`, the registry's `risk`/`raise` kinds; the app's old `matchChoice` moved here); a point that carries from a risk (the
+  `choice` kind) goes under the risk. The record's `choices.cards[id].under` ({finding: key} | {choice: id}) says so:
+  the choice is not asked or counted on its own, the finding's row says "The walkthrough also raises this as a risk:
+  …" (`restatedBy`), and the risk's card "Also a point worth raising: …". The app places by itself only for an engine
+  that sends no `choices`. `docs/ux/choices-under-*.png`.
+- **Points worth raising keep their key** (`raise:RP1`). The walkthrough's Worth raising part writes its points with
+  ids in a `points` block and keeps an id for the same point on a later pass; the engine stamps each point's `since`
+  as for risks (bin/flow `raise_since`), and an answer is recorded under the key (`subject`), so a reworded or
+  reordered point keeps it (tier a). A page without the block keeps the positional `raise:N`, matched in its words.
+- **Another review at the same spot is offered, never carried** (the `cross` closeness of `finding_anchor`): a finding
+  from another review in the same file within NEAR lines of a decided one reaches tier c only, "You answered this
+  before as …" with one click to keep it.
+- **Decided on this change, never asked again by its own reviews** (build cards). The build's discussion decisions on
+  findings (their `seen` marks) are the earlier decisions the confirmation pass reads (`earlier_decisions`, "Decided on
+  this change's findings"), so a restated finding comes back `already_decided`; the confirmation is not run again for
+  each new decision. A Drop also drops a close repeat of itself in other words at the same spot, its code unchanged
+  (bin/flow `person_drops`, tier b against the dropped finding), applied after the confirmation: the candidates it is
+  keyed on are the reviews' own, so a drop never sends the rest back to "not checked yet". earlier-decisions.md is
+  written only by the confirmation run that reads it, never by a status read.
+- **Review cards: the same finding in a later round** is matched by the registry first (`restated_by_match`: tier b
+  against a finding settled in an earlier round, its code unchanged); the model's same-finding answer overrides it
+  when it gave one. One the person commented on shows under Comments as "Raised in round 1", never a row to decide.
+- **More kinds in a line or two.** Each kind is registered with what it says (`text`), its durable `key`, where it is
+  (`anchor`), what it rests on (`rests_on`), and whether (c) is offered; `pair`, `match` and `fold` then work for it.
+  `fold` folds repeats within one list (the same thing in other words) by the same test: an item that would carry from
+  another is its repeat. Folded so: Your step's blocked tests by what blocks them (`step`, keyed by the blocker's kind
+  and service; `step_groups`), and the fix rounds' ledger (`fold("finding")`, bin/flow `ledger_same`).
+- **Out of date only when what it rested on changed** (2026-12-18). Evidence, tests, the extra checks and the
+  walkthrough's parts go stale by their kind's `rests_on` (flowcarry `holds(kind, item, ctx)`: True, False, or None
+  when unknown), never by the whole change's diff hash:
+  - `test`: the same code as when it ran holds; else it holds while no app code changed since the tree it ran on
+    (`scenario_code`; a kept result, the kept pass's tree). Docs, tests and Flow's own files are not app code
+    (flowscenarios `NOT_CODE`). A result that holds on an older commit is `fresh` with `older`; `kept` (why it was not
+    tested again) is sent only then or when it is stale. bin/flow `test_rests`, `files_changed_since` (git, cached per
+    diff in the task's `.rests-on.json`, never a model call).
+  - `part` (a walkthrough part, a check of the code, a contract): the files its own text names, else any app code.
+    The status's `walkthrough.parts` {section: bool}; `walkthrough.code` keys each decision's code reference by the
+    block at it (`code_ref`: `path#<hash>` of the code, found where it moved with `where_now`), so a read mark says
+    "The code at X changed" only when that code did, never "moved" for a line number.
+  - Diagrams and contracts are compared as normalised text (shared/builtread.ts `diagramText`, `contractText`: spacing,
+    case, comments and key order aside), so a re-laid diagram is not new.
+  - Said once per list, never a chip or a sentence per row (shared/tests.ts `staleLine`): "The code changed since 3
+    results; 1 of them rests on what changed: ‘…’", on Evidence (proof that ran; a check of the code keeps its one
+    line under its behaviour) and on the tests. Why a row is stale or was kept is in its time's tooltip.
+  - A read mark reopens a row only when its kind's `rests_on` is false: a status that went stale is not a change, and
+    "Reworded. It said …" waits for the meaning verdict (readmarks.ts `whatChanged`; a verdict that never comes falls
+    back to word by word).
+- **An accepted failure** (`test` kind's `answers`: a Drop or Note on the test's finding, the TEST-n key now or an
+  earlier one for the same scenario in alike words; bin/flow `accepted_failures`, `kept_failures`) shows "Failed · you
+  accepted it" (`test.scenarios[].accepted`), is counted apart ("1 failed as you accepted"), and is left out of Run
+  the failed N and of the added-failed stop.
+- **Decisions said in the chat** (`build_choice`: the chosen answer and its question, anchored by what it is about)
+  fold into the recorded decision they repeat (lib/flowrecord.py `fold_said_choices`), so How it's built shows an
+  unlinked chat decision once.
+- **What the card answered, in one list** (bin/flow `card_answers`, local files only, cached in the task's
+  `.answers.json` while its files are unchanged): the record's decisions (risk and point answers among them), the
+  discussion's and triage's decisions on findings and points, the plan's answered questions, the plan review's
+  answers, the proposals the person recorded or said Not now to (`record-checks/drafts-answered.json`, with their
+  words), and the conflicts they settled. Drafts, open questions and the chats' prompts are all checked against it.
+- **Drafts never come back** (`draft` kind; lib/flowcarry.py `draft_standing`, lib/flowdraft.py `keep_pending`).
+  Before a proposal from a chat is shown it is matched against that list and against the proposals still waiting in
+  the card's other conversations: the same family (a decision and a change in the plan are one), no other number and
+  no negation ("kept 30 days" is not "kept 90 days"), words alike (about the same behaviour, else anywhere on the card).
+  A proposal **adds something** when it has more new meaning words than one, or a quarter of its own in a longer one.
+  - One the person said **Not now** to never returns in any conversation, reworded or not, unless it adds something.
+  - One that restates a decision (or a recorded proposal) is dropped; one alike a decision that adds something is shown
+    with **You decided this already: <answer>** beside it (`decided`). A repeat within one draft folds.
+  - One still waiting in another conversation is not shown twice. What the person typed or changed themselves (Record
+    a decision's words, a one-line change) is theirs to record and is never checked.
+  - The pass is also told what was answered (`answered` in its input), so it stops proposing it at the source.
+  - A repository chat's build card (draft-build) the person said Not yet to, or already built from the chat, is not
+    proposed again in other words (bin/flow `repo_chat_repeat`; every one put off is kept, `dismissed_all`).
+- **Conflicts said once** (`conflict` kind, keyed by the unordered pair; lib/flowrecord.py `kept_conflicts`,
+  `conflict_groups`). A conflict both of a card's decisions name stays on the newer one only; two conflicts sharing a
+  side for the same reason in the same words (the same contradiction reported against several decisions) fold into one
+  item of the stop, which names the others (`also`); alike words are two conflicts. The open list keys each by its
+  pair (`decision|with`). The summary counts conflicts, not decisions. Besides Settle it (record what holds
+  now, or accept another change's), a conflict can be settled without a new decision: **Keep both**, or, between two of
+  the card's own decisions, **This one wins** (the other is replaced by it). The app sends it through POST
+  /api/decisions (`settle_conflict`); the record keeps it (`conflicts_kept`, with each side's `decision_key`) and the
+  decision says it once, quietly: "You kept both: this and ‘…’ stand together." It is never raised again while both
+  decisions say what they said then; once either changed, it stands again. `docs/ux/decision-kept-both-*.png`.
+- **Questions answered once** (`question` kind's `answers`: lib/flowcarry.py `question_answer`; bin/flow
+  `questions_answered`). An open plan question this card already answered another way (a decision recorded from a
+  chat, a risk or point answered, a finding decided) is answered: the same question, or alike words about the same
+  criteria (tier b). The status gives it the `answer` with `answered_by`, so no stop, count or panel asks it; the Plan
+  panel says it once: "Answered already: <question> <answer> (you decided it on this change)." Approving writes the
+  answer into plan.md (`fill_answered_questions`), and the plan's conversation is told once to write it in and never
+  ask it (`plan_answered_told`). Alike words only (tier c) leave it open with **You answered this already: <answer>**
+  and **Use this answer**, which answers it in one click. `docs/ux/plan-question-answered-*.png`.
+- **The chats are told** (bin/flow `answers_told`): every chat turn's prompt (main chat, other chats, the review chat,
+  the main chat while Flow is busy) carries, once and again only when it changed, the person's answers one line each:
+  those alike an open finding or an open plan question first, then the newest, 16 at most, and the plan questions
+  already answered. "Never ask about these again, never present one as open, and never propose one again in other
+  words." From local files, cached, no model: its step in the turn's timing event (`answers`) is a few milliseconds.
+
+#### One list of what needs you (2026-12-18)
+
+What "Answered once" leaves open is said in one place. The engine builds the card's **open list** once per status read
+(bin/flow `open_items`, status `open`), from the registry's views the status already has: the findings folded across
+their sources with their verified mark and their carried and earlier tiers, the plan's questions as
+`questions_answered` leaves them, the plan review's `needed`, once those are all answered the revise of the plan with
+the answers (kind `revise`, "Flow revises the plan with your answers", while it is due or running), the walkthrough's
+choices as `choice_standing` and `fold_choices` place them, the record's conflicts (each once), the fixes decided and
+not made, and the tests waiting on the person's step. Each item says its kind, key, title, tab, source, whether it
+**needs** the person (counted on its tab) or is to look at (a finding that holds nothing: medium or low, or not checked
+against the code) or Flow's to do (a fix decided and not made; the plan's revise, which holds approving), and what it
+**blocks** (approve, finish, pr). Not in it: anything answered, carried,
+accepted (a failing test whose finding, or the finding it went under, was dropped or noted), placed under another
+item, early (the reviews still run: listed apart, counted nowhere), or a candidate not checked yet. Never a model call.
+
+Every place reads it and recounts nothing: the tab counts (Decisions, and Evidence for a step only the person can
+do), the Reviews label ("1 needs you, 2 more to look at"), the Next panel's stops and notes (shared/open.ts), the
+needs-you stops (their items are its items: a finding whose fix is decided and waits is no longer "a serious finding
+needing your decision"), the chats' count line, and the gates: approving refuses on its questions and plan review
+findings, finishing and opening the PR on its serious findings and its fixes not made, each naming the same items.
+With every plan review finding answered and the revise due, `flow approve` starts the revise itself (the plan review
+then checks the plan again) instead of refusing on a list that shows nothing; `--no-run` starts nothing and says in
+one line what waits. A revise that failed or stopped is the plan review stop's "Flow couldn't revise the plan with
+your answers", with Try again. `findings.blocking` and bin/flow `blocking_findings` (the unattended run's stop,
+finish's accepted list, the ready event) are its findings that hold the PR, and every message that counts findings
+reads it (`finding_items`): the run's ready message and its summary ("2 need your decision"), the note when checks
+end after Open the PR now, the ready notes and the end of a discussion. Tests blocked by one thing are one step item (its `scenarios` listed), as
+Your step asks once per blocker. Once the person chose Open the PR now, nothing it passed over blocks or needs them. An engine without `open` leaves
+the app its own counts. `docs/ux/open-list-*.png`.
 
 ### Show it working, and how each behaviour is known
 
@@ -2641,8 +3129,25 @@ proposals not written yet); `POST .../address/threads/<key>` `{action, reply, no
 write. It posts only the drafts as saved, only for threads still waiting, and only when no fix is unsettled.
 API_LEVEL 5.
 
+**A proposal is drafted once per thread and the code at its line (2026-12-18).** Proposals used to be kept per
+commit, so every push drafted every undecided thread again and the same thread came back reworded. They are kept in
+one folder (`address-briefs/threads/`), per thread key (a new comment gives the thread a new key: drafted again), each
+with the code at the thread's line when it was drafted beside it (`<brief>.seen.json`, lib/flowcarry.py
+`thread_seen`). A push that leaves that code standing within the window, wherever it moved, keeps the proposal
+(`thread_code_stands`); one that changes it sets the proposal aside (`.stale`) to be drafted again (bin/flow
+`address_refresh`, on every fetch). A folder an earlier Flow kept for the commit checked out now becomes the new one.
+- **A thread that restates a finding you decided** on the change (bin/flow `thread_decisions`, the registry's `thread`
+  kind; "Answered once"): at its spot and in its words, the code it saw unchanged, it gets `decided` {key, choice,
+  note, read, tier, why, made} and a proposal Flow writes from that decision, with no draft: a reply ("We decided to
+  leave this as it is: <your reason>."), which you read and accept like any other, and it does not wait on you. The
+  thread says "You dropped this as “…”." once, in place of the About line. Only close (tier c: the code changed since,
+  or the words differ more), it is drafted as usual, the drafter told of the decision, and waits on you: "Close to a
+  finding you decided before", with "Close to “…”, which you dropped. The code there changed since." A correction you
+  gave (Adjust) is never replaced by the decision's reply.
+
 Demo data: `FLOW_APP_DEMO_REVIEWERS=1` (four threads on "Show reports in the viewer's timezone"), `=signed-out` (the
-same, with gh signed out). Tests: `tests/run.py` address_app_test, `tests/inbox_test.py`,
+same, with gh signed out), `=decided` (a fifth thread restating a finding you dropped; docs/ux/reviewers-decided-*.png).
+Tests: `tests/run.py` address_app_test, thread_match_test, `tests/inbox_test.py`,
 `app/tests/unit/address.test.ts`, `app/tests/e2e/reviewers.spec.mts`. Shots: `docs/ux/reviewers-*-{light,dark}.png`.
 
 **Your own review, where only you can push (2026-12-14).** GitHub lets nobody request a review from themselves, so on
@@ -2667,8 +3172,10 @@ runs it when you ask.
   `merge: <sha>`, which must be 7 to 40 hex characters or the call answers 400; `--force` and `--from-hook` are
   dropped. It waits on the run lock and on the merge check's own lock (409). Stop asks "Stop the merge check?";
   Check the merge runs it again.
-- What it finds joins the card's findings with `merge:` keys and review `review-merge@<sha>`. In the Decisions tab
-  each one says **Merge check** where it came from, and takes Fix it, Drop, Note and Later like any other finding.
+- What it finds is checked against the code by the same command (section 19, "Verified, on every item"), then joins
+  the card's findings with `merge:MRG@<hash>` keys that name no merge, and review `review-merge`. In the Decisions tab
+  each one says **Merge check** where it came from, and takes Fix it, Drop, Note and Later like any other finding;
+  one its confirmation did not get to says **Not checked against the code** and holds nothing up.
 - **⌘K offers what the page offers.** Under "On this page", the palette lists the enabled buttons on the page that
   are marked for it (`data-palette`): Check the merge, and each Repair. Choosing one clicks it.
   **Keyboard shortcuts** (or typing "keys") lists every key the app takes: ⌘K, ⌘N, ⌘1 and ⌘2, ⌘, ⌘↵, ⌘T, and on a
@@ -2695,6 +3202,8 @@ fail get **Repair**.
   `login`, `logout`, `setup-token`, `add-authtoken` and the like for every agent session, so it can't run one.
 - Other machines answer the repair routes only once their Flow has this change. An older Flow answers 404, which
   the panel shows as an error.
+- **On a card** it is Fix it with Flow (section 13): the same conversation about one card's stop, `flow fix --task
+  <card>` behind `/api/tasks/<id>/sessions/repair`, ending in the stop's own Try again.
 
 Demo data: `FLOW_APP_DEMO_MERGE=<card>`, `FLOW_APP_DEMO_DOCTOR=1` (This Mac fails),
 `FLOW_APP_DEMO_MACHINES=1` (mini fails). Tests: `tests/run.py` merge_check_test, `tests/repair_test.py`, guard_test
@@ -2823,8 +3332,28 @@ A tile says **Needs you** whenever its page does: a stop that holds it, or what 
 decisions that conflict with earlier ones or are not followed: the engine's `record_needs` on GET /api/tasks), and on
 the Review board every tile in Your turn. Not while Flow is running something on it (QA fresh P3).
 
+**Stages are milestones reached, not modes: the strip and the column never go back** (2026-12-18). Once a change
+has reached Building, Discussion or In review it stays there, from any path. The engine keeps the furthest stage
+reached (state.json `reached`, raised after every command that moves the change: bin/flow `note_reached`; a card
+from before it was kept reads it from its stages; a status read never writes it) and `flow status --json` reports it
+as `reached: {stage}`, as each item of GET /api/tasks does (the board's tiles: main/service.ts `boardItem` places the
+column by it, and a run on a change in Discussion is its re-check there, never "Building"). The app shows the further of that and where the work is now (shared/stages.ts `shownStage`,
+used by the stepper and `columnOf`); `buildStage`, where the work is, still picks what the Next panel says and
+offers. Going back to earlier work is rework inside the current stage, with its reason there, never a stage of its
+own:
+- the plan review sending a plan back before approval: the change never reached Building, so it stays in Planning,
+  with "The plan review asked for changes to the plan." on the Next panel;
+- edits made while discussing it: the reviews and the test are stale, so the next step is a run, yet the change
+  stays in Discussion; while nothing runs the panel says "The code changed after Flow tested it…" with **Re-check
+  it**, and while it runs, "Re-checking your edits. Nothing needed from you." (the run's `rework: "edits"`);
+- the plan reopened to change it on a built change (`flow plan --reopen`): a sub-state (`replan`), not a stage; the
+  strip stays where it was, and building the new plan is "Building what the plan change needs" (`rework: "plan"`);
+- the simplicity check sending the build back, another round of the review-fix loop, the build started over
+  (`flow run --restart`): rounds inside the step (section 30).
+
 **The stepper** names every step at all times: done ones ticked, the current one highlighted, amber when it needs
-the person. A done change has every step ticked.
+the person. A done change has every step ticked. It only goes forward: stages the pull request was opened past (Open
+the PR now, below) show as skipped, a dashed circle with a dash.
 
 **The Next panel** is the first thing on the page, in one of four states the engine sets (`next.state` in
 `flow status --json`, section 1); an older engine's status gets the same rules in the app:
@@ -2852,26 +3381,105 @@ the person. A done change has every step ticked.
   **Ask Claude**. Final checks that found problems are a needs-you stop instead, with **See what failed**. Never
   Finish and Try again together.
 
-**The plan review asking for changes** (shared/planreview.ts `planReviewWalk`, components/panels.tsx
-`PlanReviewOnCard`). "The plan review asked for changes to the plan." lists, under the sentence, the findings the
-review left open: each one's title, its severity (High and Medium badges, as findings show elsewhere) and where it
-stands (Open, Changed the plan, Kept), its full text folded under it (The problem, What goes wrong, What it
-suggests, and the plan's answer once there is one). It is the same list as ⋯ › Read the plan › Plan review
-(`PlanReviewFindings`). Over the chat the list folds to "Show the 3 findings", so the chat keeps the room.
-**Go through them** opens Main and sends "Let's go through the plan review's findings." at once (a tab button's
-`send`); the box stays empty. The engine adds the walk-through to that turn, once per review round
-(bin/flow `plan_review_told`; the review may have run from Send plan for review, which tells the conversation
-nothing): Claude presents one finding at a time, with what it found and what it proposes, waits for the answer,
-updates plan.md and records the answer (`plan_review_responses`, with the `round` it answers) before the next
-(skills/plan-task "Plan review"). Once plan.md changes the review is no longer of the current plan, so the panel
-counts instead: "1 of 3 findings from the plan review settled. Go on in the chat.", with **Send plan for review**
-beside it for sending it anyway; a finding is settled when the plan records an answer for this round (an answer
-without a round counts once the plan changed). With every one settled: "Every finding from the plan review is
-settled. Send the plan for review again." with **Send plan for review** and Read the plan. A question the walk
-raises is an open decision, asked first. While the plan is being changed (section 25) the banner does the same,
-with Go through them where Done changing stands until the walk-through changes the plan. The demo
-(`FLOW_APP_DEMO_PLAN_REVIEW=<card>`, src/main/fixtures-planreview.ts) gives a planning card three open findings and
-has its chat walk them.
+**Open the PR now** (shared/prnow.ts, `flow pr --now`, the `pr-now` action, API level 19). On a built change with no
+PR yet, whenever something still runs or waits on the person (reviews, a round of fixes, tests, the check of fixes,
+undecided findings, decided fixes not made, final checks not run), the person can decide it is good enough. The
+engine says what isn't done (`pr_now.left` in the status); the Next panel adds it as one note, "2 reviews still
+running · 1 checked finding undecided · tests not run · Open the PR now", the same line sits under **Open the PR
+now** in ⋯, and ⌘K offers it. One click, no modal, no second question: Flow commits and pushes what is there, writes
+the PR text with raise-pr from what exists (the plan, the diff, a walkthrough or test report if there is one; the
+description never says what was skipped), and opens a normal PR, never a draft. While it opens the panel says
+"Opening the pull request. Nothing needed from you."; when a step is changing the code right then (a round of fixes,
+a chat turn, the build) it says so in one line, "A round of fixes is changing the code; the pull request opens as
+soon as that ends.", and opens it when that ends. Afterwards the card is In review, the stages it passed over
+skipped, and while what was still running goes on, one quiet line: "Reviews still running; what they find shows
+here." (docs/ux/pr-now-*.png).
+
+What was skipped is recorded once, as a process decision ("Open the pull request before Flow's checks finish?",
+Open it now, with what wasn't done then), and nothing asks about it again: the stops it passed over (findings to
+decide, failed or unrun tests, final checks, fixes to make) no longer stop the card, and what the reviews find later
+arrives on the card as findings to decide. From then on nothing edits the code by itself: the review-fix loop and
+the check of fixes only report. Decided fixes not made yet don't hold the PR; they stay on the card, and when the
+person makes them (Make the fixes, Fix it, a chat), the check of fixes commits them ("Make the fixes decided in
+review") and pushes them to the PR. Committing only touches git's index and the branch, so it runs beside reviews
+and tests that only read; it has its own lock (`.lock-pr`), so it never waits on the run.
+
+What keeps it from racing the code: it waits for whatever changes the code (a round of fixes, the build, a running
+simplicity check, which may send the build back, a chat turn) once before it writes the PR text and again right
+before it commits; while it holds `.lock-pr`, a chat's or the main discussion's turn only reads, as while the build
+runs; and from the moment it is chosen nothing writes the build again by itself (the simplicity check's retry and a
+run whose build is not current stop with a quiet line, `build_after_pr`; `flow run --restart` is refused). It is not
+offered, and refuses, while `flow finish` or `flow pr` runs, which open the PR themselves; `flow pr` refuses while it
+runs. Whether the PR is open is read from the PR, never from how far the command got: `flow pr` keeps the stage the
+moment GitHub opened it, and an opening that failed asks GitHub before clearing `pr_now`. A `pr_now` with no
+`opened` counts only while its `flow pr --now` still holds `.lock-pr`: one left by a command that was killed reads
+as never chosen, so the fix loop, the stops and what blocks come back and the action is offered again. Stops become
+quiet lines only once the PR is open, not while it is being opened.
+
+**The plan review asking for changes** (shared/planreview.ts `planReviewSection`, components/PlanReviewRows.tsx).
+Each finding the review left open is a row in a **Plan review** section at the top of Decisions, styled as the
+build's findings are: its severity (High and Medium badges), its title, "Needs you" on a serious one still to
+answer ("Optional" on a low one), and, opened, What goes wrong, Suggested change and **Show more** (the review's
+account of the problem). The first one still to answer is open. Its buttons record the answer at once, beside
+plan.md (`flow plan-answer`, POST /api/tasks/<id>/plan-review/answers; plan-review-answers.json, so the review
+of the plan as it is still stands): **Change the plan** (as the review suggests), **Say how** (Change the plan
+with a line on how, starting from what the finding's thread settled, its "Say how:" line), **Keep the plan**
+(with a short reason, needed: the next round reads it), and **Ask** (a thread about that one finding,
+`thread:plan-review:<id>`, which names only these buttons and no terminal command). An answered row says the
+answer and its line, with Change and Undo; a toast says it took, or why it was refused (Keep without a reason,
+Flow revising the plan right now), and the row keeps what was typed. The next one still to answer opens in its
+place. Once every serious finding has an answer the API starts **`flow revise-plan`** by itself (as the build's
+fixes start once every serious finding is decided): the planning conversation revises plan.md in one pass for the
+ones answered Change, asking nothing (an answer only the person can give becomes an open decision), every answer
+is written under `## Plan review responses` and in `plan_review_responses` with its round (flow adds any the pass
+left out, as given), and the plan review checks the plan again. While it runs the card says "Revising the plan with
+your answers." and the rows take no answers. A finding kept with a reason counts as answered: for the next round
+(the review withdraws it, or keeps it open saying what the reason misses) and for approving. When what the review
+still raises is only findings the person kept, there is no stop: "You kept the plan on what the plan review still
+raises. Read it, then approve it to start the build." with **Approve plan** (`flow approve` records
+`plan_review: answered`; never `--skip-plan-review`). A finding answered Change that the next round keeps open
+needs an answer again.
+The Next panel's stop: "The plan review asked for changes to the plan." (with "N findings still need your answer"
+once some are answered) and **Answer them**, which opens Decisions at the first one still to answer. When the
+revise could not start (Flow was busy on the card) "Every finding from the plan review has your answer." with
+**Revise the plan**; when it stopped, "Flow couldn't revise the plan with your answers: …" with **Try again**.
+The chat answers questions about the findings and walks nothing (bin/flow `plan_review_told`: once per round the
+conversation hears that the answers are the rows'); a terminal's `flow plan` still walks them one at a time.
+Once plan.md changes another way the review is no longer of the current plan: "1 of 3 findings from the plan
+review answered." with **Answer the rest** and Send plan for review; with every one answered, Send plan for review
+again (or, when Flow revised it and the review after did not finish, it says so). A question the revise raises is
+an open decision, asked first. While the plan is being changed (section 25) the banner does the same, with
+Answer them where Done changing stands. The demo (`FLOW_APP_DEMO_PLAN_REVIEW=<card>`,
+src/main/fixtures-planreview.ts) gives a planning card three open findings; answering both serious ones revises the
+plan for a few seconds, then the review approves it (docs/ux/plan-review-*.png).
+
+**A plan review after the change was approved, built or discussed** never puts to the person what the change already
+settled. The review (and the planning conversation, once per change in what it went through: bin/flow
+`plan_history_told`) is told where the change is (approved, built, discussed) and given what it settled since:
+deviations.md's entries as `DEV-n`, discuss-notes.md's points by id, the record's current decisions by id, and the
+built code (`card_history_lines`). A finding the plan gets wrong only because it lags behind one of those is a
+**sync**: the reviewer marks it `answered_by` `{source: discussion|deviation|record|built, ref, quote}`, and Flow
+checks the source is really there (a point, a DEV-n, a decision, a file of the worktree), or, without that, asks the
+one model of "Answered once" (section 19, lib/flowcarry.py `plan_finding_answer`) which decision answers it: one whose
+id its words name (by key), else, for one that names criteria (`criteria`), a decision on the record about each made
+since the approval; those two never for one the reviewer marks `needs_you` (a decision nobody has
+made yet). After the build nobody changes the plan by hand: a change in behaviour is a decision on the record, and
+the fix that makes the code follow it updates plan.md citing it, so what a decision settled is always a sync, even
+while the code lags behind it, and never a Change the plan or Keep the plan row. That check is deterministic
+(`plan_review_syncs`, kept in state.json's plan-review `syncs`; a status read only reads it). Syncs never make the
+verdict `revise`, never count in `needed`, and never block the revise or approving. Right after the review, still
+inside its run, the planning conversation brings plan.md in line with them in one unattended pass and records each
+as `synced`, its text citing the source in plain words: "As you decided in discussion (D2): …", "As built, recorded
+when it was built (DEV-1): …", "As decided on the change's record (…)", "As the built code does (…)"
+(`apply_plan_syncs`). The review stands on the plan it brought in line, and on a change built on the approved plan
+the edit is taken into the approval (`accept_plan_edit`, by `sync`) so the card never goes back to Planning for it.
+If that pass fails the plan is left as it was and the next revise takes them. On the section they are one quiet
+line under the rows, "2 more findings were settled in discussion and in the build, so they aren't asked", folded
+open to list each with its source; when they are all the review raised the section says "Nothing to answer" and
+the plan goes on to approving (`review.synced`, `PlanSyncedRow`). A review from before the plan's approval never
+comes back once the plan is approved or reopened (`review.live`). The demo: `FLOW_APP_DEMO_PLAN_REVIEW_BUILT=<card>`
+reopens a built card's plan with one finding decided in discussion, one recorded when it was built, and one new
+(docs/ux/plan-review-built-*.png).
 
 Under the sentence the panel names only what needs the person or would surprise them, each opening where it is
 settled, with the cursor on that row: a behaviour not proven (and why), decisions not followed, open questions,
@@ -2918,6 +3526,11 @@ it too. The status carries each failed review as `{lane, name, line, cause, says
 the app never parses the error. The demo (`FLOW_APP_DEMO_REVIEW_FAILED=<card>`, src/main/fixtures-failed.ts) fails a
 review card's security and usability reviews on the root refusal.
 
+**Fix it with Flow** (section 13) sits beside the buttons of every stop whose cause is Flow's own running: the app
+that didn't start for the tests, reviews that didn't finish, a command that stopped on an error or because a sign-in
+ended. It opens Flow's repair agent on that stop; its Try again is the stop's own. A stop the person decides never
+has it. The panel then has up to three buttons, which wrap under the sentence in a narrow window.
+
 **A change being made** reads the same before it exists: its name as the heading, where it runs, the stages at
 Planning, and the Next panel saying what is happening (the clone with its bar, waiting for room with **Back to
 Build**, or why it wasn't made), until Claude's first turn opens the change itself.
@@ -2931,7 +3544,8 @@ something there needs the person.
 **Boards.** No Done column on either board. A quiet **Done · N** in the board's header opens a plain list of what
 is finished; each row opens its kept record read-only. Merging from a change's page goes back to the board with a
 toast, "Merged and cleaned up · Open the pull request". A tile names what needs the person in its own words: a
-build with unresolved comments on its PR says "3 comments to address"; a PR behind single sign-on says
+build with unresolved comments on its PR says "3 comments to address" (two threads that ask the same thing, by
+Reviewers said's `same_as`, count once: lib/flowapi.py `address_repeats`); a PR behind single sign-on says
 "<Org> requires single sign-on before Flow can read this pull request. · Sign in to <Org>".
 
 **Words.** "New change" (the button, ⌘N, the dialog), and on pages "change" on Build and "pull request" on
@@ -2953,12 +3567,58 @@ open (not approved yet, or reopened), and to the discussion once it is approved 
 Both conversations show as one, in the order things were said (shared/timeline.ts). A quiet divider marks where
 the plan was approved, "Plan approved · 18h ago", and where it was reopened, "Changing the plan · just now".
 
-**Changing the plan stays a separate, deliberate step.** A message never changes an approved plan by itself: the
-plan's conversation refuses it (`flow plan` says to reopen first).
+**Once a change is built, nobody changes the plan** (2026-12-18). Before the build, the plan is the thing to change:
+it is edited and approved as below. After the build, a different behaviour is three things, never a plan session, a
+plan review round or another approval, and the stage strip never goes back:
+1. **A decision.** **Change what it does** (beside the chat's box, in ⋯ and in ⌘K) takes a line or two: "What should
+   it do differently?". Flow records it as a decision (POST /api/decisions with `after_build: "asked"`, or
+   `flow change "<words>"`), checked like any other decision (check-decision, unattended). When Claude hears it in
+   the chat, the draft pass proposes "This changes what it does: <what> · **Change what it does** / **Just
+   discuss**" in place of Reopen the plan.
+2. **Rework.** The decision is a fix to make, as a finding's fix is: a pending `change` point in the discussion
+   notes (`change_of` names the decision; bin/flow `sync_change_fixes`, the way J's risk fixes are kept). Each such
+   decision is its own: they share the question "What should it do differently?", and the record never takes one as
+   answering another on that alone (only the same words chosen, a `supersedes` or the check's `replaces`). It makes
+   the code do it and runs as fixes run: due once nothing serious waits (Make the fixes, Make it now), then the
+   check of fixes, the re-review and the scoped retest. The card stays where the person asked it (the stop is not a
+   place to send them), and the panel says "Recorded. Flow is making the code do it, and bringing the plan in line.",
+   then "Done: the code does it now, and the plan says so.".
+3. **Bookkeeping.** The same fix brings plan.md's criteria and scenarios in line, citing the decision
+   ("(decision rec:3)"), and that edit is accepted into the approval as a fix's edit is (`keep_fix_plan_edit`), so
+   nothing asks to approve it again. The plan is the record of what it does; the decision is why.
+- **A change of direction** is caught by the decision's own check, never on a status read: check-decision answers
+  `direction` when the decision changes what the change is for (it was an export of orders, now it exports
+  invoices). Its fix waits, and a quiet note says so: "“<what>” changes what this change is for." with **Start a new
+  card** (New change, holding its words; once the new card exists, this change leaves that one decision, `flow change
+  --new-card --decision <id>`: New change closed without starting leaves it held here, and another change held stays
+  held) and **Make it here anyway** (`flow change --here`).
+- **Only on a Flow that has it.** Change what it does, Keep both / This one wins on a decision conflict, and Fix it
+  with Flow need the card's machine's Flow at route level 19 (its `flow.api` on the machines list; shared/fleet.ts
+  `NEEDS_API`, `cardEngine`). An older Flow would take them as something else (a plain decision Flow never makes, a
+  new decision instead of a settled conflict, a route it lacks), so the card does not offer them there: ⋯ keeps
+  **Re-plan from scratch** with the line "Change what it does: Update Flow on <machine> to use this.", the conflict
+  keeps Settle it, and the stop keeps its own Try again. A level not known (the list not read yet) offers them as
+  before. A recorded change the engine answers with no `fix` never says Flow is making it.
+- **A change Flow makes by itself** (a fixes_pending stop of only changes decided after the build) is a quiet note
+  on the Next panel with **Make it now**, never Needs you, the same as the card's tabs read it.
+- **A hand edit of plan.md after the build:** wording alone is simply accepted (the next command keeps it, no note).
+  An edit of the criteria or the answered decisions shows "You edited the plan after the build." with **Make the
+  code match** (a decision from what the edit changed, "A2 now says: …", and its fix: `flow change --match-plan`)
+  and **Undo my edit** (the approved plan back, from the copy kept at each approval: `flow change --undo-plan-edit`).
+  `flow approve` refuses it, and says these two.
+- **Re-planning from scratch** stays, rare, in ⋯ (**Re-plan from scratch**: `flow plan --reopen`, below). The chat's
+  own Change the plan, and Claude's Reopen the plan, are offered only before the build.
+Tests: `tests/run.py change_after_build_test`, `app/tests/unit/change.test.ts`, `app/tests/e2e/change-what-it-does.spec.mts`
+(shots: docs/ux/change-what-it-does-*.png).
+
+**Changing the plan, before the build, stays a separate, deliberate step.** A message never changes an approved plan
+by itself: the plan's conversation refuses it (`flow plan` says to reopen first; once built, `flow change`).
 - **Claude proposes it.** When a message in the discussion would change what the plan says, the draft pass proposes
-  "This changes the plan: <what> · **Reopen the plan** / **Just discuss**" (draft-record kind `plan_change`).
-- **The person can ask for it.** **Change the plan** sits beside the chat's box, and ⌘K offers it from any tab. It
-  steps aside while Claude's proposal shows, so changing the plan is never offered twice at once (QA fresh P9).
+  "This changes the plan: <what> · **Reopen the plan** / **Just discuss**" (draft-record kind `plan_change`); once
+  built, "This changes what it does" (above).
+- **The person can ask for it.** **Change the plan** sits beside the chat's box, and ⌘K offers it from any tab, until
+  the change is built. It steps aside while Claude's proposal shows, so changing the plan is never offered twice at
+  once (QA fresh P9).
 - **Reopening** (`flow plan --reopen`, the API action `reopen-plan`) keeps the approved plan and opens it to change
   (`status.replan.open`, and `changed` once plan.md differs from it). Nothing built is touched: the code, the test
   report, the evidence and every build stage stay as they were (tests/replan_test.py checks it). Building, testing,
@@ -2968,8 +3628,8 @@ plan's conversation refuses it (`flow plan` says to reopen first).
   parts the change touches (shared/replan.ts `changingSteps`). The board still files the card under Planning.
 - **A banner stands in for the Next panel**, on every tab: "You're changing the plan", then what to do now ("Say what
   should be different. Flow keeps what's built and redoes only the parts your change touches."; Claude's questions;
-  the plan review's changes, its open findings listed under the line with **Go through them** in Done changing's
-  place until the walk-through changes the plan (section 24); "The new plan is ready"), with **Cancel** and **Done changing**, and Read the plan once
+  the plan review's changes, with **Answer them** (its rows on Decisions) in Done changing's place until every
+  serious finding is answered and Flow revised the new plan (section 24); "The new plan is ready"), with **Cancel** and **Done changing**, and Read the plan once
   there is a new plan (components/Replan.tsx, shared/replan.ts `changingView`). Done changing waits until plan.md has
   changed and has no open questions. The old build's stops (a test step, a finding) are set aside until the change
   ends: they may not hold for the new plan. A stopped Done changing is a line in the banner, which keeps its buttons.
@@ -2981,6 +3641,40 @@ plan's conversation refuses it (`flow plan` says to reopen first).
   changed), or **Cancel** (`flow plan --keep`, the old plan back as it was). Approving a changed plan keeps the
   record: behaviours whose criteria changed, and the evidence and decisions about them, are marked out of date
   (lib/flowreplan.py), never dropped.
+- **A plan edited after the build never sends the card back** (2026-12-18). Approval stays a guard for what it is
+  for: plan.md changed after approval and before anything was built on it needs approving again, and the card is in
+  Planning (bin/flow `plan_approval`). Once the change is built on the approved plan, an edit of plan.md outside
+  Change the plan is an amendment: the card keeps its stage, what is built and its findings, and the build stays keyed
+  on the approved plan (`build_plan`, used by every stage's inputs, the loop's rounds and the confirmations), so
+  nothing is built, reviewed or tested again for it.
+  - **A fix the person decided edits the plan:** Fix it on a finding whose fix is a line in plan.md (a release note,
+    some wording) is accepted into the approval at the end of that discussion turn (`keep_fix_plan_edit`): the person
+    already asked for it, so there is nothing to approve again. The approval lists it under `accepted`, by "fix".
+  - **Any other edit** (by hand, or a chat that edited it): wording alone is accepted into the approval by the next
+    command (`accept_wording_edit`, listed under `accepted` by "wording"), with no note. One that changes the
+    criteria or answered decisions shows a note under the Next panel that never holds the card: "You edited the
+    plan after the build." with **Make the code match** and **Undo my edit** (stop `plan_changed`,
+    `scope_changed`, `undo`; above). The approval keeps a hash of the criteria and decisions (`scope`, and each
+    accepted edit its own; an edit compares with the newest accepted version that has one) to tell the two apart. A
+    plan approved by an older Flow (0.3.9) has none: it is read from a copy of the approved plan whose hash matches
+    (`kept_plan_file`: plan-versions, a plan review round's copy, the plan kept while it was open, plan.md itself
+    while unchanged), and the next command keeps it with a copy of that plan (`adopt_approved_scope`, from
+    `Task.require`), so Undo my edit works too. Only with no copy at all does its note still say "The plan changed
+    since you approved it" with **Approve the change**.
+  - **Built is built once.** Whether a change is built (`built_ever`: its build finished once, or the card reached
+    Discussion) never depends on the build stage's status now, so a build running again (the simplicity check's
+    retry, a resumed or rerun build) or failed on a later attempt keeps a wording edit an amendment, never a reason to
+    go back to Planning or approve again.
+  - **A chat that may edit** makes a decided fix the same way the main discussion's turn does: a wording edit made
+    before is taken in first and a fix's edit of the plan is accepted after the turn (`chat_turn`).
+  - **Writes beside a turn.** `flow change` takes the discussion's lock, without waiting, for its writes of
+    discuss-notes.md and plan.md (`notes_writer`): while a turn or a check holds it, a decided change waits to become
+    a fix (applied when that work ends, as a decision is queued) and Undo my edit refuses in a line.
+  - **Findings are "not rechecked" only when the code changed.** A review's report is current while the code in
+    every repository of the change is as it reviewed it (bin/flow `on_current_code`: the change's diff across its
+    linked worktrees, never Flow's own files such as plan.md, which live in the task folder), whatever plan it was
+    checked against. An edit of the plan alone moves nothing under "Not rechecked" in findings.md.
+  Tests: `tests/run.py plan_edit_built_test`, `app/tests/unit/stages.test.ts`.
 - **The buttons Claude names are real.** A conversation's first turn names the app's own button for ending it
   (bin/flow `app_session_line`): Send plan for review (or Approve plan) for the plan, Done discussing for the
   discussion, Done for a repair, none for the stack setup; the replan prompt names Done changing and Cancel. Done
@@ -3275,6 +3969,16 @@ page does not say how or when.
   line carries it in place of the step's bare count, and its steps list the current step's reviews or scenarios,
   each with how it stands ("done in 4 min", "running, 2 min so far", "trying now"). The agent's latest output stays
   folded under them, for whoever wants it; the summary never shows a path on this machine (docs/shapes-progress.md).
+- A step that goes round says which round it is on, and why (2026-12-18). Another build attempt after the simplicity
+  check sent it back: "Building, attempt 3: the simplicity check asked for a simpler change", then "attempt 3:
+  checking it is as simple as it can be"; a round of the review-fix loop: "Fixing what the reviews found, round 2:
+  fixing 4 findings", then "…round 2: re-reviewing 3 fixes · 2 of 4 reviews done" (progress.json `round`, written by
+  `flow run`: lib/flowprogress.py `set_round`). The step in the open list says it too ("Fix what the reviews found ·
+  round 2"). Each round has its own start and estimate (the median of earlier rounds of the same kind, kept like a
+  step's), so the time left and "longer than usual" are against the round, never against an hour-long step's single
+  estimate; the bar stays against the step, so it never goes back when a round starts. A run on a change already in
+  Discussion names what it redoes in place of "Building": "Re-checking your edits", "Building what the plan change
+  needs" (progress.json `rework`) (docs/ux/stages-forward-*.png).
 - A test pass's list moves even when its tester skips the progress file (2026-12-18). The prompt and the skill say
   plainly that each result goes in the file before the next scenario, on a rerun too, and that a rerun reusing an
   earlier pass's file marks where its own results start (`- Rerunning: T3, T7`). While the file has no result for
@@ -3284,6 +3988,18 @@ page does not say how or when.
   past its setup: "Trying the scenarios · last output 20 s ago", never "Setting up the app and its data" for the
   whole pass. A pass that continues one stopped on the same code is told the results its output gave that the file
   lacks, to count only where its screenshots show them.
+- A step that stops on the person says so at once (2026-12-18, after a card said "Building. Nothing needed from you"
+  with "Try it end to end, 30 min so far" while its app had never started). When a build's test pass can't start the
+  app, it emits its stop (It didn't start, Retry) and ends the command's progress as failed there and then
+  (bin/flow `run_test`), not when the command ends. A run still writing the walkthrough hands the card's lock to the
+  walkthrough's own (as `flow doc` holds it), so Retry can take the card meanwhile. `next_state` (and the app's
+  `nextState`, for an older engine) reads a command whose progress ended failed, with a stop that holds the card, as
+  needs you, not running: the Next panel shows the stop and its Retry, and the progress line goes. A step still
+  running (a Retry under way) stays running whatever stop the last pass left. When Flow can tell why from the
+  service's log, the sentence says it: "It didn't start for the tests: backend can't find @acme/widgets, even after a
+  rebuild." (the stop's `cause`; `flow stack up` has by then built the image from the worktree once, STACK.md
+  `images`). Tests: `app/tests/unit/stopped-on-you.test.ts`, tests/run.py `e2e_test`, tests/stack_test.py
+  `missing_dependency_test` and `unlabelled_image_test`.
 
 **A tab waits for the run still writing it.** `shared/rungate.ts` (`runGate`) says, per tab, whether it shows what it
 holds; `components/RunGate.tsx` wraps each tab's content and nothing inside it changes.
@@ -3972,11 +4688,44 @@ so a decision on a finding made while it answers is written at once; the service
 (lib/flowapi.py `session_locks`: Stop finds it, a second turn is refused as already running, Fix it waits for it), the
 status lists it under `running` (command `discuss`), and a turn that may edit waits for it to end. The first turn
 after the work ends is told it may change the code again, with the
-discussion's whole opening when the conversation began during the build. No chat or thread starts a confirmation of
-the findings: they read the confirmations already made. Only a turn that may edit has the findings confirmed first,
-and its chat then shows a line saying so while it waits. A confirmation that fails there (its agent stopped, or the
-code changed while it ran) never fails the turn (`turn_findings`): the chat shows a line saying Flow couldn't finish
-checking the findings, and the turn answers from the confirmations already made (`cached_findings`).
+discussion's whole opening when the conversation began during the build.
+**Before a chat turn: nothing slow.** A turn's first word should come as fast as the agent's own, so before its
+agent starts a turn does only what the turn needs, cheaply:
+- *No confirmation of findings, ever.* No chat, thread or turn, editing or not, has the findings confirmed against
+  the code first (an agent, minutes): every turn reads the confirmations already made (`cached_findings`).
+  Candidates nothing has checked yet are left out of what the chat is told (`decidable_findings`), are listed apart
+  in `findings.md` under "Not checked yet" (never as findings), and while any wait, the chat is told in one line that
+  some of the reviews' results are still being checked, so it says so if asked (`turn_findings`, `CHECKING_LINE`).
+  Once a turn that may edit has ended, the check that is due runs in the background, detached (`confirm_later`
+  starts `flow findings --confirm`, its log `logs/findings-confirm-*.log`): one per card at a time (a file lock,
+  `.confirm.lock`, which a second one started meanwhile finds held and ends at once; not a `.lock-*` lock, so the card
+  never looks busy for it, as with Flow's other background passes), none while a command holds the card (it confirms its
+  own), and none after a turn that changed the code (the candidates are then of older code, "Not rechecked"). It
+  writes `findings.md` when it ends; the app picks the findings up from the status. One that fails leaves the
+  findings as they were, and the next turn tries again. The check of fixes (Done discussing) still confirms what its
+  own reviews found: that runs after the turns, never before a first word.
+- *Bookkeeping out of the way.* Decisions queued while Flow was busy go in first (`apply_queued_decisions`: cheap,
+  and the turn must see them), and so does the check-of-fixes snapshot for a turn that may edit (`begin_fix_check`).
+  `manifest.md` and `findings.md` are written beside the stream once the agent's process is spawned (run_turn's
+  `meanwhile`); the manifest only when the code changed since it was last written (`turn_manifest`: each
+  repository's HEAD and `git status`, and the size and time of each file it names). The slot is read
+  (`ensure_slot(start=False)`) only for an opening that names the running app, and the discussion's opening is built
+  only for a turn that sends it.
+- *The browser only when needed* (section 16, "A chat drives the browser").
+- *Each turn timed.* One `{"type": "flow", "event": "timing"}` per turn, inside it (before `turn_end`), in
+  milliseconds: each step before the agent starts (`steps`: queued_decisions, fix_check, findings, browser, slot,
+  opening, code), the work beside the stream (`meanwhile`: manifest, findings), `before_spawn` (from the process's
+  start, Python's own start and Flow's loading included), `first_event` and `first_text` (from the spawn), `total`,
+  the `runner` and whether it had the `browser`. The same goes to the card's log (`events.jsonl`, `turn_timing`), which
+  the support logs (section 34) list per turn: Flow's step names and numbers only. The app shows nothing new.
+Each turn is still its own CLI process; one that stays up for the conversation is the next step.
+**A chat counts open findings as the app does.** Every chat on a card, the main chat included, is told which findings
+are open for the person, by key and how many, from the same list the app shows (bin/flow `decidable_findings`: the
+status's `findings.open` less the candidates nothing has checked against the code yet; on a review, its
+`triage.undecided`), and that `findings.md` lists more (unchecked candidates, folded findings, findings already
+decided) that are never "left to decide" (`findings_count_line`, skills/discuss-change "Open findings come first"). A
+later turn is told again only when that list changed (`findings_told`, kept as `told_findings` with the chat), so a
+chat never says more findings are left than the app shows.
 A chat that moved from one to another between turns is told so on its next turn, with what it now needs. Each first
 turn says what the chat may and may not do, and that there can be several chats on the change.
 
@@ -4044,3 +4793,71 @@ Code: `lib/flowchats.py` (the files), `bin/flow` (`cmd_chat`, `chat_powers`, `ch
 `from_chat`), `lib/flowbranches.py` (the branch list, a branch's commit, the worktree), `lib/flowdraft.py`
 (`chat:<id>`), `lib/flowdone.py` (the scratch step), `skills/draft-build`. Tests: `tests/chats_test.py`,
 `tests/repo_chat_branch_test.py`.
+
+## 39. Terminals
+
+For the times you need a shell, without leaving Flow: real terminals, several at once, with everything a terminal
+has (colours, resizing, full-screen programs such as vim, less, top and `git add -p`, copy and paste, links,
+scrollback).
+
+**Where.** A card's pane (section 16) has **New terminal** at the end of "+"'s list and as a terminal button in its
+toolbar (always there, even before the app runs); ⌘K offers "New terminal in this change's folder" on a card. It opens
+a tab in the card's folder (its worktree), named **Terminal**, then **Terminal 2**, **Terminal 3** (a number is not
+reused while the pane shows it). The toolbar says where it runs, in mono. A card on another machine opens it on that
+machine, in the card's folder there. Outside any card, **Ctrl+`** (on a Mac too, as in other developer tools) shows and
+hides the terminals panel at the foot of the window; opened empty it starts one in the home folder, its "+" opens
+another there, and "+▾" one in a repository Flow knows on this computer (New card's list). ⌘K offers it as
+**Terminals**. The panel's height is dragged from its top edge and remembered.
+
+**They outlive what shows them.** The shells run in the main process. Switching cards or tabs, hiding the panel,
+closing the pane or reloading the window ends none of them: a view that comes back gets each terminal's last 512 KB of
+output (cut at a line break), then what follows. Quitting the app ends every shell; so does the app dying (the helper's
+input closes). A card's terminals end with the card: Mark done and Delete close them before its worktree is removed,
+a merge once it went through (main/index.ts, `Terminals.closePane`), on its machine too. A terminal attached while
+hidden tells its shell no size until it is shown and fitted, so the shell never gets xterm's unfitted 80×24.
+
+**Closing.** A tab's × closes at once when only the shell is there. When a program runs in front of it (the
+terminal's foreground process group is not the shell's), it asks first: "vim is still running in Terminal 2. Close it
+anyway?" A shell that ends by itself leaves its screen and a line under it ("The shell ended.", "The shell ended with
+exit code 2.", "The connection to build-box ended.") with **Start again** (Try again for a connection), in the same
+place, the earlier output kept above.
+
+**Another machine.** `ssh -tt <host> 'cd <folder> && exec "$SHELL" -l'` over the machine's own connection (ssh.ts:
+its control socket, keys and options), run under the same helper here, so a resize reaches the shell there as
+SIGWINCH through ssh. The connection is made first: a machine that can't be reached shows the Machines page's line for
+it ("Can't reach build-box. Is it on and on this network?", ssh's words beside it) with **Try again**. Whether a
+program is running there is not known, so closing a remote terminal never asks.
+
+**The keyboard.** While a terminal has focus the keys are its own: the app's letter shortcuts (J, K, A), Esc and, on
+Linux, Ctrl with a letter (Ctrl+K, Ctrl+N, Ctrl+T, Ctrl+B are the shell's) never reach the page. Ctrl+` stays the
+panel's, ⌘ shortcuts stay the app's on a Mac, and Ctrl with a digit or a comma on Linux. Copy and paste are ⌘C and ⌘V
+on a Mac, Ctrl+Shift+C and Ctrl+Shift+V on Linux. A link opens in your browser with ⌘ (Ctrl) held, so a plain click
+still selects.
+
+**Look.** xterm.js with the app's mono font (Geist Mono), the page's background and text from the CSS tokens, and an
+ANSI palette for each of light and dark (darker in light, so yellow and cyan read on white); it follows the window's
+theme as it changes. It fits its box, so a narrow pane or the sheet works, and the shell is told every new size.
+
+**How it works.** No native Node module: node-pty would be built per architecture, and the Linux packages for x64
+and arm64 are built in one VM. `lib/flowpty.py` (Python's standard library: `os.forkpty`, `select`, `TIOCSWINSZ`,
+signals) starts the login shell (`-zsh`, from `$SHELL`) or ssh in a pseudo-terminal in the folder, with
+`TERM=xterm-256color`, and relays it in frames over its stdin and stdout: a type byte, a 4-byte length, the payload.
+In: typed bytes, a resize, "what is running?", close. Out: started, output bytes, the answer, the exit code, or why it
+could not start. Binary output and a resize never mix. The main process (`main/terminals.ts`, `Terminals`) runs it
+with the Python flow runs on (python.ts) from the engine's `lib/` (the bundled copy in a package: lib/ is part of the
+engine bundle-engine.mjs copies to Contents/Resources/flow; FLOW_APP_ENGINE's checkout in development; the checkout
+above the app folder when run from source without one, as the e2e tests do), in the person's login environment
+without the app's own variables. The window can ask for a terminal only for a card it names (the main process finds
+the folder and the machine from the card's status), the home folder, or a repository the app knows; never a folder or
+a command line of its own. After that it sends only typing and sizes. With demo data every terminal opens in a
+throwaway folder, `<temp>/flow-demo-terminals/<card>`, never a real repository.
+
+IPC: `term-list`, `term-open {where, size}`, `term-attach` (the kept output and its end offset), `term-busy`,
+`term-restart`, `term-close`, and one-way `term-input` and `term-resize`; to every window, `term-data {id, at, data}`
+(`at` counts every byte, so a view drops what its attach already had) and `term-state` (a TermInfo, or `{id, closed}`).
+Try it's command runner for a CLI (section 26) stays as it is.
+
+Code: `lib/flowpty.py`, `app/src/main/terminals.ts`, `app/src/shared/terminal.ts`, `app/src/renderer/src/components/
+Terminal.tsx` (the view, the panel), BrowserPane.tsx and PaneTabs.tsx (the tabs), `ssh.ts` (`ttyCommand`). Tests:
+`tests/pty_test.py`, `app/tests/unit/terminals.test.ts` (with the real helper, and a card on another machine through
+the stand-in ssh), `app/tests/e2e/terminal.spec.mts` (docs/ux/terminal-*.png).

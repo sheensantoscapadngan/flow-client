@@ -20,9 +20,11 @@ test.beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'flow-app-read-built-'))
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
   // Read in an earlier round, as they were then: a route that said something else, and a choice whose code was elsewhere.
+  // A choice's code is kept by the engine's key per place (`path#hash`, lib/flowcarry.py code_ref_key): a mark kept
+  // before the keys (`path:line`) has nothing to compare, so the earlier round here kept a key.
   writeFileSync(join(userData, 'demo-read-marks.json'), JSON.stringify({ 'members-csv': { 'h:route:P2': '00000000', 'h:choice:DC3': '00000000' } }))
   writeFileSync(join(userData, 'demo-read-seen.json'), JSON.stringify({
-    'members-csv': { 'h:route:P2': { does: 'Returns the export as it was' }, 'h:choice:DC3': { code: ['shop/old-export.js:1-5'] } }
+    'members-csv': { 'h:route:P2': { does: 'Returns the export as it was' }, 'h:choice:DC3': { code: ['shop/old-export.js#0a1b2c3d'] } }
   }))
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
@@ -91,7 +93,8 @@ test('a build card: each row of What it touches and each choice is marked read, 
   await expect(row('h:route:P2').getByTestId('read-changes')).toContainText(/Now: “.+”/)
   await expect(row('h:route:P2').getByTestId('read-changes')).not.toContainText('What it does was')
   await expect(row('h:choice:DC3')).toHaveAttribute('data-read', 'changed')
-  await expect(row('h:choice:DC3').getByTestId('read-changes')).toContainText(/The code moved: shop\/old-export\.js:1-5 → /)
+  // Its code is no longer where it was (the choice names no code now): said by file, not by line.
+  await expect(row('h:choice:DC3').getByTestId('read-changes')).toContainText('No longer points at shop/old-export.js')
 
   // A route: opened, then marked read, it closes to its line, its chips and its mark still in view.
   const route = row('h:route:P1')

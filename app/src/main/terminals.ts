@@ -1,0 +1,431 @@
+// Terminals inside the app (design.md, "Terminals"): each one a lib/flowpty.py helper, which runs the person's login
+// shell in a pseudo-terminal and relays its bytes in frames over its stdin and stdout. Python's standard library does
+// the pseudo-terminal, so no native Node module has to be built per architecture. The terminals live here, in the main
+// process: switching cards, closing the pane or reloading the window never ends one, and a window that comes back
+// gets each one's recent output (Scrollback) before what follows. Quitting the app ends every shell.
+//
+// The window asks for a terminal by where it opens (shared/terminal.ts TermWhere): a card, which is resolved here to
+// its folder and, for a card on another machine, to `ssh -tt <host> 'cd <folder> && exec "$SHELL" -l'` over the
+// machine's own connection (ssh.ts); the home folder; or a repository the app knows. Never a folder or a command line
+// of its own. What it sends after that is only the person's typing.
+import type { ChildProcess } from 'node:child_process'
+import { existsSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import type { IpcMain } from 'electron'
+import {
+  nextNumber, paneOfWhere, SCROLLBACK_BYTES, tildePath, toWhere, type TermInfo, type TermWhere
+} from '../shared/terminal'
+import type { Repo } from '../shared/repos'
+import type { TaskStatus } from '../shared/types'
+import { parseKey } from './homes'
+import { MachineError, shellQuote } from './ssh'
+
+// ------------------------------------------------------------------------------------------------ frames
+
+const HEAD = 5
+const MAX_FRAME = 16 * 1024 * 1024
+
+/** One frame to the helper: its type byte, a 4-byte big-endian length, the payload (lib/flowpty.py). */
+export function encodeFrame(kind: string, payload: Uint8Array | string = ''): Buffer {
+  const body = typeof payload === 'string' ? Buffer.from(payload, 'utf8') : Buffer.from(payload)
+  const head = Buffer.alloc(HEAD)
+  head.write(kind.slice(0, 1), 0, 'ascii')
+  head.writeUInt32BE(body.length, 1)
+  return Buffer.concat([head, body])
+}
+
+/** The helper's frames, from its output as it arrives in pieces. */
+export class FrameReader {
+  private buf: Buffer = Buffer.alloc(0)
+
+  push(chunk: Buffer): { kind: string; payload: Buffer }[] {
+    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk
+    const out: { kind: string; payload: Buffer }[] = []
+    while (this.buf.length >= HEAD) {
+      const size = this.buf.readUInt32BE(1)
+      if (size > MAX_FRAME) throw new Error(`The terminal helper sent a frame of ${size} bytes.`)
+      if (this.buf.length < HEAD + size) break
+      out.push({ kind: String.fromCharCode(this.buf[0]), payload: this.buf.subarray(HEAD, HEAD + size) })
+      this.buf = this.buf.subarray(HEAD + size)
+    }
+    return out
+  }
+}
+
+/** A frame's JSON payload, or null when it is not JSON. */
+function json<T>(payload: Buffer): T | null {
+  try {
+    return JSON.parse(payload.toString('utf8')) as T
+  } catch {
+    return null
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ scrollback
+
+/** A terminal's recent output, the last `max` bytes, for a window that attaches again. `end` counts every byte ever
+ * written, so a window drops what it already has from the output that follows. */
+export class Scrollback {
+  private chunks: Buffer[] = []
+  private size = 0
+  end = 0
+
+  constructor(readonly max: number = SCROLLBACK_BYTES) {}
+
+  push(b: Buffer) {
+    if (!b.length) return
+    this.chunks.push(Buffer.from(b))
+    this.size += b.length
+    this.end += b.length
+    while (this.size > this.max && this.chunks.length > 1 && this.size - this.chunks[0].length >= this.max) {
+      this.size -= this.chunks.shift()!.length
+    }
+    if (this.size > this.max * 2) {
+      const all = Buffer.concat(this.chunks)
+      this.chunks = [all.subarray(all.length - this.max)]
+      this.size = this.max
+    }
+  }
+
+  /** What is kept. Once the start has been cut, it starts after the first line break, so a cut colour code or
+   * character never shows as noise. */
+  snapshot(): { data: Buffer; end: number } {
+    let data = Buffer.concat(this.chunks)
+    if (data.length > this.max) data = data.subarray(data.length - this.max)
+    if (this.end > data.length) {
+      const nl = data.indexOf(0x0a)
+      if (nl >= 0 && nl < data.length - 1) data = data.subarray(nl + 1)
+    }
+    return { data, end: this.end }
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ where
+
+/** What a terminal starts as: the folder the helper starts in, what shows, and ssh's command for another machine. */
+export interface Launch {
+  cwd: string
+  folder: string
+  machine: string | null
+  argv?: string[]
+}
+
+/** The shell a terminal on another machine runs there: the card's folder, then the person's own login shell. */
+export function remoteCommand(folder: string): string {
+  return `cd ${shellQuote(folder)} && exec "$SHELL" -l`
+}
+
+/** A folder name for the demo's terminals: the card's name, without anything a path can't hold. */
+export function demoName(card: string): string {
+  return card.replace(/[^\w.-]+/g, '-').replace(/^[.-]+/, '').slice(0, 80) || 'card'
+}
+
+export interface ResolveContext {
+  /** Demo data: every terminal opens in a throwaway folder (never a real repository). */
+  demo: boolean
+  home: string
+  /** A card's status, from its own machine's flow home. */
+  task: (key: string) => Promise<TaskStatus>
+  /** The repositories the app knows, with their checkouts. */
+  repos: () => Promise<Repo[]>
+  /** ssh and its arguments for a terminal on `host` running `command` there; throws (a MachineError) when it can't be reached. */
+  sshCommand: (host: string, command: string) => Promise<string[]>
+  /** The demo's folder for a pane (made when missing). */
+  demoFolder?: (name: string) => string
+}
+
+/** The demo's throwaway folder for a pane's terminals, in the system's temporary folder. */
+export function demoFolder(name: string): string {
+  const dir = join(tmpdir(), 'flow-demo-terminals', demoName(name))
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+/** Where a terminal opens, resolved here from what the window named. */
+export async function resolveWhere(where: TermWhere, ctx: ResolveContext): Promise<Launch> {
+  const demoDir = ctx.demoFolder ?? demoFolder
+  if (where.kind === 'home') {
+    const cwd = ctx.demo ? demoDir('home') : ctx.home
+    return { cwd, folder: tildePath(cwd, ctx.home), machine: null }
+  }
+  if (where.kind === 'repo') {
+    const repo = (await ctx.repos()).find((r) => r.path && (r.key === where.repo || r.path === where.repo))
+    if (!repo?.path) throw new Error('Flow doesn’t know that repository on this computer.')
+    const cwd = ctx.demo ? demoDir(repo.name) : repo.path
+    return { cwd, folder: tildePath(cwd, ctx.home), machine: null }
+  }
+  const { machine } = parseKey(where.card)
+  const status = await ctx.task(where.card)
+  const worktree = status.task?.worktree || status.worktree || ''
+  if (!worktree) throw new Error('This change has no folder yet.')
+  if (machine) {
+    const argv = await ctx.sshCommand(machine, remoteCommand(worktree))
+    const cwd = ctx.demo ? demoDir(where.card) : ctx.home
+    return { cwd, folder: worktree, machine, argv }
+  }
+  const cwd = ctx.demo ? demoDir(where.card) : worktree
+  return { cwd, folder: tildePath(cwd, ctx.home), machine: null }
+}
+
+// ------------------------------------------------------------------------------------------------ the terminals
+
+export interface TerminalsOptions {
+  resolve: (where: TermWhere) => Promise<Launch>
+  /** Starts lib/flowpty.py with these arguments (stdin and stdout piped); throws with a plain line when it can't. */
+  spawn: (args: string[]) => Promise<ChildProcess>
+  /** To every window: `term-data` {id, at, data} and `term-state` (a TermInfo, or {id, closed: true}). */
+  emit: (channel: 'term-data' | 'term-state', payload: unknown) => void
+  scrollback?: number
+  /** How long Close waits for the helper before it is killed (ms). */
+  killAfter?: number
+}
+
+interface Term {
+  info: TermInfo
+  where: TermWhere
+  size: { cols: number; rows: number }
+  proc: ChildProcess | null
+  back: Scrollback
+  asks: ((v: { busy: boolean; name: string | null }) => void)[]
+  stderr: string
+  /** Counts starts, so a late answer from an earlier one is ignored. */
+  run: number
+}
+
+const clamp = (n: unknown, lo: number, hi: number, dflt: number) => {
+  const v = Math.floor(Number(n))
+  return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : dflt
+}
+
+export class Terminals {
+  private terms = new Map<string, Term>()
+  private ids = 0
+
+  constructor(private opts: TerminalsOptions) {}
+
+  list(pane?: string): TermInfo[] {
+    return [...this.terms.values()].map((t) => t.info).filter((i) => pane == null || i.pane === pane)
+  }
+
+  /** A new terminal at `where`, numbered after the pane's others; it starts in the background (`term-state` says how). */
+  open(where: TermWhere, size?: { cols?: unknown; rows?: unknown }): TermInfo {
+    const pane = paneOfWhere(where)
+    const n = nextNumber(this.list(pane).map((i) => i.n))
+    const id = `term-${++this.ids}-${Date.now().toString(36)}`
+    const t: Term = {
+      info: { id, pane, n, folder: '', machine: where.kind === 'card' ? parseKey(where.card).machine : null, state: 'starting', code: null, error: null, details: null },
+      where, size: { cols: clamp(size?.cols, 2, 1000, 80), rows: clamp(size?.rows, 1, 1000, 24) },
+      proc: null, back: new Scrollback(this.opts.scrollback), asks: [], stderr: '', run: 0
+    }
+    this.terms.set(id, t)
+    void this.start(t)
+    return { ...t.info }
+  }
+
+  private set(t: Term, patch: Partial<TermInfo>) {
+    t.info = { ...t.info, ...patch }
+    if (this.terms.get(t.info.id) === t) this.opts.emit('term-state', { ...t.info })
+  }
+
+  private async start(t: Term) {
+    const run = ++t.run
+    const live = () => this.terms.get(t.info.id) === t && t.run === run
+    let launch: Launch
+    let proc: ChildProcess
+    try {
+      launch = await this.opts.resolve(t.where)
+      if (!live()) return
+      this.set(t, { folder: launch.folder, machine: launch.machine })
+      proc = await this.opts.spawn(['--cwd', launch.cwd, '--cols', String(t.size.cols), '--rows', String(t.size.rows),
+        ...(launch.argv?.length ? ['--', ...launch.argv] : [])])
+    } catch (e) {
+      if (live()) this.set(t, { state: 'failed', error: String((e as Error)?.message ?? e), details: e instanceof MachineError ? e.details : null })
+      return
+    }
+    if (!live()) {
+      proc.kill('SIGTERM')
+      return
+    }
+    t.proc = proc
+    t.stderr = ''
+    const reader = new FrameReader()
+    proc.stdin?.on('error', () => {})
+    proc.stderr?.on('data', (d: Buffer) => (t.stderr = (t.stderr + d.toString('utf8')).slice(-2000)))
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      let got: { kind: string; payload: Buffer }[]
+      try {
+        got = reader.push(chunk)
+      } catch {
+        proc.kill('SIGTERM')
+        return
+      }
+      for (const f of got) this.frame(t, run, f.kind, f.payload)
+    })
+    proc.on('error', (e) => t.run === run && this.set(t, { state: 'failed', error: 'This terminal didn’t start.', details: e.message }))
+    proc.on('close', (code) => {
+      if (t.proc === proc) t.proc = null
+      for (const ask of t.asks.splice(0)) ask({ busy: false, name: null })
+      if (t.run !== run || t.info.state === 'ended' || t.info.state === 'failed') return
+      // Gone without saying how: the helper itself failed.
+      this.set(t, { state: 'failed', error: 'This terminal stopped unexpectedly.', details: t.stderr.trim().split('\n').pop() || `exit ${code}` })
+    })
+  }
+
+  private frame(t: Term, run: number, kind: string, payload: Buffer) {
+    if (t.run !== run) return
+    if (kind === 'o') {
+      t.back.push(payload)
+      if (this.terms.get(t.info.id) === t) this.opts.emit('term-data', { id: t.info.id, at: t.back.end - payload.length, data: new Uint8Array(payload) })
+    } else if (kind === 's') this.set(t, { state: 'running' })
+    else if (kind === 'b') {
+      const v = json<{ busy?: boolean; name?: string | null }>(payload)
+      t.asks.shift()?.({ busy: Boolean(v?.busy), name: typeof v?.name === 'string' ? v.name : null })
+    } else if (kind === 'x') {
+      const v = json<{ code?: number }>(payload)
+      this.set(t, { state: 'ended', code: typeof v?.code === 'number' ? v.code : null })
+    } else if (kind === 'e') {
+      const v = json<{ error?: string }>(payload)
+      this.set(t, { state: 'failed', error: v?.error ?? 'This terminal didn’t start.' })
+    }
+  }
+
+  /** The terminal and its recent output, for a window showing it (again). */
+  attach(id: string): { info: TermInfo; data: Uint8Array; end: number } | null {
+    const t = this.terms.get(id)
+    if (!t) return null
+    const { data, end } = t.back.snapshot()
+    return { info: { ...t.info }, data: new Uint8Array(data), end }
+  }
+
+  /** What the person typed or pasted. */
+  input(id: string, data: unknown) {
+    const t = this.terms.get(id)
+    if (!t?.proc?.stdin || t.info.state !== 'running') return
+    const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data instanceof Uint8Array ? Buffer.from(data) : null
+    if (!bytes?.length || bytes.length > 4 * 1024 * 1024) return
+    t.proc.stdin.write(encodeFrame('i', bytes))
+  }
+
+  resize(id: string, cols: unknown, rows: unknown) {
+    const t = this.terms.get(id)
+    if (!t) return
+    const size = { cols: clamp(cols, 2, 1000, t.size.cols), rows: clamp(rows, 1, 1000, t.size.rows) }
+    if (size.cols === t.size.cols && size.rows === t.size.rows) return
+    t.size = size
+    if (!t.proc?.stdin) return
+    const p = Buffer.alloc(4)
+    p.writeUInt16BE(size.cols, 0)
+    p.writeUInt16BE(size.rows, 2)
+    t.proc.stdin.write(encodeFrame('r', p))
+  }
+
+  /** Whether a program other than the shell is running in front (vim, less, a build), and its name. */
+  busy(id: string, timeout = 2000): Promise<{ busy: boolean; name: string | null }> {
+    const t = this.terms.get(id)
+    if (!t?.proc?.stdin || t.info.state !== 'running') return Promise.resolve({ busy: false, name: null })
+    return new Promise((done) => {
+      const ask = (v: { busy: boolean; name: string | null }) => (clearTimeout(timer), done(v))
+      const timer = setTimeout(() => {
+        const at = t.asks.indexOf(ask)
+        if (at >= 0) t.asks.splice(at, 1)
+        done({ busy: false, name: null })
+      }, timeout)
+      t.asks.push(ask)
+      t.proc!.stdin!.write(encodeFrame('q'))
+    })
+  }
+
+  /** Starts it again in the same place (Try again, Start again): its earlier output stays above. */
+  restart(id: string): TermInfo | null {
+    const t = this.terms.get(id)
+    if (!t) return null
+    this.stop(t)
+    this.set(t, { state: 'starting', code: null, error: null, details: null })
+    void this.start(t)
+    return { ...t.info }
+  }
+
+  /** Ends the shell and what runs in it, and forgets the terminal. */
+  close(id: string) {
+    const t = this.terms.get(id)
+    if (!t) return
+    this.terms.delete(id)
+    this.stop(t)
+    this.opts.emit('term-state', { id, closed: true })
+  }
+
+  /** Closes every terminal of a pane: a card marked done or deleted, before its worktree goes (its shells, here or
+   * over ssh on its machine, would otherwise outlive it in a folder that no longer exists). */
+  closePane(pane: string) {
+    for (const i of this.list(pane)) this.close(i.id)
+  }
+
+  private stop(t: Term) {
+    t.run++
+    const proc = t.proc
+    t.proc = null
+    for (const ask of t.asks.splice(0)) ask({ busy: false, name: null })
+    if (!proc) return
+    try {
+      proc.stdin?.write(encodeFrame('k'))
+      proc.stdin?.end()
+    } catch {
+      // already gone
+    }
+    const timer = setTimeout(() => proc.kill('SIGKILL'), this.opts.killAfter ?? 4000)
+    proc.once('close', () => clearTimeout(timer))
+  }
+
+  /** The app quits: every helper ends its shell (SIGTERM; each one ends what runs in it, then exits). */
+  dispose() {
+    for (const t of this.terms.values()) {
+      t.run++
+      try {
+        t.proc?.stdin?.end()
+      } catch {
+        // already gone
+      }
+      t.proc?.kill('SIGTERM')
+      t.proc = null
+    }
+    this.terms.clear()
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ IPC
+
+/** The window's calls (preload/index.ts `terminal`). Input and resizes are one-way messages: typing never waits. */
+export function registerTerminalIpc(ipc: Pick<IpcMain, 'handle' | 'on'>, terms: Terminals) {
+  ipc.handle('term-list', (_e, pane: unknown) => terms.list(typeof pane === 'string' ? pane : undefined))
+  ipc.handle('term-open', (_e, where: unknown, size: { cols?: unknown; rows?: unknown } | undefined) => {
+    const w = toWhere(where)
+    if (!w) return { ok: false, error: 'A terminal opens for a change, the home folder or a repository.' }
+    return { ok: true, value: terms.open(w, size) }
+  })
+  ipc.handle('term-attach', (_e, id: unknown) => (typeof id === 'string' ? terms.attach(id) : null))
+  ipc.handle('term-busy', (_e, id: unknown) => (typeof id === 'string' ? terms.busy(id) : { busy: false, name: null }))
+  ipc.handle('term-restart', (_e, id: unknown) => (typeof id === 'string' ? terms.restart(id) : null))
+  ipc.handle('term-close', (_e, id: unknown) => void (typeof id === 'string' && terms.close(id)))
+  ipc.on('term-input', (_e, id: unknown, data: unknown) => typeof id === 'string' && terms.input(id, data))
+  ipc.on('term-resize', (_e, id: unknown, cols: unknown, rows: unknown) => typeof id === 'string' && terms.resize(id, cols, rows))
+}
+
+/** The helper's environment: the person's login environment, without the app's own variables. */
+export function terminalEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {}
+  for (const [k, v] of Object.entries(env)) if (v != null && !/^(ELECTRON_|FLOW_APP_)/.test(k)) out[k] = v
+  return out
+}
+
+/** lib/flowpty.py: in the engine the app runs (the bundled copy, or FLOW_APP_ENGINE's checkout); run from source
+ * without one (the e2e tests' build folder), the checkout's, found above the app's folder. */
+export function helperScript(engineRoot: string | null, appPath: string, packaged: boolean): string | null {
+  if (engineRoot && existsSync(join(engineRoot, 'lib', 'flowpty.py'))) return join(engineRoot, 'lib', 'flowpty.py')
+  if (packaged) return null
+  for (let dir = appPath, i = 0; i < 5; i++, dir = dirname(dir)) {
+    const p = join(dir, 'lib', 'flowpty.py')
+    if (existsSync(p)) return p
+  }
+  return null
+}

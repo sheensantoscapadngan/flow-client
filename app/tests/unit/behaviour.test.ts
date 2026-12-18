@@ -10,6 +10,7 @@ import {
   withoutFirstTable,
   behaviourModel,
   changeChoices,
+  riskChoiceId,
   itemKeys,
   proofLine,
   questionProof,
@@ -712,6 +713,8 @@ describe('the choices a walkthrough leaves', () => {
     expect(review).toMatchObject({ ask: 'Comment on this?', options: ['Comment on it', 'Drop it'] })
     // The same question either way, so a choice made shows as made.
     expect(review.question).toBe(raise.question)
+    // Each risk's choice is known by riskChoiceId, so Risks checked never lists again one the choices above ask.
+    expect(build.filter((c) => c.kind === 'risk').map((c) => c.id)).toEqual((m.risks?.decide ?? []).map((r, i) => riskChoiceId(r, i)))
   })
 
   it('words a risk as accepting it, or fixing it first (commenting on it, on a review)', () => {

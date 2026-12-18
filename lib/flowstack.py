@@ -5,6 +5,8 @@ Each repository with an app describes its stack in its private folder, `repos/<n
 into the slot, keeping the tables listed in "keep_tables" (login sessions) so the browser stays signed in, then
 applies the seed SQL files. File changes reload live and never reset anything.
 """
+import contextlib
+import fcntl
 import hashlib
 import http.client
 import json
@@ -1172,7 +1174,10 @@ class Stack:
         """The image each `images` entry runs from. `--build` makes this worktree's own. Otherwise an image built
         from a Dockerfile is shared by every slot and setup on this machine, keyed by its Dockerfile and the
         dependency files it installs from (lockfiles), so a lockfile change builds a new one and nothing else
-        does. An image built before that key existed (no `flow.build-key` label) is still used as it is."""
+        does. An image runs only for the dependencies it was built for: flow labels each it builds with its key
+        (`flow.build-key`). One without that label (the profile's own image, built by hand or before flow keyed its
+        images) says nothing about what it holds, so it runs only while this worktree's key is the main checkout's,
+        which it was presumably built from; a branch that changes the dependencies gets an image of its own."""
         tag = "flow-%s-%s" % (self.p.name, slugify(Path(self.root).name))
         images, built = {}, False
         for name, spec in self.p.raw["images"].items():
@@ -1182,21 +1187,24 @@ class Stack:
                 has(own) or has(spec["image"])   # the checks flow has always made, in order (tests/stack_test.py)
                 images[name] = own if has(own) else spec["image"]
             elif build:
-                self.build_image(name, spec, own)
-                images[name] = own
-            elif has(own):
+                self.build_image(name, spec, own, self.build_key(spec))
                 images[name] = own
             else:
                 key = self.build_key(spec)
                 cached = "flow-%s-%s:deps-%s" % (self.p.name, slugify(name), key)
-                if has(cached):
+                # The worktree's own `--build` image, unless it was built for other dependencies (one an older flow
+                # built carries no key, and runs as before).
+                if has(own) and self.image_key(own) in ("", key):
+                    images[name] = own
+                elif has(cached):
                     images[name] = cached
-                elif has(spec["image"]) and not out(["docker", "image", "inspect", "--format",
-                                                     '{{index .Config.Labels "flow.build-key"}}', spec["image"]]):
+                elif has(spec["image"]) and self.runs_as_is(spec, key):
                     images[name] = spec["image"]
                 else:
                     self.build_image(name, spec, cached, key)
-                    run(["docker", "tag", cached, spec["image"]])
+                    # The profile's name follows flow's newest build, but never replaces an image flow did not build.
+                    if not has(spec["image"]) or self.image_key(spec["image"]):
+                        run(["docker", "tag", cached, spec["image"]])
                     images[name] = cached
                     built = True
             if not has(images[name]):
@@ -1206,6 +1214,40 @@ class Stack:
             # A new image makes an older one spare; the ones this slot is about to run are kept whatever their age.
             self.prune_images(keep=set(images.values()))
         return images
+
+    def image_key(self, image):
+        """The dependencies' key an image was built for (its `flow.build-key` label), or "" when it has none."""
+        found = out(["docker", "image", "inspect", "--format", '{{index .Config.Labels "flow.build-key"}}', image])
+        return "" if found == "<no value>" else found
+
+    def runs_as_is(self, spec, key):
+        """Whether the profile's own image can run for this worktree's dependencies (`key`): one flow built says
+        which it holds; one without a key is taken to hold the main checkout's, so it runs only when this worktree's
+        are the same. Without a main checkout to compare with, it runs as it always did."""
+        found = self.image_key(spec["image"])
+        if found:
+            return found == key
+        main = self.main_checkout()
+        if not main or not main.is_dir() or main.resolve() == Path(self.root).resolve():
+            return True
+        try:
+            same = self.build_key(spec, root=main) == key
+        except OSError:
+            return True
+        if not same:
+            info("%s was built without a record of its dependencies, and this worktree's differ from the main "
+                 "checkout's; building an image for them" % spec["image"])
+        return same
+
+    def main_checkout(self):
+        """The repository's main checkout: the profile's `main_checkout`, else the one this worktree was added from."""
+        if self.p.main:
+            return self.p.main
+        common = out(["git", "-C", str(self.root), "rev-parse", "--git-common-dir"])
+        if not common:
+            return None
+        common = Path(common) if Path(common).is_absolute() else Path(self.root) / common
+        return common.parent if common.name == ".git" else None
 
     KEEP_IMAGES = 2
 
@@ -1243,11 +1285,12 @@ class Stack:
                  "poetry.lock", "Pipfile.lock", "uv.lock", "pdm.lock", "Gemfile.lock", "composer.lock", "go.sum",
                  "Cargo.lock", "mix.lock", "packages.lock.json")
 
-    def build_key(self, spec):
+    def build_key(self, spec, root=None):
         """A hash of what an image's dependencies come from: its Dockerfile, build args, the lockfiles at the
-        context's top, `requirements*.txt`, and the files the Dockerfile copies in by name before the code."""
-        dockerfile = Path(self.build_path(spec["dockerfile"]))
-        context = Path(self.build_path(spec.get("context", ".")))
+        context's top, `requirements*.txt`, and the files the Dockerfile copies in by name before the code. `root`:
+        another checkout's (the main one's), else this worktree's."""
+        dockerfile = Path(self.build_path(spec["dockerfile"], root))
+        context = Path(self.build_path(spec.get("context", "."), root))
         text = dockerfile.read_text() if dockerfile.is_file() else ""
         h = hashlib.sha256(text.encode())
         h.update(json.dumps(spec.get("build_args") or {}, sort_keys=True).encode())
@@ -1298,13 +1341,13 @@ class Stack:
         self.p.state.mkdir(parents=True, exist_ok=True)
         times_file.write_text(json.dumps(times, indent=1) + "\n")
 
-    def build_path(self, path):
-        """An image's `dockerfile` or `context`: in the worktree, or in the stack folder as `{stack}/...` (a
-        Dockerfile the repository lacks or cannot build with; an absolute path would break on another machine the
-        private folder syncs to)."""
+    def build_path(self, path, root=None):
+        """An image's `dockerfile` or `context`: in the worktree (or `root`), or in the stack folder as
+        `{stack}/...` (a Dockerfile the repository lacks or cannot build with; an absolute path would break on
+        another machine the private folder syncs to)."""
         if path.startswith("{stack}"):
             return str(self.p.dir) + path[len("{stack}"):]
-        return str(Path(self.root) / path)
+        return str(Path(root or self.root) / path)
 
     # ---------------------------------------------------------------- overlays
 
@@ -1704,6 +1747,20 @@ class Stack:
             report.append({"check": c.get("Service"), "ok": ok, "detail": detail, "service": c.get("Service")})
         return report
 
+    def missing_dependency(self):
+        """The dependency a service of the slot stopped on, read from the end of its log: {service, name, line}, or
+        None. The services not ready are read first. A slot whose image was built for other dependencies (a branch
+        that adds a package) fails this way, and building the image again from the worktree fixes it."""
+        report = self.health_report()
+        services = [c.get("Service") for c in self.containers() if c.get("Service")]
+        failing = [r["service"] for r in report if not r["ok"] and r.get("service")]
+        for service in list(dict.fromkeys(failing + services)):
+            text = self.compose("logs", "--no-color", "--no-log-prefix", "--tail", "200", service, check=False)
+            found = missing_dependency_in((text.stdout or "") + (text.stderr or ""))
+            if found:
+                return dict(found, service=service)
+        return None
+
     def containers(self):
         """This slot's containers as `docker compose ps -a --format json` gives them (one JSON object per line on
         recent Compose, a JSON list on older ones)."""
@@ -1855,6 +1912,29 @@ _OPENER = urllib.request.build_opener(_LocalhostHandler)
 SETTLE = 120
 
 
+# A service that stopped on a dependency its image lacks, as each runtime says it: Node's "Cannot find module 'x'"
+# (and ESM's "Cannot find package 'x'"), Python's "No module named 'x'", Ruby's "cannot load such file -- x" and
+# Bundler's "Could not find gem 'x'", Go's "no required module provides package x". A path ('./util', '/app/x') is
+# the code's own file, which no rebuild brings.
+MISSING_DEPENDENCY = [re.compile(p) for p in (
+    r"Cannot find (?:module|package) ['\"]([^'\"./][^'\"]*)['\"]",
+    r"No module named ['\"]?([A-Za-z_][\w.]*)",
+    r"cannot load such file -- ([^\s./][^\s]*)",
+    r"Could not find gem ['\"]([^'\"]+)['\"]",
+    r"no required module provides package ([^\s;:]+)",
+)]
+
+
+def missing_dependency_in(text):
+    """The first missing dependency a log names: {name, line} (the line as the log says it), or None."""
+    for line in (text or "").splitlines():
+        for pattern in MISSING_DEPENDENCY:
+            m = pattern.search(line)
+            if m:
+                return {"name": m.group(1), "line": line.strip()[:240]}
+    return None
+
+
 class Settling:
     """Whether waiting longer can still change a starting slot's health. It cannot once, with every other service up,
     for SETTLE seconds: the app itself keeps giving the same error answer (a 500, a 404; not a proxy's 502-504 while
@@ -1979,6 +2059,34 @@ def choose_slot(stack, root, opt_slot):
                          "  slot %d: %s" % (s, stack.holder(s)) for s in range(1, stack.p.slots + 1))))
 
 
+@contextlib.contextmanager
+def slot_lock(stack, slot):
+    """One command at a time that starts or changes a slot (up and its rebuild, restart, reset), across processes: a
+    test pass starting the slot, Fix it with Flow restarting it and a Try it would otherwise each recreate the same
+    containers, or reset the data under the other. The second one waits, saying so once, then finds the slot as the
+    first left it. Held until the command ends."""
+    path = stack.p.state / ("slot%d.lock" % slot)
+    with open(str(path), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            info("slot %d: another flow stack command is starting or changing it; waiting for it to end" % slot)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
+def chosen_slot(stack, root, opt_slot):
+    """choose_slot, held (slot_lock): a slot chosen while another command held it is chosen again once that one ends,
+    as that command may have taken it for another worktree."""
+    while True:
+        slot = choose_slot(stack, root, opt_slot)
+        with slot_lock(stack, slot):
+            if choose_slot(stack, root, opt_slot) == slot:
+                yield slot
+                return
+
+
 def start_slot(stack, reset, build, no_overlays, wait):
     holder = stack.holder(stack.slot)
     already = stack.running(stack.slot)
@@ -2009,12 +2117,29 @@ def start_slot(stack, reset, build, no_overlays, wait):
         if already and holder == stack.root and not reset and not all(r["ok"] for r in stack.health_report()):
             info("slot %d: running but not answering; restarting it" % stack.slot)
             stack.compose("restart", images=images, capture=False)
-        if not stack.wait_for_app():
+        ready = stack.wait_for_app()
+        missing = None if ready else stack.missing_dependency()
+        rebuilt = False
+        if missing and not build and any(spec.get("dockerfile") for spec in stack.p.raw["images"].values()):
+            # Its image lacks a dependency this worktree has (a package the branch adds): build the image from the
+            # worktree, as `flow stack up --keep-data --build` would, and wait once more. Once only.
+            info("slot %d: %s stopped on a missing dependency (%s); building its image from this worktree and "
+                 "starting it again, keeping the data" % (stack.slot, missing["service"], missing["line"]))
+            images = stack.pick_images(True)
+            stack.compose("up", "-d", "--remove-orphans", images=images, capture=False)
+            rebuilt = True
+            ready = stack.wait_for_app()
+            missing = None if ready else stack.missing_dependency()
+        if not ready:
             failing = [r for r in stack.health_report() if not r["ok"]]
-            raise StackError("slot %d started, but the app is not ready: %s.\nRead why with `flow stack logs%s`."
+            service = (missing or {}).get("service") or next((r["service"] for r in failing if r.get("service")), None)
+            # The cause from the log comes last: it is the line a test pass's stop shows (bin/flow ensure_slot).
+            cause = "\n%s is missing %s%s. Its log says: %s" % (
+                missing["service"], missing["name"], ", even after its image was built again from this worktree"
+                if rebuilt or build else "", missing["line"]) if missing else ""
+            raise StackError("slot %d started, but the app is not ready: %s.\nRead why with `flow stack logs%s`.%s"
                              % (stack.slot, "; ".join("%s %s" % (r["check"], r["detail"]) for r in failing)
-                                or "it stopped answering", " " + failing[0]["service"]
-                                if failing and failing[0].get("service") else ""))
+                                or "it stopped answering", " " + service if service else "", cause))
     print(stack.url)
 
 
@@ -2051,7 +2176,12 @@ def cmd_up(stack, path, opt_slot, args):
     if "--https" in flags and "--no-https" in flags:
         raise StackError("--https and --no-https cannot be combined")
     stack.root = worktree_root(stack, path)
-    slot = choose_slot(stack, stack.root, opt_slot)
+    with chosen_slot(stack, stack.root, opt_slot) as slot:
+        up_in_slot(stack, slot, flags)
+
+
+def up_in_slot(stack, slot, flags):
+    """`flow stack up` once its slot is chosen and held (chosen_slot)."""
     stack.use(slot)
     ensure_mail(stack.p)
     running_here = stack.running(slot) and stack.holder(slot) == stack.root
@@ -2077,6 +2207,12 @@ def cmd_up(stack, path, opt_slot, args):
         stack.stop_tunnel()
     keep = "--keep-data" in flags
     if running_here and "--build" not in flags:
+        # A slot whose containers run but whose app died inside them (crashed on boot) is started again: restarted
+        # once, and built again once when it stopped on a missing dependency (start_slot).
+        if https == cur and not all(r["ok"] for r in stack.health_report()):
+            info("slot %d is running this worktree, but its app is not ready; starting it again (data kept)" % slot)
+            start_slot(stack, False, False, "--no-overlays" in flags, "--no-wait" not in flags)
+            return
         if https == cur:
             info("slot %d is already running this worktree (use 'flow stack reset' to reset its data)" % slot)
             print(stack.url)
@@ -2091,11 +2227,12 @@ def cmd_reset(stack, path, opt_slot, args):
     slot = stack.slot_of(stack.root)
     if not slot:
         raise StackError("this worktree has no slot yet; run: flow stack up")
-    stack.use(slot)
-    ensure_mail(stack.p)
-    if stack.is_https(slot):
-        stack.start_tunnel()
-    start_slot(stack, True, False, False, True)
+    with slot_lock(stack, slot):
+        stack.use(slot)
+        ensure_mail(stack.p)
+        if stack.is_https(slot):
+            stack.start_tunnel()
+        start_slot(stack, True, False, False, True)
 
 
 def given_keys(stack):
@@ -2164,7 +2301,8 @@ def cmd_env(stack, path, opt_slot, args):
 
 def cmd_restart(stack, path, opt_slot, args):
     resolve_existing(stack, path, opt_slot)
-    stack.compose("restart", *args, images=current_images(stack), capture=False)
+    with slot_lock(stack, stack.slot):
+        stack.compose("restart", *args, images=current_images(stack), capture=False)
 
 
 def cmd_down(stack, path, opt_slot, args):

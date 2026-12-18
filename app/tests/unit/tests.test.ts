@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addedLabel, cannotRun, drafts, failedIds, keptLine, mockLine, msLabel, staleNote, testedLine, testRows, testsLine } from '../../src/shared/tests'
+import { addedLabel, cannotRun, drafts, failedIds, keptLine, mockLine, msLabel, resultLabel, staleLine, testedLine, testRows, testsLine } from '../../src/shared/tests'
 import { toEvidence } from '../../src/shared/record'
 import type { TaskStatus } from '../../src/shared/types'
 
@@ -110,19 +110,46 @@ describe('lines', () => {
 
 describe('results kept from an earlier commit', () => {
   const kept = { why: 'only the docs changed.', commit: '1a2b3c4d5e6f' }
-  it('a row says it was not tested again, why, and the commit it ran on', () => {
+  it('a kept row keeps why and the commit it ran on, and counts as current when the engine says it rests on it', () => {
     const rows = testRows(view({ scenarios: [
       { id: 'T1', name: 'Sign in', result: 'pass', fresh: false, kept, screenshots: [], video: null },
       { id: 'T2', name: 'Order total', result: 'pass', fresh: false, screenshots: [], video: null },
-      { id: 'T3', name: 'Refund', result: 'pass', fresh: true, kept, screenshots: [], video: null }
+      { id: 'T3', name: 'Refund', result: 'pass', fresh: true, kept, screenshots: [], video: null },
+      { id: 'T4', name: 'Invoice', result: 'pass', fresh: true, older: true, kept, screenshots: [], video: null }
     ] }))
     expect(rows[0].kept).toEqual(kept)
-    expect(staleNote(rows[0])).toBe(' · not tested again: only the docs changed · ran on commit 1a2b3c4')
-    expect(staleNote(rows[1])).toBe(' · out of date')
-    // A result that is fresh again (rerun since) is no longer kept.
+    // A result that is fresh again (rerun since) is no longer kept; one kept and current on older code still is.
     expect(rows[2].kept).toBeUndefined()
-    expect(staleNote(rows[2])).toBe('')
+    expect(rows[3]).toMatchObject({ fresh: true, older: true, kept })
     expect(keptLine({ why: null, commit: null })).toBe('Not tested again · ran on an earlier commit')
+  })
+  it('out of date is one line for the list, naming only what rests on what changed', () => {
+    const row = (title: string, fresh: boolean, older = false) => ({ title, fresh, older })
+    expect(staleLine([row('Sign in', true), row('Order total', true, true)])).toBeNull()
+    expect(staleLine([row('Sign in', true, true), row('Order total', false), row('Refund', true, true), row('Invoice', false), row('Export', true)]))
+      .toBe('The code changed since 4 results; 2 of them rest on what changed: ‘Order total’ and ‘Invoice’')
+    expect(staleLine([row('Order total', false)])).toBe('The code changed since 1 result; it rests on what changed: ‘Order total’')
+    expect(staleLine([row('A', false), row('B', false), row('C', false), row('D', false)]))
+      .toBe('The code changed since 4 results; all of them rest on what changed: ‘A’, ‘B’ and 2 more')
+    expect(staleLine([{ title: 'Sign in', fresh: false, running: true }])).toBeNull()
+    // The list already says the code changed (Test everything again's line): only what rests on it, never twice.
+    expect(staleLine([row('Order total', false), row('Sign in', true, true)], 'result', true)).toBe('1 result rests on what changed: ‘Order total’')
+    expect(staleLine([row('A', false), row('B', false)], 'result', true)).toBe('2 results rest on what changed: ‘A’ and ‘B’')
+  })
+  it('a failure the person accepted says so, and is not one of the failed ones to run again', () => {
+    const rows = testRows(view({ scenarios: [
+      { id: 'T1', name: 'Sign in', result: 'fail', accepted: 'drop', screenshots: [], video: null },
+      { id: 'T2', name: 'Order total', result: 'fail', screenshots: [], video: null },
+      { id: 'T3', name: 'Refund', result: 'pass', accepted: 'note', screenshots: [], video: null }
+    ], added: { scenarios: [], checks: [] } }))
+    expect(rows.map((r) => r.accepted)).toEqual(['drop', null, null])
+    expect(resultLabel(rows[0])).toBe('Failed · you accepted it')
+    expect(resultLabel(rows[1])).toBe('Failed')
+    expect(failedIds(rows)).toEqual(['T2'])
+    expect(testsLine(view({ scenarios: [
+      { id: 'T1', name: 'Sign in', result: 'fail', accepted: 'drop', screenshots: [], video: null },
+      { id: 'T2', name: 'Order total', result: 'pass', screenshots: [], video: null }
+    ], added: { scenarios: [], checks: [] } }))).toBe('Tested 2 cases: 1 passed, 1 failed as you accepted')
   })
   it('the evidence of a kept test says it is from an earlier commit, and a fresh one does not', () => {
     expect(toEvidence({ id: 'test:T1', kind: 'test', fresh: false, kept })?.kept).toEqual({ why: 'only the docs changed.', commit: '1a2b3c4d5e6f' })

@@ -100,7 +100,7 @@ test('a tile opens a preview read from GitHub, with no card or worktree made', a
   // Asked: running for a moment, then a few sentences and each area.
   await page.getByTestId('glance-read').click()
   const glance = page.getByTestId('preview-glance')
-  await expect(glance).toContainText('From the diff, before the review')
+  await expect(glance).toContainText('From the diff, before the review. Not checked against the code')
   await expect(glance.getByTestId('glance-summary')).toContainText('keeps the plan table for five minutes', { timeout: 10_000 })
   await expect(glance.locator('[data-testid=glance-area]')).toHaveCount(5)
   await expect(glance.getByTestId('glance-underneath')).toContainText('DatabaseNone')

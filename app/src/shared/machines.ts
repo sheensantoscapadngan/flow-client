@@ -114,23 +114,28 @@ export function repairMachine(name: string): string | null | undefined {
   return name.endsWith(`:${REPAIR_TASK}`) ? name.slice(0, -REPAIR_TASK.length - 1) : undefined
 }
 
-/** Where a repair stands, from its conversation: started, its backup (what Undo puts back), undone, ended by Done. */
+/**
+ * Where a repair stands, from its conversation: started, its backup (what Undo puts back), undone, ended by Done, and on
+ * a card's Fix it with Flow, `fixed`: the agent said the stop is fixed (bin/flow FIXED_FILE), so Try again is offered.
+ */
 export interface RepairStage {
   started: boolean
   backup: string | null
   undone: boolean
   ended: boolean
+  fixed: boolean
 }
 
 export function repairStage(lines: readonly { type?: unknown; event?: unknown; backup?: unknown }[]): RepairStage {
-  const out: RepairStage = { started: false, backup: null, undone: false, ended: false }
+  const out: RepairStage = { started: false, backup: null, undone: false, ended: false, fixed: false }
   for (const l of lines) {
     if (l.type === 'user_message') out.started = true
     if (l.type !== 'flow') continue
-    if (l.event === 'backup') Object.assign(out, { started: true, backup: typeof l.backup === 'string' ? l.backup : null, undone: false, ended: false })
+    if (l.event === 'backup') Object.assign(out, { started: true, backup: typeof l.backup === 'string' ? l.backup : null, undone: false, ended: false, fixed: false })
     else if (l.event === 'turn_start') Object.assign(out, { started: true, ended: false })
     else if (l.event === 'undone') out.undone = true
     else if (l.event === 'done') out.ended = true
+    else if (l.event === 'fixed') out.fixed = true
   }
   return out
 }

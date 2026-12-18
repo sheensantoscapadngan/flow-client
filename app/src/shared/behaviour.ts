@@ -1341,10 +1341,15 @@ export function underneathAnswer(u: Underneath | null): string {
 // ------------------------------------------------------------------------------------------------ risks and raising
 
 export interface RiskRow {
+  /** Its key in the part's JSON block (`RK2`): the same risk keeps it when a later pass rewords or moves it, and the
+   * person's answer is recorded under it. Null for a walkthrough written before risks had keys. */
+  id: string | null
   risk: string
   level: string
   what: string
   tone: 'needs' | 'neutral'
+  /** When the walkthrough first asked it (bin/flow risk_since), as the record's times read; null when not known. */
+  since: string | null
 }
 
 export interface Risks {
@@ -1355,14 +1360,32 @@ export interface Risks {
   rest: string
 }
 
-export function parseRisks(md: string): Risks {
+/** The Risks part's JSON block (`{"part": "risk", "decide": [{id, risk, since}]}`): each risk's key, by its words. */
+function riskKeys(data: unknown): { id: string; words: string; since: string | null }[] {
+  const seen = new Set<string>()
+  return arr(obj(data).decide).map(obj).map((x) => ({ id: str(x.id).trim(), words: sameWords(plain(str(x.risk))), since: strOrNull(x.since) }))
+    // A key given twice names the first risk only.
+    .filter((x) => /^[A-Z]{1,3}\d+$/.test(x.id) && !seen.has(x.id) && Boolean(seen.add(x.id)))
+}
+
+export function parseRisks(md: string, data: unknown = null): Risks {
   const { intro, subs } = splitHeadings(md)
   const dec = findSub(subs, /^needs a decision/i)
   const t = dec ? firstTable(dec.md, parseMd(dec.md).children) : null
+  // Each row's key: the block's row with the same words, else the one in its place when the two list as many.
+  const keys = riskKeys(data)
+  const risks = (t?.rows ?? []).map((r) => r[col(t!.head, /risk/i, 0)] ?? '')
+  const taken = new Set<string>()
+  const keyed: (ReturnType<typeof riskKeys>[number] | null)[] = risks.map((risk) => {
+    const k = keys.find((x) => !taken.has(x.id) && x.words === sameWords(plain(risk))) ?? null
+    if (k) taken.add(k.id)
+    return k
+  })
+  if (keys.length === risks.length) keyed.forEach((k, i) => !k && !taken.has(keys[i].id) && (taken.add(keys[i].id), (keyed[i] = keys[i])))
   const decide = t
-    ? t.rows.map((r) => {
+    ? t.rows.map((r, i) => {
         const level = r[col(t.head, /level|answer/i, 1)] ?? ''
-        return { risk: r[col(t.head, /risk/i, 0)] ?? '', level, what: r[col(t.head, /what happens|if it goes wrong|why/i, 2)] ?? '', tone: (/attention|high|medium/i.test(level) ? 'needs' : 'neutral') as RiskRow['tone'] }
+        return { id: keyed[i]?.id ?? null, risk: risks[i], level, what: r[col(t.head, /what happens|if it goes wrong|why/i, 2)] ?? '', tone: (/attention|high|medium/i.test(level) ? 'needs' : 'neutral') as RiskRow['tone'], since: keyed[i]?.since ?? null }
       })
     : null
   const decMd = dec?.md ?? ''
@@ -1386,6 +1409,11 @@ export interface RaisePoint {
   ref: string | null
   /** The point as written, for its conversation. */
   md: string
+  /** Its key as flow names it (walkthrough.json `items`): `raise:RP1`, kept across versions, or `raise:2` by place on
+   * a page from before those keys. Absent before the model reads the items. */
+  key?: string | null
+  /** When the walkthrough first raised it (its block's `since`); absent when not known. */
+  since?: string | null
 }
 
 /**
@@ -1412,26 +1440,226 @@ export interface ChangeChoice {
    * Findings tab finds the finding it restates by them (shared/findings.ts). */
   ref?: string | null
   body?: string
+  /** What its answer is recorded under (the decision's `subject`): a risk's key, `risk:RK2`, which a later pass keeps
+   * for the same risk however it rewords it; null when the walkthrough gave it none (found by its words then). */
+  subject?: string | null
+  /** When the walkthrough first asked it; null when not known. */
+  since?: string | null
 }
 
 /** The risks to decide, then the points worth raising, each as a choice: on a review, raising one is a comment. */
+/** The choice a risk to decide is asked as: its key, else its place on the page. */
+export const riskChoiceId = (r: Pick<RiskRow, 'id'>, i: number): string => (r.id ? `risk:${r.id}` : `risk:${i + 1}`)
+
 export function changeChoices(m: Pick<BehaviourModel, 'risks' | 'raise'>, kind: 'build' | 'review'): ChangeChoice[] {
   const risks = (m.risks?.decide ?? []).map((r, i): ChangeChoice => ({
-    id: `risk:${i + 1}`, kind: 'risk', ask: 'Accept this risk?', question: `Risk: ${plain(r.risk)}`, title: plain(r.risk),
+    id: riskChoiceId(r, i), kind: 'risk', ask: 'Accept this risk?', question: `Risk: ${plain(r.risk)}`, title: plain(r.risk),
     detail: plain(r.what) || null, options: kind === 'review' ? ['Comment on it', 'Drop it'] : ['Fix it first', 'Accept it'],
-    md: `Risk: ${r.risk} (${r.level}). ${r.what}`, stake: r.tone === 'needs'
+    md: `Risk: ${r.risk} (${r.level}). ${r.what}`, stake: r.tone === 'needs', subject: r.id ? `risk:${r.id}` : null, since: r.since
   }))
   const raise = m.raise.map((p, i): ChangeChoice => {
     const rest = p.stake ? p.claim.slice(p.stake.length).replace(/^[:\s]+/, '') : ''
     const title = plain(rest || p.claim).replace(/^./, (x) => x.toUpperCase())
     return {
-      id: `raise:${i + 1}`, kind: 'raise', ask: kind === 'review' ? 'Comment on this?' : 'Raise this?', question: `Raise: ${title}`, title,
+      // Its key (raise:RP1, durable) when flow gave one, else its place; only a durable key is what its answer is
+      // recorded under (`subject`).
+      id: p.key || `raise:${i + 1}`, subject: p.key && /^raise:[A-Z]/.test(p.key) ? p.key : null, since: p.since ?? null, kind: 'raise', ask: kind === 'review' ? 'Comment on this?' : 'Raise this?', question: `Raise: ${title}`, title,
       detail: p.ask ? plain(p.ask) : p.body ? plain(p.body).split(/(?<=[.!?])\s/)[0] : null,
       options: kind === 'review' ? ['Comment on it', 'Drop it'] : ['Raise it', 'Drop it'], md: p.md, stake: Boolean(p.stake),
       ref: p.ref, body: plain(p.body)
     }
   })
   return [...risks, ...raise]
+}
+
+// ------------------------------------------------------------------------------------------------ earlier answers
+
+/** An answer the record holds to one of the walkthrough's choices ("Risk: …", "Raise: …"), as matchChoices reads it. */
+export interface ChoiceAnswer {
+  id: string
+  kind: 'risk' | 'raise'
+  /** What it answered, in the words of the time, without "Risk: ". */
+  title: string
+  chosen: string
+  /** The risk's key it was recorded under (`risk:RK2`); null for an answer from before keys. */
+  subject: string | null
+  at: string | null
+}
+
+/**
+ * How one of the walkthrough's choices stands against the answers the record already holds (design.md, "Earlier
+ * answers to the walkthrough's choices"):
+ * - `answered`: its answer is recorded, under its key (the same risk, reworded, its words still close) or in its words;
+ * - `earlier`: answered before in other words: the closest earlier answer, to keep in one click or change;
+ * - `new`: the walkthrough first asked it after the person first answered its choices, and no answer is about it;
+ * - `open`: not answered, and not new (nothing answered yet, it was there when the others were answered, or when it
+ *   was first asked is not known).
+ */
+export type ChoiceStanding =
+  | { state: 'answered'; by: 'key' | 'words'; earlier: ChoiceAnswer }
+  | { state: 'earlier'; earlier: ChoiceAnswer }
+  | { state: 'new' }
+  | { state: 'open' }
+
+/** Where a choice that restates something already asked goes (the engine's `under`, bin/flow fold_choices): under a
+ * finding (its key), which the person decides once, or a point worth raising under the risk it restates (its id). */
+export interface ChoiceUnder {
+  finding?: string
+  choice?: string
+}
+
+export interface ChoiceMatches {
+  /** Each choice's standing, by its id. */
+  of: Map<string, ChoiceStanding>
+  /** The choices the engine placed under a finding or a risk, by id: not asked on their own. */
+  under?: Map<string, ChoiceUnder>
+  /** Earlier answers no choice on the page is about any more. */
+  orphans: ChoiceAnswer[]
+}
+
+type AnswerDecision = Pick<RecDecision, 'id' | 'title' | 'chosen' | 'superseded_by'> & { supersedes?: string | null; subject?: string | null; at?: string | null }
+
+const CHOICE_ANSWER = /^(Risk|Raise): /
+// The engine matches the choices (lib/flowcarry.py, design.md "Answered once") and the record carries the result
+// (matchChoices reads it); what follows mirrors its words, likeness and thresholds for an engine that does not send it.
+/** A key's match counts as answered while the two wordings still share this much; below it, the person confirms
+ * (lib/flowcarry.py KEY_FLOOR). */
+export const KEY_LIKENESS = 0.2
+/** The least likeness for an earlier answer to be offered for a choice in other words (lib/flowcarry.py OFFER). */
+export const EARLIER_LIKENESS = 0.35
+
+/** Text as compared word for word: case, apostrophes, spaces and punctuation aside. */
+const sameWords = (s: string) => s.toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
+
+// lib/flowcarry.py STOP: words that carry no meaning for "is it the same thing"; negations are kept.
+const STOP = new Set(('a an and any are as at be been but by can could do does for from had has have if in into is it its may might ' +
+  'of on or so than that the then them there they this to too was were what when which who will with would you your their these ' +
+  'those also about after before while where other still even just like each every more some same only out now all one how why ' +
+  'our we us here very much such being because instead code change changes problem fix').split(' '))
+
+/** A word's stem, so "orders", "ordered" and "order" are one word: a plural, then -ing, -ed or -er (twice at most), off. */
+function stem(w: string): string {
+  let s = w.length > 4 && w.endsWith('ies') ? w.slice(0, -3) + 'y' : w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w
+  let cut = false
+  for (let k = 0; k < 2; k++) {
+    const suffix = ['ing', 'ed', 'er'].find((x) => s.endsWith(x) && s.length - x.length >= 3)
+    if (!suffix) break
+    s = s.slice(0, -suffix.length)
+    cut = true
+  }
+  return cut && /([b-df-hj-np-tv-z])\1$/.test(s) ? s.slice(0, -1) : s
+}
+
+/** The words that carry a choice's meaning, stemmed, each once. */
+export function choiceWords(text: string): string[] {
+  return [...new Set(sameWords(plain(text)).split(' ').filter((w) => w && !STOP.has(w)).map(stem))]
+}
+
+/** How alike two wordings of a choice are, from 0 to 1: the share of meaning words they have in common (Dice). */
+export function choiceLikeness(a: string, b: string): number {
+  const x = new Set(choiceWords(a))
+  const y = choiceWords(b)
+  if (!x.size || !y.length) return 0
+  return (2 * y.filter((w) => x.has(w)).length) / (x.size + y.length)
+}
+
+/** The record's current answers to the walkthrough's choices, oldest first; one answered again counts once. */
+export function choiceAnswers(decisions: AnswerDecision[]): ChoiceAnswer[] {
+  const replaced = new Set(decisions.map((d) => d.supersedes).filter(Boolean))
+  const out: ChoiceAnswer[] = []
+  for (const d of decisions) {
+    const m = CHOICE_ANSWER.exec(d.title)
+    if (!m || d.chosen === null || d.superseded_by || replaced.has(d.id)) continue
+    const a: ChoiceAnswer = { id: d.id, kind: m[1] === 'Risk' ? 'risk' : 'raise', title: d.title.slice(m[0].length), chosen: d.chosen, subject: d.subject ?? null, at: d.at ?? null }
+    // Answered again where the engine did not mark the earlier one: the newer answer stands.
+    const again = out.findIndex((x) => x.kind === a.kind && ((a.subject && x.subject === a.subject) || sameWords(x.title) === sameWords(a.title)))
+    if (again >= 0) out.splice(again, 1)
+    out.push(a)
+  }
+  return out
+}
+
+/** An answer as the engine sends it in the record's `choices`, or null when it is not one. */
+function engineAnswer(v: unknown): ChoiceAnswer | null {
+  const a = v && typeof v === 'object' ? (v as Record<string, unknown>) : null
+  if (!a || typeof a.id !== 'string' || typeof a.chosen !== 'string' || (a.kind !== 'risk' && a.kind !== 'raise')) return null
+  return { id: a.id, kind: a.kind, title: typeof a.title === 'string' ? a.title : '', chosen: a.chosen, subject: typeof a.subject === 'string' ? a.subject : null, at: typeof a.at === 'string' ? a.at : null }
+}
+
+/**
+ * The engine's standing of each choice (the record's `choices`, lib/flowcarry.py choice_standing): {cards: {id:
+ * {carried, by} | {earlier} | {isNew} | {}}, orphans}. Null when it is absent, malformed, or not about every choice on
+ * the page (another walkthrough than the one the page shows): the app matches them itself then.
+ */
+export function engineChoices(given: unknown, choices: Pick<ChangeChoice, 'id'>[]): ChoiceMatches | null {
+  const g = given && typeof given === 'object' ? (given as { cards?: unknown; orphans?: unknown }) : null
+  const cards = g?.cards && typeof g.cards === 'object' ? (g.cards as Record<string, Record<string, unknown> | undefined>) : null
+  if (!cards || !Array.isArray(g!.orphans) || !choices.every((c) => cards[c.id] && typeof cards[c.id] === 'object')) return null
+  const of = new Map<string, ChoiceStanding>()
+  for (const c of choices) {
+    const s = cards[c.id]!
+    const carried = engineAnswer(s.carried)
+    const earlier = engineAnswer(s.earlier)
+    of.set(c.id, carried ? { state: 'answered', by: s.by === 'key' ? 'key' : 'words', earlier: carried } : earlier ? { state: 'earlier', earlier } : s.isNew ? { state: 'new' } : { state: 'open' })
+  }
+  const under = new Map<string, ChoiceUnder>()
+  for (const c of choices) {
+    const u = cards[c.id]!.under as Record<string, unknown> | undefined
+    if (u && typeof u === 'object' && (typeof u.finding === 'string' || typeof u.choice === 'string')) {
+      under.set(c.id, typeof u.finding === 'string' ? { finding: u.finding } : { choice: u.choice as string })
+    }
+  }
+  return { of, under, orphans: (g!.orphans as unknown[]).map(engineAnswer).filter((a): a is ChoiceAnswer => a !== null) }
+}
+
+/**
+ * Each choice's standing against the answers already recorded, and the answers nothing on the page is about any more.
+ * The engine decides it (design.md "Answered once") and the record carries it (`given`, the record's `choices`);
+ * this reads it. For an engine that does not send it, the same model runs here: a later pass rewords and reorders the
+ * walkthrough's risks, so an answer is found by the risk's key first (when its words have not moved too far), then by
+ * the same words, then by the closest earlier answer in other words; a choice never takes an answer another one took.
+ * Pure and deterministic: it runs on every read and asks no model.
+ */
+export function matchChoices(choices: Pick<ChangeChoice, 'id' | 'kind' | 'title' | 'subject' | 'since'>[], decisions: AnswerDecision[], given?: unknown): ChoiceMatches {
+  const engine = given === undefined ? null : engineChoices(given, choices)
+  if (engine) return engine
+  const answers = choiceAnswers(decisions)
+  const of = new Map<string, ChoiceStanding>()
+  const used = new Set<string>()
+  const take = (id: string, s: ChoiceStanding) => (of.set(id, s), 'earlier' in s && used.add(s.earlier.id))
+  // Its key: the same risk, however it is worded now.
+  for (const c of choices) {
+    const a = c.subject ? answers.find((x) => x.subject === c.subject && !used.has(x.id)) : undefined
+    if (a) take(c.id, choiceLikeness(a.title, c.title) >= KEY_LIKENESS ? { state: 'answered', by: 'key', earlier: a } : { state: 'earlier', earlier: a })
+  }
+  // Its words, as an answer from before keys is found.
+  for (const c of choices) {
+    if (of.has(c.id)) continue
+    const a = answers.find((x) => !used.has(x.id) && x.kind === c.kind && sameWords(x.title) === sameWords(c.title))
+    if (a) take(c.id, { state: 'answered', by: 'words', earlier: a })
+  }
+  // In other words: the closest earlier answer of the same kind, the closest pair first.
+  const pairs = choices.flatMap((c, i) => (of.has(c.id) ? [] : answers.flatMap((a, j) => {
+    if (used.has(a.id) || a.kind !== c.kind) return []
+    const score = choiceLikeness(a.title, c.title)
+    return score >= EARLIER_LIKENESS ? [{ c, a, score, i, j }] : []
+  }))).sort((x, y) => y.score - x.score || x.i - y.i || x.j - y.j)
+  for (const p of pairs) if (!of.has(p.c.id) && !used.has(p.a.id)) take(p.c.id, { state: 'earlier', earlier: p.a })
+  // The rest: new when the walkthrough first asked it after the person first answered its choices (any answer, kept or
+  // replaced since, so answering others now leaves it new), else open: it was there when they went through them, or
+  // when it was first asked is not known (a point worth raising, a page from before keys).
+  const times = decisions.filter((d) => CHOICE_ANSWER.test(d.title) && d.chosen !== null && d.at).map((d) => Date.parse(d.at!)).filter((t) => !Number.isNaN(t))
+  const first = times.length ? Math.min(...times) : null
+  const after = (since: string | null | undefined) => Boolean(since) && first !== null && Date.parse(since!) > first
+  for (const c of choices) if (!of.has(c.id)) of.set(c.id, after(c.since) ? { state: 'new' } : { state: 'open' })
+  return { of, orphans: answers.filter((a) => !used.has(a.id)) }
+}
+
+/** "2 earlier answers no longer match a risk on the page": the answers matchChoices found nothing for, in a line. */
+export function orphanLine(orphans: Pick<ChoiceAnswer, 'kind'>[]): string {
+  const n = orphans.length
+  const what = orphans.every((a) => a.kind === 'risk') ? 'a risk' : orphans.every((a) => a.kind === 'raise') ? 'a point worth raising' : 'a risk or point'
+  return `${n} earlier ${n === 1 ? 'answer no longer matches' : 'answers no longer match'} ${what} on the page`
 }
 
 /** Worth raising, one point each: a bold claim, a sentence or two, "Ask:", and the code to attach it to. */
@@ -2177,8 +2405,16 @@ export function behaviourModel(w: Walkthrough, want?: number | null): BehaviourM
   const underneath = underneathOf(part('underneath'), surface)
   const feel = version.latest ? feelOf(w) : { summary: null, journeys: [], waits: [], states: [], copy: [], md: null }
   const riskMd = part('risk')?.md ?? ''
-  const risks = riskMd.trim() ? parseRisks(riskMd) : null
-  const raise = parseRaise(part('raise')?.md ?? '')
+  const risks = riskMd.trim() ? parseRisks(riskMd, part('risk')?.json) : null
+  // Each point by flow's key for it (walkthrough.json `items`), so its answer, thread and comment draft stay on it when
+  // a later pass rewords or reorders the points.
+  const raiseKeys = itemKeys(w)
+  const raiseRows = ((part('raise')?.json as { points?: unknown } | null | undefined)?.points ?? []) as { id?: unknown; since?: unknown }[]
+  const raise = parseRaise(part('raise')?.md ?? '').map((p) => {
+    const key = raiseKeys.raise(p)
+    const row = key && /^raise:[A-Z]/.test(key) ? (Array.isArray(raiseRows) ? raiseRows : []).find((r) => r && `raise:${String(r.id)}` === key) : undefined
+    return { ...p, key, since: typeof row?.since === 'string' ? row.since : null }
+  })
   const disputed = ['overview', ...w.sections.map((s) => s.id)].flatMap((id) =>
     disputedClaims(id === 'overview' ? version.text('overview', w.overview) : part(id)?.md ?? '').map((claim) => ({ part: id, claim })))
   const shots = (surface?.screens ?? []).reduce((a, sc) => a + sc.shots.length, 0)

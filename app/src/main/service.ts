@@ -10,9 +10,9 @@ import { toBranches, toMyTickets, toRepoSearch, type Branches, type MyTickets, t
 import { toCardRepos } from '../shared/multi'
 import { prRef } from '../shared/review'
 import { toDeleteCheck, toDone, toMerge, type MergeMethod } from '../shared/done'
-import { toWorking } from '../shared/progress'
+import { asRework, toWorking } from '../shared/progress'
 import { REPAIR_TASK } from '../shared/machines'
-import type { ActionName, ActionOptions, BatchDecision, BrowserInfo, CardRequest, PrAddition, PrInfo, ReviewRequest, WaitingPr, DecisionChoice, FlowEvent, OwnFinding, ScreenComment, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
+import type { ActionName, ActionOptions, BatchDecision, BrowserInfo, CardRequest, PrAddition, PrInfo, ReviewRequest, WaitingPr, DecisionChoice, FlowEvent, OwnFinding, Reached, ScreenComment, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
 import { toConnections, toLookup, type Connection, type TicketLookup } from '../shared/tickets'
 import { flowRun } from './flow'
 import { checkEnv } from './doctor'
@@ -224,8 +224,8 @@ export class ServiceSource implements DataSource {
   }
 
   private sessionPath(name: string, session: string) {
-    // Repair with Claude is the machine's own conversation, not a card's.
-    if (session === 'repair') return '/api/machine/repair'
+    // Repair with Claude is the machine's own conversation, not a card's; a card's Fix it with Flow is the card's.
+    if (session === 'repair') return name === REPAIR_TASK ? '/api/machine/repair' : `${this.t(name)}/sessions/repair`
     // A repository chat is named by its id where a card's name goes; a card's extra chat is under the card.
     if (session === 'repo') return `/api/chats/${encodeURIComponent(name)}`
     if (session.startsWith('chat:')) return `${this.t(name)}/chats/${encodeURIComponent(session.slice('chat:'.length))}`
@@ -404,8 +404,10 @@ export class ServiceSource implements DataSource {
     return this.json<LanesView>(`/api/machine/lanes?${new URLSearchParams(repos.map((r) => ['repo', r]))}`, { method: 'POST', body: JSON.stringify(patch) })
   }
 
-  async repairUndo(_name: string) {
-    return this.json<{ restored: string }>('/api/machine/repair/undo', { method: 'POST', body: '{}' })
+  async repairUndo(name: string) {
+    // A card's Fix it with Flow undoes its own backup there (POST /api/tasks/<id>/sessions/repair/undo).
+    return this.json<{ restored: string }>(name === REPAIR_TASK ? '/api/machine/repair/undo' : `${this.t(name)}/sessions/repair/undo`,
+      { method: 'POST', body: '{}' })
   }
 
   async action(name: string, action: ActionName, opts: ActionOptions = {}) {
@@ -414,7 +416,9 @@ export class ServiceSource implements DataSource {
     const path = action === 'draft' ? 'draft-comments' : action === 'post' ? 'post-comments' : action
     // Prove it reruns just the scenarios named (`only`); the engine refuses unknown ids or no free slot.
     // Show it working shows these behaviours in the app (`show`), writing a test for each one that has none there.
-    const body = action === 'test' && opts.show?.length ? { show: opts.show } : action === 'test' && opts.only?.length ? { only: opts.only } : {}
+    // A change of direction left for a new card, or made here: only the one decision named (`decision`).
+    const body = action === 'test' && opts.show?.length ? { show: opts.show } : action === 'test' && opts.only?.length ? { only: opts.only }
+      : (action === 'change-new-card' || action === 'change-here') && opts.decision ? { decision: opts.decision } : {}
     await this.json(`${this.t(name)}/actions/${path}`, { method: 'POST', body: JSON.stringify(body) })
   }
 
@@ -445,6 +449,10 @@ export class ServiceSource implements DataSource {
 
   decide(name: string, subject: string, choice: DecisionChoice, reason: string) {
     return this.json<unknown>(`${this.t(name)}/decisions`, { method: 'POST', body: JSON.stringify({ key: subject, decision: choice, note: reason }) })
+  }
+
+  planAnswer(name: string, id: string, answer: 'change' | 'keep' | 'undo', text: string) {
+    return this.json<import('../shared/types').PlanAnswerResult>(`${this.t(name)}/plan-review/answers`, { method: 'POST', body: JSON.stringify({ id, answer, text }) })
   }
 
   async rename(name: string, title: string) {
@@ -972,11 +980,16 @@ function progressFrom(p: unknown): number {
   return total ? Math.min(1, (done ?? 0) / total) : 0
 }
 
-function boardItem(x: Record<string, unknown>): TaskSummary {
+export function boardItem(x: Record<string, unknown>): TaskSummary {
   // The stops, and what the card's record waits on (open or conflicting decisions; lib/flowapi.py record_needs).
   const needs = (Array.isArray(x.needs_you) ? x.needs_you.length : Number(x.needs_you || 0)) + (Number(x.record_needs) || 0)
   const running = Array.isArray(x.running) ? runs({ running: x.running }).length > 0 : Boolean(x.running)
   const pr = typeof x.pr === 'string' ? { url: x.pr, title: null } : (x.pr as PrInfo | null | undefined)
+  const review = x.kind === 'review'
+  // The furthest stage a build card reached (status `reached`): its column never moves back on its own, and a run on
+  // a change already in Discussion is a re-check there, never "Building" (as summarize does from a full status).
+  const r = x.reached as { stage?: unknown } | null | undefined
+  const reached: Reached | null = !review && r && typeof r.stage === 'string' ? { stage: r.stage } : null
   return {
     name: String(x.name),
     kind: x.kind === 'review' ? 'review' : 'build',
@@ -993,6 +1006,7 @@ function boardItem(x: Record<string, unknown>): TaskSummary {
     next: (x.next as TaskSummary['next']) ?? null,
     done: toDone(x.done),
     repos: toCardRepos(x.repos),
-    working: toWorking(x.working)
+    working: review ? toWorking(x.working) : asRework(toWorking(x.working), reached?.stage),
+    ...(reached ? { reached } : {})
   }
 }

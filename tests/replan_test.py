@@ -131,8 +131,9 @@ def cli_test():
           "the change is built from the approved plan (%s)" % s.get("phase"))
     turns = e.n("plan-turn")
     r = e.run("plan", "--turn", "--message", "use errors instead", expect=1)
-    check("`flow plan --reopen` opens it" in r.stderr and e.n("plan-turn") == turns,
-          "a planning turn never changes an approved plan by itself")
+    # Built: a change in what it does is a decision (`flow change`); planning it again from scratch stays possible.
+    check("`flow change" in r.stderr and "`flow plan --reopen`" in r.stderr and e.n("plan-turn") == turns,
+          "a planning turn never changes an approved plan by itself, and a built change points to `flow change`")
     approved_plan = open(os.path.join(task, "plan.md")).read()
     built = s["stages"]
     worktree = s["task"]["worktree"]

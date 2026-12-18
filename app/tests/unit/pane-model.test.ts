@@ -154,6 +154,17 @@ describe('"+"', () => {
     expect(suggest('', { ...ctx, pane: 'repo-chat:rc-1' }).filter((s) => s.kind === 'file').map((s) => s.kind === 'file' && s.path)).toEqual(['diagram.svg'])
   })
 
+  it("offers New terminal last in a card's pane, by its name or as a shell, never for an address", () => {
+    expect(suggest('', { ...ctx, terminal: true }).map((s) => (s.kind === 'go' ? s.url : s.name)).at(-1)).toBe('New terminal')
+    expect(suggest('', ctx).some((s) => s.kind === 'terminal')).toBe(false)
+    expect(suggest('shell', { ...ctx, terminal: true })).toEqual([{ kind: 'terminal', name: 'New terminal' }])
+    expect(suggest('example.com', { ...ctx, terminal: true }).some((s) => s.kind === 'terminal')).toBe(false)
+    // A full list still has room for it.
+    const many = Array.from({ length: 12 }, (_, i) => ({ chat: 'acme-1', path: `f${i}.md`, at: i }))
+    expect(suggest('', { ...ctx, recent: many, terminal: true }).at(-1)?.kind).toBe('terminal')
+    expect(targetKey({ kind: 'terminal' })).toBe('terminal')
+  })
+
   it('narrows to what matches the words typed, and offers an address first', () => {
     expect(suggest('mail', ctx).map((s) => s.kind)).toEqual(['page'])
     expect(suggest('REPORT', ctx).map((s) => s.kind === 'file' && s.name)).toEqual(['report.html'])

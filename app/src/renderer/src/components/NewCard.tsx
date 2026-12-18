@@ -50,6 +50,12 @@ interface Draft {
 let saved: Draft | null = null
 let fileKeys = 0
 
+/** New change opened with words to start from (Start a new card, for a change of direction decided after a build):
+ * they replace the box's text; the repository and the rest stay as last picked. */
+export function prefillNewCard(text: string) {
+  saved = { repo: null, base: null, ticket: null, files: [], branch: null, others: [], ...saved, text }
+}
+
 const REPO_ROWS = 8
 const shortPath = (p: string, home: string) => (home && p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p)
 
@@ -498,10 +504,12 @@ function pendingView(error: string | null, queued: { reason?: string } | undefin
   return { ...none, state: 'running', says }
 }
 
-export function NewCardProgress({ req, title, onReady, onBack, run }: {
+export function NewCardProgress({ req, title, onReady, onBack, run, onMade }: {
   req: CardRequest
   title: string
   onReady: (task: string) => void
+  /** Once the card exists (or waits in a machine's queue): Start a new card's change leaves the card it came from. */
+  onMade?: () => void
   onBack: () => void
   /** How the card is made, when not New change's own call: Build this from a chat (design.md section 37). */
   run?: (onLine: (l: StreamLine) => void) => Promise<{ ok: boolean; error?: string; task?: string }>
@@ -526,12 +534,14 @@ export function NewCardProgress({ req, title, onReady, onBack, run }: {
     }
     ;(run ? run(onLine) : flow().createCard(req, onLine))
       .then((r) => {
+        // Made (or queued for a machine with room): what waited on the card existing runs, wherever the person is now.
+        if (r.ok && (r.task || buf.some((l) => l.type === 'flow' && l.event === 'queued'))) onMade?.()
         if (!here.current) return
         setLines(buf)
         if (r.ok && r.task) onReady(r.task)
         else if (!(r.ok && buf.some((l) => l.type === 'flow' && l.event === 'queued'))) setError(r.error ?? 'Flow did not make it.')
       })
-  }, [req, onReady, run])
+  }, [req, onReady, run, onMade])
   const clone = cloneState(lines)
   const repo = clone?.repo || req.github || ''
   // What the change needs follows it to the machine it runs on: said only while it is being copied.

@@ -1,5 +1,5 @@
 // The app shell: a quiet sidebar (Build, Review, Chat; Machines and Settings at the foot) and the page. Navigation is plain state; there are no routes.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TabId } from '../../shared/logic'
 import { columnOf } from '../../shared/stages'
 import { isDone } from '../../shared/done'
@@ -7,17 +7,20 @@ import type { CardRequest, DoctorItem, MachineInfo, StreamLine, TaskSummary } fr
 import type { RepoChat } from '../../shared/chats'
 import type { CardRepoRequest } from '../../shared/multi'
 import { flow, usePoll, useRepeat } from './api'
-import { NewCard, NewCardProgress } from './components/NewCard'
+import { NewCard, NewCardProgress, prefillNewCard } from './components/NewCard'
 import { NewReview } from './components/NewReview'
 import { NewChat } from './components/NewChat'
 import { Chats, type BuildBody } from './views/Chats'
 import { Palette } from './components/Palette'
+import { TerminalPanel } from './components/Terminal'
+import { openInPane } from './components/BrowserPane'
 import { Board, type BoardKind, type BoardOffline } from './views/Board'
 import { Card, type CardNav } from './views/Card'
 import { Machine, shownChecks } from './views/Machine'
 import { ReviewCard } from './views/ReviewCard'
 import { Settings, useSettingsEverywhere } from './views/Settings'
 import { setSettingsOpener } from './views/settings-open'
+import { PendingMade, setNewCardOpener } from './views/newcard-open'
 import { rememberMachines, setMachineOpener, useMachines } from './components/Machines'
 import { attention, localStatus, remoteStatus } from '../../shared/fleet'
 import { SignInBanner } from './components/SignInAgain'
@@ -44,7 +47,9 @@ type Nav =
   /** One setup for every machine (design.md section 34): Models and Review lanes. */
   | { view: 'settings' }
   /** A card being made: by New change, or by Build this from a chat (`run`). */
-  | { view: 'new'; req: CardRequest; title: string; run?: (onLine: (l: StreamLine) => void) => Promise<{ ok: boolean; error?: string; task?: string }> }
+  | { view: 'new'; req: CardRequest; title: string; run?: (onLine: (l: StreamLine) => void) => Promise<{ ok: boolean; error?: string; task?: string }>
+    /** Runs once the card exists (Start a new card: the change leaves the card it came from). */
+    made?: (() => void) | null }
   /** Chat (design.md section 37): the chats about a repository, one of them open. */
   | { view: 'chats'; id?: string | null }
   | { view: 'inbox'; pr: InboxPr }
@@ -52,6 +57,8 @@ type Nav =
 export function App() {
   const [nav, setNav] = useState<Nav>({ view: 'board', kind: 'build' })
   const [creating, setCreating] = useState<BoardKind | 'chat' | null>(null)
+  // What Start a new card does once the card New change starts exists (newcard-open.ts).
+  const pendingMade = useMemo(() => new PendingMade(), [])
   // The waiting PR New review opens on, from the empty Review board.
   const [reviewPr, setReviewPr] = useState<string | undefined>()
   const [machine, setMachine] = useState<MachineInfo>()
@@ -73,7 +80,10 @@ export function App() {
   useEffect(() => {
     setMachineOpener((id) => setNav({ view: 'machine', id }))
     setSettingsOpener(() => setNav({ view: 'settings' }))
-    return () => (setMachineOpener(null), setSettingsOpener(null))
+    // Start a new card from a change of direction (design.md section 25): New change, its box holding those words. The
+    // change leaves this card (`made`) only once the new card exists; New change closed without starting keeps it here.
+    setNewCardOpener((text, made) => (pendingMade.set(made), prefillNewCard(text), setReviewPr(undefined), setCreating('build')))
+    return () => (setMachineOpener(null), setSettingsOpener(null), setNewCardOpener(null))
   }, [])
 
   const [setupDone, setSetupDone] = useState(true)
@@ -248,6 +258,20 @@ export function App() {
   // (shared/shortcuts.ts) and they are pressed here, so every listener above and in the cards gets them as usual.
   useEffect(() => flow().app.onShortcut?.((k) =>
     void window.dispatchEvent(new KeyboardEvent('keydown', { key: k, metaKey: OS === 'mac', ctrlKey: OS !== 'mac', bubbles: true, cancelable: true }))), [])
+  // The terminals outside any card (design.md, "Terminals"): Ctrl+` shows and hides their panel at the foot of the
+  // window, on a Mac too, as in other developer tools. Hiding it ends nothing.
+  const [terminals, setTerminals] = useState(false)
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.type !== 'keydown' || !e.ctrlKey || e.metaKey || e.altKey || e.code !== 'Backquote') return
+      e.preventDefault()
+      setTerminals((v) => !v)
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
+  // The page's card, for the palette's terminal in its folder.
+  const cardHere = nav.view === 'card' ? nav.name : nav.view === 'review' ? nav.name : null
 
   return (
     <div className="shell flex h-full">
@@ -359,12 +383,14 @@ export function App() {
               req={nav.req}
               title={nav.title}
               run={nav.run}
+              onMade={nav.made ?? undefined}
               onReady={(name) => (refreshTasks(), nav.run && refreshChats(), setNav({ view: 'card', name, tab: 'conversation' }))}
               onBack={() => setNav({ view: 'board', kind: 'build' })}
             />
           )}
         </div>
         </TopBarSlot.Provider>
+        {terminals && <TerminalPanel onHide={() => setTerminals(false)} toast={toast} />}
         {toastText?.text.trim() && (
           <div className="toast absolute right-4 bottom-4 z-30 flex w-[360px] max-w-[calc(100%-32px)] items-start gap-2.5 rounded-lg border border-border-strong bg-surface-raised py-2.5 pr-2 pl-3 text-[13px] leading-snug text-text shadow-[var(--shadow-raised)]"
             role={toastText.tone === 'error' ? 'alert' : 'status'} data-testid="toast" data-tone={toastText.tone}>
@@ -390,6 +416,10 @@ export function App() {
       </main>
       {palette && (
         <Palette tasks={tasks} chats={repoChats} onClose={closePalette} onOpen={open} onOpenChat={(id) => setNav({ view: 'chats', id })}
+          terminals={[
+            ...(cardHere ? [{ key: 'terminal-card', label: `New terminal in this ${nav.view === 'review' ? 'review' : 'change'}’s folder`, run: () => openInPane(cardHere, { kind: 'terminal' }) }] : []),
+            { key: 'terminal-panel', label: terminals ? 'Hide the terminals' : 'Terminals', detail: 'Your home folder or a repository', run: () => setTerminals((v) => !v) }
+          ]}
           onGo={(to) => {
             if (to === 'new-card' || to === 'new-review') return (setReviewPr(undefined), setCreating(to === 'new-card' ? 'build' : 'review'))
             if (to === 'new-chat') return setCreating('chat')
@@ -398,10 +428,10 @@ export function App() {
       )}
       {creating === 'build' && (
         <NewCard
-          onClose={() => setCreating(null)}
+          onClose={() => (pendingMade.set(null), setCreating(null))}
           onStart={(req, title) => {
             setCreating(null)
-            setNav({ view: 'new', req, title })
+            setNav({ view: 'new', req, title, made: pendingMade.take() })
           }}
         />
       )}

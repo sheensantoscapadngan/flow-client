@@ -33,6 +33,11 @@ test.afterAll(async () => {
 })
 
 const thread = () => page.getByTestId('inline-ask')
+/**
+ * The tabs' own Ask host. The Next panel has a host of its own now (Fix it with Flow's panel, Repair.tsx FixHost),
+ * with no card and so no highlighting to ask about: its words are not the tab's passages.
+ */
+const tabHost = () => page.locator('.content').getByTestId('inline-asks').filter({ hasNot: page.getByTestId('next') })
 
 async function openCard(title: string) {
   await page.keyboard.press('Escape')
@@ -106,10 +111,9 @@ test('near the top and near the bottom of the window, the box shows whole', asyn
     await page.getByTestId(tab).click()
     // Behaviour is one list of folded rows now (nothing below it): an opened row gives it passages to ask about.
     if (tab === 'tab-behaviour') await page.getByTestId('criterion').first().click()
-    const view = page.locator('.content')
     // Passages along the tab: its first lines, and its last.
-    // The tab's own passages: the header above the tabs is not asked about.
-    const passages = view.getByTestId('inline-asks').locator(':is(h2, h3, p, li, dd, td):visible').filter({ hasText: /\w{4,}/ })
+    // The tab's own passages: the header above the tabs and the Next panel are not asked about.
+    const passages = tabHost().locator(':is(h2, h3, p, li, dd, td):visible').filter({ hasText: /\w{4,}/ })
     const n = await passages.count()
     // Behaviour's rows keep their words in spans; the headline and What it does are its own passages.
     expect(n, tab).toBeGreaterThan(1)
@@ -135,7 +139,7 @@ test('a long thread scrolls in the panel, opens on its newest message, and the w
   await standIn({ paragraphs: 30 })
   try {
     await page.getByTestId('tab-evidence').click()
-    await askAt(page.locator('.content').getByTestId('inline-asks').locator(':is(h2, h3, p, li, dd, td):visible').filter({ hasText: /\w{4,}/ }).first(), 'top')
+    await askAt(tabHost().locator(':is(h2, h3, p, li, dd, td):visible').filter({ hasText: /\w{4,}/ }).first(), 'top')
     const box = thread().getByTestId('composer-input')
     for (const [n, words] of ['First question about this', 'Second question about this'].entries()) {
       await box.fill(words)

@@ -15,7 +15,7 @@
 // `self_setup` (src/main/fixtures.ts autoSetup); the person can stop it. The review's T1 (a staging login only the
 // person has) is never tried.
 import { flowCanDo, type StepMark, type StepUnblock } from '../shared/step'
-import type { NeedsYou, Scenario, SelfSetup, TaskStatus } from '../shared/types'
+import type { NeedsYou, Scenario, SelfSetup, StepGroupView, TaskStatus } from '../shared/types'
 
 const STEPS: Record<string, Record<string, Partial<Scenario>>> = {
   'members-csv': {
@@ -52,6 +52,28 @@ const STEPS: Record<string, Record<string, Partial<Scenario>>> = {
         { what: 'The average matches the spreadsheet', result: 'needs-you' }
       ]
     }
+  }
+}
+
+// One ask per blocker (FLOW_APP_DEMO_STEP_GROUPED names the cards, with FLOW_APP_DEMO_STEP): more tests the same
+// blocker holds up, and the groups the engine folds them into (status `test.steps`, lib/flowcarry.py step_groups). On
+// "Export members as CSV", T3 waits on the same inbox as T1: one Give Flow a test inbox for both.
+const GROUPED: Record<string, { steps: Record<string, Partial<Scenario>>; groups: StepGroupView[] }> = {
+  'members-csv': {
+    steps: {
+      T3: {
+        result: 'needs-you',
+        expected: 'The page says there is nothing to export, and the email Ada gets says so too.',
+        actual: 'The page said there was nothing to export, and that an email was on its way.',
+        note: 'The note that there is nothing to export goes to Ada’s own inbox too, which Flow can’t open. Export from /members as Ada in an organisation with no members, and open the email “Nothing to export”.',
+        start: '/members',
+        checks: [
+          { what: 'The page says there is nothing to export', result: 'pass' },
+          { what: 'The email says there is nothing to export', result: 'needs-you' }
+        ]
+      }
+    },
+    groups: [{ key: 'inbox', kind: 'inbox', service: null, scenarios: ['T1', 'T3'] }]
   }
 }
 
@@ -93,6 +115,7 @@ type Rec = { behaviours?: { id: string; evidence?: string[] }[]; evidence?: Reco
 
 export class DemoSteps {
   private cards = new Set((process.env.FLOW_APP_DEMO_STEP ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+  private grouped = new Set((process.env.FLOW_APP_DEMO_STEP_GROUPED ?? '').split(',').map((s) => s.trim()).filter(Boolean))
   /** FLOW_APP_DEMO_TRIED's cards, each with whether its stop leaves the test out (an older engine). */
   private tried = new Map((process.env.FLOW_APP_DEMO_TRIED ?? '').split(',').map((s) => s.trim()).filter(Boolean)
     .map((s) => [s.replace(/:older$/, ''), s.endsWith(':older')] as const))
@@ -123,7 +146,8 @@ export class DemoSteps {
    */
   over(name: string, s: TaskStatus, ran: (id: string) => boolean, start?: (only: string[]) => boolean, running?: () => boolean,
     autoStart?: (id: string) => void): TaskStatus {
-    const steps = { ...(this.cards.has(name) ? STEPS[name] : {}), ...(this.tried.has(name) ? TRIED[name] : {}) }
+    const grouped = this.cards.has(name) && this.grouped.has(name) ? GROUPED[name] : undefined
+    const steps = { ...(this.cards.has(name) ? STEPS[name] : {}), ...(grouped?.steps ?? {}), ...(this.tried.has(name) ? TRIED[name] : {}) }
     if (!Object.keys(steps).length || !s.test?.scenarios?.length) return s
     const older = this.tried.get(name) === true
     const build = s.task?.kind !== 'review'
@@ -196,7 +220,7 @@ export class DemoSteps {
       ...(rec !== rec0 ? { record: rec } : {}),
       ...(stop ? { phase: 'needs_you' as TaskStatus['phase'] } : {}),
       needs_you: [...(s.needs_you ?? []), ...(stop ? [stop] : [])],
-      test: { ...s.test, scenarios, ...(auto ? { auto } : {}) } as TaskStatus['test']
+      test: { ...s.test, scenarios, ...(auto ? { auto } : {}), steps: stepGroupsOf(waiting, grouped?.groups ?? []) } as TaskStatus['test']
     }
   }
 
@@ -207,13 +231,15 @@ export class DemoSteps {
     this.marks.set(`${name}/${id}`, mark)
   }
 
-  /** As POST .../scenarios/<id>/unblock: a stand-in allowed or a key given, then Flow runs that test again (`start`). */
+  /** As POST .../scenarios/<id>/unblock: a stand-in allowed or a key given, then Flow runs that test again (`start`),
+   * with the others the same blocker holds up (`scenarios`). */
   unblock(name: string, s: TaskStatus, id: string, u: StepUnblock, start: (only: string[]) => boolean) {
-    this.waiting(s, id)
+    const ids = [...new Set([id, ...(u.scenarios ?? [])])]
+    for (const x of ids) this.waiting(s, x)
     if (u.kind !== 'stand-in' && u.kind !== 'login') throw new Error('kind is one of stand-in, login')
     if (u.kind === 'login' && !u.value?.trim()) throw new Error('give the key or login Flow should use')
-    if (!start([id])) throw new Error('flow test is already running for this card.')
-    this.unblocked.set(`${name}/${id}`, u)
+    if (!start(ids)) throw new Error('flow test is already running for this card.')
+    for (const x of ids) this.unblocked.set(`${name}/${x}`, u)
   }
 
   /** Flow's plan for setting up a step (`go` false), or what it set up on the go ahead, with the plan's shape. */
@@ -239,4 +265,20 @@ export class DemoSteps {
       throw new Error(`${id} is not waiting on a step from you (its result is ${sc.result})`)
     return sc
   }
+}
+
+/** The waiting steps as the engine folds them (`test.steps`): the demo's groups where two or more of their scenarios
+ * still wait, every other step a group of its own. */
+function stepGroupsOf(waiting: Scenario[], groups: StepGroupView[]): StepGroupView[] {
+  const ids = waiting.map((x) => x.id)
+  const out: StepGroupView[] = []
+  const placed = new Set<string>()
+  for (const id of ids) {
+    if (placed.has(id)) continue
+    const g = groups.find((x) => x.scenarios.includes(id))
+    const members = g ? g.scenarios.filter((x) => ids.includes(x)) : [id]
+    members.forEach((x) => placed.add(x))
+    out.push(g ? { ...g, scenarios: members } : { key: null, kind: 'other', service: null, scenarios: [id] })
+  }
+  return out
 }

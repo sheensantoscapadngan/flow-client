@@ -125,7 +125,8 @@ test('"+" opens a new tab with the address focused, offering the stack\'s pages;
   await expect(tab('New tab')).toHaveAttribute('aria-selected', 'true')
   await expect(address()).toBeFocused()
   await expect(address()).toHaveValue('')
-  await expect(pane().getByTestId('pane-suggestion')).toHaveText(['Acme', 'Admin', 'Mail inbox'])
+  // New terminal last (design.md, "Terminals"; terminal.spec opens one).
+  await expect(pane().getByTestId('pane-suggestion')).toHaveText(['Acme', 'Admin', 'Mail inbox', /^New terminal/])
   await shot('new')
   await address().pressSequentially('adm')
   await expect(pane().getByTestId('pane-suggestion')).toHaveText(['Admin'])

@@ -64,7 +64,7 @@ import { Exchanges } from '../Exchange'
 import { ReadBar, useReadMarks, useReadRow } from './ReadMark'
 import { BackTo } from './BackTo'
 import { autoProveOf, autoSoonTitle, proofRun, rowRun, rowSlot, runLine, type RowRun, type RowSlot } from '../../../../shared/autoprove'
-import { keptLine, testRows } from '../../../../shared/tests'
+import { keptLine, staleLine, testRows } from '../../../../shared/tests'
 import { capturing, gathers, offersShow, PROOF_LABEL, proofKind, saysCodeCheck, type ProofKind } from '../../../../shared/showit'
 import { alsoShownBy, failWords, findingFor, shownByName, watchable } from '../../../../shared/proofrow'
 import type { Finding } from '../../../../shared/types'
@@ -183,6 +183,12 @@ export function Evidence({ task, record, onProve, proving = null, onStep, onPane
   // posting (reading.ts).
   const reads = useMemo(() => evidenceReadItems(record, checks), [record, checks])
   const readOf = (key: string) => reads.find((r) => r.key === key) ?? null
+  // Proof that ran (tests, what was seen, CI); a check of the code already says once under its behaviour that the
+  // code changed after it was checked (prove-stays), and is never named by the walkthrough part it read. When Test
+  // everything again's line already says the code changed, it adds only what rests on it: one sentence, not two.
+  const saidChanged = Boolean(retest?.line)
+  const staleProof = useMemo(() => staleLine(record.evidence.filter((e) => e.kind !== 'codex' && e.kind !== 'contract')
+    .map((e) => ({ fresh: e.fresh, older: e.older, title: e.title })), 'result', saidChanged), [record, saidChanged])
   // Proof of a facet only: under its behaviour, else a group of its own (never dropped).
   const facetProof = facetEvidence(record)
   const orphans = facetProof.filter((f) => !f.owner)
@@ -330,6 +336,8 @@ export function Evidence({ task, record, onProve, proving = null, onStep, onPane
         <section className="flex flex-col gap-2" data-testid="evidence-group">
           {/* Test everything again's line: the code changed since the last full test, or it waits its turn. */}
           {fullLine}
+          {/* Out of date, said once for the tab: only what rests on code that changed (staleLine), never a chip per row. */}
+          {staleProof && <p className="m-0 px-1 text-[12px] text-muted" data-testid="evidence-stale">{staleProof}.</p>}
           {checks.length > 0 && <CodeChecks task={task} checks={checks} kind={change?.kind ?? tests?.kind ?? 'build'} read={readOf('e:checks')} onZoom={setZoom} />}
           {/* A run nobody clicked a row for (a whole pass, Flow's own): one line here, never a spinner on every row. */}
           {line && (
@@ -748,12 +756,14 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
           {ask && <Replies n={ask.replies} onClick={ask.onAsk} />}
           {ask && <AskButton onClick={ask.onAsk} open={ask.open} />}
         </div>
-        {e.fresh
-          ? e.at && <span className="text-muted" title={new Date(e.at).toLocaleString()}>{timeAgo(e.at)}</span>
-          : <span className={cn('inline-flex items-center gap-1 rounded-full px-2 text-[11px] font-medium leading-5', soon ? 'bg-surface-2 text-muted' : 'bg-needs-soft text-needs')}
-            // Kept by a pass that reran only what the changes could affect: why, and the commit it ran on.
-            title={e.kept ? `${keptLine(e.kept)}.${soon ? ' Flow tests it again by itself.' : ''}` : soon ? 'The code changed after this was checked. Flow tests it again by itself.' : 'The code changed after this was checked'}
-            data-testid="stale" data-kept={e.kept ? 'true' : undefined}>{e.kept ? 'Earlier commit' : 'Out of date'}</span>}
+        {/* When it was taken, and nothing more: out of date is said once for the tab (staleLine), never a chip per row.
+            Why, for one that rests on code that changed or was kept from an earlier commit, is in its tooltip. */}
+        {e.at && (
+          <span className="text-muted" data-testid={e.fresh ? undefined : 'stale'} data-kept={e.kept ? 'true' : undefined}
+            title={[new Date(e.at).toLocaleString(), e.kept && `${keptLine(e.kept)}.`, !e.fresh && `The code it rests on changed after this was checked.${soon ? ' Flow tests it again by itself.' : ''}`].filter(Boolean).join(' ')}>
+            {timeAgo(e.at)}
+          </span>
+        )}
         {link && /^https:\/\/github\.com\//.test(link) && (
           <button type="button" className="inline-flex cursor-pointer items-center gap-1 text-muted hover:text-text" onClick={() => void flow().openGithub(link)}>
             Open<ExternalLink className="size-3" aria-hidden />

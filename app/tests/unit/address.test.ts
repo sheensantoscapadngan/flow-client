@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  autoLine, decisionsFor, handledByFlow, fixesToMake, fixMessage, groupsOf, postHeld, postList, reviewersChip, reviewersLine, toAddress, toPosted, whereOf
+  autoLine, decidedLine, decisionsFor, handledByFlow, fixesToMake, fixMessage, groupsOf, postHeld, postList, reviewersChip, reviewersLine, toAddress, toPosted, whereOf
 } from '../../src/shared/address'
 import { mineFor, toInbox } from '../../src/shared/inbox'
 
@@ -25,6 +25,21 @@ describe('Reviewers said', () => {
     expect(v.preparing).toBe(true)
     expect(toAddress(null)).toMatchObject({ pr: null, threads: [], push: null })
     expect(whereOf(v.threads[0])).toBe('f1.ts:10')
+  })
+
+  it('reads a thread restating a finding you decided, and says it in a line', () => {
+    const d = { key: 'BUG-3@4f2a9c', choice: 'drop', note: 'Admins still export them', read: 'Archived accounts still appear in the export list', tier: 'carried', why: null }
+    const v = toAddress(raw([thread(1, { decided: d }), thread(2, { decided: { ...d, tier: 'earlier', why: 'changed' } }),
+      thread(3, { decided: { ...d, choice: 'fix', made: true } }), thread(4, { decided: { ...d, tier: 'maybe' } }), thread(5)]))
+    const [one, two, three, four, five] = v.threads
+    expect(one.decided).toEqual({ key: 'BUG-3@4f2a9c', choice: 'drop', note: 'Admins still export them', read: d.read, tier: 'carried', why: null, made: false })
+    expect(decidedLine(one.decided!)).toBe('You dropped this as “Archived accounts still appear in the export list”.')
+    expect(decidedLine(two.decided!)).toBe('Close to “Archived accounts still appear in the export list”, which you dropped. The code there changed since.')
+    expect(decidedLine(three.decided!)).toBe('You fixed this as “Archived accounts still appear in the export list”.')
+    expect(decidedLine({ ...three.decided!, made: false })).toBe('You decided to fix this as “Archived accounts still appear in the export list”.')
+    // An unknown tier, or none, is no match: the thread reads as any other.
+    expect(four.decided).toBeNull()
+    expect(five.decided).toBeNull()
   })
 
   it('handles threads asking the same thing as one, each answered with its own draft', () => {

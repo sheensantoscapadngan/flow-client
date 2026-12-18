@@ -1,6 +1,6 @@
-// Change the plan from the chat's own button (design.md section 25), on the demo data's stand-in engine, on a change in
+// Re-plan from scratch from the card's ⋯ (design.md section 25: rare once built), on the demo data's stand-in engine, on a change in
 // Discussion with a test step waiting for the person (FLOW_APP_DEMO_STOPS): it reads as an adjustment, not starting
-// over. The stepper keeps Building and Discussion ticked with "Changing" on Planning; the banner "You're changing the
+// over. The stepper stays in Discussion, where the card reached; the banner "You're changing the
 // plan" stands in for the Next panel with Done changing and Cancel, and the old build's stop waits; Claude speaks
 // first, with what the plan does now and "What should change?"; the box asks what should change. Cancel puts it all
 // back. Shots in dark and light at 1100 and 1440.
@@ -63,8 +63,12 @@ test('before: in Discussion, with a test step waiting for the person', async () 
   await expect(page.getByTestId('chat-done')).toHaveText('Done discussing', { timeout: 15_000 })
 })
 
-test('Change the plan: what was built stays ticked, the banner says what to do, and Claude asks what should change', async () => {
-  await page.getByTestId('change-plan').click()
+test('Re-plan from scratch: what was built stays ticked, the banner says what to do, and Claude asks what should change', async () => {
+  // Built, so the chat offers Change what it does, never Change the plan; re-planning is the rare way, in ⋯.
+  await expect(page.getByTestId('change-plan')).toHaveCount(0)
+  await expect(page.getByTestId('change-what-open')).toBeVisible()
+  await page.getByTestId('more').click()
+  await page.getByTestId('menu-replan').click()
   const banner = page.getByTestId('replan-banner')
   await expect(banner).toBeVisible({ timeout: 15_000 })
   await expect(banner).toContainText("You're changing the plan")
@@ -75,13 +79,10 @@ test('Change the plan: what was built stays ticked, the banner says what to do, 
   // The old build's stop waits until the change ends: no "See what it needs" while the plan is being changed.
   await expect(page.getByTestId('next')).toHaveCount(0)
   await expect(page.getByText('Flow needs you to finish a test.')).toHaveCount(0)
-  // Adjusting, not starting over: Building and Discussion keep their ticks, Planning says Changing.
-  await expect(step('planning')).toHaveAttribute('data-status', 'needs')
-  await expect(step('planning').getByTestId('step-note')).toHaveText('Changing')
-  for (const id of ['building', 'discussion']) {
-    await expect(step(id)).toHaveAttribute('data-status', 'done')
-    await expect(step(id)).toHaveAttribute('data-kept', '')
-  }
+  // Adjusting, not starting over: the strip stays in Discussion, where the card reached (it never goes back: design.md
+  // section 24).
+  for (const id of ['planning', 'building']) await expect(step(id)).toHaveAttribute('data-status', 'done')
+  await expect(step('discussion')).toHaveAttribute('data-status', /now|needs/)
   await expect(step('in_review')).toHaveAttribute('data-status', 'later')
   // Claude speaks first: what the plan does now, and what should change.
   await expect(page.locator('[data-testid=chat-divider][data-label="Changing the plan"]')).toBeVisible()
@@ -104,8 +105,7 @@ test('Cancel: back where it was, nothing changed', async () => {
   await expect(page.getByTestId('replan-banner')).toHaveCount(0, { timeout: 10_000 })
   await expect(page.getByTestId('next-says')).toHaveText('Flow needs you to finish a test.')
   await expect(step('building')).toHaveAttribute('data-status', 'done')
-  await expect(step('building')).not.toHaveAttribute('data-kept', '')
   await expect(step('discussion')).toHaveAttribute('data-status', /now|needs/)
   await expect(page.getByTestId('composer-input')).toHaveAttribute('placeholder', 'Message Flow')
-  await expect(page.getByTestId('change-plan')).toBeVisible()
+  await expect(page.getByTestId('change-what-open')).toBeVisible()
 })

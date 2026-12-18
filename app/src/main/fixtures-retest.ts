@@ -78,17 +78,40 @@ const KEPT = 'T1'
 const KEPT_WHY = 'The change is in the export email; this test only opens the Members page'
 const KEPT_COMMIT = '1a2b3c4d5e6f'
 
-/** FLOW_APP_DEMO_KEPT: T1's result is kept from an earlier commit until it runs again (`proved`). */
+// And the code changed since: T5's result rests on what changed (out of date), T4's ran on the older code too but the
+// change does not reach it (current, `older`), so the list says once "The code changed since 3 results; 1 of them
+// rests on what changed" (bin/flow test_rests), never a note per row.
+const RESTS = 'T5'
+const OLDER = 'T4'
+
+/** FLOW_APP_DEMO_KEPT: T1's result is kept from an earlier commit (current: the changes do not reach it), T4 ran on
+ * older code that does not reach it, and T5 rests on code that changed since, each until it runs again (`proved`). */
 export function keptDemo(name: string, s: TaskStatus, proved: Set<string> | undefined): TaskStatus {
-  if (!cards(process.env.FLOW_APP_DEMO_KEPT).has(name) || !s.test || proved?.has(KEPT)) return s
+  if (!cards(process.env.FLOW_APP_DEMO_KEPT).has(name) || !s.test) return s
   const kept = { why: KEPT_WHY, commit: KEPT_COMMIT }
+  const over = (id: string): Ev | null => (proved?.has(id) ? null
+    : id === KEPT ? { fresh: true, older: true, kept } : id === OLDER ? { fresh: true, older: true } : id === RESTS ? { fresh: false } : null)
   const rec = (s as { record?: { evidence?: Ev[] } }).record
-  const evidence = rec?.evidence?.map((e) => (e.scenario === KEPT ? { ...e, fresh: false, kept } : e))
+  const evidence = rec?.evidence?.map((e) => (over(String(e.scenario)) ? { ...e, ...over(String(e.scenario)) } : e))
   return {
     ...s,
-    test: { ...s.test, scenarios: s.test.scenarios.map((sc) => (sc.id === KEPT ? { ...sc, fresh: false, kept } : sc)) },
+    test: { ...s.test, scenarios: s.test.scenarios.map((sc) => (over(sc.id) ? { ...sc, ...over(sc.id) } : sc)) },
     ...(rec ? { record: { ...rec, evidence } } : {})
   } as TaskStatus
+}
+
+// FLOW_APP_DEMO_ACCEPTED names demo cards where a test fails and the person accepted it (a discuss point dropped its
+// failing-test finding): it reads "Failed · you accepted it", and Run the failed ones leaves it out.
+const ACCEPTED = 'T3'
+const ACCEPTED_SAW = 'The page shows an Export button that does nothing'
+const FAILING = 'T2'
+
+/** FLOW_APP_DEMO_ACCEPTED: T3 fails and the person accepted it; T2 fails and is not accepted. */
+export function acceptedDemo(name: string, s: TaskStatus): TaskStatus {
+  if (!cards(process.env.FLOW_APP_DEMO_ACCEPTED).has(name) || !s.test) return s
+  const fail = (sc: (typeof s.test.scenarios)[number], accepted?: string) => ({ ...sc, result: 'fail', fresh: true, note: ACCEPTED_SAW, actual: ACCEPTED_SAW, ...(accepted ? { accepted } : {}) })
+  const scenarios = s.test.scenarios.map((sc) => (sc.id === ACCEPTED ? fail(sc, 'drop') : sc.id === FAILING ? fail(sc) : sc))
+  return { ...s, test: { ...s.test, scenarios: scenarios as typeof s.test.scenarios, failed: [ACCEPTED, FAILING] } } as TaskStatus
 }
 
 /** FLOW_APP_DEMO_RETEST: T2 failed on its last run until it runs again (`proved`), and the code changed since the

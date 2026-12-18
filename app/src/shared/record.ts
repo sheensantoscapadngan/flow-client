@@ -7,7 +7,7 @@ import { outcomeOf, rowReason } from './decided'
 import { displayText, plainText } from './display'
 import { toCardRepos, type CardRepo } from './multi'
 import { labelled, type Labelled } from './rowlabel'
-import type { Decision, Exchange, Finding, Scenario, TaskStatus } from './types'
+import type { Decision, Exchange, Finding, OpenDecision, QuestionAnswer, Scenario, TaskStatus } from './types'
 import type { KeptResult } from './tests'
 
 export type Question = 'behaves' | 'looks' | 'feels' | 'rules'
@@ -120,9 +120,17 @@ export interface RecDecision {
   about: string[]
   supersedes: string | null
   superseded_by: string | null
+  /** What it answers, when that is not its own id (lib/flowrecord.py): a walkthrough risk's key, `risk:RK2`. */
+  subject?: string | null
   conflicts: string[]
   /** The conflicting decisions themselves, where the engine gave them (another card's, from the repo's record). */
   conflictsWith: RecDecision[]
+  /** The conflicts that stood until this decision took the place of one side (lib/flowrecord.py settled_conflicts):
+   * `decision` is the one it replaced, `with` the one that went against it. */
+  settled?: { decision: string; with: string }[]
+  /** The conflicts the person settled without a new decision (lib/flowrecord.py kept_conflicts): both stand
+   * (`both`), or one side won (`wins`). Never raised again while both decisions say what they said then. */
+  kept?: KeptConflict[]
   /** Where flow found it: plan, plan_review, discuss, triage, thread, deviation, review_fix_loop. */
   source: string | null
   card: CardLink | null
@@ -201,12 +209,15 @@ export interface RecEvidence {
   /** What an API or command-line test sent and what came back, shown where a UI test shows its screenshots. */
   exchanges?: Exchange[]
   at: string | null
-  /** False once the code changed after it was taken. */
+  /** False once what it rests on changed (its code, the files its part names, its quote): never only because the
+   * change as a whole moved on. */
   fresh: boolean
+  /** Taken on other code than now, which does not reach it (still fresh): counted in the list's one line (staleLine). */
+  older?: boolean
   /** When flow first saw it out of date; null while fresh, or from an engine that does not say. */
   staleAt?: string | null
   /** A test result kept from an earlier commit by a pass that reran only what the changes could affect: why the changes
-   * don't reach it, and the commit it ran on (still not fresh). */
+   * don't reach it, and the commit it ran on. */
   kept?: KeptResult
   /** The test scenario it is (T1), for a scenario. */
   scenario: string | null
@@ -250,6 +261,9 @@ export interface CardRecord {
   summary: RecordSummary
   /** True when the app made it from the task's status because the engine had no record. */
   derived: boolean
+  /** Each walkthrough choice's standing against the earlier answers, as the engine matched it (lib/flowcarry.py
+   * choice_standing): read by shared/behaviour.ts matchChoices. Absent from an older engine. */
+  choices?: unknown
 }
 
 export interface RepoRecord {
@@ -392,8 +406,22 @@ export function existingTitle(situation: string, after: string | null | undefine
 
 /** The record's `why_not` (null for a proven or dropped behaviour) and `why_not_refs`, the evidence it rests on. */
 function toWhyNot(v: unknown, refs: unknown): { text: string; refs: string[] } | null {
-  const text = str(v).trim()
+  const text = olderCode(str(v).trim())
   return text ? { text, refs: strs(refs) } : null
+}
+
+const STALE_SENTENCE = /\s*([^.]*?) is out of date: the code changed after it ran\./g
+
+/**
+ * An older engine's `why_not` says each piece that ran on older code in a sentence of its own ("The test ‘X’ is out of
+ * date: the code changed after it ran."), as many as nine on a row, some the same: said once, as today's engine says
+ * it (lib/flowrecord.py older_code), "6 checks ran on older code.".
+ */
+export function olderCode(text: string): string {
+  const stale = [...new Set([...text.matchAll(STALE_SENTENCE)].map((m) => m[1].trim()))]
+  if (stale.length < 2) return text
+  const rest = text.replace(STALE_SENTENCE, '').trim()
+  return `${rest ? `${rest} ` : ''}${stale.length} checks ran on older code.`
 }
 
 const RELATIONS: Relation[] = ['continues', 'changes', 'replaces']
@@ -435,8 +463,14 @@ export function toDecision(v: unknown, cards = new Map<string, CardLink>()): Rec
     about: strs(o.about),
     supersedes: strOrNull(o.supersedes),
     superseded_by: strOrNull(o.superseded_by) ?? (o.status === 'superseded' ? 'superseded' : null),
+    // Only a subject that is not the decision's own id says something (the engine gives every decision one).
+    ...(strOrNull(o.subject) && o.subject !== id ? { subject: str(o.subject) } : {}),
     conflicts: arr(o.conflicts).map((x) => (typeof x === 'string' ? x : str(obj(x).id))).filter(Boolean),
     conflictsWith: others.map((x) => toDecision(x, cards)).filter((x): x is RecDecision => x !== null),
+    ...(arr(o.settled).length ? { settled: arr(o.settled).map(obj).filter((x) => str(x.decision) && str(x.with))
+      .map((x) => ({ decision: str(x.decision), with: str(x.with) })) } : {}),
+    ...(arr(o.kept_conflicts).length ? { kept: arr(o.kept_conflicts).map(obj).filter((x) => str(x.with) && (x.how === 'both' || x.how === 'wins'))
+      .map((x) => ({ with: str(x.with), how: x.how as KeptConflict['how'], winner: strOrNull(x.winner), at: strOrNull(x.at) })) } : {}),
     source,
     card: toCard(o.card ?? o.task, cards),
     pending: o.pending === true,
@@ -526,7 +560,9 @@ export function toEvidence(v: unknown, cards = new Map<string, CardLink>()): Rec
     at: strOrNull(o.at),
     fresh: o.fresh !== false,
     ...(strOrNull(o.stale_at) ? { staleAt: strOrNull(o.stale_at) } : {}),
-    ...(o.kept && typeof o.kept === 'object' && o.fresh === false ? { kept: { why: strOrNull(obj(o.kept).why), commit: strOrNull(obj(o.kept).commit) } } : {}),
+    // Kept by a scoped pass: from an older engine, out of date; from one that says what results rest on, current (`older`).
+    ...(o.kept && typeof o.kept === 'object' && (o.fresh === false || o.older === true) ? { kept: { why: strOrNull(obj(o.kept).why), commit: strOrNull(obj(o.kept).commit) } } : {}),
+    ...(o.older === true && o.fresh !== false ? { older: true } : {}),
     scenario: strOrNull(o.scenario) ??(kind === 'scenario' ? /\bT\d+\b/.exec(id)?.[0] ?? null : null),
     url: strOrNull(o.url),
     card: toCard(o.card ?? o.task, cards),
@@ -555,7 +591,8 @@ export function toRecord(raw: unknown): CardRecord | null {
   // The behaviour counts are always the one count (behaviourCount), so the header, Evidence and the Behaviour view agree.
   // Followed: counted here from each decision, so the counts and the rows say the same; the engine's for an older record.
   const followed = mine.followed ?? toCounts(given.decisions_followed)
-  return { ...r, summary: { decisions: n('decisions'), open: n('open'), behaviours: mine.behaviours, proven: mine.proven, stale: mine.stale, threatened: n('threatened'), conflicts: n('conflicts'), followed }, derived: false }
+  return { ...r, summary: { decisions: n('decisions'), open: n('open'), behaviours: mine.behaviours, proven: mine.proven, stale: mine.stale, threatened: n('threatened'), conflicts: n('conflicts'), followed }, derived: false,
+    ...(o.choices && typeof o.choices === 'object' ? { choices: o.choices } : {}) }
 }
 
 /** GET /api/record's answer. */
@@ -1164,6 +1201,20 @@ export interface DecisionEntry {
   was: RecDecision[]
   /** The decisions it conflicts with, as far as this record knows them; ids it cannot find stay as ids. */
   conflicts: (RecDecision | string)[]
+  /** The conflicts it settled by taking the place of one side (RecDecision.settled), each side as far as this record
+   * knows it. */
+  settles: { replaced: RecDecision | string; with: RecDecision | string }[]
+  /** The conflicts the person settled on it without a new decision (RecDecision.kept), each other side as far as this
+   * record knows it. */
+  kept: { with: RecDecision | string; how: KeptConflict['how']; winner: string | null }[]
+}
+
+/** A conflict the person settled without recording anything new: both stand, or one side won (`winner`). */
+export interface KeptConflict {
+  with: string
+  how: 'both' | 'wins'
+  winner: string | null
+  at: string | null
 }
 
 export interface DecisionsModel {
@@ -1183,8 +1234,10 @@ export function decisionsModel(r: Pick<CardRecord, 'decisions'>, also: RecDecisi
     }
     // A decision superseded by one this record does not hold (no superseded_by link back) still folds under it.
     for (const o of r.decisions) if (o.superseded_by === d.id && !seen.has(o.id)) (seen.add(o.id), was.push(o))
-    // A conflict with a decision this record has since replaced (the change accepted) is settled.
-    return { d, was, conflicts: d.conflicts.filter((id) => !replaced.has(id)).map((id) => byId.get(id) ?? id) }
+    // A conflict with a decision this record has since replaced (the change accepted, or a newer answer) is settled.
+    return { d, was, conflicts: d.conflicts.filter((id) => !replaced.has(id) && !byId.get(id)?.superseded_by).map((id) => byId.get(id) ?? id),
+      settles: (d.settled ?? []).map((x) => ({ replaced: byId.get(x.decision) ?? x.decision, with: byId.get(x.with) ?? x.with })),
+      kept: (d.kept ?? []).map((x) => ({ with: byId.get(x.with) ?? x.with, how: x.how, winner: x.winner })) }
   }
   // Replaced: marked so, or named by a later decision's `supersedes` (one just recorded, before the record is rebuilt).
   const replaced = new Set(r.decisions.map((d) => d.supersedes).filter(Boolean))
@@ -1312,7 +1365,52 @@ export function conflictLine(c: RecDecision | string): string {
   if (typeof c === 'string') return 'Conflicts with another decision'
   const when = c.at ? new Date(c.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : null
   const where = [when && `decided ${when}`, c.card && `on ‘${c.card.title}’`].filter(Boolean).join(' ')
-  return `Conflicts with ‘${displayText(c.chosen ?? c.title)}’${where ? ` (${where})` : ''}`
+  return `Conflicts with ‘${conflictName(c)}’${where ? ` (${where})` : ''}`
+}
+
+/** A side of a conflict by what it says: its answer, or a deviation's summary (its answer is only "deviated"). */
+const conflictName = (d: RecDecision | string): string =>
+  typeof d === 'string' ? 'another decision' : displayText(d.source === 'deviation' || !d.chosen ? d.title : d.chosen)
+
+/** "Settles a conflict: it replaces ‘Fix it first’, which went against ‘Kept empty exports as files’." */
+export function settledLine(s: DecisionEntry['settles'][number]): string {
+  const was = typeof s.replaced === 'string' ? 'an earlier decision' : `‘${conflictName(s.replaced)}’`
+  const other = typeof s.with === 'string' && s.with.includes('/') ? 'a decision on another change' : typeof s.with === 'string' ? 'another decision' : `‘${conflictName(s.with)}’`
+  return `Settles a conflict: it replaces ${was}, which went against ${other}.`
+}
+
+/** An open question of the plan the person answered on this card another way (bin/flow questions_answered): said
+ * once, quietly, with the answer. "Answered already: how long are exports kept? 30 days (you decided it in a chat)." */
+export function answeredLine(d: Pick<OpenDecision, 'question' | 'answer' | 'answered_by'>): string {
+  const q = displayText(d.question).replace(/\?*\s*$/, '?')
+  const where = d.answered_by?.kind === 'risk' || d.answered_by?.kind === 'raise' ? 'you answered it on a risk'
+    : d.answered_by?.kind === 'finding' ? 'you decided it on a finding' : d.answered_by?.kind === 'plan_finding' ? 'you answered it on the plan review'
+    : 'you decided it on this change'
+  const lead = /^[A-Z][a-z]/.test(q) ? q.charAt(0).toLowerCase() + q.slice(1) : q
+  return `Answered already: ${lead} ${displayText(d.answer ?? '').replace(/\.\s*$/, '')} (${where}).`
+}
+
+/** "You answered this already: 30 days." beside an open question alike it (QuestionAnswer, tier c). */
+export const answeredAlreadyLine = (e: QuestionAnswer): string => `You answered this already: ${displayText(e.answer ?? '').replace(/\.?\s*$/, '.')}`
+
+/** "You kept both: this and ‘Links expire after 7 days’ stand." or "You chose this over ‘…’." */
+export function keptLine(k: DecisionEntry['kept'][number], self: RecDecision): string {
+  const other = typeof k.with === 'string' ? (k.with.includes('/') ? 'a decision on another change' : 'another decision') : `‘${conflictName(k.with)}’`
+  if (k.how === 'both') return `You kept both: this and ${other} stand together.`
+  return k.winner === self.id ? `You chose this over ${other}.` : `You chose ${other} over this.`
+}
+
+/**
+ * Settling a conflict without a new decision, as POST /api/decisions takes it (`settle_conflict`): both stand, or
+ * `d` wins over `other` (only between two of this card's own decisions). The engine keeps it with what both said, and
+ * never raises it again unless one of them changes.
+ */
+export function settleConflictRequest(task: string, d: RecDecision, other: string, how: KeptConflict['how']): DecisionRequest {
+  return {
+    task, question: `Conflict: ${d.chosen ?? d.title}`, settles: null, options: [], chosen: how === 'both' ? 'Keep both' : 'This one wins',
+    why: '', who: 'user', from: { conversation: '', turn: null, quote: null }, about: [],
+    settle_conflict: { decision: d.id, with: other, how, ...(how === 'wins' ? { winner: d.id } : {}) }
+  }
 }
 
 // ------------------------------------------------------------------------------------------------ the Evidence view
@@ -1513,6 +1611,13 @@ export interface DecisionRequest {
   supersedes?: string
   /** About the work, not the product (raising a point, accepting a risk): no "what you would see" for it. */
   kind?: 'behaviour' | 'build' | 'process'
+  /** What it answers, kept however its words change: a walkthrough risk's key (`risk:RK2`, ChangeChoice.subject). */
+  subject?: string
+  /** A change in what it does, after the build (Change what it does, shared/change.ts): Flow makes the code follow it
+   * as a fix and brings the plan in line (design.md section 25). */
+  after_build?: 'asked' | 'plan_edit'
+  /** Settles a conflict without a new decision (settleConflictRequest): the other fields only describe it. */
+  settle_conflict?: { decision: string; with: string; how: 'both' | 'wins'; winner?: string }
 }
 
 /** The engine's name for one of the app's conversations: plan, discuss, or thread-<finding> (letters, digits, ._-). */
@@ -1521,7 +1626,7 @@ export function conversationName(session: string): string {
   return (thread ? `thread-${thread}` : session).replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 120)
 }
 
-export function decisionRequest(input: { task: string; question: string; chosen: string; why: string; options?: string[]; settles?: Question | null; about?: string[]; conversation: string; turn?: number | null; quote?: string | null; supersedes?: string | null; kind?: DecisionRequest['kind'] }): DecisionRequest | { error: string } {
+export function decisionRequest(input: { task: string; question: string; chosen: string; why: string; options?: string[]; settles?: Question | null; about?: string[]; conversation: string; turn?: number | null; quote?: string | null; supersedes?: string | null; kind?: DecisionRequest['kind']; subject?: string | null }): DecisionRequest | { error: string } {
   const question = input.question.trim()
   const chosen = input.chosen.trim()
   if (!question) return { error: 'Say what was decided about.' }
@@ -1533,7 +1638,8 @@ export function decisionRequest(input: { task: string; question: string; chosen:
     from: { conversation: conversationName(input.conversation), turn, quote: input.quote?.trim() || null },
     about: [...new Set(input.about ?? [])],
     ...(input.supersedes ? { supersedes: input.supersedes } : {}),
-    ...(input.kind ? { kind: input.kind } : {})
+    ...(input.kind ? { kind: input.kind } : {}),
+    ...(input.subject ? { subject: input.subject } : {})
   }
 }
 

@@ -2417,6 +2417,166 @@ def not_ready_test():
     flowstack.run = REAL_RUN
 
 
+def unlabelled_image_test():
+    print("== an image with no record of its dependencies runs only for the main checkout's")
+    fake = FakeDocker()
+    flowstack.run = fake
+    d = make_profile("unlabelled", images={"backend": {"image": "shop-backend:latest", "dockerfile": "Dockerfile",
+                                                       "context": "."}})
+    s = new_stack(d, "shop")
+    main = git_repo("unlabelled-main", {"Dockerfile": "FROM scratch\nCOPY package.json package-lock.json ./\n",
+                                        "package.json": '{"dependencies": {}}\n', "package-lock.json": "{}\n"})
+    g = lambda *a: subprocess.run(["git", "-C", main] + list(a), capture_output=True, check=True)
+    same, added = str(TMP / "unlabelled-same"), str(TMP / "unlabelled-added")
+    g("worktree", "add", "-q", "-b", "same", same)
+    g("worktree", "add", "-q", "-b", "added", added)
+    Path(added, "package.json").write_text('{"dependencies": {"@acme/widgets": "1.0.0"}}\n')
+    Path(added, "package-lock.json").write_text('{"packages": {"node_modules/@acme/widgets": {}}}\n')
+    fake.images.add("shop-backend:latest")  # built by hand, no flow.build-key label
+    s.use(1)
+    s.root = same
+    images, log = quiet(s.pick_images, False)
+    check(images["backend"] == "shop-backend:latest" and not [c for c in fake.calls if c[1] == "build"],
+          "a worktree with the main checkout's dependencies runs the unlabelled image as it is, without a build")
+    s.root = added
+    images, log = quiet(s.pick_images, False)
+    key = s.build_key(s.p.raw["images"]["backend"])
+    built = [c for c in fake.calls if c[1] == "build"]
+    check(images["backend"] == "flow-shop-backend:deps-%s" % key and len(built) == 1
+          and "flow.build-key=%s" % key in built[0] and "built without a record of its dependencies" in log,
+          "a worktree whose lockfile differs from the main checkout's builds an image for its own dependencies "
+          "instead of running the unlabelled one")
+    check(not fake.labels.get("shop-backend:latest") and not [c for c in fake.calls if c[1] == "tag"],
+          "the hand-built image keeps its name: flow's build does not take it over")
+    fake.calls.clear()
+    images = quiet(s.pick_images, False)[0]
+    check(images["backend"] == "flow-shop-backend:deps-%s" % key and not [c for c in fake.calls if c[1] == "build"],
+          "the next start of that worktree reuses the image built for its dependencies")
+    # An image flow built and labelled runs for its own key only, whatever the main checkout has.
+    fake.images.add("shop-backend:dev")
+    fake.labels["shop-backend:dev"] = key
+    s.p.raw["images"]["backend"]["image"] = "shop-backend:dev"
+    fake.images.discard("flow-shop-backend:deps-%s" % key)
+    fake.calls.clear()
+    images = quiet(s.pick_images, False)[0]
+    check(images["backend"] == "shop-backend:dev" and not [c for c in fake.calls if c[1] == "build"],
+          "the profile's image labelled with this worktree's key runs without a build")
+    # A worktree's own --build image is labelled too, and is not run once its dependencies change.
+    quiet(s.pick_images, True)
+    own = "flow-shop-unlabelled-added-backend:latest"
+    check(fake.labels.get(own) == key, "--build labels the worktree's own image with its dependencies' key")
+    Path(added, "package-lock.json").write_text('{"packages": {"node_modules/@acme/widgets": {"version": "2"}}}\n')
+    images = quiet(s.pick_images, False)[0]
+    check(images["backend"] != own, "the worktree's own image is not run after its lockfile changes")
+    flowstack.run = REAL_RUN
+
+
+class LogDocker(FakeDocker):
+    """A Docker stand-in whose services' logs are `self.log`."""
+
+    def __init__(self):
+        FakeDocker.__init__(self)
+        self.log = ""
+
+    def __call__(self, args, check=True, capture=True, input=None, env=None, quiet=False):
+        if args[:2] == ["docker", "compose"] and "logs" in args:
+            self.calls.append(args)
+            return subprocess.CompletedProcess(args, 0, self.log, "")
+        return FakeDocker.__call__(self, args, check, capture, input, env, quiet)
+
+
+def missing_dependency_test():
+    print("== a slot that stops on a missing dependency is built again once, then says what is missing")
+    found = flowstack.missing_dependency_in
+    check(found("node:internal/modules/cjs/loader:1080\nError: Cannot find module '@acme/widgets'\nRequire stack:")
+          == {"name": "@acme/widgets", "line": "Error: Cannot find module '@acme/widgets'"}
+          and found("Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'acme-utils' imported from /app/x.js")["name"]
+          == "acme-utils"
+          and found("ModuleNotFoundError: No module named 'acme_billing'")["name"] == "acme_billing"
+          and found("Bundler::GemNotFound: Could not find gem 'acme-pay' in locally installed gems.")["name"] == "acme-pay"
+          and found("main.go:5:2: no required module provides package example.com/acme/shop; to add it")["name"]
+          == "example.com/acme/shop",
+          "Node, Python, Ruby and Go each name a missing dependency their own way; each is read")
+    check(found("Error: Cannot find module './routes/orders'") is None and found("listening on :3000") is None,
+          "a missing file of the code's own (a relative path) is not a dependency, and a healthy log names none")
+    fake = LogDocker()
+    flowstack.run = fake
+    d = make_profile("missing", images={"backend": {"image": "shop-backend:latest", "dockerfile": "Dockerfile"}})
+    s = new_stack(d, "shop")
+    s.root = git_repo("missing-wt", {"Dockerfile": "FROM scratch\n"})
+    fake.images.add("shop-backend:latest")
+    s.use(1)
+    fake.volumes.add(s.volume_name(s.primary().volume))
+    dead = [{"check": "/api/health", "ok": False, "detail": "answers 502, not 200", "service": None},
+            {"check": "backend", "ok": False, "detail": "exited with 1", "service": "backend"}]
+    waits = []
+    s.health_report = lambda: dead
+    s.wait_for_app = lambda: waits.append(1) or len(waits) > 1
+    fake.log = "> shop@1.0.0 start\nError: Cannot find module '@acme/widgets'\nRequire stack:\n- /app/server.js\n"
+    with contextlib.redirect_stdout(io.StringIO()) as printed:
+        _, log = quiet(flowstack.start_slot, s, False, False, False, True)
+    builds = [c for c in fake.calls if c[1] == "build"]
+    ups = [c for c in fake.calls if c[1] == "compose" and "up" in c]
+    check(len(waits) == 2 and len(builds) == 1 and len(ups) == 2 and "flow-shop-missing-wt-backend:latest" in builds[0]
+          and "missing dependency (Error: Cannot find module '@acme/widgets')" in log
+          and printed.getvalue().strip() == s.url,
+          "a slot that stops on a missing module is built again from the worktree once, started with its data kept, "
+          "and waited for again; once it answers, the start succeeds")
+    fake.calls.clear()
+    waits[:] = []
+    s.wait_for_app = lambda: waits.append(1) and False
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            quiet(flowstack.start_slot, s, False, False, False, True)
+        check(False, "a slot still missing the module after the rebuild is an error")
+    except flowstack.StackError as e:
+        last = str(e).splitlines()[-1]
+        check(len(waits) == 2 and len([c for c in fake.calls if c[1] == "build"]) == 1
+              and last == "backend is missing @acme/widgets, even after its image was built again from this worktree. "
+                          "Its log says: Error: Cannot find module '@acme/widgets'"
+              and "flow stack logs backend" in str(e),
+              "when the rebuild does not help either, it is built once only and the error ends on the missing "
+              "module, from the log (%s)" % last)
+    fake.calls.clear()
+    waits[:] = []
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            quiet(flowstack.start_slot, s, False, True, False, True)
+    except flowstack.StackError as e:
+        check(len(waits) == 1 and len([c for c in fake.calls if c[1] == "build"]) == 1
+              and "even after its image was built again" in str(e).splitlines()[-1],
+              "a start that already built the image (--build) is not built a second time, and says so")
+    fake.calls.clear()
+    waits[:] = []
+    fake.log = "Error: connect ECONNREFUSED 127.0.0.1:5432\n"
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            quiet(flowstack.start_slot, s, False, False, False, True)
+    except flowstack.StackError as e:
+        check(len(waits) == 1 and not [c for c in fake.calls if c[1] == "build"]
+              and str(e).splitlines()[-1] == "Read why with `flow stack logs backend`.",
+              "any other failure is not rebuilt, and points to the logs as before")
+    # A running slot whose app died inside its containers is started again by `flow stack up` (bin/flow ensure_slot).
+    fake.calls.clear()
+    s.set_holder(1, s.root)
+    fake.running.add(s.project(1))
+    started = []
+    real_start = flowstack.start_slot
+    flowstack.start_slot = lambda *a: started.append(a[1:])
+    try:
+        quiet(flowstack.cmd_up, s, s.root, None, ["--keep-data"])
+        check(started == [(False, False, False, True)],
+              "`flow stack up` on a running slot that is not ready starts it again, keeping its data")
+        s.health_report = lambda: [dict(r, ok=True) for r in dead]
+        started[:] = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            quiet(flowstack.cmd_up, s, s.root, None, ["--keep-data"])
+        check(started == [], "a running slot that answers is left alone")
+    finally:
+        flowstack.start_slot = real_start
+    flowstack.run = REAL_RUN
+
+
 if sys.argv[1:] == ["--record-legacy"]:
     LEGACY_FIXTURE.write_text(json.dumps(legacy_trace(), indent=1) + "\n")
     print("recorded %s" % LEGACY_FIXTURE)
@@ -2429,7 +2589,7 @@ try:
               postgres_store_test, mysql_store_test, mongo_store_test, redis_store_test, volume_store_test,
               empty_store_test, mocks_profile_test, mocks_wiring_test, mocks_inspect_test, repo_service_mock_test, mocks_add_test,
               uses_test, ls_mocks_test, http_mock_test, web_apps_test, pages_test, home_test, kind_test, oidc_shim_test, progress_test, stand_in_setup_test, health_test,
-              not_ready_test):
+              not_ready_test, unlabelled_image_test, missing_dependency_test):
         t()
 finally:
     flowstack.run = REAL_RUN

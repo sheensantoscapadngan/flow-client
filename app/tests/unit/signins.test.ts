@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { bannerText, dayWords, daysLeft, endingSignIns, onlyEnded, rowText, stopText, TERMINAL_SIGN_IN, urgent, type SignInEnd } from '@shared/signins'
+import { bannerText, dayWords, daysLeft, endingSignIns, onlyEnded, rowText, stopOnceText, stopText, TERMINAL_SIGN_IN, urgent, type SignInEnd } from '@shared/signins'
 import { describe as words } from '@shared/checks'
 import { signIn, signInLines, type MachineEntry } from '@shared/machines'
 import { nextView } from '@shared/stages'
@@ -114,5 +114,19 @@ describe('sign-ins that end', () => {
     expect(stopText('claude', null, 'Not logged in · Please run /login')).toBe("Claude isn't signed in on This Mac. Sign in, then Flow carries on.")
     expect(nextView({ ...stopped, next: { ...stopped.next, stopped: { ...stopped.next.stopped, error: 'Not logged in · Please run /login' } } }, { elsewhere: 'mini' }).says)
       .toBe("Claude isn't signed in on mini. Sign in there from Machines, then carry on.")
+  })
+
+  it('says one ended sign-in once: the card it stopped first carries the stop and the count, every other card only waits on it', () => {
+    const base = status('6-ready-to-test')
+    const stop = { command: 'run', why: 'signin_expired' as const, tool: 'claude' as const, error: null, action: 'run' }
+    const first = nextView({ ...base, next: { action: 'run', why: '', state: 'stopped', stopped: { ...stop, others: 2 } } })
+    expect(first.says).toBe("Claude's sign-in expired. Sign in again, then Flow carries on. 2 more changes stopped on it too.")
+    expect(first.primary).toEqual({ kind: 'signin', label: 'Sign in again', tool: 'claude' })
+    const other = nextView({ ...base, next: { action: 'run', why: '', state: 'stopped', stopped: { ...stop, first: { name: 'shop-orders', title: 'Export orders' } } } })
+    expect(other.says).toBe('Stopped on the same Claude sign-in as “Export orders”. Sign in again there or from the banner, then carry on.')
+    expect(other.primary).toEqual({ kind: 'action', label: 'Carry on', action: 'run' })
+    expect(other.secondary).toBeNull()
+    expect(other.fix).toBeUndefined()
+    expect(stopOnceText('codex', null, null, null, 1)).toBe("Codex's sign-in expired. Sign in again, then Flow carries on. 1 more change stopped on it too.")
   })
 })

@@ -14,7 +14,7 @@ import { toCardRepos } from './multi'
 import { isDone, toDone } from './done'
 import { prRef, reviewProgress, reviewView } from './review'
 import { runs } from './running'
-import { toWorking } from './progress'
+import { asRework, toWorking } from './progress'
 import { cardRecord, recordNeeds } from './record'
 import { boardStops, settingUp } from './unblock'
 export { runs }
@@ -158,14 +158,19 @@ export function summarize(s: TaskStatus): TaskSummary | null {
     repo: repoName(s.task.worktree),
     done: toDone(s.done),
     ...(s.repos ? { repos: toCardRepos(s.repos) } : {}),
-    working: toWorking(s.working)
+    // A run on a change already in Discussion is a re-check, never "Building" (shared/progress.ts asRework).
+    working: review ? toWorking(s.working) : asRework(toWorking(s.working), s.reached?.stage),
+    // The furthest stage it reached: its column never moves back on its own (shared/stages.ts shownStage).
+    ...(s.reached && !review ? { reached: s.reached } : {})
   }
 }
 
 // ------------------------------------------------------------------------------------------------ primary action
 
 export type Primary =
-  | { kind: 'action'; label: string; action: 'approve' | 'run' | 'finish' | 'test' | 'stop' | 'merge-check' | 'pr' | 'update-base'; tone?: 'quiet' }
+  | { kind: 'action'; label: string; action: 'approve' | 'run' | 'finish' | 'test' | 'stop' | 'merge-check' | 'pr' | 'pr-now' | 'update-base' | 'revise-plan'
+    /** After the build: Make the code match, Undo my edit, Make it here anyway (design.md section 25). */
+    | 'change-match' | 'change-undo' | 'change-here'; tone?: 'quiet' }
   /** "Fix it" in one step: the fixes decided are made, checked, and the run resumes (POST …/fix). */
   | { kind: 'fix'; label: string }
   /** Set up how the repo runs (no stack yet): Claude does it in the browser pane, beside the card. */
@@ -276,7 +281,8 @@ export function primaryAction(s: TaskStatus): Primary {
       if (!plan?.exists || !plan.valid) return none
       // The approved plan reopened: nothing to approve until it changes; then it is the new plan (design.md section 25).
       if (s.replan?.open && s.next?.action === 'plan') return none
-      if (plan.review?.verdict === 'approve' || (plan.ready && !plan.plan_review_enabled))
+      // A review that stands only on findings the person kept, with a reason, is answered (shared/planreview.ts).
+      if (plan.review?.verdict === 'approve' || (plan.review?.verdict === 'revise' && plan.review.answered) || (plan.ready && !plan.plan_review_enabled))
         return { kind: 'action', label: s.replan?.open ? 'Done changing' : 'Approve plan', action: 'approve' }
       // Every question answered: `flow approve` runs the plan review first, and approves when it passes.
       const unanswered = plan.unanswered ?? (plan.open_decisions ?? []).filter((d) => !d.answer).map((d) => d.id)

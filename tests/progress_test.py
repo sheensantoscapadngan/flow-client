@@ -498,8 +498,72 @@ def test_gap_test():
     check(not snap.waiting("test"), "nor one that failed")
 
 
+def round_test():
+    print("== rounds of rework inside a step: another build attempt, a fix round, each with its own estimate")
+    history()
+    clock = Clock()
+    events = []
+    path = TMP / "rounds" / fp.FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    p = fp.Progress("run", fp.STEPS["run"], emit=events.append, repo="acme/shop", path=path, clock=clock)
+    check(events[-1]["round"] is None and events[-1]["rework"] is None, "a first build has no round and no rework")
+    clock.t += 600
+    p.step(2)
+    clock.t += 120
+    p.set_round("build", 2, "simplicity", "building", of=3, why="simplicity")
+    r = events[-1]["round"]
+    check(events[-1]["step"] == 2 and r["kind"] == "build" and r["n"] == 2 and r["why"] == "simplicity"
+          and r["doing"] == "building" and r["estimate_s"] == 600 and r["started"] == fp.stamp(clock.t),
+          "the simplicity check sending the build back is attempt 2 inside the step, with its own start (%r)" % r)
+    check(events[-1]["eta_s"] == 600 + sum(p.estimates[2:]), "time left is the round's estimate and the later steps'")
+    clock.t += 400
+    p.set_round("build", 2, "simplicity", "checking", of=3, why="simplicity")
+    check(events[-1]["round"]["doing"] == "checking" and events[-1]["round"]["estimate_s"] == 300,
+          "checking that attempt is a round of its own, with its own estimate")
+    n = len(events)
+    p.set_round("build", 2, "simplicity", "checking", of=3, why="simplicity")
+    check(len(events) == n, "the same round again adds no event")
+    clock.t += 100
+    p.step(3)
+    check(events[-1]["round"] is None, "moving past the step ends its round")
+    clock.t += 300
+    p.step(4)
+    p.set_round("fix", 1, "autofix", "fixing", of=3, count=4)
+    check(events[-1]["round"]["kind"] == "fix" and events[-1]["round"]["count"] == 4, "a fix round says how many findings")
+    clock.t += 500
+    p.set_round("fix", 1, "autofix", "reviewing", of=3, count=3)
+    clock.t += 200
+    p.set_round("fix", 2, "autofix", "fixing", of=3, count=2)
+    check(events[-1]["step"] == 4 and events[-1]["round"]["n"] == 2, "the next round stays in the same step")
+    rows = [(r["phase"], r["s"]) for r in map(json.loads, fp.history_path().read_text().splitlines())]
+    check(("round-build-building", 400) in rows and ("round-build-checking", 100) in rows
+          and ("round-fix-fixing", 500) in rows and ("round-fix-reviewing", 200) in rows,
+          "each round's length is kept for the next estimate of a round like it (%r)" % rows)
+    p2 = fp.Progress("run", fp.STEPS["run"], emit=None, repo="acme/shop", clock=clock)
+    p2.step(4)
+    p2.set_round("fix", 1, "autofix", "reviewing", of=3, count=1)
+    check(p2.event()["round"]["estimate_s"] == 200, "the next run's fix round is estimated from the last one's")
+    # A round past its estimate is longer than usual against that round, not the step.
+    w = json.loads(path.read_text())
+    clock.t += 700
+    j = fp.judge(w, now=clock.t, is_alive=lambda pid: True)
+    check(j["over"] and j["eta_s"] == w["later_s"], "past the round's estimate: longer than usual, against the round")
+    j = fp.judge(w, now=fp.seconds(w["round"]["started"]) + 100, is_alive=lambda pid: True)
+    check(not j["over"] and w["round"]["estimate_s"] == 500 and j["eta_s"] == 400 + w["later_s"],
+          "inside it: time left counts the round down, from the last round like it (500 s)")
+    p.reworking("edits")
+    check(events[-1]["rework"] == "edits", "a run on a change already in Discussion says it is rework")
+    first = []
+    fp.Progress("run", fp.STEPS["run"], emit=first.append, repo="acme/shop", clock=clock, rework="edits").end("stopped")
+    check(first and first[0]["rework"] == "edits" and first[0]["step"] == 1,
+          "a re-check's very first progress event already says it is rework")
+    p.end("done")
+    check(events[-1]["state"] == "done" and events[-1]["round"]["n"] == 2, "the end keeps the round it ended in")
+    p2.end("stopped")
+
+
 try:
-    for suite in (estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test):
+    for suite in (estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test, round_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

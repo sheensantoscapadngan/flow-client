@@ -50,7 +50,9 @@ What is in it
                  their status, times and counts.
   runs.jsonl     Each Flow command and step that ran: when, how long, how it
                  ended (exit code), and Flow's own error lines and Python
-                 tracebacks.
+                 tracebacks. For each chat turn, how long each of Flow's
+                 steps took before the agent started and how long the
+                 agent took to answer (times only, never what was said).
   service.log    Errors and tracebacks from Flow's service (flow home).
   app.log        Errors and warnings the Flow app logged.
   machines.json  The other machines Flow knows, as machine-1..., and the results
@@ -561,6 +563,18 @@ def run_lines(label, d, cutoff, scrub):
             row = {"type": kind, "card": label, "at": at, "state": word(e.get("state"))}
             if isinstance(e.get("error"), str) and e["error"]:
                 row["error"] = scrub(e["error"].strip().splitlines()[0][:300])
+            out.append(row)
+        elif kind == "turn_timing":
+            # A chat turn's phases (bin/flow turn_timing): Flow's own step names and milliseconds only.
+            row = {"type": "turn_timing", "card": label, "at": at, "conversation": word(e.get("conversation")),
+                   "runner": word(e.get("runner")), "browser": e.get("browser") is True}
+            for k in ("before_spawn", "first_event", "first_text", "total", "code"):
+                if isinstance(e.get(k), int) and not isinstance(e.get(k), bool):
+                    row[k] = e[k]
+            for k in ("steps", "meanwhile"):
+                steps = e.get(k) if isinstance(e.get(k), dict) else {}
+                row[k] = {s: v for s, v in steps.items() if re.match(r"^[a-z_]{1,40}$", str(s))
+                          and isinstance(v, int) and not isinstance(v, bool)}
             out.append(row)
         elif kind in ("notice", "needs_you", "ready", "done", "waiting"):
             row = {"type": kind, "card": label, "at": at, "code": word(e.get("code"))}

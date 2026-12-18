@@ -72,7 +72,7 @@ stages.<name> = {status: pending|running|done|failed|blocked|incomplete, started
                  inputs: {plan, diff, ...}   <- freshness fingerprint; a done stage with changed inputs is "stale"
                  session_id                  <- Claude session (plan, discuss, implement, test, finish...)}
 stages.plan-review = {verdict: approve|revise, plan: <plan hash>, round}
-stages.approve     = {plan: <plan hash>, plan_review: approve|skipped}
+stages.approve     = {plan: <plan hash>, plan_review: approve|answered|skipped}
 stages.implement   = {mode, attempt, snapshot{ref,commit}, gate_report}
 stages.gate        = {verdict: pass|fail, retries, accepted, auto_accepted}
 stages.<review>    = {findings: n, skipped: why, carried, delta_round, fallback}
@@ -83,6 +83,18 @@ stages.test        = {failed[], skipped, progress_inputs}
 stages.finish      = {failed_diff}
 stages.pr          = {url, companions[]}
 ```
+
+`plan-review-answers.json` (beside plan.md, never in it, so answering leaves the review current): the person's
+answers to the last plan review's findings, `{round, answers: {PLAN-n: {answer: change|keep, text, at}},
+revise: {round, status: running|done|failed|stopped, error?, review_error?}}`, written by `flow plan-answer`
+and `flow revise-plan` (bin/flow `plan_review_answers` reads it for status). `stages.plan-review.syncs`: the open
+findings of the last review that the change had already settled, `{PLAN-n: {source: discussion|deviation|record|built,
+ref, quote, by: review|cited|criteria}}`, checked once when the review lands (`plan_review_syncs`); `stages.plan-review.sync`
+`{round, status: done|failed, error?}`: the pass that brought plan.md in line with them (`apply_plan_syncs`), each
+recorded in plan.md as a `synced` response. `plan-review/round-N.md` and `round-N.plan.md`: each round's review and
+the plan it read, so a later round knows its findings again and whether the plan text an answer rested on changed
+(`plan_review_standing`). `stages.plan.history_told`: a hash of what the planning conversation was
+last told about the change's history (`plan_history_told`).
 
 "Stale" and "fresh" are computed, not stored: `fresh(t, name)` compares the stage's recorded `inputs` with
 `current_inputs(t, name)` (plan hash, diff hash, skill hashes, report hashes). So the stored status alone
@@ -114,11 +126,14 @@ contract; the Markdown is for people. Formats that matter to the app:
 - `open_findings(t)` is the list that still needs the user: current findings the loop did not settle, stale
   ones, ones the loop deferred, merge-check findings, minus those a discuss point or a walk decision
   settled. It uses `cached_findings`, so it never starts an agent: safe to call for status.
-- `blocking_findings(t)` = open, high severity, not "unsure". These stop `flow finish` and `flow pr`, and
-  stop the unattended run with "needs you".
+- `blocking_findings(t)` = the open list's findings that hold finishing and the PR (`open_items`): open, high
+  severity, confirmed or observed, not decided already (no fix waiting, no decision queued), none once Open the PR
+  now set them aside. These stop `flow finish` and `flow pr`, and stop the unattended run with "needs you"; the
+  status's `findings.blocking` is the same list.
 - Decisions today, by source: plan open decisions (JSON `answer`; the recommended answer is Markdown only),
   plan review responses (Markdown lines `- **PLAN-1:** changed: ...` under `## Plan review responses`,
-  no JSON), the review-fix ledger (state.json), deviations.md, discuss-notes.md points, walk decisions
+  and the JSON block's `plan_review_responses` with each answer's round; the person's answers on the app's rows
+  wait in `plan-review-answers.json` until `flow revise-plan` writes them there), the review-fix ledger (state.json), deviations.md, discuss-notes.md points, walk decisions
   (walkthrough-notes.md), triage decisions (review tasks), `followup/ledger.json`.
 
 ### The "needs you" stops of a build

@@ -289,6 +289,19 @@ def inbox_test():
     out = inbox()
     check(out["mine"] == [], "a PR whose only waiting thread you skipped is not waiting on you")
     notes.unlink()
+    # Two threads that ask the same thing (Reviewers said's `same_as`) are one comment to address on the board's chip.
+    briefs = WORK / "address-feature" / "address-briefs" / "abc123"
+    briefs.mkdir(parents=True, exist_ok=True)
+    (briefs / "PRRT_20_1-101.md").write_text("Same as the first.\n\n```json\n%s\n```\n" % json.dumps(
+        {"action": "fix", "about": "x", "change": "y", "reply": "z", "same_as": "PRRT_20_0-100"}))
+    github([direct, again], [], mine=[own(20, [("lead", False), ("sam", False), ("lead", False)])])
+    out = inbox()
+    check([m["waiting"] for m in out["mine"]] == [2], "a thread that asks the same as another waiting one counts once (%r)"
+          % out["mine"])
+    github([direct, again], [], mine=[own(20, [("lead", True), ("sam", False)])])
+    out = inbox()
+    check([m["waiting"] for m in out["mine"]] == [1], "once the one it repeats is resolved, it counts on its own")
+    shutil.rmtree(WORK / "address-feature" / "address-briefs")
     API.inbox().ask = lambda: flowinbox.gh_graphql(flowinbox.QUERY)
 
     print("== the light preview")
@@ -717,6 +730,7 @@ def glance_test():
     u = g.get("underneath") or {}
     check(g["state"] == "ready" and g["summary"] == ["Invoices: what it changes, in behaviour.", "A second sentence."],
           "it says in plain sentences what the PR changes (%r)" % g)
+    check(g.get("verified") == "unchecked", "the glance says it is not checked against the code, for the app to say so")
     check(u.get("database") == {"changed": True, "what": ["new table invoices", "changes table users",
                                                             "migration 20261212_invoices.sql"]},
           "a migration is a database change, with what it does (%r)" % u.get("database"))

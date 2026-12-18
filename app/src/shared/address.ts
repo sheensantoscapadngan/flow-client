@@ -42,6 +42,26 @@ export interface ReviewThread {
   decision: { decision: AddressAction; note: string | null; status: 'decided' | 'applied' | null; by: 'flow' | null } | null
   reply: string | null
   posted: boolean
+  /** The finding you decided on the change that this thread restates (design.md "Answered once"); null for none. */
+  decided: ThreadDecided | null
+}
+
+/**
+ * A finding you decided on the change that a reviewer's thread restates, matched by its spot and its words
+ * (lib/flowcarry.py match_threads). `carried`: surely it, the code it saw unchanged; the proposal is then your
+ * decision, written by Flow with no draft. `earlier`: only close (or its code changed since), so it waits on you with
+ * the decision beside it.
+ */
+export interface ThreadDecided {
+  key: string
+  choice: 'fix' | 'drop' | 'note' | 'defer'
+  note: string | null
+  /** The finding's title as you read it when you decided. */
+  read: string
+  tier: 'carried' | 'earlier'
+  why: 'changed' | 'reworded' | null
+  /** For a fix: it is made. */
+  made: boolean
 }
 
 export interface PushView {
@@ -91,6 +111,30 @@ function toAuto(v: unknown): AutoRound | null {
   return status ? { status, running: r.running === true, reason: str(r.reason) || null } : null
 }
 
+const CHOICES: ThreadDecided['choice'][] = ['fix', 'drop', 'note', 'defer']
+
+function toDecided(v: unknown): ThreadDecided | null {
+  if (!v || typeof v !== 'object') return null
+  const r = v as Raw
+  const choice = CHOICES.includes(r.choice as ThreadDecided['choice']) ? (r.choice as ThreadDecided['choice']) : null
+  const tier = r.tier === 'carried' || r.tier === 'earlier' ? r.tier : null
+  if (!choice || !tier || !str(r.read)) return null
+  return { key: str(r.key), choice, note: str(r.note) || null, read: str(r.read), tier,
+    why: r.why === 'changed' || r.why === 'reworded' ? r.why : null, made: r.made === true }
+}
+
+const DECIDED_AS: Record<ThreadDecided['choice'], string> = { drop: 'dropped', note: 'noted', defer: 'left for later', fix: 'decided to fix' }
+
+/**
+ * What a thread restating a finding you decided says of it, in a line: "You dropped this as “Archived accounts still
+ * appear in the export list”." Only close: "Close to “…”, which you dropped. The code there changed since."
+ */
+export function decidedLine(d: ThreadDecided): string {
+  const as = d.choice === 'fix' && d.made ? 'fixed' : DECIDED_AS[d.choice]
+  if (d.tier === 'carried') return `You ${as} this as “${d.read}”.`
+  return `Close to “${d.read}”, which you ${as}.${d.why === 'changed' ? ' The code there changed since.' : ''}`
+}
+
 function toThread(r: Raw): ReviewThread | null {
   const key = str(r.key)
   if (!key) return null
@@ -104,7 +148,7 @@ function toThread(r: Raw): ReviewThread | null {
     needsYou: str(r.needs_you) || null,
     decision: d && action(d.decision) ? { decision: action(d.decision)!, note: str(d.note) || null, status: d.status === 'applied' ? 'applied' : d.status === 'decided' ? 'decided' : null,
       by: d.by === 'flow' ? 'flow' : null } : null,
-    reply: str(r.reply) || null, posted: r.posted === true
+    reply: str(r.reply) || null, posted: r.posted === true, decided: toDecided(r.decided)
   }
 }
 

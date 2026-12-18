@@ -6,7 +6,7 @@ import { flowProblem, machineAction, machineState, type MachineEntry } from './m
 import { linkBroken, need } from './health'
 import { active } from './progress'
 import type { DoctorItem, TaskSummary } from './types'
-import { THIS_MACHINE } from './platform'
+import { THIS_MACHINE, thisMachine } from './platform'
 
 /** This Mac's id, as the machine registry names it. */
 export const LOCAL = 'local'
@@ -25,6 +25,36 @@ export function machineIdOf(t: Card, list: readonly Named[]): string {
   if (!t.machine) return LOCAL
   return list.find((m) => runsOn(t, m))?.id ?? t.machine
 }
+
+/**
+ * The level of the app's routes (lib/flowops.py API_LEVEL, a machine's `flow.api`) each feature needs from the Flow a
+ * card runs on. An older Flow takes the request as something else (a plain decision instead of a change Flow makes, a
+ * new decision instead of a settled conflict) or has no route for it, so the app offers it only where it is there.
+ */
+export const NEEDS_API = { changeWhatItDoes: 19, settleConflict: 19, fixWithFlow: 19 } as const
+export type ApiFeature = keyof typeof NEEDS_API
+
+/** What the Flow a card runs on can do, and that machine's name, for "Update Flow on <machine> to use this." */
+export interface CardEngine {
+  has: (f: ApiFeature) => boolean
+  machine: string
+}
+
+/** The Flow of the machine a card runs on (`machine` null: this Mac). A level not known (the list not read yet, the
+ * machine not answering, a Flow that doesn't say) offers everything, as before: only a Flow known to be older is
+ * held back. */
+export function cardEngine(machine: string | null, list: readonly MachineEntry[] | undefined): CardEngine {
+  const id = machineIdOf({ machine }, list ?? [])
+  const m = (list ?? []).find((x) => x.id === id)
+  const api = m?.flow?.api
+  return {
+    has: (f) => typeof api !== 'number' || api >= NEEDS_API[f],
+    machine: m ? (m.this ? thisMachine : m.name || m.host || m.id) : machine ?? thisMachine
+  }
+}
+
+/** What a feature the card's Flow is too old for says instead. */
+export const updateToUse = (machine: string) => `Update Flow on ${machine} to use this.`
 
 /** A card's command is working now (not stopped): the sidebar's running mark counts the same. */
 export const workingNow = (t: Pick<TaskSummary, 'working'>) => active(t.working) && t.working!.state !== 'stopped'

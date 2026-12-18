@@ -1,8 +1,8 @@
 // One chat per change (design.md section 25), on the demo data's stand-in engine: no Planning | Discussion switch;
-// a message that changes the approved plan is proposed as such (Reopen the plan / Just discuss) and the proposal waits
-// through leaving the change; reopening shows the "You're changing the plan" banner with Done changing and Cancel;
-// something for the pull request is drafted, edited and added, and waits for Flow to post it. Changing the plan from
-// the chat's own button: replan.spec.mts. Shots in dark and light at 1100 and 1440.
+// on a built change, a message that changes what it does is proposed as such (Change what it does / Just discuss) and
+// the proposal waits through leaving the change; taking it records a decision whose fix is made, with no plan session
+// and the stage where it was; something for the pull request is drafted, edited and added, and waits for Flow to post
+// it. Re-planning from scratch: replan.spec.mts. Shots in dark and light at 1100 and 1440.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -65,13 +65,16 @@ test('one chat: no switch, and it says what it is for', async () => {
   await expect(page.getByText('Notes you make here go into the PR.')).toHaveCount(0)
 })
 
-test('a message that changes the plan: Claude proposes reopening it, and the proposal waits through leaving', async () => {
+test('a message that changes what it does, once built: Claude proposes recording it, and the proposal waits through leaving', async () => {
   await send("Let's drop the joined column instead of renaming it")
-  const proposal = page.getByTestId('chat-proposal').filter({ has: page.getByTestId('reopen-plan') })
+  // Built, so nobody changes the plan (design.md section 25): the proposal is Change what it does, never Reopen the plan.
+  const proposal = page.getByTestId('chat-proposal').filter({ has: page.getByTestId('change-what-proposal') })
   await expect(proposal).toBeVisible({ timeout: 15_000 })
-  await expect(proposal).toContainText('This changes the plan: Drop the joined column instead of renaming it.')
+  await expect(proposal).toContainText('This changes what it does: Drop the joined column instead of renaming it')
   await expect(proposal.getByTestId('just-discuss')).toBeVisible()
-  // Changing the plan is offered once: the tools' Change the plan steps aside while the proposal shows (QA fresh P9).
+  await expect(page.getByTestId('reopen-plan')).toHaveCount(0)
+  // It is offered once: the tools' Change what it does steps aside while the proposal shows (QA fresh P9).
+  await expect(page.getByTestId('change-what-open')).toHaveCount(0)
   await expect(page.getByTestId('change-plan')).toHaveCount(0)
   await shot('1-plan-change')
   // Leaving the change and coming back finds it still waiting for an answer.
@@ -80,37 +83,28 @@ test('a message that changes the plan: Claude proposes reopening it, and the pro
   await expect(proposal).toBeVisible()
 })
 
-test('Reopen the plan: the chat sends to the plan, the banner says so on every tab, and Cancel ends it', async () => {
-  await page.getByTestId('reopen-plan').click()
-  // The banner stands in for the Next panel, on every tab, and the stepper marks Planning as changing (QA fresh P10).
-  const banner = page.getByTestId('replan-banner')
-  await expect(banner).toContainText("You're changing the plan")
-  await expect(page.getByTestId('next')).toHaveCount(0)
-  await expect(page.locator('[data-testid=step][data-step=planning]')).toHaveAttribute('data-status', /now|needs/)
-  await expect(page.locator('[data-testid=step][data-step=building]')).toHaveAttribute('data-status', 'done')
-  // The person's words went to the plan's conversation, after a divider that says where the plan was reopened.
-  await expect(page.locator('[data-testid=chat-divider][data-label="Changing the plan"]')).toBeVisible()
-  await expect(page.getByTestId('turn').last()).toContainText('drop the joined column')
-  await expect(page.getByTestId('chat-proposal').filter({ has: page.getByTestId('reopen-plan') })).toHaveCount(0)
-  await expect(page.getByTestId('change-plan')).toHaveCount(0)
-  await shot('2-replanning')
-  await page.getByTestId('tab-behaviour').click()
-  await expect(banner).toBeVisible()
-  // The person's words changed the plan: Done changing is offered beside Cancel.
-  await expect(banner.getByTestId('replan-done')).toBeEnabled({ timeout: 10_000 })
-  await banner.getByTestId('replan-cancel').click()
-  await expect(banner).toHaveCount(0, { timeout: 10_000 })
-  await expect(page.getByTestId('next')).toBeVisible()
+test('Change what it does from the proposal: a decision, its fix made, no plan session, and the stage stays', async () => {
+  const planning = page.locator('[data-testid=step][data-step=planning]')
+  const building = page.locator('[data-testid=step][data-step=building]')
+  await page.getByTestId('change-what-proposal').click()
+  await expect(page.getByTestId('chat-proposal').filter({ has: page.getByTestId('change-what-proposal') })).toHaveCount(0, { timeout: 10_000 })
+  // No banner, no plan's conversation, nothing to approve: the change is made as a fix.
+  await expect(page.getByTestId('replan-banner')).toHaveCount(0)
+  await expect(page.locator('[data-testid=chat-divider][data-label="Changing the plan"]')).toHaveCount(0)
+  await expect(planning).toHaveAttribute('data-status', 'done')
+  await expect(building).toHaveAttribute('data-status', 'done')
+  await shot('2-changed')
+  await page.getByTestId('tab-decisions').click()
+  await expect(page.getByText('Drop the joined column instead of renaming it').first()).toBeVisible({ timeout: 10_000 })
   await page.getByTestId('tab-conversation').click()
-  await expect(page.getByTestId('change-plan')).toBeVisible()
-  // What was said while planning stays, as history above "Plan approved".
-  await expect(page.locator('[data-testid=chat-divider][data-label="Plan approved"]').first()).toBeVisible()
+  await expect(page.getByTestId('change-what-open')).toBeVisible({ timeout: 15_000 })
 })
 
-test('Change the plan is in the chat and in ⌘K, from any tab', async () => {
+test('Change what it does is in the chat and in ⌘K, from any tab; Change the plan is not', async () => {
   await page.getByTestId('tab-behaviour').click()
   await page.keyboard.press('ControlOrMeta+k')
-  await expect(page.getByTestId('palette')).toContainText('Change the plan')
+  await expect(page.getByTestId('palette')).toContainText('Change what it does')
+  await expect(page.getByTestId('palette')).not.toContainText('Change the plan')
   await page.keyboard.press('Escape')
   await page.getByTestId('tab-conversation').click()
 })

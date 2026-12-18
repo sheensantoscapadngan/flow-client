@@ -77,7 +77,8 @@ export interface DataSource {
   action(name: string, action: ActionName, opts?: ActionOptions): Promise<void>
   /**
    * Repair with Claude's Undo (`flow fix --undo`, POST /api/machine/repair/undo): the private folder back from the
-   * backup this repair made, and only that one. `name` is the repair's (shared/machines.ts repairTask).
+   * backup this repair made, and only that one. `name` is the repair's (shared/machines.ts repairTask), or a card's
+   * for its Fix it with Flow (POST /api/tasks/<id>/sessions/repair/undo).
    */
   repairUndo?(name: string): Promise<{ restored: string }>
   /**
@@ -107,6 +108,9 @@ export interface DataSource {
    * Answers what the engine said, which shared/deciding.ts decideOutcome reads: `queued` (saved while Flow is busy)
    * and `fixes_due` (every finding that needs the person is decided and a fix waits). */
   decide(name: string, subject: string, choice: DecisionChoice, reason: string): Promise<unknown>
+  /** The person's answer to one plan review finding (POST /api/tasks/<id>/plan-review/answers): change the plan (`text`:
+   * how), keep it (`text`: why) or undo; once every serious one is answered the engine starts revising the plan. */
+  planAnswer?(name: string, id: string, answer: 'change' | 'keep' | 'undo', text: string): Promise<import('../shared/types').PlanAnswerResult>
   /** Renames the card (POST /api/tasks/<id>/title): its display title only; the branch and folder keep their names. */
   rename(name: string, title: string): Promise<void>
   /**

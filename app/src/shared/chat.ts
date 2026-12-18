@@ -320,6 +320,19 @@ function flowNote(line: Raw): { text: string; tone: 'info' | 'good' | 'bad' } | 
   }
 }
 
+// What an agent without the browser ends its reply with when it needs it (bin/flow BROWSER_ASK). Flow then gives it
+// the browser and it carries on in the same reply, so the person never reads the line.
+const BROWSER_ASK = /\s*[*_"'`]*I need the browser for that\.?[*_"'`]*\s*$/i
+
+/** Drops the ask for the browser from the end of a turn's last words (browser_continue). */
+function dropBrowserAsk(t: ChatTurn): void {
+  const i = t.steps.map((s) => s.type).lastIndexOf('text')
+  const step = t.steps[i]
+  if (step?.type !== 'text' || !BROWSER_ASK.test(step.text)) return
+  step.text = step.text.replace(BROWSER_ASK, '')
+  if (!step.text.trim()) t.steps.splice(i, 1)
+}
+
 // ------------------------------------------------------------------------------------------------ the fold
 
 /**
@@ -335,6 +348,8 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
   const streaming = new Map<string, Step>()
   const tools = new Map<string, ToolCall>()
   let message = ''
+  // What a reply carried on with the browser (browser_continue) had taken before, to add to the rest of it.
+  const carried = new Map<ChatTurn, number>()
 
   const open = (user: ChatTurn['user'], at: number | null): ChatTurn => {
     finish()
@@ -410,6 +425,16 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
           t.error = signin ? String(line.message ?? '') : t.log ? t.error ?? 'Flow stopped before it finished.' : String(line.message ?? 'Something went wrong')
           if (t === turn) t.state = 'failed'
           else t.notes.push({ id: id('n'), kind: 'status', text: t.error, tone: 'bad' })
+        } else if (line.event === 'browser_continue') {
+          // The agent said it needs the browser, and Flow gave it and let it carry on: one answer, without the ask.
+          const t = current()
+          dropBrowserAsk(t)
+          carried.set(t, (carried.get(t) ?? 0) + (t.durationMs ?? 0))
+          t.durationMs = null
+          if (t === turn || t.state === 'done') {
+            t.state = 'running'
+            turn = t
+          }
         } else if (line.event === 'plan_updated') {
           const t = current()
           if (!t.notes.some((x) => x.kind === 'plan-updated')) t.notes.push({ id: id('n'), kind: 'plan-updated' })
@@ -509,7 +534,7 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
     }
     if (line.type === 'result') {
       const t = current()
-      if (line.duration_ms != null) t.durationMs = Number(line.duration_ms)
+      if (line.duration_ms != null) t.durationMs = (carried.get(t) ?? 0) + Number(line.duration_ms)
       if (line.subtype !== 'success' || line.is_error) {
         if (t.state !== 'stopped') {
           t.error = line.result ? String(line.result) : line.subtype === 'error_max_turns'

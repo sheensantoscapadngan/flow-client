@@ -16,7 +16,7 @@
 import type { AutoProve } from './autoprove'
 import { plainReason } from './display'
 import { testRows, type TestRow } from './tests'
-import type { Scenario, SelfSetup, TaskStatus } from './types'
+import type { Scenario, SelfSetup, StepGroupView, TaskStatus } from './types'
 
 /** Why Flow couldn't finish the step. */
 export type BlockerKind = 'flow' | 'inbox' | 'login' | 'code' | 'device' | 'judge' | 'other'
@@ -95,6 +95,29 @@ export function yourSteps(test: TestView | null | undefined, waiting?: string[] 
   return testRows(test)
     .filter((r) => !doing.has(r.id) && (r.result === 'needs-you' ? listed(r.id) : r.result === 'untestable' && r.by !== 'you' && (Boolean(waiting?.includes(r.id)) || triedForYou(r, auto))))
     .map((r) => toStep(r, raw.get(r.id), Boolean(auto)))
+}
+
+/**
+ * The steps folded by what blocks them, one ask per blocker (design.md section 19, Your step): the engine's groups
+ * (status `test.steps`, lib/flowcarry.py step_groups: the same login, the same inbox), each in the order of its first
+ * step. A step no group names, or every step on an engine that sends none, is a group of its own.
+ */
+export function stepGroups(steps: YourStep[], groups: StepGroupView[] | null | undefined): YourStep[][] {
+  const groupOf = new Map<string, number>()
+  ;(groups ?? []).forEach((g, i) => g.scenarios.forEach((id) => groupOf.set(id, i)))
+  const out: YourStep[][] = []
+  const at = new Map<number, YourStep[]>()
+  for (const st of steps) {
+    const g = groupOf.get(st.id)
+    const have = g === undefined ? undefined : at.get(g)
+    if (have) have.push(st)
+    else {
+      const fresh = [st]
+      out.push(fresh)
+      if (g !== undefined) at.set(g, fresh)
+    }
+  }
+  return out
 }
 
 function toStep(r: TestRow, sc: Scenario | undefined, auto: boolean): YourStep {
@@ -323,6 +346,8 @@ export interface StepUnblock {
   kind: 'stand-in' | 'login'
   /** The key or login, for `login`: kept privately for this change, never shown again. */
   value?: string
+  /** The other scenarios the same blocker holds up (one ask per blocker): unblocked alike, run again in the same pass. */
+  scenarios?: string[]
 }
 
 /** Walk me through it: what goes in the chat's composer, for the person to send. */

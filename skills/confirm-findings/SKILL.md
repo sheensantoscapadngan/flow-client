@@ -62,9 +62,17 @@ Give each of them a `title` too: the short form of its failure scenario, at most
 making the same point about the same people and the same action, so the title a person scans and the
 line they read when they open it never differ. Both are statements; neither is a question. For a
 behavior change to confirm, the title may end in ": intended?" ("Guests can no longer archive shared
-boards: intended?"), never "Is it intended that ...?". When the review's title already is that short
-form, repeat it. No IDs, file names, or code in it. Then write the rest of what the person reads, by
-"Words a person reads" below.
+boards: intended?"), never "Is it intended that ...?".
+
+The title is what the person reads in their list of findings, often while the change is still being
+built, with no code open: write it for someone who has never seen this code. It is in everyday
+words: no IDs, file names, code, or names from inside the code or the product's internals (a
+function, component, table, flag, setting key, endpoint, job, or an internal name for a feature).
+Say what a person sees, loses, or can no longer do, naming them by their role ("customers",
+"admins", "anyone who exports orders"). A review's title is written for someone with the code open,
+so it is almost never this: write your own, and repeat the review's only when it already reads this
+way. "Export skips archived shops: intended?" passes; "`exportOrders` filters on `archived_at`:
+intended?" does not. Then write the rest of what the person reads, by "Words a person reads" below.
 
 ## Words a person reads
 
@@ -201,6 +209,66 @@ tests, wording, duplication, structure, and polish of code a fix just wrote. Fre
 always find one more thing; this bar is what lets the loop end, so when a case is doubtful, leave
 `raise_on_fix` out. An `unsure` candidate needs no `raise_on_fix`; it stays raised. `not_worth_raising`
 does not apply to fixes.
+
+## Merge check findings
+
+When your prompt says the candidates come from checks of merges from the base branch (`flow
+merge-check`), each candidate claims that a merge broke something or left it stale, and names its
+merge (`merge`). The merge's folder holds the scope the check read (`scope.md`: the hand-resolved
+hunks, the branch changes the merge altered, what came in) and the check's report. The question for
+each one is the merge check's own: is it wrong now because the branch and the base branch met?
+
+- `valid`: it holds against the code as it is now, and the merge caused it: a resolution that
+  dropped or mangled the branch's change, branch code the incoming change made stale or wrong, or
+  incoming code the branch now breaks. Name the lines on both sides.
+- `not valid`: the code no longer says what the candidate claims (a later commit fixed or removed
+  it), the problem was there on either side before the merge, or it is a second review of the change
+  itself. Name what rules it out.
+- `unsure`: as above.
+
+Give each `valid` or `unsure` one the same `title`, `question`, `failure_scenario` and words a person
+reads as any other candidate. Leave `origin` and `raise_on_fix` out. What you confirm can hold up the
+user's pull request; anything you leave `unsure` or do not check is shown as not checked against the
+code and holds nothing up.
+
+## Plan review findings
+
+When your prompt says the candidates come from the review of a plan (`flow plan`, `flow approve`),
+nothing is built yet. Each candidate claims that the plan, built as written, would hit something in
+the code: a consumer it breaks, data it loses, a case the code takes that the plan misses. The plan
+is named in your prompt. The question for each one is: is the code really as the candidate says, and
+would the plan as written really run into it?
+
+- `valid`: the code the candidate names is there and does what it says, and the plan's steps reach
+  it without handling it. Name the lines, and the plan's step or criterion that reaches them.
+- `not valid`: the code is not as the candidate says (the consumer does not exist, the field is not
+  read there, the case is already handled), or the plan already handles it in a step the candidate
+  missed. Name what rules it out.
+- `unsure`: the code is as it says, and whether the plan reaches it depends on how it is built.
+
+Return only `id`, `verdict` and `evidence` for each, one or two sentences of evidence a person can
+follow, and `same_as_earlier` where a candidate carries `earlier` ("Answered before", below). Leave
+out the words a person reads, `origin`, `raise_on_fix` and likelihood: the plan review
+keeps its own words. A plan review finding you confirm asks for the plan to change; one you leave
+`unsure` is shown as not confirmed in the code and asks nothing; one you rule out is dropped.
+
+### Answered before
+
+A plan review runs again after the plan is revised, and a later round can raise again, in other
+words, a finding the user already answered. When flow could not tell for sure, a candidate carries
+`earlier`: the earlier round's finding (its round, ID, title, problem and criteria) and the user's
+answer to it (`keep` or `change`, with their words). For each such candidate, add:
+
+- `"same_as_earlier": true`: it makes the same point as the earlier finding (one answer settles
+  both), whatever the words. The user's earlier answer then stands for it, and they are not asked
+  again. Like `already_decided` for review findings.
+- `"same_as_earlier": false`: it is another point: it only shares a topic, a criterion or a word with
+  the earlier one, or it asks about a different case. It is asked as a new finding.
+
+Judge it from the plan and the code, not from how alike the words are. A candidate marked
+`same_only` was not sent to be checked against the code: give it `same_as_earlier`, a verdict and
+one line of evidence about the sameness. Leave `same_as_earlier` out only when you cannot tell; the
+user then sees the earlier answer beside the finding and decides.
 
 ## Where the problem comes from (the user's own change)
 

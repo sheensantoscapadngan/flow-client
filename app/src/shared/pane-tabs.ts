@@ -67,6 +67,8 @@ export type PaneTarget =
   /** Flow's browser, live: the agent browser a card's chat drives (design.md section 16, "A chat drives the
    * browser"), with Take over. A card's pane only. */
   | { kind: 'live' }
+  /** A new terminal in the card's folder, on the card's machine (design.md, "Terminals"). A card's pane only. */
+  | { kind: 'terminal' }
 
 /** The live tab's name: what the person sees Flow's chat driving. */
 export const LIVE_TAB = 'Flow’s browser'

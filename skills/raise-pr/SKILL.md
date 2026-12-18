@@ -1,6 +1,6 @@
 ---
 name: raise-pr
-description: Draft a pull request title and description from a flow task's plan, walkthrough notes, and test report, filling in the repository's PR template completely. Used by `flow finish`; `flow pr` opens the PR.
+description: Draft a pull request title and description from a flow task's plan, walkthrough notes, and test report, filling in the repository's PR template completely. Used by `flow finish`, and by Open the PR now (`flow pr --now`) from whatever of those exists; `flow pr` opens the PR.
 ---
 
 # Raise PR (draft)
@@ -27,6 +27,18 @@ user commits.
    instructions say; flow removes one if it appears.
 
 Never use em dashes.
+
+## Opening the PR early
+
+When your prompt says `Mode: open the PR now`, the person opened the PR before Flow's checks finished. Your
+prompt lists only the files that exist: always the plan and the diff, sometimes the walk notes, the test report
+and the deviations. Write the same description from what is there.
+
+- Leave out what a missing file would have filled. Never say that a check, a review or a test was skipped, did
+  not run, is still running, or is pending. The PR is a normal PR and reads like one.
+- **Steps to verify:** with no test report, write the steps from the plan's test scenarios.
+- **Checklist:** "Tested locally" stays unticked without a test report that shows passing scenarios.
+- Read the diff, not only the plan: describe what the code does now.
 
 ## A change across repositories
 

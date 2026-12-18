@@ -28,6 +28,25 @@ export interface Working {
   at: string | null
   /** How long each step before this one took, in seconds. */
   took: number[]
+  /** A round of rework inside the step, when there is one (lib/flowprogress.py set_round): its words, its own start
+   * and estimate. Absent from an older engine. */
+  round?: Round | null
+  /** Why the whole command redoes work on a change that already reached Discussion: "edits" (the code changed after it
+   * was tested), "plan" (an approved change to the plan). */
+  rework?: string | null
+}
+
+/** Another build attempt after the simplicity check sent it back (`build`), or a round of the review-fix loop
+ * (`fix`): which one, what it is doing (building or checking; fixing `count` findings or re-reviewing `count` fixes). */
+export interface Round {
+  kind: 'build' | 'fix'
+  n: number
+  of: number | null
+  why: string | null
+  doing: string | null
+  count: number | null
+  started: string | null
+  estimate: number | null
 }
 
 /** One review or one scenario inside a step. A review is running, done, failed or waiting; a scenario has its result
@@ -83,8 +102,18 @@ export function toWorking(v: unknown): Working | null {
     state: (STATES as readonly string[]).includes(String(x.state)) ? (x.state as Working['state']) : 'running',
     output: Array.isArray(x.output) ? x.output.map(String).slice(-40) : [],
     at: str(x.at),
-    took: Array.isArray(x.took) ? x.took.map((t) => Number(t) || 0) : []
+    took: Array.isArray(x.took) ? x.took.map((t) => Number(t) || 0) : [],
+    round: toRound(x.round),
+    rework: str(x.rework)
   }
+}
+
+function toRound(v: unknown): Round | null {
+  if (!v || typeof v !== 'object') return null
+  const r = v as Raw
+  const n = num(r.n)
+  if ((r.kind !== 'build' && r.kind !== 'fix') || !n) return null
+  return { kind: r.kind, n, of: num(r.of), why: str(r.why), doing: str(r.doing), count: num(r.count), started: str(r.started), estimate: num(r.estimate_s) }
 }
 
 const NOW = ['setup', 'trying', 'report', 'done'] as const
@@ -112,20 +141,27 @@ export const active = (w: Working | null | undefined): w is Working => Boolean(w
  * A fraction is left out. */
 const at = (t: string | null) => (t ? new Date(t.replace(/^(.{19})\.\d+/, '$1')).getTime() : NaN)
 
-/** What a command's progress is at `now`, between polls: time left counted down, and over its estimate or not. */
+/** What a command's progress is at `now`, between polls: time left counted down, and over its estimate or not. In a
+ * round of rework (another attempt, a fix round), against that round's own start and estimate, so "longer than usual"
+ * is said of the round, never of the whole step. */
 export function timing(w: Working, now = Date.now()): { took: number; left: number | null; over: boolean; idle: number } {
-  const began = at(w.started)
+  const r = w.round
+  const inRound = Boolean(r && r.estimate != null && Number.isFinite(at(r.started)))
+  const began = inRound ? at(r!.started) : at(w.started)
+  const estimate = inRound ? r!.estimate : w.estimate
   const took = Number.isFinite(began) ? Math.max(0, (now - began) / 1000) : 0
   const last = at(w.lastOutput)
   const idle = Number.isFinite(last) ? Math.max(0, (now - last) / 1000) : 0
-  if (w.estimate == null) return { took, left: null, over: false, idle }
-  return { took, left: Math.max(w.estimate - took, 0) + w.later, over: took > w.estimate, idle }
+  if (estimate == null) return { took, left: null, over: false, idle }
+  return { took, left: Math.max(estimate - took, 0) + w.later, over: took > estimate, idle }
 }
 
-/** How far along the whole command is, 0..1: the steps done, and this one's count or its time against its estimate. */
+/** How far along the whole command is, 0..1: the steps done, and this one's count or its time against its estimate.
+ * Against the step's own start, not a round's: the bar never goes back when another round starts. */
 export function fraction(w: Working, now = Date.now()): number {
   if (w.state === 'done') return 1
-  const { took } = timing(w, now)
+  const began = at(w.started)
+  const took = Number.isFinite(began) ? Math.max(0, (now - began) / 1000) : 0
   const within = w.count && w.count.of ? w.count.done / w.count.of : w.estimate ? Math.min(took / w.estimate, 0.95) : 0.5
   return Math.min(1, Math.max(0, (w.step - 1 + within) / w.of))
 }
@@ -153,12 +189,39 @@ export function duration(seconds: number): string {
 
 // What each command is, in the card's words.
 const COMMANDS: Record<string, string> = {
-  plan: 'Planning', approve: 'Reviewing the plan', run: 'Building', test: 'Testing', finish: 'Final checks', doc: 'Updating Behaviour and How it’s built',
+  plan: 'Planning', approve: 'Reviewing the plan', 'revise-plan': 'Revising the plan with your answers', run: 'Building', test: 'Testing', finish: 'Final checks', doc: 'Updating Behaviour and How it’s built',
   review: 'Reviewing', 'stack-init': 'Setting up how it runs', 'stack-up': 'Starting it', app: 'Starting it', 'review-start': 'Starting the review', 'machine-add': 'Adding the machine',
   'machine-update': 'Updating Flow', glance: 'Reading the PR', address: 'Working through the review', tests: 'Writing test scenarios', fix: 'Making the fixes',
-  'draft-comments': 'Drafting comments', 'update-base': 'Bringing in the base branch', followup: 'Checking the new commits'
+  'draft-comments': 'Drafting comments', 'update-base': 'Bringing in the base branch', followup: 'Checking the new commits',
+  pr: 'Opening the pull request'
 }
 export const commandWords = (command: string) => COMMANDS[command] ?? command.replace(/[-_]/g, ' ').replace(/^./, (c) => c.toUpperCase())
+
+// A run on a change already in Discussion is rework inside it, not a build (lib/flowprogress.py reworking).
+const REWORK: Record<string, string> = { edits: 'Re-checking your edits', plan: 'Building what the plan change needs' }
+/** What a `flow run` is, in the card's words: "Building", or, on a change already in Discussion, what it redoes. */
+export const runWords = (w: Working | null | undefined) => (w?.command === 'run' && w.rework && REWORK[w.rework]) || 'Building'
+
+/** A run on a change that already reached Discussion (status `reached`) is a re-check, even from an engine that does
+ * not say so (no `rework`): it is never "Building" there. */
+export function asRework(w: Working | null, reached: string | null | undefined): Working | null {
+  if (!w || w.command !== 'run' || w.rework || (reached !== 'discussion' && reached !== 'in_review')) return w
+  return { ...w, rework: 'edits' }
+}
+
+const ROUND_WHY: Record<string, string> = { simplicity: 'the simplicity check asked for a simpler change' }
+/**
+ * A round of rework in words: "attempt 3: the simplicity check asked for a simpler change", "attempt 3: checking it
+ * is as simple as it can be"; "Fixing what the reviews found, round 2: re-reviewing 3 fixes" or "…: fixing 4
+ * findings".
+ */
+export function roundWords(r: Round): string {
+  if (r.kind === 'build')
+    return `attempt ${r.n}: ${r.doing === 'checking' ? 'checking it is as simple as it can be' : ROUND_WHY[r.why ?? ''] ?? 'building it again'}`
+  const what = r.doing === 'reviewing' ? (r.count ? `re-reviewing ${plural(r.count, 'fix', 'fixes')}` : 're-reviewing the fixes')
+    : r.count ? `fixing ${plural(r.count, 'finding')}` : 'fixing them'
+  return `Fixing what the reviews found, round ${r.n}: ${what}`
+}
 
 const lower = (s: string) => s.replace(/^./, (c) => c.toLowerCase())
 
@@ -271,9 +334,20 @@ export function insideWords(w: Working, now = Date.now()): string | null {
 export function progressLine(w: Working, now = Date.now(), named = true): string {
   const inside = insideWords(w, now)
   const count = !inside && w.count ? ` (${countWords(w.count)})` : ''
+  const head = w.command === 'run' ? runWords(w) : commandWords(w.command)
+  const upper = (s: string) => s.replace(/^./, (c) => c.toUpperCase())
+  if (w.round) {
+    // Rework inside the step says which round it is and why, in place of the step's name: "Building, attempt 3: the
+    // simplicity check asked for a simpler change", "Building · Fixing what the reviews found, round 2: re-reviewing 3
+    // fixes · 2 of 4 reviews done · about 6 min left".
+    const words = roundWords(w.round)
+    const lead = w.round.kind === 'build' && named && head === 'Building' ? [`Building, ${words}`]
+      : [named ? head : '', upper(words)]
+    return [...lead, inside ? soft(inside) : '', whenWords(w, now)].filter(Boolean).join(' · ')
+  }
   const step = w.of > 1 ? `${w.step} of ${w.of}: ${lower(stepLabel(w.label))}` : lower(stepLabel(w.label))
   // `named`: false under a sentence that already says what is running ("Building. Nothing needed from you.").
-  return [named ? commandWords(w.command) : '', `${named ? step : step.replace(/^./, (c) => c.toUpperCase())}${count}`,
+  return [named ? head : '', `${named ? step : upper(step)}${count}`,
     inside ? soft(inside) : '', whenWords(w, now)].filter(Boolean).join(' · ')
 }
 
@@ -298,9 +372,14 @@ export function insideList(w: Working, now = Date.now()): { id: string; name: st
 /** The steps with their state and how long each took: a done one in full, the current one so far. */
 export function stepList(w: Working, now = Date.now()): { label: string; state: 'done' | 'current' | 'next'; took: number | null }[] {
   const labels = (w.steps.length === w.of ? w.steps : Array.from({ length: w.of }, (_, i) => (i === w.step - 1 ? w.label : `Step ${i + 1}`))).map(stepLabel)
+  const began = at(w.started)
+  const r = w.round
   return labels.map((label, i) => {
     const state = i < w.step - 1 || w.state === 'done' ? 'done' : i === w.step - 1 ? 'current' : 'next'
-    return { label, state, took: state === 'current' ? timing(w, now).took : state === 'done' ? (w.took[i] ?? null) : null }
+    // The step a round is in says which one: "Check it is as simple as it can be · attempt 2".
+    const round = state === 'current' && r ? ` · ${r.kind === 'build' ? `attempt ${r.n}` : `round ${r.n}`}` : ''
+    return { label: label + round, state,
+      took: state === 'current' ? (Number.isFinite(began) ? Math.max(0, (now - began) / 1000) : 0) : state === 'done' ? (w.took[i] ?? null) : null }
   })
 }
 

@@ -8,7 +8,9 @@ it has one, and `detail` what is going on inside the step, when the command know
 long it took (review_detail), or each scenario of a test pass with its result so far and the one being tried
 (lib/flowscenarios.py tried). `estimate_s` is the step's usual length, `later_s` the steps after it, `eta_s` what is
 left of the whole command when it was written, `took` how long each step before this one took (seconds). `state` is
-running, done, failed or stopped.
+running, done, failed or stopped. `round` is a round of rework inside the step, when there is one (set_round: another
+build attempt after the simplicity check, a round of the review-fix loop), with its own `started` and `estimate_s`;
+`rework` says why the whole command redoes work on a change that already reached Discussion ("edits", "plan").
 
 For a task, the running command keeps `progress.json` in the task folder current: a Ticker reads what the command is
 doing (its stages in state.json, the agents it started and the files they wrote) every few seconds and at once on
@@ -45,6 +47,10 @@ STALL_S = 300
 TICK_S = 5
 # How many of the latest runs of a step its estimate is the median of.
 RECENT = 20
+# A round of rework (Progress.set_round) as an event carries it, and how long one usually takes before any has run.
+ROUND_FIELDS = ("kind", "n", "of", "why", "doing", "count", "estimate_s")
+ROUND_DEFAULTS = {"round-build-building": 600, "round-build-checking": 300, "round-fix-fixing": 600,
+                  "round-fix-reviewing": 600}
 
 
 def stamp(t=None):
@@ -122,7 +128,8 @@ class Progress:
     `emit(event)` gets each progress event (a dict); with `path`, progress.json there is kept current too. `steps`
     is [(phase, label, default seconds, ...)], or plain labels (each a phase of its own, 60 s by default)."""
 
-    def __init__(self, command, steps, emit=None, repo=None, path=None, pid=None, clock=time.time, first=1):
+    def __init__(self, command, steps, emit=None, repo=None, path=None, pid=None, clock=time.time, first=1,
+                 rework=None):
         self.command, self.emit, self.repo = command, emit, repo
         self.steps = [(x, x, 60) if isinstance(x, str) else tuple(x[:3]) for x in steps]
         self.path, self.pid, self.clock = path, pid or os.getpid(), clock
@@ -137,6 +144,10 @@ class Progress:
         self.took = []  # each finished step's length, in seconds
         self.state = "running"
         self.estimates = [estimate(command, phase, repo, default) for phase, _, default in self.steps]
+        # A round of rework inside the current step (set_round), and why the whole command redoes work on a change that
+        # already reached a later stage (reworking): known from the start, so even the first event says it.
+        self.round = None
+        self.rework = rework
         self.step(first)
 
     def event(self):
@@ -144,14 +155,18 @@ class Progress:
         now = self.clock()
         est = self.estimates[self.n - 1]
         later = sum(self.estimates[self.n:])
-        left = max(est - (now - self.step_began), 0) + later
+        r = self.round
+        # In a round, what is left of the step is what is left of the round: each round has its own estimate.
+        left = max((r["estimate_s"] - (now - r["began"])) if r else (est - (now - self.step_began)), 0) + later
         return {"command": self.command, "phase": phase, "step": self.n, "of": len(self.steps), "label": label,
                 "steps": [s[1] for s in self.steps], "count": self.counted, "detail": self.inside,
                 "started": stamp(self.step_began),
                 "command_started": stamp(self.began), "estimate_s": est, "later_s": later,
                 "eta_s": int(left) if self.state == "running" else 0, "took": list(self.took),
                 "last_output": stamp(self.last_output),
-                "pid": self.pid, "state": self.state}
+                "pid": self.pid, "state": self.state,
+                "round": dict({k: r[k] for k in ROUND_FIELDS}, started=stamp(r["began"])) if r else None,
+                "rework": self.rework}
 
     def _changed(self):
         ev = self.event()
@@ -184,8 +199,50 @@ class Progress:
                 self._close(now, spans or {})
                 # Steps passed over without being seen count as taking no time, unless their work says otherwise.
                 self.took += [int((spans or {}).get(i, (0,))[0]) for i in range(self.n + 1, n)]
+            if self.round and n > self.round["step"]:
+                self._close_round(now)
             self.n, self.counted, self.inside, self.step_began = n, None, None, now
             self._changed()
+
+    def set_round(self, kind, n, phase=None, doing=None, of=None, why=None, count=None):
+        """A round of rework inside a step (app/docs/shapes-progress.md): another build attempt after the simplicity
+        check sent it back (kind "build"; doing "building" or "checking"; why "simplicity"), or a round of the
+        review-fix loop (kind "fix"; doing "fixing" `count` findings, or "reviewing" `count` fixes). It belongs to
+        the step of `phase` (the current one, when that is already passed) and ends when the command moves past that
+        step or another round starts. Each round has its own estimate, from earlier rounds of the same kind and doing,
+        and its length is kept for them."""
+        with self.lock:
+            if self.state != "running":
+                return
+            r = self.round
+            if r and (r["kind"], r["n"], r["doing"]) == (kind, n, doing):
+                if (r["count"], r["why"]) != (count, why):
+                    r.update(count=count, why=why)
+                    self._changed()
+                return
+            now = self.clock()
+            self._close_round(now)
+            at = next((i + 1 for i, s in enumerate(self.steps) if s[0] == phase), self.n)
+            key = "round-%s-%s" % (kind, doing or "")
+            self.round = {"kind": kind, "n": int(n), "of": of, "why": why, "doing": doing, "count": count,
+                          "step": max(at, self.n), "began": now, "key": key,
+                          "estimate_s": estimate(self.command, key, self.repo, ROUND_DEFAULTS.get(key, 600))}
+            self._changed()
+
+    def _close_round(self, now, keep=True):
+        """The round is over: its length is kept for the next estimate of a round like it (`keep`)."""
+        if self.round:
+            if keep:
+                remember(self.command, self.round["key"], self.repo, now - self.round["began"])
+            self.round = None
+
+    def reworking(self, why):
+        """The whole command redoes work on a change that already reached a later stage: "edits" (the code changed
+        after it was tested) or "plan" (an approved change to its plan). The app says it inside that stage."""
+        with self.lock:
+            if why != self.rework and self.state == "running":
+                self.rework = why
+                self._changed()
 
     def _close(self, now, spans):
         """The current step is over: how long it took, kept for later estimates. A step whose work is a set of
@@ -243,6 +300,9 @@ class Progress:
                 return
             if state == "done":
                 self._close(self.clock(), spans or {})
+            # The round shows how the command ended inside it; only a finished one is kept for estimates.
+            if self.round and state == "done":
+                remember(self.command, self.round["key"], self.repo, self.clock() - self.round["began"])
             self.state = state
             self._changed()
 
@@ -471,12 +531,12 @@ class Ticker:
     folders, whose newest file is the last output."""
 
     def __init__(self, command, task_dir, logs, pending, stages, procs, emit, repo=None, clock=time.time, name=FILE,
-                 names=None):
+                 names=None, rework=None):
         self.rules = steps_for(command)
         self.task_dir, self.logs, self.pending = Path(task_dir), logs, pending
         self.stages, self.procs, self.names = stages, procs, names
         self.progress = Progress(command, self.rules, emit=emit, repo=repo,
-                                 path=self.task_dir / name, clock=clock)
+                                 path=self.task_dir / name, clock=clock, rework=rework)
         # A count the command knows itself, by step (flow test: the scenarios its progress file has results for):
         # count_from(phase) -> (done, of, unit) | None, for a step whose rule has no count of its own.
         self.count_from = None
@@ -603,6 +663,10 @@ def judge(working, now=None, is_alive=alive):
         out["state"] = "stalled"
     began = seconds(out.get("started")) or now
     est = out.get("estimate_s")
+    r = out.get("round")
+    if isinstance(r, dict) and isinstance(r.get("estimate_s"), (int, float)) and seconds(r.get("started")):
+        # In a round of rework, longer than usual and time left are against that round's estimate, not the step's.
+        began, est = seconds(r["started"]), r["estimate_s"]
     took = max(0, now - began)
     out["over"] = bool(est) and took > est
     if isinstance(est, (int, float)):

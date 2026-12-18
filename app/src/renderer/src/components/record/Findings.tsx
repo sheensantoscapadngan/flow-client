@@ -10,13 +10,14 @@
 // the newest first ("Round 2 · 5 new"), every row decided the same way at once, without waiting for the author.
 import { ChevronRight, MessageSquarePlus, Plus, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { behaviourModel, changeChoices, type ChangeChoice } from '../../../../shared/behaviour'
+import { behaviourModel, changeChoices, matchChoices, type ChangeChoice, type ChoiceMatches } from '../../../../shared/behaviour'
 import { displayText, displayTitle } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
 import { byRound, carriedLine, clearDefects, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
 import { decisionRequest, EXPLAIN_SIMPLY, repliesLine, type CardRecord } from '../../../../shared/record'
 import { codeLink, type ReviewView } from '../../../../shared/review'
 import type { FindingScenario, TaskStatus } from '../../../../shared/types'
+import { checkMark, EXPLAINED_LINE, NOT_CONFIRMED } from '../../../../shared/verified'
 import { fileUrl, flow } from '../../api'
 import type { Toast } from '../../starting'
 import { Badge } from '../../ui/badge'
@@ -27,21 +28,26 @@ import { useFocus } from './Decisions'
 import { Chat } from '../Chat'
 import { cardEnded } from '../Done'
 import { CodeText, FileChip, Fold, Severity } from '../panels'
+import { NotChecked } from '../NotChecked'
 import { openGithub } from '../PrChip'
 import { useRowKeys } from './Ask'
 import { peekFocus, setFocus as focusEntity, watchFocus } from './store'
 
-/** The answer the record holds for a walkthrough choice, as its question names it. */
-const answerOf = (record: CardRecord | null, c: ChangeChoice) =>
-  record?.decisions.find((d) => !d.superseded_by && d.chosen !== null && d.title === c.question)?.chosen ?? null
+/** The answer the record holds for a walkthrough choice: under its risk's key, or in its words (shared/behaviour.ts
+ * matchChoices), so a later pass that rewords the walkthrough's risks leaves them answered. */
+const answerOf = (m: ChoiceMatches | null, c: ChangeChoice) => {
+  const s = m?.of.get(c.id)
+  return s?.state === 'answered' ? s.earlier.chosen : null
+}
 
 /** The review's findings as rows (shared/findings.ts), for the tab, its count and the Next panel. */
 export function useFindings(task: string, s: TaskStatus | null | undefined, v: ReviewView | null, record: CardRecord | null): FindingsModel | null {
   const { w } = useWalkthrough(task, 'review', s ?? ({} as TaskStatus), Boolean(s))
   const ended = s ? cardEnded(s) : true
   const choices = useMemo(() => (w && !ended ? changeChoices(behaviourModel(w, null), 'review') : []), [w, ended])
+  const matches = useMemo(() => (record ? matchChoices(choices, record.decisions, record.choices) : null), [choices, record])
   const points = s?.discuss?.points
-  return useMemo(() => (v ? findingsModel({ v, points, choices, answered: (c) => answerOf(record, c) }) : null), [v, points, choices, record])
+  return useMemo(() => (v ? findingsModel({ v, points, choices, answered: (c) => answerOf(matches, c), under: matches?.under }) : null), [v, points, choices, matches])
 }
 
 /** The first row still to decide: where Go through findings goes. */
@@ -101,13 +107,13 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments }: 
       if (choice === 'comment') {
         // A comment on the walkthrough's point: noted at the line it is about; Flow drafts it with the others.
         try {
-          await flow().commentDraft(task, c.kind === 'raise' ? c.id as `raise:${number}` : { quote: c.title, part: 'risk' }, null)
+          await flow().commentDraft(task, c.kind === 'raise' ? c.id : { quote: c.title, part: 'risk' }, null)
         } catch (e) {
           return toast(couldnt('add the comment', e))
         }
       }
       if (choice !== 'undecided') {
-        const req = decisionRequest({ task, question: c.question, chosen: choice === 'comment' ? 'Comment on it' : 'Drop it', why: '', options: c.options, conversation: 'discuss', kind: 'process' })
+        const req = decisionRequest({ task, question: c.question, chosen: choice === 'comment' ? 'Comment on it' : 'Drop it', why: '', options: c.options, conversation: 'discuss', kind: 'process', subject: c.subject })
         if (!('error' in req)) {
           const res = await flow().recordDecision(req)
           if (!res.ok) toast(couldnt('record that', res.error))
@@ -327,7 +333,7 @@ function Row({ task, r, v, editable, mixed, open, asking, replies, canNote, onNo
           <span className={cn('min-w-0 flex-1', open ? '[overflow-wrap:anywhere]' : 'truncate', r.state !== 'open' && 'text-muted')} data-testid="finding-title">{displayTitle(r.title)}</span>
         </button>
         {likely && <span className="flex-none text-[12px] text-muted" data-testid="finding-likely">{likely}</span>}
-        {r.unsure && <span className="flex-none text-[12px] text-muted" title="The check could not confirm it">Not confirmed</span>}
+        {r.unsure ? <NotChecked text={NOT_CONFIRMED} /> : r.finding && checkMark(r.finding) && <NotChecked text={checkMark(r.finding)!} />}
         {replies ? <span className="flex-none rounded-full bg-surface-2 px-2 text-[11px] font-medium leading-5 text-muted" data-testid="ask-replies">{repliesLine(replies)}</span> : null}
         {r.state !== 'open' ? (
           <>
@@ -432,6 +438,7 @@ function RowDetail({ task, r, v }: { task: string; r: FindingRow; v: ReviewView 
   const parts = Boolean(r.who || r.scenarios.length || reasons.length || f?.fix)
   return (
     <div className="flex min-w-0 flex-col gap-3.5 px-4 pb-4 pl-10 text-[13px]" data-testid="finding-detail">
+      {f?.explained && <p className="m-0 text-[12px] text-muted" data-testid="finding-explained">{EXPLAINED_LINE}</p>}
       {(context || whatShown) && (
         <p className="m-0 leading-relaxed" data-testid="finding-what">
           {context && <span data-testid="finding-context">{displayText(context)}</span>}

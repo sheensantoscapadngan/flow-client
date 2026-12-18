@@ -27,6 +27,7 @@ import type { DeleteCheck, MergeMethod, MergeReadiness } from '../shared/done'
 import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
 import type { SavedLogin, SavedLogins } from '../shared/test-logins'
 import type { SupportSaved } from '../shared/support'
+import type { TermInfo, TermWhere } from '../shared/terminal'
 import type { ActionName, ActionOptions, BatchDecision, CardRequest, DecisionChoice, ReviewRequest, WaitingPr, FlowEvent, LiveFrame, LiveInput, LiveStatus, MachineInfo, PrAddition, OwnFinding, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
 
 type Result = { ok: boolean; error?: string }
@@ -130,6 +131,10 @@ const api = {
     ipcRenderer.invoke('decide', name, subject, choice, reason),
   /** Several triage decisions at once (the clear defects list, a pick list). */
   decideBatch: (name: string, items: BatchDecision[]): Promise<Result> => ipcRenderer.invoke('decide-batch', name, items),
+  /** The person's answer to one plan review finding; `value` says how many are answered and whether the plan's revise
+   * pass started. */
+  planAnswer: (name: string, id: string, answer: 'change' | 'keep' | 'undo', text: string): Promise<Result & { value?: import('../shared/types').PlanAnswerResult }> =>
+    ipcRenderer.invoke('plan-answer', name, id, answer, text),
   /** Renames the card; its branch and folder keep their names. */
   rename: (name: string, title: string): Promise<Result> => ipcRenderer.invoke('rename', name, title),
   /** Sets a stop aside on the card; `value` is false when the engine is older than the route. */
@@ -346,6 +351,20 @@ const api = {
       ipcRenderer.invoke('mock-page-shot', task, url, repo),
     mockLineShot: (line: { mock: string; title: string; detail?: string | null; code?: 'title' | 'detail' }): Promise<Result & { value?: Uint8Array }> =>
       ipcRenderer.invoke('mock-line-shot', line)
+  },
+  /** Terminals (main/terminals.ts): opened for a card, the home folder or a known repository, never a command line.
+   * They live in the main process; a window attaches to one for its recent output and what follows. */
+  terminal: {
+    list: (pane?: string): Promise<TermInfo[]> => ipcRenderer.invoke('term-list', pane),
+    open: (where: TermWhere, size?: { cols: number; rows: number }): Promise<Result & { value?: TermInfo }> => ipcRenderer.invoke('term-open', where, size),
+    attach: (id: string): Promise<{ info: TermInfo; data: Uint8Array; end: number } | null> => ipcRenderer.invoke('term-attach', id),
+    input: (id: string, data: string | Uint8Array): void => ipcRenderer.send('term-input', id, data),
+    resize: (id: string, cols: number, rows: number): void => ipcRenderer.send('term-resize', id, cols, rows),
+    busy: (id: string): Promise<{ busy: boolean; name: string | null }> => ipcRenderer.invoke('term-busy', id),
+    restart: (id: string): Promise<TermInfo | null> => ipcRenderer.invoke('term-restart', id),
+    close: (id: string): Promise<void> => ipcRenderer.invoke('term-close', id),
+    onData: (cb: (d: { id: string; at: number; data: Uint8Array }) => void) => listen('term-data', cb),
+    onState: (cb: (s: TermInfo | { id: string; closed: true }) => void) => listen('term-state', cb)
   },
   /** The agent's browser, live: frames and status arrive through the listeners; input counts only while taken over. */
   live: {

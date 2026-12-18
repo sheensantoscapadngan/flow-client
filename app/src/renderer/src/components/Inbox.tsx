@@ -16,6 +16,7 @@ import { Page, PageHeader } from '../ui/page'
 import { cn } from '../ui/cn'
 import { plainError } from '../../../shared/errors'
 import { active, progressLine } from '../../../shared/progress'
+import { GLANCE_ASIDE } from '../../../shared/verified'
 import { ButtonProgress, ProgressBar, TileProgress, useNow } from './Progress'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -471,7 +472,8 @@ function WhatItChanges({ prKey, head, ready }: { prKey: string; head: string | n
       </div>
     ) : null
   return (
-    <Section title="What it changes" aside="From the diff, before the review" testid="preview-glance">
+    // A model's reading before any review: said once, beside it, that nothing checked it against the code.
+    <Section title="What it changes" aside={GLANCE_ASIDE} testid="preview-glance">
       {failed ? (
         <div className="flex items-center gap-2 text-[12px] text-muted" data-testid="glance-failed">
           <span className="min-w-0 flex-1">Couldn't read the diff: {plainError(failed)}</span>

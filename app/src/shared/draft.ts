@@ -25,6 +25,9 @@ export interface DecisionProposal {
   supersedes: string | null
   quote: string | null
   from: ProposalFrom
+  /** Alike something the person already decided on the card, adding to it (lib/flowcarry.py draft_standing): that
+   * answer, said beside it ("You decided this already: …"). A plain repeat is never shown. */
+  decided?: string | null
 }
 
 export interface FindingProposal {
@@ -36,6 +39,7 @@ export interface FindingProposal {
   severity: 'high' | 'medium' | 'low'
   quote: string | null
   from: ProposalFrom
+  decided?: string | null
 }
 
 export interface EvidenceProposal {
@@ -115,6 +119,16 @@ function fromOf(p: Raw): ProposalFrom {
   return { conversation: text(f.conversation) || null, turn, quote: text(f.quote) || text(p.quote) || null }
 }
 
+/** The engine's `decided` ({answer, question}) as the words beside a proposal, when there is one. */
+function decidedOf(p: Raw): { decided?: string } {
+  const d = (p.decided ?? null) as Raw | null
+  const answer = d && typeof d === 'object' ? text(d.answer) : ''
+  return answer ? { decided: answer } : {}
+}
+
+/** "You decided this already: Only admins can download exports." */
+export const decidedLine = (answer: string): string => `You decided this already: ${answer.replace(/\.?\s*$/, '.')}`
+
 /** One proposal as the engine answers it, or null when it is not one the app can show. */
 export function toProposal(v: unknown, n = 1): Proposal | null {
   if (!v || typeof v !== 'object') return null
@@ -126,13 +140,13 @@ export function toProposal(v: unknown, n = 1): Proposal | null {
     if (!question || !chosen) return null
     return { id, kind: 'decision', question, chosen, why: text(p.why), alternatives: texts(p.alternatives), about: texts(p.about),
       settles: QUESTIONS.includes(p.settles as Question) ? (p.settles as Question) : null, supersedes: text(p.supersedes) || null,
-      quote: fromOf(p).quote, from: fromOf(p) }
+      quote: fromOf(p).quote, from: fromOf(p), ...decidedOf(p) }
   }
   if (p.kind === 'finding') {
     const title = text(p.title)
     if (!title) return null
     const severity = p.severity === 'high' || p.severity === 'low' ? p.severity : 'medium'
-    return { id, kind: 'finding', title, detail: text(p.detail), where: text(p.where) || null, severity, quote: fromOf(p).quote, from: fromOf(p) }
+    return { id, kind: 'finding', title, detail: text(p.detail), where: text(p.where) || null, severity, quote: fromOf(p).quote, from: fromOf(p), ...decidedOf(p) }
   }
   if (p.kind === 'evidence') {
     const about = texts(p.about)

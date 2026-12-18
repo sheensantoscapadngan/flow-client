@@ -35,8 +35,9 @@ something works, comparing options they have not chosen between, or thinking alo
 common case.
 
 - Never propose what a card in `cards` already builds. Propose again only for something new.
-- When `dismissed` holds a proposal, propose again only when the turns since then settled more or
-  changed what to build. Never return the same proposal they set aside.
+- When `dismissed` holds a proposal, propose again only when the turns since then settled more,
+  changed what to build, or the person now asks to build it ("OK, build it now"). Otherwise never return
+  the same proposal they set aside.
 - When `proposal` is still open and the newest turns refine it, return the refined one.
 
 In `brief` mode, always return a card: the clearest statement of what the conversation points at,

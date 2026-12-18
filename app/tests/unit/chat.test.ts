@@ -159,7 +159,7 @@ describe('flow\'s own lines', () => {
     ])
   })
   it('says why a turn waits before it starts, on the same turn, and why one that never started failed', () => {
-    const waiting = { type: 'flow', event: 'warning', message: "Checking the review's findings against the code first. This can take a few minutes." }
+    const waiting = { type: 'flow', event: 'warning', message: 'Flow is waiting for another chat on this card to finish.' }
     const [t] = toChat([
       { type: 'user_message', text: 'rename the helper' },
       waiting,
@@ -175,6 +175,53 @@ describe('flow\'s own lines', () => {
       { type: 'flow', event: 'exit', code: 1, error: 'flow: code or reports changed during confirmation; rerun' }
     ])
     expect([failed.state, failed.error]).toEqual(['failed', 'flow stopped: flow: code or reports changed during confirmation; rerun'])
+  })
+  it('shows nothing of a turn\'s timing (bin/flow turn_timing): it is for the logs', () => {
+    const [t] = toChat([
+      { type: 'flow', event: 'turn_start', text: 'what is left?' },
+      { type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: 'Two findings.' }] } },
+      { type: 'flow', event: 'timing', steps: { findings: 40 }, meanwhile: { manifest: 20 }, before_spawn: 400,
+        first_event: 900, first_text: 1500, total: 6000, runner: 'claude', browser: false },
+      { type: 'flow', event: 'turn_end', code: 0 }
+    ])
+    expect([t.state, answerText(t), t.notes]).toEqual(['done', 'Two findings.', []])
+  })
+  it('reads a reply Flow carried on with the browser (browser_continue) as one answer, without the ask', () => {
+    const ask = [
+      { type: 'flow', event: 'turn_start', text: 'does the save button work on /orders/42?' },
+      { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'I\'ll open /orders/42 and click Save.\n\nI need the browser for that.' }] } },
+      { type: 'result', subtype: 'success', duration_ms: 2000 },
+      { type: 'flow', event: 'timing', steps: {}, meanwhile: {}, before_spawn: 300, first_event: 600, first_text: 900, total: 2500,
+        runner: 'claude', browser: false },
+      { type: 'flow', event: 'browser_continue' }
+    ]
+    const live = toChat(ask)
+    expect(live).toHaveLength(1)
+    expect([live[0].state, chatBusy(live)]).toEqual(['running', true])
+    expect(answerText(live[0])).not.toContain('I need the browser')
+    const rest = [
+      { type: 'assistant', message: { id: 'm2', content: [{ type: 'tool_use', id: 'b1', name: 'mcp__browser__browser_navigate', input: { url: 'http://localhost:8101/orders/42' } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'b1', content: 'ok' }] } },
+      { type: 'assistant', message: { id: 'm3', content: [{ type: 'text', text: 'Save works: the order shows as saved.' }] } },
+      { type: 'result', subtype: 'success', duration_ms: 5000 },
+      { type: 'flow', event: 'turn_end', code: 0 }
+    ]
+    const turns = toChat([...ask, ...rest])
+    expect(turns).toHaveLength(1)
+    const [t] = turns
+    expect([t.user?.text, t.state, t.durationMs]).toEqual(['does the save button work on /orders/42?', 'done', 7000])
+    expect(t.steps.map((s) => (s.type === 'text' ? s.text : s.type))).toEqual(['I\'ll open /orders/42 and click Save.', 'tool', 'Save works: the order shows as saved.'])
+    expect(answerText(t)).toBe('Save works: the order shows as saved.')
+    expect(t.notes).toEqual([])
+    // A reply that was only the ask leaves no empty words behind.
+    const [only] = toChat([
+      { type: 'flow', event: 'turn_start', text: 'try it' },
+      { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: '**I need the browser for that.**' }] } },
+      { type: 'flow', event: 'browser_continue' },
+      { type: 'assistant', message: { id: 'm2', content: [{ type: 'text', text: 'It works.' }] } },
+      { type: 'flow', event: 'turn_end', code: 0 }
+    ])
+    expect(only.steps.map((s) => (s.type === 'text' ? s.text : s.type))).toEqual(['It works.'])
   })
   it('opens a turn without words for the first planning turn, with the card made before it', () => {
     const turns = toChat([

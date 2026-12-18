@@ -109,6 +109,16 @@ export function rowRun(run: ProofRun | null, behaviour: string, scenarios: strin
 /** Whether a behaviour's scenarios in the run have all reported. */
 const finished = (run: ProofRun, ids: string[]) => ids.every((id) => typeof run.progress[id] === 'string' && run.progress[id] !== 'running')
 
+/** Whether a run going on tests this behaviour again now: its own click, Flow's run for it, or a run with one of its
+ * tests still to report (a whole pass included). A Behaviour row says "Retesting now" after its out-of-date line. */
+export function rowTesting(run: ProofRun | null, behaviour: string, scenarios: string[]): boolean {
+  if (!run) return false
+  const r = rowRun(run, behaviour, scenarios)
+  if (r === 'clicked' || r === 'auto') return true
+  const mine = run.only ? scenarios.filter((id) => run.only!.includes(id)) : scenarios
+  return mine.length > 0 && !finished(run, mine)
+}
+
 /**
  * The one line at the top of the list while a run goes on that was not a click on one row: "Testing all behaviours
  * again (3 of 7 done)", "Flow is testing 3 behaviours that aren't proven yet (1 of 3 done)". Null for a click (its row

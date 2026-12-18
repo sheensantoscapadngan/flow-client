@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  alsoReadItem, builtReadItems, choiceReadItem, databaseReadItem, flowReadItem, flowsIntroReadItem, inventoryReadItem, routeReadItem, underneathTextReadItem,
+  alsoReadItem, builtReadItems, choiceReadItem, codeKeysOf, contractText, databaseReadItem, diagramText, flowReadItem, flowsIntroReadItem, inventoryReadItem, routeReadItem, underneathTextReadItem,
   type BuiltParts
 } from '@shared/builtread'
 import type { BuildChoice } from '@shared/built'
@@ -59,6 +59,12 @@ describe('How it’s built read marks', () => {
     expect(whatChanged(was.seen, does.seen)).toEqual(['What it does was “Returns one order”'])
     const shape = routeReadItem(route({ contract: contract({ parts: [{ label: 'Response', code: '{ "id": 42, "lines": [] }' }] as never }) }), null)
     expect(whatChanged(was.seen, shape.seen)).toEqual(['Its request or response changed'])
+    // The same JSON laid out again, or the same words spaced and cased otherwise, is the same contract.
+    expect(contractText('Response|{ "id": 42,\n  "lines": [] }')).toBe(contractText('response|{"lines":[],"id":42}'))
+    expect(contractText('Admins  only.')).toBe(contractText('admins only'))
+    expect(contractText('{"id": 42}')).not.toBe(contractText('{"id": 43}'))
+    expect(codeKeysOf({ walkthrough: { code: { 'a.js:3': 'a.js#1a2b3c4d', 'b.js:1': 4 } } })).toEqual({ 'a.js:3': 'a.js#1a2b3c4d' })
+    expect(codeKeysOf({})).toEqual({})
   })
 
   it('keeps a route’s status as its row shows it, from the record', () => {
@@ -86,15 +92,24 @@ describe('How it’s built read marks', () => {
     expect(underneathTextReadItem('- New route').key).toBe('h:underneath')
   })
 
-  it('reads a choice by its decision where the record holds one, and says where its code moved', () => {
+  it('reads a choice by its decision where the record holds one, and its code by what stands there', () => {
     expect(choiceReadItem(choice(), null).key).toBe('h:choice:F1')
     const d = decision({ kind: 'build' } as Partial<RecDecision>)
     expect(choiceReadItem(choice({ decision: d }), record({ decisions: [d] })).key).toBe('d:D1')
-    const was = choiceReadItem(choice(), null)
+    // By the engine's keys (lib/flowcarry.py code_ref_key): a line that only moved keeps its key, and stays read.
+    const keys = { 'shop/orders.js:83-89': 'shop/orders.js#1a2b3c4d', 'shop/orders.js:95-101': 'shop/orders.js#1a2b3c4d' }
+    const was = choiceReadItem(choice(), null, keys)
     const marks = { [was.key]: was.hash }
-    const moved = choiceReadItem(choice({ code: ['shop/cache.js:12-30'] }), null)
-    expect(readState(marks, moved, { [was.key]: was.seen! })).toBe('changed')
-    expect(whatChanged(was.seen, moved.seen)).toEqual(['The code moved: shop/orders.js:83-89 → shop/cache.js:12-30'])
+    const shifted = choiceReadItem(choice({ code: ['shop/orders.js:95-101'] }), null, keys)
+    expect(readState(marks, shifted, { [was.key]: was.seen! })).toBe('read')
+    expect(whatChanged(was.seen, shifted.seen)).toEqual([])
+    const edited = choiceReadItem(choice(), null, { 'shop/orders.js:83-89': 'shop/orders.js#99999999' })
+    expect(readState(marks, edited, { [was.key]: was.seen! })).toBe('changed')
+    expect(whatChanged(was.seen, edited.seen)).toEqual(['The code at shop/orders.js changed'])
+    const moved = choiceReadItem(choice({ code: ['shop/cache.js:12-30'] }), null, { 'shop/cache.js:12-30': 'shop/cache.js#5e6f7a8b' })
+    expect(whatChanged(was.seen, moved.seen)).toEqual(['Now points at shop/cache.js', 'No longer points at shop/orders.js'])
+    // A mark kept with a bare `path:line` (before the keys) is not compared with a key: nothing to say.
+    expect(whatChanged(choiceReadItem(choice(), null).seen, shifted.seen)).toEqual([])
     const reworded = choiceReadItem(choice({ instead: 'a Redis cache', why: 'Nothing new to run' }), null)
     expect(whatChanged(was.seen, reworded.seen)).toEqual(['Why was “Fewer writes”', 'Rather than “a cache table” then'])
     // A mark kept before the code was kept with it has nothing to compare.
@@ -127,6 +142,11 @@ describe('How it’s built read marks', () => {
     // Its words changed around the same diagram.
     const reworded = flowReadItem({ ...j, md: j.md.replace('Before:', 'Before this change:') })
     expect(whatChanged(was.seen, reworded.seen)).toEqual(['Now: Before this change:', 'No longer: Before:'])
+    // The same diagram written out again (spacing, quotes, a comment, case) is the same diagram: nothing to say.
+    const relaid = flowReadItem({ ...j, md: ['Before:', '', '```mermaid', 'flowchart td', '  %% the form', '  A["Admin submits the form"]-->B[Sends the request]', '```'].join('\n') })
+    expect(whatChanged(was.seen, relaid.seen)).toEqual([])
+    expect(readState({ 'h:flow:J1': was.hash }, relaid, { 'h:flow:J1': was.seen! })).toBe('read')
+    expect(diagramText('```mermaid\nA -->  B\n%% note\n```')).toBe(diagramText('```mermaid\na-->b\n```'))
     // A journey with no id is keyed by its title.
     expect(flowReadItem({ ...j, id: null }).key).toMatch(/^h:flow:[0-9a-z]+$/)
     expect(flowsIntroReadItem('  ')).toBeNull()

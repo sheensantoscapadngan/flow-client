@@ -4,6 +4,7 @@
 import { worktreeFor, type Repo } from './repos'
 import { prRef } from './review'
 import type { PrInfo, PrRef } from './types'
+import { verifiedOf, type Verified } from './verified'
 
 /** One row of New card's Repositories list. */
 export interface RepoEntry {
@@ -237,6 +238,12 @@ export interface Seam {
   ok: boolean
   finding: string | null
   title: string | null
+  /** How it is known (lib/flowmulti.py checked_seams): a disagreement its finding's check confirmed, else the review's
+   * own word (unchecked). Null from an older engine. A disagreement the check disproved never arrives. */
+  verified?: Verified | null
+  /** The person decided the disagreement's finding: their choice (fix, drop, note, defer; on a review comment, drop,
+   * ask). It then needs nothing, and says so. */
+  decided?: string | null
 }
 
 export function toSeams(v: unknown): Seam[] {
@@ -244,10 +251,25 @@ export function toSeams(v: unknown): Seam[] {
     .map((s): Seam | null => {
       const sides = Array.isArray(s.sides) ? s.sides.map(str).filter((x): x is string => Boolean(x)) : []
       if (!sides.length) return null
-      return { sides, what: str(s.what) ?? '', ok: s.ok !== false, finding: str(s.finding), title: str(s.title) }
+      return { sides, what: str(s.what) ?? '', ok: s.ok !== false, finding: str(s.finding), title: str(s.title),
+        verified: verifiedOf(s), decided: str(s.decided) }
     })
     .filter((s): s is Seam => Boolean(s))
 }
+
+const DECIDED_WORDS: Record<string, string> = {
+  fix: 'You chose to fix it', drop: 'You dropped it', note: 'You noted it and left it', defer: 'You left it for later',
+  comment: 'You raised it with the author', ask: 'You asked the author about it'
+}
+
+/** What the person decided on a disagreement, in words, or null when it is still open. */
+export const seamDecided = (s: Seam): string | null => (s.ok || !s.decided ? null : DECIDED_WORDS[s.decided] ?? 'You decided it')
+
+/** The disagreements still open: not decided. */
+export const openDisagreements = (seams: Seam[]): number => seams.filter((s) => !s.ok && !s.decided).length
+
+/** Whether any seam rests on the review's word alone: one quiet line says so for the list. */
+export const seamsUnchecked = (seams: Seam[]): boolean => seams.some((s) => s.verified === 'unchecked')
 
 /** A reason worth showing: not empty, not a placeholder such as "x" or "tbd", and without the finding's key. */
 export function seamReason(s: Seam): string | null {

@@ -36,13 +36,15 @@ export type WebviewEl = HTMLElement & {
  * rest open and close. `live` is Flow's browser, streamed, while a card's chat drives it (no webview of its own). */
 export interface Tab {
   id: number
-  kind: 'app' | 'page' | 'file' | 'web' | 'new' | 'live'
+  kind: 'app' | 'page' | 'file' | 'web' | 'new' | 'live' | 'terminal'
   /** app: the repository's (undefined: the card's one app). */
   repo?: string
   /** page: its StackPage id. */
   page?: string
   /** file: the chat's folder key and the path in it. */
   file?: { chat: string; path: string }
+  /** terminal: its id in the main process (main/terminals.ts), which keeps it running while the tab is out of sight. */
+  term?: string
   /** The webview's session; null until the main process says (an app's, a page's). */
   partition: string | null
   /** The address its paths are shown against (an app's or a page's, or the page that opened it); null shows the full
@@ -74,6 +76,7 @@ export function tabKey(t: Tab): string | null {
   if (t.kind === 'live') return targetKey({ kind: 'live' })
   if (t.kind === 'page') return `page:${t.page}`
   if (t.kind === 'file' && t.file) return targetKey({ kind: 'file', ...t.file })
+  if (t.kind === 'terminal' && t.term) return `term:${t.term}`
   if (t.kind === 'web' && !t.base && t.url) return targetKey({ kind: 'url', url: t.url })
   return null
 }
@@ -81,7 +84,7 @@ export function tabKey(t: Tab): string | null {
 // The files and pages a pane opened, kept while it is out of sight (closed, or another card or chat shown), so they
 // are there when it comes back. The app's and the stack's own tabs come back from the stack.
 const kept = new Map<string, { tabs: Tab[]; active: number | null }>()
-const keepable = (t: Tab) => t.kind === 'file' || (t.kind === 'web' && Boolean(t.src))
+const keepable = (t: Tab) => t.kind === 'file' || t.kind === 'terminal' || (t.kind === 'web' && Boolean(t.src))
 
 /** A pane's tabs and the one shown, with the ways to open, switch, load and close them; `pane` keeps the ones it
  * opened while it is out of sight. */
@@ -322,17 +325,19 @@ export function NewTabPage({ items, marked, onPick, chat }: { items: Suggestion[
   const go = items.filter((s) => s.kind === 'go')
   const pages = items.filter((s) => s.kind === 'app' || s.kind === 'page')
   const files = items.filter((s) => s.kind === 'file')
+  const terminal = items.filter((s) => s.kind === 'terminal')
   const row = (s: Suggestion) => {
     const i = items.indexOf(s)
     const name = s.kind === 'go' ? s.url : s.name
-    const icon: TabIcon = s.kind === 'go' ? 'web' : s.kind === 'app' ? 'app' : s.kind === 'page' ? s.icon : 'file'
+    const icon: TabIcon = s.kind === 'go' || s.kind === 'terminal' ? 'web' : s.kind === 'app' ? 'app' : s.kind === 'page' ? s.icon : 'file'
     return (
       <button key={`${s.kind}-${name}-${i}`} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => onPick(s)}
         className={cn('flex h-8 w-full min-w-0 cursor-default items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] text-text outline-none [&_svg]:text-muted',
           i === marked ? 'bg-hover' : 'hover:bg-hover')}
         data-testid="pane-suggestion" data-kind={s.kind} data-marked={i === marked || undefined}>
-        <TabGlyph icon={icon} />
+        <TabGlyph icon={icon} terminal={s.kind === 'terminal'} />
         <span className="min-w-0 flex-1 truncate">{s.kind === 'go' ? <>Open <span className="font-mono text-xs">{s.url}</span></> : name}</span>
+        {s.kind === 'terminal' && <span className="flex-none text-[11px] text-faint">In this change’s folder</span>}
         {s.kind === 'file' && s.path !== s.name && <span className="min-w-0 max-w-[45%] truncate font-mono text-[11px] text-faint">{s.path}</span>}
       </button>
     )
@@ -343,11 +348,12 @@ export function NewTabPage({ items, marked, onPick, chat }: { items: Suggestion[
         {go.length > 0 && <div className="flex flex-col">{go.map(row)}</div>}
         {pages.length > 0 && <Group title={chat ? 'Pages' : 'This change'}>{pages.map(row)}</Group>}
         {files.length > 0 && <Group title="Recent files">{files.map(row)}</Group>}
-        {!items.length && (
+        {!items.some((s) => s.kind !== 'terminal') && (
           <p className="m-0 px-2.5 text-center text-xs text-muted" data-testid="new-tab-empty">
             Type an address, like example.com. {chat ? 'Files Flow makes in this chat show here too.' : 'Pages of this change and files Flow makes in its chats show here too.'}
           </p>
         )}
+        {terminal.length > 0 && <Group title="Terminal">{terminal.map(row)}</Group>}
       </div>
     </div>
   )

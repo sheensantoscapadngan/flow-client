@@ -75,6 +75,8 @@ test('Go through them: Findings at the new one, in round 2, decided at once', as
   const row = page.locator(`[data-testid=finding-row][data-entity="${KEY}"]`)
   await expect(row.getByTestId('finding-title')).toHaveText('A member whose name has an emoji is skipped on import')
   await expect(row.getByTestId('finding-what')).toContainText('41 of 42 imported')
+  // The test saw it fail; why, and the fix, are Flow's reading of it, and it says so.
+  await expect(row.getByTestId('finding-explained')).toContainText('not checked against the code')
   await expect(row.getByTestId('finding-tests')).toContainText('A name with an emoji is imported')
   await expect(row.getByTestId('finding-fix')).toContainText('parseRows')
   await expect(row.getByTestId('finding-comment')).toBeVisible()

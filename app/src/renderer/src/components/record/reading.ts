@@ -5,7 +5,7 @@
 import { useMemo } from 'react'
 import { behaviourModel } from '../../../../shared/behaviour'
 import { buildChoices } from '../../../../shared/built'
-import { builtPartsOf, builtReadItems } from '../../../../shared/builtread'
+import { builtPartsOf, builtReadItems, codeKeysOf } from '../../../../shared/builtread'
 import { behaviourRows } from '../../../../shared/fold'
 import { behaviourReadItems, evidenceReadItems, looseProof, readWith } from '../../../../shared/evidence'
 import { decisionReadItems, readProgress, type ReadItem, type ReadProgress } from '../../../../shared/readmarks'
@@ -43,8 +43,8 @@ export function useCardReading(task: string, kind: 'build' | 'review', s: TaskSt
   const built = useMemo(() => {
     if (!w) return []
     const m = behaviourModel(w, null)
-    return builtReadItems(builtPartsOf(m), buildChoices(m.flows?.decisions, record), record, m.flows)
-  }, [w, record])
+    return builtReadItems(builtPartsOf(m), buildChoices(m.flows?.decisions, record), record, m.flows, codeKeysOf(s))
+  }, [w, record, s])
   const decisions = useMemo(() => (record ? decisionReadItems(record, hide) : []), [record, hide])
   const scenarios = s?.test?.scenarios
   // On a review the proof is read in each behaviour's row and the failed tests are findings, so Evidence's rows are

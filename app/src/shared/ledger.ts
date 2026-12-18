@@ -3,7 +3,8 @@
 // keyed across rounds by `key` (bin/flow finding_key), and keeps the candidates the confirmation threw out as
 // "screened". A finding is counted once, with what happened to it last; one that only ever was screened is not a
 // finding, only a number. The section's label says what needs the person; the totals stay inside the fold.
-import type { Finding, LedgerEntry } from './types'
+import { findingSplit, openOf } from './open'
+import type { Finding, LedgerEntry, TaskStatus } from './types'
 
 export interface LedgerSummary {
   /** One per finding, in the order first seen, each its latest entry that was not screened. */
@@ -16,12 +17,22 @@ export interface LedgerSummary {
 
 export const LEDGER_FIXED = new Set(['applied', 'fixed'])
 
+/**
+ * One per finding, the latest entry of each. A finding a later round reworded under a new key (`same`: the engine's
+ * fold, bin/flow ledger_same) is the finding it repeats: one row, with what happened to it last, at the first's place.
+ */
 export function ledgerSummary(ledger: LedgerEntry[]): LedgerSummary {
   const latest = new Map<string, LedgerEntry>()
   const thrownOut = new Set<string>()
+  const same = new Map(ledger.filter((e) => e.same && e.same !== e.key).map((e) => [e.key, e.same!] as const))
+  const lead = (k: string) => same.get(k) ?? k
   for (const e of ledger) {
-    if (e.decision === 'screened') thrownOut.add(e.key)
-    else latest.set(e.key, e)
+    if (e.decision === 'screened') thrownOut.add(lead(e.key))
+    else {
+      const k = lead(e.key)
+      const was = latest.get(k)
+      if (!was || e.round >= was.round) latest.set(k, e)
+    }
   }
   const rows = [...latest.values()]
   return {
@@ -36,17 +47,31 @@ export function ledgerSummary(ledger: LedgerEntry[]): LedgerSummary {
  * the rows' own split: a serious finding (status `findings.blocking`, the row's Needs you chip) not decided yet; the
  * other undecided rows are "to look at". A row whose decision is saved or whose fix waits needs nothing. `checking`:
  * the reviews still run or their candidates wait for the check (shared/rungate.ts buildFindings), so "nothing needs
- * you" would speak too soon and the label says only "Reviews".
+ * you" would speak too soon and the label says only "Reviews". `early`: the reviews or the fix rounds still run
+ * (shared/rungate.ts buildFindings), so what shows needs nobody yet and nothing is counted.
  */
-export function reviewsLabel(open: Pick<Finding, 'key' | 'pending_fix' | 'queued'>[], blocking: ReadonlySet<string>, checking: boolean): string {
+export function reviewsLabel(open: Pick<Finding, 'key' | 'pending_fix' | 'queued'>[], blocking: ReadonlySet<string>, checking: boolean, early = false): string {
   const undecided = open.filter((f) => !f.pending_fix && !f.queued)
   const need = undecided.filter((f) => blocking.has(f.key)).length
-  const more = undecided.length - need
+  return reviewsLabelOf({ need, more: undecided.length - need }, checking, early)
+}
+
+/** The label from the card's open list's split (shared/open.ts findingSplit): the same numbers the tab and the chat
+ * say. */
+export function reviewsLabelOf({ need, more }: { need: number; more: number }, checking: boolean, early = false): string {
+  if (early) return 'Reviews · still running'
   const needs = `${need} need${need === 1 ? 's' : ''} you`
   if (need && more) return `Reviews · ${needs}, ${more} more to look at`
   if (need) return `Reviews · ${needs}`
   if (more) return `Reviews · ${more} to look at`
   return checking ? 'Reviews' : 'Reviews · nothing needs you'
+}
+
+/** The section's label on a card: from the card's open list when the engine sends one (bin/flow open_items), else
+ * from the rows as an older engine's status has them. */
+export function reviewsLabelFor(s: Pick<TaskStatus, 'open'>, open: Pick<Finding, 'key' | 'pending_fix' | 'queued'>[], blocking: ReadonlySet<string>, checking: boolean, early = false): string {
+  const o = openOf(s)
+  return o ? reviewsLabelOf(findingSplit(o), checking, early) : reviewsLabel(open, blocking, checking, early)
 }
 
 /** The fold under the rows, closed: no number, which is the big one. */

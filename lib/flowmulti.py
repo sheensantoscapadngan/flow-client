@@ -420,6 +420,27 @@ def seams(task_dir):
     return out
 
 
+def checked_seams(found, standing):
+    """The seams as the card shows them: each disagreement through its finding (XR-n) as the status says it stands
+    (bin/flow seam_findings_view: {checked, findings: {id: {verified, decided}}}). One whose finding the check against
+    the code disproved or set aside is left out (that finding is missing once `checked`); one the person decided says
+    so (`decided`: their choice); each carries `verified` (confirmed, or unchecked: the review's own word, as every
+    agreement is). Without `standing` (no status, an older engine), every seam is unchecked."""
+    known = (standing or {}).get("findings") if isinstance(standing, dict) else None
+    known = known if isinstance(known, dict) else None
+    out = []
+    for s in found:
+        f = known.get(s["finding"]) if known is not None and not s["ok"] and s.get("finding") else None
+        if f is None and known is not None and not s["ok"] and s.get("finding") and standing.get("checked"):
+            continue
+        f = f if isinstance(f, dict) else {}
+        seam = dict(s, verified=f.get("verified") if f.get("verified") in ("confirmed", "observed") else "unchecked")
+        if f.get("decided"):
+            seam["decided"] = f["decided"]
+        out.append(seam)
+    return out
+
+
 # ---------------------------------------------------------------------------------------------------- related PRs
 
 def parse_pr(text):

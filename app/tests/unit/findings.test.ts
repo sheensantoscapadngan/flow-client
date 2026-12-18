@@ -242,9 +242,31 @@ describe('your note on Comment on it or Drop it', () => {
     v.findings.set(second.key, { ...second, same_as: first.key, carried: { decision: 'drop', source: 'review' } })
     m = findingsModel({ v })
     expect(m.rows.some((r) => r.key === second.key)).toBe(false)
-    // A comment that stands is not shown again.
+    // A comment that stands is never asked again, and never vanishes either: it shows under Comments, raised before.
     v.findings.set(second.key, { ...second, same_as: 'BUG-0@gone', carried: { decision: 'posted', source: 'review' } })
+    m = findingsModel({ v })
+    const raised = m.rows.find((r) => r.key === second.key)!
+    expect(raised).toMatchObject({ state: 'comment', carried: { decision: 'posted' }, comment: { posted: true } })
+    expect(findingSections(m).dropped.map((r) => r.key)).not.toContain(second.key)
+    expect(m.tally.left).toBe(findingsModel({ v: reviewView(s) }).tally.left - 1)
+    expect(carriedLine(raised.carried!)).toBe('Raised in round 1')
+    // Still listed in its own words: shown once.
+    v.findings.set(second.key, { ...second, same_as: first.key, carried: { decision: 'comment', source: 'review' } })
     expect(findingsModel({ v }).rows.some((r) => r.key === second.key)).toBe(false)
+  })
+
+  it('places a walkthrough choice where the engine placed it, under a finding or with a risk', () => {
+    const v = reviewView(snap('3-triage'))
+    const [first] = [...v.findings.values()]
+    const choice = (id: string, kind: 'risk' | 'raise', title: string) => ({ id, kind, title, ask: '', question: `${kind}: ${title}`,
+      detail: null, options: ['Comment on it', 'Drop it'] as [string, string], md: title, stake: true })
+    const choices = [choice('risk:RK1', 'risk', 'Coupons stack at checkout'), choice('raise:RP1', 'raise', 'Coupons stack'),
+      choice('raise:RP2', 'raise', 'Nothing like any finding')]
+    const under = new Map([['risk:RK1', { finding: first.key }], ['raise:RP1', { choice: 'risk:RK1' }]])
+    const m = findingsModel({ v, choices, under })
+    expect(m.rows.find((r) => r.key === first.key)!.points.map((c) => c.id)).toEqual(['risk:RK1'])
+    expect([...m.folded].sort()).toEqual(['raise:RP1', 'risk:RK1'])
+    expect(m.rows.filter((r) => r.source === 'point').map((r) => r.key)).toEqual(['raise:RP2'])
   })
 
   it('says where the drop was made, with the note or else the reason', () => {
@@ -252,6 +274,8 @@ describe('your note on Comment on it or Drop it', () => {
     expect(carriedLine({ decision: 'drop', source: 'round1', reason: 'cleanup, not picked from the list' })).toBe('Dropped in round 2: Cleanup, not picked from the list.')
     expect(carriedLine({ decision: 'drop', said: 'Icons only.', reason: 'not picked' })).toBe('Dropped in round 1: Icons only.')
     expect(carriedLine({ decision: 'drop', source: 'round2' })).toBe('Dropped in round 3')
+    expect(carriedLine({ decision: 'comment', source: 'round1', said: 'ask for a test' })).toBe('Raised in round 2: Ask for a test.')
+    expect(carriedLine({ decision: 'ask', source: 'review' })).toBe('Asked in round 1')
   })
 })
 

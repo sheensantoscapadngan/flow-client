@@ -126,6 +126,19 @@ export function stopText(tool: string | null | undefined, where: string | null, 
     : `${what} expired. Sign in again, then Flow carries on.`
 }
 
+/**
+ * The card's sentence for a sign-in stop said once (bin/flow stopped_view): on the card it stopped first, the stop and
+ * how many more it stopped ("… 2 more changes stopped on it carry on too once you do."); on each other card only that
+ * it waits on the same sign-in, named by the first card, with Carry on.
+ */
+export function stopOnceText(tool: string | null | undefined, where: string | null, line: string | null | undefined,
+  first: { title: string } | null | undefined, others: number | null | undefined): string {
+  const name = TOOL[tool as SignInTool]
+  if (first) return `Stopped on the same ${name ? `${name} ` : ''}sign-in as “${first.title}”. Sign in again there or from the banner, then carry on.`
+  const more = others ? ` ${others === 1 ? '1 more change' : `${others} more changes`} stopped on it too.` : ''
+  return `${stopText(tool, where, line)}${more}`
+}
+
 /** A turn or run refused because a tool isn't signed in on the card's machine: "Claude isn't signed in on mini." */
 export function signedOutText(tool: string | null | undefined, where: string | null): string {
   return `${TOOL[tool as SignInTool] ?? 'The AI tool'} isn't signed in on ${where ?? THIS_MACHINE}.`

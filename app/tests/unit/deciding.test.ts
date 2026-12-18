@@ -69,7 +69,8 @@ describe('the serious findings stop', () => {
     expect(settleStops(s).needs_you!.map((n) => n.code)).toEqual(['high_findings'])
     const v = nextView(settleStops(s))
     expect(v.says).toBe('2 serious findings need your decision. Flow makes the fix you chose once they are decided.')
-    expect(v.primary).toEqual({ kind: 'tab', label: 'Decide', tab: 'decisions' })
+    // Decide opens Decisions at the first finding still to decide, past the one whose fix waits.
+    expect(v.primary).toEqual({ kind: 'tab', label: 'Decide', tab: 'decisions', focus: s.findings!.open[1].key })
     expect(v.secondary).toEqual({ kind: 'fix', label: 'Make the fixes now' })
     expect(fixesWaiting(s)).toBe(1)
   })

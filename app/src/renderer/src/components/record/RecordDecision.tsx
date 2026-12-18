@@ -10,7 +10,7 @@
 import { Sparkles, TriangleAlert } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { toChat } from '../../../../shared/chat'
-import { dismissedKey, isChatProposal, proposalDecision, proposalEvidence, proposalLine, proposalOwn, type ChatProposal, type DraftAsk, type Proposal } from '../../../../shared/draft'
+import { decidedLine, dismissedKey, isChatProposal, proposalDecision, proposalEvidence, proposalLine, proposalOwn, type ChatProposal, type DraftAsk, type Proposal } from '../../../../shared/draft'
 import { couldnt } from '../../../../shared/errors'
 import { conflictLine, decisionMessage, decisionRequest, toDecision, type DecisionRequest, type Question, type RecDecision } from '../../../../shared/record'
 import { flow } from '../../api'
@@ -324,6 +324,10 @@ function ProposalCard({ p, quiet, statement, accepting, changing, onAccept, onDi
           <span className="text-muted">{line.ask} </span>
           <em className="font-medium text-text" data-testid="record-proposal-main">{line.main}</em>
           {line.because && <span className="text-muted">{p.kind === 'decision' ? ', because ' : ' · '}{line.because}</span>}
+          {/* It adds to something already decided on the card: that decision, beside it (a plain repeat is never shown). */}
+          {(p.kind === 'decision' || p.kind === 'finding') && p.decided && (
+            <div className="mt-0.5 text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="record-proposal-decided">{decidedLine(p.decided)}</div>
+          )}
           {accepting && p.kind === 'decision' ? (
             <div className="mt-0.5 text-[12px] text-muted" role="status" data-testid="decision-checking">Checking it against earlier decisions…</div>
           ) : said && (

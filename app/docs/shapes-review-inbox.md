@@ -102,6 +102,7 @@ cannot read it), 502 `gh_failed`. The app does not ask for the preview or the gl
  underneath: {database | api | config | permissions | dependencies: {changed, what: ["new table invoices", ...]}},
  truncated,                     the diff was cut at 200 KB
  diff_error,                    GitHub would not give the diff (too large): the files and description only
+ verified: "unchecked",         a model's reading: never checked against the code, and the app says so beside it
  error, at}                     failed: why; asked again after a minute
 ```
 

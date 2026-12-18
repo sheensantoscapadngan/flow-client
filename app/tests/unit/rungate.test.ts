@@ -88,7 +88,7 @@ describe('a build lists only the findings checked against the code', () => {
   it('with something checked to show, lists only that, and one line for the candidates still being checked', () => {
     const s = build({ working: working('run', 'autofix', 4), findings: { open: [finding('BUG-1@a', 'unconfirmed'), finding('CDX-2@b', 'valid'), finding('SEC-3@c', 'unconfirmed')] } })
     expect(runGate(s, 'build', 'findings').state).toBe('open')
-    expect(buildFindings(s)).toEqual({ open: [finding('CDX-2@b', 'valid')], unchecked: 2, line: REVIEWING_LINE })
+    expect(buildFindings(s)).toEqual({ open: [finding('CDX-2@b', 'valid')], unchecked: 2, line: REVIEWING_LINE, early: false, carried: [] })
     // Only what an earlier round did, from its checked findings: shown, with the line.
     const earlier = build({ working: working('run', 'reviews', 3), findings: { open: [finding('BUG-1@a', 'unconfirmed')] }, run: ledger('applied') })
     expect(runGate(earlier, 'build', 'findings').state).toBe('open')
@@ -99,14 +99,14 @@ describe('a build lists only the findings checked against the code', () => {
 
   it('says the review is running while its reviews write, before any candidate is in', () => {
     const s = build({ running: [{ lock: 'run', command: 'next', pid: 1 }], stages: [{ name: 'review-security', status: 'running' }], findings: { open: [finding('CDX-2@b', 'valid')] } })
-    expect(buildFindings(s)).toEqual({ open: [finding('CDX-2@b', 'valid')], unchecked: 0, line: REVIEWING_LINE })
+    expect(buildFindings(s)).toEqual({ open: [finding('CDX-2@b', 'valid')], unchecked: 0, line: REVIEWING_LINE, early: false, carried: [] })
     expect(buildFindings(build({ working: working('run', 'test', 5), findings: { open: [finding('CDX-2@b', 'valid')] } })).line).toBeNull()
   })
 
   it('with no run, keeps unchecked candidates out and says so; a merge check\'s findings, never confirmed, are listed', () => {
     const merge = { key: 'merge:MRG-1@d', id: 'MRG-1', severity: 'medium', title: 'The merge drops a guard' }
     const s = build({ running: [], findings: { open: [finding('BUG-1@a', 'unconfirmed'), merge] } })
-    expect(buildFindings(s)).toEqual({ open: [merge], unchecked: 1, line: UNCHECKED_LINE })
+    expect(buildFindings(s)).toEqual({ open: [merge], unchecked: 1, line: UNCHECKED_LINE, early: false, carried: [] })
     expect(buildFindings(build({ running: [], findings: { open: [merge] } })).line).toBeNull()
     expect(UNCHECKED_LINE + REVIEWING_LINE).not.toMatch(/unconfirmed|candidate|confirm-findings/i)
   })

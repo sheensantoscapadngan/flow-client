@@ -4,7 +4,7 @@
 // focus; what the page offers now (a button marked `data-palette`: Check the merge on a card, Repair with Claude on
 // This Mac); and every keyboard shortcut, under Keyboard shortcuts (or by typing "keys"). Arrows move, Enter goes,
 // Esc closes.
-import { ChevronsUpDown, CircleArrowRight, GitMerge, GitPullRequest, Hammer, Keyboard, MessageSquare, MessagesSquare, Minus, Play, Plus, Search, Server, Settings, Signpost, Wrench } from 'lucide-react'
+import { ChevronsUpDown, CircleArrowRight, GitMerge, GitPullRequest, Hammer, Keyboard, MessageSquare, MessagesSquare, Minus, Play, Plus, Search, Server, Settings, Signpost, SquareTerminal, Wrench } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { BUILD_STAGES, columnOf, REVIEW_STAGES } from '../../../shared/stages'
 import type { TaskSummary } from '../../../shared/types'
@@ -27,16 +27,21 @@ interface Item {
 /** The icon of a page's offer, by its button's `data-palette-icon`. */
 const PALETTE_ICON: Record<string, ReactNode> = { merge: <GitMerge />, repair: <Wrench />, decision: <Signpost /> }
 
+/** The terminals' key (App.tsx): Control and the backtick, on a Mac too. */
+const TERMINALS_KEY = OS === 'mac' ? '⌃`' : 'Ctrl+`'
+
 /** What a query matches: every word somewhere in the text, in any order. */
 export function matchesAll(text: string, query: string): boolean {
   const t = text.toLowerCase()
   return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => t.includes(w))
 }
 
-export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose }: {
+export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose, terminals = [] }: {
   tasks: TaskSummary[] | undefined
   /** The chats about a repository; null where this Flow has no Chat (none is offered). */
   chats?: RepoChat[] | null
+  /** Terminals (components/Terminal.tsx): one in the card's folder on a card, and the terminals panel. */
+  terminals?: { key: string; label: string; detail?: string; run: () => void }[]
   onGo: (to: PaletteGo) => void
   onOpen: (t: TaskSummary) => void
   onOpenChat?: (id: string) => void
@@ -94,6 +99,9 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose }: {
       key: 'ask', icon: <MessageSquare />, label: 'Ask about this', kbd: 'A',
       run: () => (onClose(), requestAnimationFrame(() => row.dispatchEvent(new CustomEvent('flow-ask', { bubbles: true }))))
     }].filter((i) => !query.trim() || matchesAll(i.label, query)) : []
+    const shells: Item[] = terminals.map((t) => ({ key: t.key, icon: <SquareTerminal />, label: t.label, detail: t.detail,
+      kbd: t.key === 'terminal-panel' ? TERMINALS_KEY : undefined, run: () => (onClose(), t.run()) }))
+      .filter((i) => !query.trim() || matchesAll(`${i.label} terminal shell`, query))
     const page: Item[] = offers.map((b, i) => ({
       key: `offer:${i}`, icon: PALETTE_ICON[b.dataset.paletteIcon ?? ''] ?? <CircleArrowRight />, label: b.dataset.palette!,
       run: () => (onClose(), requestAnimationFrame(() => b.isConnected && !b.disabled && b.click()))
@@ -109,10 +117,11 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onClose }: {
       { key: 'key-ask', icon: <MessageSquare />, label: 'Ask about the highlight or the row in focus', kbd: 'A', run: onClose },
       { key: 'key-rows', icon: <ChevronsUpDown />, label: 'Next or previous decision or evidence', kbd: 'J  K', run: onClose },
       { key: 'key-min', icon: <Minus />, label: 'Minimize the thread; in a chat, stop the reply', kbd: 'Esc', run: onClose },
-      { key: 'key-back', icon: <MessageSquare />, label: 'Open the last minimized thread again', kbd: '⌘.', run: onClose }
+      { key: 'key-back', icon: <MessageSquare />, label: 'Open the last minimized thread again', kbd: '⌘.', run: onClose },
+      { key: 'key-terminals', icon: <SquareTerminal />, label: 'Show or hide the terminals', kbd: TERMINALS_KEY, run: onClose }
     ].filter((i) => query.trim() ? matchesAll(`${i.label} keys shortcuts keyboard`, query) : false)
-    return [{ title: 'This row', items: here }, { title: 'On this page', items: page }, { title: 'Go to', items: pages }, { title: 'Changes and reviews', items: cards }, { title: 'Chats', items: talks }, { title: 'Keyboard shortcuts', items: keys }].filter((s) => s.items.length)
-  }, [query, tasks, chats, onGo, onOpen, onOpenChat, onClose, row, offers])
+    return [{ title: 'This row', items: here }, { title: 'On this page', items: page }, { title: 'Go to', items: pages }, { title: 'Terminal', items: shells }, { title: 'Changes and reviews', items: cards }, { title: 'Chats', items: talks }, { title: 'Keyboard shortcuts', items: keys }].filter((s) => s.items.length)
+  }, [query, tasks, chats, onGo, onOpen, onOpenChat, onClose, row, offers, terminals])
   const flat = sections.flatMap((s) => s.items)
   const at = Math.min(active, Math.max(0, flat.length - 1))
 

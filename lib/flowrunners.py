@@ -407,6 +407,9 @@ class Codex(Runner):
         for name, server in sorted(run.mcp.items()):
             out += ["-c", "mcp_servers.%s.command=%s" % (name, toml_str(server.get("command", "")))]
             out += ["-c", "mcp_servers.%s.args=%s" % (name, toml_list(server.get("args") or []))]
+            if server.get("disabled_tools"):
+                # The server's tools Claude goes without (its --disallowedTools): Codex's own per-server list.
+                out += ["-c", "mcp_servers.%s.disabled_tools=%s" % (name, toml_list(server["disabled_tools"]))]
         return out
 
     def command(self, run):
@@ -539,8 +542,13 @@ class Gemini(Runner):
         env = {}
         if run.mcp and run.scratch:
             path = os.path.join(str(run.scratch), "gemini-settings.json")
+            # A server's `disabled_tools` (the tools Claude goes without) is Gemini's own `excludeTools`.
+            servers = {name: dict({k: v for k, v in server.items() if k != "disabled_tools"},
+                                  **({"excludeTools": list(server["disabled_tools"])} if server.get("disabled_tools")
+                                     else {}))
+                       for name, server in run.mcp.items()}
             with open(path, "w") as f:
-                json.dump({"mcpServers": run.mcp}, f, indent=2)
+                json.dump({"mcpServers": servers}, f, indent=2)
             env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = path
         argv += ["-p", "Follow the instructions above."]
         if run.mode == "result":

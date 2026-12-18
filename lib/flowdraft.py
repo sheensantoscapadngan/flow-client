@@ -24,6 +24,8 @@ SEVERITIES = ("high", "medium", "low")
 TURNS = 12
 REPLY = 1500
 MOST = 3
+# The newest of the card's answers the pass is told (draft_input `answered`).
+ANSWERED_TOLD = 60
 
 
 class DraftError(Exception):
@@ -113,10 +115,12 @@ def build_kinds(state, session, approved=False):
 
 
 def draft_input(task_dir, state, record, session, hint=None, proposal=None, said=None, item=None, plan=None,
-                findings=(), approved=False, pr=None):
+                findings=(), approved=False, pr=None, built=False, answered=()):
     """The pass's input file: the card, the conversation's newest turns, what the person typed or asked to change,
     and the card's behaviours, current decisions and (on a review card) findings. `approved`: the card's plan is
-    approved; `pr`: its pull request's URL when one is open."""
+    approved; `pr`: its pull request's URL when one is open; `built`: the change is built, so a plan change is a
+    change in what it does, made as a decision (design.md section 25); `answered`: what the person already answered
+    on the card (bin/flow card_answers), so the pass proposes none of it again, and nothing they said Not now to."""
     kind = (state or {}).get("kind") or "build"
     name = transcript_name(task_dir, state, session)
     said_turns = turns(task_dir, name)
@@ -129,7 +133,8 @@ def draft_input(task_dir, state, record, session, hint=None, proposal=None, said
         raise DraftError("item is {observed, source}")
     rec = record or {}
     given = {
-        "card": {"kind": kind, "title": (state or {}).get("title") or (state or {}).get("ticket") or ""},
+        "card": dict({"kind": kind, "title": (state or {}).get("title") or (state or {}).get("ticket") or ""},
+                     **({"built": True} if built and kind != "review" else {})),
         "kinds": ["decision", "finding", "evidence"] if kind == "review" else build_kinds(state, session, approved),
         "pr": pr if kind != "review" else None,
         "conversation": name, "turns": said_turns[-TURNS:],
@@ -147,6 +152,10 @@ def draft_input(task_dir, state, record, session, hint=None, proposal=None, said
         "findings": [{"key": f.get("key"), "title": _clean(f.get("title"))} for f in findings or []] if kind == "review"
         else [],
         "plan": str(plan) if plan else None,
+        # One line each: what was asked and what the person said, or that they said Not now to a proposal.
+        "answered": [{"kind": a.get("draft") or a.get("kind"), "about": _clean(a.get("question"), 200),
+                      "answer": "not now" if a.get("how") == "dismissed" else _clean(a.get("answer"), 200)}
+                     for a in answered or [] if a.get("how") != "pending"][-ANSWERED_TOLD:],
     }
     return given
 
@@ -332,12 +341,19 @@ def _same(a, b):
     return json.dumps(strip(a), sort_keys=True) == json.dumps(strip(b), sort_keys=True)
 
 
-def keep_pending(task_dir, session, draft, replaces=None):
+def keep_pending(task_dir, session, draft, replaces=None, answers=None):
     """Keeps a draft's proposals until they are answered, and answers the draft as the app shows it: each proposal
     under its kept id, answered ones left out. `replaces`: the kept id a one-line change ("make it 30 days")
-    redrafted, which the new proposal takes over."""
+    redrafted, which the new proposal takes over. `answers`: what the person already answered on the card (bin/flow
+    card_answers); each new proposal is checked against them, the proposals they recorded or said Not now to in any
+    conversation of the card, and those still waiting in its other conversations (standing), before it is shown.
+    None (what the person typed or changed themselves): nothing is checked."""
     data = read_pending(task_dir, session)
     turn = draft.get("from_turn") or 0
+    earlier = [] if answers is None else \
+        list(answers) + answered_drafts(task_dir) + pending_elsewhere(task_dir, session)
+    fresh = [p for n, p in enumerate(draft.get("proposals") or [], 1) if not (replaces and n == 1)]
+    verdicts = iter(standing(fresh, earlier))
     shown = []
     for n, p in enumerate(draft.get("proposals") or [], 1):
         if replaces and n == 1:
@@ -345,6 +361,11 @@ def keep_pending(task_dir, session, draft, replaces=None):
             data["proposals"] = [dict(p, id=pid, from_turn=turn) if x["id"] == pid else x for x in data["proposals"]]
         else:
             pid = "%s-%s" % (turn, p.get("id") or "p%d" % n)
+            verdict = next(verdicts)
+            if verdict and verdict.get("drop"):
+                continue
+            if verdict and verdict.get("decided"):
+                p = dict(p, decided=verdict["decided"])
         if pid in data["answered"]:
             continue
         old = next((x for x in data["proposals"] if x["id"] == pid or _same(x, p)), None)
@@ -361,22 +382,95 @@ def keep_pending(task_dir, session, draft, replaces=None):
 
 
 def answer_pending(task_dir, session, pid, answer):
-    """The person answered a kept proposal: it is not shown again."""
+    """The person answered a kept proposal: it is not shown again, and what it said is kept with the answer
+    (answered_drafts), so the same proposal in other words is not shown again either, in any of the card's
+    conversations."""
     if answer not in ANSWERS:
         raise DraftError("an answer is accepted or dismissed")
     data = read_pending(task_dir, session)
+    gone = next((p for p in data["proposals"] if p["id"] == pid), None)
     data["proposals"] = [p for p in data["proposals"] if p["id"] != pid]
     if pid not in data["answered"]:
         data["answered"].append(str(pid))
     _write_pending(task_dir, session, data)
+    if gone is not None:
+        keep_answered(task_dir, as_answer(gone, answer, session))
 
 
-def pending_view(task_dir, session):
-    """What waits for an answer in one conversation, oldest first, as a draft answers it."""
+def pending_view(task_dir, session, answers=()):
+    """What waits for an answer in one conversation, oldest first, as a draft answers it: less any the person has
+    since decided or recorded in another way (`answers`, standing)."""
     data = read_pending(task_dir, session)
-    return {"proposals": [{k: v for k, v in p.items() if k != "from_turn"} for p in data["proposals"]],
+    left = data["proposals"]
+    if answers:
+        verdicts = standing(left, list(answers))
+        left = [dict(p, decided=v["decided"]) if v and v.get("decided") and not p.get("decided") else p
+                for p, v in zip(left, verdicts) if not (v and v.get("drop") == "answered")]
+    return {"proposals": [{k: v for k, v in p.items() if k != "from_turn"} for p in left],
             "from_turn": max([p.get("from_turn") or 0 for p in data["proposals"]] or [0]),
             "conversation": data.get("conversation"), "pending": True}
+
+
+# What the person answered of the card's proposals, with what each said (record-checks/drafts-answered.json), across
+# its conversations: a proposal recorded (accepted) or put off (dismissed, Not now) is never proposed again in other
+# words (lib/flowcarry.py draft_standing, design.md "Answered once").
+ANSWERED_FILE = "drafts-answered.json"
+
+
+def as_answer(p, how, session=None):
+    """A proposal as an answer on the card: {kind: draft, draft: its kind, question, answer, about, how, at}."""
+    kind = p.get("kind")
+    question, answer = {"decision": (p.get("question"), p.get("chosen")), "finding": (p.get("title"), p.get("detail")),
+                        "evidence": (p.get("shows"), p.get("result")), "pull_request": (p.get("body"), p.get("where")),
+                        "plan_change": (p.get("summary"), p.get("quote")),
+                        "update_base": (p.get("quote"), None)}.get(kind, (None, None))
+    out = {"kind": "draft", "draft": kind, "id": p.get("id"), "question": _clean(question, 600),
+           "answer": _clean(answer, 600) or None, "about": [a for a in p.get("about") or [] if isinstance(a, str)],
+           "how": how, "session": session, "at": flowrecord.now()}
+    # A decision's answer is what was chosen, and a finding's its title: the words draft_standing compares.
+    if kind in ("finding", "evidence", "pull_request", "plan_change"):
+        out["answer"], out["question"] = out["question"], _clean(kind.replace("_", " "))
+    return out
+
+
+def answered_drafts(task_dir):
+    try:
+        data = json.loads((Path(task_dir) / "record-checks" / ANSWERED_FILE).read_text())
+    except (OSError, ValueError):
+        data = []
+    return [a for a in data if isinstance(a, dict) and a.get("how") in ANSWERS] if isinstance(data, list) else []
+
+
+def keep_answered(task_dir, answer):
+    path = Path(task_dir) / "record-checks" / ANSWERED_FILE
+    path.parent.mkdir(exist_ok=True)
+    data = (answered_drafts(task_dir) + [answer])[-ANSWERED_MOST:]
+    tmp = path.with_name("." + path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1) + "\n")
+    tmp.replace(path)
+
+
+def pending_elsewhere(task_dir, session):
+    """The proposals waiting in the card's other conversations, as answers (how: pending)."""
+    mine = _pending_path(task_dir, session).name
+    out = []
+    for path in sorted((Path(task_dir) / "record-checks").glob("pending-*.json")):
+        if path.name == mine:
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        for p in (data or {}).get("proposals") or [] if isinstance(data, dict) else []:
+            if isinstance(p, dict):
+                out.append(as_answer(p, "pending"))
+    return out
+
+
+def standing(proposals, earlier):
+    """lib/flowcarry.py draft_standing over proposals as the pass gives them."""
+    import flowcarry
+    return flowcarry.draft_standing([dict(p, kind=p.get("kind")) for p in proposals], earlier)
 
 
 # ------------------------------------------------------------------------------- conversations behind review comments

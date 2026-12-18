@@ -36,6 +36,9 @@ import { DemoMachines } from './fixtures-machines'
 import { DemoInbox } from './fixtures-inbox'
 import { DemoAddress } from './fixtures-address'
 import { allSettled, decideStatus, demoDecide, demoFindingsCards } from './fixtures-decide'
+import { carriedOver } from './fixtures-carried'
+import { withDemoOpen } from './fixtures-open'
+import { demoPlanningCards, planningStatus } from './fixtures-planning'
 import { DemoReadMarks } from './fixtures-read'
 import { toAddress, type AddressDecision, type FixOptions } from '../shared/address'
 import { toSavedLogins, type SavedLogin } from '../shared/test-logins'
@@ -46,6 +49,7 @@ import { DemoModels } from './fixtures-models'
 import type { LanesPatch } from '../shared/lanes'
 import type { ModelsPatch } from '../shared/models'
 import { DemoProgress } from './fixtures-progress'
+import { forwardDemo, withReached } from './fixtures-forward'
 import { ChatDemo, DemoPending } from './fixtures-chat'
 import { DemoBase } from './fixtures-base'
 import type { TryAsk } from '../shared/tryit'
@@ -58,6 +62,8 @@ import { DemoTests } from './fixtures-tests'
 import { DemoTrust } from './fixtures-trust'
 import { DemoFailed } from './fixtures-failed'
 import { DemoPlanReview } from './fixtures-planreview'
+import { CHANGE_CARD, changeCardOn, DemoChange } from './fixtures-change'
+import { DemoPrNow, PR_NOW_CARD, prNowCardOn } from './fixtures-prnow'
 import { autoProveDemo } from './fixtures-autoprove'
 import { DemoSteps } from './fixtures-step'
 import { goAhead } from '../shared/unblock'
@@ -78,7 +84,7 @@ import { toDeleteCheck, toMerge, type MergeMethod } from '../shared/done'
 import { toChat } from '../shared/chat'
 import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
-import { DemoRetest, keptDemo, retestDemo } from './fixtures-retest'
+import { acceptedDemo, DemoRetest, keptDemo, retestDemo } from './fixtures-retest'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
 import { DemoChats, demoChatBranches, demoChatRepo } from './fixtures-chats'
 import { browserTurn, HOLD } from './fixtures-chat-browser'
@@ -115,6 +121,7 @@ interface Card {
   staleSeq?: number // counts what made drafts stale, for their stale_key
   held?: number[] // drafts held back when the review was posted
   busy?: string | null // a command running for the card
+  reached?: string // the furthest stage a build card reached (fixtures-forward.ts)
   created?: string // a card made in the app: now, not the recording's time
   proved?: Set<string> // scenarios rerun with Prove it (test --only): fresh again
   ticket?: TicketRef & Partial<Ticket> // the ticket a card was started from
@@ -124,6 +131,7 @@ interface Card {
   setupDone?: boolean // the setup ended ready (stack-init's done)
   dismissed?: Set<string> // stops set aside (flow dismiss)
   merge?: 'unchecked' | 'checked' // a merge from the base branch (FLOW_APP_DEMO_MERGE), before and after Check the merge
+  riskFixes?: string[] // the walkthrough's risks answered Fix it first: fixes to make (bin/flow sync_risk_fixes)
 }
 
 /** The cards FLOW_APP_DEMO_MERGE names (comma-separated): each has a merge from the base branch no check has seen. */
@@ -131,10 +139,11 @@ function mergeCards(): Set<string> {
   return new Set((process.env.FLOW_APP_DEMO_MERGE ?? '').split(',').map((s) => s.trim()).filter(Boolean))
 }
 
-/** The demo merge, and what its check finds: one stale finding, as `flow merge-check` reports it (merge: key). */
+/** The demo merge, and what its check finds: one stale finding, as `flow merge-check` reports it (a merge: key that
+ * names no merge), one its confirmation did not get to: it shows as not checked against the code. */
 const DEMO_MERGE = '3f2a9c1d7e05b8a4c6d2e1f09a8b7c6d5e4f3a2b'
 const DEMO_MERGE_FINDING: Finding = {
-  key: 'merge:MRG-1@5b1e07', id: 'MRG-1', review: `review-merge@${DEMO_MERGE.slice(0, 12)}`, severity: 'medium',
+  key: 'merge:MRG@5b1e07', id: 'MRG-1', review: 'review-merge', severity: 'medium', verified: 'unchecked',
   title: 'The CSV export lists the columns main renamed under their old names',
   context: 'The members page can export its list as a CSV file, with one column for each field.',
   failure_scenario: 'The base branch renamed the date a member joined. The export still writes the old column name, so a spreadsheet that reads the new name finds that column empty.',
@@ -319,6 +328,14 @@ export class FixtureSource implements DataSource {
     // the code, a failing test on one, the project's own tests apart (fixtures/record/review-search-notes.json).
     if (process.env.FLOW_APP_DEMO_SEARCH === '1')
       this.cards.set('review-search-notes', this.reviewCard('review-search-notes', 'Search your notes', 1, 'teammate', RAT['3-triage']))
+    // A built "Export orders as CSV" for the shop acme, to change what it does after the build (FLOW_APP_DEMO_CHANGE=1,
+    // fixtures-change.ts).
+    if (changeCardOn())
+      this.cards.set(CHANGE_CARD.name, { kind: 'build', name: CHANGE_CARD.name, title: CHANGE_CARD.title, at: AT['6-ready-to-test'], transcript: {}, decided: [] })
+    // A built "Export orders as CSV" for acme, its reviews still running, to open its PR now (FLOW_APP_DEMO_PR_NOW=1,
+    // fixtures-prnow.ts).
+    if (prNowCardOn())
+      this.cards.set(PR_NOW_CARD.name, { kind: 'build', name: PR_NOW_CARD.name, title: PR_NOW_CARD.title, at: AT['6-ready-to-test'], transcript: {}, decided: [] })
     if (process.env.FLOW_APP_DEMO_PROOF === '1')
       this.cards.set('proof', { kind: 'build', name: 'proof', title: 'Say “Organization name is required” at sign-up', at: AT['7-finished'], transcript: {}, decided: [] })
   }
@@ -350,8 +367,14 @@ export class FixtureSource implements DataSource {
   private trust = new DemoTrust()
   /** Reviews whose security and usability reviews did not finish, until Try again (FLOW_APP_DEMO_REVIEW_FAILED). */
   private failedReviews = new DemoFailed()
-  /** Plans the plan review asked to change, gone through in the chat (FLOW_APP_DEMO_PLAN_REVIEW, fixtures-planreview.ts). */
+  /** Plans the plan review asked to change, each finding answered on its row (FLOW_APP_DEMO_PLAN_REVIEW, fixtures-planreview.ts). */
   private planReview = new DemoPlanReview()
+  /** Changes in what a built card does, each a decision made as a fix (fixtures-change.ts). */
+  private changeDemo = new DemoChange()
+  private prNowDemoOf?: DemoPrNow
+  private get prNowDemo(): DemoPrNow {
+    return (this.prNowDemoOf ??= new DemoPrNow(this.speed))
+  }
 
   /** A demo card's own status fields (fixtures/behaviour/<card>/status.json): its plan, test pass and decisions. */
   private overlay(c: Card, s: TaskStatus): TaskStatus {
@@ -371,14 +394,28 @@ export class FixtureSource implements DataSource {
     return standInStatus(c.name, out)
   }
 
-  /** A card's status, with its end laid over (FLOW_APP_DEMO_DONE). */
+  /** A built change back in Planning, its findings kept (FLOW_APP_DEMO_PLANNING, fixtures-planning.ts). */
+  private planning(c: Card, s: TaskStatus): TaskStatus {
+    return demoPlanningCards().has(c.name) ? planningStatus(c, s) : s
+  }
+
+  /** A card's status, with its end laid over (FLOW_APP_DEMO_DONE), and an app that didn't start
+   * (FLOW_APP_DEMO_NOT_STARTED, fixtures-repair.ts). */
   private status(c: Card): TaskStatus {
-    return this.ending.over(c.name, this.statusOf(c))
+    return this.ending.over(c.name, c.kind === 'build' ? this.reachedOf(c, this.repairDemo.over(c.name, forwardDemo(c.name, this.statusOf(c)))) : this.statusOf(c))
+  }
+
+  /** The furthest stage a build card reached, as the engine keeps it: never lowered (fixtures-forward.ts). */
+  private reachedOf(c: Card, s: TaskStatus): TaskStatus {
+    const at = c.at >= AT['7-finished'] ? 'in_review' : c.at >= AT['6-ready-to-test'] ? 'discussion' : c.at >= AT['3-approved'] ? 'building' : 'planning'
+    const { status, reached } = withReached(s, at, s.reached?.stage ?? c.reached)
+    c.reached = reached
+    return status
   }
 
   private statusOf(c: Card): TaskStatus {
     const s = c.kind === 'review' ? this.failedReviews.over(c.name, this.trust.over(c.name, c.author ?? 'priya', this.withRecord(c, this.overlay(c, this.reviewStatus(c)))))
-      : this.withRecord(c, this.planReview.over(c.name, this.overlay(c, this.buildStatus(c))))
+      : this.withRecord(c, this.changeDemo.over(c.name, this.planReview.over(c.name, this.planning(c, this.overlay(c, this.buildStatus(c))))))
     // Each thread's turns, as `flow status` counts them from threads/*.json.
     const threads = Object.fromEntries(Object.entries(c.transcript).filter(([k]) => k.startsWith('thread:'))
       .map(([k, lines]) => [k.slice('thread:'.length), lines.filter((l) => l.type === 'flow' && (l as { event?: string }).event === 'turn_start').length] as const)
@@ -393,7 +430,8 @@ export class FixtureSource implements DataSource {
       (only) => void this.action(c.name, 'test', { only }).catch(() => {})) : s
     // A test that failed on its last run and passes when it runs again (FLOW_APP_DEMO_RETEST, fixtures-retest.ts).
     // And a result kept from an earlier commit by a pass that reran only what the changes could affect (FLOW_APP_DEMO_KEPT).
-    const flaky = c.kind === 'build' ? keptDemo(c.name, retestDemo(c.name, proving, c.proved), c.proved) : proving
+    // And a failure the person accepted (FLOW_APP_DEMO_ACCEPTED).
+    const flaky = c.kind === 'build' ? acceptedDemo(c.name, keptDemo(c.name, retestDemo(c.name, proving, c.proved), c.proved)) : proving
     // A step Flow can do itself, Flow does at once (fixtures-step.ts): a test run of just that scenario.
     const stepped = this.steps.over(c.name, withDemoChecks(c.name, { ...flaky, threads, passages }), (id) => this.tests.ran(c.name, id),
       (only) => this.startTest(c, only), () => this.tests.running(c.name), (id) => void this.autoSetup(c, id))
@@ -406,7 +444,7 @@ export class FixtureSource implements DataSource {
     // `working` stays the test pass's.
     const drafts = working?.command === 'draft-comments'
     const shown = working ? { ...out, ...(drafts ? { drafting: working } : {}), ...(drafts && this.tests.running(c.name) ? {} : { working }) } : out
-    return this.chatsDemo.status(c.name, this.baseDemo.status(c.name, this.chatDemo.status(c.name, shown)))
+    return this.prNowDemo.status(c.name, this.chatsDemo.status(c.name, this.baseDemo.status(c.name, this.chatDemo.status(c.name, shown))))
   }
 
   private records = new Map<string, Record<string, unknown> | null>()
@@ -469,7 +507,8 @@ export class FixtureSource implements DataSource {
     if (c.merge === 'checked' && s.findings) s.findings = { ...s.findings, open: [...(s.findings.open ?? []), DEMO_MERGE_FINDING] }
     // The card that set its app up says what the setup left for the person (the profile's left_for_you).
     if (c.setupDone) s.stack_setup = { left: ['Sign-in with Google needs real keys in the env file'], summary: c.setup?.summary ?? null }
-    return fixedHere(c, c.at === AT['5-needs-you'] ? decideStatus(c, s, demoFindingsCards().has(c.name)) : s)
+    // The card's open list, as the engine sends it (fixtures-open.ts), for the cards FLOW_APP_DEMO_OPEN names.
+    return withDemoOpen(c.name, fixedHere(c, c.at === AT['5-needs-you'] ? decideStatus(c, carriedOver(c.name, s), demoFindingsCards().has(c.name)) : s))
   }
 
   /** A review card: its snapshot, renamed to its own PR, with the person's decisions, edits and holds laid over. */
@@ -754,8 +793,7 @@ export class FixtureSource implements DataSource {
     const drives = session === 'discuss' || session.startsWith('chat:')
       ? browserTurn(this.dir, message, opts?.at, (c.transcript[session] ?? []).length) : null
     try {
-      await this.turnOn(c, session, message, attachments, onLine, drives ?? (finished ? this.chatsDemo.reply(c.kind, planning, message) : null)
-        ?? this.planReview.reply(name, session, message))
+      await this.turnOn(c, session, message, attachments, onLine, drives ?? (finished ? this.chatsDemo.reply(c.kind, planning, message) : null))
     } finally {
       finished?.()
     }
@@ -1092,8 +1130,14 @@ export class FixtureSource implements DataSource {
     }
     if (c.kind === 'review') return this.reviewAction(c, action, opts)
     if (this.chatDemo.action(name, action, this.status(c))) return
+    if (this.changeDemo.action(name, action, opts?.decision)) return
     if (this.baseDemo.action(name, action, this.status(c))) return
-    // Send plan for review on a plan the review asked to change: it reviews it again and approves (fixtures-planreview.ts).
+    if (this.prNowDemo.action(name, action)) return
+    // Revise the plan with the answers to the plan review's findings, then Approve plan (fixtures-planreview.ts).
+    if (action === 'revise-plan') {
+      if (!this.planReview.revise(name)) throw new Error('there are no answers to the plan review to revise the plan with')
+      return
+    }
     if (action === 'approve') this.planReview.done(name)
     if (action === 'approve' && this.demoProgress.unreviewed(c.name)) {
       // With demo progress, sending the plan for review takes approve's two steps (running, so the card shows them),
@@ -1142,6 +1186,8 @@ export class FixtureSource implements DataSource {
       const unknown = (only ?? []).filter((id) => !known.has(id))
       if (unknown.length) throw new Error(`No test scenario ${unknown.join(', ')} in this card.`)
       if (c.busy || this.tests.running(c.name)) throw new Error(`${c.busy ?? 'flow test'} is already running for this card.`)
+      // Try again on a card whose app didn't start (FLOW_APP_DEMO_NOT_STARTED, fixtures-repair.ts): it starts now.
+      this.repairDemo.retried(c.name)
       c.busy = 'test'
       // As long as the run (not scaled by the speed: the card's 1.5 s poll has to see each scenario run).
       const ms = this.tests.run(c.name, only, (this.status(c).test?.scenarios ?? []).map((t) => t.id))
@@ -1486,17 +1532,26 @@ export class FixtureSource implements DataSource {
     const progress = (n: number, state: string) => onLine({ type: 'flow', event: 'progress', command: 'fix', phase: steps[n - 1], step: n,
       of: steps.length, label: labels[steps[n - 1]], steps: steps.map((x) => labels[x]), count: null, started: new Date().toISOString().slice(0, 19),
       estimate_s: 600, later_s: 300 * (steps.length - n), took: [], state })
+    // A change in what it does decided after the build takes the demo a moment longer to make (fixtures-change.ts).
+    const changing = this.changeDemo.pending(name)
     for (const [i, step] of steps.entries()) {
       progress(i + 1, 'running')
       onLine({ type: 'flow', event: 'step', step })
-      await sleep(300 / this.speed)
+      await sleep(changing && step === 'discuss' ? 4000 : 300 / this.speed)
     }
+    if (changing) this.changeDemo.make(name)
     progress(steps.length, 'done')
     // Every fix decided is made; the run goes on once nothing serious is left to decide (Make the fixes now may come
     // before that).
     c.made = new Set([...(c.made ?? []), ...c.decided.filter((d) => d.choice === 'fix').map((d) => d.subject)])
     if (c.at === AT['5-needs-you'] && allSettled(c, structuredClone(this.snapshots[c.at]), demoFindingsCards().has(c.name))) c.at = AT['6-ready-to-test']
     onLine({ type: 'flow', event: 'exit', code: 0, step: opts.noNext ? 'check' : 'next' })
+  }
+
+  /** A plan review finding's answer on a demo plan the review asked to change (fixtures-planreview.ts). */
+  async planAnswer(name: string, id: string, answer: 'change' | 'keep' | 'undo', text: string) {
+    this.card(name)
+    return this.planReview.answer(name, id, answer, text)
   }
 
   async decide(name: string, subject: string, choice: DecisionChoice, reason: string) {
@@ -1714,12 +1769,39 @@ export class FixtureSource implements DataSource {
   async recordDecision(d: DecisionRequest) {
     const c = this.card(d.task)
     c.recorded ??= { decisions: [], evidence: [] }
+    // A conflict settled without a new decision (Keep both, This one wins): kept, as the engine keeps it
+    // (lib/flowrecord.py settle_conflict); the conflict no longer stands on either side.
+    if (d.settle_conflict) {
+      const s = d.settle_conflict
+      const kept = { pair: [s.decision, s.with].sort(), how: s.how, winner: s.how === 'wins' ? s.winner ?? s.decision : null, at: new Date().toISOString() }
+      for (const e of c.recorded.decisions) {
+        if (e.id !== s.decision && e.id !== s.with) continue
+        const other = e.id === s.decision ? s.with : s.decision
+        Object.assign(e, { conflicts: ((e.conflicts as string[] | undefined) ?? []).filter((x) => x !== other),
+          kept_conflicts: [...((e.kept_conflicts as unknown[] | undefined) ?? []), { with: other, how: kept.how, winner: kept.winner, at: kept.at }] })
+      }
+      return { recorded: true, decision: kept }
+    }
     const { task: _task, ...rest } = d
     await new Promise((r) => setTimeout(r, 800))
     const at = new Date().toISOString()
-    const decision = { ...rest, id: `rec:${c.recorded.decisions.length + 1}`, uid: `${c.name}/rec:${c.recorded.decisions.length + 1}`, subject: null, source: 'recorded',
+    const decision = { ...rest, id: `rec:${c.recorded.decisions.length + 1}`, uid: `${c.name}/rec:${c.recorded.decisions.length + 1}`, subject: d.subject ?? null, source: 'recorded',
       status: 'current', at, supersedes: d.supersedes ?? null, superseded_by: null, conflicts: [], conflict_details: [], check: { at, verdict: 'clear' }, pending: false }
+    // The one it replaces is superseded, as the engine's newest-wins marks it (lib/flowrecord.py build_decisions).
+    for (const e of c.recorded.decisions) if (d.supersedes && e.id === d.supersedes) Object.assign(e, { superseded_by: decision.id, status: 'superseded' })
     c.recorded.decisions.push(decision)
+    // A risk answered Fix it first is a fix to make, and answered otherwise is not (bin/flow sync_risk_fixes).
+    if (c.kind === 'build' && d.question.startsWith('Risk: ')) {
+      const risk = d.subject ?? d.question
+      const fix = d.chosen === 'Fix it first'
+      c.riskFixes = [...(c.riskFixes ?? []).filter((r) => r !== risk), ...(fix ? [risk] : [])]
+      if (fix) return { recorded: true, decision: { ...decision, fix: 'pending' } }
+    }
+    // A change in what it does after the build: a fix to make, or held as a change of direction (fixtures-change.ts).
+    if (c.kind === 'build' && d.after_build) {
+      const s = await this.task(c.name)
+      return { recorded: true, decision: this.changeDemo.record(c.name, d, decision, (s.discuss?.points ?? []).filter((p) => !p.change_of).length) }
+    }
     return { recorded: true, decision }
   }
 

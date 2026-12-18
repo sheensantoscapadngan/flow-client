@@ -292,8 +292,19 @@ def build_tests():
     check("no review has read the code" in out, "flow pr refuses code no review has read, and finish does not mark it reviewed")
     open(e.repo + "/calc.js", "w").write(code)
     plan = os.path.join(e.work, "TEST-1", "plan.md")
-    open(plan, "a").write("\n")
-    check("not approved" in e.flow("run", expect=1), "editing the plan clears approval")
+    text = open(plan).read()
+    open(plan, "w").write(text.replace("The average of an empty list is 0.", "The average of an empty list is 0.0."))
+    built = e.n("implement")
+    e.flow("run")
+    stop = [x for x in json.loads(e.flow("status", "--json"))["needs_you"] if x["code"] == "plan_changed"]
+    check(e.n("implement") == built and stop and stop[0]["scope_changed"] is True and stop[0]["blocks"] is False
+          and stop[0]["action"] == "change-match",
+          "editing a built change's plan keeps what is built, and offers to make the code match it (it changes a "
+          "criterion)")
+    check("isn't approved again" in e.flow("approve", expect=1), "after the build the plan is not approved again")
+    # Planning it again from scratch, the rare way (Re-plan from scratch): reopened, then approved, and the run
+    # rebuilds what the new plan changed.
+    e.flow("plan", "--reopen", "--open-only")
     e.flow("approve")
     e.flow("run")
     check(open(e.count + "/modes").read().split()[-1] == "replan", "a re-approved plan reruns implement as replan")
@@ -400,9 +411,11 @@ def converge_test():
           "a fix that adds text users read gets the writing review on the fixes")
     check("off-by-one error" not in out and "off-by-one error" not in open(task + "/findings.md").read(),
           "a later reviewer rephrasing a deferred finding does not bring it back")
-    check("2 need your decision" in out and "Needs your decision (2)" in out and "Decide:" in out
+    # The summary counts what the card's open list says needs a decision (the high one; the medium one is to look at),
+    # and lists both findings the loop left.
+    check("1 needs your decision" in out and "Left to you by the review-fix loop (2)" in out and "Decide:" in out
           and "## Needs your decision" in open(task + "/findings.md").read(),
-          "the findings the loop deferred lead the summary, with what to decide")
+          "the findings the loop deferred lead the summary, with what to decide, counted as the open list counts them")
     check("round 2 (fixes of round 1): 1 raised" in out and "Not judged" not in out,
           "the run shows what each round raised and did")
     check("raised per round: " in e.flow("status"), "flow status shows the trend across rounds")
@@ -1896,8 +1909,8 @@ def address_app_test():
                   and out["waiting"] == ["PRRT_4-400"] and out["problems"] == []
                   and [a["key"] for a in out["answered"]] == ["PRRT_1-100"],
                   "GET /api/tasks/<task>/address lists the threads with their decisions and the replies waiting")
-            check(out["preparing"] and out["threads"][1]["proposal"] is None,
-                  "after a push the threads not decided are prepared again for the new code, in the background")
+            check(not out["preparing"] and out["threads"][1]["proposal"] is not None,
+                  "after a push that leaves their code as it was, the threads not decided keep their proposals")
             code, out = api_call(base, token, "/api/tasks/feature/address/threads/PRRT_4-400/redraft", "POST", {})
             check(code == 400, "a redraft needs the correction")
             code, out = api_call(base, token, "/api/tasks/feature/address/threads/PRRT_9-900", "POST",
@@ -1931,6 +1944,124 @@ def address_app_test():
           and "Do not edit any file and do not post anything" in prompt,
           "a review thread can be talked through in its own thread, which reads it and edits nothing")
     check(len([json.loads(l) for l in open(posts)]) == 2, "nothing else was posted")
+
+
+def thread_match_test():
+    print("== review threads on your PR: a proposal stands while its code does, and a thread restating a finding you "
+          "decided says so instead of a fresh draft")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    then = [{"key": "BUG-1@a1b2c3", "mark": {"file": "shop/total.js", "line": 4, "title": "Totals skip archived orders",
+                                             "problem": "Archived orders are left out of the shop total."}}]
+    said = lambda **kw: dict({"key": "PRRT_9-900", "file": "shop/total.js", "line": 5,
+                              "said": "This skips archived orders in the total.\n```suggestion\nsum += o.amount\n```"}, **kw)
+    m = fc.match_threads([said()], then, lambda name: None)
+    check(m.get("PRRT_9-900", {}).get("tier") == "earlier" and m["PRRT_9-900"]["unchanged"] is None,
+          "thread: the same spot and words, with no code kept by the decision: offered, never carried (%s)" % m)
+    check(fc.match_threads([said(file="shop/count.js")], then, lambda name: None) == {}
+          and fc.match_threads([said(line=4 + fc.NEAR + 1)], then, lambda name: None) == {}
+          and fc.match_threads([said(line=None)], then, lambda name: None) == {}
+          and fc.match_threads([said(said="Please add a test for refunds.")], then, lambda name: None) == {},
+          "thread: another file, another spot, no line, or other words is not the decided finding")
+    check(fc.thread_said("Rename it.\n```suggestion\nlet subtotal = 0\n```") == "Rename it.",
+          "thread: a suggestion's code is not the reviewer's words")
+    e = Env("thread-match")
+    e.env.update(FAKE_PR_BRANCH="feature", FAKE_PR_AUTHOR="me", FAKE_THREADS=os.path.join(TMP, "match-threads.json"))
+    e.git("init", "-q", "-b", "main")
+    os.makedirs(e.repo + "/shop")
+    code = ["function total(orders) {", "  let sum = 0", "  for (const o of orders) {", "    if (o.archived) continue",
+            "    sum += o.amount", "  }", "  return sum", "}"] + ["// filler %d" % n for n in range(1, 30)]
+    open(e.repo + "/shop/total.js", "w").write("\n".join(code) + "\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/shop/total.js", "a").write("// feature\n")
+    e.commit("change")
+    e.flow("plan", "feature", env={"FAKE_PLAN_ANSWER": "yes"})
+    # The person dropped a finding on the change, keeping what it was and the code it saw.
+    seen = fc.mark({"review": "review-bugs", "id": "BUG-1", "file": "shop/total.js", "line": 4,
+                    "title": "Totals skip archived orders", "problem": "Archived orders are left out of the shop total."},
+                   code)
+    open(e.work + "/feature/discuss-notes.md", "w").write("# Discussion\n\n```json\n%s\n```\n" % json.dumps({"points": [
+        {"id": "D1", "finding": "BUG-1@a1b2c3", "decision": "drop", "note": "Only admins see archived orders",
+         "decided": "2026-12-10T10:00:00", "seen": seen}]}))
+
+    def thread(n, line, body):
+        return {"id": "PRRT_%d" % n, "isResolved": False, "isOutdated": False, "path": "shop/total.js", "line": line,
+                "originalLine": line, "comments": {"nodes": [
+                    {"databaseId": n * 100, "author": {"login": "lead"}, "body": body,
+                     "url": "https://github.com/acme/shop/pull/42#discussion_r%d" % (n * 100),
+                     "createdAt": "2026-12-11T00:00:00Z", "diffHunk": "@@ -1 +1 @@"}]}}
+    nodes = [thread(1, 5, "This skips archived orders when computing the total. Is that intended?"),
+             thread(2, 5, "Could we rename sum to subtotal so it reads better?"),
+             thread(3, 20, "Nit: this comment is out of date.")]
+    json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
+
+    def js(*a):
+        return json.loads(e.flow(*a).splitlines()[0])
+    view = js("address", "--threads", "--json")
+    one, two, three = view["threads"]
+    check((one.get("decided") or {}).get("tier") == "carried" and one["decided"]["choice"] == "drop"
+          and one["decided"]["key"] == "BUG-1@a1b2c3" and one["decided"]["read"] == "Totals skip archived orders"
+          and two.get("decided") is None and three.get("decided") is None,
+          "a thread at a dropped finding's spot saying what it said is known as that finding (%s)" % one.get("decided"))
+    check(one["proposal"] and one["proposal"]["action"] == "reply"
+          and one["proposal"]["reply"] == "We decided to leave this as it is: only admins see archived orders."
+          and one["needs_you"] is None and e.n("address-brief") == 0,
+          "its proposal is the person's decision, written by Flow with no draft, and it needs nobody (%s)" % one["proposal"])
+    e.flow("address", "--prepare")
+    view = js("address", "--threads", "--json")
+    check(e.n("address-brief") == 2 and view["threads"][0]["proposal"]["reply"].startswith("We decided")
+          and all(th["proposal"] for th in view["threads"]),
+          "only the other threads are drafted (%d drafts)" % e.n("address-brief"))
+    folder = e.work + "/address-feature/address-briefs"
+    check(os.listdir(folder) == ["threads"] and os.path.exists(folder + "/threads/PRRT_2-200.md.seen.json"),
+          "proposals are kept per thread, with the code they were drafted on, never per commit")
+    # A push that leaves their lines as they were keeps every proposal.
+    open(e.repo + "/shop/total.js", "a").write("// more\n")
+    e.commit("elsewhere")
+    e.flow("address", "--prepare")
+    check(e.n("address-brief") == 2, "a commit elsewhere in the file drafts nothing again")
+    # The code at thread 3's line changes: only that one is drafted again.
+    lines = open(e.repo + "/shop/total.js").read().splitlines(True)
+    lines[19] = "// filler rewritten\n"
+    open(e.repo + "/shop/total.js", "w").write("".join(lines))
+    view = js("address", "--threads", "--json")
+    check(view["threads"][2]["proposal"] is None and view["threads"][1]["proposal"]
+          and os.path.exists(folder + "/threads/PRRT_3-300.md.stale"),
+          "the code at a thread's line changed: its proposal is set aside to be drafted again, the others stand")
+    e.flow("address", "--prepare")
+    check(e.n("address-brief") == 3, "and only it is drafted again (%d drafts)" % e.n("address-brief"))
+    # A new comment on a thread is a new thread key: drafted again.
+    nodes[1]["comments"]["nodes"].append({"databaseId": 201, "author": {"login": "lead"}, "body": "Any thoughts?",
+                                          "url": "x", "createdAt": "2026-12-12T00:00:00Z", "diffHunk": ""})
+    json.dump(nodes, open(e.env["FAKE_THREADS"], "w"))
+    e.flow("address", "--prepare")
+    check(e.n("address-brief") == 4, "a new comment on a thread drafts it again")
+    # The code the decision saw changes: the thread is only close to it now, and waits on the person, drafted.
+    lines = open(e.repo + "/shop/total.js").read().splitlines(True)
+    lines[3] = "    if (o.archived && !o.refunded) continue\n"
+    open(e.repo + "/shop/total.js", "w").write("".join(lines))
+    view = js("address", "--threads", "--json")
+    one = view["threads"][0]
+    check((one.get("decided") or {}).get("tier") == "earlier" and one["proposal"] is None
+          and one["needs_you"] == "Close to a finding you decided before",
+          "once the code the decision saw changed, the thread is offered the decision and waits on you (%s)"
+          % one.get("decided"))
+    e.flow("address", "--prepare")
+    check(e.n("address-brief") == 6, "and it is drafted like any other, as is thread 2, whose code that edit also "
+          "touched (%d drafts)" % e.n("address-brief"))
+    # An earlier Flow kept proposals per commit: the folder of the commit checked out now is kept.
+    old = e.work + "/address-feature/address-briefs"
+    shutil.rmtree(old)
+    head = e.git("rev-parse", "HEAD").strip()[:12]
+    os.makedirs("%s/%s" % (old, head))
+    open("%s/%s/PRRT_3-300.md" % (old, head), "w").write("prepared thread\n\n```json\n%s\n```\n" % json.dumps(
+        {"action": "reply", "about": "x", "change": "", "reply": "Kept as is."}))
+    view = js("address", "--threads", "--json")
+    check(view["threads"][2]["proposal"] and view["threads"][2]["proposal"]["reply"] == "Kept as is."
+          and os.listdir(old) == ["threads"] and os.path.exists(old + "/threads/PRRT_3-300.md.seen.json"),
+          "a proposal an earlier Flow kept for the commit checked out now is kept, and stamped once")
 
 
 def address_findings_test():
@@ -2505,10 +2636,12 @@ def retest_scope_test():
     check("Rerun these whatever you judge" not in prompt, "with nothing failed or new, no scenario must rerun")
     d = json.loads(e.flow("status", "--json"))
     rows = {x["id"]: x for x in d["test"]["scenarios"]}
-    check(d["test"]["status"] == "done" and rows["T2"]["fresh"] is True and rows["T1"]["fresh"] is False
+    check(d["test"]["status"] == "done" and rows["T2"]["fresh"] is True and rows["T1"]["fresh"] is True
+          and rows["T1"].get("older") is True and "older" not in rows["T2"]
           and rows["T1"].get("kept") == {"why": "the changed file is not on its path", "commit": first[:12]}
           and "kept" not in rows["T2"] and rows["T1"]["result"] == "pass",
-          "the kept result stands, not fresh, with why and the commit it ran on; the rerun one is fresh (%r)" % rows.get("T1"))
+          "the kept result stands and counts as current (the changes do not reach it), from older code, with why and "
+          "the commit it ran on; the rerun one is fresh (%r)" % rows.get("T1"))
     report = open(task + "/test-report.md").read()
     data = json.loads(report.rsplit("```json\n", 1)[1].split("\n```")[0])
     check("Retest of what the changes since %s could affect: T2" % first[:12] in report and "### Not rerun" in report
@@ -2649,6 +2782,9 @@ def e2e_test():
     out = e.flow("test", env={"FAKE_T2": "needs-you"})
     check("Waiting on you: T2" in out and e.n("test-handoff") == 0,
           "without a terminal, a step only you can do is left waiting instead of skipped")
+    steps = (status_json(e).get("test") or {}).get("steps")
+    check(isinstance(steps, list) and [g["scenarios"] for g in steps] == [["T2"]],
+          "status folds the steps waiting on you by what blocks them, one ask per blocker (%r)" % steps)
     before = e.n("test")
     out = run_in_terminal([FLOW, "test"], e, answer_after=b"\0never", answer=b"")
     args = open(e.count + "/test-handoff-args").read() if os.path.exists(e.count + "/test-handoff-args") else ""
@@ -2724,6 +2860,72 @@ def e2e_test():
     d = json.loads(b.flow("status", "--json"))
     check(not [x for x in d["needs_you"] if x["code"] == "app_not_started"],
           "Retry (flow test) with the app starting clears the stop")
+
+    # The backend stops on a package the branch adds, even after flow stack built its image again: the stop names
+    # it, and the step's progress says it stopped the moment the stop is emitted.
+    since = len(events(b, "TEST-1"))
+    b.flow("test", env={"FAKE_SLOT_MISSING": "1"})
+    d = json.loads(b.flow("status", "--json"))
+    stop = [x for x in d["needs_you"] if x["code"] == "app_not_started"]
+    check(stop and stop[0].get("cause") == "backend can't find @acme/widgets, even after a rebuild"
+          and stop[0]["detail"].endswith("Its log says: Error: Cannot find module '@acme/widgets'"),
+          "a slot that never got ready because of a missing module names it in the stop, from the log, not only "
+          "where to read the logs (%s)" % (stop[0] if stop else None))
+    new = events(b, "TEST-1")[since:]
+    at = lambda pred: next((i for i, x in enumerate(new) if pred(x)), None)
+    said = at(lambda x: x["type"] == "needs_you" and x.get("code") == "app_not_started")
+    ended = at(lambda x: x["type"] == "progress" and x.get("state") == "failed")
+    exited = at(lambda x: x["type"] == "command" and x.get("status") == "exit")
+    progress = json.load(open(os.path.join(b.work, "TEST-1", "progress.json")))
+    check(None not in (said, ended, exited) and said < ended < exited and progress["state"] == "failed"
+          and d["working"]["state"] == "failed",
+          "the test step's progress ends failed as its stop is emitted, before the command exits, and stays so")
+    # A command that goes on after its step stopped (a run writing the walkthrough): the card shows the stop, not
+    # "running", while the command still holds the card.
+    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        lock = os.path.join(b.work, "TEST-1", ".lock")
+        open(lock, "w").write("%d run" % holder.pid)
+        progress.update(command="run", pid=holder.pid)
+        open(os.path.join(b.work, "TEST-1", "progress.json"), "w").write(json.dumps(progress))
+        d = json.loads(b.flow("status", "--json"))
+        check(d["next"]["state"] == "needs_you",
+              "while the command still runs after its step stopped on the person, the card waits on them (%s)"
+              % d["next"].get("state"))
+        progress["state"] = "running"
+        open(os.path.join(b.work, "TEST-1", "progress.json"), "w").write(json.dumps(progress))
+        d = json.loads(b.flow("status", "--json"))
+        check(d["next"]["state"] == "running", "a step still running is running, whatever stop is left from before")
+    finally:
+        holder.kill()
+        holder.wait()
+        if os.path.exists(lock):
+            os.unlink(lock)
+    # In a run, the walkthrough still being written goes on under its own lock, so Retry can take the card meanwhile.
+    for kept in ("walk-outline", "doc-chapters"):
+        shutil.rmtree(os.path.join(b.work, "TEST-1", kept), ignore_errors=True)
+    run = subprocess.Popen([FLOW, "run", "--from", "reviews"], cwd=b.repo, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True,
+                           env=dict(b.env, FAKE_SLOT_MISSING="1", FLOW_RUN_DOC="1", FAKE_SLEEP="2"))
+    seen, deadline = None, time.time() + 120
+    try:
+        while run.poll() is None and time.time() < deadline and not seen:
+            doc_lock = os.path.join(b.work, "TEST-1", ".lock-doc")
+            if os.path.exists(doc_lock) and not os.path.exists(lock):
+                d = json.loads(b.flow("status", "--json"))
+                seen = (open(doc_lock).read().split()[1:], d["next"].get("state"), d["phase"],
+                        [x["code"] for x in d["needs_you"] if x.get("blocks") is not False])
+            time.sleep(0.1)
+        out = run.communicate(timeout=180)[0]
+    finally:
+        if run.poll() is None:
+            run.kill()
+            run.wait()
+    check(seen and seen[0] == ["doc"] and seen[1] == "needs_you" and seen[2] == "needs_you"
+          and "app_not_started" in seen[3] and run.returncode == 1 and "the app didn't start" in out,
+          "a run whose app didn't start writes the rest of the walkthrough under the walkthrough's own lock, the card "
+          "waiting on the person meanwhile (%s)" % (seen if seen else out[-2000:],))
+    b.flow("test")
 
     # A test pass that starts while the card's stack setup is still running waits for it, within a bound.
     lock = os.path.join(b.work, "TEST-1", ".lock-stack-init")
@@ -3402,6 +3604,78 @@ def rounds_checks(e, task):
     e.flow("diff", "--json", "--since", "0" * 40, expect=1)
 
 
+def risk_keys_test():
+    print("== doc: each risk to decide keeps its key across rewrites, and its answer is recorded under that key")
+    e = Env("riskkeys")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 11)))
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "a").write("import orders\n")
+    e.commit("change")
+    task = e.work + "/review-feature"
+    risks = os.path.join(e.count, "risks.json")
+    table = lambda rows: "### Needs a decision\n\n| Risk | Level | What happens |\n|---|---|---|\n" + "".join(
+        "| %s | Needs attention | The import stops. |\n" % r for r, _ in rows)
+    block = lambda rows: {"part": "risk", "decide": [{"id": i, "risk": r, "level": "Needs attention",
+                                                     "what": "The import stops."} for r, i in rows]}
+    first = [("Stricter order-id check stops the import at start", "RK1"), ("Slow imports on large shops", "RK2")]
+    json.dump({"md": table(first), "block": block(first)}, open(risks, "w"))
+    e.flow("review", "--no-triage", "--no-test", env={"FAKE_RISKS": risks})
+    walk = json.load(open(task + "/walkthrough.json")) if os.path.exists(task + "/walkthrough.json") else {}
+    sec = next((s for s in walk.get("sections") or [] if s.get("id") == "risk"), {})
+    rows = (sec.get("data") or {}).get("decide") or []
+    since = {r["id"]: r.get("since") for r in rows}
+    check([r["id"] for r in rows] == ["RK1", "RK2"] and all(since.values()) and "```json" not in sec.get("md", "x")
+          and {"risk:RK1", "risk:RK2"} <= {i["key"] for i in walk.get("items") or []},
+          "the Risks part's block gives each risk to decide its key, stamped with when it was first asked, and lists "
+          "each as an item (%r)" % rows)
+    check("Its Risks part asked" not in open(e.count + "/doc-risk-prompt").read(),
+          "the first walkthrough's Risks writer is given no earlier risks")
+    # A later pass rewords and moves the first risk, drops the second, and adds a new one.
+    time.sleep(1.1)
+    later = [("New risk: refunds over the limit email the wrong team", "RK3"),
+             ("An order id the importer won't accept stops it at start", "RK1")]
+    json.dump({"md": table(later), "block": block(later)}, open(risks, "w"))
+    e.flow("doc", "--force", env={"FAKE_RISKS": risks})
+    prompt = open(e.count + "/doc-risk-prompt").read()
+    check('RK1 "Stricter order-id check stops the import at start"; RK2 "Slow imports on large shops"' in prompt
+          and "Keep the key of each risk" in prompt,
+          "a rewrite's Risks writer is given the risks the page asked before, each with its key, to keep")
+    walk = json.load(open(task + "/walkthrough.json"))
+    rows = next(s for s in walk["sections"] if s["id"] == "risk")["data"]["decide"]
+    now = {r["id"]: r.get("since") for r in rows}
+    check(now.get("RK1") == since["RK1"] and now.get("RK3") and now["RK3"] > since["RK1"],
+          "a risk that keeps its key keeps when it was first asked; a new one is stamped now (%r)" % now)
+    # The answer is recorded under the risk's key; a later answer under it replaces it, however it is worded.
+    body = lambda q, chosen, **kw: json.dumps(dict({"question": q, "options": ["Fix it first", "Accept it"],
+                                                    "chosen": chosen, "kind": "process"}, **kw))
+    # What --json prints, past any note on stderr.
+    last = lambda out: json.loads(([x for x in out.splitlines() if x.startswith("{")] or ["{}"])[-1])
+    one = last(e.flow("record", "--add-decision", "-", "--json", "--no-check", stdin=body(
+        "Risk: Stricter order-id check stops the import at start", "Accept it", subject="risk:RK1")))
+    two = last(e.flow("record", "--add-decision", "-", "--json", "--no-check", stdin=body(
+        "Risk: An order id the importer won't accept stops it at start", "Fix it first", subject="risk:RK1")))
+    dec = {d["id"]: d for d in json.loads(e.flow("status", "--json"))["record"]["decisions"]}
+    check(one.get("subject") == "risk:RK1" and dec[one["id"]]["subject"] == "risk:RK1"
+          and dec[one["id"]]["superseded_by"] == two.get("id") and dec[two["id"]]["status"] == "current"
+          and dec[two["id"]]["kind"] == "process",
+          "a risk's answer keeps the risk's key as its subject, and a later answer under it replaces it")
+    # The status's record says how each card stands against the answers (design.md "Answered once"): the app reads it.
+    choices = json.loads(e.flow("status", "--json"))["record"].get("choices") or {}
+    rk1 = (choices.get("cards") or {}).get("risk:RK1") or {}
+    check(rk1.get("by") == "key" and (rk1.get("carried") or {}).get("id") == two.get("id")
+          and choices["cards"].get("risk:RK3") == {} and choices.get("orphans") == [],
+          "the record carries each risk card's standing: the reworded one answered by its key, the new one open (%r)"
+          % choices)
+    out = e.flow("record", "--add-decision", "-", "--json", "--no-check", expect=1,
+                 stdin=body("Risk: anything", "Accept it", subject="plan:Q1"))
+    check("subject is a walkthrough risk's or point's key" in out,
+          "a subject that is not a risk's or a point's key is refused")
+
+
 def doc_test():
     print("== doc and discuss: the walkthrough page, and talking through your own points")
     e = Env("doc")
@@ -3995,6 +4269,406 @@ def plan_review_test():
           "--skip-plan-review approves without Fable and says so")
 
 
+def plan_answer_test():
+    print("== plan review findings: each answered on its row, the plan revised once all are, kept ones count")
+    e = Env("plan-answer")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-70")
+    task = os.path.join(e.work, "TEST-70")
+    plan_md = os.path.join(task, "plan.md")
+    for words in ("export orders as CSV for shop acme", "Q1: yes"):
+        subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=e.env, capture_output=True, text=True)
+    e.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise"})
+    d = json.loads(e.flow("status", "--json"))
+    review = d["plan"]["review"]
+    stop = next((x for x in d["needs_you"] if x["code"] == "plan_revise"), {})
+    check(review["verdict"] == "revise" and review["needed"] == ["PLAN-1"] and review["answers"] == {}
+          and not review["due"] and not review["answered"] and stop.get("needed") == ["PLAN-1"] and stop.get("due") is False,
+          "a review that asks for changes lists the serious finding still to answer, and its stop says so")
+
+    out = e.flow("plan-answer", "PLAN-1", "keep", expect=1)
+    check("needs a short reason" in out, "Keep the plan needs a reason, which the next round reads")
+    out = e.flow("plan-answer", "PLAN-9", "change", expect=1)
+    check("no open finding PLAN-9" in out, "a finding the review did not leave open is refused")
+    out = e.flow("revise-plan", expect=1)
+    check("1 of the plan review's findings still need an answer" in out, "the plan is not revised before every serious "
+          "finding has an answer")
+    before = open(plan_md).read()
+    ans = json.loads(e.flow("plan-answer", "PLAN-1", "change", "--text", "Reject an empty list", "--json"))
+    d = json.loads(e.flow("status", "--json"))
+    check(ans["due"] and ans["needed"] == [] and ans["answer"] == "change" and open(plan_md).read() == before
+          and d["plan"]["review"]["verdict"] == "revise" and d["plan"]["review"]["answers"]["PLAN-1"]["text"] == "Reject an empty list"
+          and d["plan"]["review"]["due"],
+          "an answer is recorded at once, beside the plan: the review still stands for the plan as it is, and the "
+          "revise is due")
+    ans = json.loads(e.flow("plan-answer", "PLAN-1", "undo", "--json"))
+    check(not ans["due"] and ans["needed"] == ["PLAN-1"] and json.loads(e.flow("status", "--json"))["plan"]["review"]["answers"] == {},
+          "undo takes the answer back")
+    e.flow("plan-answer", "PLAN-1", "change")
+    reviews = e.n("plan-review")
+    out = e.flow("revise-plan")
+    told = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")][-1]
+    check(told["resume"] and "Change the plan for these" in told["prompt"] and '"round": 1' in told["prompt"]
+          and "in one pass" in told["prompt"] and "PLAN-1" in told["prompt"],
+          "revise-plan has the plan's conversation revise the plan in one pass, for the findings answered Change")
+    data = json.loads(re.findall(r"```json\n(.*?)\n```", open(plan_md).read(), re.S)[-1])
+    check([(r["id"], r["round"], r["outcome"]) for r in data.get("plan_review_responses") or []] == [("PLAN-1", 1, "changed")],
+          "every answer is in the plan's Plan review responses, with its round (%r)" % data.get("plan_review_responses"))
+    d = json.loads(e.flow("status", "--json"))
+    check(e.n("plan-review") == reviews + 1 and d["plan"]["review"]["verdict"] == "approve" and d["plan"]["ready"]
+          and d["next"]["action"] == "approve" and not [x for x in d["needs_you"] if x["code"] == "plan_revise"],
+          "then the plan review checks the revised plan again, and it is ready to approve")
+    ev = events(e, "TEST-70")
+    check([x for x in ev if x["type"] == "command" and x.get("command") == "revise-plan" and x.get("status") == "exit"
+           and x.get("code") == 0] and [x for x in ev if x["type"] == "ready" and x.get("code") == "plan_ready"],
+          "revise-plan reports its start and end, and the plan ready")
+
+    print("== plan review findings: a finding kept with a reason counts as answered, for the next round and approving")
+    open(plan_md, "a").write("\nhand edit\n")
+    out = e.flow("approve", "--no-run", env={"FAKE_PLAN_REVIEW": "revise"}, expect=1)
+    d = json.loads(e.flow("status", "--json"))
+    check("Fable has not approved" in out and "flow plan-answer" in out and d["plan"]["review"]["needed"] == ["PLAN-1"],
+          "a finding answered Change that the next round keeps open needs an answer again")
+    r = subprocess.run([FLOW, "thread", "plan-review:PLAN-1", "--turn", "--message", "Is this real?"], cwd=e.repo,
+                       env=dict(e.env, FAKE_THREAD_REPLY="It holds.\n\nSay how: reject an empty list before the export"),
+                       capture_output=True, text=True)
+    opening = [json.loads(l) for l in open(e.count + "/thread-turn-prompts")][-1]["prompt"]
+    d = json.loads(e.flow("status", "--json"))
+    check(r.returncode == 0 and "Plan review thread" in opening and "Keep the plan" in opening
+          and "misses the empty list" in opening and "flow approve" not in opening
+          and d["plan"]["review"]["agreed"] == {"PLAN-1": "reject an empty list before the export"}
+          and d["threads"].get("plan-review:PLAN-1") == 1,
+          "Ask opens a thread about that one finding, and the way it settles is kept for Say how")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", browser_dir=os.path.join(TMP, "plan-answer-browser"),
+                      env=dict({k: v for k, v in e.env.items() if k.startswith(("FLOW_", "FAKE_"))}, PATH=e.env["PATH"],
+                               FAKE_PLAN_REVIEW="revise", FAKE_PLAN_ANSWER="yes"))
+    try:
+        api.route("POST", "/api/tasks/TEST-70/plan-review/answers", {}, {"id": "nope", "answer": "keep"})
+        refused = None
+    except flowapi.ApiError as x:
+        refused = x.code
+    check(refused == 400, "the API refuses an answer that is not one")
+    reviews = e.n("plan-review")
+    code, out = api.route("POST", "/api/tasks/TEST-70/plan-review/answers", {},
+                          {"id": "PLAN-1", "answer": "keep", "text": "An empty export is a valid file"})
+    check(code == 200 and out["due"] and out["revise"] == {"started": True},
+          "the last answer through the API starts the revise by itself (%r)" % out)
+    deadline = time.time() + 90
+    while time.time() < deadline and (os.path.exists(os.path.join(task, ".lock")) or (json.load(open(os.path.join(
+            task, "plan-review-answers.json"))).get("revise") or {}).get("round") != 3
+            or json.load(open(os.path.join(task, "plan-review-answers.json")))["revise"].get("status") == "running"):
+        time.sleep(0.2)
+    text = open(plan_md).read()
+    data = json.loads(re.findall(r"```json\n(.*?)\n```", text, re.S)[-1])
+    d = json.loads(e.flow("status", "--json"))
+    review = d["plan"]["review"]
+    check("- **PLAN-1:** kept: An empty export is a valid file" in text
+          and data["plan_review_responses"][-1] == {"id": "PLAN-1", "round": 3, "outcome": "kept",
+                                                   "text": "An empty export is a valid file"},
+          "the reason is in the plan's Plan review responses, which the next round reads")
+    check(e.n("plan-review") == reviews + 1 and review["verdict"] == "revise" and review["answered"]
+          and review["kept"] == ["PLAN-1"] and review["needed"] == [] and d["plan"]["ready"]
+          and d["next"]["action"] == "approve" and not [x for x in d["needs_you"] if x["code"] == "plan_revise"],
+          "the review still raising only what the person kept is answered: no stop, and the plan is ready to approve")
+    reviews = e.n("plan-review")
+    e.flow("approve", "--no-run", env={"FAKE_PLAN_REVIEW": "revise"})
+    check(e.state("TEST-70")["stages"]["approve"]["plan_review"] == "answered" and e.n("plan-review") == reviews,
+          "approving needs no --skip-plan-review: it records the review as answered")
+    out = e.flow("plan-answer", "PLAN-1", "change", expect=1)
+    check("the plan is approved" in out, "once approved, the plan review takes no more answers")
+    check(glob.glob(os.path.join(task, "logs", "app-revise-plan-*.log")), "the revise the API started logged its run")
+
+    print("== plan review findings: every one answered, the revise is on the open list and approving starts it")
+    e = Env("plan-answer-approve")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-71")
+    for words in ("export orders as CSV for shop acme", "Q1: yes"):
+        subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=e.env, capture_output=True, text=True)
+    e.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise"})
+    e.flow("plan-answer", "PLAN-1", "change", "--text", "Reject an empty list")
+    d = json.loads(e.flow("status", "--json"))
+    held = [i for i in d["open"]["items"] if "approve" in i["blocks"]]
+    check([(i["kind"], i["needs"], i["title"]) for i in held] == [
+        ("revise", False, "Flow revises the plan with your answers")] and d["open"]["counts"]["needs"] == 0,
+          "the revise due is on the open list: Flow's to do, holding approving, needing nobody (%r)" % held)
+    out = e.flow("approve", "--no-run", expect=1)
+    check("Every finding has your answer: Flow revises the plan with your answers" in out
+          and e.n("plan-revision") == 0, "approving with --no-run starts nothing and says in one line what waits (%s)"
+          % out.strip()[-200:])
+    reviews = e.n("plan-review")
+    out = e.flow("approve")
+    d = json.loads(e.flow("status", "--json"))
+    check("Flow revises the plan with them first" in out and "Plan approved" in out and e.n("plan-review") == reviews + 1
+          and d["plan"]["approved"] and not d["open"]["counts"]["blocks"]["approve"],
+          "approving starts the revise itself, the plan review checks it again, and the plan is approved (%s)"
+          % out.strip()[-200:])
+
+
+def plan_match_test():
+    print("== plan review findings: a repeat is one row, one an open question asks goes under it, an earlier round's "
+          "answer carries to the same finding reworded, and is offered once the plan text it rested on changed")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    f = lambda i, title, problem="", criteria=None, **kw: dict({"id": i, "severity": "medium", "status": "open",
+                                                                 "title": title, "problem": problem,
+                                                                 "consequence": "...", "suggestion": "...",
+                                                                 "criteria": criteria or []}, **kw)
+    # The registry alone: anchors by criteria, the plan text an answer rested on.
+    kept = {"id": "PLAN-1", "round": 1, "title": "The average of an empty list is unspecified",
+            "problem": "An empty order list has no average defined.", "criteria": ["A1"], "outcome": "kept",
+            "answer": "keep", "text": "A dash is shown"}
+    again = f("PLAN-4", "No average is defined for an empty list", "An empty order list has no defined average.",
+              ["A1"])
+    plan = {"A1": "The average of an empty list is 0."}
+    got = fc.plan_findings_standing([again], [kept], plan_at=lambda n: plan, plan_now=plan)["earlier"]
+    check(got.get("PLAN-4", {}).get("tier") == fc.CARRIED and got["PLAN-4"]["id"] == "PLAN-1",
+          "reworded under a new id at the same criterion, the plan text unchanged: carried (%s)" % got)
+    got = fc.plan_findings_standing([again], [kept], plan_at=lambda n: plan,
+                                    plan_now={"A1": "An empty list shows a dash."})["earlier"]
+    check(got.get("PLAN-4", {}).get("tier") == fc.EARLIER and got["PLAN-4"]["unchanged"] is False,
+          "the plan text it rested on changed: offered, not carried (%s)" % got)
+    check(fc.plan_findings_standing([dict(again, criteria=["A2"])], [kept], plan_at=lambda n: plan,
+                                    plan_now=plan)["earlier"] == {},
+          "a finding about another criterion is never the same one")
+    got = fc.plan_findings_standing([again], [kept], plan_at=lambda n: None, plan_now=plan)["earlier"]
+    check(got.get("PLAN-4", {}).get("unchanged") is None and got["PLAN-4"]["tier"] == fc.EARLIER,
+          "a round whose plan was not kept: not known to stand, so offered")
+
+    e = Env("plan-match")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-140")
+    task = os.path.join(e.work, "ABC-140")
+    plan_md = os.path.join(task, "plan.md")
+    for words in ("average the orders of shop acme", "Q1: yes"):
+        subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=e.env, capture_output=True, text=True)
+    first = [f("PLAN-1", "The average of an empty list is unspecified", "An empty order list has no average defined.",
+               ["A1"], severity="high"),
+             f("PLAN-2", "The average of an empty list is unspecified.", "Nothing says what an empty list averages to.",
+               ["A1"]),
+             f("PLAN-3", "Rounding of half values is unspecified", "A value of 2.5 may round either way.")]
+    e.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_FINDINGS": json.dumps(first)})
+    check(os.path.exists(os.path.join(task, "plan-review", "round-1.plan.md")),
+          "the plan each round read is kept beside its review")
+    d = json.loads(e.flow("status", "--json"))
+    stop = next((x for x in d["needs_you"] if x["code"] == "plan_revise"), {})
+    check(d["plan"]["review"]["folded"] == {"PLAN-2": "PLAN-1"} and stop.get("findings") == ["PLAN-1", "PLAN-3"]
+          and d["plan"]["review"]["needed"] == ["PLAN-1", "PLAN-3"],
+          "a repeat goes under the finding it repeats: neither a row, nor on the stop (%r)" % stop.get("findings"))
+
+    def edit_plan(change):
+        text = open(plan_md).read()
+        blocks = list(re.finditer(r"```json\n(.*?)\n```", text, re.S))
+        data = json.loads(blocks[-1].group(1))
+        change(data)
+        open(plan_md, "w").write(text[:blocks[-1].start()] + "```json\n%s\n```" % json.dumps(data)
+                                 + text[blocks[-1].end():])
+    # The plan gains an open question that asks what PLAN-3 asks.
+    edit_plan(lambda d: d["open_decisions"].append({"id": "Q2", "question": "How are half values rounded?",
+                                                    "kind": "behaviour", "answer": None}))
+    d = json.loads(e.flow("status", "--json"))
+    review = d["plan"]["review"]
+    check(review["folded"] == {"PLAN-2": "PLAN-1"} and review["asks"] == {"PLAN-3": "Q2"}
+          and review["needed"] == ["PLAN-1"],
+          "one an open question asks goes under the question: one asked (%r)"
+          % {k: review.get(k) for k in ("folded", "asks", "needed")})
+    out = e.flow("plan-answer", "PLAN-2", "keep", "--text", "x", expect=1)
+    check("no open finding PLAN-2" in out, "a repeat takes no answer of its own")
+    edit_plan(lambda d: [q.update(answer="half up") for q in d["open_decisions"] if q["id"] == "Q2"])
+    d = json.loads(e.flow("status", "--json"))
+    check(d["plan"]["review"]["asks"] == {} and d["plan"]["review"]["needed"] == ["PLAN-1", "PLAN-3"],
+          "once the question is answered, the finding is asked again on its own")
+    e.flow("plan-answer", "PLAN-1", "keep", "--text", "An empty list shows a dash")
+    e.flow("plan-answer", "PLAN-3", "change", "--text", "Round half up")
+    second = [f("PLAN-4", "No average is defined for an empty list", "An empty order list has no defined average.",
+                ["A1"], severity="high"),
+              f("PLAN-5", "Half values may round down", "2.5 may round down where it should round up.")]
+    e.flow("revise-plan", env={"FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_FINDINGS": json.dumps(second),
+                               "FAKE_PLAN_ANSWER": "yes"})
+    responses = json.loads(re.findall(r"```json\n(.*?)\n```", open(plan_md).read(), re.S)[-1])["plan_review_responses"]
+    check(sorted((r["id"], r["outcome"]) for r in responses if r.get("round") == 1)
+          == [("PLAN-1", "kept"), ("PLAN-2", "kept"), ("PLAN-3", "changed")],
+          "the repeat is recorded with its lead's answer (%r)" % responses)
+    d = json.loads(e.flow("status", "--json"))
+    review = d["plan"]["review"]
+    check(review["round"] == 2 and review["kept"] == ["PLAN-4"]
+          and review["kept_text"] == {"PLAN-4": "An empty list shows a dash"} and "PLAN-4" not in review["earlier"],
+          "reworded under a new id, the plan text it rested on unchanged: kept before, not asked (%r)"
+          % {k: review.get(k) for k in ("kept", "kept_text", "earlier", "needed")})
+    offered = review["earlier"].get("PLAN-5") or {}
+    # Alike but further apart (tier c): the plan review's confirm pass was given it with the earlier finding and said
+    # it is the same one, so the earlier answer carries as tier b does. That answer was a Change the review still
+    # raises, so it is asked again with that answer beside it (a Keep would have been "Kept before": day_journey_test).
+    check(review["needed"] == ["PLAN-5"] and offered.get("id") == "PLAN-3" and offered.get("answer") == "change"
+          and offered.get("text") == "Round half up" and offered.get("tier") == "carried"
+          and offered.get("by") == "confirmed" and review["changed"] == [],
+          "alike but further apart, the same finding by the confirm pass: the earlier Change carries, still asked with "
+          "it beside it (%r)" % review["earlier"])
+    # The plan text the Keep rested on changes: asked again, the earlier answer offered, said once for the section.
+    edit_plan(lambda d: d["acceptance_criteria"][0].update(text="An empty list averages to nothing at all."))
+    d = json.loads(e.flow("status", "--json"))
+    review = d["plan"]["review"]
+    back = review["earlier"].get("PLAN-4") or {}
+    check(review["kept"] == [] and review["needed"] == ["PLAN-4", "PLAN-5"] and back.get("why") == "changed"
+          and back.get("unchanged") is False and back.get("text") == "An empty list shows a dash"
+          and review["changed"] == [1],
+          "the plan text it rested on changed: asked again, the earlier Keep offered (%r)" % review)
+    e.flow("plan-answer", "PLAN-4", "keep", "--text", back.get("text") or "x")
+    d = json.loads(e.flow("status", "--json"))
+    check(d["plan"]["review"]["answers"]["PLAN-4"]["text"] == "An empty list shows a dash"
+          and d["plan"]["review"]["needed"] == ["PLAN-5"] and "PLAN-4" not in d["plan"]["review"]["earlier"],
+          "keeping it in one click records that answer for this round")
+    # What the confirm pass said of an offered earlier answer, by itself: the same carries, another is new, nothing
+    # said leaves it offered; the same with the plan text it rested on changed stays offered.
+    flow = flow_module("flow_plan_match_test")
+    t = stand_in_task("plan-match-same")
+    os.makedirs(str(t.p("plan-review")))
+    later = [f("PLAN-7", "Ties at half are not rounded up", "A value of 3.5 may round down."),
+             f("PLAN-8", "Half values are rounded the wrong way", "2.5 rounds to 2."),
+             f("PLAN-9", "The rounding of halves is left open", "Halves may go either way."),
+             f("PLAN-10", "Rounding of halves may differ", "A half may round either way.", ["A2"])]
+    kept_once = lambda i, n: {"id": "PLAN-%d" % n, "round": 1, "title": "Rounding of half values is unspecified",  # noqa: E731
+                              "problem": "A value of 2.5 may round either way.", "criteria": [], "outcome": "kept",
+                              "answer": "keep", "text": "Banker's rounding is fine", "tier": "earlier", "why": "reworded",
+                              "by": "match", "unchanged": True if i != "PLAN-10" else False}
+    before = {x["id"]: kept_once(x["id"], n) for n, x in enumerate(later, 1)}
+    json.dump({flow.plan_same_key(later[0], before["PLAN-7"]): {"same": True},
+               flow.plan_same_key(later[1], before["PLAN-8"]): {"same": False},
+               flow.plan_same_key(later[3], before["PLAN-10"]): {"same": True}},
+              open(str(flow.plan_same_path(t)), "w"))
+    judged = flow.plan_offers_judged(t, later, before)
+    check(judged["PLAN-7"]["tier"] == "carried" and "PLAN-8" not in judged and judged["PLAN-9"]["tier"] == "earlier"
+          and judged["PLAN-10"]["tier"] == "earlier",
+          "the confirm pass's word on an offered answer: the same carries, another is new, nothing said stays offered, "
+          "and the plan text it rested on changed stays offered (%r)" % {k: v["tier"] for k, v in judged.items()})
+
+
+def plan_sync_test():
+    print("== a plan review after the build: what the change already settled is brought into the plan, not asked")
+    e = Env("plan-sync")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-130")
+    task = os.path.join(e.work, "ABC-130")
+    plan_md = os.path.join(task, "plan.md")
+    for words in ("export orders as CSV for shop acme", "Q1: yes"):
+        subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=e.env, capture_output=True, text=True)
+    e.flow("plan", "--done")
+    e.flow("approve", "--no-run")
+    # Built and discussed, as the run and the discussion leave it: the build's stage, where it left the plan, the
+    # points decided in discussion, and a decision on the record about the plan's first criterion.
+    state = e.state("ABC-130")
+    state["stages"]["implement"] = {"status": "done", "inputs": {"plan": state["stages"]["approve"]["plan"]},
+                                    "updated": state["stages"]["approve"]["at"]}
+    json.dump(state, open(os.path.join(task, "state.json"), "w"))
+    open(os.path.join(task, "deviations.md"), "w").write("# Deviations\n\n- Dates in UTC.\n\n```json\n%s\n```\n" % json.dumps(
+        {"report": "deviations", "deviations": [{"summary": "Dates are written in UTC with their offset",
+                                                 "reason": "the import reads them that way"}], "blocked": False}))
+    open(os.path.join(task, "discuss-notes.md"), "w").write("# Discussion\n\n```json\n%s\n```\n" % json.dumps(
+        {"discuss": "notes", "points": [{"id": "D1", "decision": "drop", "note": "the header row stays as it is"},
+                                        {"id": "D2", "decision": "change", "status": "applied", "file": "orders.js",
+                                         "line": 1, "note": "an export stops at 50,000 rows and says so"}]}))
+    last = lambda out: json.loads(([x for x in out.splitlines() if x.startswith("{")] or ["{}"])[-1])
+    rec = last(e.flow("record", "--add-decision", "-", "--json", "--no-check", stdin=json.dumps(
+        {"question": "Is an empty list exported?", "chosen": "Yes, as a header row only", "about": ["A1"],
+         "kind": "behaviour"})))
+    check(rec.get("id"), "a decision on the record about the first criterion (%r)" % rec)
+
+    e.flow("plan", "--reopen", "--open-only")
+    changing = dict(e.env, FAKE_PLAN_CHANGE="Each row starts with the shop's name.")
+    subprocess.run([FLOW, "plan", "--turn", "--message", "add the shop's name to each row"], cwd=e.repo, env=changing,
+                   capture_output=True, text=True)
+    told = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")][-1]["prompt"]
+    check("Where this change is: approved, built, discussed" in told and "DEV-1: Dates are written in UTC" in told
+          and "D2 (change, applied): an export stops at 50,000 rows" in told and rec.get("id", "?") in told,
+          "the plan's conversation hears the change's stage, deviations, discussion and record before it plans")
+    subprocess.run([FLOW, "plan", "--turn", "--message", "and keep the date column"], cwd=e.repo, env=changing,
+                   capture_output=True, text=True)
+    again = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")][-1]["prompt"]
+    check("Where this change is" not in again, "and hears it once, until it changes")
+
+    finding = lambda i, sev, title, **kw: dict({"id": i, "severity": sev, "status": "open", "title": title,
+                                                "problem": "...", "consequence": "...", "suggestion": "..."}, **kw)
+    findings = [
+        finding("PLAN-1", "high", "Removed members are exported"),
+        finding("PLAN-2", "medium", "No limit on rows", answered_by={"source": "discussion", "ref": "D2"}),
+        finding("PLAN-3", "medium", "Dates have no zone", answered_by={"source": "deviation", "ref": "DEV-1",
+                                                                       "quote": "dates in UTC"}),
+        finding("PLAN-4", "medium", "Cites a point nobody made", answered_by={"source": "discussion", "ref": "D9"}),
+        finding("PLAN-5", "medium", "The empty export is unspecified", criteria=["A1"]),
+        finding("PLAN-6", "medium", "A new question nobody decided", criteria=["A1"], needs_you=True),
+        finding("PLAN-7", "medium", "Already in the code", answered_by={"source": "built", "ref": "orders.js:1"}),
+        finding("PLAN-8", "medium", "Cites a file that is not there", answered_by={"source": "built", "ref": "../etc/x"}),
+        # After the build a change in behaviour is a decision: what one settled is never asked, even while the code
+        # lags behind it, whether the finding cites it in its words or the reviewer both cites it and asks.
+        finding("PLAN-9", "medium", "The plan still exports nothing for an empty list",
+                problem="The plan was not updated after %s; the code still lags." % rec.get("id", "?")),
+        finding("PLAN-10", "high", "The code does not follow the decision yet", needs_you=True,
+                answered_by={"source": "record", "ref": rec.get("id", "?")}),
+    ]
+    turns = e.n("plan-revision")
+    e.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_FINDINGS": json.dumps(findings)})
+    prompt = open(e.count + "/plan-review-prompt").read()
+    check("on a plan changed after the change was approved and built" in prompt and "DEV-1: Dates are written" in prompt
+          and "D2 (change, applied)" in prompt and rec.get("id", "?") in prompt,
+          "the plan review is given the change's stage, deviations, discussion and record")
+    reviews = e.n("plan-review")
+    d = json.loads(e.flow("status", "--json"))
+    review = d["plan"]["review"]
+    synced = {s["id"]: s for s in review.get("synced") or []}
+    settled_ids = ["PLAN-10", "PLAN-2", "PLAN-3", "PLAN-5", "PLAN-7", "PLAN-9"]
+    check(sorted(synced) == settled_ids
+          and [synced[i]["source"] for i in ("PLAN-2", "PLAN-3", "PLAN-5", "PLAN-7")] == ["discussion", "deviation", "record", "built"]
+          and synced["PLAN-5"]["ref"] == rec.get("id") and synced["PLAN-5"]["by"] == "criteria"
+          and [synced["PLAN-9"][k] for k in ("source", "ref", "by")] == ["record", rec.get("id"), "cited"]
+          and [synced["PLAN-10"][k] for k in ("source", "ref", "by")] == ["record", rec.get("id"), "review"]
+          and all(s["applied"] for s in synced.values()),
+          "findings the change settled are listed with their source, a cited source checked to be there (%r)" % synced)
+    check(review["needed"] == ["PLAN-1", "PLAN-4", "PLAN-6", "PLAN-8"] and review["verdict"] == "revise"
+          and review["current"] and review["live"],
+          "only what needs a new decision is asked; the review stands on the plan brought in line (%r)" % review["needed"])
+    stop = next((x for x in d["needs_you"] if x["code"] == "plan_revise"), {})
+    check(stop.get("findings") == ["PLAN-1", "PLAN-4", "PLAN-6", "PLAN-8"], "the stop lists only the findings asked")
+    text = open(plan_md).read()
+    data = json.loads(re.findall(r"```json\n(.*?)\n```", text, re.S)[-1])
+    said = {r["id"]: r for r in data.get("plan_review_responses") or [] if r.get("outcome") == "synced"}
+    sync_turn = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")][-1]["prompt"]
+    check(sorted(said) == settled_ids
+          and said["PLAN-9"]["text"].startswith("As decided on the change's record (%s)" % rec.get("id"))
+          and said["PLAN-2"]["text"].startswith("As you decided in discussion (D2)")
+          and said["PLAN-3"]["text"].startswith("As built, recorded when it was built (DEV-1): dates in UTC")
+          and "Bring plan.md in line" in sync_turn and e.n("plan-revision") > turns,
+          "Flow brings the plan in line with them in one pass, each response citing its source in plain words")
+    check(e.n("plan-review") == reviews, "a status read starts nothing")
+    check("PLAN-2" not in [x for x in d["plan"]["review"]["answers"]], "nothing was answered for the person")
+    out = e.flow("plan-answer", "PLAN-2", "keep", "--text", "x", expect=1)
+    check("no open finding PLAN-2" in out, "a finding already settled takes no answer")
+
+    print("== a plan review after the build: with only what the change settled left, the plan is approved")
+    open(plan_md, "a").write("\nThe shop's name is the first column.\n")
+    only = [dict(f, status="resolved") if f["id"] in ("PLAN-1", "PLAN-4", "PLAN-6", "PLAN-8") else f for f in findings]
+    out = e.flow("approve", "--no-run", env={"FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_FINDINGS": json.dumps(only)})
+    st = e.state("ABC-130")
+    check(st["stages"]["plan-review"]["verdict"] == "approve" and st["stages"]["approve"].get("plan_review") == "approve"
+          and not (st.get("replan") or {}).get("open") and "Fable has not approved" not in out,
+          "a review that asks only for syncs does not ask for changes: the new plan is approved (%s)" % out[-300:])
+    d = json.loads(e.flow("status", "--json"))
+    check(d["plan"]["approved"] and not [x for x in d["needs_you"] if x["code"] == "plan_revise"],
+          "and nothing about the plan review waits on the person")
+
+
 def approve_once_test():
     print("== approve: shows its steps, runs once per card, and a SIGTERM stops it cleanly")
     e = Env("approve-once")
@@ -4157,6 +4831,7 @@ def merge_check_test():
         busy = x.code
     os.unlink(os.path.join(task, ".lock-merge-check"))
     check(busy == 409, "Check the merge is refused while a merge check runs")
+    confirms = e.n("confirm-findings")
     code, started = api.route("POST", "/api/tasks/TEST-9/actions/merge-check", {}, {"args": ["--force"]})
     for _ in range(300):
         if not api.lock_holders(flowapi.Path(task)) and "Reports:" in open(started["log"]).read():
@@ -4166,9 +4841,11 @@ def merge_check_test():
     snap = json.loads(e.flow("status", "--json"))
     check(code == 202 and started["started"] == "merge-check"
           and not [x for x in snap["needs_you"] if x["code"] == "merges_unchecked"]
-          and any(f["key"].startswith("merge:MRG-1@") and f["review"] == "review-merge@" + merge[:12]
+          and any(re.match(r"^merge:MRG@[0-9a-f]{6}$", f["key"]) and f["review"] == "review-merge"
+                  and f["verified"] == "confirmed" and f["confirmation_verdict"] == "valid"
                   for f in snap["findings"]["open"]),
-          "POST .../actions/merge-check checks the merge: the stop goes, and its findings are open with merge: keys")
+          "POST .../actions/merge-check checks the merge: the stop goes, and its findings are open with merge: keys "
+          "that name no merge, confirmed against the code (%r)" % snap["findings"]["open"])
     prompt = open(e.count + "/review-merge-last-prompt").read()
     folder = os.path.join(e.work, "TEST-9", "merge-check", merge[:12])
     scope = open(folder + "/scope.md").read() if os.path.exists(folder + "/scope.md") else ""
@@ -4180,11 +4857,17 @@ def merge_check_test():
           "the scope has the hand-resolved hunk, the branch change the merge altered, and what came in")
     check("MRG-1" in out and "flow discuss" in out and os.path.exists(folder + "/report.md"),
           "the findings are printed and sent to discuss")
-    key = [l for l in e.flow("finish", expect=1).splitlines() if "MRG-1" in l]
-    check(bool(key) and "merge:MRG-1@" in key[0], "flow finish waits for a decision on a high-severity merge finding")
-    check("Every merge from the base branch is checked" in e.flow("merge-check") and e.n("review-merge") == 1,
-          "a checked merge is not checked again")
-    k = re.search(r"merge:MRG-1@\w+", key[0]).group(0)
+    check(e.n("confirm-findings") == confirms + 1 and "\"Merge check findings\"" in open(e.count + "/confirm-findings-last-prompt").read()
+          and len(glob.glob(folder + "/confirmation-*.md")) == 1 and os.path.exists(folder + "/marks.json"),
+          "the merge-check command checks what it found against the code, in one pass, kept beside the report")
+    key = [l for l in e.flow("finish", expect=1).splitlines() if "merge:MRG@" in l]
+    check(bool(key), "flow finish waits for a decision on a high-severity merge finding confirmed against the code")
+    for _ in range(3):
+        e.flow("status", "--json")
+    check("Every merge from the base branch is checked" in e.flow("merge-check") and e.n("review-merge") == 1
+          and e.n("confirm-findings") == confirms + 1, "a checked merge is not checked again, nor its findings confirmed again, "
+          "and a status read starts no confirmation")
+    k = re.search(r"merge:MRG@\w+", key[0]).group(0)
     task = os.path.join(e.work, "TEST-9")
     open(task + "/discuss-notes.md", "w").write("# Discuss\n\n```json\n%s\n```\n" % json.dumps({"discuss": "notes", "points": [
         {"id": "D1", "decision": "drop", "finding": k, "file": "docs.md", "line": 1, "note": "fine"}]}))
@@ -4217,6 +4900,263 @@ def merge_check_test():
           "a clean merge from the base branch starts the check by itself through the post-merge hook")
     check("done  (2 merges from the base branch, 1 finding; hook on)" in e.flow("status"),
           "status sums up every checked merge and says the hook is on")
+
+
+def merge_verified_test():
+    print("== merge check findings: checked against the code by the command, keyed without the merge, held only once confirmed")
+    e = Env("mergeverified")
+    e.env["FAKE_AUTOFIX"] = "none"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\nb\nc\n")
+    open(e.repo + "/docs.md", "w").write("rule one\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-12")
+    e.flow("plan", "ABC-12", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve")
+    e.flow("run")
+    e.git("add", "-A")
+    e.commit("the change")
+    task = os.path.join(e.work, "ABC-12")
+
+    def merge_main(path, text):
+        e.git("checkout", "-q", "main")
+        open(os.path.join(e.repo, path), "w").write(text)
+        e.git("add", path)
+        e.commit("main moves on")
+        e.git("checkout", "-q", "ABC-12")
+        e.git("merge", "-q", "--no-edit", "main")
+        return e.git("rev-parse", "HEAD")
+
+    def merged_open():
+        snap = json.loads(e.flow("status", "--json"))
+        return [f for f in snap["findings"]["open"] if f["key"].startswith("merge:")], snap
+
+    first = merge_main("docs.md", "rule two\n")
+    confirms = e.n("confirm-findings")
+    e.flow("merge-check", env={"FAKE_CONFIRM_FAIL": "1"})
+    found, snap = merged_open()
+    check(len(found) == 1 and found[0]["verified"] == "unchecked" and "confirmation_verdict" not in found[0]
+          and found[0]["key"] not in snap["findings"]["blocking"]
+          and not any(found[0]["key"] in (x.get("keys") or []) for x in snap["needs_you"]),
+          "a merge finding the confirmation could not check is shown as not checked, and holds nothing up (%r)" % found)
+    check(e.n("confirm-findings") == confirms + 1, "the merge-check command ran the confirmation")
+    left = [l for l in e.flow("finish", "--skip-merge-check", expect=None).splitlines() if "merge:MRG@" in l]
+    check(not left, "flow finish does not wait for a high merge finding nothing checked against the code")
+    for _ in range(2):
+        e.flow("status", "--json")
+    check(e.n("confirm-findings") == confirms + 1, "a status read starts no confirmation")
+    e.flow("merge-check")
+    found, snap = merged_open()
+    key = found[0]["key"] if found else None
+    check(len(found) == 1 and found[0]["verified"] == "confirmed" and key in snap["findings"]["blocking"]
+          and e.n("confirm-findings") == confirms + 2,
+          "the next merge-check confirms what was left unchecked, and a confirmed high one holds the PR (%r)" % found)
+    e.flow("merge-check")
+    check(e.n("confirm-findings") == confirms + 2, "a confirmed merge check is never confirmed again")
+
+    second = merge_main("main2.txt", "more\n")
+    e.flow("merge-check")
+    found, _ = merged_open()
+    checks = e.state("ABC-12")["merge_checks"]
+    check(len(found) == 1 and found[0]["key"] == key and found[0]["review"] == "review-merge"
+          and checks[first]["findings"] == checks[second]["findings"] == 1,
+          "the same finding raised by two merges is one, under one key that names no merge (%r)" % found)
+
+    third = merge_main("main3.txt", "more\n")
+    e.flow("merge-check", env={"FAKE_CONFIRM_VERDICTS": json.dumps({"MRG-1-%s" % third[:7]: "not valid"})})
+    found, _ = merged_open()
+    check(not found, "the newest merge's check disproving it takes it off the list (%r)" % found)
+
+    merge_main("main4.txt", "more\n")
+    e.flow("merge-check")
+    found, _ = merged_open()
+    check(len(found) == 1 and found[0]["key"] == key, "raised and confirmed again, it is back under its key")
+    open(e.repo + "/docs.md", "w").write("rule three\n")
+    found, _ = merged_open()
+    check(not found, "a merge finding whose code is gone is dropped")
+    open(e.repo + "/docs.md", "w").write("rule two\n")
+    found, _ = merged_open()
+    check(len(found) == 1, "and back while its code stands")
+
+    open(task + "/discuss-notes.md", "w").write("# Discuss\n\n```json\n%s\n```\n" % json.dumps({"discuss": "notes", "points": [
+        {"id": "D1", "decision": "drop", "finding": key, "file": "docs.md", "line": 1, "note": "the docs are fine"}]}))
+    merge_main("main5.txt", "more\n")
+    e.flow("merge-check")
+    found, _ = merged_open()
+    check(not found and len(e.state("ABC-12")["merge_checks"]) == 5,
+          "a decision on a merge finding stands for the next merge's same finding")
+
+    print("== merge check findings: a decision on one made before the keys lost the merge still carries")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry
+    check(flowcarry.plain_key("merge:MRG@1a2b3c") and flowcarry.plain_key("merge:MRG-1@1a2b3c")
+          and flowcarry.plain_key("BUG-1@1a2b3c") and not flowcarry.plain_key("review:BUG-1@1a2b3c")
+          and flowcarry.prefix("merge:MRG@1a2b3c") == "MRG" and flowcarry.prefix("merge:MRG") == "MRG"
+          and flowcarry.prefix("MRG-2") == "MRG",
+          "flowcarry knows a merge check's key, old and new, as a finding's")
+    lines = ["# Rules", "rule two", "", "more"]
+    earlier = {"key": "merge:MRG-1@aaaaaa", "mark": flowcarry.mark(
+        {"review": "review-merge@0123456789ab", "id": "MRG-1", "file": "docs.md", "line": 2,
+         "title": "the docs still describe the old rule the base branch replaced"}, lines)}
+    now = {"key": "merge:MRG@bbbbbb", "review": "review-merge", "id": "MRG-3", "file": "docs.md", "line": 2,
+           "title": "the docs still describe the old rule the base branch replaced"}
+    m = flowcarry.match_findings([now], [earlier], lambda name: lines)
+    check(m.get("merge:MRG@bbbbbb", {}).get("tier") == "carried",
+          "a decision kept under an earlier merge's key carries to the same finding from a later merge (%r)" % m)
+
+
+def verified_items_test():
+    print("== verified: a failing test is observed, its explanation marked, and only what is known holds the PR")
+    import importlib.machinery
+    import importlib.util
+    from pathlib import Path
+    loader = importlib.machinery.SourceFileLoader("flow_verified_test", FLOW)
+    spec = importlib.util.spec_from_loader("flow_verified_test", loader)
+    flow = importlib.util.module_from_spec(spec)
+    loader.exec_module(flow)
+    folder = os.path.join(TMP, "verified-items")
+    os.makedirs(folder)
+
+    class T:
+        dir = Path(folder)
+        kind = "build"
+        state = {"stages": {"test": {"scenario_diffs": {"T2": "d1"}}}}
+
+        def p(self, name):
+            return self.dir / name
+    t = T()
+    sc = {"id": "T2", "name": "cancel an order", "via": "ui", "did": "Cancel on order 42", "result": "fail",
+          "expected": "the order shows as cancelled", "actual": "it still said active", "file": "src/orders.js", "line": 4}
+    open(os.path.join(folder, "test-report.md"), "w").write("# Tests\n\n```json\n%s\n```\n" % json.dumps(
+        {"report": "test-report", "scenarios": [dict(sc, id="T1", result="pass"), sc]}))
+    raw = flow.scenario_findings(t)[0]
+    shown = flow.compact_finding(raw)
+    check(raw["confirmation_verdict"] == "observed" and shown["verified"] == "observed" and "explained" not in shown
+          and flow.holds_pr(raw), "a failing test is observed, not `valid`, and it still holds the PR (%r)" % shown)
+    fe = flow.explain_lib()
+    fe.keep_explanations(folder, {fe.scenario_key(sc, "d1"): {
+        "title": "Cancelled orders still show as active", "failure_scenario": "A customer cancels and still sees it.",
+        "cause": "The list is never refreshed.", "fix": "Refetch the list.", "file": "src/list.js", "line": 9}},
+        {fe.scenario_key(sc, "d1")})
+    raw = flow.scenario_findings(t)[0]
+    shown = flow.compact_finding(raw)
+    check(shown["title"] == "Cancelled orders still show as active" and shown["verified"] == "observed"
+          and shown["explained"] is True and shown["confirmation_verdict"] == "observed" and flow.holds_pr(raw),
+          "explained, the failure stays observed and the explanation is marked as the model's, not checked (%r)" % shown)
+    cases = [({"confirmation_verdict": "valid"}, "confirmed", True),
+             ({"confirmation_verdict": "unsure"}, "unchecked", False),
+             ({"confirmation_verdict": "unconfirmed"}, "unchecked", False),
+             ({}, "unchecked", False),
+             ({"review": "test", "scenario": "T4"}, "observed", True),
+             ({"confirmation_verdict": "valid", "verified": "unchecked"}, "unchecked", False)]
+    check(all(flow.verified_of(f) == v and flow.holds_pr(f) == held for f, v, held in cases),
+          "verified is set by the engine from the verdict, and only confirmed or observed holds the PR")
+    check(flow.compact_finding({"key": "merge:MRG@1a2b3c", "id": "MRG-1", "severity": "high", "title": "x"})["verified"]
+          == "unchecked", "a merge finding no confirmation covers says so on the status")
+
+    print("== verified: seams go through their cross-repository finding's verdict and decision")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowmulti
+    seams = [{"sides": ["api/a.js:1", "web:b.js:2"], "what": "the order id", "ok": True, "finding": None, "title": None},
+             {"sides": ["api/a.js:3", "web:b.js:4"], "what": "the status names", "ok": False, "finding": "XR-1", "title": "t"},
+             {"sides": ["api/a.js:5", "web:b.js:6"], "what": "the page size", "ok": False, "finding": "XR-2", "title": "t"},
+             {"sides": ["api/a.js:7", "web:b.js:8"], "what": "the error codes", "ok": False, "finding": "XR-3", "title": "t"},
+             {"sides": ["api/a.js:9", "web:b.js:9"], "what": "the dates", "ok": False, "finding": "XR-4", "title": "t"}]
+    standing = {"checked": True, "findings": {"XR-1": {"verified": "confirmed"},
+                                              "XR-2": {"verified": "confirmed", "decided": "drop"},
+                                              "XR-4": {"verified": "unchecked"}}}
+    got = {s["what"]: s for s in flowmulti.checked_seams(seams, standing)}
+    check(set(got) == {"the order id", "the status names", "the page size", "the dates"}
+          and got["the status names"]["verified"] == "confirmed" and got["the page size"].get("decided") == "drop"
+          and got["the dates"]["verified"] == "unchecked" and got["the order id"]["verified"] == "unchecked",
+          "a disagreement the check disproved goes, a decided one says so, and the rest say how they are known (%r)" % got)
+    got = flowmulti.checked_seams(seams, dict(standing, checked=False))
+    check(len(got) == 5 and [s for s in got if s["what"] == "the error codes"][0]["verified"] == "unchecked",
+          "before the check covers the review, a disagreement with no finding yet stays, as not checked")
+    check(all(s["verified"] == "unchecked" for s in flowmulti.checked_seams(seams, None)),
+          "with nothing known, every seam is the review's own word")
+
+
+def plan_confirm_test():
+    print("== plan review findings: their claims about the code are checked in the review's run, and only real ones ask")
+    e = Env("plan-confirm")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("export function list() {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-123")
+    task = os.path.join(e.work, "ABC-123")
+    plan_md = os.path.join(task, "plan.md")
+    finding = lambda i, sev, **kw: dict({"id": i, "severity": sev, "status": "open", "title": "finding %s" % i,  # noqa: E731
+                                         "problem": "orders.js:1 is read by the export", "consequence": "...",
+                                         "suggestion": "..."}, **kw)
+    findings = [finding("PLAN-1", "high"), finding("PLAN-2", "medium", about="plan"), finding("PLAN-3", "high"),
+                finding("PLAN-4", "medium"), finding("PLAN-5", "low")]
+    env = {"FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_FINDINGS": json.dumps(findings),
+           "FAKE_CONFIRM_VERDICTS": json.dumps({"PLAN-3": "not valid", "PLAN-4": "unsure"})}
+    for words in ("export orders as CSV for shop acme", "Q1: yes"):
+        subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=e.env, capture_output=True, text=True)
+    confirms = e.n("confirm-findings")
+    out = e.flow("plan", "--done", env=env)
+    prompt = open(e.count + "/confirm-findings-last-prompt").read()
+    # The candidates file is gone once the pass ends: the checks it kept say what was asked.
+    kept = glob.glob(os.path.join(task, "plan-review", "confirmation-*.md"))
+    asked = [c["id"] for c in json.loads(re.findall(r"```json\n(.*?)\n```", open(kept[0]).read(), re.S)[-1])["checks"]] \
+        if kept else []
+    check(e.n("confirm-findings") == confirms + 1 and "\"Plan review findings\" applies" in prompt
+          and sorted(asked) == ["PLAN-1", "PLAN-3", "PLAN-4"],
+          "the plan review's run checks its serious claims about the code in one pass, not the ones about the plan's "
+          "own text or the low ones (%r)" % asked)
+    check("PLAN-3: dropped" in out and "[not confirmed in the code]" in out, "the review's output says what was dropped")
+    for _ in range(2):
+        d = json.loads(e.flow("status", "--json"))
+    review = d["plan"]["review"]
+    shown = {f["id"]: f for f in review["findings"]}
+    check(e.n("confirm-findings") == confirms + 1, "a status read starts no check")
+    check(review["verdict"] == "revise" and "PLAN-3" not in shown and review["needed"] == ["PLAN-1", "PLAN-2"]
+          and shown["PLAN-1"]["verified"] == "confirmed" and shown["PLAN-2"]["verified"] == "plan"
+          and shown["PLAN-4"]["verified"] == "unchecked" and shown["PLAN-4"]["confirmation_verdict"] == "unsure"
+          and shown["PLAN-4"]["counts"] is False and shown["PLAN-5"]["verified"] == "unchecked",
+          "one the code rules out is gone, one left unsure asks nothing, and only confirmed ones and ones about the "
+          "plan's text are asked (%r)" % review)
+
+    print("== plan review findings: a check that fails leaves them not checked: to look at, asking nothing")
+    open(plan_md, "a").write("\nhand edit\n")
+    out = e.flow("approve", "--no-run", env=dict(env, FAKE_CONFIRM_FAIL="1"), expect=1)
+    d = json.loads(e.flow("status", "--json"))
+    review = d["plan"]["review"]
+    shown = {f["id"]: f for f in review["findings"]}
+    revise = [x for x in d["needs_you"] if x["code"] == "plan_revise"]
+    check("Fable has not approved" in out and review["needed"] == ["PLAN-2"]
+          and all(shown[i]["verified"] == "unchecked" and "counts" not in shown[i] for i in ("PLAN-1", "PLAN-3", "PLAN-4"))
+          and revise and [i.get("key") for i in revise[0].get("items") or []] == ["PLAN-2"],
+          "with no check, the serious code claims are shown marked not checked and ask nothing; only the one about "
+          "the plan's own text is asked, by the stop too (%r)" % [review["needed"], revise])
+
+    print("== plan review findings: a plan whose serious claims the code rules out is approved")
+    open(plan_md, "a").write("\nanother edit\n")
+    e.flow("approve", "--no-run", env=dict(env, FAKE_PLAN_FINDINGS=json.dumps([finding("PLAN-3", "high")])))
+    check(e.state("ABC-123")["stages"]["approve"]["plan_review"] == "approve",
+          "a review whose only serious finding the code rules out approves the plan")
+
+    print("== plan review findings: a plan whose only serious claim nothing checked is approved")
+    e2 = Env("plan-confirm-unchecked")
+    e2.git("init", "-q", "-b", "main")
+    open(e2.repo + "/orders.js", "w").write("export function list() {}\n")
+    e2.git("add", ".")
+    e2.commit("init")
+    e2.git("checkout", "-qb", "ABC-124")
+    for words in ("export orders as CSV for shop acme", "Q1: yes"):
+        subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e2.repo, env=e2.env, capture_output=True, text=True)
+    unchecked = dict(env, FAKE_CONFIRM_FAIL="1", FAKE_PLAN_FINDINGS=json.dumps([finding("PLAN-1", "high")]))
+    e2.flow("plan", "--done", env=unchecked)
+    d = json.loads(e2.flow("status", "--json"))
+    check(d["plan"]["review"]["needed"] == [] and not [x for x in d["needs_you"] if x["code"] == "plan_revise"],
+          "a serious finding nothing checked is not needed, and no stop asks for it (%r)" % d["plan"]["review"])
+    e2.flow("approve", "--no-run", env=unchecked)
+    check(e2.state("ABC-124")["stages"]["approve"]["plan_review"] == "approve",
+          "and it does not hold up approving the plan")
 
 
 def events(e, task):
@@ -4340,9 +5280,10 @@ def signin_test():
         return next(i for i in items if i["id"] == "signin.%s" % tool)
 
     c = doctor_item("claude")
-    check(c["level"] == "ok" and c["signin"] == {"state": "ends_soon", "from": "2026-12-14", "ends": "2026-12-17",
+    day = lambda n: time.strftime("%Y-%m-%d", time.gmtime(time.time() + n * 86400))  # fake_agent's claude-warn days
+    check(c["level"] == "ok" and c["signin"] == {"state": "ends_soon", "from": day(1), "ends": day(4),
                                                     "source": "run"}
-          and "ends between 2026-12-14 and 2026-12-17" in c["message"] and "claude setup-token" in c["message"],
+          and "ends between %s and %s" % (day(1), day(4)) in c["message"] and "claude setup-token" in c["message"],
           "Claude's warning in a run's output reaches doctor: still signed in, with the days its sign-in ends between")
     soon = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 2 * 86400))
     c = doctor_item("claude", env={"FAKE_LOGIN_EXPIRES": soon})
@@ -4368,6 +5309,24 @@ def signin_test():
     exits = [json.loads(l) for l in open(os.path.join(e.work, "TEST-70", "events.jsonl"))]
     exits = [x for x in exits if x["type"] == "command" and x.get("status") == "exit" and x.get("command") == "run"]
     check(exits[-1].get("signin_expired") == "claude", "the run's exit event says the Claude sign-in was refused")
+    # The same ended sign-in stopped another card: the stop shows once, on the card it stopped first.
+    peer = os.path.join(e.work, "SHOP-71")
+    os.makedirs(peer)
+    peer_state = {"title": "Export orders", "signin_stop": {"command": "run", "tool": "claude", "at": "2000-01-01T00:00:00",
+                                                             "line": "Login expired"}}
+    json.dump(peer_state, open(os.path.join(peer, "state.json"), "w"))
+    st = status_json(e)["next"]["stopped"]
+    check(st["why"] == "signin_expired" and st.get("first") == {"name": "SHOP-71", "title": "Export orders"}
+          and not st.get("others"), "a card the sign-in stopped after another names that one, which carries the stop")
+    peer_state["signin_stop"]["at"] = "2999-01-01T00:00:00"
+    json.dump(peer_state, open(os.path.join(peer, "state.json"), "w"))
+    st = status_json(e)["next"]["stopped"]
+    check(not st.get("first") and st.get("others") == 1, "the card it stopped first carries the stop, saying 1 more stopped on it")
+    peer_state["signin_stop"]["tool"] = "codex"
+    json.dump(peer_state, open(os.path.join(peer, "state.json"), "w"))
+    st = status_json(e)["next"]["stopped"]
+    check(not st.get("first") and not st.get("others"), "another tool's sign-in is another stop")
+    shutil.rmtree(peer)
     c = doctor_item("claude", env={"FAKE_LOGIN_EXPIRES": far})
     check(c["level"] == "fail" and c["signin"]["state"] == "expired" and c["signin"]["source"] == "run",
           "doctor says the sign-in has ended, from the refused run, while the CLI still says signed in")
@@ -4413,7 +5372,7 @@ def status_json_test():
           "an open decisions stop lists each question as an item")
     check(d["phase"] == "planning" and [x["code"] for x in d["needs_you"]] == ["open_decisions"]
           and q == {"id": "Q1", "question": "Round?", "recommended": "round half up",
-                    "options": ["round half up", "truncate"], "answer": None}
+                    "options": ["round half up", "truncate"], "answer": None, "about": []}
           and not d["plan"]["ready"], "an open decision is a stop, with the question, the recommended answer and the "
                                       "answers to choose between")
     check(d["next"]["action"] == "plan", "while a decision is open, the next step is the plan, not approve")
@@ -4699,6 +5658,9 @@ def api_test():
             summary = (api_call(base, token, "/api/tasks/TEST-50")[1].get("record") or {}).get("summary") or {}
             check(card.get("record_needs") == (summary.get("open") or 0) + (summary.get("conflicts") or 0),
                   "the task list counts the record's open and conflicting decisions, for the tile's Needs you")
+            check(card.get("reached") == {"stage": "planning"},
+                  "the task list gives each card the furthest stage it reached, for its board column (%r)"
+                  % card.get("reached"))
             os.makedirs(os.path.join(e.work, "BROKEN-1"))
             open(os.path.join(e.work, "BROKEN-1", "state.json"), "w").write('["not a task"]')
             code, data = api_call(base, token, "/api/tasks")
@@ -5687,10 +6649,14 @@ def plan_turn_test():
     check(e.n("plan-review") == 1 and flow_events(lines, "review_done")[0]["verdict"] == "revise"
           and done[-1]["outcome"] == "revise", "Done sends the settled plan to Fable, who asks for changes")
     prompts = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")]
-    check("plan-review.md" in prompts[-1]["prompt"] and prompts[-1]["resume"] and any(x.get("type") == "assistant" for x in lines),
-          "on revise the same conversation picks up Fable's findings right away")
+    check("plan-review.md" not in prompts[-1]["prompt"] and not any(x.get("type") == "assistant" for x in lines)
+          and "Decisions tab" in done[-1]["message"],
+          "on revise no turn walks the findings in the chat: each is answered on its row, which the message points to")
     check(any(x["type"] == "needs_you" and x["code"] == "plan_revise" for x in events(e, "TEST-60")),
           "Fable's revise is a needs_you event")
+    # The plan changes in the chat (the person asked for it there): the stand-in records an answer as it goes.
+    subprocess.run([FLOW, "plan", "--turn", "--message", "Change the plan for it"], cwd=e.repo, env=e.env,
+                   capture_output=True, text=True)
     out = e.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise_once"})
     done = flow_events(ndjson(out), "done")
     check(e.n("plan-review") == 2 and done[-1]["outcome"] == "ready",
@@ -5701,23 +6667,24 @@ def plan_turn_test():
     check(flow_events(ndjson(out), "done")[-1]["outcome"] == "ready" and e.n("plan-review") == 2,
           "Done again on the approved plan does not review it again")
 
-    print("== sessions: Go through them walks the plan review's findings when the review ran from Send plan for review")
-    # `flow approve` runs the review and tells the conversation nothing: the next turn carries the walk-through, once
-    # per round, and the person's words stay theirs.
+    print("== sessions: the chat hears what the plan review asked once, and leaves the answers to the findings' rows")
+    # `flow approve` runs the review and tells the conversation nothing: the next turn carries what it asked, once per
+    # round, and the person's words stay theirs. The findings are answered on their rows (flow plan-answer), so the
+    # chat walks nothing and names no terminal command.
     plan_md = os.path.join(e.work, "TEST-60", "plan.md")
     open(plan_md, "a").write("\nhand edit\n")
     e.flow("approve", env={"FAKE_PLAN_REVIEW": "revise"}, expect=1)
     reviewed = open(plan_md).read()
-    words = "Let's go through the plan review's findings."
+    words = "Is the first finding real?"
     r = subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=dict(e.env, FAKE_PLAN_NOEDIT="1"),
                        capture_output=True, text=True)
     told = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")][-1]
     start = flow_events(ndjson(r.stdout), "turn_start")
     check(r.returncode == 0 and told["resume"] and told["prompt"].startswith(words)
-          and "plan-review.md (round 3)" in told["prompt"] and "one at a time" in told["prompt"]
-          and "wait for my answer" in told["prompt"] and '"round": 3' in told["prompt"]
-          and "in words, never by its id" in told["prompt"] and start and start[0]["text"] == words,
-          "the turn tells the conversation to walk the open findings one at a time, recording each with its round")
+          and "plan-review.md (round 3)" in told["prompt"] and "Decisions tab" in told["prompt"]
+          and "Do not walk through the findings" in told["prompt"] and "one at a time" not in told["prompt"]
+          and "Never tell them to run a terminal command" in told["prompt"] and start and start[0]["text"] == words,
+          "the turn tells the conversation the findings are answered on their rows, and to answer questions about them")
     check(e.state("TEST-60")["stages"]["plan"].get("review_told") == 3, "the round it was told is kept")
     # The stand-in writes plan.md again on each turn: put back the plan the review saw, so the review still stands.
     open(plan_md, "w").write(reviewed)
@@ -5752,7 +6719,8 @@ def discuss_turn_test():
     check(r.returncode == 0 and flow_events(lines, "turn_start")[0]["text"] == "rename the helper"
           and any(x.get("type") == "assistant" for x in lines), "a discussion turn streams like a planning turn")
     prompts = [json.loads(l) for l in open(e.count + "/discuss-turn-prompts")]
-    check("discuss-change/SKILL.md" in prompts[0]["prompt"] and "Findings that still need a decision" in prompts[0]["prompt"]
+    check("discuss-change/SKILL.md" in prompts[0]["prompt"] and "Findings open for the user to decide: " in prompts[0]["prompt"]
+          and "Show the findings that still need a decision first" in prompts[0]["prompt"]
           and "click Done discussing" in prompts[0]["prompt"], "the first turn gets flow's discussion prompt with the open findings")
     res = flow_events(lines, "result")[-1]
     check(res["points"] == 1 and res["open_findings"] and res["open_findings"][0].startswith("BUG-1@"),
@@ -5894,6 +6862,286 @@ def unchecked_findings_test():
           "unchecked candidates are marked, need no decision and count nowhere, and the status checks none of them")
 
 
+def chat_count_test():
+    print("== main chat: it counts the findings open for the person from the same list the app shows")
+    e = Env("chat-count")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-124")
+    e.flow("plan", "ABC-124", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve")
+    e.flow("run", env={"FAKE_AUTOFIX": "bad"}, expect=1)
+    folder = os.path.join(e.work, "ABC-124")
+    st = json.loads(e.flow("status", "--json"))
+    shown = [f["key"] for f in st["findings"]["open"] if f["confirmation_verdict"] != "unconfirmed"]
+    listed = open(os.path.join(folder, "findings.md")).read().count("- **Key:**")
+    check(shown, "the build stops with findings to decide (%d shown, %d in findings.md)" % (len(shown), listed))
+
+    def turn(message):
+        r = subprocess.run([FLOW, "discuss", "--turn", "--message", message], cwd=e.repo, env=e.env,
+                           capture_output=True, text=True)
+        check(r.returncode == 0, "the main chat answers while Flow works on the change (%s)" % r.stderr[-300:])
+        # The stand-in files a main chat that opened while Flow worked (no discussion skill yet) under "other".
+        return turn_prompts(e, "other")[-1]["prompt"]
+    # Flow works on the change (the build holds the card): the main chat only reads, and is told what the app counts.
+    release = hold_lock(folder, "run", "run")
+    checked = os.path.join(folder, "finding-confirmations")
+    try:
+        first = turn("how many findings are left?")
+        check("Findings open for the user to decide: %d" % len(shown) in first
+              and all(k in first for k in shown) and "That is the number the app shows" in first
+              and "Never count those as left to decide" in first,
+              "its opening names the findings the app shows, how many, and that findings.md lists more")
+        # The same reviews, nothing checked against the code: the app shows none, so the chat is told so, once.
+        os.rename(checked, checked + ".away")
+        st = json.loads(e.flow("status", "--json"))
+        check(st["findings"]["open"] and not [f for f in st["findings"]["open"]
+                                              if f["confirmation_verdict"] != "unconfirmed"],
+              "with the confirmations gone every candidate is unchecked, and the app counts none")
+        later = turn("and now?")
+        check("Since your last reply, the findings open for the user changed. Findings open for the user to decide: "
+              "none" in later, "a later turn is told when what is open changed (%r)" % later[:300])
+        check("findings open for the user changed" not in turn("thanks"), "and not told again while it stays the same")
+    finally:
+        if os.path.exists(checked + ".away"):
+            os.rename(checked + ".away", checked)
+        release()
+
+
+def planning_findings_test():
+    print("== a built change back in Planning: its findings stay listed and decidable, and a risk's answer is recorded")
+    e = Env("planning-findings")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-125")
+    e.flow("plan", "ABC-125", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve")
+    e.flow("run", env={"FAKE_AUTOFIX": "bad"}, expect=1)
+    folder = os.path.join(e.work, "ABC-125")
+    built = json.loads(e.flow("status", "--json"))
+    keys = [f["key"] for f in built["findings"]["open"]]
+    check(len(keys) > 1, "the build stops with findings to decide (%d)" % len(keys))
+    if len(keys) < 2:
+        return
+    # Back in Planning: plan.md is not the version approved, and the code was not built on that approval, so the plan
+    # needs approving again. (The approval is moved rather than plan.md, so the reviews and their checks against the
+    # code stay current: whether a plan edit makes them stale is not this test's question.)
+    state = e.state("ABC-125")
+    state["stages"]["approve"]["plan"] = "an-earlier-plan"
+    json.dump(state, open(os.path.join(folder, "state.json"), "w"))
+    st = json.loads(e.flow("status", "--json"))
+    ids = lambda s: sorted(f["id"] for f in s["findings"]["open"])
+    # The engine's phase says the plan waits for approval; the card's stage stays the furthest it reached (Q).
+    check(st["phase"] == "planning" and st["reached"] == built["reached"] and built["reached"]["stage"] != "planning"
+          and ids(st) == ids(built) and len(st["findings"]["blocking"]) == len(built["findings"]["blocking"]),
+          "with its plan waiting for approval again, the card stays at its stage, and its findings are still listed, "
+          "the serious ones still serious")
+    keys = [f["key"] for f in st["findings"]["open"]]
+    # The plan reopened to change it (`flow plan --reopen`): a sub-state (`replan`), the card still at its stage, with
+    # the same findings, still decidable.
+    e.flow("plan", "--reopen", "--open-only")
+    reopened = json.loads(e.flow("status", "--json"))
+    check(reopened["phase"] == "planning" and reopened["replan"]["open"] and reopened["reached"] == built["reached"]
+          and ids(reopened) == ids(built),
+          "with the plan reopened, the card stays at the stage it reached and the findings are still listed")
+    e.flow("plan", "--keep")
+    point = json.loads(e.flow("decide", keys[0], "drop", "--reason", "not worth it", "--json"))
+    st = json.loads(e.flow("status", "--json"))
+    check(point.get("decision") == "drop" and keys[0] not in [f["key"] for f in st["findings"]["open"]],
+          "a finding is decided in Planning as in any stage")
+
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env={k: e.env[k] for k in e.env if k.startswith("FLOW_")})
+
+    def answer(risk, chosen, **more):
+        # As the app's risk card sends it (behaviour/ToDecide.tsx): the risk, its two answers, what happens if it goes
+        # wrong; `more` is the risk's key (`subject`) and the earlier answer it replaces (`supersedes`).
+        return api.route("POST", "/api/decisions", {}, dict({
+            "task": "ABC-125", "question": "Risk: %s" % risk, "chosen": chosen, "why": "",
+            "options": ["Fix it first", "Accept it"], "settles": None, "who": "user", "about": [], "kind": "process",
+            "from": {"conversation": "plan", "turn": None, "quote": "Totals on /orders/42 can be a cent off."}}, **more))[1]
+
+    def risk_points():
+        return [p for p in notes_points(folder) if p.get("risk")]
+
+    seq = len(events(e, "ABC-125"))
+    out = answer("Totals can drift by a cent", "Fix it first")
+    fixes = risk_points()
+    st = json.loads(e.flow("status", "--json"))
+    check(out.get("chosen") == "Fix it first" and out.get("fix") == "pending"
+          and [x for x in events(e, "ABC-125")[seq:] if x["type"] == "decision" and x.get("pending")],
+          "Fix it first on a risk is recorded in Planning, with its event, and says the fix waits to be made")
+    check(len(fixes) == 1 and fixes[0]["status"] == "pending" and fixes[0]["decision"] == "change"
+          and "Totals can drift by a cent" in fixes[0]["note"] and "/orders/42" in fixes[0]["note"]
+          and fixes[0]["record"] == out["id"],
+          "the risk becomes a fix to make in the discussion's notes, with what happens if it goes wrong")
+    check([x for x in st["needs_you"] if x["code"] == "fixes_pending"]
+          and not [d for d in st["decisions"] if d.get("subject") == "discuss:%s" % fixes[0]["id"]],
+          "the card says a fix you decided is not made yet, and lists the answer once, as the record's decision")
+    answer("Totals can drift by a cent", "Fix it first")
+    check(len(risk_points()) == 1, "answering Fix it first again adds no second fix")
+
+    # Flow busy on the change (a discussion turn holds its lock): the answer is recorded at once, its fix written
+    # into the notes once that work ends.
+    release = hold_lock(folder, "discuss")
+    try:
+        later = answer("Exports keep old column names", "Fix it first")
+        dropped = answer("Totals can drift by a cent", "Accept it")
+        check(later.get("fix") == "waiting" and "fix" not in dropped and len(risk_points()) == 1,
+              "while Flow is busy both answers are recorded, and the notes wait")
+    finally:
+        release()
+    e.flow("decide", keys[1], "defer", "--reason", "next sprint", "--json")
+    fixes = risk_points()
+    check([p["risk"] for p in fixes] == ["Risk: Exports keep old column names"],
+          "once the work ends, the fix waiting is written and the one answered Accept it since is taken out")
+    e.flow("discuss", "--turn", "--new", "--message", "hello")
+    prompts = turn_prompts(e, "discuss")
+    check(prompts and "Exports keep old column names" in prompts[-1]["prompt"] and "not made yet" in prompts[-1]["prompt"],
+          "the discussion is told to make the risk's fix with the other fixes")
+
+    # A later pass rewords the risk: the person keeps Fix it first under its key, replacing the answer in the old
+    # words (which had no key). Still one fix, now the newer answer's; Accept it under the key then takes it out.
+    pending = lambda: [p for p in risk_points() if p["status"] == "pending"]
+    old = answer("Export files linger after their link expires", "Fix it first")
+    before = [p for p in pending() if p["record"] == old["id"]]
+    kept = answer("Expired export files stay on disk", "Fix it first", subject="risk:RK3", supersedes=old["id"])
+    mine = [p for p in pending() if p["record"] in (old["id"], kept["id"]) or p["risk"] == "risk:RK3"]
+    check(len(before) == 1 and len(mine) == 1 and mine[0]["risk"] == "risk:RK3" and mine[0]["record"] == kept["id"]
+          and mine[0]["id"] == before[0]["id"],
+          "a Fix it first kept under the risk's key after a rewording replaces the earlier answer's fix: one fix")
+    answer("Expired export files stay on disk", "Accept it", subject="risk:RK3", supersedes=kept["id"])
+    check(not [p for p in pending() if p["risk"] == "risk:RK3" or p["record"] in (old["id"], kept["id"])],
+          "Accept it under the key, replacing it, takes that fix out")
+
+
+def plan_edit_built_test():
+    print("== a built change's plan edited after approval: the card keeps its stage, findings stay current until the "
+          "code changes")
+    e = Env("plan-edit-built")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-130")
+    e.flow("plan", "ABC-130", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve")
+    # The loop leaves the findings to the person, so they are the reviews' own (their reports, on this code).
+    e.flow("run", env={"FAKE_AUTOFIX": "bad"}, expect=1)
+    folder = os.path.join(e.work, "ABC-130")
+    plan = os.path.join(folder, "plan.md")
+    built = json.loads(e.flow("status", "--json"))
+    opened = [f for f in built["findings"]["open"]]
+    check(built["phase"] != "planning" and len(opened) >= 2 and not any(f.get("stale") for f in opened),
+          "the change is built, with open findings from reviews of the code as it is")
+
+    def not_rechecked():
+        e.flow("findings")
+        text = open(os.path.join(folder, "findings.md")).read()
+        return "## Not rechecked" in text, [f for f in json.loads(e.flow("status", "--json"))["findings"]["open"]
+                                             if f.get("stale")]
+
+    # Fix it on a finding whose fix is only a paragraph in the plan's release note: no code changes.
+    code = open(e.repo + "/calc.js").read()
+    runs = {n: e.n(n) for n in ("implement", "review-security", "plan-review")}
+    fixed = opened[-1]["key"]
+    e.flow("decide", fixed, "fix")
+    r = subprocess.run([FLOW, "discuss", "--turn", "--message", "Make the decided fixes."], cwd=e.repo,
+                       env=dict(e.env, FAKE_FIX_PLAN_ONLY="1"), capture_output=True, text=True)
+    st = json.loads(e.flow("status", "--json"))
+    accepted = e.state("ABC-130")["stages"]["approve"].get("accepted") or []
+    check(r.returncode == 0 and open(e.repo + "/calc.js").read() == code and "made D" in open(plan).read()
+          and [a["by"] for a in accepted] == ["fix"], "the fix edited only plan.md, and the approval took it in")
+    check(st["phase"] == built["phase"] and st["next"]["action"] not in ("plan", "approve")
+          and st["plan"]["approved"] and not [x for x in st["needs_you"] if x["code"] == "plan_changed"]
+          and next(s for s in st["stages"] if s["name"] == "approve")["status"] == "done",
+          "a plan edit made by a fix the person decided keeps the card in its stage, approved, with no notice")
+    check(not_rechecked() == (False, []) and {f["key"] for f in st["findings"]["open"]}
+          == {f["key"] for f in opened} - {fixed}, "no finding is marked not rechecked: the code did not change")
+    check({n: e.n(n) for n in runs} == runs and "plan_fix_accepted" in [x.get("code") for x in events(e, "ABC-130")],
+          "nothing is built, reviewed or plan-reviewed again, and the acceptance is logged")
+
+    # A plain edit of the plan's wording (by hand, or a chat): after the build it is simply accepted (design.md
+    # section 25, change_after_build_test), with no notice, and the card stays where it is.
+    open(plan, "a").write("\n## Release note\n\nAverages of an empty list now show 0.\n")
+    st = json.loads(e.flow("status", "--json"))
+    check(st["phase"] == built["phase"] and st["next"]["action"] not in ("plan", "approve") and st["plan"]["approved"]
+          and not [x for x in st["needs_you"] if x["code"] == "plan_changed"],
+          "a plain edit of the wording after the build keeps the stage and asks nothing")
+    check(not_rechecked() == (False, []), "a plan-only edit marks no finding as not rechecked")
+    out = e.flow("approve")
+    st = json.loads(e.flow("status", "--json"))
+    check("Plan change approved" in out and {n: e.n(n) for n in runs} == runs
+          and not [x for x in st["needs_you"] if x["code"] == "plan_changed"]
+          and [a["by"] for a in e.state("ABC-130")["stages"]["approve"]["accepted"]] == ["fix", "you"],
+          "approving a wording-only change keeps what is built, with no plan review, and the notice goes")
+
+    # The code changes: now the findings from the reviews of the older code are not rechecked.
+    open(e.repo + "/calc.js", "a").write("a hand edit\n")
+    shown, stale = not_rechecked()
+    check(shown and stale, "a change of the code marks the earlier findings as not rechecked")
+
+    print("== a plan edited after approval, before anything is built: approval is needed again")
+    b = Env("plan-edit-unbuilt")
+    b.git("init", "-q", "-b", "main")
+    open(b.repo + "/calc.js", "w").write("orig\n")
+    b.git("add", ".")
+    b.commit("init")
+    b.git("checkout", "-qb", "ABC-131")
+    b.flow("plan", "ABC-131", env={"FAKE_PLAN_ANSWER": "yes"})
+    b.flow("approve", "--no-run")
+    open(os.path.join(b.work, "ABC-131", "plan.md"), "a").write("\nOne more line.\n")
+    st = json.loads(b.flow("status", "--json"))
+    check("not approved" in b.flow("run", expect=1) and st["phase"] == "planning" and st["next"]["action"] == "approve"
+          and b.n("implement") == 0, "a plan rewritten before the build still needs approving first")
+    b.flow("approve")
+    b.flow("run")
+    built = json.loads(b.flow("status", "--json"))
+    open(os.path.join(b.work, "ABC-131", "plan.md"), "a").write("\n## Release note\n\nEmpty lists average to 0.\n")
+    b.flow("findings")
+    st = json.loads(b.flow("status", "--json"))
+    check(built["findings"]["open"] and [f["key"] for f in st["findings"]["open"]]
+          == [f["key"] for f in built["findings"]["open"]] and not any(f.get("stale") for f in st["findings"]["open"])
+          and "## Not rechecked" not in open(os.path.join(b.work, "ABC-131", "findings.md")).read()
+          and st["phase"] == built["phase"],
+          "after the review-fix loop, a plan-only edit keeps the findings it left for the person as they were")
+
+    print("== a change across two repositories: only a change of either one's code makes findings not rechecked")
+    c = Env("plan-edit-linked")
+    c.git("init", "-q", "-b", "main")
+    open(c.repo + "/calc.js", "w").write("orig\n")
+    c.git("add", ".")
+    c.commit("init")
+    c.git("checkout", "-qb", "ABC-132")
+    sdk = os.path.realpath(os.path.join(TMP, "plan-edit-linked", "sdk"))
+    os.makedirs(sdk)
+    g = lambda *a: subprocess.run(["git"] + list(a), cwd=sdk, env=c.env, capture_output=True, text=True, check=True)
+    g("init", "-q", "-b", "main")
+    open(sdk + "/client.py", "w").write("line 1\n")
+    g("add", ".")
+    g("commit", "-qm", "init")
+    g("checkout", "-qb", "ABC-132")
+    c.flow("plan", "ABC-132", env={"FAKE_PLAN_ANSWER": "yes", "FAKE_PLAN_LINK": sdk})
+    c.flow("approve")
+    c.flow("run", env={"FAKE_AUTOFIX": "bad"}, expect=1)
+    folder = os.path.join(c.work, "ABC-132")
+    open(os.path.join(folder, "plan.md"), "a").write("\n## Release note\n\nThe client sends 0 for an empty list.\n")
+    c.flow("findings")
+    st = json.loads(c.flow("status", "--json"))
+    check(st["phase"] != "planning" and "## Not rechecked" not in open(os.path.join(folder, "findings.md")).read()
+          and st["findings"]["open"] and not any(f.get("stale") for f in st["findings"]["open"]),
+          "with two repositories, a plan-only edit marks nothing as not rechecked")
+    open(sdk + "/client.py", "a").write("a hand edit in the other repository\n")
+    c.flow("findings")
+    check("## Not rechecked" in open(os.path.join(folder, "findings.md")).read(),
+          "a change of the other repository's code marks the earlier findings as not rechecked")
+
+
 def thread_decide_test():
     print("== finding threads and decisions: talk one finding through, decide it with a button, and the fix is made")
     e = Env("thread-decide")
@@ -6022,6 +7270,175 @@ def thread_decide_test():
           "the notes keep a section for the decision above the JSON block")
 
 
+def change_after_build_test():
+    print("== after the build nobody changes the plan: a change in what it does is a decision, made as a fix, and the "
+          "plan follows it")
+    e = Env("change-after-build")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-140")
+
+    def as_json(*a, env=None):
+        r = subprocess.run([FLOW] + list(a), cwd=e.repo, env=dict(e.env, **(env or {})), capture_output=True, text=True)
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            print("  flow %s printed no JSON:\n%s" % (" ".join(a), r.stdout + r.stderr))
+            return {}
+    e.flow("plan", "ABC-140", env={"FAKE_PLAN_ANSWER": "yes"})
+    folder = os.path.join(e.work, "ABC-140")
+    plan = os.path.join(folder, "plan.md")
+    out = e.flow("change", "leave out archived orders", expect=1)
+    check("isn't built yet" in out and not os.path.exists(os.path.join(folder, "discuss-notes.md")),
+          "before the build, Change what it does is refused: the plan is still edited and approved")
+
+    # Before the build the old approve path works: an edit of the approved plan needs approving again.
+    e.flow("approve", "--no-run")
+    open(plan, "a").write("\nOne more line.\n")
+    st = json.loads(e.flow("status", "--json"))
+    check(st["phase"] == "planning" and st["next"]["action"] == "approve" and "not approved" in e.flow("run", expect=1),
+          "an approved plan edited before the build waits for approval, as before")
+    e.flow("approve", "--no-run")
+    e.flow("run")
+    built = json.loads(e.flow("status", "--json"))
+    check(built["phase"] != "planning" and next(s for s in built["stages"] if s["name"] == "implement")["status"] == "done",
+          "the change is built")
+    runs = {n: e.n(n) for n in ("implement", "plan-review")}
+
+    def kept_stage(st):
+        return st["phase"] == built["phase"] and st["reached"] == built["reached"] and st["plan"]["approved"] \
+            and st["next"]["action"] not in ("plan", "approve")
+
+    # Change what it does: a decision on the record, checked, and a fix to make; nothing about the plan.
+    out = as_json("change", "leave out archived orders", "--json")
+    points = [p for p in notes_points(folder) if p.get("change_of")]
+    check(out["after_build"] == "asked" and out["question"] == "What should it do differently?"
+          and out["chosen"] == "leave out archived orders" and out["fix"] == "pending"
+          and (out.get("check") or {}).get("verdict") == "clear"
+          and len(points) == 1 and points[0]["status"] == "pending" and points[0]["change_of"] == out["id"]
+          and "plan.md" in points[0]["note"] and "(decision %s)" % out["id"] in points[0]["note"],
+          "a change after the build is recorded as a decision, checked, and becomes one fix to make")
+    st = json.loads(e.flow("status", "--json"))
+    stop = [x for x in st["needs_you"] if x["code"] == "fixes_pending"]
+    check(stop and points[0]["id"] in stop[0]["points"] and kept_stage(st)
+          and not [x for x in st["needs_you"] if x["code"] in ("plan_changed", "change_of_direction")]
+          and not [d for d in st["decisions"] if d.get("subject") == "discuss:%s" % points[0]["id"]]
+          and [d for d in st["record"]["decisions"] if d["id"] == out["id"] and d.get("after_build") == "asked"],
+          "the card says the fix is not made yet, keeps its stage, and lists the decision once, from the record")
+    e.flow("change", "--here", expect=1)
+    check(len([p for p in notes_points(folder) if p.get("change_of")]) == 1, "recording it makes one fix, once")
+
+    # The discussion makes it: the code follows the decision and plan.md is brought in line, citing it. The approval
+    # takes the plan's edit in: no notice, nothing to approve, no plan review, and the stage never changes.
+    code = open(e.repo + "/calc.js").read()
+    e.flow("discuss", "--turn", "--new", "--message", "Make the decided fixes.")
+    prompts = turn_prompts(e, "discuss")
+    check(prompts and "leave out archived orders" in prompts[-1]["prompt"] and "plan.md" in prompts[-1]["prompt"],
+          "the discussion turn is told to make the code follow the decision and bring the plan in line")
+    st = json.loads(e.flow("status", "--json"))
+    accepted = e.state("ABC-140")["stages"]["approve"].get("accepted") or []
+    check(open(e.repo + "/calc.js").read() != code and "(decision %s)" % out["id"] in open(plan).read()
+          and [a["by"] for a in accepted][-1:] == ["fix"]
+          and [p["status"] for p in notes_points(folder) if p.get("change_of")] == ["applied"],
+          "the turn edited the code and plan.md, and the approval took the plan's edit in")
+    check(kept_stage(st) and not [x for x in st["needs_you"] if x["code"] in ("plan_changed", "fixes_pending")]
+          and e.n("plan-review") == runs["plan-review"]
+          and "plan_fix_accepted" in [x.get("code") for x in events(e, "ABC-140")],
+          "no notice, no approving again, no plan review round, and the stage never changed")
+
+    # A hand edit of plan.md that changes a criterion: Make the code match, or Undo my edit; approve is not the way.
+    text = open(plan).read()
+    open(plan, "w").write(text.replace("Other averages are unchanged.", "Other averages round to two places."))
+    st = json.loads(e.flow("status", "--json"))
+    stop = [x for x in st["needs_you"] if x["code"] == "plan_changed"]
+    check(stop and stop[0]["action"] == "change-match" and stop[0]["action_label"] == "Make the code match"
+          and stop[0]["undo"] is True and stop[0]["blocks"] is False and stop[0]["scope_changed"] is True
+          and kept_stage(st), "a hand edit of a criterion offers Make the code match and Undo my edit, in its stage")
+    out2 = e.flow("approve", expect=1)
+    check("isn't approved again" in out2 and "--match-plan" in out2, "approving it again is refused after the build")
+    e.flow("change", "--undo-plan-edit")
+    st = json.loads(e.flow("status", "--json"))
+    check(open(plan).read() == text and not [x for x in st["needs_you"] if x["code"] == "plan_changed"],
+          "Undo my edit puts the plan back as the approval holds it")
+    open(plan, "w").write(text.replace("Other averages are unchanged.", "Other averages round to two places."))
+    made = as_json("change", "--match-plan", "--json")
+    st = json.loads(e.flow("status", "--json"))
+    pending = [p for p in notes_points(folder) if p.get("change_of") == made["id"]]
+    check(made["after_build"] == "plan_edit" and "A2 now says: Other averages round to two places." in made["chosen"]
+          and made["fix"] == "pending" and pending and pending[0]["status"] == "pending"
+          and e.state("ABC-140")["stages"]["approve"]["accepted"][-1]["by"] == "decision"
+          and not [x for x in st["needs_you"] if x["code"] == "plan_changed"] and kept_stage(st),
+          "Make the code match records the edit's difference as a decision, accepts the edit, and makes it a fix")
+    e.flow("discuss", "--turn", "--message", "Make the decided fixes.")
+    st = json.loads(e.flow("status", "--json"))
+    check(not [x for x in st["needs_you"] if x["code"] in ("plan_changed", "fixes_pending")] and kept_stage(st),
+          "its fix is made with no notice either")
+
+    # A wording-only edit is simply accepted: no notice, and the next command takes it in.
+    open(plan, "a").write("\n## Release note\n\nArchived orders are left out of the export.\n")
+    st = json.loads(e.flow("status", "--json"))
+    check(not [x for x in st["needs_you"] if x["code"] == "plan_changed"] and kept_stage(st),
+          "a wording-only edit after the build shows no notice")
+    out3 = e.flow("change", "--match-plan", expect=1)
+    check("no edit to match" in out3 and e.state("ABC-140")["stages"]["approve"]["accepted"][-1]["by"] == "wording",
+          "and is accepted into the approval by the next command, with nothing to match")
+
+    # A change of direction: the check says it changes what the change is for, so no fix yet; a new change is
+    # suggested, or it is made here anyway.
+    held = as_json("change", "make it a different calculator", "--json", env={"FAKE_DIRECTION": "different calculator"})
+    st = json.loads(e.flow("status", "--json"))
+    stop = [x for x in st["needs_you"] if x["code"] == "change_of_direction"]
+    check(held["fix"] == "held" and held["check"].get("direction")
+          and not [p for p in notes_points(folder) if p.get("change_of") == held["id"]]
+          and stop and stop[0]["decision"] == held["id"] and stop[0]["blocks"] is False
+          and stop[0]["action"] == "change-here" and stop[0]["detail"] and kept_stage(st),
+          "a change of direction is flagged, with no fix made yet, in one line that does not hold the card")
+    # Two held: Start a new card names the one it is for (`--decision`), and only that one leaves this change.
+    other = as_json("change", "make it a different calculator entirely", "--json",
+                    env={"FAKE_DIRECTION": "different calculator"})
+    out_ = e.flow("change", "--new-card", "--decision", "rec:999", expect=1)
+    check("rec:999 is not a change you decided" in out_, "a decision that is not held is refused, naming it")
+    e.flow("change", "--new-card", "--decision", held["id"])
+    st = json.loads(e.flow("status", "--json"))
+    superseded = {d["id"] for d in st["record"]["decisions"] if d.get("status") == "superseded"}
+    stop = [x for x in st["needs_you"] if x["code"] == "change_of_direction"]
+    check(not [p for p in notes_points(folder) if p.get("change_of") == held["id"]]
+          and held["id"] in superseded and other["id"] not in superseded
+          and stop and stop[0]["decision"] == other["id"] and stop[0]["decisions"] == [other["id"]],
+          "left for a new change, it makes no fix here, and the other change held stays held (%r)" % stop)
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    api_ = flowapi.Api([sys.executable, FLOW], e.work, "t", "test")
+    check(api_.action_args("change-new-card", {"decision": other["id"]}) == ["--decision", other["id"]]
+          and api_.action_args("change-new-card", {}) == [],
+          "the app's Start a new card passes the decision it is for")
+    try:
+        api_.action_args("change-new-card", {"decision": "--here"})
+        refused = False
+    except flowapi.ApiError:
+        refused = True
+    check(refused, "and nothing but a decision's id")
+    e.flow("change", "--here")
+    check(other["fix"] == "held" and [p["status"] for p in notes_points(folder) if p.get("change_of") == other["id"]]
+          == ["pending"], "made here anyway, it becomes a fix")
+
+    # From the app: POST /api/decisions with after_build, the same path.
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env={k: e.env[k] for k in e.env if k.startswith("FLOW_")})
+    code_, d = api.route("POST", "/api/decisions", {}, {
+        "task": "ABC-140", "question": "What should it do differently?", "chosen": "show totals with two decimals",
+        "why": "", "options": [], "settles": None, "who": "user", "about": [], "after_build": "asked",
+        "from": {"conversation": "discuss", "turn": None, "quote": "show totals with two decimals"}})
+    check(code_ == 200 and d.get("fix") == "pending" and d.get("after_build") == "asked"
+          and [p for p in notes_points(folder) if p.get("change_of") == d["id"]],
+          "the app's Change what it does records it through POST /api/decisions and makes it a fix")
+    check(all(a in flowapi.ACTIONS for a in ("change-match", "change-undo", "change-here", "change-new-card")),
+          "the app's buttons for a hand edit and a change of direction are actions")
+
+
 def notes_points(folder):
     notes = open(os.path.join(folder, "discuss-notes.md")).read()
     return json.loads(re.findall(r"```json\n(.*?)\n```", notes, re.S)[-1])["points"]
@@ -6046,7 +7463,10 @@ def decide_queue_test():
           "while Flow is busy is saved and applied when that work ends")
     e = Env("decide-queue")
     # Two serious findings for the person, the one the review-fix loop deferred and a failing test, and medium ones.
+    # The test fails at another line than the deferred finding's, so it is a problem of its own (at the same spot it
+    # would fold under that finding: fold_sources).
     e.env["FAKE_T2"] = "fail"
+    e.env["FAKE_T2_FIELDS"] = json.dumps({"line": 9})
     e.git("init", "-q", "-b", "main")
     open(e.repo + "/calc.js", "w").write("orig\n")
     open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
@@ -6548,6 +7968,140 @@ def tickets_test():
     finally:
         linear.stop()
         shutil.rmtree(connections, ignore_errors=True)
+
+
+def card_repair_test():
+    print("== fix it with flow: a card's failure stop as a repair conversation (flow fix --task)")
+    e = Env("card-repair")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-70")
+    e.flow("plan", "TEST-70", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve", "--skip-plan-review", "--no-run")
+    open(e.repo + "/calc.js", "a").write("empty lists average to 0\n")
+    e.commit("change")
+    e.flow("test", env={"FAKE_SLOT_MISSING": "1"})
+    d = json.loads(e.flow("status", "--json"))
+    check([x["code"] for x in d["needs_you"] if x["code"] == "app_not_started"] == ["app_not_started"],
+          "the card stops on the app that did not start")
+    config = os.path.join(HOME, ".config", "flow")
+    profile = os.path.join(FIXTURE_REPO, "stack", "stack.json")
+    original = open(profile).read()
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test",
+                      env={k: e.env[k] for k in e.env if k.startswith(("FLOW_", "FAKE_")) or k == "PATH"})
+
+    def call(method, path, body=None):
+        try:
+            code, out = api.route(method, "/api/tasks/TEST-70/sessions/repair" + path, {}, body)
+        except flowapi.ApiError as x:
+            return x.code, str(x)
+        return code, list(out) if path in ("/turn", "/done") else out
+
+    folder = os.path.join(e.work, "TEST-70", "repair")
+    try:
+        code, got = call("GET", "")
+        check(code == 200 and got["session"] is None and got["lines"] == [] and got["backup"] is None
+              and not os.path.exists(os.path.join(folder, "conversations")),
+              "before Fix it with Flow there is no conversation, and reading it starts nothing")
+        code, why = call("POST", "/undo", {})
+        check(code == 409, "Undo before it changed anything is refused")
+        code, why = call("POST", "/turn", {"message": "Find out why this stopped.", "stop": "Not a code"})
+        check(code == 400, "a turn names a stop only by its code")
+
+        backups_before = len(glob.glob(os.path.join(config, ".fix-backups", "*")))
+        code, lines = call("POST", "/turn", {"message": "Find out why this stopped, and fix what you can."})
+        prompt = json.loads(open(os.path.join(e.count, "cardfix-turn-prompts")).read().splitlines()[-1])["prompt"]
+        env = json.load(open(os.path.join(e.count, "cardfix-turn-env")))
+        state = json.load(open(os.path.join(folder, "repair.json")))
+        backups = sorted(glob.glob(os.path.join(config, ".fix-backups", "*")))
+        check(code == 200 and flow_events(lines, "backup") and flow_events(lines, "turn_end")[-1]["code"] == 0
+              and len(backups) == backups_before + 1 and state["backup"] == os.path.basename(backups[-1])
+              and state["stop"] == "app_not_started",
+              "the first turn backs the private folder up, then streams the agent's turn")
+        check("skills/flow-repair/SKILL.md" in prompt and "- The stop: app_not_started: " in prompt
+              and "@acme/widgets" in prompt.split("- The stop:")[1].splitlines()[0]
+              and "Cannot find module '@acme/widgets'" in prompt
+              and "The last lines of flow stack logs" in prompt and "exited with code 1" in prompt
+              and "- Try again reruns `flow test`." in prompt and "stack.json" in prompt and "web_port_base" in prompt
+              and "- This machine: " in prompt and "never edit it" in prompt and "--keep-data" in prompt
+              and "never run a sign-in yourself" in prompt and "click Try again" in prompt
+              and "The user says: Find out why this stopped" in prompt and "`flow doctor` found" not in prompt,
+              "the opening is the card's: the stop's code and words, its cause, the slot's log tail, the stack profile, "
+              "this machine and what the user said; not doctor's findings")
+        real = os.path.realpath
+        check(real(env["cwd"]) == real(config) and real(env["FLOW_WORKTREE"]) == real(config)
+              and real(env["FLOW_TASK_DIR"]) == real(folder) and env["FLOW_LINKED_WORKTREES"] == ""
+              and real(env["FLOW_REPAIR_SLOT"]) == real(e.repo),
+              "it runs in the private folder, may edit only that and its own folder, and knows the card's worktree "
+              "only as the slot's")
+        fixed = flow_events(lines, "fixed")
+        check(fixed and fixed[0]["summary"] == "Rebuilt the app's image, data kept."
+              and not os.path.exists(os.path.join(folder, "fixed.json"))
+              and call("GET", "")[1]["fixed"],
+              "the agent saying it fixed the stop becomes a `fixed` line, so the app offers Try again")
+        d = json.loads(e.flow("status", "--json"))
+        check([x["code"] for x in d["needs_you"] if x["code"] == "app_not_started"] == ["app_not_started"]
+              and not [x for x in d.get("running") or [] if x["command"] == "fix"]
+              and not glob.glob(os.path.join(e.work, "TEST-70", ".lock*")),
+              "the card stays at its stop: the conversation holds none of the card's locks")
+
+        # The guard: the card's code is never edited; the slot's data is kept unless the person said yes.
+        guard_env = dict(os.environ, **{k: v for k, v in env.items() if k != "cwd" and v is not None})
+
+        def guard(tool, tool_input, cwd):
+            r = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "hooks", "guard.py")],
+                               input=json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": cwd}),
+                               env=guard_env, capture_output=True, text=True)
+            return r.returncode
+        # The test's worktree is under the temporary folder, which the guard always allows: a worktree elsewhere
+        # stands in for it (the env above shows the card's worktree is not among the folders it may edit).
+        check(guard("Edit", {"file_path": "/srv/shop/calc.js"}, config) == 2
+              and guard("Write", {"file_path": "calc.js"}, "/srv/shop") == 2
+              and guard("Edit", {"file_path": profile}, config) == 0,
+              "the guard refuses an edit to the card's code and lets the private folder be edited")
+        check(guard("Bash", {"command": "cd %s && flow stack up --build" % e.repo}, config) == 2
+              and guard("Bash", {"command": "cd %s && flow stack up --build --keep-data" % e.repo}, config) == 0
+              and guard("Bash", {"command": "flow stack reset"}, e.repo) == 0
+              and guard("Bash", {"command": "flow stack reset"}, config) == 2
+              and guard("Bash", {"command": "git -C %s push" % e.repo}, config) == 2
+              and guard("Bash", {"command": "flow stack purge --slot 1"}, e.repo) == 2,
+              "a rebuild keeps the slot's data; a reset runs only in the card's own worktree (after the person's yes, "
+              "the skill's rule); pushes and purges stay refused")
+
+        code, lines = call("POST", "/turn", {"message": "Is it all right now?"})
+        later = json.loads(open(os.path.join(e.count, "cardfix-turn-prompts")).read().splitlines()[-1])
+        check(code == 200 and later == {"resume": True, "prompt": "Is it all right now?"}
+              and len(glob.glob(os.path.join(config, ".fix-backups", "*"))) == backups_before + 1,
+              "a later turn resumes with only the message, and backs nothing up again")
+
+        check('"rebuilt_by_repair"' in open(profile).read(), "the agent's change to the profile is there before Undo")
+        code, out = call("POST", "/undo", {})
+        got = call("GET", "")[1]
+        check(code == 200 and out == {"restored": state["backup"]} and open(profile).read() == original
+              and got["undone"] and flow_events(got["lines"], "undone"),
+              "Undo puts the private folder back from this conversation's backup, and the conversation says so")
+
+        code, lines = call("POST", "/done", {})
+        done = flow_events(lines, "done")
+        d = json.loads(e.flow("status", "--json"))
+        check(code == 200 and done and done[0]["outcome"] == "fixed" and "stays where it stopped" in done[0]["message"]
+              and json.load(open(os.path.join(folder, "repair.json")))["status"] == "done"
+              and [x["code"] for x in d["needs_you"] if x["code"] == "app_not_started"] == ["app_not_started"],
+              "Done ends the conversation and leaves the card's stop as it was")
+        code, lines = call("POST", "/turn", {"message": "Again, please."})
+        check(code == 200 and len(glob.glob(os.path.join(config, ".fix-backups", "*"))) == backups_before + 2
+              and json.load(open(os.path.join(folder, "repair.json")))["session_id"] != state["session_id"],
+              "a turn after Done is a new conversation, with a new backup")
+        r = subprocess.run([FLOW, "fix", "--task", "NOPE-1", "--turn", "--message", "hi"], cwd=e.repo, env=e.env,
+                           capture_output=True, text=True)
+        check(r.returncode == 1 and "there is no card NOPE-1" in r.stderr, "flow fix --task names a card that is here")
+    finally:
+        open(profile, "w").write(original)
 
 
 def stack_setup_test():
@@ -7732,6 +9286,18 @@ def update_base_test():
           and e.state("TEST-7")["update_base"]["state"] == "failed",
           "a merge left open by an update that never finished is put back before anything else")
 
+    # What the merge's check found, as it stands now: the panel's count follows the findings, never the merge's.
+    main_moves("docs.md", "rule from main\n", "main changes the docs")
+    e.flow("update-base", env={"FAKE_MERGE_FINDINGS": "1"})
+    rec = e.state("TEST-7")["update_base"]
+    check(rec["state"] == "waiting" and rec["findings"] == 1 and base()["update"]["findings"] == 1,
+          "an update whose merge check found one thing waits, and says so")
+    open(e.repo + "/docs.md", "w").write("rule rewritten on the branch\n")
+    check(base()["update"]["findings"] == 0 and e.state("TEST-7")["update_base"]["findings"] == 1,
+          "once that finding's code is gone, the update's count says none, though the merge counted one")
+    open(e.repo + "/docs.md", "w").write("rule from main\n")
+    e.flow("update-base", "--undo")
+
 
 def update_base_multi_test():
     print("== update-base across repositories: each brought up to date, each pushed to its own PR")
@@ -7792,9 +9358,2604 @@ def update_base_multi_test():
           "Push sends each repository's update to its own PR")
 
 
-suites = (agents_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, thread_decide_test, unchecked_findings_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+def pr_now_test():
+    print("== build: Open the PR now opens a normal PR while the checks still run, and what runs after only reports")
+    skipped_words = re.compile(r"skip|not run|still running|not done|not finished|pending|before .* finish", re.I)
+    nags = ("high_findings", "fixes_pending", "rework_alarm", "test_needs_you", "app_not_started", "verify_failed",
+            "review_failed", "merges_unchecked", "no_stack")
+
+    def card(name, branch):
+        e = Env(name)
+        e.git("init", "-q", "-b", "main")
+        open(e.repo + "/calc.js", "w").write("orig\n")
+        e.git("add", ".")
+        e.commit("init")
+        origin = os.path.join(TMP, name, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", origin], check=True)
+        e.git("remote", "add", "origin", origin)
+        e.git("checkout", "-qb", branch)
+        e.flow("plan", branch, env={"FAKE_PLAN_ANSWER": "yes"})
+        return e, origin
+
+    def decisions(e, task):
+        path = os.path.join(e.work, task, "record.json")
+        data = json.load(open(path)) if os.path.exists(path) else {}
+        return [d for d in data.get("decisions") or [] if d.get("question", "").startswith("Open the pull request before")]
+
+    e, origin = card("pr-now", "ABC-123")
+    task = os.path.join(e.work, "ABC-123")
+    status = lambda: json.loads(e.flow("status", "--json"))
+    with machine_settings({"run_doc": False}):
+        e.flow("approve")
+        e.flow("run")
+        d = status()
+        check(d.get("pr_now") and d["pr_now"]["left"] and not d["pr_now"]["opened"],
+              "a built card with no PR offers Open the PR now, with what it passes over (%r)" % d.get("pr_now"))
+        # The person changes the code; the run re-checks it in the background, its impact review held until released.
+        open(e.repo + "/calc.js", "a").write("orders export: one more edit\n")
+        release = os.path.join(e.count, "release-impact")
+        run = subprocess.Popen([FLOW, "run"], cwd=e.repo, env=dict(e.env, FAKE_SLOW="review-impact", FAKE_SLOW_SECS="300",
+                                                                  FAKE_SLOW_UNTIL=release),
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        run_out = ""
+        try:
+            deadline = time.time() + 120
+            while time.time() < deadline and (e.state("ABC-123")["stages"].get("review-impact") or {}).get("status") != "running":
+                time.sleep(0.3)
+            d = status()
+            check(any("review" in x and "still running" in x for x in (d.get("pr_now") or {}).get("left") or []),
+                  "while the reviews run, the line says so (%r)" % (d.get("pr_now") or {}).get("left"))
+            fixes_before, finishes, seen = e.n("autofix"), e.n("finish"), len(events(e, "ABC-123"))
+            out = e.flow("pr", "--now")
+            calls = open(e.count + "/gh-calls").read()
+            create = [l for l in calls.splitlines() if l.startswith("pr create")]
+            check(len(create) == 1 and "--draft" not in create[0] and "PR opened: https://github.com/acme/app/pull/42" in out,
+                  "it opens a normal pull request, not a draft, without waiting for the reviews (%s)" % out[-400:])
+            check(e.n("finish") == finishes and e.n("pr-now") == 1 and "Mode: open the PR now" in open(
+                e.count + "/pr-now-last-prompt").read(), "no retest or verification ran; raise-pr wrote the text from what exists")
+            check(e.git("log", "-1", "--format=%s") == "feat(orders): export orders as CSV"
+                  and not e.git("status", "--porcelain", "--", "calc.js")
+                  and subprocess.run(["git", "rev-parse", "ABC-123"], cwd=origin, capture_output=True).returncode == 0,
+                  "what was there is committed, titled from the PR text, and pushed")
+            body = open(os.path.join(task, "pr-body.md")).read()
+            check(not skipped_words.search(body), "the PR description never mentions what was skipped (%r)" % body)
+            head = e.git("rev-parse", "HEAD")
+            d = status()
+            check(d["phase"] == "finished" and d["next"]["action"] == "done" and d["pr_now"]["opened"]
+                  and d["pr_now"]["from"] == "discussion" and d["reached"]["stage"] == "in_review"
+                  and (d.get("pr") or {}).get("url", "").endswith("/pull/42"),
+                  "the card moves on to its PR (%s, %s)" % (d["phase"], d["next"]))
+        finally:
+            open(release, "w").close()
+            try:
+                run_out = run.communicate(timeout=300)[0]
+            except subprocess.TimeoutExpired:
+                run.kill()
+                run_out = run.communicate()[0]
+        check(e.n("autofix") == fixes_before and "no fixes are made by themselves" in run_out,
+              "the run still going after the PR opened makes no fix by itself (%s)" % run_out[-600:])
+        check(e.git("rev-parse", "HEAD") == head and not e.git("status", "--porcelain", "--", "calc.js"),
+              "the code stays as it went up: nothing edited it after the PR opened")
+        later = events(e, "ABC-123")[seen:]
+        check(not [x for x in later if x["type"] == "needs_you"]
+              and [x for x in later if x.get("code") == "checks_after_pr" and x["type"] == "notice"],
+              "what the run found arrives as a quiet notice, never a stop (%r)"
+              % [(x["type"], x.get("code")) for x in later if x["type"] in ("needs_you", "notice", "ready")])
+        d = status()
+        check(not [x for x in d["needs_you"] if x["code"] in nags] and d["findings"]["blocking"] == []
+              and d["phase"] == "finished" and d["reached"]["stage"] == "in_review" and d["next"]["action"] == "done"
+              and d["pr_now"]["running"] == [],
+              "nothing it passed over stops or counts afterwards, and the card stays at its PR (%r, %r)"
+              % ([x["code"] for x in d["needs_you"]], d["reached"]))
+        mine = decisions(e, "ABC-123")
+        check(len(mine) == 1 and mine[0]["chosen"].startswith("Opened the PR before") and mine[0]["kind"] == "process"
+              and mine[0]["who"] == "user", "the choice is recorded on the card once, as the person's process decision (%r)" % mine)
+        # A fix the person makes afterwards goes up to the same PR as a commit.
+        open(e.repo + "/calc.js", "a").write("a fix made after the PR opened\n")
+        out = e.flow("pr", "--now")
+        check("Make the fixes decided in review" in e.git("log", "-1", "--format=%s") and "pushed to its PR" in out
+              and open(e.count + "/gh-calls").read().count("pr create") == 1
+              and e.git("rev-parse", "HEAD") == subprocess.run(["git", "rev-parse", "ABC-123"], cwd=origin,
+                                                               capture_output=True, text=True).stdout.strip(),
+              "a fix made after it is committed and pushed to the open PR (%s)" % out[-300:])
+        check("Nothing new to push" in e.flow("pr", "--now"), "with nothing new, nothing is pushed")
+        # Answered once: the same choice again is the decision already on the card (lib/flowcarry.py `decision`).
+        saved, here = dict(os.environ), os.getcwd()
+        try:
+            os.environ.update(e.env)
+            os.chdir(e.repo)
+            flow = flow_module("flow_pr_now_test")
+            again = flow.record_pr_now(flow.Task(kind="build"), ["2 reviews still running"])
+            # A check of fixes on the same branch runs its rounds in a task of its own: it only reports too.
+            import types
+            check_only = flow.pr_now_marked(types.SimpleNamespace(kind="fixes"))
+        finally:
+            os.chdir(here)
+            os.environ.clear()
+            os.environ.update(saved)
+        check(again is None and len(decisions(e, "ABC-123")) == 1, "recording it again adds nothing: it is answered once")
+        check(check_only, "a check of fixes after the PR opened makes no fix by itself either (run_autofix only reports)")
+
+    print("== build: Open the PR now waits while a round of fixes changes the code, and opens with a short text if the writer fails")
+    e, origin = card("pr-now-wait", "ABC-124")
+    task = os.path.join(e.work, "ABC-124")
+    with machine_settings({"run_doc": False}):
+        e.flow("approve")
+        e.flow("run")
+    # A round of fixes is changing the code: the run's lock held by a live process, its fix stage running.
+    sleeper = subprocess.Popen(["sleep", "300"])
+    path = os.path.join(task, "state.json")
+
+    def set_fix(status_):
+        state = json.load(open(path))
+        state["stages"].setdefault("autofix", {})["status"] = status_
+        open(path + ".t", "w").write(json.dumps(state, indent=2))
+        os.replace(path + ".t", path)
+    try:
+        open(os.path.join(task, ".lock"), "w").write("%d run" % sleeper.pid)
+        set_fix("running")
+        p = subprocess.Popen([FLOW, "pr", "--now"], cwd=e.repo, env=dict(e.env, FAKE_PR_NOW_FAIL="1"),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        deadline, waiting = time.time() + 60, None
+        while time.time() < deadline and not waiting:
+            waiting = (e.state("ABC-124").get("pr_now") or {}).get("waiting")
+            time.sleep(0.3)
+        gh = e.count + "/gh-calls"
+        if not waiting and p.poll() is not None:
+            print("  " + p.communicate()[0][-1500:])
+        check(waiting == "a round of fixes is changing the code"
+              and (not os.path.exists(gh) or "pr create" not in open(gh).read()),
+              "while a round of fixes edits the code, the PR waits and says why (%r)" % waiting)
+        d = json.loads(e.flow("status", "--json"))
+        check((d.get("pr_now") or {}).get("waiting") == waiting and not d["pr_now"]["left"],
+              "the card shows what it waits for, and offers it no second time meanwhile")
+        set_fix("done")
+        out = p.communicate(timeout=180)[0]
+        check("the pull request opens as soon as that ends" in out and "PR opened:" in out
+              and e.state("ABC-124")["stages"]["pr"]["status"] == "done",
+              "once the round ends, the PR opens (%s)" % out[-500:])
+        check("could not be written" in out and e.git("log", "-1", "--format=%s")
+              and open(os.path.join(task, "pr.md")).read().startswith("# "),
+              "a writer that failed leaves a short description from the plan; the PR still opens")
+    finally:
+        sleeper.kill()
+        if os.path.exists(os.path.join(task, ".lock")):
+            os.unlink(os.path.join(task, ".lock"))
+
+
+def lifecycle_review_test():
+    print("== the card's lifecycle: Open the PR now never races the code, built is built once, old cards keep working")
+    import types
+    from pathlib import Path
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    import flowstack
+    url = "https://github.com/acme/app/pull/42"
+    sleepers = []
+
+    @contextlib.contextmanager
+    def inside(e, name):
+        saved, here = dict(os.environ), os.getcwd()
+        try:
+            os.environ.update(e.env)
+            os.chdir(e.repo)
+            yield flow_module(name)
+        finally:
+            os.chdir(here)
+            os.environ.clear()
+            os.environ.update(saved)
+
+    def card(name, branch, run_env=None, expect=0):
+        e = Env(name)
+        e.git("init", "-q", "-b", "main")
+        open(e.repo + "/calc.js", "w").write("orig\n")
+        e.git("add", ".")
+        e.commit("init")
+        origin = os.path.join(TMP, name, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", origin], check=True)
+        e.git("remote", "add", "origin", origin)
+        e.git("checkout", "-qb", branch)
+        e.flow("plan", branch, env={"FAKE_PLAN_ANSWER": "yes"})
+        with machine_settings({"run_doc": False}):
+            e.flow("approve", "--no-run")
+            e.flow("run", env=run_env, expect=expect)
+        return e
+
+    def change_state(e, task, change):
+        path = os.path.join(e.work, task, "state.json")
+        st = json.load(open(path))
+        change(st)
+        open(path + ".t", "w").write(json.dumps(st, indent=2))
+        os.replace(path + ".t", path)
+
+    def hold(e, task, lock, command):
+        s = subprocess.Popen(["sleep", "300"])
+        sleepers.append(s)
+        open(os.path.join(e.work, task, lock), "w").write("%d %s" % (s.pid, command))
+        return s
+
+    def free(e, task, lock):
+        path = os.path.join(e.work, task, lock)
+        if os.path.exists(path):
+            os.unlink(path)
+
+    try:
+        # ---- An Open the PR now that stopped part-way, and what a stop says while the PR is still being opened.
+        e = card("life-pr", "ABC-140")
+        task = "ABC-140"
+        status = lambda: json.loads(e.flow("status", "--json"))
+        change_state(e, task, lambda st: st.update(pr_now={"requested": "2026-12-18T09:00:00", "left": ["tests not run"],
+                                                         "waiting": None, "from": "discussion"}))
+        d = status()
+        check((d.get("pr_now") or {}).get("left") and not d["pr_now"]["opened"] and not d["pr_now"]["from"],
+              "an Open the PR now that stopped part-way (no PR, nobody opening it) reads as never chosen: it is offered "
+              "again (%r)" % d.get("pr_now"))
+        with inside(e, "flow_life_stale") as flow:
+            stale = flow.pr_now_marked(flow.Task(kind="build"))
+            hold(e, task, ".lock-pr", "pr")
+            live, live_opened = flow.pr_now_marked(flow.Task(kind="build")), \
+                flow.pr_now_marked(flow.Task(kind="build"), opened=True)
+            flow.emit(flow.Task(kind="build"), "needs_you", code="high_findings", message="A high finding is open.")
+            said_live = events(e, task)[-1]["type"]
+        check(not stale and live and not live_opened,
+              "it holds the fix loop off only while its `flow pr --now` still runs (.lock-pr)")
+        check(said_live == "needs_you", "while the PR is still being opened, a stop is still a stop (%s)" % said_live)
+        check(status()["pr_now"]["left"] == [], "and while it runs, it is not offered a second time")
+        free(e, task, ".lock-pr")
+        change_state(e, task, lambda st: (st.update(pr_now=dict(st["pr_now"], opened="2026-12-18T09:05:00", url=url)),
+                                          st["stages"].update(pr={"status": "done", "url": url,
+                                                                  "at": "2026-12-18T09:05:00"})))
+        with inside(e, "flow_life_opened") as flow:
+            flow.emit(flow.Task(kind="build"), "needs_you", code="high_findings", message="A high finding is open.")
+        check(events(e, task)[-1]["type"] == "notice", "once the PR is open, what it passed over is a quiet notice")
+
+        # ---- After the PR opened, the simplicity check never sends the build back to be written again.
+        builds = e.n("implement")
+        out = e.flow("run", "--from", "gate", env={"FAKE_GATE_FAILS": "9"})
+        check(e.n("implement") == builds and "doesn't write the code again by itself" in out
+              and [x for x in events(e, task) if x.get("code") == "build_after_pr" and x["type"] == "notice"],
+              "a failing simplicity check after Open the PR now stops with a notice instead of building again (%s)"
+              % out[-400:])
+        out = e.flow("run", "--from", "implement")
+        check(e.n("implement") == builds and "The build is not current" in out,
+              "a run whose build is not current does not write it again either (%s)" % out[-300:])
+        out = e.flow("run", "--restart", expect=1)
+        check("not started over" in out and e.n("implement") == builds, "nor does --restart start it over")
+        change_state(e, task, lambda st: st["stages"].setdefault("gate", {}).update(status="running"))
+        hold(e, task, ".lock", "run")
+        with inside(e, "flow_life_gate") as flow:
+            why = flow.code_changing_now(flow.Task(kind="build"))
+        check(why and "simplicity check" in why, "a running simplicity check counts as possibly changing the code (%r)" % why)
+        free(e, task, ".lock")
+
+        # ---- Open the PR now beside finishing, and chats while it commits.
+        e = card("life-pr2", "ABC-141")
+        task = "ABC-141"
+        status = lambda: json.loads(e.flow("status", "--json"))
+        hold(e, task, ".lock", "finish")
+        out = e.flow("pr", "--now", expect=1)
+        gh = os.path.join(e.count, "gh-calls")
+        check("is finishing this change" in out and (not os.path.exists(gh) or "pr create" not in open(gh).read())
+              and not (status().get("pr_now") or {}).get("left"),
+              "while `flow finish` runs, Open the PR now refuses and is not offered (%s)" % out[-300:])
+        api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test")
+        try:
+            api.start(task, "pr-now")
+            refused = None
+        except flowapi.ApiError as x:
+            refused = (x.code, str(x))
+        check(refused and refused[0] == 409 and "finishing" in refused[1],
+              "the app's pr-now action is refused while finishing runs (%r)" % (refused,))
+        free(e, task, ".lock")
+        hold(e, task, ".lock-pr", "pr")
+        r = subprocess.run([FLOW, "chat", "--new", "--turn", "--message", "rename the total"], cwd=e.repo, env=e.env,
+                           capture_output=True, text=True)
+        result = flow_events(ndjson(r.stdout), "result")
+        check(r.returncode == 0 and result and result[-1].get("can_edit") is False,
+              "a chat's turn while Open the PR now commits only reads (%s)" % r.stderr[-300:])
+        r = subprocess.run([FLOW, "discuss", "--turn", "--message", "rename the total"], cwd=e.repo, env=e.env,
+                           capture_output=True, text=True)
+        check(r.returncode == 0 and e.state(task)["stages"]["discuss"].get("busy"),
+              "and so does the main discussion's (%s)" % r.stderr[-300:])
+        free(e, task, ".lock-pr")
+        # The order Open the PR now goes in, and what it leaves when opening the PR fails part-way.
+        with inside(e, "flow_life_order") as flow:
+            seen = []
+            flow.wait_for_code = lambda t: seen.append("wait")
+            flow.draft_pr_now = lambda t: seen.append("draft")
+            flow.commit_for_pr = lambda t, *a, **k: seen.append("commit")
+            flow.record_pr_now = lambda t, left: None
+
+            def opens(t, args):
+                seen.append("pr")
+                t.state["stages"]["pr"] = {"status": "done", "url": url}
+                t.save()
+                return 0
+            flow.cmd_pr = opens
+            flow.cmd_pr_now(flow.Task(kind="build"), types.SimpleNamespace())
+            free(e, task, ".lock-pr")
+            check(seen == ["wait", "draft", "wait", "commit", "pr"],
+                  "it waits for whatever changes the code again right before it commits (%s)" % seen)
+            outcomes = []
+            for name, github in (("opened, then failed", ""), ("failed, open on GitHub", url), ("failed, no PR", "")):
+                change_state(e, task, lambda st: (st.pop("pr_now", None), st["stages"].pop("pr", None)))
+
+                def fails(t, args, marked=name == "opened, then failed"):
+                    if marked:
+                        t.state["stages"]["pr"] = {"status": "done", "url": url}
+                        t.save()
+                    raise flow.FlowError("pushing the companion branch failed")
+                flow.cmd_pr = fails
+                flow.open_pr_url = lambda t, github=github: github
+                try:
+                    flow.cmd_pr_now(flow.Task(kind="build"), types.SimpleNamespace())
+                except flow.FlowError:
+                    pass
+                free(e, task, ".lock-pr")
+                st = e.state(task)
+                outcomes.append((name, (st.get("pr_now") or {}).get("opened") is not None,
+                                 (st["stages"].get("pr") or {}).get("status")))
+        check(outcomes == [("opened, then failed", True, "done"), ("failed, open on GitHub", True, "done"),
+                           ("failed, no PR", False, None)],
+              "a PR that exists keeps Open the PR now's record, whether cmd_pr kept it or GitHub has it; none clears "
+              "it (%r)" % outcomes)
+        change_state(e, task, lambda st: (st.pop("pr_now", None), st["stages"].pop("pr", None)))
+        with inside(e, "flow_life_pr") as flow:
+            t = flow.Task(kind="build")
+            flow.commit_for_pr(t, message="feat(orders): export orders as CSV")
+            open(t.p("pr.md"), "w").write("# feat(orders): export orders as CSV\n\nExports the orders.\n")
+
+            def gone(*a, **k):
+                raise flow.FlowError("posting the waiting lines failed")
+            flow.post_pr_additions = gone
+            try:
+                flow.cmd_pr(t, types.SimpleNamespace(open_now=True, yes=True, draft=False, accept_findings=True,
+                                                     skip_merge_check=True))
+            except flow.FlowError:
+                pass
+        pr = e.state(task)["stages"].get("pr") or {}
+        check(pr.get("status") == "done" and pr.get("url") == url,
+              "`flow pr` keeps the PR as open the moment GitHub opened it, before anything after can fail (%r)" % pr)
+
+        # ---- A built change: a chat's fix, a build running again, a 0.3.9 card, changes while a turn runs.
+        e = card("life-plan", "ABC-142", run_env={"FAKE_AUTOFIX": "bad"}, expect=1)
+        task = "ABC-142"
+        folder = os.path.join(e.work, task)
+        plan = os.path.join(folder, "plan.md")
+        status = lambda: json.loads(e.flow("status", "--json"))
+        opened = status()["findings"]["open"]
+        e.flow("decide", opened[-1]["key"], "fix")
+        code = open(e.repo + "/calc.js").read()
+        r = subprocess.run([FLOW, "chat", "--new", "--turn", "--message", "Make the decided fixes."], cwd=e.repo,
+                           env=dict(e.env, FAKE_FIX_PLAN_ONLY="1"), capture_output=True, text=True)
+        st = status()
+        check(r.returncode == 0 and open(e.repo + "/calc.js").read() == code
+              and [a["by"] for a in e.state(task)["stages"]["approve"].get("accepted") or []] == ["fix"]
+              and not [x for x in st["needs_you"] if x["code"] == "plan_changed"] and st["plan"]["approved"],
+              "a chat that may edit makes a decided fix in the plan's text: the approval takes it in, as the main "
+              "discussion's turn does (%s)" % r.stderr[-300:])
+        approved_text = open(plan).read()
+        for how in ("running", "failed"):
+            change_state(e, task, lambda st: st["stages"]["implement"].update(status=how))
+            open(plan, "a").write("\n## Release note\n\nTotals now skip archived orders.\n")
+            st = status()
+            check(st["phase"] != "planning" and st["plan"]["approved"] and st["next"]["action"] not in ("plan", "approve")
+                  and not [x for x in st["needs_you"] if x["code"] == "plan_changed"],
+                  "with its build %s again, a wording edit keeps a built card where it is (%s, %s)"
+                  % (how, st["phase"], st["next"]["action"]))
+            open(plan, "w").write(approved_text)
+        change_state(e, task, lambda st: st["stages"]["implement"].update(status="done"))
+
+        # A card from 0.3.9: no approval scope, no kept plan copies, no `reached`, no `pr_now`, progress without rounds.
+        def old_card(st):
+            h = hashlib.sha256(open(plan, "rb").read()).hexdigest()[:16]
+            st["stages"]["approve"] = {k: v for k, v in st["stages"]["approve"].items() if k not in ("scope", "accepted")}
+            st["stages"]["approve"]["plan"] = h
+            st["stages"]["implement"]["inputs"] = dict(st["stages"]["implement"].get("inputs") or {}, plan=h)
+            for k in ("reached", "pr_now"):
+                st.pop(k, None)
+        change_state(e, task, old_card)
+        shutil.rmtree(os.path.join(folder, "plan-versions"), ignore_errors=True)
+        shutil.rmtree(os.path.join(folder, "plan-review"), ignore_errors=True)
+        progress = os.path.join(folder, "progress.json")
+        if os.path.exists(progress):
+            p = json.load(open(progress))
+            p.pop("round", None)
+            json.dump(p, open(progress, "w"))
+        os.makedirs(os.path.join(folder, "plan-review"))
+        shutil.copy(plan, os.path.join(folder, "plan-review", "round-1.plan.md"))
+        old_text = open(plan).read()
+        open(plan, "a").write("\n## Release note\n\nTotals now skip archived orders.\n")
+        st = status()
+        check(st["reached"]["stage"] in ("building", "discussion") and st["plan"]["approved"] and st["phase"] != "planning"
+              and not [x for x in st["needs_you"] if x["code"] == "plan_changed"],
+              "a 0.3.9 card reads its approval's scope from the plan review's copy of the approved plan: a wording "
+              "edit asks nothing (%r)" % (([x["code"] for x in st["needs_you"]], st["reached"], st["phase"],
+                                           st["plan"].get("approved")),))
+        reviews, builds = e.n("plan-review"), e.n("implement")
+        e.flow("findings")
+        approve = e.state(task)["stages"]["approve"]
+        check(approve.get("scope") and os.path.exists(os.path.join(folder, "plan-versions", approve["plan"] + ".md")),
+              "the next command keeps that scope, with a copy of the approved plan, once")
+        out = e.flow("approve")
+        check("Plan change approved" in out and e.n("plan-review") == reviews and e.n("implement") == builds,
+              "and approving the wording edit keeps what is built, with no plan review or rebuild (%s)" % out[-300:])
+        open(plan, "w").write(old_text)
+        change_state(e, task, old_card)
+        shutil.rmtree(os.path.join(folder, "plan-versions"), ignore_errors=True)
+        shutil.rmtree(os.path.join(folder, "plan-review"), ignore_errors=True)
+        e.flow("findings")
+        check(e.state(task)["stages"]["approve"].get("scope"),
+              "with no copy at all, a command keeps the scope while plan.md is still the approved one")
+        change_state(e, task, old_card)
+        shutil.rmtree(os.path.join(folder, "plan-versions"), ignore_errors=True)
+        open(plan, "a").write("\n## Release note\n\nTotals now skip archived orders.\n")
+        st = status()
+        stop = [x for x in st["needs_you"] if x["code"] == "plan_changed"]
+        check(stop and stop[0]["scope_changed"] is None,
+              "only with no copy of the approved plan at all does it fall back to approving the change (%r)" % stop)
+        open(plan, "w").write(old_text)
+
+        # Changes while a turn holds the discussion: the plan is never put back under it, and a fix waits for it.
+        open(plan, "a").write("\n## Release note\n\nTotals now skip archived orders.\n")
+        e.flow("findings")
+        hold(e, task, ".lock-discuss", "discuss")
+        notes = os.path.join(folder, "discuss-notes.md")
+        before = open(notes).read() if os.path.exists(notes) else None
+        out = e.flow("change", "--undo-plan-edit", expect=1)
+        check("working right now" in out and "Release note" in open(plan).read(),
+              "Undo my edit waits for a turn that may be editing the plan (%s)" % out[-200:])
+        out = e.flow("change", "leave out archived orders", "--no-check", "--json")
+        made = json.loads(out.strip().splitlines()[-1])
+        check(made.get("fix") == "waiting" and (open(notes).read() if os.path.exists(notes) else None) == before,
+              "a change decided while a turn runs waits to become a fix, the notes left to the turn (%r)" % made)
+        free(e, task, ".lock-discuss")
+        with inside(e, "flow_life_notes") as flow:
+            answers = iter([None, {"pid": "1", "command": "discuss"}])
+            flow.card_busy = lambda t, name: next(answers, {"pid": "1", "command": "discuss"})
+            check(flow.sync_change_fixes(flow.Task(kind="build")) is None,
+                  "a turn that takes the discussion while the notes lock was awaited is seen inside it")
+
+        # Item 13: the newest accepted version without a scope does not send the scope back to the original approval.
+        with inside(e, "flow_life_scope") as flow:
+            t = stand_in_task("life-scope")
+            t.state = {"stages": {"approve": {"status": "done", "plan": "a" * 16, "scope": "first",
+                                              "accepted": [{"plan": "b" * 16, "scope": "second"},
+                                                           {"plan": "c" * 16, "scope": None}]}}}
+            check(flow.approved_scope(t) == "second", "the newest accepted version that has a scope is the one compared")
+
+        # ---- Fix it with Flow and the card's own commands, and one command at a time on a slot.
+        hold(e, task, ".lock", "test")
+        api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test")
+        try:
+            api.card_repair_route(task, "POST", ["turn"], {"message": "the app did not start"})
+            refused = None
+        except flowapi.ApiError as x:
+            refused = (x.code, str(x))
+        check(refused and refused[0] == 409 and "flow test" in refused[1],
+              "a turn of Fix it with Flow waits for the card's own command, in a line (%r)" % (refused,))
+        free(e, task, ".lock")
+        os.makedirs(os.path.join(folder, "repair"), exist_ok=True)
+        repair = subprocess.Popen(["sleep", "300"])
+        sleepers.append(repair)
+        open(os.path.join(folder, "repair", ".lock-repair"), "w").write("%d fix" % repair.pid)
+        with inside(e, "flow_life_repair") as flow:
+            flow.REPAIR_WAIT_S, flow.REPAIR_POLL_S = 0.5, 0.1
+            try:
+                flow.wait_for_repair(flow.Task(kind="build"))
+                waited = None
+            except flow.FlowError as x:
+                waited = str(x)
+            os.environ["FLOW_REPAIR_SLOT"] = e.repo
+            flow.wait_for_repair(flow.Task(kind="build"))
+            del os.environ["FLOW_REPAIR_SLOT"]
+            repair.kill()
+            repair.wait()
+            flow.wait_for_repair(flow.Task(kind="build"))
+        check(waited and "Fix it with Flow" in waited,
+              "Try again waits while a turn of Fix it with Flow runs, and not for the commands that turn runs (%r)" % waited)
+        slots = os.path.join(TMP, "life-slots")
+        os.makedirs(slots)
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\n"
+                                   "fcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(1.5)\n",
+                                   os.path.join(slots, "slot2.lock")], stdout=subprocess.PIPE, text=True)
+        holder.stdout.readline()
+        start = time.time()
+        stack = types.SimpleNamespace(p=types.SimpleNamespace(state=Path(slots)))
+        with contextlib.redirect_stderr(open(os.devnull, "w")):
+            with flowstack.slot_lock(stack, 2):
+                waited_s = time.time() - start
+            with flowstack.slot_lock(stack, 3):
+                other_s = time.time() - start - waited_s
+        holder.wait()
+        check(waited_s >= 1.0 and other_s < 0.5,
+              "a stack command on a slot another holds waits for it; another slot does not (%.1fs, %.1fs)"
+              % (waited_s, other_s))
+    finally:
+        for s in sleepers:
+            s.kill()
+
+
+def stages_forward_test():
+    print("== build: the stage strip only moves forward; rework is rounds inside the step, with their reasons")
+    e = Env("forward")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-123")
+    e.flow("plan", "ABC-123", env={"FAKE_PLAN_ANSWER": "yes"})
+    status = lambda: json.loads(e.flow("status", "--json"))
+    open(os.path.join(e.work, "ABC-123", "plan.md"), "a").write("\nA line the person added.\n")
+    out = e.flow("approve", env={"FAKE_PLAN_REVIEW": "revise"}, expect=1)
+    d = status()
+    check("has not approved" in out and d["phase"] == "planning" and d["reached"] == {"stage": "planning"}
+          and [x for x in d["needs_you"] if x["code"] == "plan_revise"],
+          "a plan the review sent back before approval stays in Planning, with the review's stop as its reason (%r)"
+          % [x["code"] for x in d["needs_you"]])
+    e.flow("approve", "--skip-plan-review")
+    e.flow("run", env={"FAKE_GATE_FAILS": "1"})
+    progress = [x for x in events(e, "ABC-123") if x["type"] == "progress" and x.get("command") == "run"]
+    rounds = [(x["round"]["kind"], x["round"]["n"], x["round"]["doing"]) for x in progress if x.get("round")]
+    check(("build", 2, "building") in rounds and ("build", 2, "checking") in rounds
+          and not [x for x in progress if x.get("round") and x["round"]["kind"] == "build" and x["step"] == 1],
+          "the simplicity check sending the build back is attempt 2 inside its step, never Build it again (%r)" % rounds)
+    built = [x["round"] for x in progress if x.get("round") and x["round"]["kind"] == "build"]
+    check(built and all(r["why"] == "simplicity" and r["of"] == 3 and r["estimate_s"] and r["started"] for r in built),
+          "each attempt says why, and has its own start and estimate")
+    fix = [x["round"] for x in progress if x.get("round") and x["round"]["kind"] == "fix"]
+    check([r for r in fix if r["doing"] == "fixing" and r["n"] == 1 and r["count"]]
+          and [r for r in fix if r["doing"] == "reviewing" and r["n"] == 1],
+          "a round of the review-fix loop says its number, the findings it fixes, then the fixes it re-reviews (%r)"
+          % [(r["n"], r["doing"], r["count"]) for r in fix])
+    check(not [x for x in progress if x.get("rework")], "a first build is not rework")
+    d = status()
+    check(d["reached"] == {"stage": "discussion"} and d["next"]["action"] == "finish",
+          "built and tested, the card has reached Discussion")
+    # An edit made while discussing it: the next step is a re-check, and the card stays in Discussion.
+    open(e.repo + "/calc.js", "a").write("an edit made while discussing it\n")
+    d = status()
+    check(d["next"]["action"] == "run" and d["reached"]["stage"] == "discussion",
+          "an edit in Discussion needs a re-check, and the card's furthest stage stays Discussion")
+    seen = len(events(e, "ABC-123"))
+    e.flow("run")
+    again = [x for x in events(e, "ABC-123")[seen:] if x["type"] == "progress" and x.get("command") == "run"]
+    check(again and all(x.get("rework") == "edits" for x in again) and status()["reached"]["stage"] == "discussion",
+          "its re-check says it is rework on edits from its very first progress event, and the card is still in "
+          "Discussion after it")
+    # No move back at all: the plan reopened on a built card is a sub-state (replan), and the card stays where it was.
+    e.flow("plan", "--reopen", "--open-only")
+    d = status()
+    check(d["reached"] == {"stage": "discussion"} and d["replan"]["open"],
+          "reopening the plan on a built card leaves it in Discussion, the plan being changed inside it")
+    e.flow("plan", "--keep")
+    check(status()["reached"] == {"stage": "discussion"}, "keeping the old plan leaves it in Discussion too")
+    e.flow("plan", "--reopen", "--open-only")
+    open(os.path.join(e.work, "ABC-123", "plan.md"), "a").write("\nOne more line for the changed plan.\n")
+    e.flow("approve", "--skip-plan-review")
+    seen = len(events(e, "ABC-123"))
+    e.flow("run")
+    again = [x for x in events(e, "ABC-123")[seen:] if x["type"] == "progress" and x.get("command") == "run"]
+    check(again and all(x.get("rework") in ("plan", "edits") for x in again)
+          and status()["reached"] == {"stage": "discussion"},
+          "building the changed plan is rework inside Discussion, never Planning or Building again (%r)"
+          % sorted({x.get("rework") for x in again}, key=str))
+    st = e.state("ABC-123")
+    calls = {n: open(os.path.join(e.count, n), "rb").read() for n in os.listdir(e.count)}
+    del st["reached"]
+    json.dump(st, open(os.path.join(e.work, "ABC-123", "state.json"), "w"))
+    d = status()
+    check(d["reached"] == {"stage": "discussion"} and "reached" not in e.state("ABC-123"),
+          "a card from before the stage was kept reads it from its stages, and a status read writes nothing (%r)"
+          % ([d["reached"], {k: (v or {}).get("status") for k, v in e.state("ABC-123")["stages"].items()
+                             if k in ("implement", "test", "discuss", "finish")}],))
+    check(not [n for n in os.listdir(e.count) if calls.get(n) != open(os.path.join(e.count, n), "rb").read()
+               and n != "bg-wait-ceilings"], "and starts no agent")
+
+
+def carry_match_test():
+    print("== a decided finding is known again under a new key: same place, alike words, each decision once")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    code = ["function total(orders) {", "  let sum = 0", "  for (const o of orders) {", "    if (o.archived) continue",
+            "    sum += o.amount", "  }", "  return sum", "}", "", "function count(orders) { return orders.length }"]
+    then = {"key": "BUG-1@aaaaaa", "mark": fc.mark({"review": "review-bugs", "id": "BUG-1", "file": "shop/total.js",
+                                                    "line": 4, "title": "Totals skip archived orders",
+                                                    "problem": "Archived orders are left out of the shop total."}, code)}
+    read = lambda name: code
+    again = {"key": "BUG-3@bbbbbb", "review": "review-bugs", "id": "BUG-3", "file": "shop/total.js", "line": 4,
+             "title": "Shop total leaves out archived orders", "problem": "The total skips orders once archived."}
+    m = fc.match_findings([again], [then], read)
+    check(m.get("BUG-3@bbbbbb", {}).get("unchanged") is True, "reworded, same place, code unchanged: carried (%s)" % m)
+    moved = ["// a header line"] * 12 + code
+    m = fc.match_findings([dict(again, line=16)], [then], lambda name: moved)
+    check(m.get("BUG-3@bbbbbb", {}).get("unchanged") is True, "the code moved down with the finding: still carried")
+    edited = list(code)
+    edited[3] = "    if (o.archived && !o.refunded) continue"
+    m = fc.match_findings([again], [then], lambda name: edited)
+    check(m.get("BUG-3@bbbbbb", {}).get("unchanged") is False, "the code there changed: matched, but not settled")
+    other = dict(again, key="BUG-4@cccccc", id="BUG-4", line=5, title="Order count includes refunded orders",
+                 problem="Refunds still count as orders in the dashboard.")
+    check(fc.match_findings([other], [then], read) == {}, "a different finding nearby is not matched")
+    m = fc.match_findings([dict(again, review="review-robustness")], [then], read)
+    check(m.get("BUG-3@bbbbbb", {}).get("tier") == fc.EARLIER,
+          "one from another review at the same spot is offered, never carried (%s)" % m)
+    check(fc.match_findings([dict(again, review="review-robustness", line=4 + fc.NEAR + 2)], [then],
+                            lambda name: code + [""] * 20) == {},
+          "nor matched at all from another review further than NEAR lines away")
+    check(fc.match_findings([dict(again, file="shop/count.js")], [then], read) == {}, "nor one in another file")
+    check(fc.match_findings([dict(again, line=4 + fc.WINDOW + 10)], [then], read) == {}, "nor one far from the place decided")
+    twice = dict(again, key="BUG-5@dddddd", id="BUG-5", line=5, title="Shop total leaves archived orders out")
+    m = fc.match_findings([twice, again], [then], read)
+    check(list(m) == ["BUG-3@bbbbbb"], "one earlier decision goes to one finding, the closest pair first (%s)" % list(m))
+    check(not fc.plain_key("T2@abcdef") and not fc.plain_key("review:BUG-1@abcdef") and fc.plain_key("BUG-1@abcdef")
+          and fc.plain_key("merge:MRG@abcdef"),
+          "only the reviews' own findings and the merge checks' are matched")
+
+
+def step_fold_test():
+    print("== Your step asks once per blocker; the fix rounds' ledger counts a reworded finding once")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    login = "Only the Acme sandbox account has the invoices, and Flow has no login for it. Sign in at /billing."
+    steps = [{"id": "T1", "result": "needs-you", "note": login},
+             {"id": "T2", "result": "needs-you", "note": "The receipt goes to a real inbox, which Flow can't open."},
+             {"id": "T3", "result": "needs-you", "note": "Flow has no login for the Acme sandbox; check the refund total."},
+             {"id": "T4", "result": "untestable", "proves": ["A1"], "note": "Needs a code from your phone to sign in."},
+             {"id": "T5", "result": "needs-you", "note": "Only you can judge whether the chart looks right."},
+             {"id": "T6", "result": "needs-you", "note": "Only you can judge whether the chart looks right."},
+             {"id": "T7", "result": "needs-you", "note": "The confirmation email never reached the inbox Flow had."}]
+    groups = fc.step_groups(steps)
+    check([g["scenarios"] for g in groups] == [["T1", "T3"], ["T2", "T7"], ["T4"], ["T5"], ["T6"]],
+          "the same login is one ask, the same inbox one; a judgement is always the person's own (%r)" % groups)
+    check(groups[0]["kind"] == "login" and groups[0]["service"] == "Acme" and groups[0]["key"] == "login:acme",
+          "a login group says which service it is for")
+    other = fc.step_groups([{"id": "T1", "note": "Flow has no login for Acme."}, {"id": "T2", "note": "Flow has no login for Globex."}])
+    check(len(other) == 2, "logins for two services are two asks")
+    check(fc.step_groups([{"id": "T1", "note": "The page was blank."}, {"id": "T2", "note": "The page was blank."},
+                          {"id": "T3", "note": "The page timed out."}]) [0]["scenarios"] == ["T1", "T2"],
+          "another reason folds only on the same words")
+    built = fc.step_groups([{"id": "T1", "note": "A device the slot lacks", "buildable": True},
+                            {"id": "T2", "note": "Needs a security key or device"}])
+    check([g["kind"] for g in built] == ["other", "device"], "what Flow can build is never a device only the person has")
+
+    code = ["function total(orders) {", "  let sum = 0", "  for (const o of orders) {", "    if (o.archived) continue",
+            "    sum += o.amount", "  }", "  return sum", "}"]
+    read = lambda name: code
+    first = {"review": "review-bugs", "id": "BUG-1", "file": "shop/total.js", "line": 4, "title": "Totals skip archived orders",
+             "problem": "Archived orders are left out of the shop total."}
+    again = dict(first, id="BUG-3", title="Shop total leaves out archived orders", problem="The total skips orders once archived.")
+    apart = dict(first, id="BUG-4", line=7, title="Refunds are counted twice", problem="A refunded order adds to the total.")
+    marks = [fc.mark(f, code) for f in (first, again, apart)]
+    folded = fc.fold("finding", marks, {"read": read})
+    check(folded == [[0, 1], [2]], "fold('finding') puts a reworded finding with the one it repeats, never one about "
+                                   "something else (%r)" % folded)
+
+
+def rests_on_test():
+    print("== out of date only on a real change: a test rests on its code, a part on the files it names, a code "
+          "reference on what stands there; a failure the person accepted stays accepted")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    changed = {"t1": ["docs/guide.md", "tests/calc.test.js"], "t2": ["shop/calc.js"]}
+    ctx = {"diff": "now", "changed": lambda rev: changed.get(rev)}
+    check(fc.holds("test", {"diff": "now"}, ctx) is True and fc.holds("test", {"diff": "then", "since": "t1"}, ctx) is True
+          and fc.holds("test", {"diff": "then", "since": "t2"}, ctx) is False
+          and fc.holds("test", {"diff": "then", "since": "gone"}, ctx) is None
+          and fc.holds("test", {"diff": "then"}, ctx) is None,
+          "a test's result holds on the same code, or when only docs and tests changed; app code changing, or not "
+          "knowing, does not")
+    part = {"diff": "then", "since": "t2", "files": ["shop/orders.js"]}
+    check(fc.holds("part", part, ctx) is True and fc.holds("part", dict(part, files=["shop/calc.js"]), ctx) is False
+          and fc.holds("part", dict(part, files=[]), ctx) is False and fc.holds("part", dict(part, since="t1", files=[]), ctx),
+          "a part rests on the files it names; one that names none, on the app's code as a whole")
+    check(fc.named_files("See `shop/calc.js:12` and db/migrations/0042_orders.sql at example.com, e.g. v1.2")
+          == ["shop/calc.js", "db/migrations/0042_orders.sql"], "the files a part names, never a host or a version")
+    code = ["function total(orders) {", "  let sum = 0", "  for (const o of orders) {", "    sum += o.amount", "  }",
+            "  return sum", "}"]
+    moved = ["// orders"] * 5 + code
+    edited = [l.replace("o.amount", "o.amount - o.refund") for l in code]
+    key = fc.code_ref_key("shop/total.js:4", lambda p: code)
+    check(key.startswith("shop/total.js#") and fc.code_ref_key("shop/total.js:4", lambda p: moved, lambda p: code) == key
+          and fc.code_ref_key("shop/total.js:9", lambda p: moved, lambda p: moved) == key
+          and fc.code_ref_key("shop/total.js:4", lambda p: edited, lambda p: code) != key
+          and fc.code_ref_key("shop/total.js:4", lambda p: None) is None,
+          "a code reference keeps its key while its code stands, wherever the line moved, and gets another once the "
+          "code there changes")
+    points = [{"id": "D1", "finding": "TEST-1@aaaaaa", "decision": "drop",
+               "seen": {"id": "TEST-1", "title": "T2 empty fails end to end"}},
+              {"id": "D2", "finding": "TEST-2@bbbbbb", "decision": "fix",
+               "seen": {"id": "TEST-2", "title": "T3 refund fails end to end"}}]
+    check(fc.answer_of("test", {"id": "T2", "name": "empty"}, points, keys={"T2": "TEST-1@cccccc"}) == points[0]
+          and fc.answer_of("test", {"id": "T3", "name": "refund"}, points) is None
+          and fc.answer_of("test", {"id": "T2", "name": "empty"}, points[:1], keys={"T2": "TEST-1@aaaaaa"}) == points[0]
+          and fc.answer_of("test", {"id": "T4", "name": "empty"}, points) is None,
+          "a failure the person dropped or noted is answered under the key its finding has now or had; a fix is no "
+          "acceptance, and another scenario is not answered")
+    walks = [{"id": "walkthrough:DC1", "question": "Queue the export as a job, or build it in the request?",
+              "chosen": "Queue the export as a job", "about": ["A1"]}]
+    said = [{"id": "dec-1", "question": "Where does the export run?", "chosen": "Queue the export as a job", "about": []},
+            {"id": "dec-2", "question": "Which page lists exports?", "chosen": "The members page", "about": ["A1"]}]
+    m = fc.match("build_choice", said, walks)
+    check(list(m["of"]) == [0] and m["of"][0]["tier"] == fc.CARRIED,
+          "a chat decision that restates a walkthrough choice is that choice; another about the same row is not (%r)" % m)
+
+    e = Env("rests")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    os.makedirs(e.repo + "/docs")
+    open(e.repo + "/calc.js", "w").write("a\nb\n")
+    open(e.repo + "/docs/guide.md", "w").write("How to average.\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("a\nB\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("change")
+    e.flow("test", env={"FAKE_T2": "fail"})
+
+    def rows():
+        d = json.loads(e.flow("status", "--json"))
+        out = {x["id"]: x for x in d["test"]["scenarios"]}
+        if "T1" not in out:
+            raise AssertionError("no test results: %r" % d["test"])
+        return out
+    r = rows()
+    check(r["T1"]["fresh"] is True and "older" not in r["T1"] and r["T2"]["result"] == "fail" and "accepted" not in r["T2"],
+          "on the code it ran on, every result is current (%r)" % r["T1"])
+    open(e.repo + "/docs/guide.md", "a").write("More.\n")
+    os.makedirs(e.repo + "/tests")
+    open(e.repo + "/tests/calc.test.js", "w").write("test('x', () => {})\n")
+    r = rows()
+    check(r["T1"]["fresh"] is True and r["T1"].get("older") is True and r["T2"]["fresh"] is True,
+          "a docs edit and a new test file leave every result current, from older code (%r)" % r["T1"])
+    task = e.work + "/review-feature"
+    check(os.path.exists(task + "/.rests-on.json"), "what changed since is kept by the code's diff hash")
+    open(e.repo + "/calc.js", "a").write("c\n")
+    r = rows()
+    check(r["T1"]["fresh"] is False and "older" not in r["T1"] and r["T2"]["fresh"] is False,
+          "an edit of the app's code puts the results it could reach out of date (%r)" % r["T1"])
+    open(task + "/discuss-notes.md", "w").write("# Notes\n\n```json\n%s\n```\n" % json.dumps({"points": points}))
+    r = rows()
+    check(r["T2"].get("accepted") == "drop" and "accepted" not in r["T1"],
+          "a failure the person dropped reads as accepted, found by its scenario under a key from an earlier "
+          "wording (%r)" % r["T2"])
+
+
+def carry_decisions_test():
+    print("== a decided finding a later check gives a new key stays decided while its code is unchanged; early "
+          "findings need nobody; plain titles show with the review's words kept")
+    e = Env("carry")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("line %d\n" % n for n in range(1, 13)))
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-125")
+    e.flow("plan", "ABC-125", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve")
+    # The confirmation writes a plain title for the reviewer's terse one.
+    plain = {"BUG-1": {"title": "Shoppers see the wrong average when a list has one number"}}
+    e.flow("run", env={"FAKE_AUTOFIX": "bad", "FAKE_CONFIRM_FOLD": json.dumps(plain)}, expect=1)
+    folder = os.path.join(e.work, "ABC-125")
+    st = json.loads(e.flow("status", "--json"))
+    bug = [f for f in st["findings"]["open"] if f["id"] == "BUG-1"]
+    check(bug and bug[0]["title"] == plain["BUG-1"]["title"] and bug[0].get("review_title") == "off by one",
+          "the row's title is the confirmation's plain one, the review's words kept beside it (%s)" % bug[:1])
+    if not bug:
+        return
+    key = bug[0]["key"]
+    check(key in st["findings"]["blocking"] and st["findings"]["early"] is False, "a settled step's finding needs you")
+    # Early: while the run is still in its reviews, a finding shows, but needs nobody and stops nothing.
+    release = hold_lock(folder, "run", "run")
+    state_path = os.path.join(folder, "state.json")
+    saved = open(state_path).read()
+    try:
+        data = json.loads(saved)
+        data["stages"]["review-bugs"]["status"] = "running"
+        open(state_path, "w").write(json.dumps(data))
+        st = json.loads(e.flow("status", "--json"))
+        check(st["findings"]["early"] is True and [f for f in st["findings"]["open"] if f["key"] == key]
+              and st["findings"]["blocking"] == [] and not [x for x in st["needs_you"] if x["code"] == "high_findings"],
+              "while the reviews run, the finding is listed, early, counted nowhere and raises no stop")
+        point = json.loads(e.flow("decide", key, "drop", "--reason", "only admins see it", "--json"))
+        check(point.get("decision") == "drop" or point.get("queued"), "an early finding can still be decided")
+    finally:
+        open(state_path, "w").write(saved)
+        release()
+    mine = [p for p in notes_points(folder) if p.get("finding") == key]
+    check(mine and (mine[0].get("seen") or {}).get("title") == "off by one" and (mine[0]["seen"].get("code") or {}).get("text"),
+          "the decision keeps what the finding was and the code it saw (%s)" % mine[:1])
+    # A later check words the same finding anew: a new key.
+    report = os.path.join(folder, "review-bugs.md")
+    text = open(report).read()
+    open(report, "w").write(text.replace("off by one", "average off by one"))
+    e.flow("findings")
+    st = json.loads(e.flow("status", "--json"))
+    again = [f for f in st["findings"]["open"] + st["findings"]["carried"] if f["id"] == "BUG-1"]
+    check(not again and not [k for k in st["findings"]["blocking"] if k.startswith("BUG-1@")],
+          "reworded, the code unchanged: a close repeat of what you dropped is never asked again, nor handed to the "
+          "fix rounds (person_drops) (%s)" % again)
+    chat = json.loads(e.flow("status", "--json"))
+    check(not [f for f in chat["findings"]["open"] if f["id"] == "BUG-1"], "and the next read says the same")
+    # The code it points at changes: it comes back open, with the earlier answer to keep.
+    lines = open(e.repo + "/calc.js").read().splitlines(True)
+    lines[1] = "line 2 changed\n"
+    open(e.repo + "/calc.js", "w").write("".join(lines))
+    st = json.loads(e.flow("status", "--json"))
+    back = [f for f in st["findings"]["open"] if f["id"] == "BUG-1"]
+    check(back and (back[0].get("earlier") or {}).get("key") == key and back[0]["earlier"]["unchanged"] is False
+          and back[0]["earlier"]["reason"] == "only admins see it" and not st["findings"]["carried"],
+          "the code there changed: open again, with what was decided before (%s)" % back[:1])
+    if back:
+        e.flow("decide", back[0]["key"], "drop", "--reason", back[0]["earlier"]["reason"], "--json")
+        points = [p for p in notes_points(folder) if p.get("finding") in (key, back[0]["key"])]
+        check(len(points) == 1 and points[0]["finding"] == back[0]["key"] and points[0].get("before") == [key]
+              and points[0]["id"] == mine[0]["id"],
+              "keeping that decision records it once, in the earlier one's place (%s)" % points)
+    # A different finding near it, from the same review, is not taken for the decided one.
+    text = open(report).read()
+    blocks = text[:text.rindex("```json")]
+    data = json.loads(text[text.rindex("```json") + 7:text.rindex("```")])
+    data["findings"].append({"id": "BUG-2", "file": "calc.js", "line": 3, "severity": "high",
+                             "title": "export leaks customer emails"})
+    open(report, "w").write(blocks.replace("## Findings\n\n", "## Findings\n\n### BUG-2: export leaks customer emails\n"
+                                           "- **Where:** `calc.js:3`\n- **Severity:** high\n- **Problem:** problem for "
+                                           "BUG-2.\n- **Fix:** fix for BUG-2.\n\n") + "```json\n%s\n```\n" % json.dumps(data))
+    st = json.loads(e.flow("status", "--json"))
+    other = [f for f in st["findings"]["open"] if f["id"] == "BUG-2"]
+    check(other and not other[0].get("earlier"), "a different finding nearby stays open with no earlier answer")
+
+
+def same_item_test():
+    print("== answered once: one model says whether an item is one the person already answered, for every kind")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    import flowrecord as fr
+    # Findings: the same review, file and spot.
+    code = ["function total(orders) {", "  let sum = 0", "  for (const o of orders) {", "    if (o.archived) continue",
+            "    sum += o.amount", "  }", "  return sum", "}"]
+    then = fc.mark({"review": "review-bugs", "id": "BUG-1", "file": "shop/total.js", "line": 4,
+                    "title": "Totals skip archived orders", "problem": "Archived orders are left out of the shop total."},
+                   code)
+    now = lambda **kw: fc.mark(dict({"review": "review-bugs", "id": "BUG-3", "file": "shop/total.js", "line": 4,
+                                     "title": "Shop total leaves out archived orders",
+                                     "problem": "The total skips orders once archived."}, **kw), None)
+    ctx = {"read": lambda name: code}
+    p = fc.pair("finding", then, now(), ctx)
+    check(p and p["tier"] == fc.CARRIED and p["by"] == "match" and p["closeness"] == "near",
+          "finding: reworded, same spot, code unchanged: carried (%s)" % p)
+    edited = list(code)
+    edited[3] = "    if (o.archived && !o.refunded) continue"
+    p = fc.pair("finding", then, now(), {"read": lambda name: edited})
+    check(p and p["tier"] == fc.EARLIER and p["why"] == "changed", "finding: the code it rested on changed: earlier")
+    p = fc.pair("finding", then, now(title="Shop totals drop archived rows", problem="Reports lose rows once archived."), ctx)
+    check(p and p["tier"] == fc.EARLIER and p["why"] == "reworded" and fc.OFFER <= p["score"] < fc.SIMILAR_NEAR,
+          "finding: close but worded further apart than a silent carry allows: offered, not carried (%s)" % p)
+    check(fc.pair("finding", then, now(title="Order count includes refunds", problem="Refunds count as orders."), ctx)
+          is None and fc.pair("finding", then, now(file="shop/count.js"), ctx) is None,
+          "finding: another problem or another file is not the same item")
+    p = fc.pair("finding", then, now(review="review-security"), ctx)
+    same = fc.pair("finding", then, now(review="review-security", title=then["title"], problem=then["problem"]), ctx)
+    check(p and p["tier"] == fc.EARLIER and p["closeness"] == "cross" and same and same["tier"] == fc.EARLIER
+          and fc.pair("finding", then, now(review="review-security", line=30), {"read": lambda n: code + [""] * 40})
+          is None, "finding: another review at the same spot is offered (tier c), never carried, even in the same "
+          "words; further away it is not the same item (%s, %s)" % (p, same))
+    p = fc.pair("finding", then, now(line=30), {"read": lambda name: code + [""] * 40})
+    check(p and p["closeness"] == "far" and p["tier"] == fc.CARRIED,
+          "finding: further along within the window, words alike and code unchanged: still carried (%s)" % p)
+    # Walkthrough risks: a key, the same words, or alike words.
+    rk = lambda title, key=None: {"id": key or "risk:1", "kind": "risk", "title": title, "key": key}
+    ans = lambda title, subject=None: {"id": "rec:1", "kind": "risk", "title": title, "chosen": "Accept it",
+                                       "subject": subject}
+    p = fc.pair("risk", ans("Stricter order-id check stops the import", "risk:RK1"),
+                rk("An order id the importer won't accept stops it", "risk:RK1"))
+    check(p and p["tier"] == fc.CARRIED and p["by"] == "key", "risk: the same key, reworded: carried (a)")
+    p = fc.pair("risk", ans("Stricter order-id check stops the import", "risk:RK1"),
+                rk("Refunds over the limit email the wrong team", "risk:RK1"))
+    check(p and p["tier"] == fc.EARLIER, "risk: the same key on words below KEY_FLOOR: the person confirms")
+    p = fc.pair("risk", ans("Slow imports on large shops"), rk("Slow imports on large shops."))
+    check(p and p["tier"] == fc.CARRIED and p["by"] == "words", "risk: no key, the same words: carried (b)")
+    p = fc.pair("risk", ans("Slow imports on large shops"), rk("Slow imports on large shops at start"))
+    check(p and p["tier"] == fc.EARLIER and p["score"] > 0.8,
+          "risk: no key, very alike words: still only offered, since its words are what was answered (%s)" % p)
+    check(fc.pair("risk", ans("Empty exports are sent"), rk("Empty exports are not sent"))["tier"] == fc.EARLIER,
+          "risk: a negation is a meaning word: never the same words")
+    check(fc.pair("raise", {"title": "Both exports should agree"}, {"title": "Both exports should agree"})["tier"]
+          == fc.CARRIED and fc.pair("raise", {"title": "Both exports should agree"},
+                                    {"title": "Should both exports agree on limits"})["tier"] == fc.EARLIER,
+          "raise: the same tiers as a risk with no key")
+    # Decisions: the same question in the same words is answered again; other words are a new decision (no tier c).
+    d1 = {"id": "rec:1", "question": "Is an empty export sent?", "subject": "rec:1"}
+    check((fc.pair("decision", d1, {"id": "rec:2", "question": "Is an empty export sent", "subject": "rec:2"}) or {})
+          .get("tier") == fc.CARRIED, "decision: the same question, punctuation aside: carried")
+    check(fc.pair("decision", d1, {"id": "rec:3", "question": "Is an empty export ever sent?", "subject": "rec:3"})
+          is None and fc.pair("decision", {"id": "a", "question": "Why?"}, {"id": "b", "question": "Why?"}) is None,
+          "decision: another wording, or a question under 8 characters, is never taken for the same one")
+    # Plan review findings: by a decision's id named, else by their criteria decided since approval.
+    decisions = [{"id": "rec:1", "about": ["A1"], "at": "2026-12-10T10:00:00", "chosen": "Yes"},
+                 {"id": "rec:2", "about": ["A2"], "at": "2026-12-01T10:00:00", "chosen": "No"}]
+    check(fc.answer_of("plan_finding", {"title": "Still lags rec:1"}, decisions)[1] == "cited"
+          and fc.answer_of("plan_finding", {"title": "Lags arec:1x"}, decisions) is None
+          and fc.answer_of("plan_finding", {"title": "x", "criteria": ["A1"]}, decisions,
+                           since="2026-12-05T00:00:00")[1] == "criteria"
+          and fc.answer_of("plan_finding", {"title": "x", "criteria": ["A1", "A2"]}, decisions,
+                           since="2026-12-05T00:00:00") is None,
+          "plan finding: answered by a decision it names, or one per criterion made since approval")
+    # One to one, best pair first; orphans; never across kinds.
+    m = fc.match("risk", [rk("Night imports of large shops time out", "risk:1"),
+                          rk("Slow imports on large shops at start", "risk:2")], [ans("Slow imports on large shops")])
+    check(list(m["of"]) == [1] and m["orphans"] == [], "each earlier answer goes to one item, the closest pair")
+    m = fc.match("risk", [rk("Coupons applied twice")], [ans("Slow imports on large shops")])
+    check(m["of"] == {} and m["orphans"] == [0], "an earlier answer nothing matches is an orphan")
+    cards = [{"id": "risk:RK1", "kind": "risk", "title": "Slow imports on large shops", "key": "risk:RK1",
+              "since": "2026-12-09T09:00:00"},
+             {"id": "risk:RK2", "kind": "risk", "title": "Refunds email the wrong team", "key": "risk:RK2",
+              "since": "2026-12-11T09:00:00"},
+             {"id": "raise:1", "kind": "raise", "title": "Coupons apply twice at checkout"}]
+    recorded = [{"id": "rec:1", "question": "Raise: Slow imports on large shops", "chosen": "Raise it",
+                 "subject": "rec:1", "at": "2026-12-10T10:00:00"},
+                {"id": "rec:2", "question": "Risk: Coupons apply twice at checkout", "chosen": "Accept it",
+                 "subject": "rec:2", "at": "2026-12-10T11:00:00"}]
+    st = fc.choice_standing(cards, recorded)
+    check(st["cards"] == {"risk:RK1": {}, "risk:RK2": {"isNew": True}, "raise:1": {}}
+          and [a["id"] for a in st["orphans"]] == ["rec:1", "rec:2"],
+          "a risk's answer never goes to a point worth raising, nor the other way; a risk asked after the answers is "
+          "new (%s)" % st)
+    # Folding repeats within one list, by the same test.
+    check(fc.fold("risk", [rk("Slow imports on large shops"), rk("Coupons apply twice"),
+                           rk("Slow imports on large shops.")]) == [[0, 2], [1]],
+          "fold: the same thing twice in one list is one item; alike words alone do not fold")
+    # A kind is declared in a line.
+    fc.register("stop_example", text=lambda x: x.get("label"), key=lambda x: x.get("code"))
+    check(fc.pair("stop_example", {"code": "app_not_started", "label": "The app did not start"},
+                  {"code": "app_not_started", "label": "The app didn't start"})["tier"] == fc.CARRIED,
+          "a new kind works through the same tiers once registered")
+    # The record lists each walkthrough choice's standing for the app.
+    walk = {"sections": [
+        {"id": "risk", "md": "### Needs a decision\n\n| Risk | Level |\n|---|---|\n| x | Low |\n",
+         "data": {"part": "risk", "decide": [{"id": "RK1", "risk": "Slow imports on **large** shops",
+                                              "since": "2026-12-09T09:00:00"}]}},
+        {"id": "raise", "md": "- **Changes what people rely on:** both exports differ. Ask: agree? `a.ts:3`\n"
+                              "- **The link lasts a day.** Admins may come back to a dead one.\n"}]}
+    check([(c["id"], c["title"]) for c in fr.walk_choices(walk)] == [
+        ("risk:RK1", "Slow imports on large shops"), ("raise:1", "Changes what people rely on"),
+        ("raise:2", "The link lasts a day")], "the walkthrough's choices, as the app makes them (%s)" % fr.walk_choices(walk))
+    old = {"sections": [{"id": "risk", "md": "### Needs a decision\n\n| Risk | Level |\n|---|---|\n| x | Low |\n"}]}
+    check(fr.walk_choices(old) is None and fr.choice_standing(old, []) is None,
+          "a table with no keys is left to the app to match")
+    st = fr.choice_standing(walk, [{"id": "rec:1", "question": "Risk: Large shops import slowly", "chosen": "Accept it",
+                                    "subject": "risk:RK1", "at": "2026-12-10T10:00:00", "superseded_by": None}])
+    check(st["cards"]["risk:RK1"].get("by") == "key" and st["cards"]["risk:RK1"]["carried"]["chosen"] == "Accept it",
+          "a risk answered under its key carries, reworded (%s)" % st)
+
+
+def flow_module(name):
+    """bin/flow loaded as a module, to call its functions on a stand-in task."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader(name, FLOW)
+    flow = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(flow)
+    return flow
+
+
+def stand_in_task(name, kind="build", files=None):
+    """A stand-in task for calling bin/flow's functions: a task folder and a worktree holding `files`."""
+    from pathlib import Path
+    folder = os.path.join(TMP, name)
+    tree = os.path.join(folder, "tree")
+    os.makedirs(tree)
+    for path, text in (files or {}).items():
+        os.makedirs(os.path.dirname(os.path.join(tree, path)), exist_ok=True)
+        open(os.path.join(tree, path), "w").write(text)
+
+    class T:
+        dir = Path(folder)
+        worktree = Path(tree)
+        state = {"stages": {}}
+
+        def p(self, n):
+            return self.dir / n
+    T.kind = kind
+    return T()
+
+
+SHOP_TOTAL = "".join(l + "\n" for l in [
+    "function total(orders) {", "  let sum = 0", "  for (const o of orders) {", "    if (o.archived) continue",
+    "    sum += o.amount", "  }", "  return sum", "}", "", "function count(orders) {", "  return orders.length", "}"])
+
+
+def engine_review_test():
+    print("== answered once, nothing raw, one open list: the engine review's fifteen cases (keys, folds, gates, counts)")
+    from pathlib import Path
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    import flowrecord as fr
+    notes = lambda t, pts: open(t.p("discuss-notes.md"), "w").write(  # noqa: E731
+        "# Notes\n\n```json\n%s\n```\n" % json.dumps({"points": pts}))
+
+    # 1. A point worth raising is answered under its key, and known by it however a later pass words it.
+    t = stand_in_task("review-raise-key")
+    d = fr.add_decision(t.dir, {"question": "Raise: Coupons apply twice at checkout", "chosen": "Raise it",
+                                "options": ["Raise it", "Drop it"], "subject": "raise:RP1"})
+    check(d.get("subject") == "raise:RP1", "1. a point worth raising's answer is recorded under its key (%s)" % d)
+    try:
+        fr.add_decision(t.dir, {"question": "Raise: x", "chosen": "Raise it", "subject": "raise:2"})
+        bad = False
+    except fr.RecordError:
+        bad = True
+    check(bad, "1. a place (raise:2) is no key: refused")
+    got = fc.choice_standing([{"id": "raise:RP1", "kind": "raise", "key": "raise:RP1",
+                               "title": "At checkout a coupon applies twice"}],
+                             fr.own(t.dir)["decisions"])["cards"]["raise:RP1"]
+    check(got.get("by") == "key" and (got.get("carried") or {}).get("id") == d["id"],
+          "1. a reworded point carries its answer by its key (%s)" % got)
+
+    # 2. Two changes decided after the build share one question: each stays its own, so each keeps its fix.
+    q = "What should it do differently?"
+    ab = lambda i, chosen: {"id": "rec:%d" % i, "question": q, "chosen": chosen, "source": "recorded",  # noqa: E731
+                            "after_build": "asked", "at": "2026-12-1%dT10:00:00" % i, "superseded_by": None,
+                            "supersedes": None}
+    ds = [ab(1, "Exports list archived members too"), ab(2, "Exports are kept for 30 days")]
+    fr.answered_again(ds, {x["id"]: x for x in ds})
+    check(not ds[0]["superseded_by"] and not ds[1]["supersedes"],
+          "2. a second change after the build never supersedes the first on the shared question (%s)" % ds)
+    ds = [ab(1, "Exports list archived members too"), ab(2, "Exports list archived members too")]
+    fr.answered_again(ds, {x["id"]: x for x in ds})
+    check(ds[0]["superseded_by"] == "rec:2", "2. the same change said again is one (%s)" % ds[0])
+
+    # 3. A plan review finding goes under an open question only when it asks the same: never on alike words.
+    qs = [{"id": "Q1", "question": "Keep exported files for 30 days or 90 days?"}]
+    weak = {"id": "PR-1", "title": "Exported files are never removed", "severity": "high"}
+    other = {"id": "PR-3", "title": "Exported files are kept for 90 days only", "severity": "high"}
+    same = {"id": "PR-2", "title": "How long are exported files kept, 30 days or 90 days?", "severity": "high"}
+    p = fc.pair("question", qs[0], dict(weak, question=None))
+    got = fc.plan_findings_standing([weak, other, same], [], qs)
+    check(p and p["tier"] == fc.EARLIER and "PR-1" not in got["asks"] and "PR-3" not in got["asks"]
+          and got["asks"].get("PR-2") == "Q1",
+          "3. a serious finding merely alike an open question (or saying another number) stays asked on its own; one "
+          "asking the same in other words goes under it (%s, %s)" % (p and p["tier"], got["asks"]))
+
+    # 4. A finding's answer never answers a plan question, nor is it written into plan.md.
+    flow = flow_module("flow_engine_review_test")
+    qtext = "Keep exported files for 30 days?"
+    answers = [{"kind": "finding", "id": "BUG-1@a1b2c3", "question": qtext, "answer": "Drop it", "how": "decided"},
+               {"kind": "conflict", "id": "rec:1|rec:2", "question": qtext, "answer": "keep both", "how": "decided"}]
+    got = fc.question_answer({"id": "Q1", "question": qtext}, answers)
+    check(got and got[1] == fc.EARLIER, "4. a finding's Drop it is offered beside the question at most (%s)" % (got,))
+    flow.card_answers = lambda t: answers
+    view = flow.questions_answered(t, [{"id": "Q1", "question": qtext, "answer": None, "about": []}])
+    check(view[0]["answer"] is None and not view[0].get("answered_by") and view[0].get("earlier"),
+          "4. so the question stays open, never filled in (%s)" % view[0])
+    got = fc.question_answer({"id": "Q1", "question": qtext}, [dict(answers[0], kind="decision", answer="30 days")])
+    check(got and got[1] == fc.CARRIED, "4. a decision in the same words still answers it")
+
+    # 5. Folding across sources: only checked repeats raise the severity, and a checked one leads.
+    t = stand_in_task("review-fold-verified", files={"shop/total.js": SHOP_TOTAL})
+    f = lambda i, **kw: dict({"id": "BUG-%d" % i, "key": "BUG-%d@%06d" % (i, i), "review": "review-bugs",  # noqa: E731
+                              "file": "shop/total.js", "line": 4, "title": "Totals skip archived orders",
+                              "problem": "Archived orders are left out of the shop total.", "found_in": "current"},
+                             **kw)
+    out = flow.fold_sources(t, [f(1, severity="medium", confirmation_verdict="valid"),
+                                f(2, severity="high", confirmation_verdict="unconfirmed")], {})
+    check(len(out) == 1 and out[0]["key"] == "BUG-1@000001" and out[0]["severity"] == "medium",
+          "5a. an unchecked high repeat never makes a confirmed medium high (%s)"
+          % [(x["key"], x["severity"]) for x in out])
+    out = flow.fold_sources(t, [f(1, severity="medium", confirmation_verdict="unconfirmed"),
+                                f(2, severity="high", confirmation_verdict="valid")], {})
+    check(len(out) == 1 and out[0]["key"] == "BUG-2@000002" and out[0]["severity"] == "high"
+          and flow.holds_pr(out[0]), "5b. a confirmed high repeat leads, so an unchecked lead never hides it (%s)"
+          % [(x["key"], x["severity"], x.get("confirmation_verdict")) for x in out])
+
+    # 6. Dropping a finding leaves the confirmation's candidates (and so its key) as they were.
+    t = stand_in_task("review-drop-key", files={"shop/total.js": SHOP_TOTAL})
+    t.state = {"stages": {}}
+    open(t.p("review-bugs.md"), "w").write("# Bugs\n\n```json\n%s\n```\n" % json.dumps({"findings": [
+        {"id": "BUG-1", "severity": "medium", "file": "shop/total.js", "line": 4,
+         "title": "Totals skip archived orders"}]}))
+    flow = flow_module("flow_engine_review_test6")
+    flow.report_stages = lambda t: ["review-bugs"]
+    flow.on_current_code = lambda t, n: True
+    flow.loop_ledger = lambda t: []
+    before = flow.collect_candidates(t)
+    cand = before[0]
+    notes(t, [{"id": "D1", "finding": "BUG-9@abcdef", "decision": "drop",
+               "seen": fc.mark(dict(cand, id="BUG-9"), SHOP_TOTAL.splitlines())}])
+    check(flow.collect_candidates(t) == before and not flow.person_drops(t, before),
+          "6. a drop changes neither the candidates the confirmation is keyed on, nor misses its repeat after it")
+    flow.confirmation_cache = lambda t, c: t.p("finding-confirmations") / "none.md"
+    flow.review_findings = lambda t, x: x
+    flow.with_same_as = lambda t, x: x
+    check(flow.cached_findings(t) == [], "6. the repeat of what was dropped is still not shown")
+
+    # 7 and 12. What holds the PR is the open list's: never a finding whose fix waits, on it or on a repeat under it.
+    t = stand_in_task("review-blocking", files={"shop/total.js": SHOP_TOTAL})
+    t.state = {"stages": {}}
+    flow = flow_module("flow_engine_review_test7")
+    flow.built_once = lambda t: True
+    flow.decision_queue = lambda t: []
+    hi = lambda i, **kw: dict(f(i, severity="high", confirmation_verdict="valid"), **kw)  # noqa: E731
+    lead = hi(1, merged=[{"id": "SEC-3", "key": "SEC-3@0000aa", "review": "review-security"}])
+    found = [lead, hi(2)]
+    flow.open_findings = lambda t, include_decided=False: found
+    notes(t, [{"id": "D1", "finding": "SEC-3@0000aa", "decision": "change", "status": "pending"}])
+    got = [x["key"] for x in flow.blocking_findings(t)]
+    check(got == ["BUG-2@000002"], "7/12. a fix decided on a repeat settles its lead; only the undecided one holds "
+                                   "the PR (%s)" % got)
+    view = flow.open_items(t, {"findings": found, "early": False, "queued": {"SEC-3@0000aa"}}, kinds=("finding",))
+    check([i["key"] for i in view["items"]] == ["BUG-2@000002"], "12. so does a decision queued on the repeat")
+    check(not flow.fixes_due(t), "7. the fixes wait while a serious one is undecided")
+    found[:] = [lead]
+    check(flow.fixes_due(t) and flow.fixes_due(t, [lead]), "7/12. and start once it is decided, the lead counted by "
+                                                           "its repeat's fix")
+
+    # 8. An accepted failing test stays settled when its TEST-n key moved.
+    t = stand_in_task("review-kept-test")
+    t.state = {"stages": {}}
+    flow = flow_module("flow_engine_review_test8")
+    now_ = {"id": "TEST-2", "scenario": "T3", "scenario_name": "Total of a shop with archived orders",
+            "review": "test", "severity": "high", "title": "T3 Total of a shop with archived orders fails end to end",
+            "confirmation_verdict": "observed"}
+    for name, value in (("autofix_settled", lambda t: set()), ("own_review_task", lambda t: None),
+                        ("cached_findings", lambda task: [now_]), ("stale_findings", lambda task: []),
+                        ("loop_deferred", lambda t: []), ("merge_findings", lambda t: []),
+                        ("fresh", lambda t, n: False), ("scenario_findings", lambda t: [now_])):
+        setattr(flow, name, value)
+    notes(t, [{"id": "D1", "finding": "TEST-1@aaaaaa", "decision": "drop", "note": "known",
+               "seen": {"id": "TEST-1", "review": "test", "title": now_["title"]}}])
+    check(flow.open_findings(t) == [] and "T3" in flow.kept_failures(t),
+          "8. a test failure accepted under its old key is settled, as kept_failures says (%s)"
+          % [x["key"] for x in flow.open_findings(t)])
+    m = fc.match_findings([dict(now_, key="TEST-2@bbbbbb")],
+                          [{"key": "TEST-1@aaaaaa", "mark": {"review": "test", "id": "TEST-1", "title": now_["title"]}}],
+                          lambda name: None, untouched=lambda f, e: False)
+    check((m.get("TEST-2@bbbbbb") or {}).get("tier") == fc.CARRIED,
+          "8. a decided finding about no file carries on its words: nothing it rested on changed (%s)" % m)
+
+    # 9. A status read never writes earlier-decisions.md, and reads what it hashes once.
+    t = stand_in_task("review-earlier-once")
+    t.state = {"stages": {}}
+    t.diff_hash = lambda: "d1"
+    t.reviews_hash = lambda: "r1"
+    os.makedirs(t.p("finding-confirmations"))
+    flow = flow_module("flow_engine_review_test9")
+    flow.build_plan = lambda t: None
+    calls = []
+    flow.earlier_decisions_text = lambda t, c=None: calls.append(1) or "# Decisions\n\n- BUG-1: drop\n"
+    flow.confirmation_cache(t, [{"id": "BUG-1"}])
+    check(not calls and not t.p("earlier-decisions.md").exists(),
+          "9. on the person's own change it is not even read, nor written (%d reads)" % len(calls))
+    t.kind = "fixes"
+    flow.confirmation_cache(t, [{"id": "BUG-1"}])
+    check(len(calls) == 1 and not t.p("earlier-decisions.md").exists(),
+          "9. elsewhere it is read once for every name tried, and never written (%d reads)" % len(calls))
+
+    # 10. A choice recorded against the walkthrough's (same question, the other answer) stays two decisions.
+    walk = {"id": "walkthrough:C1", "source": "walkthrough", "question": "Where do exports run?",
+            "chosen": "In a background job", "about": []}
+    said = {"id": "rec:1", "source": "recorded", "question": "Where do exports run?",
+            "chosen": "In the request, not a background job", "about": []}
+    out = fr.fold_said_choices([dict(walk), dict(said)])
+    check(len(out) == 2, "10. the opposite answer to the walkthrough's question is not folded into it (%d)" % len(out))
+    out = fr.fold_said_choices([dict(walk), dict(said, chosen="In a background job")])
+    check(len(out) == 1 and out[0]["id"] == "rec:1", "10. the same answer is (%s)" % [x["id"] for x in out])
+
+    # 11. The same review's rewording carries before another review's identical words take the earlier answer.
+    lines = SHOP_TOTAL.splitlines()
+    decided = {"key": "BUG-1@aaaaaa", "mark": fc.mark(f(1), lines)}
+    cross = dict(f(5, review="review-security", id="SEC-5"), key="SEC-5@000005")
+    reworded = dict(f(4, title="Shop total leaves out archived orders",
+                      problem="The total skips orders once archived."), key="BUG-4@000004")
+    m = fc.match_findings([cross, reworded], [decided], lambda name: lines)
+    check((m.get("BUG-4@000004") or {}).get("tier") == fc.CARRIED and "SEC-5@000005" not in m,
+          "11. the rewording at the same review carries; the other review's same words do not take it (%s)"
+          % {k: v["tier"] for k, v in m.items()})
+
+    # 13. Tests blocked by one thing are one step to take: one item, its tests listed.
+    t = stand_in_task("review-steps")
+    t.state = {"stages": {}}
+    flow = flow_module("flow_engine_review_test13")
+    flow.built_once = lambda t: True
+    waiting = [{"id": "T7", "name": "Sign in to the shop", "result": "needs-you",
+                "note": "Needs a login for the Acme sandbox"},
+               {"id": "T8", "name": "Pay with a saved card", "result": "needs-you",
+                "note": "Needs a login for the Acme sandbox"}]
+    view = flow.open_items(t, {"waiting": waiting, "points": []}, kinds=("step",))
+    check(len(view["items"]) == 1 and view["items"][0].get("scenarios") == ["T7", "T8"]
+          and view["counts"]["tabs"]["evidence"] == 1,
+          "13. the Evidence count asks once per blocker, as Your step does (%s)" % view["items"])
+
+    # 14. Two different conflicts of one decision stay two, keyed by their pair.
+    two = [{"decision": "rec:1", "with": "rec:2", "why": "Exports kept 30 days against exports kept 90 days"},
+           {"decision": "rec:1", "with": "rec:3", "why": "Exports kept 30 days against exports kept forever"}]
+    check(fc.similarity(two[0]["why"], two[1]["why"]) >= fc.SIMILAR_NEAR and len(fc.conflict_groups(two)) == 2,
+          "14. alike words with one side in common are two conflicts")
+    check(len(fc.conflict_groups([two[0], dict(two[1], why=two[0]["why"])])) == 1, "14. the same words fold")
+    flow = flow_module("flow_engine_review_test14")
+    out = {"open": {"items": []}, "record": {}, "needs_you": [{"code": "decision_conflict", "items": [
+        {"key": "rec:1", "with": "rec:2", "label": "a"}, {"key": "rec:1", "with": "rec:3", "label": "b"}]}]}
+    flow.open_from_record(stand_in_task("review-conflict-keys"), out)
+    keys = [i["key"] for i in out["open"]["items"]]
+    check(keys == ["rec:1|rec:2", "rec:1|rec:3"], "14. their items' keys are their pairs (%s)" % keys)
+
+    # 15. Several points on one old key: the newest stands.
+    t = stand_in_task("review-earlier-newest")
+    seen = {"review": "review-bugs", "id": "BUG-1", "title": "Totals skip archived orders"}
+    got = flow.earlier_decided(t, [{"id": "D1", "finding": "BUG-1@aaaaaa", "decision": "drop", "seen": seen},
+                                   {"id": "D2", "finding": "BUG-1@aaaaaa", "decision": "note", "seen": seen}], set())
+    check([g["point"]["id"] for g in got] == ["D2"], "15. the last decision on an old key is the one carried (%s)"
+          % [g["point"]["id"] for g in got])
+
+
+def fold_sources_test():
+    print("== answered once: one fold over every source the Decisions tab shows, and the walkthrough's choices "
+          "placed under the finding they restate")
+    flow = flow_module("flow_fold_sources_test")
+    t = stand_in_task("fold-sources", files={"shop/total.js": SHOP_TOTAL})
+    f = lambda **kw: dict({"id": "BUG-1", "review": "review-bugs", "severity": "medium", "file": "shop/total.js",
+                           "line": 4, "title": "Totals skip archived orders",
+                           "problem": "Archived orders are left out of the shop total.",
+                           "confirmation_verdict": "valid"}, **kw)
+    cur = dict(f(), key="BUG-1@aaaaaa", found_in="current")
+    stale = dict(f(id="BUG-4", title="Shop total leaves out archived orders",
+                   problem="The total skips orders once archived."), key="BUG-4@bbbbbb", found_in="stale", stale=True)
+    own = dict(f(title="Totals skip archived orders"), key="review:BUG-1@cccccc", found_in="own_review")
+    other = dict(f(id="BUG-2", line=11, title="Order count includes refunded orders",
+                   problem="Refunds still count as orders."), key="BUG-2@dddddd", found_in="current")
+    sec = dict(f(id="SEC-1", review="review-security", line=5, title="Totals skip archived orders"), key="SEC-1@eeeeee",
+               found_in="current")
+    test = {"id": "TEST-1", "scenario": "T3", "scenario_name": "Total of a shop with archived orders",
+            "review": "test", "severity": "high", "file": "shop/total.js", "line": 4, "key": "TEST-1@ffffff",
+            "title": "T3 Total of a shop with archived orders fails end to end", "found_in": "test",
+            "confirmation_verdict": "observed"}
+    repeats = {"BUG-1@aaaaaa": set()}
+    out = flow.fold_sources(t, [cur, other, sec, stale, own, test], repeats)
+    keys = [x["key"] for x in out]
+    lead = next(x for x in out if x["key"] == "BUG-1@aaaaaa")
+    check(keys == ["BUG-1@aaaaaa", "BUG-2@dddddd", "SEC-1@eeeeee"],
+          "the stale report, the branch's own review and the failing test fold under the current finding; another "
+          "problem and another review's finding stay rows of their own (%s)" % keys)
+    check(sorted(a["found_in"] for a in lead.get("also") or []) == ["own_review", "stale", "test"]
+          and lead["severity"] == "high" and [s["id"] for s in lead.get("scenarios") or []] == ["T3"],
+          "the lead says where else it was found, takes the worst severity, and lists its failing test (%s)" % lead)
+    check(repeats["BUG-1@aaaaaa"] >= {"BUG-4@bbbbbb", "review:BUG-1@cccccc", "TEST-1@ffffff"},
+          "a decision on any of them settles the lead (%s)" % repeats)
+    shown = flow.compact_finding(lead)
+    check([a["found_in"] for a in shown.get("also") or []] and shown.get("scenarios"),
+          "the status sends the lead's other sources and its test (%s)" % shown.get("also"))
+    merged = flow.compact_finding(dict(other, merged=[{"id": "IMP-2", "key": "IMP-2@a1a1a1", "review": "review-impact",
+                                                        "title": "Counts refunds"}]))
+    check(merged.get("also") == [{"found_in": "current", "review": "review-impact", "key": "IMP-2@a1a1a1",
+                                  "title": "Counts refunds"}],
+          "a repeat the confirmation merged is an other source too (%s)" % merged.get("also"))
+    code_changed = dict(stale, line=4)
+    t2 = stand_in_task("fold-sources-moved", files={"shop/total.js": SHOP_TOTAL})
+    out = flow.fold_sources(t2, [cur, dict(code_changed, title="Order totals never include refunds",
+                                           problem="Refunded orders are added to totals.")], {})
+    check(len(out) == 2, "a finding in other words about something else at the same spot is not folded (%s)"
+          % [x["key"] for x in out])
+    # The walkthrough's choices: a risk in the finding's words, a point at its code, a point restating a risk.
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    cards = [{"id": "risk:RK1", "kind": "risk", "title": "Archived orders are left out of the shop total",
+              "detail": "Shops with archived orders show a lower total."},
+             {"id": "risk:RK2", "kind": "risk", "title": "Slow imports on large shops lock the order table",
+              "detail": "The import holds a lock."},
+             {"id": "raise:RP1", "kind": "raise", "title": "Totals and the dashboard disagree", "ref": "shop/total.js:5"},
+             {"id": "raise:RP2", "kind": "raise", "title": "Slow imports on large shops lock the order table",
+              "detail": "The import holds a lock while it runs."},
+             {"id": "raise:RP3", "kind": "raise", "title": "Coupons apply twice at checkout"}]
+    under = fc.choices_under(cards, [cur, other])
+    check(under == {"risk:RK1": {"finding": "BUG-1@aaaaaa"}, "raise:RP1": {"finding": "BUG-1@aaaaaa"},
+                    "raise:RP2": {"choice": "risk:RK2"}},
+          "a risk in a finding's words and a point at its code go under it; a point restating a risk goes with the "
+          "risk; the rest stand alone (%s)" % under)
+    check(fc.answer_of("risk", {"title": "Archived orders and the total", "ref": None}, [cur, dict(cur, key="X@1")])
+          is None, "words shared as much with two findings place it under neither")
+
+
+def open_parity_test():
+    print("== one list of what needs you: the status's open list, its stops, the chat's count and the approve and finish "
+          "gates agree on the same items and numbers")
+    import contextlib
+    import io
+    flow = flow_module("flow_open_parity_test")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    import flowrecord as fr
+    t = stand_in_task("open-parity", files={"shop/total.js": SHOP_TOTAL})
+    t.state = {"stages": {}, "ticket": "ABC-123"}
+    t.branch = "ABC-123"
+    notes = lambda pts: open(t.p("discuss-notes.md"), "w").write(  # noqa: E731
+        "# Notes\n\n```json\n%s\n```\n" % json.dumps({"points": pts}))
+    # Two failing tests: T3 at the archived-orders line (it shows that finding's problem), T5 elsewhere.
+    open(t.p("test-report.md"), "w").write("# Test report\n\n```json\n%s\n```\n" % json.dumps({"scenarios": [
+        {"id": "T3", "name": "Total of a shop with archived orders", "result": "fail", "file": "shop/total.js", "line": 4},
+        {"id": "T5", "name": "Refunds leave the total", "result": "fail", "file": "shop/refund.js", "line": 2},
+        {"id": "T1", "name": "Total of an empty shop", "result": "pass"}]}))
+    tests = [dict(f, key=flow.finding_key(f), found_in="test") for f in flow.scenario_findings(t)]
+    t3 = next(f for f in tests if f["scenario"] == "T3")
+    t5 = next(f for f in tests if f["scenario"] == "T5")
+    base = {"review": "review-bugs", "file": "shop/total.js", "line": 4, "confirmation_verdict": "valid"}
+    # Findings from three sources, one restated by an older report and the branch's own review in other words.
+    cur = dict(base, id="BUG-1", key="BUG-1@aaaaaa", severity="high", found_in="current",
+               title="Totals skip archived orders", problem="Archived orders are left out of the shop total.")
+    stale = dict(cur, id="BUG-4", key="BUG-4@bbbbbb", found_in="stale", stale=True,
+                 title="Shop total leaves out archived orders", problem="The total skips orders once archived.")
+    own = dict(cur, key="review:BUG-1@cccccc", found_in="own_review")
+    other = dict(base, id="IMP-2", key="IMP-2@dddddd", severity="medium", line=11, found_in="current",
+                 title="Order count includes refunded orders", problem="Refunds still count as orders.")
+    merge = {"id": "MRG-1", "key": "merge:MRG@eeeeee", "review": "review-merge@a1b2c3", "severity": "high",
+             "verified": "unchecked", "file": "shop/export.js", "line": 3, "found_in": "merge",
+             "title": "The export writes a column the merge renamed"}
+    sec = dict(base, id="SEC-1", key="SEC-1@ffffff", review="review-security", severity="high", file="shop/coupon.js",
+               line=3, found_in="current", title="Coupons apply twice at checkout")
+    points = [{"id": "D1", "finding": t5["key"], "decision": "drop", "note": "refunds are another change"},
+              {"id": "D2", "finding": sec["key"], "decision": "change", "status": "pending", "note": "apply once"},
+              # Decided after the build: a change in what it does, made as a fix.
+              {"id": "D3", "decision": "change", "status": "pending", "change_of": "dec:7",
+               "summary": "Exports list archived members too"}]
+    notes(points)
+
+    def findings_now(_t=None):
+        pts = flow.discuss_points(t)
+        repeats = {}
+        folded = flow.fold_sources(t, [cur, other, sec, stale, own, merge] + tests, repeats)
+        decided = {p["finding"] for p in pts if p.get("finding") and not flow.pending_change(p)}
+        return folded, (lambda f: f["key"] in decided or bool(repeats.get(f["key"], set()) & decided))
+    plan = {"exists": True, "valid": True, "approved": True, "unanswered": [],
+            "open_decisions": [{"id": "Q1", "question": "Round totals half up?", "answer": "Yes",
+                                "answered_by": {"id": "D9", "kind": "decision"}}],
+            "review": {"verdict": "approve", "findings": [], "needed": []}}
+    step = [{"id": "T7", "name": "Sign in with the emailed code", "result": "needs-you"}]
+    early = [False]
+    flow.all_findings = findings_now
+    flow.built_once = lambda t: True
+    flow.task_locks = lambda t: []
+    flow.findings_early = lambda t, locks: early[0]
+    flow.plan_view = lambda t: plan
+    flow.waiting_on_you = lambda t: step
+    for name in ("plan_changed_stop", "change_of_direction_stop", "no_stack_now", "app_not_started_now",
+                 "added_failed_stop", "merges_unchecked_stop", "base_update_stop"):
+        setattr(flow, name, lambda *a, **k: None)
+    flow.fresh = lambda t, name: False
+
+    def status_like():
+        """What status_snapshot does: the open list from what the read has, then the stops from it."""
+        every, settled = flow.all_findings(t)
+        found = [f for f in every if not settled(f)]
+        view = flow.open_items(t, {"findings": found, "early": early[0], "queued": set(),
+                                   "points": flow.discuss_points(t), "plan": plan})
+        stops = flow.needs_you_view(t, plan, {}, found, [], view)
+        return view, stops, found
+
+    def refusal(fn, *a):
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                fn(*a)
+        except flow.FlowError as e:
+            return str(e), out.getvalue()
+        return None, out.getvalue()
+    keys = lambda view, kind, **kw: sorted(i["key"] for i in view["items"] if i["kind"] == kind  # noqa: E731
+                                           and all(i.get(k) == v for k, v in kw.items()))
+    stop = lambda stops, code: next((s for s in stops if s["code"] == code), None)  # noqa: E731
+
+    view, stops, found = status_like()
+    check(flow.open_items(t)["items"] == view["items"],
+          "read on its own (a gate, a chat) the open list is the one the status builds from what it has")
+    check(keys(view, "finding") == ["BUG-1@aaaaaa", "IMP-2@dddddd", "merge:MRG@eeeeee"],
+          "the findings are listed once: the restated ones, the failing test that shows one and the accepted failure "
+          "fold or settle, and the fix decided is not a finding to decide (%s)" % keys(view, "finding"))
+    check(keys(view, "finding", needs=True) == ["BUG-1@aaaaaa"],
+          "only the serious finding checked against the code needs the person; the unchecked merge finding and the "
+          "medium one are to look at (%s)" % keys(view, "finding", needs=True))
+    check(keys(view, "fix") == sorted(["SEC-1@ffffff", "D3"]) and all(
+        not i["needs"] and i["blocks"] == ["finish", "pr"] for i in view["items"] if i["kind"] == "fix"),
+          "the fix decided and the change decided after the build wait to be made, holding finishing (%s)"
+          % keys(view, "fix"))
+    check(keys(view, "question") == [] and keys(view, "step") == ["T7"],
+          "the answered plan question asks nothing; the test waiting on a step does, on Evidence")
+    check(view["counts"]["tabs"] == {"decisions": 1, "evidence": 1} and view["counts"]["look"] == 2
+          and view["counts"]["blocks"] == {"approve": 0, "finish": 3, "pr": 3}, "its counts (%s)" % view["counts"])
+    # The stops list exactly its items.
+    high = stop(stops, "high_findings")
+    check(high and high["keys"] == keys(view, "finding", needs=True)
+          and sorted(i["key"] for i in stop(stops, "fixes_pending")["items"]) == keys(view, "fix")
+          and stop(stops, "test_needs_you")["scenarios"] == ["T7"] and not stop(stops, "open_decisions"),
+          "needs_you's stops name the same items (%s)" % [(s["code"], s.get("keys") or s.get("detail")) for s in stops])
+    # The chat's count line: the same findings, the same serious one.
+    told = flow.decidable_findings(t)
+    line = flow.findings_count_line(t, told)
+    check(sorted(f["key"] for f in told) == keys(view, "finding")
+          and "Findings open for the user to decide: 3 (1 high, which hold up the pull request; the other 2 to look "
+              "at)" in line, "the chat is told the same three and the one serious (%s)" % line[:200])
+    # The finish and PR gates: the serious finding first, then the fixes.
+    err, printed = refusal(flow.require_findings_decided, t, "--accept-findings")
+    check(err and "BUG-1@aaaaaa" in printed and "IMP-2" not in printed and "merge:" not in printed,
+          "finishing refuses on the serious finding the stop names, and on nothing to look at (%s)" % printed.strip())
+    check(flow.kept_failures(t) == {"T5": "D1 (drop)"}, "the dropped failing test is an accepted failure (%s)"
+          % flow.kept_failures(t))
+    # Deciding the finding the failing test went under accepts that failure too (a Note on the lead).
+    notes(points + [{"id": "D4", "finding": "BUG-1@aaaaaa", "decision": "note", "note": "archived orders never count"}])
+    view, stops, _ = status_like()
+    check(keys(view, "finding", needs=True) == [] and not stop(stops, "high_findings")
+          and view["counts"]["tabs"]["decisions"] == 0, "once decided, nothing serious is left in any of them")
+    check(flow.kept_failures(t) == {"T3": "D4 (note)", "T5": "D1 (drop)"},
+          "a Note on the finding the failing test shows accepts that failure (%s)" % flow.kept_failures(t))
+    err, _ = refusal(flow.require_findings_decided, t, "--accept-findings")
+    check(err and "SEC-1@ffffff" in err and "D3" in err and "2 fixes" in err,
+          "then finishing refuses on the two fixes not made, naming them (%s)" % err)
+    # Open the PR now set the rest aside: nothing holds or nags.
+    t.state["pr_now"] = {"requested": "2026-12-18T10:00:00"}
+    view, stops, _ = status_like()
+    check(view["counts"]["blocks"] == {"approve": 0, "finish": 0, "pr": 0} and view["counts"]["needs"] == 0
+          and refusal(flow.require_findings_decided, t, "--accept-findings")[0] is None,
+          "after Open the PR now nothing blocks or needs the person (%s)" % view["counts"])
+    del t.state["pr_now"]
+    notes(points)
+    # The reviews still running: every finding is early, counted and stopped on nowhere, and the chat says so.
+    early[0] = True
+    view, stops, _ = status_like()
+    told = flow.decidable_findings(t)
+    check(keys(view, "finding") == [] and sorted(view["early"]) == sorted(f["key"] for f in told)
+          and not stop(stops, "high_findings") and "are early" in flow.findings_count_line(t, told)
+          and "BUG-1" not in (refusal(flow.require_findings_decided, t, "--accept-findings")[1]),
+          "early findings count nowhere: the list, the stop, the chat and the gate agree (%s)" % view["early"])
+    early[0] = False
+    # Before approval: an open question and a plan review finding to answer.
+    plan.update(approved=False, unanswered=["Q2"], open_decisions=plan["open_decisions"] + [
+        {"id": "Q2", "question": "Keep refunds in the count?", "answer": None}], review={
+        "verdict": "revise", "answered": False, "needed": ["PLAN-2"], "revise": None, "live": True,
+        "findings": [{"id": "PLAN-1", "title": "A1 names no limit", "severity": "low", "status": "open"},
+                     {"id": "PLAN-2", "title": "No step covers refunds", "severity": "high", "status": "open"}]})
+    view, stops, _ = status_like()
+    check(keys(view, "question") == ["plan:Q2"] and keys(view, "plan_finding") == ["plan-review:PLAN-2"]
+          and view["counts"]["blocks"]["approve"] == 2, "the open question and the finding to answer hold approving")
+    check([i["key"] for i in stop(stops, "open_decisions")["items"]] == ["Q2"]
+          and [i["key"] for i in stop(stops, "plan_revise")["items"]] == ["PLAN-2"],
+          "the plan's stops ask the same ones, not the low finding the review also raised")
+    err, _ = refusal(flow.require_questions_answered, t)
+    check(err and "Q2 (Keep refunds in the count?)" in err and "Q1" not in err,
+          "approving refuses on the same question (%s)" % err)
+    said = flow.plan_review_refusal(t)
+    check("1 of its findings still needs your answer: PLAN-2 (No step covers refunds)" in said and "PLAN-1" not in said,
+          "and names the same plan review finding (%s)" % said)
+    # The walkthrough's choices and the conflicts, which the record knows: a risk restating the finding goes under it,
+    # one answered carries, one with no stake asks nothing, one still asks; a conflict once.
+    plan.update(approved=True, unanswered=[], open_decisions=plan["open_decisions"][:1],
+                review={"verdict": "approve", "findings": [], "needed": []})
+    rows = [{"id": "RK1", "risk": "Archived orders are left out of the shop total", "level": "Needs attention",
+             "what": "Shops with archived orders show a lower total."},
+            {"id": "RK2", "risk": "Slow imports lock the order table", "level": "High", "what": "Imports hold a lock."},
+            {"id": "RK3", "risk": "A new empty table", "level": "Low", "what": "Nothing reads it yet."},
+            {"id": "RK4", "risk": "Exports skip archived members", "level": "Medium", "what": "The export is shorter."}]
+    walk = {"sections": [{"id": "risk", "md": "", "data": {"part": "risk", "decide": rows}}]}
+    json.dump(walk, open(t.p("walkthrough.json"), "w"))
+    decisions = [{"id": "dec:2", "question": "Risk: Exports skip archived members", "chosen": "Accept it",
+                  "subject": "risk:RK4", "at": "2026-12-17T10:00:00", "status": "current"}]
+    view, stops, found = status_like()
+    choices = fr.choice_standing(walk, decisions)
+    for cid, where in fc.choices_under(fr.walk_choices(walk), found).items():
+        choices["cards"][cid] = dict(choices["cards"].get(cid) or {}, under=where)
+    out = {"open": view, "record": {"choices": choices}, "needs_you": stops + [
+        {"code": "decision_conflict", "items": [{"key": "dec:3", "label": "Totals round down"}]}]}
+    flow.open_from_record(t, out)
+    view = out["open"]
+    check(keys(view, "choice") == ["risk:RK2"] and keys(view, "conflict") == ["dec:3"] and view["choices_listed"],
+          "only the risk still to answer and the conflict join it (%s, %s)" % (keys(view, "choice"),
+                                                                                keys(view, "conflict")))
+    check(view["counts"]["tabs"] == {"decisions": 3, "evidence": 1}
+          and view["counts"]["kinds"]["finding"] == {"needs": 1, "look": 2},
+          "the Decisions tab counts the serious finding, the risk and the conflict, and the Reviews label's split is "
+          "1 needing you and 2 to look at (%s)" % view["counts"])
+
+
+def cross_review_test():
+    print("== answered once: another review restating a decided finding is offered, the build's confirmation is told "
+          "the person's decisions, and a close repeat of a drop is never asked again")
+    flow = flow_module("flow_cross_review_test")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    t = stand_in_task("cross-review", files={"shop/total.js": SHOP_TOTAL})
+    lines = SHOP_TOTAL.splitlines()
+    seen = fc.mark({"review": "review-bugs", "id": "BUG-1", "file": "shop/total.js", "line": 4,
+                    "title": "Totals skip archived orders", "problem": "Archived orders are left out of the shop total."},
+                   lines)
+    point = {"id": "D1", "finding": "BUG-1@aaaaaa", "decision": "drop", "note": "archived orders never count",
+             "decided": "2026-12-10T10:00:00", "seen": seen}
+    open(t.p("discuss-notes.md"), "w").write("# Notes\n\n```json\n%s\n```\n" % json.dumps({"points": [point]}))
+    # Another review at the same spot: offered (tier c) by with_earlier, never settled silently.
+    other = {"key": "SEC-2@bbbbbb", "id": "SEC-2", "review": "review-security", "file": "shop/total.js", "line": 5,
+             "title": "Archived orders are left out of totals", "problem": "Totals skip orders once archived."}
+    out = flow.with_earlier(t, [other], [point])
+    e = out[0].get("earlier") or {}
+    check(e.get("tier") == "earlier" and e.get("choice") == "drop" and not flow.settled_earlier(out[0]),
+          "a different review's finding at the decided spot asks again with the earlier answer beside it (%s)" % e)
+    # The build's confirmation is told the person's decisions.
+    path = flow.earlier_decisions(t, [])
+    text = open(str(path)).read() if path else ""
+    check(path and "BUG-1@aaaaaa" in text and "Totals skip archived orders" in text and "drop" in text
+          and "shop/total.js:4" in text, "earlier-decisions.md lists the build's decisions with what each was (%s)" % text)
+    raw = {"id": "BUG-1", "review": "review-bugs", "file": "shop/total.js", "line": 4,
+           "title": "Totals skip archived orders"}
+    point2 = dict(point, finding=flow.finding_key(raw))
+    open(t.p("discuss-notes.md"), "w").write("# Notes\n\n```json\n%s\n```\n" % json.dumps({"points": [point2]}))
+    check(flow.build_decided_lines(t, [raw]) == [] and len(flow.build_decided_lines(t, [])) == 1,
+          "a decision on a finding still listed under its own key is not a repeat to fold")
+    open(t.p("discuss-notes.md"), "w").write("# Notes\n\n```json\n%s\n```\n" % json.dumps({"points": [point2]}))
+    # The loop's and the confirmation's candidates leave out a close repeat of what the person dropped.
+    again = {"id": "BUG-3", "review": "review-bugs", "file": "shop/total.js", "line": 4,
+             "title": "Shop total leaves out archived orders", "problem": "The total skips orders once archived."}
+    elsewhere = dict(again, id="BUG-5", review="review-security")
+    unrelated = dict(again, id="BUG-6", title="Order count includes refunded orders", problem="Refunds count.")
+    kept = flow.person_drops(t, [raw, again, elsewhere, unrelated])
+    check([x["id"] for x in kept] == ["BUG-1", "BUG-5", "BUG-6"],
+          "a close repeat of a drop goes; the dropped finding itself, another review's and another problem stay (%s)"
+          % [x["id"] for x in kept])
+    open(t.worktree / "shop/total.js", "w").write(SHOP_TOTAL.replace("if (o.archived) continue",
+                                                                       "if (o.archived && !o.refunded) continue"))
+    check([x["id"] for x in flow.person_drops(t, [again])] == ["BUG-3"],
+          "once the code the drop saw changed, the repeat is asked again")
+    t.kind = "review"
+    check(flow.person_drops(t, [again]) == [again], "only on the person's own change")
+    # A decision other than a drop, reworded by the same review, stays listed as decided before (tier b).
+    t.kind = "build"
+    open(t.worktree / "shop/total.js", "w").write(SHOP_TOTAL)
+    noted = dict(point, decision="note")
+    out = flow.with_earlier(t, [dict(again, key="BUG-3@cccccc")], [noted])
+    check((out[0].get("earlier") or {}).get("tier") == "carried" and flow.settled_earlier(out[0]),
+          "a noted finding reworded by its own review is decided before, quietly (%s)" % out[0].get("earlier"))
+
+
+def raise_keys_test():
+    print("== answered once: each point worth raising has a durable key, kept across versions like a risk's")
+    flow = flow_module("flow_raise_keys_test")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    import flowitems as fi
+    import flowrecord as fr
+    md = ("- **Changes what people rely on:** both exports now differ. Ask: should they agree? `shop/export.js:3`\n"
+          "- **The link lasts a day.** Admins may come back to a dead one. Ask: a week? `shop/link.js:9`\n")
+    walk = {"sections": [{"id": "raise", "md": md, "data": {"part": "raise", "points": [
+        {"id": "RP2", "point": "Changes what people rely on: both exports now differ", "since": "2026-12-09T09:00:00"},
+        {"id": "RP1", "point": "The link lasts a day", "since": "2026-12-08T09:00:00"}]}}]}
+    items = fi.raise_items(walk)
+    check([x[0] for x in items] == ["raise:RP2", "raise:RP1"], "each point by the key its block gives it (%s)"
+          % [x[0] for x in items])
+    check([i["key"] for i in fi.listing(walk) if i["kind"] == "raise"] == ["raise:RP2", "raise:RP1"],
+          "the app's item list names them by those keys")
+    check(fi.resolve(walk, "raise:RP1")["id"] == "RP1" and fi.resolve(walk, "raise:2")["text"] == items[1][2],
+          "a key finds its point, and an older place key still finds the point in that place")
+    choices = fr.walk_choices(walk)
+    check([(c["id"], c["key"], c["ref"]) for c in choices] == [("raise:RP2", "raise:RP2", "shop/export.js:3"),
+                                                               ("raise:RP1", "raise:RP1", "shop/link.js:9")],
+          "the record's choices carry the keys and the code each names (%s)" % choices)
+    bad = {"sections": [{"id": "raise", "md": md, "data": {"part": "raise", "points": [{"id": "RP1", "point": "x"}]}}]}
+    check([x[0] for x in fi.raise_items(bad)] == ["raise:1", "raise:2"] and fr.walk_choices(bad)[0]["key"] is None,
+          "a block that does not line up with the points falls back to places, which are no key")
+    # Answered under its key, a reworded point carries (tier a); one recorded by its place is known by words only.
+    recorded = [{"id": "rec:1", "question": "Raise: The link expires after a day", "chosen": "Raise it",
+                 "subject": "raise:RP1", "at": "2026-12-10T10:00:00"}]
+    st = fc.choice_standing(choices, recorded)
+    check(st["cards"]["raise:RP1"].get("by") == "key" and st["cards"]["raise:RP2"] == {},
+          "a point answered under its key keeps its answer, reworded (%s)" % st)
+    # The writer is given the earlier keys; the engine stamps when each was first raised.
+    path = os.path.join(TMP, "raise-keys-walkthrough.json")
+    open(path, "w").write(json.dumps(walk))
+    from pathlib import Path
+    told = flow.earlier_raises(Path(path))
+    check('RP1 "The link lasts a day"' in told and "next number never used" in told, "the writer keeps keys (%s)" % told)
+    sections = [{"id": "raise", "data": {"points": [{"id": "RP1", "point": "The link lasts a day"},
+                                                    {"id": "RP3", "point": "Coupons apply twice"}]}}]
+    flow.raise_since(Path(path), sections)
+    rows = sections[0]["data"]["points"]
+    check(rows[0]["since"] == "2026-12-08T09:00:00" and rows[1]["since"] > "2026-12-17",
+          "a kept point keeps when it was first raised; a new one is stamped now (%s)" % rows)
+    check(flow.DOC_DATA_PARTS.get("raise") == "points" and flow.part_data("raise", md + "\n```json\n%s\n```\n" % json.dumps(
+        {"part": "raise", "points": []}))[1] == {"part": "raise", "points": []}, "the part's block is read off its text")
+
+
+def restated_match_test():
+    print("== answered once: on a review, a restated finding is known by the deterministic match before the "
+          "same-finding pass answers, and the pass's verdict overrides it")
+    flow = flow_module("flow_restated_match_test")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    import flowexplain as fe
+    t = stand_in_task("restated-match", kind="review", files={"shop/total.js": SHOP_TOTAL})
+    lines = SHOP_TOTAL.splitlines()
+    then = {"id": "BUG-1", "review": "review-bugs", "file": "shop/total.js", "line": 4,
+            "title": "Totals skip archived orders", "problem": "Archived orders are left out of the shop total."}
+    fe.remember(str(t.dir), [fe.settled_entry("BUG-1@aaaaaa", then, "comment", "review", code=fc.code_at(lines, 4)),
+                             fe.settled_entry("BUG-2@bbbbbb", dict(then, id="BUG-2", line=11, title="Counts refunds",
+                                                                   problem="Refunds count as orders."), "drop", "review",
+                                              reason="refunds are rare", code=fc.code_at(lines, 11))], set())
+    now = dict(then, id="BUG-7", title="Shop total leaves out archived orders",
+               problem="The total skips orders once archived.")
+    other = dict(then, id="BUG-8", line=11, title="Order count includes refunded orders",
+                 problem="Refunds still count as orders in the count.")
+    unrelated = dict(then, id="BUG-9", line=1, title="Coupons apply twice at checkout", problem="Coupons stack.")
+    out = flow.with_same_as(t, [now, other, unrelated])
+    check([x.get("same_as") for x in out] == ["BUG-1@aaaaaa", "BUG-2@bbbbbb", None],
+          "before the pass answers, restated findings are known by the match (%s)" % [x.get("same_as") for x in out])
+    check(flow.carried_from(t, "BUG-1@aaaaaa").get("decision") == "comment",
+          "a restated finding that was commented on carries that decision")
+    later = {flow.finding_key(now): (now, ["BUG-1@aaaaaa"])}
+    given = fe.same_input(later, fe.settled(str(t.dir)))
+    fe.keep_matches(str(t.dir), given, {flow.finding_key(now): None})
+    out = flow.with_same_as(t, [now, other])
+    check([x.get("same_as") for x in out] == [None, "BUG-2@bbbbbb"],
+          "once the pass said it is not the same, its verdict stands (%s)" % [x.get("same_as") for x in out])
+    open(t.worktree / "shop/total.js", "w").write(SHOP_TOTAL.replace("return orders.length", "return orders.size"))
+    out = flow.with_same_as(t, [other])
+    check(out[0].get("same_as") is None, "once the code it was decided on changed, the match leaves it to the pass")
+
+
+def wait_for(cond, secs=20):
+    """Polls cond() until it holds or secs pass; returns its last answer."""
+    deadline = time.time() + secs
+    while True:
+        got = cond()
+        if got or time.time() > deadline:
+            return got
+        time.sleep(0.1)
+
+
+def confirm_running(folder):
+    """Whether a background check of the findings holds the card's .confirm.lock (bin/flow confirm_running)."""
+    import fcntl
+    try:
+        with open(os.path.join(folder, ".confirm.lock"), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    return False
+
+
+def chat_speed_test():
+    print("== chat speed: nothing slow before a chat turn's first word; the findings check runs after it, once")
+    e = Env("chat-speed")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-125")
+    e.flow("plan", "ABC-125", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve")
+    e.flow("run", env={"FAKE_AUTOFIX": "bad"}, expect=1)
+    folder = os.path.join(e.work, "ABC-125")
+    checked = os.path.join(folder, "finding-confirmations")
+    # The reviews' candidates, with nothing checked against the code yet (the check is an agent: minutes).
+    shutil.rmtree(checked)
+    hold = os.path.join(e.count, "confirm-hold")
+    slow = {"FAKE_CONFIRM_UNTIL": hold, "FAKE_SLOW_SECS": "60"}
+    confirms = e.n("confirm-findings")
+    turn_confirms = lambda: open(os.path.join(e.count, "turn-confirms")).read().split()[-1]
+
+    def turn(*argv, env=None):
+        r = subprocess.run([FLOW] + list(argv), cwd=e.repo, env=dict(e.env, **(env or {})), capture_output=True,
+                           text=True)
+        check(r.returncode == 0, "the turn answers (%s)" % r.stderr[-300:])
+        return ndjson(r.stdout)
+
+    started = time.monotonic()
+    lines = turn("chat", "--new", "--turn", "--message", "what is left to decide?", env=slow)
+    took = time.monotonic() - started
+    check(turn_confirms() == str(confirms) and took < 30,
+          "a card chat's turn starts its agent with no check of the findings before it (%.1fs)" % took)
+    told = turn_prompts(e, "chat")[-1]["prompt"]
+    check("still being checked against the code" in told and "say so" in told,
+          "the chat is told, in a line, that some results are still being checked")
+    findings_md = open(os.path.join(folder, "findings.md")).read()
+    check("## Not checked yet" in findings_md and "No checked findings from reviews of the current code" in findings_md,
+          "findings.md lists the unchecked candidates apart, never as findings")
+    timing = flow_events(lines, "timing")
+    fields = timing[-1] if timing else {}
+    check(len(timing) == 1 and {"steps", "meanwhile", "before_spawn", "first_event", "first_text", "total", "runner",
+                                "browser"} <= set(fields)
+          and all(isinstance(fields[k], int) for k in ("before_spawn", "first_event", "first_text", "total"))
+          and {"queued_decisions", "findings", "browser"} <= set(fields["steps"])
+          and {"manifest", "findings"} <= set(fields["meanwhile"]) and fields["runner"] == "claude",
+          "the turn's phases come out as one timing event, in milliseconds (%s)" % fields)
+    order = [x.get("event") for x in flow_events(lines)]
+    check(order.index("timing") < order.index("turn_end") and not any(x.get("event") == "warning" for x in lines),
+          "inside the turn, with no warning about a wait")
+    logged = [x for x in events(e, "ABC-125") if x["type"] == "turn_timing"]
+    check(logged and logged[-1]["steps"] == fields["steps"] and logged[-1]["conversation"] == "chat"
+          and "prompt" not in logged[-1] and "message" not in logged[-1],
+          "and in the card's log, numbers only (support logs read it)")
+    check(wait_for(lambda: e.n("confirm-findings") == confirms + 1)
+          and wait_for(lambda: confirm_running(folder))
+          and not [x for x in json.loads(e.flow("status", "--json")).get("running") or []
+                   if x.get("command") == "findings"],
+          "once the turn has ended, the check starts in the background, without making the card look busy")
+
+    turn("chat", "c1", "--turn", "--message", "and the first one?", env=slow)
+    check(turn_confirms() == str(confirms + 1), "the next turn answers while that check runs, without waiting for it")
+    out = e.flow("findings", "--confirm", env=slow)
+    time.sleep(0.5)
+    check("already running" in out and e.n("confirm-findings") == confirms + 1,
+          "no second check starts while one runs, from a turn or by hand")
+    open(hold, "w").write("go\n")
+    check(wait_for(lambda: not confirm_running(folder))
+          and os.listdir(checked) and "## Not checked yet" not in open(os.path.join(folder, "findings.md")).read(),
+          "the check finishes on its own and writes findings.md from what it confirmed")
+    turn("chat", "c1", "--turn", "--message", "thanks")
+    time.sleep(0.5)
+    check(e.n("confirm-findings") == confirms + 1
+          and "still being checked" not in turn_prompts(e, "chat")[-1]["prompt"],
+          "with every candidate checked, a turn starts none and says nothing of it")
+
+    # The main chat: same, and a turn that edits leaves nothing to check (its candidates are of older code now).
+    shutil.rmtree(checked)
+    turn("discuss", "--turn", "--message", "rename the helper", env=slow)
+    time.sleep(1)
+    check(turn_confirms() == str(confirms + 1) and e.n("confirm-findings") == confirms + 1,
+          "the main chat's turn checks nothing first, and after an edit nothing of the older code is checked")
+    done = flow_events(ndjson(e.flow("discuss", "--done")), "done")
+    check(done and done[-1]["outcome"] in ("checked", "check_pending") and e.n("confirm-findings") > confirms + 1,
+          "Done discussing still checks the turn's edits and confirms what that check found")
+    # The main chat's reply that asks for the browser is carried on too, and its record says it has the browser now.
+    lines = turn("discuss", "--turn", "--message", "does the total look right?",
+                 env={"FAKE_TURN_SAYS": "I need the browser for that."})
+    flows = [l.get("event") for l in lines if l.get("type") == "flow"]
+    told = turn_prompts(e, "discuss")[-1]["prompt"]
+    record = (json.load(open(os.path.join(folder, "state.json")))["stages"]["discuss"].get("browser") or {})
+    check(flows.count("browser_continue") == 1 and flows.count("turn_start") == 1
+          and told.startswith("You have the browser now") and str(record.get("state")).startswith("on "),
+          "the main chat's ask is carried on in the same reply, with the browser (%s, %s)" % (flows, record))
+
+    # The manifest is written once per state of the code: skipped while nothing changed, again after an edit or commit.
+    manifest, key = os.path.join(folder, "manifest.md"), os.path.join(folder, ".manifest-key")
+    turn("chat", "c1", "--turn", "--message", "one more question")
+    first = (os.stat(manifest).st_mtime_ns, open(key).read())
+    turn("chat", "c1", "--turn", "--message", "and another")
+    check((os.stat(manifest).st_mtime_ns, open(key).read()) == first, "an unchanged tree leaves the manifest as it is")
+    open(e.repo + "/calc.js", "a").write("an edit\n")
+    turn("chat", "c1", "--turn", "--message", "after an edit")
+    edited = (os.stat(manifest).st_mtime_ns, open(key).read())
+    check(edited[1] != first[1] and edited[0] != first[0], "an edit writes it again")
+    open(e.repo + "/notes.txt", "w").write("new file\n")
+    turn("chat", "c1", "--turn", "--message", "after a new file")
+    check("notes.txt" in open(manifest).read() and open(key).read() != edited[1], "so does a new file")
+    e.git("add", ".")
+    e.commit("wip")
+    before = open(key).read()
+    turn("chat", "c1", "--turn", "--message", "after a commit")
+    check(open(key).read() != before, "and a commit")
+
+
+def chat_browser_need_test():
+    print("== chat speed: a chat turn gets the browser only when it needs it, on Claude, Codex and Gemini alike")
+    e = Env("chat-browser-need")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")  # runs in a slot: the card's app runs
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-126")
+    e.flow("plan", "ABC-126", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve", "--no-run")
+    folder = os.path.join(e.work, "ABC-126")
+    watched = {"FLOW_BROWSER": "cdp-local", "FLOW_CDP_ENDPOINT": "http://127.0.0.1:9333"}
+
+    def turn(chat, message, env=None):
+        r = subprocess.run([FLOW, "chat"] + ([chat] if chat else ["--new"]) + ["--turn", "--message", message],
+                           cwd=e.repo, env=dict(e.env, **watched, **(env or {})), capture_output=True, text=True)
+        check(r.returncode == 0, "the turn answers (%s)" % r.stderr[-300:])
+        timing = flow_events(ndjson(r.stdout), "timing")
+        return timing[-1]["browser"] if timing else None
+
+    claude_args = lambda: open(e.count + "/chat-turn-args").read()
+    got = turn(None, "What does calc do with an empty list?")
+    said = turn_prompts(e, "chat")[-1]["prompt"]
+    check(got is False and "--mcp-config" not in claude_args() and "mcp__browser" not in claude_args()
+          and "Browser: none on this turn" in said and "I need the browser for that." in said,
+          "a plain question starts without the browser, told how to ask for it")
+    got = turn("c1", "Click through the orders page and tell me what breaks")
+    config = os.path.join(folder, "chat-browser-chat-c1.json")
+    check(got is True and "--mcp-config %s" % config in claude_args()
+          and "mcp__browser__browser_run_code_unsafe" in claude_args()
+          and "What you can do in the app in this chat:" in turn_prompts(e, "chat")[-1]["prompt"],
+          "asked to click through the app, the turn gets it")
+    got = turn("c1", "thanks")
+    check(got is False and "--mcp-config" not in claude_args(), "a turn after one that had it but never drove it does not")
+    turn("c1", "now try it on the settings page", env={"FAKE_TURN_BROWSER": "1"})
+    got = turn("c1", "and what did you see there?")
+    check(got is True and "--mcp-config" in claude_args(), "a turn right after one that drove it keeps it")
+    # Only chat c1 has run turns so far: its record is the one there.
+    use = json.load(open(os.path.join(folder, "browser-use.json")))
+    sid = next(iter(use))
+    use[sid]["used"] = "2000-01-01T00:00:00"
+    json.dump(use, open(os.path.join(folder, "browser-use.json"), "w"))
+    got = turn("c1", "what about rounding?")
+    check(got is False, "long after it last drove it, a plain question goes without again")
+    # A question the heuristic misses: the agent says it needs the browser, and Flow carries on in the same reply.
+    turns_before = int(open(e.count + "/chat-turn").read())
+    r = subprocess.run([FLOW, "chat", "c1", "--turn", "--message", "does the total look right?"], cwd=e.repo,
+                       env=dict(e.env, **watched, FAKE_TURN_SAYS="I need the browser for that."),
+                       capture_output=True, text=True)
+    lines = ndjson(r.stdout)
+    flows = [l.get("event") for l in lines if l.get("type") == "flow"]
+    carried = turn_prompts(e, "chat")[-1]["prompt"]
+    check(r.returncode == 0 and [t["browser"] for t in flow_events(lines, "timing")] == [False, True]
+          and flows.count("turn_start") == 1 and flows.count("turn_end") == 1 and flows.count("browser_continue") == 1
+          and flows.index("browser_continue") < flows.index("turn_end")
+          and int(open(e.count + "/chat-turn").read()) == turns_before + 2,
+          "a reply that ends asking for the browser is carried on at once: one turn, a second run of the agent with "
+          "the browser (%s)" % flows)
+    check(carried.startswith("You have the browser now; carry on with what they asked.")
+          and "What you can do in the app in this chat:" in carried and "--resume" in claude_args()
+          and "--mcp-config" in claude_args()
+          and any(c.get("name") == "mcp__browser__browser_navigate" for l in lines if l.get("type") == "assistant"
+                  for c in l["message"]["content"]),
+          "the same session carries on, told it has the browser now, and drives it")
+    got = turn("c1", "and the tax line?")
+    check(got is True, "the turn after keeps the browser it just drove")
+    # Never more than once a turn.
+    use = json.load(open(os.path.join(folder, "browser-use.json")))
+    use[sid]["used"] = "2000-01-01T00:00:00"
+    json.dump(use, open(os.path.join(folder, "browser-use.json"), "w"))
+    r = subprocess.run([FLOW, "chat", "c1", "--turn", "--message", "what about rounding?"], cwd=e.repo,
+                       env=dict(e.env, **watched, FAKE_TURN_SAYS="I need the browser for that.", FAKE_TURN_SAYS_AGAIN="1"),
+                       capture_output=True, text=True)
+    flows = [l.get("event") for l in ndjson(r.stdout) if l.get("type") == "flow"]
+    check(r.returncode == 0 and flows.count("browser_continue") == 1 and flows.count("timing") == 2,
+          "a reply that asks again after being carried on is not carried on twice (%s)" % flows)
+
+    # A card's chats run on the Default role's tool.
+    with machine_settings({"agents": {"default": {"runner": "codex"}}}):
+        codex_args = lambda: [json.loads(l) for l in open(e.count + "/codex-agent-args")][-1]["args"]
+        got = turn(None, "What does calc do with an empty list?")
+        check(got is False and not any("mcp_servers" in a for a in codex_args()),
+              "on Codex, a plain question starts with no MCP server (%s)" % codex_args())
+        got = turn("c2", "Check the settings page in the app")
+        server = [a for a in codex_args() if a.startswith("mcp_servers.browser.")]
+        check(got is True and any(a.startswith("mcp_servers.browser.command=") for a in server)
+              and any("--allowed-origins" in a for a in server),
+              "a turn that needs the browser gets the Playwright MCP server in its command (%s)" % server)
+        check('mcp_servers.browser.disabled_tools=["browser_run_code_unsafe"]' in server,
+              "on Codex too, the browser goes without the tool that runs code past its allowed origins, as on Claude "
+              "(%s)" % server)
+        r = subprocess.run([FLOW, "chat", "c2", "--turn", "--message", "does the total look right?"], cwd=e.repo,
+                           env=dict(e.env, **watched, FAKE_TURN_SAYS="I need the browser for that."),
+                           capture_output=True, text=True)
+        runs = [json.loads(l)["args"] for l in open(e.count + "/codex-agent-args")][-2:]
+        flows = [l.get("event") for l in ndjson(r.stdout) if l.get("type") == "flow"]
+        check(r.returncode == 0 and flows.count("browser_continue") == 1 and flows.count("turn_start") == 1
+              and not any("mcp_servers" in a for a in runs[0])
+              and "resume" in runs[1] and any(a.startswith("mcp_servers.browser.command=") for a in runs[1]),
+              "on Codex, a reply asking for the browser is carried on in the same session with the MCP server (%s)"
+              % flows)
+    with machine_settings({"agents": {"default": {"runner": "gemini"}}}):
+        gemini = lambda: [json.loads(l) for l in open(e.count + "/gemini-agent-args")][-1]
+        got = turn(None, "What does calc do with an empty list?")
+        check(got is False and "GEMINI_CLI_SYSTEM_SETTINGS_PATH" not in gemini()["env"],
+              "on Gemini, a plain question starts with no MCP server")
+        got = turn("c3", "Open the orders page in the browser")
+        settings = gemini()["env"].get("GEMINI_CLI_SYSTEM_SETTINGS_PATH")
+        check(got is True and settings and "browser" in json.load(open(settings))["mcpServers"],
+              "a turn that needs the browser gets it in its settings file")
+        browser_server = json.load(open(settings))["mcpServers"]["browser"] if settings else {}
+        check(browser_server.get("excludeTools") == ["browser_run_code_unsafe"] and "disabled_tools" not in browser_server
+              and browser_server.get("command"),
+              "on Gemini too, the browser goes without the tool that runs code past its allowed origins (%s)"
+              % browser_server)
+        r = subprocess.run([FLOW, "chat", "c3", "--turn", "--message", "does the total look right?"], cwd=e.repo,
+                           env=dict(e.env, **watched, FAKE_TURN_SAYS="I need the browser for that."),
+                           capture_output=True, text=True)
+        runs = [json.loads(l) for l in open(e.count + "/gemini-agent-args")][-2:]
+        flows = [l.get("event") for l in ndjson(r.stdout) if l.get("type") == "flow"]
+        check(r.returncode == 0 and flows.count("browser_continue") == 1
+              and "GEMINI_CLI_SYSTEM_SETTINGS_PATH" not in runs[0]["env"] and "--resume" in runs[1]["args"]
+              and "GEMINI_CLI_SYSTEM_SETTINGS_PATH" in runs[1]["env"],
+              "on Gemini too, in the same session with the browser in its settings (%s)" % flows)
+
+    # The heuristic itself.
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("flow_need_test", FLOW)
+    flow = importlib.util.module_from_spec(importlib.util.spec_from_loader("flow_need_test", loader))
+    loader.exec_module(flow)
+
+    from pathlib import Path
+
+    class Card:
+        p = staticmethod(lambda name: Path(folder) / name)
+    wants = lambda words: flow.browser_wanted(Card(), words, None)
+    yes = ["Click save and see what happens", "try it", "check the settings page", "open the orders page",
+           "Can you look at the checkout screen?", "do it in the browser", "reproduce it on the page please",
+           "go to http://localhost:8101/orders/42"]
+    no = ["What does calc do?", "check the code in calc.js", "open the file and fix the typo", "thanks",
+          "rename the helper", "why is this test failing?"]
+    check([w for w in yes if not wants(w)] == [] and [w for w in no if wants(w)] == [],
+          "the heuristic: try, check, click, open or look at something in the app, or the browser named; not code")
+    check(flow.browser_tool("mcp__browser__browser_click") and flow.browser_tool("browser_navigate")
+          and not flow.browser_tool("Read") and not flow.browser_tool("mcp__claude-in-chrome__navigate"),
+          "a browser tool, as each tool names it")
+
+
+def answered_once_lib_test():
+    print("== answered once: a reworded draft, a settled conflict and an answered question never come back as new")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowcarry as fc
+    import flowdraft as fdr
+    import flowrecord as frc
+    # Drafts: against what the card answered.
+    answers = [{"kind": "draft", "draft": "decision", "how": "dismissed", "question": "How long are exports kept?",
+                "answer": "Keep exports for 30 days", "id": "d1"},
+               {"kind": "decision", "how": "decided", "question": "Who can download an export?",
+                "answer": "Only admins can download exports", "id": "rec:1", "about": ["A2"]},
+               {"kind": "risk", "how": "decided", "question": "Risk: exports may time out on large shops",
+                "answer": "Accept it", "id": "rec:4"}]
+    props = [{"kind": "decision", "question": "Export lifetime", "chosen": "Exports are retained 30 days"},
+             {"kind": "decision", "question": "Export lifetime", "chosen": "Exports are kept 90 days"},
+             {"kind": "decision", "question": "Who may download?", "chosen": "Only admins download exports"},
+             {"kind": "decision", "question": "Who may download?", "about": ["A2"],
+              "chosen": "Admins and shop owners may download an export file"},
+             {"kind": "decision", "question": "Large shops", "chosen": "Accept that exports may time out on large shops"},
+             {"kind": "decision", "question": "Button", "chosen": "The button is blue"},
+             {"kind": "decision", "question": "Button", "chosen": "The button is blue"}]
+    got = fc.draft_standing(props, answers)
+    check([(g or {}).get("drop") for g in got] == ["dismissed", None, "answered", None, "answered", None, "repeat"]
+          and (got[3] or {}).get("decided", {}).get("answer") == "Only admins can download exports",
+          "a dismissed draft in other words and a decided one restated are dropped; another number is new; one that "
+          "adds to a decision says what was decided; a repeat within the draft folds (%s)" % got)
+    check(fc.draft_standing([{"kind": "update_base", "quote": "update this"}],
+                            [{"kind": "draft", "draft": "update_base", "how": "dismissed", "question": "update this"}])
+          == [None], "an ask to update the branch is the person's own each time: never dropped")
+    # Across a card's conversations: a proposal said Not now to in one is not shown, reworded, in another.
+    d = os.path.join(TMP, "answered-once-lib")
+    os.makedirs(d)
+    first = fdr.keep_pending(d, "chat:c1", {"from_turn": 2, "proposals": [
+        {"id": "p1", "kind": "decision", "question": "Link life", "chosen": "Links expire after 7 days"}]}, answers=[])
+    pid = first["proposals"][0]["id"]
+    fdr.answer_pending(d, "chat:c1", pid, "dismissed")
+    later = fdr.keep_pending(d, "discuss", {"from_turn": 5, "proposals": [
+        {"id": "p1", "kind": "decision", "question": "Link life", "chosen": "Links expire 7 days after they are sent"},
+        {"id": "p2", "kind": "decision", "question": "Link life", "chosen": "Links expire after 7 days unless renewed by "
+         "an admin from the share page"}]}, answers=[])
+    check([p["chosen"] for p in later["proposals"]] == ["Links expire after 7 days unless renewed by an admin from the "
+                                                        "share page"]
+          and fdr.answered_drafts(d)[-1]["answer"] == "Links expire after 7 days",
+          "a proposal said Not now to keeps its words, and never comes back reworded in another conversation")
+    waiting = fdr.keep_pending(d, "chat:c2", {"from_turn": 1, "proposals": [
+        {"id": "p1", "kind": "decision", "question": "Link life", "chosen": "Links expire after 7 days unless an admin "
+         "renews them from the share page"}]}, answers=[])
+    check(waiting["proposals"] == [], "nor one still waiting in another conversation (%s)" % waiting["proposals"])
+    kept = fdr.keep_pending(d, "chat:c3", {"from_turn": 1, "proposals": [
+        {"id": "p1", "kind": "decision", "question": "Link life", "chosen": "Links expire after 7 days"}]})
+    check(len(kept["proposals"]) == 1, "what the person typed themselves is theirs to record: never checked")
+    # Conflicts: said once, and one settled never comes back while both sides stand as they were.
+    dec = lambda i, at, chosen, conflicts=(): {"id": i, "at": at, "question": "Empty export?", "chosen": chosen,
+                                               "why": "", "status": "current", "superseded_by": None,
+                                               "supersedes": None, "conflicts": list(conflicts),
+                                               "conflict_details": [{"id": c, "why": "file against error"}
+                                                                    for c in conflicts]}
+    ds = [dec("rec:1", "2026-12-01T10:00", "An empty export gives a file", ["rec:2"]),
+          dec("rec:2", "2026-12-02T10:00", "An empty export shows an error", ["rec:1"]),
+          dec("rec:3", "2026-12-03T10:00", "An empty export shows a message", ["rec:1"])]
+    frc.kept_conflicts(ds, [])
+    groups = frc.conflict_groups(ds)
+    check(ds[0]["conflicts"] == [] and ds[1]["conflicts"] == ["rec:1"] and len(groups) == 1 and len(groups[0]) == 2,
+          "a conflict both sides name stays on the newer one, and the same contradiction against two decisions is one "
+          "(%s)" % groups)
+    rec_dir = os.path.join(TMP, "answered-once-record")
+    os.makedirs(rec_dir)
+    fresh = lambda: [dec("rec:1", "2026-12-01T10:00", "An empty export gives a file", ["rec:2"]),
+                     dec("rec:2", "2026-12-02T10:00", "An empty export shows an error", ["rec:1"])]
+    frc.settle_conflict(rec_dir, fresh(), "rec:2", "rec:1", "both")
+    ds = fresh()
+    frc.kept_conflicts(ds, frc.own(rec_dir)["conflicts_kept"])
+    check(not frc.live_conflicts(ds) and ds[1]["kept_conflicts"][0]["how"] == "both",
+          "a conflict the person kept both of is not raised again")
+    ds = fresh()
+    ds[0]["chosen"] = "An empty export gives a file with the header row only"
+    frc.kept_conflicts(ds, frc.own(rec_dir)["conflicts_kept"])
+    check(frc.live_conflicts(ds) == {"rec:2": ["rec:1"]}, "until a decision in it changed: then it stands again")
+    frc.settle_conflict(rec_dir, fresh(), "rec:2", "rec:1", "wins", winner="rec:2")
+    ds = fresh()
+    frc.kept_conflicts(ds, frc.own(rec_dir)["conflicts_kept"])
+    check(not frc.live_conflicts(ds) and ds[0]["superseded_by"] == "rec:2",
+          "this one wins: the other is replaced by it, and the conflict is gone")
+    # Questions: an open question this card already answered shows answered.
+    card = [{"kind": "decision", "how": "decided", "id": "rec:1", "question": "Round?", "answer": "Round half even"}]
+    a = fc.answer_of("question", {"id": "Q1", "question": "Round?"}, card)
+    b = fc.answer_of("question", {"id": "Q1", "question": "How should totals round?"}, card)
+    c = fc.answer_of("question", {"id": "Q1", "question": "Which colour is the badge?"}, card)
+    check(a and a[1] == fc.CARRIED and b and b[1] == fc.EARLIER and c is None,
+          "the same question is answered; alike words are offered; another question stays open (%s %s %s)" % (a, b, c))
+    lines = fc.told_lines(answers)
+    check(len(lines) == 3 and all(len(x) < 400 for x in lines) and any("said Not now" in x for x in lines),
+          "the chat is told each answer in a line (%s)" % lines)
+
+
+def answered_once_test():
+    print("== answered once on a card: drafts, conflicts, plan questions and the chat's prompt")
+    e = Env("answered-once")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "ABC-127")
+    e.flow("plan", "ABC-127")
+    folder = os.path.join(e.work, "ABC-127")
+    last = lambda out: json.loads(([x for x in out.splitlines() if x.startswith("{")] or ["{}"])[-1])
+    st = json.loads(e.flow("status", "--json"))
+    check(st["plan"]["unanswered"] == ["Q1"], "the plan asks Q1 (%s)" % st["plan"].get("unanswered"))
+    # A decision recorded in a chat answers the plan's open question: it shows answered, and approving writes it in.
+    decide = lambda q, chosen, **kw: last(e.flow("record", "--add-decision", "-", "--json", "--no-check",
+                                                 stdin=json.dumps(dict({"question": q, "chosen": chosen}, **kw))))
+    decide("Round?", "round half even")
+    st = json.loads(e.flow("status", "--json"))
+    q1 = st["plan"]["open_decisions"][0]
+    check(q1.get("answer") == "round half even" and (q1.get("answered_by") or {}).get("kind") == "decision"
+          and st["plan"]["unanswered"] == [] and not any(s["code"] == "open_decisions" for s in st.get("needs_you") or []),
+          "an open question the card already answered shows answered, with the answer, never as open (%s)" % q1)
+    e.flow("approve", "--no-run", "--skip-plan-review")
+    plan = open(os.path.join(folder, "plan.md")).read()
+    check('"answer": "round half even"' in plan and json.loads(e.flow("status", "--json"))["plan"]["approved"],
+          "approving writes the answer into plan.md")
+
+    # Drafts: one said Not now to never comes back reworded; one restating a decision is dropped; one adding to it says
+    # what was decided.
+    chat = lambda cid, words: e.flow("chat", *([cid] if cid else ["--new"]), "--turn", "--message", words)
+    chat(None, "Links expire after 7 days, people forward them")
+    draft = lambda session, kind, body=None: last(e.flow("record", "--draft", "ABC-127", "--session", session, "--json",
+                                                         *(["--draft-body", "-"] if body else []),
+                                                         env={"FAKE_DRAFT": kind}, stdin=json.dumps(body or {})))
+    one = draft("chat:c1", "decision")
+    check([p["chosen"] for p in one.get("proposals") or []] == ["Links expire after 7 days"],
+          "a chat's draft proposes the decision (%s)" % one)
+    draft("chat:c1", "decision", {"session": "chat:c1", "answered": one["proposals"][0]["id"], "answer": "dismissed"})
+    chat(None, "So links expire after 7 days")
+    two = draft("chat:c2", "reworded")
+    check([p["chosen"] for p in two.get("proposals") or []] == ["Links expire after 7 days, and admins can renew a link "
+                                                                "once"]
+          and not any(p.get("decided") for p in two["proposals"]),
+          "in another chat, the dismissed one reworded is dropped; one that adds something is shown (%s)" % two)
+    given = json.load(open(os.path.join(e.count, "draft-record-given.json")))
+    check(any(a.get("answer") == "not now" for a in given.get("answered") or []),
+          "and the draft pass is told what was said Not now to, so it stops proposing it")
+    decide("How long a download link lasts", "Links expire after 7 days")
+    chat(None, "Remind me: links expire after 7 days?")
+    three = draft("chat:c3", "reworded")
+    check(three.get("proposals") == [],
+          "once decided, its rewording is dropped, and one still waiting in another chat is not shown twice (%s)"
+          % three.get("proposals"))
+    waiting = draft("chat:c2", "reworded", {"session": "chat:c2", "pending": True}).get("proposals") or []
+    check([(p["chosen"], (p.get("decided") or {}).get("answer")) for p in waiting]
+          == [("Links expire after 7 days, and admins can renew a link once", "Links expire after 7 days")],
+          "the one waiting, which adds to the decision, now says what was decided (%s)" % waiting)
+
+    # Conflicts: kept both is never raised again, until a decision in it changes.
+    path = os.path.join(folder, "record.json")
+    data = json.load(open(path))
+    ids = [d["id"] for d in data["decisions"]]
+    a, b = ids[-2], ids[-1]
+    for d in data["decisions"]:
+        if d["id"] == b:
+            d["conflicts"] = [a]
+            d["conflict_details"] = [{"id": a, "why": "rounding against link expiry, invented for the test"}]
+            d["check"] = {"at": d["at"], "verdict": "conflict"}
+    json.dump(data, open(path, "w"))
+    st = json.loads(e.flow("status", "--json"))
+    check(st["record"]["summary"]["conflicts"] == 1 and any(s["code"] == "decision_conflict" for s in st["needs_you"]),
+          "a conflict stands and stops the card")
+    out = last(e.flow("record", "--add-decision", "-", "--json", stdin=json.dumps(
+        {"question": "Conflict", "chosen": "Keep both", "settle_conflict": {"decision": b, "with": a, "how": "both"}})))
+    st = json.loads(e.flow("status", "--json"))
+    kept = next(d for d in st["record"]["decisions"] if d["id"] == b)
+    check(out.get("how") == "both" and st["record"]["summary"]["conflicts"] == 0
+          and not any(s["code"] == "decision_conflict" for s in st["needs_you"])
+          and (kept.get("kept_conflicts") or [{}])[0].get("how") == "both",
+          "Keep both settles it: no stop, no count, and the decision says it was kept (%s)" % kept.get("kept_conflicts"))
+    data = json.load(open(path))
+    for d in data["decisions"]:
+        if d["id"] == a:
+            d["chosen"] = "round half up"
+    json.dump(data, open(path, "w"))
+    st = json.loads(e.flow("status", "--json"))
+    check(st["record"]["summary"]["conflicts"] == 1, "once a decision in it changed, it stands again")
+
+    # The chat is told what was decided, in a line each, and it costs the turn next to nothing.
+    r = subprocess.run([FLOW, "chat", "c3", "--turn", "--message", "what is left?"], cwd=e.repo, env=e.env,
+                       capture_output=True, text=True)
+    told = turn_prompts(e, "chat")[-1]["prompt"]
+    timing = flow_events(ndjson(r.stdout), "timing")
+    steps = (timing[-1] if timing else {}).get("steps") or {}
+    check("What the user already decided or answered" in told and "Links expire after 7 days" in told
+          and "said Not now to it" in told,
+          "a chat turn's prompt carries the answers that stand, and what was said Not now to")
+    check("answers" in steps and steps["answers"] < 500, "worked out from local files, before the first word in "
+                                                         "milliseconds (%s)" % steps)
+    r = subprocess.run([FLOW, "chat", "c3", "--turn", "--message", "thanks"], cwd=e.repo, env=e.env,
+                       capture_output=True, text=True)
+    check("What the user already decided" not in turn_prompts(e, "chat")[-1]["prompt"],
+          "and said again only when it changed")
+
+
+def day_journey_test():
+    print("== a day on one card, replayed: answers stay answered, one row per problem, every count agrees, the stage "
+          "only moves forward, and Open the PR now leaves nothing nagging")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    e = Env("day-journey")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    origin = os.path.join(TMP, "day-journey", "origin.git")
+    subprocess.run(["git", "init", "-q", "--bare", origin], check=True)
+    e.git("remote", "add", "origin", origin)
+    e.git("checkout", "-qb", "ABC-123")
+    folder = os.path.join(e.work, "ABC-123")
+    plan_md = os.path.join(folder, "plan.md")
+    STAGES = ("planning", "building", "testing", "discussion", "finishing", "in_review", "done")
+    seen = {"reached": -1}
+    raw_key = re.compile(r"\b[A-Z]{2,5}-\d+(@[0-9a-f]{4,})?\b|\breview-[a-z-]+\b|\brisk:RK\d+|\bplan-review:")
+
+    def status():
+        r = subprocess.run([FLOW, "status", "--json"], cwd=e.repo, env=e.env, capture_output=True, text=True)
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            print("  status printed no JSON:\n%s" % (r.stdout + r.stderr)[-1500:])
+            return {}
+
+    def gates():
+        """The chat's count line and finishing's refusal, from the engine's own functions on this card (bin/flow
+        decidable_findings, findings_count_line, require_findings_decided), as a chat turn and `flow finish` read
+        them, without finishing anything; in a process of its own, with the card's environment."""
+        code = (
+            "import contextlib, io, json, importlib.machinery, importlib.util\n"
+            "l = importlib.machinery.SourceFileLoader('flow_day', %r)\n"
+            "f = importlib.util.module_from_spec(importlib.util.spec_from_loader('flow_day', l))\n"
+            "l.exec_module(f)\n"
+            "t = f.Task(kind='build')\n"
+            "found = f.decidable_findings(t)\n"
+            "out = {'line': f.findings_count_line(t, found), 'told': [x['key'] for x in found],\n"
+            "       'told_needs': [x['key'] for x in found if x.get('needs')]}\n"
+            "buf = io.StringIO()\n"
+            "try:\n"
+            "    with contextlib.redirect_stdout(buf):\n"
+            "        f.require_findings_decided(t, '--accept-findings')\n"
+            "    out['finish'] = None\n"
+            "except f.FlowError as x:\n"
+            "    out['finish'] = str(x)\n"
+            "out['finish_printed'] = buf.getvalue()\n"
+            "print(json.dumps(out))\n" % FLOW)
+        r = subprocess.run([sys.executable, "-c", code], cwd=e.repo, env=e.env, capture_output=True, text=True)
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            print("  the gates printed no JSON:\n%s" % (r.stdout + r.stderr)[-1500:])
+            return {}
+
+    def last_json(out):
+        return json.loads(([x for x in out.splitlines() if x.startswith("{")] or ["{}"])[-1])
+
+    def ready_count(since):
+        """How many findings the run's ready event (what the app shows when a run ends) says need a decision."""
+        said = [x.get("message") or "" for x in events(e, "ABC-123")[since:] if x["type"] == "ready"]
+        m = re.search(r"(\d+) (?:needs? your decision|left for a decision)", said[-1]) if said else None
+        return (int(m.group(1)) if m else 0) if said else None
+
+    def items(d, kind=None, needs=None):
+        return [i for i in ((d.get("open") or {}).get("items") or []) if (kind is None or i["kind"] == kind)
+                and (needs is None or i["needs"] == needs)]
+
+    def every_step(step, d, built=True):
+        """What holds at every step of the day: the stage never goes back, every place counts the same items, only
+        a checked item needs the person, and no title shows a raw key."""
+        where = STAGES.index((d.get("reached") or {}).get("stage", "planning"))
+        check(where >= seen["reached"], "%s: the stage never goes back (%s after %s)" % (
+            step, d.get("reached"), STAGES[seen["reached"]] if seen["reached"] >= 0 else "nothing"))
+        seen["reached"] = max(seen["reached"], where)
+        view = d.get("open") or {}
+        counts = view.get("counts") or {}
+        listed = view.get("items") or []
+        # One list: the counts are its items'.
+        check(counts.get("needs") == len([i for i in listed if i["needs"]])
+              and counts.get("tabs", {}).get("decisions") == len([i for i in listed if i["needs"]
+                                                                   and i["tab"] == "decisions"])
+              and all(counts.get("blocks", {}).get(g) == len([i for i in listed if g in i["blocks"]])
+                      for g in ("approve", "finish", "pr")),
+              "%s: open.counts are the open list's own numbers (%s)" % (step, counts))
+        # Nothing raw: every finding that needs the person is confirmed or observed; an unchecked one blocks nothing.
+        found = [i for i in listed if i["kind"] == "finding"]
+        check(all(i.get("verified") in ("confirmed", "observed") for i in found if i["needs"])
+              and not [i for i in found if i.get("verified") == "unchecked" and i["blocks"]],
+              "%s: only a finding checked against the code or seen in a test needs the person" % step)
+        # The stops name the same items.
+        stops = {s["code"]: s for s in d.get("needs_you") or []}
+        serious = sorted(i["key"] for i in listed if i["kind"] == "finding" and i["needs"])
+        check(sorted((stops.get("high_findings") or {}).get("keys") or []) == serious,
+              "%s: the serious-findings stop names exactly the serious findings (%s vs %s)"
+              % (step, (stops.get("high_findings") or {}).get("keys"), serious))
+        plan_needed = sorted(i.get("id") for i in listed if i["kind"] == "plan_finding")
+        stop_needed = sorted(x["key"] for x in (stops.get("plan_revise") or {}).get("items") or [])
+        check(stop_needed == plan_needed, "%s: the plan review's stop asks the same findings the open list has "
+                                          "(%s vs %s)" % (step, stop_needed, plan_needed))
+        fixes = sorted(i["key"] for i in listed if i["kind"] == "fix")
+        pend = stops.get("fixes_pending")
+        check(bool(pend) == bool(fixes and not view.get("skipped")),
+              "%s: the fixes-not-made stop stands exactly while fixes wait (%s, %s)" % (step, fixes, bool(pend)))
+        g = gates()
+        if built and g:
+            # The chat is told the same findings, and the same serious ones.
+            told = sorted(g.get("told") or [])
+            check(told == sorted([i["key"] for i in found] + list(view.get("early") or []))
+                  and sorted(g.get("told_needs") or []) == serious,
+                  "%s: the chat is told the findings the open list has, the same ones serious (%s)" % (step, told))
+            m = re.search(r"Findings open for the user to decide: (\d+|none)(?: \((\d+) high)?", g.get("line") or "")
+            n_told = 0 if not m or m.group(1) == "none" else int(m.group(1))
+            if not (view.get("early")):
+                check(m and n_told == len(found)
+                      and int(m.group(2) or 0) == len(serious),
+                      "%s: the chat's count line says the same numbers (%r)" % (step, (g.get("line") or "")[:160]))
+            # Finishing refuses on the serious findings first, then on the fixes not made: each named.
+            holds = [i["key"] for i in listed if "finish" in i["blocks"] and i["kind"] == "finding"] or [
+                i["key"] for i in listed if "finish" in i["blocks"]]
+            refused = g.get("finish")
+            check(bool(refused) == bool(holds)
+                  and all(k in (refused or "") + (g.get("finish_printed") or "") for k in holds),
+                  "%s: finishing refuses exactly on what the open list says holds it (%s; %r)"
+                  % (step, holds, (refused or "")[:200]))
+        # Titles are plain: no raw key, review name or id where a title is shown.
+        shown = [i["title"] for i in listed] + [
+            f.get("title") or "" for f in (d.get("findings") or {}).get("open") or []]
+        shown += [x.get("label") or "" for s in d.get("needs_you") or [] for x in s.get("items") or []]
+        check(not [t for t in shown if raw_key.search(t)], "%s: no title shows a raw key or id (%s)"
+              % (step, [t for t in shown if raw_key.search(t)]))
+
+    # ------------------------------------------------------------------ 1. Planning: answered on the rows, approved
+    plan_f = lambda i, title, problem, criteria=(), severity="medium": {  # noqa: E731
+        "id": i, "severity": severity, "status": "open", "title": title, "problem": problem, "consequence": "...",
+        "suggestion": "...", "criteria": list(criteria)}
+    round1 = [plan_f("PLAN-1", "An empty order list exports nothing at all", "A shop with no orders gets no file.",
+                     ["A1"], "high"),
+              plan_f("PLAN-2", "Dates in the export have no time zone", "Order dates are written without their zone.",
+                     severity="high"),
+              plan_f("PLAN-3", "The export has no size limit", "A large shop could export millions of rows.")]
+    for words in ("Export orders as CSV for shop acme", "Q1: yes"):
+        subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=e.env, capture_output=True,
+                       text=True)
+    e.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_FINDINGS": json.dumps(round1)})
+    d = status()
+    every_step("planning, the review's findings", d, built=False)
+    check(sorted(i["id"] for i in items(d, "plan_finding", True)) == ["PLAN-1", "PLAN-2", "PLAN-3"]
+          and d["open"]["counts"]["blocks"]["approve"] == 3,
+          "planning: the plan review's three findings each need an answer and hold approving (%s)"
+          % [i["key"] for i in items(d)])
+    turns = len(turn_prompts(e, "plan"))
+    for n, (fid, answer, text) in enumerate((("PLAN-1", "keep", "An empty shop gets a file with only the header row"),
+                                             ("PLAN-2", "change", "Write every date in UTC with its offset"),
+                                             ("PLAN-3", "keep", "Shops are small enough for now"))):
+        out = last_json(e.flow("plan-answer", fid, answer, "--text", text, "--json"))
+        d = status()
+        every_step("planning, %s answered on its row" % fid, d, built=False)
+        left = sorted(i["id"] for i in items(d, "plan_finding"))
+        check(fid not in left and len(left) == 2 - n and out.get("needed") == left,
+              "planning: %s answered on its row counts at once, and only the rest still ask (%s)" % (fid, left))
+    check(len(turn_prompts(e, "plan")) == turns, "planning: answering on the rows started no planning chat turn")
+    # Every finding answered: the open list holds approving on nothing, so approving must not refuse either.
+    d = status()
+    out = e.flow("approve", "--no-run", env={"FAKE_PLAN_REVIEW": "revise"}, expect=None)
+    check(d["open"]["counts"]["blocks"]["approve"] > 0 or "Plan approved" in out,
+          "planning: with every finding answered, approving agrees with the open list, which holds it on nothing "
+          "(%s; approve says %r)" % (d["open"]["counts"]["blocks"], out.strip()[-260:]))
+    # The plan revised with the answers; the next round rewords what was answered.
+    round2 = [plan_f("PLAN-4", "No file is exported for an empty order list", "A shop with no orders gets no file at "
+                     "all.", ["A1"], "high"),
+              plan_f("PLAN-5", "The export size is not limited", "A very large shop could export millions of rows.")]
+    review_env = {"FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_FINDINGS": json.dumps(round2), "FAKE_PLAN_ANSWER": "yes"}
+    if "Plan approved" not in out:
+        e.flow("revise-plan", env=review_env)
+    d = status()
+    every_step("planning, round 2", d, built=False)
+    review = d["plan"]["review"]
+    check(review.get("round") == 2 and "PLAN-4" in review.get("kept", []) and "PLAN-4" not in review.get("needed", []),
+          "planning: round 2's rewording of a finding kept in round 1, at the same criterion, is kept, not asked (%s)"
+          % {k: review.get(k) for k in ("round", "kept", "needed")})
+    check(not items(d, "plan_finding", True),
+          "planning: a finding answered in round 1 and reworded in round 2 never needs the person again, at most "
+          "offered with the earlier answer (needs you: %s; offered: %s)"
+          % ([i["key"] for i in items(d, "plan_finding", True)], sorted(review.get("earlier") or {})))
+    for fid, offer in (review.get("earlier") or {}).items():
+        # Asked again with the earlier answer beside it: the person keeps it in one click.
+        e.flow("plan-answer", fid, offer["answer"], "--text", offer.get("text") or "as before")
+    if review.get("earlier"):
+        e.flow("revise-plan", env=review_env)
+        d = status()
+        every_step("planning, round 3", d, built=False)
+        check(not items(d, "plan_finding", True), "planning: round 3 asks nothing answered before (%s)"
+              % [i["key"] for i in items(d, "plan_finding", True)])
+    out = e.flow("approve", "--no-run", env=review_env, expect=None)
+    d = status()
+    every_step("approved", d, built=False)
+    check("Plan approved" in out and d["plan"]["approved"]
+          and e.state("ABC-123")["stages"]["approve"].get("plan_review") == "answered",
+          "planning: the plan is approved with its review answered, nothing skipped (%s)" % out.strip()[-200:])
+
+    # ------------------------------------------------------------------ 2. The build: one row per problem
+    reviews = {"review-bugs": [{"id": "BUG-1", "file": "calc.js", "line": 2, "severity": "high",
+                                "title": "Archived orders are left out of the CSV export"}],
+               "review-bugs-codex": [{"id": "CDX-1", "file": "calc.js", "line": 2, "severity": "medium",
+                                      "title": "The CSV export skips orders once they are archived"}],
+               "review-security": [{"id": "SEC-1", "file": "calc.js", "line": 1, "severity": "high",
+                                    "title": "Any signed-in user can download another shop's orders"}],
+               "review-usability": [{"id": "UX-1", "file": "calc.js", "line": 1, "severity": "low",
+                                     "title": "The export button has no label for screen readers"}],
+               "*": []}
+    risks = os.path.join(e.count, "risks.json")
+
+    def risk_rows(rows):
+        json.dump({"md": "### Needs a decision\n\n| Risk | Level | What happens |\n|---|---|---|\n" + "".join(
+            "| %s | Needs attention | %s |\n" % (r, w) for _, r, w in rows),
+            "block": {"part": "risk", "decide": [{"id": i, "risk": r, "level": "Needs attention", "what": w}
+                                                 for i, r, w in rows]}}, open(risks, "w"))
+    # RK1 restates the archived-orders finding; RK2 is a risk of its own.
+    risk_rows([("RK1", "Archived orders are missing from the CSV export",
+                "Shops with archived orders get a shorter file."),
+               ("RK2", "Large exports may time out for big shops", "A shop with many orders gets no file.")])
+    # The review-fix loop leaves the two serious problems to the person; the confirmation folds the second review's
+    # repeat under the first (skills/confirm-findings "Folding repeats"); the failing test shows the same problem.
+    build_env = {"FAKE_REVIEW_FINDINGS": json.dumps(reviews), "FAKE_AUTOFIX_DEFER": "BUG-1,CDX-1,SEC-1",
+                 "FAKE_CONFIRM_FOLD": json.dumps({"CDX-1": {"same_as": "BUG-1"}}), "FAKE_T2": "fail",
+                 "FAKE_RISKS": risks, "FAKE_T2_FIELDS": json.dumps({
+                     "name": "Export a shop with archived orders",
+                     "note": "the archived orders were missing from the file"})}
+    since = len(events(e, "ABC-123"))
+    e.flow("run", env=build_env, expect=None)
+    d = status()
+    every_step("built", d)
+    lead = next((f for f in d["findings"]["open"] if f.get("id") == "BUG-1"), {})
+    sec = next((f for f in d["findings"]["open"] if f.get("id") == "SEC-1"), {})
+    rows = sorted(f.get("title") for f in d["findings"]["open"])
+    check(lead and sec and len(d["findings"]["open"]) == 2,
+          "built: two problems are two rows, the archived orders and the shop check (%s)" % rows)
+    sources = [a.get("found_in") for a in lead.get("also") or []]
+    check([a for a in lead.get("also") or [] if a.get("review") == "review-bugs-codex"]
+          and ("test" in sources or [s for s in lead.get("scenarios") or [] if s.get("id") == "T2"]),
+          "built: the second review's words and the failing test are 'also' on the archived-orders row (also: %s; "
+          "tests: %s)" % ([(a.get("found_in"), a.get("review")) for a in lead.get("also") or []],
+                          [s.get("id") for s in lead.get("scenarios") or []]))
+    cards = ((d.get("record") or {}).get("choices") or {}).get("cards") or {}
+    check((cards.get("risk:RK1", {}).get("under") or {}).get("finding") == lead.get("key")
+          and "risk:RK1" not in [i["key"] for i in items(d)],
+          "built: the walkthrough's risk that restates the archived-orders finding is placed under it, not asked on "
+          "its own (%s)" % cards.get("risk:RK1"))
+    check(not cards.get("risk:RK2", {}).get("under") and [i["key"] for i in items(d, "choice", True)] == ["risk:RK2"],
+          "built: the risk of its own (large exports) is asked once, on its own, not hidden under a finding it does "
+          "not restate (%s)" % cards.get("risk:RK2"))
+    said = ready_count(since)
+    check(said == len(items(d, "finding", True)),
+          "built: the run's ready message says as many findings need a decision as the open list (%s vs %s)"
+          % (said, len(items(d, "finding", True))))
+    # The main chat while Flow works on the change: told the same findings, with the same serious ones.
+    release = hold_lock(folder, "run", "run")
+    try:
+        subprocess.run([FLOW, "discuss", "--turn", "--message", "how many findings are left?"], cwd=e.repo,
+                       env=e.env, capture_output=True, text=True)
+    finally:
+        release()
+    told = (turn_prompts(e, "other") or [{}])[-1].get("prompt", "")
+    n_rows, n_high = len(items(d, "finding")), len(items(d, "finding", True))
+    check(("Findings open for the user to decide: %d (%d high" % (n_rows, n_high)) in told
+          and all(i["key"] in told for i in items(d, "finding")),
+          "built: the main chat's opening counts the open list's findings and serious ones (%s, %s: %r)"
+          % (n_rows, n_high, re.findall(r"Findings open for the user to decide: [^.]*", told)))
+
+    # ------------------------------------------------------------------ 3. Deciding never blocks deciding the rest
+    seq = len(events(e, "ABC-123"))
+    one = last_json(e.flow("decide", lead.get("key", "?"), "fix", "--reason", "Include archived orders in the export",
+                           "--json"))
+    d = status()
+    every_step("first finding decided", d)
+    check(one.get("status") == "pending" and not d.get("running") and not glob.glob(os.path.join(folder, ".lock*"))
+          and not [x for x in events(e, "ABC-123")[seq:] if x["type"] == "command" and x.get("status") == "start"],
+          "deciding: the first decision starts no work and holds no lock (%s)" % d.get("running"))
+    two = last_json(e.flow("decide", sec.get("key", "?"), "drop", "--reason",
+                           "Only a shop's admins can reach the export", "--json"))
+    d = status()
+    every_step("second finding decided", d)
+    check(not two.get("queued") and two.get("decision") == "drop",
+          "deciding: the second is decided at once, never queued behind the first (%s)" % two.get("queued"))
+    for i in items(d, "finding", True):
+        # A row still asking (one more row for the same problem): the person settles it as the same problem.
+        e.flow("decide", i["key"], "note", "--reason", "The same problem as the archived orders", "--json")
+    d = status()
+    every_step("every finding decided", d)
+    check(not items(d, "finding", True) and d["findings"]["fixes_due"]
+          and [i["key"] for i in items(d, "fix")] == [lead.get("key")],
+          "deciding: with every serious finding decided, the one fix waits to be made and is due (%s)"
+          % [i["key"] for i in items(d, "fix")])
+
+    # ------------------------------------------------------------------ 5, first half. Answering the risk
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test",
+                      env={k: e.env[k] for k in e.env if k.startswith("FLOW_")})
+    code, risk = api.route("POST", "/api/decisions", {}, {
+        "task": "ABC-123", "question": "Risk: Large exports may time out for big shops", "chosen": "Accept it",
+        "why": "", "options": ["Fix it first", "Accept it"], "settles": None, "who": "user", "about": [],
+        "kind": "process", "subject": "risk:RK2",
+        "from": {"conversation": "plan", "turn": None, "quote": "A shop with many orders gets no file."}})
+    d = status()
+    every_step("risk answered", d)
+    check(code == 200 and risk.get("subject") == "risk:RK2" and not items(d, "choice"),
+          "the risk answered: nothing on the walkthrough is left to answer (%s)" % [i["key"] for i in items(d)])
+
+    # ------------------------------------------------------------------ 4. The fixes made, a follow-up round
+    e.flow("discuss", "--turn", "--new", "--message", "Make the fixes I decided now.")
+    d = status()
+    every_step("fixes made", d)
+    check(not items(d, "fix") and d["next"]["action"] == "run",
+          "follow-up: the fix is made, and the card re-checks the edit (%s)" % d["next"].get("action"))
+    reworded = {"review-bugs": [{"id": "BUG-1", "file": "calc.js", "line": 2, "severity": "high",
+                                 "title": "The CSV export leaves out archived orders"}],
+                "review-bugs-codex": [{"id": "CDX-1", "file": "calc.js", "line": 2, "severity": "high",
+                                       "title": "Orders that were archived never reach the CSV export"}],
+                "review-security": [{"id": "SEC-1", "file": "calc.js", "line": 1, "severity": "high",
+                                     "title": "A signed-in user can download the orders of another shop"}],
+                "*": []}
+    # The walkthrough regenerated by the round: both risks come back reworded, under the keys they had.
+    risk_rows([("RK2", "Very large exports can time out for big shops", "A shop with many orders gets no file at all."),
+               ("RK1", "The CSV export is missing archived orders", "Shops with archived orders get a shorter file.")])
+    follow_env = dict(build_env, FAKE_REVIEW_FINDINGS=json.dumps(reworded), FAKE_T2="pass")
+    bugs, since = e.n("review-bugs"), len(events(e, "ABC-123"))
+    e.flow("run", env=follow_env, expect=None)
+    d = status()
+    every_step("follow-up round", d)
+    check(e.n("review-bugs") > bugs, "follow-up: the reviews ran again on the fixed code")
+    back = [f for f in d["findings"]["open"] if f.get("review") in ("review-bugs", "review-bugs-codex",
+                                                                    "review-security")]
+    check(not items(d, "finding", True) and not d["findings"]["blocking"]
+          and all((f.get("earlier") or {}).get("tier") in ("carried", "earlier") for f in back),
+          "follow-up: the decided findings raised again in other words need nobody; any still listed carries its "
+          "earlier answer (%s)" % [(f.get("title"), (f.get("earlier") or {}).get("tier")) for f in back])
+    said = ready_count(since)
+    check(said == len(items(d, "finding", True)),
+          "follow-up: the run's ready message says as many findings need a decision as the open list (%s vs %s)"
+          % (said, len(items(d, "finding", True))))
+    cards = ((d.get("record") or {}).get("choices") or {}).get("cards") or {}
+    check((cards.get("risk:RK2") or {}).get("carried") and "risk:RK2" not in [i["key"] for i in items(d)],
+          "the regenerated walkthrough: the answered risk, reworded, keeps its answer (%s)" % cards.get("risk:RK2"))
+    check(not items(d, "choice"),
+          "the regenerated walkthrough: the reworded risk that restates the decided finding asks nothing (%s)"
+          % {k: v for k, v in cards.items() if k in [i["key"] for i in items(d, "choice")]})
+
+    # A later plan review asks again about what was decided: a reworded round-1 finding and the decided fix.
+    reviews_run = e.n("plan-review")
+    # Round 2's offered answer, if any, took a round 3 before approving: the later review is a round after the last.
+    rounds_run = (e.state("ABC-123")["stages"].get("plan-review") or {}).get("round", 0)
+    e.flow("plan", "--reopen", "--open-only")
+    d = status()
+    every_step("plan reopened after the build", d)
+    open(plan_md, "a").write("\nThe export's file name ends in .csv.\n")
+    point = next((p["id"] for p in notes_points(folder) if p.get("finding") == lead.get("key")), "D1")
+    later = [plan_f("PLAN-6", "Nothing is exported for an empty list of orders",
+                    "A shop with no orders gets no file at all.", ["A1"], "high"),
+             dict(plan_f("PLAN-7", "Archived orders are not in the export", "The plan does not say archived orders are "
+                         "exported.", severity="high"), answered_by={"source": "discussion", "ref": point})]
+    e.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_FINDINGS": json.dumps(later)}, expect=None)
+    d = status()
+    every_step("a later plan review", d)
+    review = d["plan"]["review"]
+    check(e.n("plan-review") > reviews_run and review.get("round", 0) > rounds_run,
+          "the later plan review ran (round %s)" % review.get("round"))
+    check(not items(d, "plan_finding", True) and not review.get("needed")
+          and "PLAN-6" in (review.get("kept") or []) + [s["id"] for s in review.get("synced") or []]
+          and "PLAN-7" in [s["id"] for s in review.get("synced") or []],
+          "the later plan review asks nothing already decided: the reworded finding is kept, the decided fix synced "
+          "(%s)" % {k: review.get(k) for k in ("needed", "kept", "earlier")} + str(
+              [s["id"] for s in review.get("synced") or []]))
+    e.flow("plan", "--keep")
+    d = status()
+    every_step("the approved plan kept", d)
+
+    # ------------------------------------------------------------------ 6. A change after the build
+    runs = {n: e.n(n) for n in ("plan", "plan-review")}
+    plan_turns = len(turn_prompts(e, "plan"))
+    accepted = len(e.state("ABC-123")["stages"]["approve"].get("accepted") or [])
+    shown_before = sorted(f["key"] for f in d["findings"]["open"])
+    made = last_json(e.flow("change", "add the shop's name as the first column", "--json"))
+    d = status()
+    every_step("a change decided after the build", d)
+    check(made.get("fix") == "pending" and [i for i in items(d, "fix") if i.get("source") == "change"]
+          and [x for x in d["record"]["decisions"] if x["id"] == made.get("id")],
+          "after the build: a change in what it does is a recorded decision plus one fix to make (%s)"
+          % {k: made.get(k) for k in ("id", "fix", "after_build")})
+    e.flow("discuss", "--turn", "--message", "Make the decided fixes.")
+    text = open(plan_md).read()
+    check("Other averages are unchanged." in text, "after the build: plan.md holds the criterion the person edits")
+    open(plan_md, "w").write(text.replace("Other averages are unchanged.", "Other averages round to two places."))
+    d = status()
+    every_step("plan.md edited by hand", d)
+    stop = next((x for x in d["needs_you"] if x["code"] == "plan_changed"), {})
+    check(stop.get("action") == "change-match" and stop.get("blocks") is False and d["phase"] != "planning",
+          "after the build: a hand edit of plan.md offers Make the code match, holds nothing, and the card stays (%s)"
+          % {k: stop.get(k) for k in ("action", "blocks")})
+    matched = last_json(e.flow("change", "--match-plan", "--json"))
+    d = status()
+    every_step("the hand edit made a decision", d)
+    check(matched.get("after_build") == "plan_edit" and matched.get("fix") == "pending",
+          "after the build: the hand edit becomes a recorded decision plus a fix (%s)"
+          % {k: matched.get(k) for k in ("id", "fix", "after_build")})
+    e.flow("discuss", "--turn", "--message", "Make the decided fixes.")
+    since = len(events(e, "ABC-123"))
+    e.flow("run", env=follow_env, expect=None)
+    d = status()
+    every_step("re-checked after the change", d)
+    check({n: e.n(n) for n in runs} == runs and len(turn_prompts(e, "plan")) == plan_turns,
+          "after the build: no plan session and no plan review round for the change")
+    check(d["plan"]["approved"] and d["phase"] != "planning" and d["next"]["action"] not in ("plan", "approve")
+          and [a.get("by") for a in e.state("ABC-123")["stages"]["approve"].get("accepted") or []][accepted:]
+          and not [x for x in d["needs_you"] if x["code"] in ("plan_changed", "plan_revise", "change_of_direction")],
+          "after the build: nothing is approved again; the approval takes the edits in itself")
+    check(not d["findings"].get("error") and sorted(f["key"] for f in d["findings"]["open"]) == shown_before,
+          "after the build: the card keeps showing the findings it showed (%s)" % sorted(
+              f["key"] for f in d["findings"]["open"]))
+    said = ready_count(since)
+    check(said == len(items(d, "finding", True)),
+          "after the build: the run's ready message says as many findings need a decision as the open list (%s vs "
+          "%s)" % (said, len(items(d, "finding", True))))
+
+    # ------------------------------------------------------------------ 7. Open the PR now, before the checks end
+    release_at = os.path.join(e.count, "release-impact")
+    open(e.repo + "/calc.js", "a").write("orders export: one more edit\n")
+    run = subprocess.Popen([FLOW, "run"], cwd=e.repo, env=dict(e.env, FAKE_SLOW="review-impact", FAKE_SLOW_SECS="300",
+                                                              FAKE_SLOW_UNTIL=release_at,
+                                                              FAKE_REVIEW_FINDINGS=json.dumps(reworded)),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    run_out, head = "", None
+    fixes_before, seen_events = e.n("autofix"), len(events(e, "ABC-123"))
+    try:
+        deadline = time.time() + 120
+        while time.time() < deadline and (e.state("ABC-123")["stages"].get("review-impact") or {}).get(
+                "status") != "running":
+            time.sleep(0.3)
+        d = status()
+        check(any("still running" in x for x in (d.get("pr_now") or {}).get("left") or []),
+              "the PR now: it is offered while the checks run, saying what still runs (%s)"
+              % (d.get("pr_now") or {}).get("left"))
+        out = e.flow("pr", "--now", expect=None)
+        gh = os.path.join(e.count, "gh-calls")
+        create = [l for l in (open(gh).read() if os.path.exists(gh) else "").splitlines() if l.startswith("pr create")]
+        check(len(create) == 1 and "--draft" not in create[0] and "PR opened:" in out,
+              "the PR now: a normal pull request opens while the checks run (%s)" % out.strip()[-200:])
+        body = open(os.path.join(folder, "pr-body.md")).read() if os.path.exists(os.path.join(folder, "pr-body.md")) \
+            else ""
+        check(body and not re.search(r"skip|not run|still running|not done|not finished|pending|before .* finish",
+                                     body, re.I), "the PR now: its text says nothing about the skip (%r)" % body[:200])
+        head = e.git("rev-parse", "HEAD")
+    finally:
+        open(release_at, "w").close()
+        try:
+            run_out = run.communicate(timeout=300)[0]
+        except subprocess.TimeoutExpired:
+            run.kill()
+            run_out = run.communicate()[0]
+    d = status()
+    every_step("after the PR opened", d)
+    nags = ("high_findings", "fixes_pending", "rework_alarm", "test_needs_you", "verify_failed", "review_failed",
+            "plan_changed", "plan_revise", "merges_unchecked")
+    later = events(e, "ABC-123")[seen_events:]
+    check(not [x for x in d["needs_you"] if x["code"] in nags] and d["open"]["counts"]["needs"] == 0
+          and d["open"]["counts"]["blocks"] == {"approve": 0, "finish": 0, "pr": 0}
+          and d["reached"]["stage"] == "in_review" and not [x for x in later if x["type"] == "needs_you"],
+          "the PR now: afterwards nothing nags or stops about what was skipped, and the card is at its PR (%s, %s)"
+          % ([x["code"] for x in d["needs_you"]], d["reached"]))
+    check(e.n("autofix") == fixes_before and e.git("rev-parse", "HEAD") == head
+          and not e.git("status", "--porcelain", "--", "calc.js"),
+          "the PR now: the checks that ran on after it edit no code (%s)" % run_out.strip()[-200:])
+
+
+suites = (day_journey_test, answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, auto_show_test)
+          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, auto_show_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

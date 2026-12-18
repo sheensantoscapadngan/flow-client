@@ -10,7 +10,8 @@ import {
   signInLines, SIGN_INS, type AutoTry, type MachineEntry, type SignInLine
 } from '../../../shared/machines'
 import {
-  cardShort, LOCAL, machineIdOf, remoteStatus, workOn, type MachineOption, type MachineStatus, type MachineWork, type StatusTone
+  cardEngine, cardShort, LOCAL, machineIdOf, remoteStatus, workOn, type CardEngine, type MachineOption, type MachineStatus, type MachineWork,
+  type StatusTone
 } from '../../../shared/fleet'
 import { describe } from '../../../shared/checks'
 import { health, machineFacts, remoteChecks, toneOf } from '../../../shared/health'
@@ -572,6 +573,14 @@ export function MachineChip({ machine, onOpen, testid = 'machine-label' }: { mac
 
 /** The machine a card runs on, when the boards know it is not this Mac; null otherwise. */
 export const runsOn = (name: string): string | null => (several ? where.get(name) ?? null : null)
+
+/** What the Flow a card runs on can do (shared/fleet.ts cardEngine): the boards' machine for it, or its key's
+ * `<machine>:` before the boards have it. */
+export function useCardEngine(card: string): CardEngine {
+  const [list] = useMachines()
+  const i = card.lastIndexOf(':')
+  return cardEngine(where.get(card) ?? (i > 0 ? card.slice(0, i) : null), list)
+}
 
 /** Opens a machine's page by the name a card gives it (runsOn), when the app can; null before App sets it. */
 export function useOpenMachine(): ((machine: string) => void) | null {

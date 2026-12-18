@@ -40,6 +40,9 @@ ACTIONS = ("start", "stop", "restart", "run-pr")
 STEPS = ("building", "restoring", "starting", "waiting")
 # "Building the app image, about 4 min" (flow stack's build_image).
 BUILD_ABOUT = re.compile(r"Building .*?, about (\d+) min")
+# `flow stack up`'s last line when a service stopped on a missing dependency (lib/flowstack.py start_slot).
+MISSING_DEPENDENCY = re.compile(r"^(\S+) is missing (\S+?)(, even after its image was built again[^.]*)?\. Its log says: ",
+                                re.M)
 RECORD = ".app-slot.json"
 EVENT_LOG = "events.jsonl"
 LIST_MAX_AGE = 3.0
@@ -110,6 +113,12 @@ def reason(output, code=None):
         return "It didn't answer in time."
     if "port is already allocated" in low or "address already in use" in low:
         return "Another program is using this slot's port."
+    # A service stopped on a dependency its image lacks, which flow stack built again once (lib/flowstack.py
+    # start_slot): which one, said plainly; Show log has the log's own line.
+    missing = MISSING_DEPENDENCY.search(text)
+    if missing:
+        return "%s can't find %s%s." % (missing.group(1)[:1].upper() + missing.group(1)[1:], missing.group(2),
+                                        ", even after a rebuild" if missing.group(3) else "")
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     said = [l for l in lines if l.startswith("flow stack:")] or lines
     if not said:
