@@ -881,16 +881,13 @@ def doctor(ctx, fetch=True):
 
 def running_tasks(work_dir):
     """Task folders with a live flow process holding a lock."""
+    import flowres
     found = []
-    for lock in Path(work_dir).glob("*/.lock*"):
-        try:
-            pid = int(lock.read_text().split()[0])
-            os.kill(pid, 0)
-        except (ValueError, IndexError, OSError):
-            continue
-        if pid != os.getpid():
-            found.append("%s (pid %d)" % (lock.parent.name, pid))
-    return found
+    for d in flowres.running_cards(work_dir):
+        for h in flowres.holders(d, waiting=False):
+            if h.get("pid") != os.getpid():
+                found.append("%s (pid %d)" % (h.get("folder") or d.name, h["pid"]))
+    return sorted(set(found))
 
 
 def update(ctx, to=None, rollback=False, force=False, auto=False):

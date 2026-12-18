@@ -194,6 +194,18 @@ class FlowError(Exception):
     pass
 
 
+class Refusal(FlowError):
+    """A real impossibility, as a reason code of lib/flowreasons.json and its fields: the terminal prints its short
+    English, the app words the code itself (it reads the `flow-reason:` line main prints). Never "busy"."""
+
+    def __init__(self, code, **fields):
+        if str(ROOT / "lib") not in sys.path:
+            sys.path.insert(0, str(ROOT / "lib"))
+        import flowreasons
+        self.code, self.fields = code, fields
+        FlowError.__init__(self, flowreasons.Refusal(code, **fields).args[0])
+
+
 def sh(args, cwd=None, check=True, env=None):
     r = subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True)
     if check and r.returncode != 0:
@@ -2809,25 +2821,22 @@ def next_action(t):
 
 # ------------------------------------------------------------------------------------------ lock
 
+def res_lib():
+    """lib/flowres.py: the resources a step of work holds, and the card's registry of what runs (design.md §42)."""
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowres
+    return flowres
+
+
 def lock_holder(t, name="run"):
-    lock = t.dir / (".lock" if name == "run" else ".lock-" + name)
-    if not lock.exists():
-        return None
-    parts = lock.read_text().split()
-    try:
-        pid = int(parts[0])
-        os.kill(pid, 0)
-    except (ValueError, IndexError, ProcessLookupError):
-        return None
-    except PermissionError:
-        pass
-    return {"pid": parts[0], "command": parts[1] if len(parts) > 1 else "flow"}
+    """The live process holding the old named lock `name` on the task: {pid, command}, or None. A shim over the
+    card's registry (lib/flowres.py) for the commands not converted to resource phases yet."""
+    return res_lib().legacy_holder(t.dir, name)
 
 
 def release_lock(t, name="run"):
-    lock = t.dir / (".lock" if name == "run" else ".lock-" + name)
-    if lock.exists() and lock.read_text().split()[:1] == [str(os.getpid())]:
-        lock.unlink()
+    res_lib().legacy_release(t.dir, name)
 
 
 # How long a command taking the card (Try again included) waits for a turn of Fix it with Flow to end, and how often it looks.
@@ -2842,13 +2851,10 @@ def wait_for_repair(t):
     folder = getattr(t, "dir", None)
     if folder is None or os.environ.get("FLOW_REPAIR_SLOT") or not (folder / "repair").is_dir():
         return
-    lock, said, deadline = folder / "repair" / ".lock-repair", False, time.time() + REPAIR_WAIT_S
+    said, deadline = False, time.time() + REPAIR_WAIT_S
     while True:
-        try:
-            pid = lock.read_text().split()[0]
-        except (OSError, IndexError):
-            return
-        if pid == str(os.getpid()) or not pid_alive(pid):
+        holder = res_lib().legacy_holder(folder / "repair", "repair")
+        if not holder or holder["pid"] == str(os.getpid()):
             return
         if not said:
             print("Fix it with Flow is still working on this card; going on once its turn ends.")
@@ -2863,17 +2869,16 @@ def wait_for_repair(t):
 def acquire_lock(t, name="run", command=None):
     """Takes the task's `name` lock for this process, as `command` (this process's own by default). The card's run lock
     waits for a turn of Fix it with Flow first (wait_for_repair)."""
-    lock = t.dir / (".lock" if name == "run" else ".lock-" + name)
+    command = command or (sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else "next")
     holder = lock_holder(t, name)
     if holder and holder["pid"] == str(os.getpid()):
         return
+    if name == "run" and not holder:
+        wait_for_repair(t)
+    t.dir.mkdir(parents=True, exist_ok=True)
+    holder = res_lib().legacy(t.dir, name, command)
     if holder:
         raise FlowError("another `flow %s` (pid %s) is running for this task" % (holder["command"], holder["pid"]))
-    if name == "run":
-        wait_for_repair(t)
-    command = command or (sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else "next")
-    lock.write_text("%d %s" % (os.getpid(), command))
-    atexit.register(lambda: lock.exists() and lock.read_text().split()[:1] == [str(os.getpid())] and lock.unlink())
 
 
 # --------------------------------------------------------------------------------------- stages
@@ -20815,13 +20820,8 @@ def shown_status(t, name):
 
 def task_locks(t):
     """The live flow processes holding this task folder: [{"command", "pid"}]."""
-    found = []
-    for lock in sorted(t.dir.glob(".lock*")):
-        name = "run" if lock.name == ".lock" else lock.name[len(".lock-"):]
-        holder = lock_holder(t, name)
-        if holder:
-            found.append({"lock": name, "command": holder["command"], "pid": int(holder["pid"])})
-    return found
+    fr = res_lib()
+    return [{"lock": fr.lock_name(h["lock"]), "command": h["command"], "pid": h["pid"]} for h in fr.lock_holders(t.dir)]
 
 
 def plan_markdown_sections(text):
@@ -24689,15 +24689,32 @@ for p in ("~/.config/flow/config.json", "~/.config/flow/machine.json"):
 work = os.path.expanduser(os.environ.get("FLOW_WORK_DIR") or c.get("work_dir") or "~/work")
 found = []
 for t in sorted(os.listdir(work)) if os.path.isdir(work) else []:
-    for f in os.listdir(os.path.join(work, t)) if os.path.isdir(os.path.join(work, t)) else []:
+    d = os.path.join(work, t)
+    held = os.path.join(d, ".res", "holders")
+    pids = []
+    for f in os.listdir(d) if os.path.isdir(d) else []:
         if f.startswith(".lock"):
             try:
-                pid = int(open(os.path.join(work, t, f)).read().split()[0])
-                os.kill(pid, 0)
+                pids.append(int(open(os.path.join(d, f)).read().split()[0]))
             except Exception:
-                continue
-            if t not in found:
-                found.append(t)
+                pass
+    for f in os.listdir(held) if os.path.isdir(held) else []:
+        if f.endswith(".json") and not f.startswith("."):
+            try:
+                claim = json.load(open(os.path.join(held, f)))
+                if claim.get("holds"):
+                    pids.append(int(claim["pid"]))
+            except Exception:
+                pass
+    for pid in pids:
+        try:
+            os.kill(pid, 0)
+        except PermissionError:
+            pass
+        except Exception:
+            continue
+        if t not in found:
+            found.append(t)
 print(json.dumps(found))
 """
 
@@ -24902,14 +24919,16 @@ def start_progress(t, command):
     holder = lock_holder(t) if command in ("approve", "run") else None
     if holder and holder["pid"] != str(os.getpid()):
         return None
-    # Drafting and posting the comments run beside the card's other commands (a test pass): their own file, so neither
-    # hides the other. Opening the PR now and posting replies run beside them too: the card's own file while nothing
-    # else keeps it, else the one beside it, and none while both are kept.
+    # Every command keeps its own progress file, its entry's on the card's registry (fp.entry_file), so two running
+    # side by side never hide each other's. progress.json stays the card's lead command's for older apps: drafting
+    # and posting the comments keep the one beside it, and a command that starts while another keeps progress.json
+    # (opening the PR now, posting replies, a test beside a review) writes only its own.
     name = fp.DRAFTING_FILE if command in ("draft-comments", "comments") else fp.FILE
-    if command in ("pr-now", "replies", "replies-push") and not fp.free(t.dir):
-        if not fp.free(t.dir, name=fp.DRAFTING_FILE):
-            return None
-        name = fp.DRAFTING_FILE
+    if not fp.free(t.dir, name=name):
+        name = fp.DRAFTING_FILE if command in ("pr-now", "replies", "replies-push") and \
+            fp.free(t.dir, name=fp.DRAFTING_FILE) else None
+    (t.dir / fp.ENTRY_DIR).mkdir(exist_ok=True)
+    fp.prune_entries(t.dir)
 
     def saved():
         try:
@@ -24933,7 +24952,7 @@ def start_progress(t, command):
 
     PROGRESS = fp.Ticker(command, t.dir, t.logs, t.pending, stages, procs,
                          emit=lambda ev: emit(t, "progress", **ev), repo=(t.state or {}).get("repo"),
-                         name=name,
+                         name=name, also=[t.dir / fp.entry_file()],
                          names={stage: spec["lane"]["name"] for stage, spec in CUSTOM_LANES.items()}, lanes=lanes,
                          # A re-check of a change already in Discussion says so from its first event (rework_of).
                          rework=rework_of(t) if command == "run" else None)
@@ -25473,16 +25492,8 @@ def home_health(port, timeout=2):
 
 def task_lock_command(d):
     """The command of the live flow process holding the task folder `d`, or None."""
-    for lock in sorted(d.glob(".lock*")):
-        parts = lock.read_text().split()
-        try:
-            os.kill(int(parts[0]), 0)
-        except PermissionError:
-            pass
-        except (ValueError, IndexError, OSError):
-            continue
-        return parts[1] if len(parts) > 1 else "flow"
-    return None
+    held = res_lib().lock_holders(d)
+    return held[0]["command"] if held else None
 
 
 def home_data():
@@ -28223,6 +28234,9 @@ def main():
             emit(t, "command", command=args.command, status="exit", code=1, error=str(e)[:2000],
                  **({"signin_expired": refused} if refused else {}))
         print("flow: %s" % e, file=sys.stderr)
+        if isinstance(e, Refusal):
+            # For the service: the reason as its code, which the app words (flowapi.flow_error reads it).
+            print("flow-reason: %s" % json.dumps({"code": e.code, "fields": e.fields}), file=sys.stderr)
         if refused:
             print("flow: %s's sign-in on this machine has ended. Sign in again (`%s`), then run `flow %s` again to carry "
                   "on." % (refused.capitalize(), "claude auth login" if refused == "claude" else "codex login",

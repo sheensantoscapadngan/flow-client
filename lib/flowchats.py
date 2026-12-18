@@ -27,6 +27,8 @@ import time
 import uuid
 from pathlib import Path
 
+import flowres
+
 CARD_FILE = "chats.json"
 CARD_LOCK = ".chats.lock"
 REPO_DIR = ".chats"
@@ -79,19 +81,10 @@ def clean_title(title):
     return title
 
 
-def lock_pid(path):
-    """The pid holding a lock file ("<pid> <command> ..."), while it runs; else None."""
-    try:
-        pid = int(Path(path).read_text().split()[0])
-    except (OSError, ValueError, IndexError):
-        return None
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return pid
-    except OSError:
-        return None
-    return pid
+def lock_pid(folder, name):
+    """The pid holding the named lock in `folder` (CARD_TURN_LOCK, REPO_TURN_LOCK), while it runs; else None."""
+    holder = flowres.legacy_holder(folder, flowres.lock_name(name))
+    return int(holder["pid"]) if holder else None
 
 
 def read_json(path, default=None):
@@ -226,7 +219,7 @@ def card_load(task_dir):
 
 
 def card_running(task_dir, cid):
-    return lock_pid(Path(task_dir) / (CARD_TURN_LOCK % cid)) is not None
+    return lock_pid(Path(task_dir), CARD_TURN_LOCK % cid) is not None
 
 
 def card_public(task_dir, c):
@@ -294,7 +287,7 @@ def repo_load(work, cid):
 
 
 def repo_running(work, cid):
-    return lock_pid(repo_folder(work, cid) / REPO_TURN_LOCK) is not None
+    return lock_pid(repo_folder(work, cid), REPO_TURN_LOCK) is not None
 
 
 def repo_read_path(work, cid, entry):

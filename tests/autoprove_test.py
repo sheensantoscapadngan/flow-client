@@ -505,7 +505,7 @@ def show_api_test():
         check(flowautoshow.load_tried(d)["behaviours"] == ["FC1", "FC3", "S2", "FC2"], "the try is remembered")
         r = API.show(d.name, ["A1"], ["--show", "A1"])
         check(r == {"queued": ["A1"]}, "a click meanwhile waits its turn, never refused")
-        API.queue_save(d, {})
+        API.owner.cancel_saved(d.name)
         check(wait_gone(d), "the stand-in run ends")
         time.sleep(0.2)
         API._cache.clear()

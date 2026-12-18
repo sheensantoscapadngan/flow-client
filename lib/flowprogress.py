@@ -143,8 +143,10 @@ class Progress:
     is [(phase, label, default seconds, ...)], or plain labels (each a phase of its own, 60 s by default)."""
 
     def __init__(self, command, steps, emit=None, repo=None, path=None, pid=None, clock=time.time, first=1,
-                 rework=None):
+                 rework=None, also=()):
         self.command, self.emit, self.repo = command, emit, repo
+        # The files kept current besides `path`: the command's own entry's (entry_file), which nothing else writes.
+        self.also = [Path(p) for p in also]
         self.steps = [(x, x, 60) if isinstance(x, str) else tuple(x[:3]) for x in steps]
         self.path, self.pid, self.clock = path, pid or os.getpid(), clock
         self.lock = threading.RLock()
@@ -195,7 +197,8 @@ class Progress:
         self._write(ev)
 
     def _write(self, ev=None):
-        if not self.path:
+        paths = [Path(p) for p in [self.path] + self.also if p]
+        if not paths:
             return
         out = dict(ev or self.event(), written=stamp(self.clock()), output=self.tail)
         seen = self.seen
@@ -207,12 +210,13 @@ class Progress:
                 out["detail"] = dict(d, items=[dict(i, activity=items[i["id"]])
                                                if isinstance(i, dict) and i.get("id") in items else i
                                                for i in d["items"]])
-        try:
-            tmp = Path(str(self.path) + ".tmp")
-            tmp.write_text(json.dumps(out) + "\n")
-            os.replace(str(tmp), str(self.path))
-        except OSError:
-            pass
+        for path in paths:
+            try:
+                tmp = Path(str(path) + ".tmp")
+                tmp.write_text(json.dumps(out) + "\n")
+                os.replace(str(tmp), str(path))
+            except OSError:
+                pass
 
     def activity(self, seen):
         """What the agents are doing now (Activity.seen): progress.json is written again only when it changed."""
@@ -606,7 +610,7 @@ class Ticker:
     folders, whose newest file is the last output."""
 
     def __init__(self, command, task_dir, logs, pending, stages, procs, emit, repo=None, clock=time.time, name=FILE,
-                 names=None, rework=None, lanes=None):
+                 names=None, rework=None, lanes=None, also=()):
         self.rules = steps_for(command)
         self.task_dir, self.logs, self.pending = Path(task_dir), logs, pending
         self.stages, self.procs, self.names = stages, procs, names
@@ -615,7 +619,7 @@ class Ticker:
         # How many agents the command had started at the last look: a new one is looked at in full at once.
         self.started = 0
         self.progress = Progress(command, self.rules, emit=emit, repo=repo,
-                                 path=self.task_dir / name, clock=clock, rework=rework)
+                                 path=self.task_dir / name if name else None, clock=clock, rework=rework, also=also)
         # A count the command knows itself, by step (flow test: the scenarios its progress file has results for):
         # count_from(phase) -> (done, of, unit) | None, for a step whose rule has no count of its own.
         self.count_from = None
@@ -982,6 +986,55 @@ def read(task_dir, now=None, is_alive=alive, name=FILE):
         return judge(json.loads((Path(task_dir) / name).read_text()), now=now, is_alive=is_alive)
     except (OSError, ValueError):
         return None
+
+
+def entry_file(pid=None):
+    """Where a command keeps its own progress, as its entry on the card's registry names it (lib/flowres.py): one
+    file per process, so two commands running side by side never hide each other's. progress.json stays the card's
+    lead command's, for older apps."""
+    return "%s/p%d.json" % (ENTRY_DIR, pid or os.getpid())
+
+
+ENTRY_DIR = "progress"
+# A finished command's own progress file is kept this long, then removed by the next command that starts.
+ENTRY_KEEP_S = 86400
+
+
+def prune_entries(task_dir, now=None):
+    """Removes the per-command progress files of commands long gone."""
+    now = time.time() if now is None else now
+    d = Path(task_dir) / ENTRY_DIR
+    try:
+        names = os.listdir(str(d))
+    except OSError:
+        return
+    for n in names:
+        m = re.match(r"^p(\d+)\.json$", n)
+        if not m or alive(m.group(1)):
+            continue
+        try:
+            if now - os.stat(str(d / n)).st_mtime > ENTRY_KEEP_S:
+                os.unlink(str(d / n))
+        except OSError:
+            pass
+
+
+def current_all(task_dir, now=None, is_alive=alive):
+    """Every command's own progress on the card that is still running or stalled ({file: judged progress}), newest
+    first: two at once when two run side by side."""
+    d = Path(task_dir) / ENTRY_DIR
+    out = []
+    try:
+        names = sorted(os.listdir(str(d)))
+    except OSError:
+        return {}
+    for n in names:
+        if not re.match(r"^p\d+\.json$", n):
+            continue
+        w = read(task_dir, now, is_alive, name="%s/%s" % (ENTRY_DIR, n))
+        if w and w.get("state") in ("running", "stalled"):
+            out.append(("%s/%s" % (ENTRY_DIR, n), w))
+    return dict(sorted(out, key=lambda x: x[1].get("command_started") or "", reverse=True))
 
 
 def current(task_dir, now=None, is_alive=alive):

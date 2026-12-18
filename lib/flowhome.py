@@ -215,6 +215,7 @@ def make_handler(work_dir, page_data, health, password_for=None, api=None, token
     `token` defaults to the API's."""
     from urllib.parse import parse_qs, unquote, urlencode, urlsplit
     import flowapi
+    import flowreasons
     token = token if token is not None else (api.token if api else "")
 
     class Handler(BaseHTTPRequestHandler):
@@ -362,13 +363,21 @@ def make_handler(work_dir, page_data, health, password_for=None, api=None, token
                     self.send_json(400, {"error": "the body must be JSON"})
                     return True
             try:
-                code, obj = api.route(method, url.path, parse_qs(url.query), body)
+                if self.headers.get("X-Flow-Intents") == "1":
+                    # An app that knows intents: its requests are answered as intents (lib/flowintent.py).
+                    code, obj = api.route(method, url.path, parse_qs(url.query), body, intents=True)
+                else:
+                    code, obj = api.route(method, url.path, parse_qs(url.query), body)
+            except flowreasons.Refusal as e:
+                code, obj = 422, {"error": str(e), "reason": e.code, "fields": e.fields}
             except flowapi.ApiError as e:
                 code, obj = e.code, {"error": str(e)}
                 if e.reason:
                     obj["reason"] = e.reason
                 if e.source:
                     obj["source"] = e.source
+                if e.fields is not None:
+                    obj["fields"] = e.fields
             except Exception as e:  # an unexpected error is still an answer the app can show
                 code, obj = 500, {"error": "%s: %s" % (type(e).__name__, e)}
             if hasattr(obj, "__next__"):

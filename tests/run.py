@@ -2923,10 +2923,10 @@ def e2e_test():
     seen, deadline = None, time.time() + 120
     try:
         while run.poll() is None and time.time() < deadline and not seen:
-            doc_lock = os.path.join(b.work, "TEST-1", ".lock-doc")
-            if os.path.exists(doc_lock) and not os.path.exists(lock):
+            held = locks_held(os.path.join(b.work, "TEST-1"))
+            if ".lock-doc" in held and ".lock" not in held:
                 d = json.loads(b.flow("status", "--json"))
-                seen = (open(doc_lock).read().split()[1:], d["next"].get("state"), d["phase"],
+                seen = ([held[".lock-doc"]], d["next"].get("state"), d["phase"],
                         [x["code"] for x in d["needs_you"] if x.get("blocks") is not False])
             time.sleep(0.1)
         out = run.communicate(timeout=180)[0]
@@ -4494,7 +4494,7 @@ def plan_answer_test():
     check(code == 200 and out["due"] and out["revise"] == {"started": True},
           "the last answer through the API starts the revise by itself (%r)" % out)
     deadline = time.time() + 90
-    while time.time() < deadline and (os.path.exists(os.path.join(task, ".lock")) or (json.load(open(os.path.join(
+    while time.time() < deadline and (".lock" in locks_held(task) or (json.load(open(os.path.join(
             task, "plan-review-answers.json"))).get("revise") or {}).get("round") != 3
             or json.load(open(os.path.join(task, "plan-review-answers.json")))["revise"].get("status") == "running"):
         time.sleep(0.2)
@@ -4876,7 +4876,7 @@ def approve_once_test():
           and mine[-1]["state"] == "done" and progress().get("state") == "done",
           "approve's progress went through tidying the wording and reviewing the plan, and ended done (%r)"
           % [(x["label"], x["state"]) for x in mine])
-    check(not os.path.exists(os.path.join(task, ".lock")), "approve lets go of the card when it ends")
+    check(not locks_held(task), "approve lets go of the card when it ends")
 
     print("== approve: a SIGTERM to its process group ends it as Ctrl+C would")
     os.remove(release)
@@ -4893,7 +4893,7 @@ def approve_once_test():
     check(p.returncode == 130 and ev[-1]["type"] == "command" and ev[-1]["command"] == "approve"
           and ev[-1]["status"] == "exit" and ev[-1]["code"] == 130,
           "it exits as stopped, and its exit event is written (%r, %r)" % (p.returncode, ev[-1]))
-    check(progress().get("state") == "stopped" and not pending() and not os.path.exists(os.path.join(task, ".lock")),
+    check(progress().get("state") == "stopped" and not pending() and not locks_held(task),
           "its progress ends as stopped, its writing pass leaves no file in pending, and the card is free")
     d = status_json(e)
     check((d["next"].get("stopped") or {}).get("action") == "approve" and d["next"]["state"] == "stopped",
@@ -7863,6 +7863,13 @@ def notes_points(folder):
     return json.loads(re.findall(r"```json\n(.*?)\n```", notes, re.S)[-1])["points"]
 
 
+def locks_held(folder):
+    """The card folder's named locks live now, from the registry: {".lock" | ".lock-<name>": command}."""
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowres
+    return {h["lock"]: h["command"] for h in flowres.lock_holders(folder)}
+
+
 def hold_lock(folder, name, command="discuss"):
     """Another process holding one of the card's locks (a sleeper standing in for it); kill it to let go."""
     sleeper = subprocess.Popen(["sleep", "60"])
@@ -7951,10 +7958,10 @@ def decide_queue_test():
                                 env=dict(e.env, FAKE_TURN_SLEEP="20"), stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
         deadline = time.time() + 30
-        while time.time() < deadline and not os.path.exists(os.path.join(folder, ".lock-main-chat")):
+        while time.time() < deadline and ".lock-main-chat" not in locks_held(folder):
             time.sleep(0.1)
-        check(os.path.exists(os.path.join(folder, ".lock-main-chat"))
-              and not os.path.exists(os.path.join(folder, ".lock-discuss")),
+        held = locks_held(folder)
+        check(".lock-main-chat" in held and ".lock-discuss" not in held,
               "a reading turn of the main chat takes its own lock, not the discussion's")
         running = json.loads(e.flow("status", "--json"))["running"]
         check([r for r in running if r["lock"] == "main-chat" and r["command"] == "discuss"],
@@ -8466,7 +8473,7 @@ def card_repair_test():
         d = json.loads(e.flow("status", "--json"))
         check([x["code"] for x in d["needs_you"] if x["code"] == "app_not_started"] == ["app_not_started"]
               and not [x for x in d.get("running") or [] if x["command"] == "fix"]
-              and not glob.glob(os.path.join(e.work, "TEST-70", ".lock*")),
+              and not locks_held(os.path.join(e.work, "TEST-70")),
               "the card stays at its stop: the conversation holds none of the card's locks")
 
         # The guard: the card's code is never edited; the slot's data is kept unless the person said yes.
@@ -8884,7 +8891,7 @@ def chat_test():
                   and end and end[-1].get("stopped") is True and done and done[-1]["stopped"] is True
                   and done[-1]["code"] == 130 and not flow_events(lines, "result"),
                   "Stop interrupts the running turn, and its stream ends stopped")
-            check(not os.path.exists(os.path.join(task_dir, ".lock")), "the stopped turn's lock is released")
+            check(not locks_held(task_dir), "the stopped turn's lock is released")
             turns = e.n("plan-turn")
             code, lines = api_stream(base, token, "/api/tasks/%s/sessions/plan/turn" % task, {"message": "Go on"})
             last = json.loads(open(os.path.join(e.count, "plan-turn-prompts")).read().splitlines()[-1])
@@ -8913,7 +8920,7 @@ def chat_test():
 
 
 def show_queue_test():
-    print("== show it working while the card is busy: the behaviours wait in the card's queue, never refused")
+    print("== show it working while the card is busy: saved as the person's request, never refused, started once free")
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
     import flowapi
     root = os.path.join(TMP, "show-queue")
@@ -8923,7 +8930,7 @@ def show_queue_test():
     os.makedirs(wt)
     json.dump({"worktree": wt}, open(os.path.join(task, "state.json"), "w"))
     runs, release = os.path.join(root, "runs"), os.path.join(root, "release")
-    # A stand-in flow: holds the card's lock (a moment after it starts, as flow does) until `release` exists.
+    # A stand-in flow: holds the card (an old lock file, a moment after it starts) until `release` exists.
     stand_in = os.path.join(root, "stand-in-flow")
     open(stand_in, "w").write(
         "import os, sys, time\n"
@@ -8932,6 +8939,7 @@ def show_queue_test():
         "open(os.path.join(task, '.lock'), 'w').write('%d test' % os.getpid())\n"
         "open(runs, 'a').write(' '.join(sys.argv[4:]) + '\\n')\n"
         "while not os.path.exists(release):\n    time.sleep(0.05)\n"
+        "os.remove(release)\n"
         "os.remove(os.path.join(task, '.lock'))\n")
     api = flowapi.Api([sys.executable, stand_in, runs, task, release], work, "t", "test")
 
@@ -8945,34 +8953,33 @@ def show_queue_test():
                 raise AssertionError("timed out waiting for " + what)
             time.sleep(0.05)
 
-    def free():
-        wait(lambda: not api.show_busy("R-1", flowapi.Path(task)), "the run to end")
+    def lines():
+        return open(runs).read().splitlines() if os.path.exists(runs) else []
+
+    def idle():
+        card = api.owner.card("R-1")
+        return not card.work and not api.lock_holders(flowapi.Path(task))
 
     code, first = ask(["J1"])
     check(code == 202 and first.get("started") == "test", "with nothing running, Show it working starts at once")
     code, second = ask(["J2"])
     check(code == 202 and second == {"queued": ["J2"]},
-          "a second click right away, before the first run's lock is there, waits in the queue instead of starting twice")
+          "a second click right away, before the first run's lock is there, is saved instead of starting twice")
     wait(lambda: os.path.exists(os.path.join(task, ".lock")), "the first run's lock")
-    check(ask(["J2", "J3"])[1] == {"queued": ["J2", "J3"]}, "more clicks join the queue once each, in the order asked")
-    check(api.queue_next("R-1", flowapi.Path(task)) == ({"show": ["J2", "J3"], "retest": [], "all": False}, False),
-          "nothing starts while the card is held")
+    check(ask(["J2", "J3"])[1] == {"queued": ["J2", "J3"]}, "more clicks join the saved one once each, in the order asked")
+    time.sleep(0.5)
+    check(len(lines()) == 1, "nothing starts while the card's app is held")
     open(release, "w").close()
-    free()
-    os.remove(release)
-    check(api.queue_next("R-1", flowapi.Path(task)) == ({"show": [], "retest": [], "all": False}, True)
+    wait(lambda: len(lines()) == 2, "the saved run to start by itself")
+    check(lines() == ["test --show J1", "test --show J2,J3"] and api.show_waiting("R-1") == []
           and not os.path.exists(os.path.join(task, "show-queue.json")),
-          "once the card is free, everything waiting starts as one run and the queue empties")
-    wait(lambda: len(open(runs).read().splitlines()) == 2, "the second run")
-    check(open(runs).read().splitlines() == ["test --show J1", "test --show J2,J3"],
-          "the first run showed J1; the second shows what waited, together")
-    check(ask(["J4"])[1] == {"queued": ["J4"]}, "a click while that run goes on waits again")
-    check(api.route("POST", "/api/tasks/R-1/actions/stop", {}, {})[0] == 200
-          and api.show_queued(flowapi.Path(task)) == [],
-          "Stop ends what runs and what waits: nothing starts after it")
-    free()
-    check(api.queue_next("R-1", flowapi.Path(task))[1] is False and len(open(runs).read().splitlines()) == 2,
-          "and nothing starts once the card is free")
+          "once free, what was saved starts by itself as one run, and nothing waits any more")
+    check(ask(["J4"])[1] == {"queued": ["J4"]}, "a click while that run goes on is saved again")
+    check(api.route("POST", "/api/tasks/R-1/actions/stop", {}, {})[0] == 200 and api.show_waiting("R-1") == [],
+          "Stop ends what runs and takes back what waits: nothing starts after it")
+    wait(idle, "the stopped run to end")
+    time.sleep(0.6)
+    check(len(lines()) == 2, "and nothing starts once the card is free")
 
 
 def retest_test():
@@ -9002,6 +9009,7 @@ def retest_test():
         "open(os.path.join(task, '.lock'), 'w').write('%d ' % os.getpid() + args[0])\n"
         "open(runs, 'a').write(' '.join(args) + '\\n')\n"
         "while not os.path.exists(release):\n    time.sleep(0.05)\n"
+        "os.remove(release)\n"
         "s['stages'] = {'test': {'status': 'done'}}\n"
         "json.dump(s, open(state, 'w'))\n"
         "os.remove(os.path.join(task, '.lock'))\n")
@@ -9024,10 +9032,17 @@ def retest_test():
     def lines():
         return open(runs).read().splitlines() if os.path.exists(runs) else []
 
-    def finish():
+    def idle():
+        card = api.owner.card("B-1")
+        return not card.work and not api.lock_holders(path)
+
+    def finish(then=None):
+        """Lets the run going on end; with `then`, waits for the run saved after it to start (its lines)."""
         open(release, "w").close()
-        wait(lambda: not api.show_busy("B-1", path), "the run to end")
-        os.remove(release)
+        if then:
+            wait(lambda: len(lines()) == then, "the saved run to start by itself")
+        else:
+            wait(idle, "the run to end")
 
     codes = []
     for bad in ([], ["T1;rm"], "T1", [3], ["t1"]):
@@ -9041,62 +9056,54 @@ def retest_test():
     check(code == 202 and first.get("started") == "test" and first.get("scenarios") == ["T2"],
           "with nothing running, Test again on one test starts at once")
     check(retest(["T2"])[1] == {"running": ["T2"]},
-          "a second Test again on the same test, before its lock is even there, does not start or queue another")
+          "a second Test again on the same test, before its lock is even there, does not start or save another")
     wait(lambda: os.path.exists(os.path.join(task, ".lock")), "the first run's lock")
     check(lines() == ["test --only T2"], "it reruns just that test")
     check(retest(["T1", "T3"])[1] == {"queued": {"all": False, "scenarios": ["T1", "T3"]}},
-          "Test again on other tests while the card is busy waits in the card's queue")
+          "Test again on other tests while the app is busy is saved, never refused")
     check(retest(["T3"])[1] == {"queued": {"all": False, "scenarios": ["T1", "T3"]}},
           "one already waiting is not added twice")
-    check(api.queue_view(api.queue_load(path)) == {"all": False, "scenarios": ["T1", "T3"]},
-          "what waits is kept in the card's folder, as its status says it (test.retest_queue)")
+    check(api.retest_queue("B-1") == {"all": False, "scenarios": ["T1", "T3"]},
+          "what waits is the card's saved intent, as its status says it (test.retest_queue)")
     check(cancel(["T1"])[1] == {"queued": {"all": False, "scenarios": ["T3"]}}, "a waiting test can be cancelled")
     check(retest()[1] == {"queued": {"all": True, "scenarios": []}},
-          "Test everything again while the card is busy waits too, and takes in the single ones waiting")
+          "Test everything again while the app is busy is saved too, and takes in the single ones waiting")
     check(retest(["T4"])[1] == {"queued": {"all": True, "scenarios": []}},
           "with everything waiting to run again, a single Test again adds nothing")
-    check(api.queue_next("B-1", path)[1] is False and len(lines()) == 1, "nothing starts while the card is held")
-    finish()
-    waiting, started = api.queue_next("B-1", path)
-    check(started and waiting == {"show": [], "retest": [], "all": False}
+    time.sleep(0.4)
+    check(len(lines()) == 1, "nothing starts while the app is held")
+    finish(then=2)
+    check(lines()[1] == "test --again" and api.retest_queue("B-1") == {"all": False, "scenarios": []}
           and not os.path.exists(os.path.join(task, "show-queue.json")),
-          "once the card is free, what waited starts by itself and the queue empties")
-    wait(lambda: len(lines()) == 2, "the full pass")
-    check(lines()[1] == "test --again", "Test everything again is one fresh pass of every scenario")
+          "once free, what was saved starts by itself, as one fresh pass of every scenario, and nothing waits")
     wait(lambda: os.path.exists(os.path.join(task, ".lock")), "the full pass's lock")
     check(retest(["T2"])[1] == {"running": ["T2"]}, "while every test runs again, a single one is already covered")
     finish()
 
-    # Show it working and single retests waiting go together, as one run.
+    # Show it working and Test again saved meanwhile start in the order asked, each once.
     retest(["T5"])
     wait(lambda: os.path.exists(os.path.join(task, ".lock")), "the T5 run's lock")
     api.route("POST", "/api/tasks/B-1/actions/test", {}, {"show": ["J1"]})
     retest(["T6"])
-    finish()
-    check(api.queue_next("B-1", path)[1], "once free, what waited starts")
-    wait(lambda: len(lines()) == 4, "the combined run")
-    check(lines()[3] == "test --show J1 --only T6",
-          "the behaviours waiting to be shown working and the tests waiting to run again go as one run")
+    finish(then=4)
+    finish(then=5)
+    check(lines()[3:5] == ["test --show J1", "test --only T6"],
+          "what was saved starts once free, in the order the person asked")
     finish()
 
-    # Everything again waiting runs before what waits to be shown working, which goes after it.
     retest(["T7"])
     wait(lambda: os.path.exists(os.path.join(task, ".lock")), "the T7 run's lock")
     api.route("POST", "/api/tasks/B-1/actions/test", {}, {"show": ["J2"]})
     retest()
-    finish()
-    waiting, started = api.queue_next("B-1", path)
-    check(started and waiting["show"] == ["J2"] and not waiting["all"], "the full pass starts first; J2 keeps waiting")
-    wait(lambda: len(lines()) == 6, "the full pass")
-    check(lines()[5] == "test --again", "and it is the fresh full pass")
-    check(cancel()[1] == {"queued": {"all": False, "scenarios": []}} and api.show_queued(path) == ["J2"],
+    check(cancel()[1] == {"queued": {"all": False, "scenarios": []}} and api.show_waiting("B-1") == ["J2"],
           "cancelling the retests leaves what waits to be shown working")
     retest(["T8"])
     check(api.route("POST", "/api/tasks/B-1/actions/stop", {}, {})[0] == 200
-          and not os.path.exists(os.path.join(task, "show-queue.json")),
-          "Stop ends what runs and everything waiting: nothing starts after it")
-    wait(lambda: not api.show_busy("B-1", path), "the stopped run to end")
-    check(api.queue_next("B-1", path)[1] is False and len(lines()) == 6, "and nothing starts once the card is free")
+          and api.retest_queue("B-1") == {"all": False, "scenarios": []} and api.show_waiting("B-1") == [],
+          "Stop ends what runs and takes back everything waiting: nothing starts after it")
+    wait(idle, "the stopped run to end")
+    time.sleep(0.6)
+    check(len(lines()) == 6, "and nothing starts once the card is free")
 
     # A free card's Test everything again starts at once.
     code, full = retest()

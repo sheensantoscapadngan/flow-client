@@ -37,6 +37,8 @@ import sys
 import time
 from pathlib import Path
 
+import flowres
+
 PROBE_TIMEOUT = 10
 CPU_SAMPLE_SECONDS = 1.0
 DEFAULT_SLOT_MEMORY = 4 * 2 ** 30
@@ -297,14 +299,9 @@ def running(work_dir):
     command holding it."""
     out = []
     for d in sorted(p for p in Path(work_dir).glob("*") if p.is_dir()):
-        holders = []
-        for lock in sorted(d.glob(".lock*")):
-            try:
-                parts = lock.read_text().split()
-                if live(int(parts[0])):
-                    holders.append(parts[1] if len(parts) > 1 else "flow")
-            except (OSError, ValueError, IndexError):
-                continue
+        if not (d / "state.json").exists():
+            continue
+        holders = [h["command"] for h in flowres.lock_holders(d)]
         if not holders:
             continue
         try:

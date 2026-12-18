@@ -1,0 +1,313 @@
+#!/usr/bin/python3
+"""The owner of each card's live state (lib/flowowner.py) and its intents (lib/flowintent.py): one writer per card,
+requests answered at once (done, started, or saved with why), saved ones starting by themselves when what they wait
+for frees, merged, taken back, dropped once not needed, and kept across a restart: python3 tests/owner_test.py
+
+Runs against a stand-in for the service's Api in a temp folder with invented cards; nothing outside it is touched."""
+import contextlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.join(os.path.dirname(HERE), "lib")
+TMP = Path(tempfile.mkdtemp(prefix="flow-owner-"))
+sys.path.insert(0, LIB)
+import flowintent  # noqa: E402
+import flowowner  # noqa: E402
+import flowres  # noqa: E402
+
+failures = []
+
+
+def check(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        failures.append(msg)
+
+
+# A command an intent starts: it takes its wants as the real ones do (flowres, FLOW_INTENT from its environment),
+# writes what it ran, and holds them for a moment.
+COMMAND = r"""
+import json, os, sys, time
+sys.path.insert(0, %r)
+import flowres
+folder, wants, log, hold = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3], float(sys.argv[4])
+with flowres.phase(folder, wants, {"code": "running.test"}):
+    open(log, "a").write(os.environ.get("FLOW_INTENT", "-") + "\n")
+    time.sleep(hold)
+""" % LIB
+
+
+class FakeApi:
+    """The parts of flowapi.Api the owner uses."""
+
+    def __init__(self, work, hold=0.3):
+        self.work = work
+        self.calls = []
+        self.busy_now = 0
+        self.busy_max = 0
+        self.hold = hold
+        self.procs = {}
+        self._local = threading.local()
+        self.moot = set()
+        self.lock = threading.Lock()
+
+    def task_dir(self, name):
+        d = self.work / name
+        if not (d / "state.json").exists():
+            raise KeyError(name)
+        return d
+
+    def res_scopes(self, d):
+        return {}
+
+    @contextlib.contextmanager
+    def intent_env(self, iid, by="you", at=None):
+        self._local.env = {"FLOW_INTENT": iid, "FLOW_INTENT_AT": str(at or 0)}
+        try:
+            yield
+        finally:
+            self._local.env = None
+
+    def route(self, method, path, query, body):
+        with self.lock:
+            self.busy_now += 1
+            self.busy_max = max(self.busy_max, self.busy_now)
+        time.sleep(0.01)
+        with self.lock:
+            self.calls.append((method, path, body))
+            self.busy_now -= 1
+        return 200, {"ok": True}
+
+    def spawn(self, name, wants):
+        env = dict(os.environ, **(getattr(self._local, "env", None) or {}))
+        p = subprocess.Popen([sys.executable, "-c", COMMAND, str(self.task_dir(name)), json.dumps(wants),
+                              str(self.work / name / "ran.log"), str(self.hold)], env=env)
+        self.procs[p.pid] = p
+        return {"started": "test", "pid": p.pid}
+
+    def retest_now(self, name, args):
+        return self.spawn(name, flowintent.TEST)
+
+    def retest_moot(self, name, args):
+        return ("not_needed.running", {"what": "running.test"}) if name in self.moot else None
+
+    def proc_of(self, pid):
+        return self.procs.pop(pid, None)
+
+    def stop(self, name):
+        pass
+
+    def step_waits(self, name, case):
+        return True
+
+    def pr_is_open(self, name):
+        return False
+
+
+def card(name):
+    d = TMP / "work" / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "state.json").write_text("{}")
+    return d
+
+
+HOLDER = r"""
+import json, sys
+sys.path.insert(0, %r)
+import flowres
+with flowres.phase(sys.argv[1], json.loads(sys.argv[2]), {"code": sys.argv[3]}):
+    print("held", flush=True)
+    sys.stdin.read()
+""" % LIB
+
+
+def hold(folder, wants, what):
+    p = subprocess.Popen([sys.executable, "-c", HOLDER, str(folder), json.dumps(wants), what],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    p.stdout.readline()
+    return p
+
+
+def wait_for(cond, timeout=5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return cond()
+
+
+def ran(name):
+    p = TMP / "work" / name / "ran.log"
+    return p.read_text().split() if p.exists() else []
+
+
+def serial_test():
+    card("shop-titles")
+    api = FakeApi(TMP / "work")
+    owner = flowowner.Owner(api)
+    answers = []
+
+    def one(i):
+        answers.append(owner.intent("shop-titles", {"id": "c-t%d" % i, "kind": "card.title", "args": {"title": "x%d" % i}}))
+
+    ts = [threading.Thread(target=one, args=(i,)) for i in range(20)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    check(len(api.calls) == 20 and all(a["state"] == "done" for a in answers),
+          "20 records written at once from 20 threads: every one done, none lost")
+    check(api.busy_max == 1, "one writer per card: the writes never overlap")
+    again = owner.intent("shop-titles", {"id": "c-t3", "kind": "card.title", "args": {"title": "x3"}})
+    check(len(api.calls) == 20 and again["state"] == "done", "the same id again is answered as it was, not redone")
+    check("c-t3" in owner.sections("shop-titles")["applied"], "applied ids are listed for the app to reconcile")
+    owner.close()
+
+
+def start_test():
+    d = card("shop-free")
+    api = FakeApi(TMP / "work", hold=0.5)
+    owner = flowowner.Owner(api)
+    got = owner.intent("shop-free", {"id": "c-free", "kind": "test.again", "args": {}})
+    check(got["state"] == "started" and got.get("entry") == "r-c-free", "with the app free, Test again starts now")
+    check(wait_for(lambda: ran("shop-free") == ["c-free"]), "its command runs for that intent (FLOW_INTENT)")
+    entries = flowres.holders(d)
+    check(not any(e.get("reserve") for e in entries) and any(e.get("intent") == "c-free" for e in entries),
+          "the command holds the resources itself; the service's reservation is gone")
+    check(wait_for(lambda: owner.card("shop-free").find("c-free")["state"] == "done"), "it ends done")
+    owner.close()
+
+
+def saved_test():
+    d = card("shop-busy")
+    api = FakeApi(TMP / "work", hold=0.2)
+    owner = flowowner.Owner(api)
+    review = hold(d, {"code": "read", "app": "drive"}, "running.review.test")
+    try:
+        got = owner.intent("shop-busy", {"id": "c-wait", "kind": "test.again", "args": {"scenarios": ["T2"]}})
+        check(got["state"] == "saved", "with the review in its test pass, Test again is saved, not refused")
+        check((got.get("waits") or {}).get("res") == "app" and got.get("reason", {}).get("code") == "wait.app"
+              and got["reason"]["fields"].get("what") == "running.review.test",
+              "it says why: waiting for the app, behind the review's test pass (%s)" % got.get("reason"))
+        two = owner.intent("shop-busy", {"id": "c-wait2", "kind": "test.again", "args": {"scenarios": ["T3"]}})
+        item = owner.card("shop-busy").find("c-wait")
+        check(two.get("merged") and item["args"]["scenarios"] == ["T2", "T3"],
+              "a second Test again merges into the waiting one")
+        doc = owner.intent("shop-busy", {"id": "c-doc", "kind": "start.doc", "args": {}})
+        check(doc["state"] == "started", "the walkthrough, which shares nothing with the test pass, starts at once")
+        check(not ran("shop-busy"), "nothing tested while the review drives the app")
+        freed = time.time()
+        review.stdin.close()
+        review.wait()
+        check(wait_for(lambda: ran("shop-busy") == ["c-wait"], 3), "once the review's test pass ends, it starts by "
+              "itself (%.2fs)" % (time.time() - freed))
+        check(time.time() - freed < 1.5, "within a moment of the app freeing")
+    finally:
+        if review.poll() is None:
+            review.kill()
+    owner.close()
+
+
+def cancel_moot_test():
+    d = card("shop-cancel")
+    api = FakeApi(TMP / "work")
+    owner = flowowner.Owner(api)
+    blocker = hold(d, {"app": "drive"}, "running.test")
+    try:
+        owner.intent("shop-cancel", {"id": "c-one", "kind": "test.again", "args": {}})
+        got = owner.cancel("shop-cancel", "c-one")
+        check(got["state"] == "cancelled", "a saved request can be taken back")
+        check(not [h for h in flowres.holders(d) if h.get("intent") == "c-one"], "and its place in line goes with it")
+        owner.intent("shop-cancel", {"id": "c-two", "kind": "test.again", "args": {}})
+        api.moot.add("shop-cancel")
+        blocker.stdin.close()
+        blocker.wait()
+        check(wait_for(lambda: owner.card("shop-cancel").find("c-two")["state"] == "not_needed"),
+              "a saved request no longer needed by the time it could start is dropped, saying why")
+        check(not ran("shop-cancel"), "and nothing ran for it")
+    finally:
+        if blocker.poll() is None:
+            blocker.kill()
+    owner.close()
+
+
+def restart_test():
+    d = card("shop-restart")
+    (d / "show-queue.json").write_text(json.dumps({"show": ["R1"], "retest": ["T4"], "all": False}))
+    api = FakeApi(TMP / "work")
+    blocker = hold(d, {"app": "drive"}, "running.review.test")
+    try:
+        owner = flowowner.Owner(api)
+        items = owner.card("shop-restart").items
+        kinds = sorted(i["kind"] for i in items)
+        check(kinds == ["test.again", "test.show"] and not (d / "show-queue.json").exists(),
+              "the old show-queue.json becomes intents once, and is gone")
+        owner.close()
+        # The service restarts: the saved ones are still there and still in line.
+        later = flowowner.Owner(api)
+        items = later.card("shop-restart").items
+        check(sorted(i["kind"] for i in items if i["state"] == "saved") == ["test.again", "test.show"],
+              "after a restart the saved requests are still saved")
+        check(len([h for h in flowres.holders(d) if h.get("reserve") and h.get("waits")]) == 2,
+              "and take their places in line again")
+        later.close()
+    finally:
+        blocker.kill()
+        blocker.wait()
+
+
+def order_test():
+    """A command started in a terminal waits behind what the person asked for in the app first."""
+    d = card("shop-line")
+    api = FakeApi(TMP / "work", hold=0.2)
+    owner = flowowner.Owner(api)
+    blocker = hold(d, {"app": "drive"}, "running.review.test")
+    try:
+        owner.intent("shop-line", {"id": "c-first", "kind": "test.again", "args": {}})
+        terminal = subprocess.Popen([sys.executable, "-c", COMMAND, str(d), json.dumps({"app": "drive"}),
+                                     str(d / "ran.log"), "0.1"], env=dict(os.environ, FLOW_INTENT="terminal"))
+        time.sleep(0.3)
+        blocker.stdin.close()
+        blocker.wait()
+        terminal.wait(10)
+        check(wait_for(lambda: ran("shop-line") == ["c-first", "terminal"]),
+              "the app's saved request goes first, the terminal's after (%s)" % ran("shop-line"))
+    finally:
+        if blocker.poll() is None:
+            blocker.kill()
+    owner.close()
+
+
+def kinds_test():
+    check(set(flowintent.KINDS) >= {"decide", "address.decide", "step.mark", "go_ahead", "test.again", "fix.make",
+                                    "post.replies", "chat.send", "replay.start", "start.test", "start.review"},
+          "every action has a kind")
+    exported = json.loads((Path(LIB) / "flowintent_kinds.json").read_text())
+    check(exported == flowintent.kinds_json(), "lib/flowintent_kinds.json lists every kind as the engine has them")
+    for name, k in flowintent.KINDS.items():
+        if not k.records_only:
+            flowres.check_wants(k.wants({"thread": "step:T2", "case": "T2", "session": "discuss", "chat": "a1"}))
+    check(True, "every kind's wants are resources the registry knows")
+
+
+try:
+    for suite in (serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, kinds_test):
+        suite()
+finally:
+    shutil.rmtree(str(TMP), ignore_errors=True)
+if failures:
+    print("\n%d FAILED" % len(failures))
+    for f in failures:
+        print("  - " + f)
+    sys.exit(1)
+print("\nALL PASSED")
