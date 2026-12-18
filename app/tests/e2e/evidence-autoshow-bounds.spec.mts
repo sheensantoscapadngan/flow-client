@@ -45,7 +45,18 @@ async function openSearch(page: Page) {
   await page.getByTestId('nav-review').click()
   await page.getByTestId('tile').filter({ hasText: 'Search your notes' }).locator('.tile-title').click()
   await expect(page.getByTestId('change-title')).toBeVisible()
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-read').click()
+}
+
+/** Every behaviour's row shown (the proven ones, "+N more") and opened to its proof, so what each says is in view. */
+async function openRows(page: Page) {
+  const list = page.getByTestId('what-it-does')
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
+  for (let i = 0; i < 60; i++) {
+    const closed = list.locator('[data-testid=show-more], [data-testid=proven-fold][aria-expanded=false], [data-testid=behaviour-open][aria-expanded=false]')
+    if (!(await closed.count())) return
+    await closed.first().click()
+  }
 }
 
 test.describe('more than Flow starts unasked', () => {
@@ -67,7 +78,7 @@ test.describe('more than Flow starts unasked', () => {
     await page.waitForTimeout(1500)
     await expect(page.getByTestId('capturing')).toHaveCount(0)
     await expect(page.getByTestId('gather-line')).toHaveCount(0)
-    await page.getByTestId('evidence-view').evaluate((el) => el.closest('main, [data-scroll], .overflow-y-auto')?.scrollTo?.(0, 0))
+    await page.getByTestId('behaviour').evaluate((el) => el.closest('main, [data-scroll], .overflow-y-auto')?.scrollTo?.(0, 0))
     await shoot(app, page, 'evidence-auto-offer')
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(560, 900))
     await page.setViewportSize({ width: 560, height: 900 })
@@ -119,6 +130,7 @@ test.describe("Flow's own run, stopped", () => {
 
   test('is not started again for this code, and the card says so', async () => {
     await openSearch(page)
+    await openRows(page)
     await expect(page.getByTestId('capturing').first()).toBeVisible({ timeout: 15_000 })
     await page.getByTestId('stop-run').click()
     await page.getByTestId('confirm-stop-ok').click()
@@ -127,7 +139,7 @@ test.describe("Flow's own run, stopped", () => {
     await page.waitForTimeout(2000)
     await expect(page.getByTestId('capturing')).toHaveCount(0)
     await expect(page.getByTestId('gather-line')).toHaveCount(0)
-    await page.getByTestId('evidence-view').evaluate((el) => el.closest('main, [data-scroll], .overflow-y-auto')?.scrollTo?.(0, 0))
+    await page.getByTestId('behaviour').evaluate((el) => el.closest('main, [data-scroll], .overflow-y-auto')?.scrollTo?.(0, 0))
     await shoot(app, page, 'evidence-auto-stopped')
   })
 })

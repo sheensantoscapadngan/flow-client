@@ -1,7 +1,7 @@
 // The one media viewer (QA 2026-12-13): one click on any screenshot or recording opens it large, right away. A
 // recording plays there; inline it is a poster with a play mark and no native controls. ←/→ move through that item's
-// media, and Esc or a click outside closes it. On Behaviour (a behaviour's own proof) and on Evidence (a test's
-// proof). Saved in light and dark to docs/ux/media-viewer-*.png.
+// media, and Esc or a click outside closes it. On Behaviour, in a behaviour's own proof (its test, opened in place) and in
+// the "All N tests" fold (a test's full run). Saved in light and dark to docs/ux/media-viewer-behaviour-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -47,7 +47,7 @@ const viewer = () => page.getByTestId('media-viewer')
 
 /** A recording inline is its poster: a click opens the viewer, which plays it with controls; →/← page through the
  * rest of that item's media; Esc closes. Then a screenshot opens in one click, and a click outside closes it. */
-async function check(within: Locator, name: string) {
+async function check(within: Locator, name?: string) {
   // Inline, no native player anywhere: a poster with a play mark.
   await expect(within.locator('video[controls]')).toHaveCount(0)
   const tile = within.getByTestId('evidence-video').first()
@@ -58,10 +58,11 @@ async function check(within: Locator, name: string) {
   const playing = viewer().getByTestId('viewer-video')
   await expect(playing).toHaveAttribute('controls', '')
   await expect.poll(() => playing.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0)
-  for (const theme of ['light', 'dark'] as const) {
-    await setTheme(theme)
-    await page.screenshot({ path: join(shots, `media-viewer-${name}-${theme}.png`), animations: 'disabled' })
-  }
+  if (name)
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(theme)
+      await page.screenshot({ path: join(shots, `media-viewer-${name}-${theme}.png`), animations: 'disabled' })
+    }
   await setTheme('light')
   // → goes to its screenshots, ← back to the recording, and it wraps.
   await page.keyboard.press('ArrowRight')
@@ -92,17 +93,32 @@ test('Behaviour: a behaviour’s recording and screenshots open in the viewer', 
   await setTheme('light')
   await openCard('Export members as CSV')
   await page.getByTestId('tab-behaviour').click()
+  // A1 is proven: its row is behind the proven fold.
+  const list = page.getByTestId('what-it-does')
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
+  if (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count()) await list.getByTestId('proven-fold').click()
   const row = page.getByTestId('behaviour-item').filter({ has: page.locator('[data-behaviour-id="A1"]') }).first()
-  await row.getByTestId('behaviour-open').click()
+  if ((await row.getAttribute('data-open')) === null) await row.getByTestId('behaviour-open').click()
+  // Its proof is one line per piece: the test that shows it opens to its run with a click.
+  const lines = row.getByTestId('behaviour-proof').locator('[data-testid="evidence-item"][data-open="false"]')
+  await expect(row.getByTestId('behaviour-proof').getByTestId('evidence-item').first()).toBeVisible()
+  while (await lines.count()) await lines.first().getByTestId('evidence-item-toggle').click()
+  // A test shown in full under another row it proves is "Also shown by" here, opened in place with a click.
+  const also = row.getByTestId('behaviour-proof').locator('[data-testid="evidence-also-name"][aria-expanded="false"]')
+  while (await also.count()) await also.first().click()
   await check(row.getByTestId('behaviour-detail'), 'behaviour')
   // Nothing on the whole tab plays inline.
   await expect(page.getByTestId('behaviour').locator('video[controls]')).toHaveCount(0)
 })
 
-test('Evidence: a test’s recording and screenshots open in the viewer', async () => {
+test('All N tests on Behaviour: a test’s recording and screenshots open in the viewer', async () => {
   await setTheme('light')
   await openCard('Export members as CSV')
-  await page.getByTestId('tab-evidence').click()
-  const item = page.locator('[data-testid=evidence-item][data-kind=scenario]').filter({ has: page.getByTestId('evidence-video') }).first()
-  await check(item, 'evidence')
+  await page.getByTestId('tab-behaviour').click()
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
+  // The test with a recording (T1), opened to its full run.
+  const test1 = fold.locator('[data-testid=test-row][data-id="T1"]')
+  if (!(await test1.getByTestId('test-detail').count())) await test1.getByTestId('test-row-toggle').click()
+  await check(test1.getByTestId('test-detail'))
 })

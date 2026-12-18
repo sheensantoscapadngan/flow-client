@@ -63,8 +63,9 @@ describe('one list of what needs you', () => {
 
   it('counts each tab from it: what needs the person there, never the findings to look at or the fixes Flow makes', () => {
     expect(tabCount(OPEN, 'decisions')).toBe(4)
-    expect(tabCount(OPEN, 'evidence')).toBe(1)
-    expect(tabCount(OPEN, 'behaviour')).toBe(0)
+    // The engine still names the tests' tab Evidence; that tab is now Behaviour, so its count shows there.
+    expect(tabCount(OPEN, 'behaviour')).toBe(1)
+    expect(tabCount(OPEN, 'evidence')).toBe(0)
     // The walkthrough's choices the app counted itself join only when the engine could not list them.
     expect(tabCount(OPEN, 'decisions', 3)).toBe(4)
     expect(tabCount({ ...OPEN, choices_listed: false }, 'decisions', 3)).toBe(7)

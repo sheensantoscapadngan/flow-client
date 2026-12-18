@@ -214,8 +214,12 @@ test("a done card's Behaviour reads what it did, with nothing to try, run or dec
   await expect(view.getByTestId('try-it')).toHaveCount(0)
   await expect(view.getByTestId('update')).toHaveCount(0)
   // Readable: a behaviour opens to its proof and facets, a reference row opens, and both can be asked about.
+  const list = view.getByTestId('what-it-does')
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
+  if (await list.getByTestId('show-more').count()) await list.getByTestId('show-more').click()
+  if (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count()) await list.getByTestId('proven-fold').click()
   const item = view.getByTestId('behaviour-item').first()
-  await item.getByTestId('behaviour-open').click()
+  if ((await item.getAttribute('data-open')) === null) await item.getByTestId('behaviour-open').click()
   await expect(item.getByTestId('behaviour-proof')).toBeVisible()
   await expect(item.getByTestId('facet').first()).toBeVisible()
   const thread = page.getByTestId('inline-ask')
@@ -227,10 +231,10 @@ test("a done card's Behaviour reads what it did, with nothing to try, run or dec
     await expect(thread).toBeHidden()
   }
   await shot('behaviour')
-  // Evidence still shows the screens across the change, with no Open in the app; Decisions offers no choice to make.
-  await page.getByTestId('tab-evidence').click()
+  // Behaviour's last fold still shows the screens across the change, with no Open in the app; Decisions offers no
+  // choice to make.
   const fold = page.getByTestId('evidence-captured')
-  await fold.getByTestId('captured-toggle').click()
+  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('captured-toggle').click()
   await fold.getByTestId('captured-screens').click()
   await expect(fold.getByTestId('captured-panel').getByTestId('before-after').first()).toBeVisible()
   await expect(fold.getByTestId('open-in-app')).toHaveCount(0)

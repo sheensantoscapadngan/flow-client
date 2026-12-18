@@ -1,32 +1,30 @@
-// The Evidence view (design.md section 19): all the proof, and why anyone should believe each behaviour holds, in one
-// list. The code checks (lint, format, type check, CI) are its first line, opening to each check; then one card per
-// behaviour, each read like a behaviour on Behaviour (Mark read, the tab's progress and Next unread; shared/evidence.ts);
-// then, only when there is any, the proof tied to no behaviour under a quiet divider; and last one fold, closed,
-// "Everything the tests captured" (behaviour/Captured.tsx). Each behaviour card Each shows what proves it (a test with its video and screenshots, Codex's check, a contract
-// beside its sibling, CI, or what you saw yourself) and how fresh it is; stale proof says so. A row found only in
-// the code shows that code, the line that says it with the words marked, and a screenshot a test took of its screen,
-// never a bare claim (CodeProof.tsx); Flow shows such rows working in the app by itself once the code settles, and they
-// say "Flow is capturing this" meanwhile (ShowIt.tsx). The gaps lead each
-// group: "Not proven: …" with Prove it, which reruns just that behaviour's tests. Each piece of proof shows once, under
-// the first behaviour it proves; later rows name it on one line, "Also shown by: …", each name opening it right there
-// and closing again, read marks untouched (2026-12-14). A failing test says, in plain words, what
-// should have happened, what did and why, with the finding that covers it; the raw lines are under Details. Proof of a facet only (a route, a rule
-// underneath) shows under the behaviour the facet belongs to, or under the facet when none counts. "Add what you saw" records your own
-// observation, with a screenshot from the browser pane. By test (Tests.tsx) lists the same proof by scenario: each
-// end-to-end test with its steps, checks and result, the cases the person adds in plain words, and Run.
-import { Camera, Check, ChevronRight, CircleDashed, CircleX, Clock, ExternalLink, Eye, FileCheck, FlaskConical, Hand, ImagePlus, Loader2, ShieldCheck, UserRound, Workflow, X } from 'lucide-react'
+// The proof of a change (design.md sections 18 and 19), on the Behaviour tab: there is no Evidence tab (2026-12-18), a
+// behaviour and its proof being one thing. Each behaviour's row opens to what proves it (RowProof): what it offers
+// (Prove it or Test again, Show it working, the line to Your step), its proof one line each (only failing or
+// needs-you proof open; a test's line opens to its full run), shown in full under the first behaviour it proves and
+// named on later rows ("Also shown by", 2026-12-14), the proof of its facets, the code for a row found only in the
+// code (CodeProof.tsx; Flow shows such rows working by itself once the code settles, ShowIt.tsx), its screen's words,
+// states and waits, and Your step for a test of it Flow couldn't finish, opened. A failing test says, in plain words,
+// what should have happened, what did and why, with the finding that covers it; the raw lines are under Details.
+// The tab's header line (ProofHeader) holds Test everything again, Add what you saw (your own observation, with a
+// screenshot from the browser pane), what is out of date, the project's own checks (read on their own), the test run
+// going on and Gather evidence; its closing folds are "All N tests Flow ran" (Tests.tsx, the By test view that was),
+// "Not tied to a behaviour" (each item read on its own) and "Everything the tests captured" (behaviour/Captured.tsx),
+// then "+ a behaviour to check".
+import { Camera, Check, ChevronRight, CircleDashed, CircleX, Clock, ExternalLink, Eye, FileCheck, FlaskConical, Hand, ImagePlus, Loader2, Plus, ShieldCheck, UserRound, Workflow, X } from 'lucide-react'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   askKey,
   behaviourParts,
   behaviourTitle,
-  isUnderneath,
-  underneathLine,
+  evidenceFor,
   evidenceModel,
-  provePlan,
   evidenceRequest,
-  KIND_LABEL,
+  evidenceState,
   facetEvidence,
+  KIND_LABEL,
+  proofFor,
+  provePlan,
   provenBy,
   scenariosFor,
   type CardRecord,
@@ -37,8 +35,8 @@ import {
   type RecBehaviour,
   type RecEvidence
 } from '../../../../shared/record'
-import { changedLine, checksChanged, checksLine, evidenceReadItems, looseProof, partWords, screenParts } from '../../../../shared/evidence'
-import type { ReadItem } from '../../../../shared/readmarks'
+import { changedLine, checksChanged, checksLine, checksReadItem, looseProof, partWords, screenParts } from '../../../../shared/evidence'
+import { readState, type ReadItem } from '../../../../shared/readmarks'
 import { couldnt } from '../../../../shared/errors'
 import { plainText } from '../../../../shared/display'
 import { fileUrl, flow, timeAgo } from '../../api'
@@ -46,52 +44,50 @@ import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { RowText } from '../../ui/row-text'
 import { Shot } from '../../ui/shot'
-import { EmptyState } from '../../ui/feedback'
 import { sendTurn } from '../Chat'
 import { RanAgainst } from '../RepoChips'
 import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
-import { useFocus } from './Decisions'
 import { useInlineAsk } from '../InlineAsk'
-import { peekFocus, usePublished, watchFocus } from './store'
-import { Tests, type TestsProps } from './Tests'
-import { useWaitingForShot, waitForShot } from './store'
+import { peekFocus, takeFocus, usePublished, useWaitingForShot, waitForShot, watchFocus } from './store'
+import { AddCase, DraftCard, RunDetail, Tests, type TestsProps } from './Tests'
 import { ProposalIcon } from './RecordDecision'
 import { MediaViewer, VideoTile, type Media, type Zoomed } from '../Media'
 import { Captured } from '../behaviour/Captured'
 import { BehaviourTitle } from '../behaviour/RowTitle'
 import { labelLine } from '../../../../shared/rowlabel'
 import { Exchanges } from '../Exchange'
-import { ReadBar, useReadMarks, useReadRow } from './ReadMark'
-import { BackTo } from './BackTo'
-import { autoProveOf, autoSoonTitle, proofRun, rowRun, rowSlot, runLine, type RowRun, type RowSlot } from '../../../../shared/autoprove'
-import { keptLine, staleLine, testRows } from '../../../../shared/tests'
+import { useReadMarks, useReadRow } from './ReadMark'
+import { autoProveOf, autoSoonTitle, proofRun, rowRun, rowSlot, runLine } from '../../../../shared/autoprove'
+import { drafts, keptLine, staleLine, testRows, testsLine, type TestRow } from '../../../../shared/tests'
 import { capturing, gathers, offersShow, PROOF_LABEL, proofKind, saysCodeCheck, type ProofKind } from '../../../../shared/showit'
 import { alsoShownBy, failWords, findingFor, shownByName, watchable } from '../../../../shared/proofrow'
-import type { Finding } from '../../../../shared/types'
+import type { Finding, TaskStatus } from '../../../../shared/types'
+import type { YourStep } from '../../../../shared/step'
 import { GatherLine, ScenariosCtx, Seen, ShowItSlot, useScenarioChecks, useShowIt, WhyLine, type ShowIt } from './ShowIt'
 import { CodeProof } from './CodeProof'
 import { CodeSheet } from '../behaviour/Side'
 import type { CodeRef } from '../../../../shared/behaviour'
 import { FullRetest, Queued, RetestLink, type Retest } from './Retest'
-import type { TaskStatus } from '../../../../shared/types'
+import { YourStepPanel } from '../YourStep'
 import type { EvidenceProposal } from '../../../../shared/draft'
 
-export interface EvidenceProps {
-  task: string
+/** What the Behaviour tab needs from its card to show each behaviour's proof (design.md sections 18 and 19): what runs
+ * the tests, what the person adds, and the steps only they can do. */
+export interface ProofSetup {
   record: CardRecord
+  /** The card and its kind: which tests are code checks (its test pass), what the tests captured (its walkthrough). */
+  change: { s: TaskStatus; kind: 'build' | 'review' }
+  /** The conversation an observation or a question goes to. */
+  session: string
   /** Runs the tests for a behaviour; null while the card cannot test (still planning, or a run holds it). */
   onProve: ((b: RecBehaviour) => Promise<void>) | null
   /** A test run started here (shared/autoprove.ts proofRun): the scenarios it asked for (null: all) and the behaviour
    * whose Prove it started it. That row spins; the others its tests prove say quietly that the run rechecks them. */
   proving?: { ids: string[] | null; behaviour: string | null } | null
-  /** Opens Your step, for a behaviour whose test waits on a step only the person can do. */
-  onStep?: () => void
   /** Opens the browser pane, for a screenshot of what you saw. */
   onPane?: () => void
   /** Whether there is anything built to see: a card still being planned or built has nothing, so no Add what you saw. */
   built?: boolean
-  /** The conversation an observation goes to where flow cannot record it yet. */
-  session: string
   onRecorded?: () => void
   /** Checks the code again (writes the walkthrough for this code, which Codex checks); null where it cannot. */
   onCheck?: (() => Promise<unknown>) | null
@@ -101,25 +97,31 @@ export interface EvidenceProps {
   checking?: boolean
   /** Flow had no way to run the app: the count says not tested rather than not proven. */
   untested?: boolean
-  /** By test: the card's end-to-end tests, the cases the person adds, and Run (absent: no switch). */
+  /** "All N tests Flow ran": the card's end-to-end tests, the cases the person adds, and Run. */
   tests?: Omit<TestsProps, 'task'>
-  /** The card: which tests are code checks (its test pass), and what the tests captured (its walkthrough). */
-  change?: { s: TaskStatus; kind: 'build' | 'review' }
   /** Test again (Retest.tsx): on each behaviour's tests, each test, and every test at once; null where the card cannot
    * test now. */
   retest?: Retest | null
+  /** Your step (YourStep.tsx): the tests Flow couldn't finish, each in the row of the behaviour it shows. */
+  steps?: StepSetup | null
+}
+
+/** The card's waiting steps and what they do (YourStep.tsx useYourStep and YourStepPanel). */
+export interface StepSetup {
+  steps: YourStep[]
+  groups: YourStep[][]
+  /** Bumped by See what it needs: the row with the first step opens, and the step scrolls into view. */
+  at: number
+  onWalk: (st: YourStep) => void
+  onRerun: ((ids: string[]) => Promise<void>) | null
+  onMarked: () => void
 }
 
 /** Test again for the pieces of proof that are tests, wherever they show. */
 const RetestCtx = createContext<Retest | null>(null)
 
-/** Opened at 'tests' or 'test:T3' (openView('evidence', 'test:T3')): By test, with that scenario open. */
-function testFocus(task: string): { view: 'behaviour' | 'test'; open: string | null } {
-  const f = peekFocus(task)
-  if (f === 'tests') return { view: 'test', open: null }
-  if (f?.startsWith('test:')) return { view: 'test', open: f.slice('test:'.length) }
-  return { view: 'behaviour', open: null }
-}
+/** Each test's full run (its steps, checks, timings, requests to mocks, media), for a test's line to open to. */
+const RunCtx = createContext<{ rows: Map<string, TestRow>; label: (id: string) => string | null; onRefresh: () => void; test: TaskStatus['test'] } | null>(null)
 
 // What kind of evidence it is, never an action: nothing here may read as a button (a play triangle did, ux feedback).
 const KIND_ICON: Record<EvidenceKind, ReactNode> = {
@@ -140,6 +142,7 @@ const STATE_MARK: Record<ProofKind, { icon: ReactNode; className: string }> = {
   unproven: { icon: <CircleDashed aria-hidden />, className: 'text-muted [&_svg]:text-faint' }
 }
 
+/** A screen's part's state, beside its line inside the screen's row. */
 function StateMark({ state, items, untested, soon, yours }: { state: EvidenceState; items: RecEvidence[]; untested?: boolean; soon?: boolean; yours?: boolean }) {
   const kind = proofKind(state, items)
   const s = STATE_MARK[kind]
@@ -172,282 +175,293 @@ function goToFinding(key: string, tries = 30) {
   setTimeout(() => delete el.dataset.focused, 1600)
 }
 
-export function Evidence({ task, record, onProve, proving = null, onStep, onPane, built = true, session, onRecorded, untested, onCheck = null, checking = false, threads, tests, change, retest = null }: EvidenceProps) {
-  const [{ view, open: openTest }, setView] = useState(() => testFocus(task))
-  const groups = evidenceModel(record)
-  // Proof no behaviour claims: the code checks are the list's first line; anything else is a row of its own.
-  const scenarios = change?.s.test?.scenarios ?? tests?.test?.scenarios
+/** The proof on a card, worked out once for the tab, for each row and fold to read (useProof). */
+export interface ProofModel {
+  task: string
+  setup: ProofSetup
+  record: CardRecord
+  kind: 'build' | 'review'
+  /** Each behaviour's proof as a group (its own, its screen's parts'), by the record's behaviour id. */
+  groups: Map<string, EvidenceGroup>
+  /** Where each piece of proof shows in full: under the first behaviour it proves, then under a screen's part. */
+  home: Map<string, string>
+  facetProof: ReturnType<typeof facetEvidence>
+  /** The project's own checks (the header's line), and the rest of the proof no behaviour claims. */
+  checks: RecEvidence[]
+  /** A test of the change that fits no behaviour, failures first; then the rest tied to no behaviour. */
+  alsoTested: RecEvidence[]
+  untied: RecEvidence[]
+  orphans: ReturnType<typeof facetEvidence>
+  scenariosOf: Map<string, string[]>
+  rowsByTest: TestRow[]
+  auto: ReturnType<typeof autoProveOf> | null
+  run: ReturnType<typeof proofRun>
+  /** The run nobody clicked a row for (a whole pass, Flow's own), in one line for the header; null when none. */
+  line: string | null
+  show: ShowIt
+  proofOf: Map<string, ProofKind>
+  gatherIds: string[]
+  /** Out of date, said once for the tab: only what rests on code that changed (staleLine). */
+  staleProof: string | null
+  zoom: (z: Zoomed) => void
+  openCode: (ref: CodeRef) => void
+  /** The waiting steps whose test shows no behaviour of the record: in "Not tied to a behaviour". */
+  steps: StepSetup | null
+  /** A behaviour's waiting steps, each in its row; and the rest, tied to none. */
+  stepsOf: (b: RecBehaviour) => { steps: YourStep[]; groups: YourStep[][] }
+  looseSteps: { steps: YourStep[]; groups: YourStep[][] }
+  /** "All N tests Flow ran": opened from the header's run line or a link to a test; `open` is the test to open. */
+  testsFold: { open: boolean; at: string | null; set: (open: boolean, at?: string | null) => void }
+  /** The test view the card has, for its line ("Tested 8: 7 passed, 1 couldn't"). */
+  testView: TaskStatus['test']
+  label: (id: string) => string | null
+  askTest: (r: { id: string; name: string }, at: Element) => void
+  asking: (id: string) => boolean
+}
+
+const ProofCtx = createContext<ProofModel | null>(null)
+
+/** The card's proof, where the Behaviour tab has it (ProofProvider); null elsewhere. */
+export const useProof = () => useContext(ProofCtx)
+
+/** Opened at 'tests' or 'test:T3' (openView('behaviour', 'test:T3')): "All N tests Flow ran", with that test open. */
+export function testFocus(id: string | null): { open: boolean; at: string | null } | null {
+  if (id === 'tests') return { open: true, at: null }
+  if (id?.startsWith('test:')) return { open: true, at: id.slice('test:'.length) }
+  return null
+}
+
+/**
+ * Everything the Behaviour tab's rows and folds read of the card's proof (design.md sections 18 and 19), worked out
+ * once: what proves each behaviour, where each piece shows in full, the test run going on, Show it working, the
+ * project's own checks and what no behaviour claims, Ask on each piece, and the media viewer and code sheet they open.
+ */
+export function ProofProvider({ task, setup, children }: { task: string; setup: ProofSetup; children: ReactNode }) {
+  const { record, change, tests, retest = null, proving = null, session } = setup
+  const evidence = useMemo(() => evidenceModel(record), [record])
+  const all = useMemo(() => evidence.flatMap((g) => g.groups), [evidence])
+  // The rows and a screen's parts inside them (its words, states and waits): each its own proof, tests and Show it working.
+  const every = useMemo(() => all.flatMap((x) => [x, ...x.parts]), [all])
+  // Where each piece shows in full: under the first row it proves, as the tab lists them, the rows that need the
+  // person first (Layers.tsx WhatItDoes), so a test shows in full where it is read first.
+  const home = useMemo(() => {
+    const h = new Map<string, string>()
+    const listed = [...all.filter((x) => x.state !== 'proven'), ...all.filter((x) => x.state === 'proven')]
+    for (const x of listed) for (const e of x.items) if (!h.has(e.id)) h.set(e.id, x.b.id)
+    for (const x of all) for (const p of x.parts) for (const e of p.items) if (!h.has(e.id)) h.set(e.id, p.b.id)
+    return h
+  }, [all])
+  const scenarios = change.s.test?.scenarios ?? tests?.test?.scenarios
   const { checks, other: loose } = useMemo(() => looseProof(record, scenarios), [record, scenarios])
-  // Each row read as on Behaviour: its mark, the tab's progress, Next unread (design.md section 28). On a review the
-  // marks stay (a row whose result changed in a later round says so), but they are not part of what stands before
-  // posting (reading.ts).
-  const reads = useMemo(() => evidenceReadItems(record, checks), [record, checks])
-  const readOf = (key: string) => reads.find((r) => r.key === key) ?? null
-  // Proof that ran (tests, what was seen, CI); a check of the code already says once under its behaviour that the
-  // code changed after it was checked (prove-stays), and is never named by the walkthrough part it read. When Test
-  // everything again's line already says the code changed, it adds only what rests on it: one sentence, not two.
   const saidChanged = Boolean(retest?.line)
   const staleProof = useMemo(() => staleLine(record.evidence.filter((e) => e.kind !== 'codex' && e.kind !== 'contract')
-    .map((e) => ({ fresh: e.fresh, older: e.older, title: e.title })), 'result', saidChanged), [record, saidChanged])
-  // Proof of a facet only: under its behaviour, else a group of its own (never dropped).
-  const facetProof = facetEvidence(record)
-  const orphans = facetProof.filter((f) => !f.owner)
-  const root = useFocus(task)
-  // Ask about this on any piece of evidence: its own thread, from a click or `a` on the row in focus.
+    .map((e) => ({ fresh: e.fresh, older: e.older, title: e.title })), 'result', saidChanged) || null, [record, saidChanged])
+  const facetProof = useMemo(() => facetEvidence(record), [record])
   const asking = useAskThread(task, session === 'plan' ? 'plan' : 'discuss', record)
   const inline = useInlineAsk()
+  const root = useRef<HTMLDivElement>(null)
   useRowKeys(root, (id, row) => {
     const e = record.evidence.find((x) => x.id === id)
     if (e) asking.ask({ kind: 'evidence', e }, row)
   })
   const askOf = (e: RecEvidence) => ({
     open: asking.asking === askKey(task, e.id),
-    replies: threads?.[askKey(task, e.id)],
+    replies: setup.threads?.[askKey(task, e.id)],
     onAsk: () => asking.ask({ kind: 'evidence', e })
   })
-  const [adding, setAdding] = useState(false)
   const [zoom, setZoom] = useState<Zoomed | null>(null)
-  // The code a row found only in the code points to, open in the side sheet.
   const [code, setCode] = useState<CodeRef | null>(null)
-  const all = groups.flatMap((g) => g.groups)
-  // The rows and a screen's parts inside them (its words, states and waits): each its own proof, tests and Show it working.
-  const every = all.flatMap((x) => [x, ...x.parts])
-  // Each piece of proof lives under the first behaviour it proves, then under the first of a screen's parts.
-  const home = new Map<string, string>()
-  for (const x of all) for (const e of x.items) if (!home.has(e.id)) home.set(e.id, x.b.id)
-  for (const x of all) for (const p of x.parts) for (const e of p.items) if (!home.has(e.id)) home.set(e.id, p.b.id)
-
-  // A scenario asked about is the same thread as its evidence (test:T1); a case not run yet has a thread of its own.
-  const askTest = (r: { id: string; name: string }, at: Element) => {
-    const e = record.evidence.find((x) => x.id === `test:${r.id}`)
-    if (e) asking.ask({ kind: 'evidence', e }, at)
-    else inline?.open(at, { key: askKey(task, `test:${r.id}`), task, quote: { text: r.name, where: 'Evidence · By test', about: null, item: null } })
+  const auto = autoProveOf(change.s)
+  const testView = tests?.test ?? change.s.test
+  const rowsByTest = useMemo(() => testRows(testView), [testView])
+  const scenariosOf = useMemo(() => new Map(every.map((x) => [x.b.id, scenariosFor(record, x.b)])), [every, record])
+  const kind = change.kind
+  const kept = testView?.added?.scenarios ?? []
+  const showScenarios = (id: string) => [...(scenariosOf.get(id) ?? []), ...kept.filter((c) => c.proves?.includes(id)).map((c) => c.id)]
+  const proofOf = useMemo(() => new Map(every.map((x) => [x.b.id, proofKind(x.state, x.items)] as const)), [every])
+  const built = setup.built ?? true
+  const gatherIds = built ? every.filter((x) => gathers(kind, proofOf.get(x.b.id)!)).map((x) => x.b.id) : []
+  const show = useShowIt(task, change.s, showScenarios)
+  const run = show.run ? null : proofRun(testView?.running, proving, auto)
+  const line = runLine(run, every.map((x) => ({ id: x.b.id, scenarios: scenariosOf.get(x.b.id) ?? [] })))
+  const checksOf = useScenarioChecks(change.s)
+  const pub = usePublished(task)
+  const findingOf = (e: RecEvidence) => {
+    if (e.kind !== 'scenario' || e.result !== 'fails') return null
+    const f = findingFor(change.s.findings?.open, testView?.scenarios?.find((x) => x.id === e.scenario))
+    return f && { f, open: () => (pub?.open?.('decisions', f.key), goToFinding(f.key)) }
   }
+  const alsoTested = loose.filter((e) => e.kind === 'scenario').sort((a, b) => Number(b.result === 'fails') - Number(a.result === 'fails'))
+  const untied = loose.filter((e) => e.kind !== 'scenario')
+  const orphans = facetProof.filter((f) => !f.owner)
   const label = (id: string) => {
     const b = record.behaviours.find((x) => x.id === id)
     if (b) return behaviourTitle(b)
     const d = record.decisions.find((x) => x.id === id)
     return d ? `${d.title}${d.chosen ? `: ${d.chosen}` : ''}` : null
   }
-  const empty = !all.length && !loose.length && !checks.length && !facetProof.length
-  // One row, or (`nested`) one of a screen's parts inside its row: the same proof, tests and Show it working, read
-  // with the screen's row rather than marked on its own.
-  const rowOf = (x: EvidenceGroup, nested: boolean): ReactNode => {
-    const plan = provePlan(record, x.b)
-    const scenarios = scenariosOf.get(x.b.id) ?? []
-    return (
-      <Behaviour key={x.b.id} task={task} g={x} home={home} facetProof={nested ? [] : facetProof.filter((f) => f.owner === x.b.id)} onProve={onProve} onZoom={setZoom} plan={plan} onCheck={onCheck} checking={checking}
-        record={record} onCode={setCode} nested={nested} renderPart={(p) => rowOf(p, true)}
-        run={rowRun(run, x.b.id, scenarios)} busy={Boolean(run) || Boolean(show.run)} onStep={onStep} untested={untested} retest={retest} scenarios={scenarios}
-        read={nested ? null : readOf(`e:${x.b.id}`)} show={change && built && offersShow(kind, proofOf.get(x.b.id)!) ? show : null}
-        slot={rowSlot({ id: x.b.id, state: x.state, scenarios, tests: rowsByTest, rerun: Boolean(plan.tests.length || !plan.stays.length), auto })} />
-    )
+  // A scenario asked about is the same thread as its evidence (test:T1); a case not run yet has a thread of its own.
+  const askTest = (r: { id: string; name: string }, at: Element) => {
+    const e = record.evidence.find((x) => x.id === `test:${r.id}`)
+    if (e) asking.ask({ kind: 'evidence', e }, at)
+    else inline?.open(at, { key: askKey(task, `test:${r.id}`), task, quote: { text: r.name, where: 'Behaviour · All tests Flow ran', about: null, item: null } })
   }
-  // The test run going on (a click here, Flow's own, or a whole pass) and what each row offers instead of a button.
-  const auto = change ? autoProveOf(change.s) : null
-  const testView = tests?.test ?? change?.s.test
-  const rowsByTest = testRows(testView)
-  const scenariosOf = new Map(every.map((x) => [x.b.id, scenariosFor(record, x.b)]))
-  // Show it working (shared/showit.ts): a row's tests are its own and the cases kept for it. While it runs, it is the
-  // run the rows and the top line speak of.
-  const kind = change?.kind ?? tests?.kind ?? 'build'
-  const kept = testView?.added?.scenarios ?? []
-  const showScenarios = (id: string) => [...(scenariosOf.get(id) ?? []), ...kept.filter((c) => c.proves?.includes(id)).map((c) => c.id)]
-  const proofOf = new Map(every.map((x) => [x.b.id, proofKind(x.state, x.items)] as const))
-  const gatherIds = change && built ? every.filter((x) => gathers(kind, proofOf.get(x.b.id)!)).map((x) => x.b.id) : []
-  const show = useShowIt(task, change?.s, showScenarios)
-  const run = show.run ? null : proofRun(testView?.running, proving, auto)
-  const line = runLine(run, every.map((x) => ({ id: x.b.id, scenarios: scenariosOf.get(x.b.id) ?? [] })))
-  const checksOf = useScenarioChecks(change?.s ?? (tests?.test ? { test: tests.test } as TaskStatus : null))
-  // A failing test's finding: one the review found where the test points, opened in Decisions.
-  const pub = usePublished(task)
-  const findingOf = (e: RecEvidence) => {
-    if (e.kind !== 'scenario' || e.result !== 'fails') return null
-    const f = findingFor(change?.s.findings?.open, testView?.scenarios?.find((x) => x.id === e.scenario))
-    return f && { f, open: () => (pub?.open?.('decisions', f.key), goToFinding(f.key)) }
+  // A step belongs to the row of a behaviour its test shows; one that shows none waits in "Not tied to a behaviour".
+  const steps = setup.steps ?? null
+  // A step shows in the first row that claims it, as a test does; the steps one blocker holds up (a group) stay one ask,
+  // in the row of the first of them a row claims.
+  const first = (st: YourStep) => all.find((x) => {
+    const xs = new Set(scenariosOf.get(x.b.id) ?? [])
+    return xs.has(st.id) || st.proves.includes(x.b.id) || x.b.refs.some((r) => st.proves.includes(r))
+  })?.b.id
+  const homeOf = (st: YourStep) => {
+    const g = (steps?.groups ?? []).find((x) => x.includes(st))
+    return g ? g.map(first).find(Boolean) : first(st)
   }
-  // A scenario of the change that fits no behaviour: "Also tested", failures first, never folded away.
-  const alsoTested = loose.filter((e) => e.kind === 'scenario').sort((a, b) => Number(b.result === 'fails') - Number(a.result === 'fails'))
-  const untied = loose.filter((e) => e.kind !== 'scenario')
-  // Nothing built and nothing recorded yet: the behaviours are Behaviour's to list; here there is no proof to show.
-  const unbuilt = !built && !record.evidence.length && !empty
-
-  const captured = change && <Captured task={task} kind={change.kind} s={change.s} session={session === 'plan' ? 'plan' : 'discuss'} />
-  if (empty && !tests && !change)
-    return (
-      <div ref={root} data-testid="evidence-view">
-        <EmptyState title="Nothing to prove yet" line="Once the plan names what the change will do, each behaviour and what proves it shows here." testid="evidence-empty" />
-      </div>
-    )
-
-  // Test everything again, in the list's header: every test on the code as it is, the cases the person added too.
-  const full = retest && (testView?.scenarios?.length || testView?.added?.scenarios.length) ? <FullRetest retest={retest} place="header" /> : null
-  const fullLine = full && retest && <FullRetest retest={retest} place="line" />
-  const switcher = tests && (
-    <div className="segmented small" role="radiogroup" aria-label="Show the evidence" data-testid="evidence-switch">
-      {(['behaviour', 'test'] as const).map((v) => (
-        <button key={v} type="button" role="radio" aria-checked={view === v} className={view === v ? 'on' : ''}
-          onClick={() => setView({ view: v, open: null })} data-testid={`evidence-by-${v}`}>{v === 'behaviour' ? 'By behaviour' : 'By test'}</button>
-      ))}
-    </div>
-  )
-
-  if (tests && view === 'test')
-    return (
-      <div ref={root} className="flex flex-col gap-4" data-testid="evidence-view" data-view="test">
-        <BackTo task={task} here="evidence" />
-        <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
-          {switcher}
-          <span className="flex-1" />
-          {full}
-        </div>
-        {fullLine}
-        <Tests task={task} {...tests} retest={retest} onAsk={askTest} asking={(id) => asking.asking === askKey(task, `test:${id}`)} onZoom={setZoom} label={label} open={openTest} />
-        {zoom && <MediaViewer zoom={zoom} onClose={() => setZoom(null)} />}
-        {asking.sheet}
-      </div>
-    )
-
+  const stepsOf = (b: RecBehaviour) => {
+    const own = (steps?.steps ?? []).filter((st) => homeOf(st) === b.id)
+    const groups = (steps?.groups ?? []).map((g) => g.filter((st) => own.includes(st))).filter((g) => g.length)
+    return { steps: own, groups }
+  }
+  const looseStepList = (steps?.steps ?? []).filter((st) => !homeOf(st))
+  const looseSteps = { steps: looseStepList, groups: (steps?.groups ?? []).map((g) => g.filter((st) => looseStepList.includes(st))).filter((g) => g.length) }
+  // "All N tests Flow ran": open at a link to a test, from the header's run line, or when a test fails.
+  const failing = rowsByTest.some((r) => r.result === 'fail' && !r.accepted)
+  const [fold, setFold] = useState<{ open: boolean; at: string | null }>(() => testFocus(peekFocus(task)) ?? { open: failing, at: null })
+  useEffect(() => watchFocus((t) => {
+    if (t !== task) return
+    const f = testFocus(peekFocus(task))
+    if (f) setFold(f)
+  }), [task])
+  // A test that comes to fail while the tab is open opens it too, once; closed again, it stays closed.
+  useEffect(() => {
+    if (failing) setFold((f) => (f.open ? f : { open: true, at: null }))
+  }, [failing])
+  const groups = useMemo(() => new Map(all.map((g) => [g.b.id, g])), [all])
+  const runRows = useMemo(() => new Map(rowsByTest.map((r) => [r.id, r])), [rowsByTest])
+  const model: ProofModel = {
+    task, setup, record, kind, groups, home, facetProof, checks, alsoTested, untied, orphans, scenariosOf, rowsByTest, auto, run, line, show,
+    proofOf, gatherIds, staleProof, zoom: setZoom, openCode: setCode, steps, stepsOf, looseSteps,
+    testsFold: { ...fold, set: (open, at = null) => setFold({ open, at }) }, testView, label, askTest,
+    asking: (id) => asking.asking === askKey(task, `test:${id}`)
+  }
   return (
+    <ProofCtx.Provider value={model}>
     <AskCtx.Provider value={askOf}>
     <RetestCtx.Provider value={retest}>
     <FindingCtx.Provider value={findingOf}>
     <ScenariosCtx.Provider value={checksOf}>
-    <div ref={root} className="flex flex-col gap-6" data-testid="evidence-view" data-view="behaviour">
-      <BackTo task={task} here="evidence" />
-      <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
-        {switcher}
-        {/* No count of what is proven here: the header says it, and each behaviour its own (QA, 2026-12-13). What is
-            read is the tab's own progress. */}
-        {!unbuilt && <ReadBar task={task} tab="evidence" items={reads} />}
-        <span className="flex-1" />
-        {!unbuilt && full}
-        {!adding && built && <Button variant="outline" size="sm" onClick={() => setAdding(true)} data-testid="add-observation"><Eye />Add what you saw</Button>}
+    <RunCtx.Provider value={{ rows: runRows, label, onRefresh: tests?.onRefresh ?? (() => {}), test: testView }}>
+      <div ref={root} className="contents" data-testid="proof-root">
+        {children}
       </div>
-      {empty && <EmptyState title="Nothing to prove yet" line="Once the plan names what the change will do, each behaviour and what proves it shows here." testid="evidence-empty" />}
-      {unbuilt && <EmptyState title="Nothing to prove yet" line="Flow tests the change once it is built. What proves each behaviour shows here." testid="evidence-unbuilt" />}
-      {adding && (
-        <AddObservation task={task} behaviours={all.map((g) => g.b)} session={session} onPane={onPane}
-          onClose={() => setAdding(false)} onRecorded={() => (setAdding(false), onRecorded?.())} />
-      )}
-      {/* One list, in the record's order: never headed by the kind of question a behaviour answers (QA, 2026-12-13).
-          The code checks lead it, in one line; they show nowhere else. */}
-      {(all.length > 0 || checks.length > 0) && !unbuilt && (
-        <section className="flex flex-col gap-2" data-testid="evidence-group">
-          {/* Test everything again's line: the code changed since the last full test, or it waits its turn. */}
-          {fullLine}
-          {/* Out of date, said once for the tab: only what rests on code that changed (staleLine), never a chip per row. */}
-          {staleProof && <p className="m-0 px-1 text-[12px] text-muted" data-testid="evidence-stale">{staleProof}.</p>}
-          {checks.length > 0 && <CodeChecks task={task} checks={checks} kind={change?.kind ?? tests?.kind ?? 'build'} read={readOf('e:checks')} onZoom={setZoom} />}
-          {/* A run nobody clicked a row for (a whole pass, Flow's own): one line here, never a spinner on every row. */}
-          {line && (
-            <div role="status" className="flex items-center gap-2 px-1 text-[12px] text-muted" data-testid="evidence-run-line">
-              <Loader2 className="size-3.5 flex-none animate-spin" aria-hidden />{line}
-            </div>
-          )}
-          {/* Real evidence for what is only read in the code: one quiet button, or the one line while it runs. */}
-          {change && built && !line && <GatherLine task={task} show={show} ids={gatherIds} onPane={onPane} />}
-          {all.map((x) => rowOf(x, false))}
-        </section>
-      )}
-      {/* The change's tests that fit no behaviour: what they saw in plain words, a failure first and in view. */}
-      {alsoTested.length > 0 && (
-        <section className="flex flex-col gap-2" data-testid="evidence-also-tested">
-          <div className="flex items-center gap-3 text-[12px] text-muted" role="separator">
-            <span>Also tested</span>
-            <span className="h-px flex-1 bg-border" aria-hidden />
-          </div>
-          <div className="divide-y divide-border rounded-[10px] border border-border bg-surface">
-            {alsoTested.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={setZoom} />)}
-          </div>
-        </section>
-      )}
-      {/* Proof tied to no behaviour, only when there is any: under a quiet divider, each a row of its own. */}
-      {(orphans.length > 0 || untied.length > 0) && (
-        <section className="flex flex-col gap-2" data-testid="evidence-untied">
-          <div className="flex items-center gap-3 text-[12px] text-muted" role="separator" data-testid="evidence-untied-divider">
-            <span>Not tied to one behaviour</span>
-            <span className="h-px flex-1 bg-border" aria-hidden />
-          </div>
-          {orphans.map((f) => (
-            <div key={f.facet.id} className="rounded-[10px] border border-border bg-surface" data-testid="evidence-facet-group" data-entity={f.facet.id}>
-              <div className="px-4 pt-2.5 text-[12px] text-muted"><BehaviourTitle b={f.facet} plain /></div>
-              <div className="divide-y divide-border">
-                {f.items.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={setZoom} />)}
-              </div>
-            </div>
-          ))}
-          {untied.length > 0 && (
-            <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid="evidence-loose">
-              {untied.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={setZoom} />)}
-            </div>
-          )}
-        </section>
-      )}
-      {captured}
       {zoom && <MediaViewer zoom={zoom} onClose={() => setZoom(null)} />}
       {code && <CodeSheet key={code.repo + ':' + code.path} task={task} at={code} onClose={() => setCode(null)} />}
       {asking.sheet}
-    </div>
+    </RunCtx.Provider>
     </ScenariosCtx.Provider>
     </FindingCtx.Provider>
     </RetestCtx.Provider>
     </AskCtx.Provider>
+    </ProofCtx.Provider>
   )
 }
 
-function Behaviour({ task, g, home, facetProof, onProve, run, busy, slot, onStep, onZoom, plan, onCheck, checking, untested, read, show, retest, scenarios, record, onCode, nested = false, renderPart }: {
-  task: string
-  /** One of a screen's parts (its words, a state, a wait) inside the screen's row: one line that opens in place, no
-   * mark of its own (it is read with the screen). */
-  nested?: boolean
-  /** A part of this screen's row, drawn as a row of its own kind (`nested`). */
-  renderPart: (p: EvidenceGroup) => ReactNode
-  /** The card's record: what a row found only in the code shows of it (CodeProof.tsx). */
-  record: CardRecord
-  /** Opens a line of code in the side sheet. */
-  onCode: (ref: CodeRef) => void
-  /** Test again on the behaviour's tests (`scenarios`); null where the card cannot test now. */
-  retest: Retest | null
-  scenarios: string[]
-  /** Show it working (ShowIt.tsx), where the row offers it; null where it does not. */
-  show: ShowIt | null
-  /** The row as it is read: its Mark read, and folded to its line once read. */
-  read: ReadItem | null
-  untested?: boolean
-  /** Proof of one of its facets only, each with the facet it is about. */
-  facetProof: ReturnType<typeof facetEvidence>
-  onCheck: EvidenceProps['onCheck']
-  checking: boolean
-  g: EvidenceGroup
-  /** What Prove it reruns (its tests), and what it cannot redo. */
-  plan: ReturnType<typeof provePlan>
-  /** Where each piece of proof shows in full. */
-  home: Map<string, string>
-  onProve: EvidenceProps['onProve']
-  /** What this row shows of the test run going on (shared/autoprove.ts rowRun). */
-  run: RowRun
-  /** A test run is going on: Prove it and Try again wait their turn, never refused. */
-  busy: boolean
-  /** What the row offers where Prove it was (shared/autoprove.ts rowSlot). */
-  slot: RowSlot | null
-  onStep?: () => void
-  onZoom: (z: Zoomed) => void
-}) {
+// ------------------------------------------------------------------------------------------------ the header line
+
+/**
+ * The Behaviour tab's header line (design.md section 18): Test everything again, Add what you saw, then, each only when
+ * there is something to say: that the code changed since the last full test, what is out of date, the project's own
+ * checks (read on their own, `e:checks`), the test run going on (a click opens "All N tests Flow ran") and Show it
+ * working for what is only read in the code.
+ */
+export function ProofHeader({ actions, className }: { actions?: ReactNode; className?: string }) {
+  const p = useProof()
+  const [adding, setAdding] = useState(false)
+  if (!p) return actions ? <>{actions}</> : null
+  const { task, setup, record, testView } = p
+  const retest = setup.retest ?? null
+  const built = setup.built ?? true
+  const full = retest && (testView?.scenarios?.length || testView?.added?.scenarios.length) ? <FullRetest retest={retest} place="header" /> : null
+  const fullLine = full && retest && <FullRetest retest={retest} place="line" />
+  const behaviours = [...p.groups.values()].map((g) => g.b)
+  return (
+    <div className={cn('flex flex-col gap-1', className)} data-testid="proof-header">
+      {(actions || full || (!adding && built)) && (
+        <div className="flex min-h-7 flex-wrap items-center gap-x-4 gap-y-1">
+          {actions}
+          <span className="flex-1" />
+          {full}
+          {!adding && built && <Button variant="outline" size="sm" onClick={() => setAdding(true)} data-testid="add-observation"><Eye />Add what you saw</Button>}
+        </div>
+      )}
+      {adding && (
+        <AddObservation task={task} behaviours={behaviours} session={setup.session} onPane={setup.onPane}
+          onClose={() => setAdding(false)} onRecorded={() => (setAdding(false), setup.onRecorded?.())} />
+      )}
+      {/* Test everything again's line: the code changed since the last full test, or it waits its turn. */}
+      {fullLine}
+      {/* Out of date, said once for the tab: only what rests on code that changed (staleLine), never a chip per row. */}
+      {p.staleProof && record.evidence.length > 0 && <p className="m-0 px-1 text-[12px] text-muted" data-testid="evidence-stale">{p.staleProof}.</p>}
+      {p.checks.length > 0 && <CodeChecks task={task} checks={p.checks} kind={p.kind} read={checksReadItem(p.checks)} onZoom={p.zoom} />}
+      {/* A run nobody clicked a row for (a whole pass, Flow's own): one line here, never a spinner on every row. It
+          opens "All N tests Flow ran", where each test says how far it got. */}
+      {p.line && (
+        <button type="button" role="status" onClick={() => (p.testsFold.set(true), scrollToFold())}
+          className="flex w-fit cursor-pointer items-center gap-2 rounded-md px-1 text-left text-[12px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60" data-testid="evidence-run-line">
+          <Loader2 className="size-3.5 flex-none animate-spin" aria-hidden />{p.line}
+        </button>
+      )}
+      {/* Real evidence for what is only read in the code: one quiet button, or the one line while it runs. */}
+      {built && !p.line && <GatherLine task={task} show={p.show} ids={p.gatherIds} onPane={setup.onPane} />}
+    </div>
+  )
+}
+
+const scrollToFold = (tries = 20) => {
+  const el = document.querySelector<HTMLElement>('[data-testid="tests-fold"]')
+  if (!el) return void (tries > 0 && requestAnimationFrame(() => scrollToFold(tries - 1)))
+  el.scrollIntoView({ block: 'start', behavior: 'smooth' })
+}
+
+// ------------------------------------------------------------------------------------------------ a behaviour's proof
+
+/**
+ * Everything the Evidence tab's row had, inside a Behaviour row once it opens (design.md section 18): what it offers
+ * (Prove it or Test again, Show it working, the line that opens Your step), what is out of date and Check again, what
+ * else checked it, then its proof one line each (a test shows in full once, under the first behaviour it proves; later
+ * rows say "Also shown by"), the proof of its facets, the code for a row found only in the code, its screen's words,
+ * states and waits, and the step only the person can do (Your step), opened. Null where the record holds no proof
+ * for it and asks nothing of it.
+ */
+export function RowProof({ b }: { b: RecBehaviour }) {
+  const p = useProof()
+  if (!p) return null
+  const g = p.groups.get(b.id) ?? { b, items: evidenceFor(p.record, b), state: evidenceState(proofFor(p.record, b)), facets: [], parts: [] }
+  return <ProofRow g={g} mode="row" />
+}
+
+/** One behaviour's proof (`row`), or one of a screen's parts inside its row (`part`): a line that opens in place, with
+ * its own state chip. */
+function ProofRow({ g, mode }: { g: EvidenceGroup; mode: 'row' | 'part' }) {
+  const p = useProof()!
+  const { task, record, setup, home } = p
+  const nested = mode === 'part'
+  const onProve = setup.onProve
+  const retest = setup.retest ?? null
+  const plan = useMemo(() => provePlan(record, g.b), [record, g.b])
+  const scenarios = p.scenariosOf.get(g.b.id) ?? scenariosFor(record, g.b)
+  const run = rowRun(p.run, g.b.id, scenarios)
+  const busy = Boolean(p.run) || Boolean(p.show.run)
+  const facetProof = nested ? [] : p.facetProof.filter((f) => f.owner === g.b.id)
+  const show = setup.built !== false && offersShow(p.kind, p.proofOf.get(g.b.id) ?? proofKind(g.state, g.items)) ? p.show : null
+  const slot = rowSlot({ id: g.b.id, state: g.state, scenarios, tests: p.rowsByTest, rerun: Boolean(plan.tests.length || !plan.stays.length), auto: p.auto })
+  const mine = nested ? { steps: [], groups: [] } : p.stepsOf(g.b)
   const [starting, setStarting] = useState(false)
-  // A check of the code is not a row of its own: its title is the walkthrough part it read, and its claim counts are
-  // the engine's. It is a line under the title, with what is shown in full under another behaviour
-  // that you cannot watch. What you can watch shown under another row is one line, "Also shown by", each name opening
-  // it in place (P2-7; 2026-12-14).
   const own = g.items.filter((e) => home.get(e.id) === g.b.id && e.kind !== 'codex')
   const also = alsoShownBy(g.items, home, g.b.id)
-  // The tests shown in full under this row: each has its own Test again, so a proven row need not say it again.
   const ownTests = new Set(own.map((e) => e.scenario).filter((x): x is string => Boolean(x)))
-  // Marked read, it folds to its title, dimmed, its status still in view; a click opens it again, still read. Opened at
-  // it, or at proof shown only inside it, from anywhere, it opens too, still read.
-  const inside = [...own, ...facetProof.flatMap((f) => f.items)].map((e) => e.id).concat(g.parts.flatMap((p) => [p.b.id, ...p.items.map((e) => e.id)]))
-  const r = useReadRow(task, read, inside)
-  // A screen's part is one line until opened; opened at it from anywhere (a chip on Behaviour, Next unread), it opens.
+  // A screen's part is one line until opened; opened at it from anywhere (a chip, Next unread), it opens.
   const [opened, setOpened] = useState(false)
   const partIds = useMemo(() => [g.b.id, ...g.items.map((e) => e.id)].join('\n'), [g.b.id, g.items])
   useEffect(() => {
@@ -460,51 +474,48 @@ function Behaviour({ task, g, home, facetProof, onProve, run, busy, slot, onStep
     look()
     return watchFocus((t) => t === task && requestAnimationFrame(look))
   }, [nested, task, partIds])
-  const folded = r.collapsed || (nested && !opened)
+  const folded = nested && !opened
   const start = () => (setStarting(true), void onProve!(g.b).finally(() => setStarting(false)))
   const waitWhy = busy ? 'A test run is going on; this one starts after it' : undefined
-  // Asked while the card was busy: it waits its turn, with Cancel.
   const queued = !run && retest?.state(scenarios) === 'queued'
   const quiet = 'inline-flex h-7 flex-none items-center gap-1.5 text-[12px] text-muted'
   const link = 'cursor-pointer font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:underline disabled:cursor-default disabled:text-faint disabled:no-underline'
   const retry = onProve && <button type="button" className={link} disabled={starting} title={waitWhy} onClick={start} data-testid="prove-retry">{starting ? 'Starting…' : 'Try again'}</button>
   // The status and button slot: the spinner only where Prove it was clicked; the rows the same test proves say it
-  // quietly; where Flow could not prove it, the row says why (under its title) instead of a button. Where Flow will
-  // prove it by itself, the row offers nothing and its state chip is quiet (design.md section 30).
+  // quietly; where Flow could not prove it, the row says why instead of a button. Where Flow will prove it by itself,
+  // the row offers nothing and says so quietly (design.md section 30).
   const selfTested = run === 'auto' || (!run && slot?.kind === 'auto')
   const prove = run === 'clicked'
     ? <span role="status" className={quiet} data-testid="proving"><Loader2 className="size-3.5 animate-spin" aria-hidden />Testing it again…</span>
     : run === 'auto' ? <span role="status" className={quiet} data-testid="proving-auto"><Loader2 className="size-3.5 animate-spin" aria-hidden />Testing…</span>
     : run === 'also' ? <span className={cn(quiet, 'text-faint')} data-testid="also-rechecked" title="The test that shows this is part of the run going on">Also rechecked by this run</span>
     : queued && retest ? <Queued onCancel={() => void retest.cancel(scenarios)} />
-    // Nothing to rerun when all that is out of date is a code check or CI: the row says so instead.
     : slot?.kind === 'prove' && onProve
       ? <Button variant="outline" size="sm" loading={starting} title={waitWhy}
           onClick={start} data-testid="prove-it">{plan.stays.length || g.items.some((e) => e.kind === 'scenario') ? 'Test again' : 'Prove it'}</Button>
-    // A test Flow couldn't run: Try again is Flow's other go, beside the line that hands it to the person.
     : slot?.kind === 'retry' || slot?.kind === 'try-it' ? retry
-    // Any other row with tests behind it: Test again, whenever the person likes; a button where it fails. A row that
-    // offers Show it working has that instead: it runs the behaviour's test again, in the app, with video.
     : retest && scenarios.length && !show && (g.state !== 'proven' || scenarios.some((id) => !ownTests.has(id)))
       ? <RetestLink retest={retest} ids={scenarios} strong={g.state === 'fails'} quietWhileTesting />
     : null
-  // What the person can do where Flow could not prove it: a line under the title that opens Your step (what to do,
-  // where, It worked / It didn't), in place of asking for a click. Never a dead end.
+  // What the person can do where Flow could not prove it: a line that goes to Your step, open in this row (or opens it
+  // where it waits for another row), in place of asking for a click. Never a dead end.
+  const toStep = (from: HTMLElement) => {
+    const here = from.closest('[data-testid="behaviour-item"]')?.querySelector<HTMLElement>('[data-testid="your-step"]')
+      ?? document.querySelector<HTMLElement>('[data-testid="your-step"]')
+    here?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    if (here) {
+      here.dataset.focused = 'true'
+      setTimeout(() => delete here.dataset.focused, 1600)
+    }
+  }
   const said = run ? null : slot?.kind === 'needs-you' || slot?.kind === 'try-it'
-    ? <button type="button" onClick={() => onStep?.()} className={cn(link, 'text-left text-needs')} data-testid={slot.kind === 'try-it' ? 'prove-try-it' : 'prove-needs-you'}>{slot.text}</button>
+    ? <button type="button" onClick={(ev) => toStep(ev.currentTarget)} className={cn(link, 'text-left text-needs')} data-testid={slot.kind === 'try-it' ? 'prove-try-it' : 'prove-needs-you'}>{slot.text}</button>
     : show?.failed?.row === g.b.id ? <WhyLine why={show.failed.why} task={task} />
     : null
-  // Show it working, while its own run goes on or while it waits its turn, comes before what a test run says of the row.
   const showing = show?.run?.behaviours.includes(g.b.id) || show?.queued.includes(g.b.id) || capturing(show?.auto ?? null, g.b.id)
   const showSlot = show && <ShowItSlot id={g.b.id} fails={g.state === 'fails'} show={show} />
   const checked = g.items.filter((e) => e.kind === 'codex' || (home.get(e.id) !== g.b.id && !watchable(e)))
-  // "Checked against the code" only where it is news: never beside a test that ran, nor where the chip says it.
   const kinds = [...new Set(checked.map((e) => e.kind))].filter((k) => k !== 'codex' || saysCodeCheck(g.state, g.items))
-  // A title that already says the outcome (a test standing in for a behaviour, a state by what it shows) does not say
-  // it twice.
-  const after = g.b.after && !behaviourTitle(g.b).toLowerCase().includes(plainText(g.b.after).toLowerCase()) ? g.b.after : null
-  // A code check by its result alone: its title is the walkthrough part it read. Out of date, it is the
-  // line above instead. Other kinds by name.
   const result = (e: RecEvidence) => (e.result === 'fails' ? ' (fails)' : e.result === 'unsure' ? ' (not confirmed)' : '')
   const checkWords = (k: EvidenceKind) => {
     const of = checked.filter((e) => e.kind === k && (k !== 'codex' || e.fresh))
@@ -513,115 +524,258 @@ function Behaviour({ task, g, home, facetProof, onProve, run, busy, slot, onStep
     return `${KIND_LABEL[k]}: ${of.map((e) => `‘${plainText(e.title)}’${!e.fresh ? ' (out of date)' : result(e)}`).join(', ')}`
   }
   const checkedLine = kinds.map(checkWords).filter(Boolean).join(' · ')
-  const recheck = onCheck && plan.stays.some((e) => e.kind === 'codex')
-  // Found only in the code: the row shows that code (and a screenshot of its screen), never only says so.
+  const recheck = setup.onCheck && plan.stays.some((e) => e.kind === 'codex')
   const codeOnly = proofKind(g.state, g.items) === 'code'
-  // A screen's part, folded: one line, where it is and its words, its state; a click opens the rest in place.
   const words = nested ? partWords(g.b) : null
+  const actions = showing ? showSlot : prove ?? showSlot
+  const lines = (
+    <>
+      {plan.line && (
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[12px] font-normal text-needs" data-testid="prove-stays">
+          <span>{plan.line}</span>
+          {recheck && (setup.checking
+            ? <span role="status" className="inline-flex items-center gap-1 text-muted" data-testid="checking"><Loader2 className="size-3 animate-spin" aria-hidden />Checking again…</span>
+            : <button type="button" onClick={() => void setup.onCheck!()} data-testid="check-again"
+                className="cursor-pointer font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:underline">Check again</button>)}
+        </div>
+      )}
+      {checkedLine && <div className="mt-1 text-[12px] font-normal text-muted" data-testid="also-checked">{checkedLine}</div>}
+      {said && <div className="mt-1 text-left text-[12px] font-normal text-muted" data-testid="prove-said">{said}</div>}
+    </>
+  )
+  const proofList = (own.length + also.length + facetProof.length > 0 || codeOnly) && (
+    <div className={cn('divide-y divide-border', nested ? 'mr-4 mb-2 ml-[30px] rounded-md border border-border' : 'rounded-md border border-border bg-surface')} data-testid="row-proof-list">
+      {codeOnly && <CodeProof task={task} b={g.b} record={record} onOpen={p.openCode} onZoom={(src, items) => p.zoom({ ...(items.find((m) => m.src === src) ?? { src }), items })} />}
+      {own.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={p.zoom} soon={selfTested} line />)}
+      {also.length > 0 && <AlsoShownBy task={task} items={also} onZoom={p.zoom} />}
+      {facetProof.map((f) => (
+        <div key={f.facet.id} data-testid="evidence-facet-proof" data-entity={f.facet.id}>
+          <div className="px-4 pt-2.5 text-[12px] text-muted"><BehaviourTitle b={f.facet} plain /></div>
+          {f.items.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={p.zoom} line />)}
+        </div>
+      ))}
+    </div>
+  )
+  // The chip only where it says more than the row's own (Proven, Out of date, Fails, Not proven): how it is known
+  // when it holds, that it is the person's to try, or that Flow had no way to test it.
+  const yours = !run && (slot?.kind === 'needs-you' || slot?.kind === 'try-it')
+  const known = proofKind(g.state, g.items)
+  const honest = yours || known === 'code' || known === 'shown' || known === 'tested' || (known === 'unproven' && Boolean(setup.untested))
+  if (!nested)
+    return (
+      <div className="flex flex-col gap-2" data-testid="row-proof" data-entity-proof={g.b.id} data-state={g.state}>
+        {mine.steps.length > 0 && setup.steps && (
+          <YourStepPanel task={task} steps={mine.steps} groups={mine.groups} at={setup.steps.at} onMarked={setup.steps.onMarked}
+            onWalk={setup.steps.onWalk} onRerun={setup.steps.onRerun} />
+        )}
+        {/* How it is known, in the words the Evidence tab's row used ("Found in the code", "Shown working", "Needs
+            you"): the row's own chip says only proven or not, and a row read only in the code is never "Proven" here. */}
+        <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1" data-testid="row-proof-head">
+          <div className="min-w-0 flex-1 text-[13px]">
+            <span className="text-[11px] font-medium text-muted">What proves it</span>
+            {lines}
+          </div>
+          <div className="flex flex-none flex-wrap items-center gap-2" data-testid="evidence-status">
+            {actions}
+            {honest && <StateMark state={g.state} items={g.items} untested={setup.untested} soon={selfTested} yours={yours} />}
+          </div>
+        </div>
+        {proofList}
+        {g.parts.length > 0 && (
+          <div className="rounded-md border border-border pb-1" data-testid="evidence-parts">
+            {screenParts(g.parts).map((k) => (
+              <div key={k.kind} data-testid="evidence-parts-group" data-kind={k.kind}>
+                <div className="px-4 pt-2.5 pb-0.5 text-[12px] font-medium text-muted" data-testid="evidence-parts-label">{k.label}</div>
+                {k.parts.map((x) => <ProofRow key={x.b.id} g={x} mode="part" />)}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    )
+  // A screen's part, folded: one line, where it is and its words, its state; a click opens the rest in place.
   const title = words?.words
     ? <><span className="text-muted">{words.where}</span> <span>“{words.words}”</span></>
     : <BehaviourTitle b={g.b} plain />
-  const toggle = nested ? () => setOpened((o) => !o) : undefined
   return (
-    <div className={cn(nested
-      ? 'transition-shadow duration-150 data-[focused=true]:ring-2 data-[focused=true]:ring-ring/60'
-      : 'rounded-[10px] border border-border bg-surface transition-shadow duration-150 data-[focused=true]:ring-2 data-[focused=true]:ring-ring/60', r.collapsed && 'cursor-pointer')}
-      data-entity={g.b.id} data-testid="evidence-behaviour" data-state={g.state} data-part={nested ? g.b.kind ?? '' : undefined}
-      data-open={nested ? String(opened) : undefined} {...r.props}>
-      {/* The title, then what it offers, its state and Mark read beside it, and under the title what proves it. In a
-          narrow column (the browser pane open beside the card) the title takes the whole width and the rest is one
-          line under it, lined up with it, then what proves it, the whole width too. */}
-      <div className={cn('grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 narrow:grid-cols-1 narrow:gap-y-1', nested ? 'py-1.5 pr-4 pl-3' : 'px-4', !nested && (r.collapsed ? 'py-2' : 'py-3'))} data-testid="evidence-head">
-        <div className={cn('col-start-1 row-start-1 min-w-0', nested ? 'text-[12.5px]' : 'text-[13px] font-medium')}>
-          {/* The state chip says "Not proven"; the title does not say it again. */}
-          {nested
-            ? <button type="button" onClick={toggle} aria-expanded={opened} data-testid="evidence-part-toggle"
-                className="flex min-h-6 w-full min-w-0 cursor-pointer items-start gap-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
-                <ChevronRight className={cn('mt-1 size-3 flex-none text-muted transition-transform duration-150', opened && 'rotate-90')} aria-hidden />
-                <span data-testid="evidence-title" className="min-w-0">{title}</span>
-              </button>
-            : <span data-testid="evidence-title" className={cn(r.collapsed && 'line-clamp-1 font-normal text-muted')}>{title}</span>}
-          {r.changes && <div className="font-normal">{r.changes}</div>}
+    <div className="transition-shadow duration-150 data-[focused=true]:ring-2 data-[focused=true]:ring-ring/60"
+      data-entity={g.b.id} data-testid="evidence-behaviour" data-state={g.state} data-part={g.b.kind ?? ''} data-open={String(opened)}>
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 py-1.5 pr-4 pl-3 narrow:grid-cols-1 narrow:gap-y-1" data-testid="evidence-head">
+        <div className="col-start-1 row-start-1 min-w-0 text-[12.5px]">
+          <button type="button" onClick={() => setOpened((o) => !o)} aria-expanded={opened} data-testid="evidence-part-toggle"
+            className="flex min-h-6 w-full min-w-0 cursor-pointer items-start gap-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+            <ChevronRight className={cn('mt-1 size-3 flex-none text-muted transition-transform duration-150', opened && 'rotate-90')} aria-hidden />
+            <span data-testid="evidence-title" className="min-w-0">{title}</span>
+          </button>
         </div>
-        <div className={cn('col-start-2 row-span-2 row-start-1 flex max-w-full min-w-0 flex-wrap items-start gap-2 empty:hidden narrow:col-start-1 narrow:items-center narrow:[&>span]:mt-0 narrow:row-span-1 narrow:row-start-2', nested && 'narrow:pl-[18px]')} data-testid="evidence-status">
+        <div className="col-start-2 row-span-2 row-start-1 flex max-w-full min-w-0 flex-wrap items-start gap-2 empty:hidden narrow:col-start-1 narrow:row-span-1 narrow:row-start-2 narrow:items-center narrow:pl-[18px]" data-testid="evidence-status">
           {/* Folded, a part says only what goes on with it (Testing…, Up next, Flow is capturing this); opened, what it offers. */}
-          {!r.collapsed && (folded ? (showing ? showSlot : null) : (showing ? showSlot : prove ?? showSlot))}
-          <StateMark state={g.state} items={g.items} untested={untested} soon={selfTested} yours={!run && (slot?.kind === 'needs-you' || slot?.kind === 'try-it')} />
-          {r.mark && <span className="-mt-0.5 flex-none">{r.mark}</span>}
+          {folded ? (showing ? showSlot : null) : actions}
+          <StateMark state={g.state} items={g.items} untested={setup.untested} soon={selfTested} yours={!run && (slot?.kind === 'needs-you' || slot?.kind === 'try-it')} />
         </div>
-        {!folded && <div className={cn('col-start-1 min-w-0', nested ? 'pl-[18px] text-[12.5px]' : 'text-[13px]')} data-testid="evidence-detail">
-          {plan.line && (
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[12px] font-normal text-needs" data-testid="prove-stays">
-              <span>{plan.line}</span>
-              {recheck && (checking
-                ? <span role="status" className="inline-flex items-center gap-1 text-muted" data-testid="checking"><Loader2 className="size-3 animate-spin" aria-hidden />Checking again…</span>
-                : <button type="button" onClick={() => void onCheck!()} data-testid="check-again"
-                    className="cursor-pointer font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:underline">Check again</button>)}
-            </div>
-          )}
-          {checkedLine && <div className="mt-1 text-[12px] font-normal text-muted" data-testid="also-checked">{checkedLine}</div>}
-          {said && <div className="mt-1 text-left text-[12px] font-normal text-muted" data-testid="prove-said">{said}</div>}
-          {(g.b.before || after) && !words?.words && (
-            <div className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 text-[12px] font-normal">
-              {g.b.before && <><span className="text-muted">Before</span><span className="text-muted"><RowText text={g.b.before} /></span></>}
-              {after && <><span className="text-muted">{g.b.before ? 'Now' : 'After'}</span><span><RowText text={after} /></span></>}
-            </div>
-          )}
-          <Facets facets={g.facets} />
-        </div>}
+        {!folded && <div className="col-start-1 min-w-0 pl-[18px] text-[12.5px]" data-testid="evidence-detail">{lines}</div>}
       </div>
-      {!folded && (own.length + also.length + facetProof.length > 0 || codeOnly) && (
-        <div className={cn('divide-y divide-border', nested ? 'mr-4 mb-2 ml-[30px] rounded-md border border-border' : 'border-t border-border')}>
-          {codeOnly && <CodeProof task={task} b={g.b} record={record} onOpen={onCode} onZoom={(src, items) => onZoom({ ...(items.find((m) => m.src === src) ?? { src }), items })} />}
-          {own.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={onZoom} soon={selfTested} />)}
-          {also.length > 0 && <AlsoShownBy task={task} items={also} onZoom={onZoom} />}
-          {facetProof.map((f) => (
-            <div key={f.facet.id} data-testid="evidence-facet-proof" data-entity={f.facet.id}>
-              <div className="px-4 pt-2.5 text-[12px] text-muted"><BehaviourTitle b={f.facet} plain /></div>
-              {f.items.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={onZoom} />)}
-            </div>
-          ))}
-        </div>
-      )}
-      {/* A screen's words, states and waits: inside its row, a line each, by kind (2026-12-15). */}
-      {!r.collapsed && g.parts.length > 0 && (
-        <div className="border-t border-border pb-1" data-testid="evidence-parts">
-          {screenParts(g.parts).map((k) => (
-            <div key={k.kind} data-testid="evidence-parts-group" data-kind={k.kind}>
-              <div className="px-4 pt-2.5 pb-0.5 text-[12px] font-medium text-muted" data-testid="evidence-parts-label">{k.label}</div>
-              {k.parts.map((p) => renderPart(p))}
-            </div>
-          ))}
-        </div>
-      )}
+      {!folded && proofList}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------------------------------------ the closing folds
+
+/** A fold at the end of the Behaviour tab: a quiet line with its count that opens in place. */
+function Fold({ title, note, open, onToggle, testid, children }: { title: ReactNode; note?: ReactNode; open: boolean; onToggle: () => void; testid: string; children: ReactNode }) {
+  return (
+    <section className="border-t border-border" data-testid={testid} data-open={open ? '' : undefined}>
+      <button type="button" aria-expanded={open} onClick={onToggle} data-testid={`${testid}-toggle`}
+        className="flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-md py-1.5 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&:hover_.verb]:text-text">
+        <ChevronRight className={cn('size-3 flex-none text-muted transition-transform duration-150', open && 'rotate-90')} aria-hidden />
+        <span className="min-w-0 flex-1 truncate">{title}{note && <span className="text-[12px] text-muted"> · {note}</span>}</span>
+        <span className="verb flex-none text-[12px] text-muted transition-colors duration-150">{open ? 'Hide' : 'Show'}</span>
+      </button>
+      {open && <div className="flex flex-col gap-3 pb-4 pt-1">{children}</div>}
+    </section>
+  )
+}
+
+/**
+ * "All N tests Flow ran" (design.md section 18): every test by itself, as the By test view was: the pass in a line
+ * ("Tested 8: 7 passed, 1 couldn't"), Up next, the failed ones to run again, each test opening to its full run, and
+ * the cases the person added that haven't run. No marks: it is another view of proof read on the rows. Open when a
+ * test fails, from the header's run line, and at a link to a test (`test:T3`).
+ */
+export function TestsFold() {
+  const p = useProof()
+  const root = useRef<HTMLDivElement>(null)
+  const at = p?.testsFold.open ? p.testsFold.at : null
+  // Opened at one test: that test, in view and marked for a moment.
+  useEffect(() => {
+    if (!at || !p) return
+    let tries = 30
+    const go = () => {
+      const el = root.current?.querySelector<HTMLElement>(`[data-testid="test-row"][data-id="${CSS.escape(at)}"]`)
+      if (!el) return void (tries-- > 0 && requestAnimationFrame(go))
+      takeFocus(p.task)
+      el.scrollIntoView({ block: 'center' })
+      el.dataset.focused = 'true'
+      setTimeout(() => delete el.dataset.focused, 1600)
+    }
+    requestAnimationFrame(go)
+  }, [at, p])
+  if (!p?.setup.tests) return null
+  const { tests } = p.setup
+  const n = p.rowsByTest.length
+  if (!n && !tests.test?.added?.scenarios.length && !tests.onRun) return null
+  return (
+    <div ref={root}>
+      <Fold title={n ? `All ${n} ${n === 1 ? 'test' : 'tests'} Flow ran` : 'The tests Flow runs'} note={p.testsFold.open ? undefined : testsLine(p.testView)}
+        open={p.testsFold.open} onToggle={() => p.testsFold.set(!p.testsFold.open)} testid="tests-fold">
+        <Tests key={at ?? ''} task={p.task} {...tests} retest={p.setup.retest ?? null} onAsk={p.askTest} asking={p.asking} onZoom={p.zoom} label={p.label} open={at} adding={false} />
+      </Fold>
     </div>
   )
 }
 
 /**
- * What a behaviour changes underneath (routes, tables, migrations): one sentence, its rows folded under it (QA fresh
- * P7). Where it shows (its screens, states, waits) is Behaviour's to say: here it read the same on every row and said
- * nothing about the proof (2026-12-14).
+ * "Not tied to a behaviour" (design.md section 18): the tests of the change the word match could not attach to a row,
+ * failures first and open, the proof of facets that belong to no behaviour, notes on the whole change, the cases the
+ * person added that prove no behaviour, and the steps whose test shows none. Never forced onto a row: a wrong match
+ * would mark it Proven. Each item is read on its own (`u:<id>`) and has its own Ask; the fold is open while any of
+ * them fails or is not read yet.
  */
-function Facets({ facets }: { facets: RecBehaviour[] }) {
-  const under = facets.filter(isUnderneath)
-  const line = underneathLine(under)
-  return line ? <FacetFold label={line} facets={under} testid="evidence-underneath" /> : null
-}
-
-function FacetFold({ label, facets, testid }: { label: string; facets: RecBehaviour[]; testid: string }) {
-  const [open, setOpen] = useState(false)
+export function UntiedFold({ reads }: { reads: ReadItem[] }) {
+  const p = useProof()
+  const { marks, seen, meaning } = useReadMarks(p?.task ?? '')
+  const items = p ? [...p.alsoTested, ...p.untied] : []
+  const unread = reads.some((i) => marks && readState(marks, i, seen, meaning) !== 'read')
+  const failing = items.some((e) => e.result === 'fails' && e.fresh) || p?.orphans.some((f) => f.items.some((e) => e.result === 'fails' && e.fresh))
+  const [open, setOpen] = useState<boolean | null>(null)
+  if (!p) return null
+  const steps = p.looseSteps
+  const unrun = (p.testView?.added?.scenarios ?? []).filter((c) => c.status === 'kept' && !(c.proves ?? []).length && !p.rowsByTest.some((r) => r.id === c.id && r.result !== 'not-run'))
+  const n = items.length + p.orphans.length + steps.steps.length + unrun.length
+  if (!n) return null
+  const shown = open ?? Boolean(failing || unread || steps.steps.length)
+  const readOf = (key: string) => reads.find((r) => r.key === key) ?? null
   return (
-    <div className="mt-1 text-[12px] font-normal" data-testid={testid}>
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} data-testid={`${testid}-toggle`}
-        className="cursor-pointer text-muted underline-offset-2 outline-none hover:text-text hover:underline focus-visible:underline">
-        {label}
-      </button>
-      {open && (
-        <ul className="m-0 mt-1 flex list-none flex-col gap-0.5 p-0">
-          {facets.map((f) => <li key={f.id} className="text-muted" data-testid="evidence-facet" data-entity={f.id}><BehaviourTitle b={f} plain /></li>)}
+    <Fold title="Not tied to a behaviour" note={`${n}`} open={shown} onToggle={() => setOpen(!shown)} testid="evidence-untied">
+      {steps.steps.length > 0 && p.steps && (
+        <YourStepPanel task={p.task} steps={steps.steps} groups={steps.groups} at={p.steps.at} onMarked={p.steps.onMarked} onWalk={p.steps.onWalk} onRerun={p.steps.onRerun} />
+      )}
+      {items.length > 0 && (
+        <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid={p.alsoTested.length ? 'evidence-also-tested' : 'evidence-loose'}>
+          {items.map((e) => <UntiedItem key={e.id} read={readOf(`u:${e.id}`)}><ProofItem task={p.task} e={e} onZoom={p.zoom} line /></UntiedItem>)}
+        </div>
+      )}
+      {p.orphans.map((f) => (
+        <UntiedItem key={f.facet.id} read={readOf(`u:${f.facet.id}`)} framed>
+          <div data-testid="evidence-facet-group" data-entity={f.facet.id}>
+            <div className="px-4 pt-2.5 text-[12px] text-muted"><BehaviourTitle b={f.facet} plain /></div>
+            <div className="divide-y divide-border">
+              {f.items.map((e) => <ProofItem key={e.id} task={p.task} e={e} onZoom={p.zoom} line />)}
+            </div>
+          </div>
+        </UntiedItem>
+      ))}
+      {unrun.length > 0 && (
+        <ul className="m-0 flex list-none flex-col gap-1 rounded-[10px] border border-dashed border-border px-4 py-2.5 p-0 text-[13px]" data-testid="untied-cases">
+          {unrun.map((c) => <li key={c.id} className="text-muted" data-testid="untied-case" data-id={c.id}>{c.name} <span className="text-[12px] text-faint">· added by you, not run yet</span></li>)}
         </ul>
       )}
+    </Fold>
+  )
+}
+
+/** One item tied to no behaviour, with its own Mark read; read, it folds to its line, as a row does. */
+function UntiedItem({ read, framed, children }: { read: ReadItem | null; framed?: boolean; children: ReactNode }) {
+  const p = useProof()!
+  const r = useReadRow(p.task, read)
+  return (
+    <div className={cn('relative transition-shadow duration-150 data-[focused=true]:ring-2 data-[focused=true]:ring-ring/60', framed && 'rounded-[10px] border border-border bg-surface', r.collapsed && 'cursor-pointer opacity-70 [&_[data-testid=evidence-item-body]]:hidden')}
+      data-testid="untied-item" {...r.props}>
+      {children}
+      {r.changes && <div className="px-4 pb-2">{r.changes}</div>}
+      {r.mark && <div className="flex justify-end px-4 pb-2" data-testid="untied-mark">{r.mark}</div>}
+    </div>
+  )
+}
+
+/** "Everything the tests captured", the last fold (behaviour/Captured.tsx). */
+export function CapturedFold() {
+  const p = useProof()
+  if (!p) return null
+  return <Captured task={p.task} kind={p.kind} s={p.setup.change.s} session={p.setup.session === 'plan' ? 'plan' : 'discuss'} />
+}
+
+/**
+ * "+ a behaviour to check", at the end of the list (design.md section 18): the person says in their words what they
+ * expect it to do, and Flow drafts it as a test of a behaviour (draft-scenario), ready to run in one click or to correct
+ * in a line. Kept, it proves the behaviour it is about, on that row; a case that proves no behaviour lands in "Not tied
+ * to a behaviour".
+ */
+export function AddBehaviour() {
+  const p = useProof()
+  const [open, setOpen] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (!p?.setup.tests) return null
+  const { tests } = p.setup
+  const waiting = drafts(tests.test).filter((d) => !d.of)
+  const running = Boolean(tests.test?.running)
+  return (
+    <div className="mt-2 flex flex-col gap-2" data-testid="add-behaviour">
+      {open ? (
+        <AddCase task={p.task} onDrafted={() => (setOpen(false), tests.onRefresh())} onError={setError}
+          placeholder="Say what else it should do, e.g. “a name with an emoji is accepted”" label="Describe a behaviour to check" />
+      ) : (
+        <button type="button" onClick={() => setOpen(true)} data-testid="add-behaviour-open"
+          className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-md py-1 text-[12px] text-muted outline-none transition-colors duration-150 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+          <Plus className="size-3" aria-hidden />a behaviour to check
+        </button>
+      )}
+      {waiting.map((d) => (
+        <DraftCard key={d.id} task={p.task} d={d} label={p.label} canRun={Boolean(tests.onRun) && !running} onError={setError} onRefresh={tests.onRefresh}
+          onRun={async (id) => void (await tests.onRun?.([id]))} />
+      ))}
+      {error && <p className="m-0 text-[12px] text-failed" role="alert" data-testid="tests-error">{error}</p>}
     </div>
   )
 }
@@ -705,10 +859,11 @@ export { MediaViewer as Zoom, VideoTile, posterOf, type Zoomed } from '../Media'
 
 /** `soon`: Flow tests its behaviour again by itself, so out of date is quiet here, not amber (design.md section 30).
  * `printed`: one of the project's own checks, opened from their line: what it printed is the point, shown as is.
- * Shown in a Behaviour row (behaviour/Layers.tsx), it says its result even when it holds (`result`), with what it
- * checked under what it saw (`below`); there the row's own Ask is the one, so it has none (no AskCtx), and it is no
- * ask row either: a highlight in it opens the thread of the behaviour it sits in (InlineAsk), as any passage would. */
-export function ProofItem({ task, e, onZoom, soon = false, printed, result = false, below }: { task: string; e: RecEvidence; onZoom: (z: Zoomed) => void; soon?: boolean; printed?: boolean; result?: boolean; below?: ReactNode }) {
+ * `result`: it says its result even when it holds, with what it checked under what it saw (`below`).
+ * `line`: one line until opened (design.md section 18), its name and when, and its result where that is news; a
+ * failing or needs-you one opens by itself. Opened, a test shows its full run: its steps and timings, its checks, its requests to mocks, its video
+ * and screenshots (Tests.tsx RunDetail). Each piece has its own Ask, where the card's proof does (ProofProvider). */
+export function ProofItem({ task, e, onZoom, soon = false, printed, result = false, below, line = false }: { task: string; e: RecEvidence; onZoom: (z: Zoomed) => void; soon?: boolean; printed?: boolean; result?: boolean; below?: ReactNode; line?: boolean }) {
   const images = e.media.filter((m) => m.kind === 'image')
   const video = e.media.find((m) => m.kind === 'video')
   // ←/→ in the viewer go through this piece of proof's own media: its recording, then its screenshots.
@@ -717,17 +872,30 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
   const link = e.url ?? e.media.find((m) => m.kind === 'link')?.path ?? null
   const ask = useContext(AskCtx)?.(e) ?? null
   const retest = useContext(RetestCtx)
+  const runs = useContext(RunCtx)
+  const run = line && e.kind === 'scenario' && e.scenario ? runs?.rows.get(e.scenario) ?? null : null
   const failed = !printed && e.kind === 'scenario' && e.result === 'fails' && e.fresh
+  // Only failing or needs-you proof is open by itself (design.md section 18).
+  const needs = failed || (e.fresh && e.result !== 'holds') || run?.result === 'needs-you' || run?.result === 'fail'
+  const [opened, setOpened] = useState(needs)
+  const shown = !line || opened
+  const media = (video || images.length > 0) && !run
   return (
     <div className="group/ask flex min-w-0 gap-2.5 px-4 py-2.5 outline-none transition-colors duration-150 focus-visible:bg-hover data-[focused=true]:bg-hover" data-testid="evidence-item" data-kind={e.kind} data-fresh={e.fresh}
-      tabIndex={0} data-ask-row={ask ? e.id : undefined} data-entity={e.id}>
+      data-open={line ? String(opened) : undefined} tabIndex={0} data-ask-row={ask ? e.id : undefined} data-entity={e.id}>
       <span className={cn('mt-0.5 flex size-4 flex-none items-center justify-center text-muted [&_svg]:size-3.5', e.result === 'fails' && 'text-failed')} title={KIND_LABEL[e.kind]} aria-label={KIND_LABEL[e.kind]}>{KIND_ICON[e.kind]}</span>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[13px]">
-          <span className="min-w-0">{e.kind === 'observation' ? 'You saw' : <RowText text={e.title} />}</span>
+          {line ? (
+            <button type="button" onClick={() => setOpened((o) => !o)} aria-expanded={opened} data-testid="evidence-item-toggle"
+              className="inline-flex min-w-0 cursor-pointer items-baseline gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+              <ChevronRight className={cn('size-3 flex-none self-center text-muted transition-transform duration-150', opened && 'rotate-90')} aria-hidden />
+              <span className="min-w-0">{e.kind === 'observation' ? 'You saw' : <RowText text={e.title} />}</span>
+            </button>
+          ) : <span className="min-w-0">{e.kind === 'observation' ? 'You saw' : <RowText text={e.title} />}</span>}
           <RanAgainst apps={e.apps} />
           {/* What it is, and its result only when that is news: the behaviour's chip already says it is proven, and
-              "You saw" already says who. */}
+              "You saw" already says who. Never the engine's "holds": a line that holds says nothing more. */}
           {(e.kind !== 'observation' || result || (e.fresh && e.result !== 'holds')) && (
             <span className="text-[12px] text-muted" data-testid="evidence-meta">
               {e.kind !== 'observation' && KIND_LABEL[e.kind]}
@@ -735,19 +903,25 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
             </span>
           )}
         </div>
-        {failed ? <Failed e={e} /> : <Seen e={e} printed={printed} />}
-        {below}
-        {(video || images.length > 0) && (
-          <div className="mt-2 flex flex-wrap gap-2">
-            {video && <VideoTile src={fileUrl(task, video.path)} onOpen={() => open(fileUrl(task, video.path))} />}
-            {images.slice(0, 4).map((m) => (
-              <Shot key={m.path} src={fileUrl(task, m.path)} onOpen={() => open(fileUrl(task, m.path))} />
-            ))}
-            {images.length > 4 && <span className="self-center text-[12px] text-muted">+{images.length - 4}</span>}
+        {shown && (
+          <div data-testid="evidence-item-body">
+            {failed ? <Failed e={e} /> : <Seen e={e} printed={printed} />}
+            {below}
+            {media && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {video && <VideoTile src={fileUrl(task, video.path)} onOpen={() => open(fileUrl(task, video.path))} />}
+                {images.slice(0, 4).map((m) => (
+                  <Shot key={m.path} src={fileUrl(task, m.path)} onOpen={() => open(fileUrl(task, m.path))} />
+                ))}
+                {images.length > 4 && <span className="self-center text-[12px] text-muted">+{images.length - 4}</span>}
+              </div>
+            )}
+            {/* An API or command-line test has no screen to picture: what Flow sent and what came back stands in. */}
+            {e.exchanges && e.exchanges.length > 0 && <Exchanges items={e.exchanges} max={2} className="mt-2" />}
+            {/* The test's full run: its steps and timings, checks, requests to mocks, video and screenshots. */}
+            {run && runs && <RunDetail task={task} r={run} test={runs.test} label={runs.label} onZoom={onZoom} onRefresh={runs.onRefresh} />}
           </div>
         )}
-        {/* An API or command-line test has no screen to picture: what Flow sent and what came back stands in. */}
-        {e.exchanges && e.exchanges.length > 0 && <Exchanges items={e.exchanges} max={2} className="mt-2" />}
       </div>
       <div className="flex flex-none flex-col items-end gap-1 text-[12px]">
         <div className="flex items-center gap-1">

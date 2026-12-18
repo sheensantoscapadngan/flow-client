@@ -10,7 +10,7 @@ import { Inline } from './Md'
 import { Criteria, Part, Question } from './Parts'
 
 // What a test showed, in the words a behaviour's status uses everywhere else (QA fresh P6: "Passed" here, "Proven" on
-// Evidence).
+// the old Evidence tab).
 const RESULT: Record<string, { label: string; tone: 'ready' | 'failed' | 'needs' | 'neutral' }> = {
   pass: { label: 'Proven', tone: 'ready' },
   fail: { label: 'Fails', tone: 'failed' },

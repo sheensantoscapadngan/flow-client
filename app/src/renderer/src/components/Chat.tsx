@@ -395,7 +395,9 @@ export function Chat({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const refs = useMemo(() => links ?? ownRefs ?? undefined, [linksKey])
   const onLinkRef = useRef(onLink)
-  onLinkRef.current = onLink ?? (published?.open ? (panel, id) => published.open?.(panel as RecordView, id) : undefined)
+  // A test opens Behaviour's All N tests Flow ran at it (chatrefs.ts `tests`).
+  onLinkRef.current = onLink ?? (published?.open ? (panel, id) => (panel === 'tests' ? published.open?.('behaviour', `test:${id.replace(/^test:/, '')}`)
+    : published.open?.(panel as RecordView, id)) : undefined)
   const link = useCallback<LinkHandler>((panel, id) => onLinkRef.current?.(panel, id), [])
   const busy = snap.running || chatBusy(turns)
   // A turn's files and logs are read from the card's folder; a repository chat has no card.

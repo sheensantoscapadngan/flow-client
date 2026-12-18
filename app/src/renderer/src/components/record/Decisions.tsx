@@ -67,7 +67,7 @@ export interface DecisionsProps {
   onChoose?: (d: RecDecision, option: string) => unknown
   /** Opens the conversation a decision came from. */
   onConversation?: (from: From) => void
-  /** Opens the Evidence view at a behaviour. */
+  /** Opens Behaviour at a behaviour's row. */
   onBehaviour?: (id: string) => void
   /** Finds a decision from another card on the Record page. */
   onRecord?: (d: RecDecision) => void

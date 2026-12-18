@@ -18,6 +18,7 @@ import { ThreadStateBadge, Turns } from './Conversation'
 import type { Draft, TaskStatus } from '../../../shared/types'
 import { fileUrl, flow } from '../api'
 import { Behaviour } from './behaviour/Behaviour'
+import type { ProofSetup } from './record/Evidence'
 import { Markdown } from './Markdown'
 import { FileChip } from './panels'
 import { Badge } from '../ui/badge'
@@ -39,10 +40,10 @@ import type { Toast } from '../starting'
 /** The Overview: the change read as behaviour (design.md sections 17 and 18), and before Flow's reading is ready, the PR
  * in the author's words with how far Flow has got. Asking about a part, or commenting on it, goes to the discussion.
  * The findings to decide are the Decisions tab's (QA 2026-12-13: one job per tab). */
-export function OverviewPanel({ s }: { s: TaskStatus; v?: ReviewView }) {
+export function OverviewPanel({ s, proof = null }: { s: TaskStatus; v?: ReviewView; proof?: ProofSetup | null }) {
   return (
     <div data-testid="read">
-      <Behaviour task={s.task!.name} kind="review" s={s} session="discuss" />
+      <Behaviour task={s.task!.name} kind="review" s={s} session="discuss" proof={proof} />
     </div>
   )
 }

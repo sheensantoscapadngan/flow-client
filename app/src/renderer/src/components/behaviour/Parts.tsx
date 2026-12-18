@@ -199,7 +199,7 @@ const RESULT_TONE: Record<string, Tone> = { pass: 'ready', fail: 'failed', 'need
 const RESULT_LABEL: Record<string, string> = { pass: 'Passed', fail: 'Failed', 'needs-you': 'Needs you', untestable: 'Not testable' }
 
 /** The test pass: one row per scenario with its result; what was done and seen, with the screenshots and video, opens
- * under it (the record's chips at the row's end lead to Evidence, where the proof lives). The first three show. */
+ * under it (the record's proof, where there is one, is the row's own instead). The first three show. */
 export function Proof({ tests }: { tests: ProofScenario[] }) {
   const { shown, more } = useMore(tests)
   return (

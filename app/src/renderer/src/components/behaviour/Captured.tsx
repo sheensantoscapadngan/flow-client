@@ -1,8 +1,8 @@
-// "Everything the tests captured", the one fold at the end of the Evidence tab (design.md section 19), closed until
+// "Everything the tests captured", the last fold at the end of the Behaviour tab (design.md section 18), closed until
 // asked for: what the test pass captured across the change, whichever behaviour it belongs to, behind a small switch -
 // Screens · Videos · Timings · States · Words (and what it sends), only the kinds with something in them, each with its
-// count. Each behaviour's own share of these opens from its row on Behaviour; here they are all, as reference. The
-// code checks are the list's first line, and Details by area is How it's built's (DetailsByArea.tsx).
+// count. Each behaviour's own share of these opens from its row; here they are all, as reference. The
+// code checks are the tab's header line, and Details by area is How it's built's (DetailsByArea.tsx).
 import { ChevronRight } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { behaviourModel, type Walkthrough } from '../../../../shared/behaviour'

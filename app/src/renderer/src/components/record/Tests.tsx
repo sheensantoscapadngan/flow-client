@@ -1,9 +1,11 @@
-// Evidence, By test (design.md section 19): every end-to-end scenario of the card in one line - its name, what
-// happened (Passed, Failed or Couldn't be tested, with why), when it ran - opening to its steps, its checks each with
-// a result, its video and screenshots, the requests it made to mocks, its timings, and what it proves. At the top, a
-// case to try in plain words: Claude drafts it into steps and checks (POST …/scenarios/draft), and the person runs it
-// in one click or corrects it in a line; kept, it runs with every later pass, marked "Added by you". Test again on one,
-// on the failed ones, or on every one (Test everything again, in Evidence's header): asked while the card is busy, it
+// "All N tests Flow ran", a fold at the end of the Behaviour tab (design.md section 18; the Evidence tab's By test
+// view, until that tab joined Behaviour on 2026-12-18): every end-to-end scenario of the card in one line - its name,
+// what happened (Passed, Failed or Couldn't be tested, with why), when it ran - opening to its steps, its checks each
+// with a result, its video and screenshots, the requests it made to mocks, its timings, and what it proves (RunDetail,
+// which a test's line in a behaviour's row opens to as well). A case to try in plain words is "+ a behaviour to check"
+// under the list (AddCase): Claude drafts it into steps and checks (POST …/scenarios/draft), and the person runs it in
+// one click or corrects it in a line; kept, it runs with every later pass, marked "Added by you". Test again on one, on
+// the failed ones, or on every one (Test everything again, in the tab's header): asked while the card is busy, it
 // waits its turn ("Up next", with Cancel). While a pass runs, each row says how far it got, and the browser pane shows
 // it live.
 import { Check, ChevronRight, CircleDashed, CircleSlash, CircleX, Hand, Loader2, Play, Plus, RotateCcw, Sparkles, X } from 'lucide-react'
@@ -80,14 +82,16 @@ async function caseCall(task: string, op: CaseOp): Promise<{ ok: true; item: Add
   return { ok: true, item: r.value.draft ?? r.value.kept ?? r.value.removed ?? null }
 }
 
-export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, working, retest = null, onAsk, asking, onZoom, label, open: openAt }: TestsProps & {
+export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, working, retest = null, onAsk, asking, onZoom, label, open: openAt, adding = true }: TestsProps & {
   onAsk: (row: TestRow, at: Element) => void
   asking: (id: string) => boolean
   onZoom: (z: Zoomed) => void
   /** A behaviour's or decision's words, by id. */
   label: (id: string) => string | null
-  /** The scenario to open (openView('evidence', 'test:T3')). */
+  /** The scenario to open (openView('behaviour', 'test:T3')). */
   open?: string | null
+  /** The box to add a case, and its drafts, at the top; false where "+ a behaviour to check" holds them. */
+  adding?: boolean
 }) {
   const rows = testRows(test)
   // A test Flow couldn't run that is the person's to try says so, not "Couldn't be tested" (shared/step.ts).
@@ -131,8 +135,8 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
           {onSetup && <Button variant="outline" size="sm" onClick={onSetup} data-testid="tests-setup">Set up how it runs</Button>}
         </div>
       )}
-      <AddCase task={task} onDrafted={onRefresh} onError={setError} />
-      {waiting.filter((d) => !d.of).map((d) => (
+      {adding && <AddCase task={task} onDrafted={onRefresh} onError={setError} />}
+      {adding && waiting.filter((d) => !d.of).map((d) => (
         <DraftCard key={d.id} task={task} d={d} label={label} canRun={Boolean(onRun) && !running} onError={setError} onRefresh={onRefresh}
           onRun={(id) => run([id], id)} />
       ))}
@@ -174,8 +178,14 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
 
 const field = 'h-8 w-full min-w-0 rounded-md border border-border bg-bg px-2.5 text-[13px] outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/60'
 
-/** The box at the top: a case in plain words, which Claude drafts into steps and checks. */
-function AddCase({ task, onDrafted, onError }: { task: string; onDrafted: () => void; onError: (e: string | null) => void }) {
+/** A case in plain words, which Claude drafts into steps and checks: "+ a behaviour to check" (Evidence.tsx). */
+export function AddCase({ task, onDrafted, onError, placeholder = 'Describe a case to try, e.g. “a name with an emoji should be accepted”', label = 'Describe a case to try' }: {
+  task: string
+  onDrafted: () => void
+  onError: (e: string | null) => void
+  placeholder?: string
+  label?: string
+}) {
   const [words, setWords] = useState('')
   const [busy, setBusy] = useState(false)
   const submit = async () => {
@@ -190,8 +200,8 @@ function AddCase({ task, onDrafted, onError }: { task: string; onDrafted: () => 
   }
   return (
     <form className="flex min-w-0 items-center gap-2" onSubmit={(e) => (e.preventDefault(), void submit())} data-testid="tests-add">
-      <input value={words} onChange={(e) => setWords(e.target.value)} disabled={busy} aria-label="Describe a case to try" data-testid="tests-add-input"
-        placeholder="Describe a case to try, e.g. “a name with an emoji should be accepted”" className={field} />
+      <input value={words} onChange={(e) => setWords(e.target.value)} disabled={busy} aria-label={label} data-testid="tests-add-input" autoFocus
+        placeholder={placeholder} className={field} />
       <Button type="submit" variant="outline" size="sm" loading={busy} disabled={!words.trim()} data-testid="tests-add-submit">
         {busy ? 'Drafting…' : <><Plus />Add</>}
       </Button>
@@ -223,7 +233,7 @@ function Correct({ task, id, placeholder, onDone, onError }: { task: string; id:
 
 /** Claude's draft of the person's case: its steps and checks, Run it (it is kept, and runs now), Not now, a line to
  * correct it. */
-function DraftCard({ task, d, label, canRun, onRun, onError, onRefresh }: {
+export function DraftCard({ task, d, label, canRun, onRun, onError, onRefresh }: {
   task: string
   d: AddedCase
   label: (id: string) => string | null
@@ -353,6 +363,19 @@ function Section({ title, children, testid }: { title: string; children: ReactNo
   )
 }
 
+/** A test's full run, opened from its line in a behaviour's row (Evidence.tsx ProofItem): what Detail shows here, but
+ * its Ask and Test again, which the line has. */
+export function RunDetail({ task, r, test, label, onZoom, onRefresh }: { task: string; r: TestRow; test: TaskStatus['test']; label: (id: string) => string | null; onZoom: (z: Zoomed) => void; onRefresh: () => void }) {
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <div className="mt-2 overflow-hidden rounded-md border border-border/70 [&_[data-testid=test-detail]]:border-t-0 [&_[data-testid=test-detail]]:pl-4" data-testid="evidence-run">
+      <Detail task={task} r={r} note={null} label={label} onZoom={onZoom} checkDrafts={drafts(test).filter((d) => d.of === r.id)} onError={setError} onRefresh={onRefresh}
+        onAsk={null} asking={false} onRun={null} starting={false} />
+      {error && <p className="m-0 px-4 pb-2 text-[12px] text-failed" role="alert">{error}</p>}
+    </div>
+  )
+}
+
 function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh, onAsk, asking, onRun, starting }: {
   task: string
   r: TestRow
@@ -363,7 +386,8 @@ function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh,
   checkDrafts: AddedCase[]
   onError: (e: string | null) => void
   onRefresh: () => void
-  onAsk: () => void
+  /** Ask about this test; null where its line has the Ask. */
+  onAsk: (() => void) | null
   asking: boolean
   onRun: (() => void) | null
   starting: boolean
@@ -436,7 +460,7 @@ function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh,
       )}
       <div className="flex flex-wrap items-center gap-1.5">
         {onRun && <Button variant="outline" size="sm" loading={starting} onClick={onRun} data-testid="test-run-one"><RotateCcw />{r.result === 'not-run' ? 'Run it' : 'Test again'}</Button>}
-        <AskButton onClick={onAsk} open={asking} />
+        {onAsk && <AskButton onClick={onAsk} open={asking} />}
         <span className="flex-1" />
         {r.added && <Button variant="ghost" size="sm" loading={removing} onClick={() => void remove()} data-testid="test-remove"><X />Remove</Button>}
       </div>
@@ -444,8 +468,8 @@ function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh,
   )
 }
 
-/** One of a test's checks with its own result (and what it saw, when it did not pass): here, and under the test in a
- * Behaviour row (record/InlineEvidence.tsx). */
+/** One of a test's checks with its own result (and what it saw, when it did not pass): here, and in its run opened
+ * from a behaviour's row. */
 export function CheckLine({ c }: { c: TestRow['checks'][number] }) {
   return (
     <li className="flex min-w-0 items-start gap-2" data-testid="test-check" data-result={c.result}>

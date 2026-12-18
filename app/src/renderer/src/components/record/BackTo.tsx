@@ -1,5 +1,4 @@
-// The way back after a row sent the person to another tab of the card (an evidence chip, Open in Evidence, Request
-// and response): one small link at the top of the tab it opened, staying in view as the tab scrolls, that returns to
+// The way back after a row sent the person to another tab of the card (an evidence chip, Request and response): one small link at the top of the tab it opened, staying in view as the tab scrolls, that returns to
 // the same row, as it was, at the same height on the page (store.ts jumpTo).
 import { ArrowLeft } from 'lucide-react'
 import { useJumpBack, type RecordView } from './store'

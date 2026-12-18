@@ -382,8 +382,8 @@ the review itself or a follow-up round, which change what there is to draft.
 slot, Try it, setting up how it runs) only when GitHub lists the PR's author as the repository's owner, a member or a
 collaborator (`author_association`; every PR on a card across repositories counts). Anyone else's PR, or one whose
 author GitHub cannot say, is reviewed by reading the code: its test pass is skipped as `untrusted_author`, the Next
-panel says why in one line ("priya isn't a member of this repository, so Flow hasn't run their code"), and Evidence
-has the one button, Run their code (`flow review --run-code`, the `run-code` action). The person allows it once for
+panel says why in one line ("priya isn't a member of this repository, so Flow hasn't run their code"), and the top
+of Behaviour has the one button, Run their code (`flow review --run-code`, the `run-code` action). The person allows it once for
 that PR: the test pass runs then, and after each later push of the author's by itself. Until then its reviews only
 read (Claude under permission rules, Codex without the config.toml that would trust the PR's own); a trusted PR's keep
 every tool they use. `run_code` in the status says which (lib/flowtrust.py). Build cards are unchanged.
@@ -621,7 +621,7 @@ design language is the common shadcn/Tailwind one.
   test shorthand, "10s", a long time in seconds ("3600.0 s") and a plain-text line that is only "Nothing" or "No
   output", so the writers' one revision pass fixes them; the walkthrough's Codex check reports such a line as wrong.
   A row's label (the record's `where`, or a short "<label>: " lead-in an older record has) shows as a small muted tag
-  before the sentence, in What it does, its facets, the rows around it and Evidence (`shared/rowlabel.ts`).
+  before the sentence, in What it does, its facets, the rows around it and a screen's parts (`shared/rowlabel.ts`).
   **A row's title says what changes** (2026-12-17, the rules' "Titles that say what changes"): rows are read
   collapsed, so a title says who, what changes for them and what they notice ("If you set a long sync interval like
   6 hours, the app now also syncs when an order is due, not hours later"), never only who ("Someone who picks their
@@ -1175,7 +1175,7 @@ build and review card, so the user never opens Chrome to try a change.
   narrower than 816 px), never by the window's, so the same holds in a small window with no pane. In a narrow column a
   Behaviour row's title takes the whole width, two lines before it is cut, and its status chips, Mark read, Ask and
   Raise are one line under it, lined up with the words (Ask and Raise come out of the right gutter into that line); an
-  Evidence row's title, then its offer (Show it working, Test again), state and Mark read on one line under it, then
+  opened row's proof, "What proves it", then its offer (Show it working, Test again) on one line under it, then
   Before and Now the whole width; what sat in two columns (before and after, request and response, a contract's
   diff, the screens of a part, a recorded decision's fields) is one column. Chips that wrap in a wide column line
   up with the title too, never mid-row. A wide column looks as before. Tests: narrow-column.spec.mts (1920 x 1080 with
@@ -1436,8 +1436,8 @@ its own theme. Top to bottom:
    conversation.
 
 Since QA 2026-12-13 these parts are split by job across the tabs ("One job per tab" below): Behaviour keeps 1–3
-and each behaviour's own proof, Evidence takes the proof across the change, and Decisions takes the risks to decide
-and the points worth raising.
+and the proof (each behaviour's own on its row, and since 2026-12-18 the proof across the change in the folds at the
+end of the same tab: there is no Evidence tab), and Decisions takes the risks to decide and the points worth raising.
 - The code chapters (`chapters`, grouped by journey with files) are reference material. They sit folded at the
   end of How it's built as "Details by area" (behaviour/DetailsByArea.tsx; a link to a chapter opens it there), and
   only there do file names appear.
@@ -1618,9 +1618,13 @@ review cards read the same way.
 
 Whatever needs deciding belongs in Decisions (2026-12-13).
 
-- **Behaviour** says what the change does, and asks the person for nothing: what it is, the behaviours (each
-  opening to its own proof), and how it works across the change. No approve strip, no Needs you, no proof by kind,
-  no points to raise. Where things stand and what to do next is the header's Next panel.
+- **Behaviour is where you judge; Decisions is where you choose** (2026-12-18, rewritten on purpose: it said
+  "Behaviour asks the person for nothing", and the proof lived on its own Evidence tab, so each behaviour was read
+  twice). Behaviour says what the change does and whether to believe it: what it is, the behaviours, each opening to
+  everything that proves it, with what the person can do about that proof on the row (Test again, Show it working,
+  Add what you saw, Your step for a test Flow couldn't finish), and the change's proof that belongs to no one row in
+  folds at the end ("The Behaviour tab, with its proof" below). Choices are never here: no approve strip, no points to
+  raise, no risks to accept. Where things stand and what to do next is still the header's Next panel.
 - **Decisions** holds everything that needs a choice, open first, decided below: the comments on the person's own
   pull request (Reviewers said, section 21), open questions, conflicts with other cards (**Settle it** › **Accept
   the change**), then the walkthrough's risks to decide and points worth raising, each worded as the choice
@@ -1685,17 +1689,41 @@ Whatever needs deciding belongs in Decisions (2026-12-13).
   conflict; the conflict banner (section 19) is for decisions that disagree across questions, and this line is the
   same thing said where the person just clicked. A review's Findings tab reads the risks and points it restates the
   same way (`answerOf` in record/Findings.tsx).
-- **Evidence** answers one question: is each behaviour proven, and how? There are no separate "across the change"
-  and "about the whole change" groups. By behaviour is **one list**: first the code checks in one
-  line, "Code checks · lint, format and type check, all passed" (a failure in plain words, opened at first), which opens
-  to each check with what it printed and Ask; then one card per behaviour, read like a Behaviour row (Mark read, the
-  tab's progress and Next unread, section 28); then, only when there is any, proof tied to no behaviour under a quiet
-  "Not tied to one behaviour" divider. The code checks are the test rows no behaviour claims that the pass ran as the
-  repository's own checks (`via: suite` or `command`) and CI's checks (shared/evidence.ts); they show nowhere else. At
-  the end, one fold, closed: **Everything the tests captured** (behaviour/Captured.tsx), with a small switch, Screens ·
-  Videos · Timings · States · Words (and Sent, what it sends), only the kinds with something in them, each counted.
-  Details by area is How it's built's. Each behaviour's own share of the captures also opens from its row. Review cards
-  show the same Evidence. A timing or state from a test that did not pass, or that was staged (data, a trigger or a
+- **The Behaviour tab, with its proof** (2026-12-18; until then the Evidence tab, which answered the same question,
+  "is each behaviour proven, and how?", a second time). One list, top to bottom (behaviour/Layers.tsx `WhatItDoes`,
+  record/Evidence.tsx `ProofProvider`):
+  1. **The header line**, on the heading's line: the tab's progress and Next unread (section 28), **Test everything
+     again** with its line (the code changed since the last full test, or Up next), **Add what you saw**, the one
+     out-of-date line ("The code changed since 1 result; …"), the project's own checks in one line, "Code checks ·
+     lint, format and type check, all passed" (a failure in plain words, opened at first; "lint now fails" when it
+     changed), which opens to each check with what it printed and Ask, and keeps its own read mark (`e:checks`);
+     while a pass nobody clicked a row for runs, its one progress line, which opens "All N tests Flow ran". The code
+     checks are the test rows no behaviour claims that the pass ran as the repository's own checks (`via: suite` or
+     `command`) and CI's checks (shared/evidence.ts); they show nowhere else.
+  2. **The rows, the ones that need the person first**: one that fails, needs the person, is not proven or out of
+     date, or changed since it was read. Past seven of those, the first six show, then "+N more". The proven rows
+     fold behind one line, "5 more, proven" ("All 6 proven" when nothing needs the person). A row that comes to need
+     the person stays among the first while the tab is open, so marking it read never moves it from under the pointer.
+     A closed row looks as it always did: its claim, its status chip, Mark read and Ask. What the person can do about
+     its proof shows only when it is opened (Layer 2 below).
+  3. **The closing folds, in this order**, each closed until asked for, with no read marks of their own except the
+     second's items:
+     - **All N tests Flow ran**: what was Evidence's By test view (record/Tests.tsx): the pass summary ("Tested 8
+       cases: 7 passed, 1 couldn't"), each test in one line opening to its full run, the Up next queue, and the cases
+       the person added that have not run. The header's run line opens it; a failing test opens it by default; a link
+       to a test (`test:T3`, from the chat, a finding or the Next panel) lands here, on that test.
+     - **Not tied to a behaviour**: proof the record ties to no behaviour row, failures first and the fold open when
+       something in it fails, is unread or waits on the person. Nothing is attached to a row by its words: a wrong
+       match would mark a row Proven. Each item has its own Ask and its own read mark (`u:<id>`).
+     - **Everything the tests captured** (behaviour/Captured.tsx), with a small switch, Screens · Videos · Timings ·
+       States · Words (and Sent, what it sends), only the kinds with something in them, each counted. Each
+       behaviour's own share of these also opens from its row.
+  4. **+ a behaviour to check**, last: the person says what they expect in their words and Flow drafts the test
+     (draft-scenario), ready to run in one click or to correct in a line. Kept, it proves the behaviour it is about,
+     on that row; a case that proves no behaviour lands in Not tied to a behaviour.
+
+  Details by area is How it's built's. Review cards show the same tab (their `read` tab), with Run their code and the
+  not-run state at its top. A timing or state from a test that did not pass, or that was staged (data, a trigger or a
   clock set by hand to stand in for a real-world condition), never reads as a step that worked: its row keeps its
   place with a badge (**Failed in testing**, **Waiting on your step**, **Skipped in testing**, or **Staged**), what the
   test saw in place of what it shows meanwhile, and "Set up to stand in for …" naming the condition; Timings' lead
@@ -1713,7 +1741,7 @@ Whatever needs deciding belongs in Decisions (2026-12-13).
   when it has both: a side that says only "Nothing" is no side, so a new rule shows only Now, and a wait or state
   shows what it shows under "Meanwhile it shows" or "It shows", never "Before: Nothing" (record.ts `shownBeforeNow`).
 
-No count is said twice: no summary line on Decisions or Evidence (the group headings count), a decided decision's
+No count is said twice: no summary line on Decisions or Behaviour (the group headings count), a decided decision's
 quote shows only when it adds to the answer (`quoteAdds`), and a proof row shows one result. The words are the
 things themselves, never the four questions as labels: a facet is tagged Changes, Screens, What it sends, Waits,
 States, Journeys, Wording, Still holds, What clients call or What it touches, and a case for existing users is under
@@ -1726,7 +1754,8 @@ members-csv).
    to the story's "what happens now" sentence. Try it is the top bar's alone, on every tab: the tab has no
    second one (QA fresh P1).
 2. **What it does.** One line per behaviour the one count counts: the plan's criteria, then the record's other
-   standalone behaviours. Each line has one status chip ("Proven", "Not proven", "Out of date", "Fails"), never
+   standalone behaviours, the ones that need the person first and the proven ones folded (above). Each line has one
+   status chip ("Proven", "Not proven", "Out of date", "Fails"), never
    "Proven · test, code check", and no "Seen in N screens…" line. A line wraps to two lines before it is cut, and
    shows in full when open; beside it, the chips go under the words, lined up with them, when the card's column is
    narrow (the browser pane beside it, section 16), with Ask and Raise on that line too. A row that isn't
@@ -1735,8 +1764,8 @@ members-csv).
    checks ran on older code."), each piece counted once (lib/flowrecord.py `older_code`; the app says an older
    engine's sentence-per-piece the same way, record.ts `olderCode`). While a test run goes on that tests the row
    again, "Retesting now." follows it (autoprove.ts `rowTesting`). Which pieces they are is the row's evidence
-   chips, once it is open, each named once. Past seven rows, the first six show, then "+N more". The
-   things around the change are one quiet line at the end ("+ 5 things around it, unchanged"), which opens them in
+   chips, once it is open, each named once. Past seven rows that need the person, the first six show, then "+N
+   more". The things around the change are one quiet line at the end ("+ 5 things around it, unchanged"), which opens them in
    place: the record's `context` rows, a rule the change keeps and a case for existing users that stays the same
    when either stands alone (record.ts `isAround`, lib/flowrecord.py marks them `context` too), and what the
    walkthrough keeps that the record does not hold.
@@ -1752,13 +1781,28 @@ everything about that behaviour, so the same fact is never said in a row, a rule
   or Raise of its own: the row's, just above it, quote it with the row's words, so the opened row shows one pair;
 - its screens' thumbnails (else, when the record holds no proof of it, its scenarios' shots and recording, or the
   first two requests its first API or command-line test made, with their responses);
-- **What proves it**, right under its before and now (issue 29): its proof in place, as the Evidence tab shows it on
-  the same behaviour's row (shared/evidence.ts `rowEvidence`): each test and what the person saw, with its name and
-  result, what it saw, each of the test's checks with its own result, its recording and screenshots (opening the
-  shared viewer) and what it sent (components/record/InlineEvidence.tsx, reusing Evidence's `ProofItem`; here it has
-  no Ask of its own and is no ask row, so a highlight in it asks like any passage, in its behaviour's thread); then its
-  code checks, contracts and CI a line each, and the code that enforces its rules. "Open in Evidence" is the full
-  view, one link away. With no proof in the record, the walkthrough's own scenarios stand in;
+- **What proves it**, right under its before and now (issue 29; everything the Evidence tab's row had, 2026-12-18,
+  record/Evidence.tsx `RowProof`, shared/evidence.ts `rowEvidence`):
+  - **Your step**, first and opened, when a test of it Flow couldn't finish waits on the person (section 19, "Your
+    step"): inside the row it proves, never a panel at the top of the tab. A row with a step opens by itself, and the
+    Next panel's line about it opens Behaviour at that row.
+  - What the person can do, on the line under "What proves it": **Prove it** or **Test again**, **Try again** where
+    Flow already tried, **Show it working** for a row only found in the code, "Also rechecked by this run" while a
+    test that proves it runs, and why Flow could not ("Needs you to try it: …", which scrolls to its Your step).
+    Beside them, how it is known, in one honest chip, where it says more than the row's own (shared/showit.ts
+    `proofKind`): "Shown working", "Tested", "Found in the code", "Not tested by Flow" or "Needs you". The closed
+    row's chip says only whether it is proven; opened, a row only read in the code is never just "Proven".
+  - **One line per piece of proof**: each test and what the person saw, with its name and when, and its result where it does not hold (never the engine's "holds"); a check of
+    the code, a contract and CI a line each; a row found only in the code, the line that says so with its screenshot
+    (CodeProof.tsx). Only failing or needs-you proof is open; a click opens any other. An opened test shows its full
+    run (record/Tests.tsx `RunDetail`): its steps and timings, its checks each with its own result, the requests it
+    made to mocks, its recording and screenshots (opening the shared viewer) and what it sent. A failing test says in
+    plain words what should have happened, what did and why, with the finding that covers it. Each line has its own
+    Ask and Test again.
+  - **A test shows in full once**, under the first row it proves (the "home" map, record/Evidence.tsx); the other rows
+    it proves say "Also shown by" it, a click away.
+  - Its facets' own proof under their names, and a screen's parts, each a line that opens.
+  - Then the code that enforces its rules. With no proof in the record, the walkthrough's own scenarios stand in;
 - its state diagram and who-can-do-what table when those are folded into it;
 - **Affects**: its cases for existing users (who, then what they got before and get now; just who when that is the
   row's own now), and who calls its contracts;
@@ -1766,12 +1810,11 @@ everything about that behaviour, so the same fact is never said in a row, a rule
 - its other facets under small tags that name the thing (Changes, Screens, Waits, States, Wording, Still holds,
   What clients call, What it touches); a contract it changes names itself with "Request and response", which opens
   How it's built at it;
-- the evidence chips behind its `why_not`, each bringing that proof into view in the row (Evidence when the row
-  does not show it).
+- the evidence chips behind its `why_not`, each bringing that proof into view in the row.
 
 **Its status chip opens it, never another tab.** A row's Proven / Fails / Not proven chip opens the row at What
-proves it and brings it into view. Where a row still sends the person to another tab (Open in Evidence, a chip on a
-facet or on How it's built, Request and response), that tab shows "← Back to Behaviour" (or How it's built) at its
+proves it and brings it into view. Where a row still sends the person to another tab (a chip on a facet or on How
+it's built, Request and response), that tab shows "← Back to Behaviour" (or How it's built) at its
 top, staying in view as it scrolls; it returns to the same row, the rows that were open open again, at the height it
 was on the page (components/record/store.ts `jumpTo`, BackTo.tsx). Going back by the tab itself does the same.
 
@@ -1791,24 +1834,24 @@ by its stable id and what it says, sorted (readmarks.ts, fold.ts `foldPrint`). A
 walkthrough reopens only the rows whose folded content changed, not those it reorders; a row with nothing folded in
 hashes as before.
 
-Every piece can be asked about. Every screenshot and recording, here and on Evidence, opens in one shared viewer
+Every piece can be asked about. Every screenshot and recording, in a row or in a fold, opens in one shared viewer
 (components/Media.tsx): inline a recording is a poster with a play mark and no native controls; one click opens it
 large and plays it; ←/→ move through that item's media; Esc or a click outside closes it.
 
 **A test with no screen still shows its proof.** A scenario run through an API or a command line records what Flow
 sent and what came back (`exchanges`: `{kind: http|cli, request, response, status?}`, up to four, each part cut to a
 few kilobytes, credentials hidden by the engine, lib/flowscenarios.py `exchanges`). Wherever a UI test shows its
-screenshots (its Evidence row, its test row under What proves it, and a behaviour's media when none of its tests has
+screenshots (its line under What proves it, its test in All N tests, and a behaviour's media when none of its tests has
 screenshots) it shows them as cards like a contract's (components/Exchange.tsx): the method and path, or the command,
 on the head with the status or exit code, then the request beside its response, stacked when narrow, the code
-scrolling inside its box. Evidence and a behaviour show the first two and "Show N more"; the test row shows all.
+scrolling inside its box. A proof line and a behaviour show the first two and "Show N more"; the test row shows all.
 Tests: `app/tests/unit/exchanges.test.ts`, `app/tests/e2e/record.spec.mts` (screenshots
 `docs/ux/record-exchanges-*.png`, `docs/ux/behaviour-exchanges-*.png`).
 
-**No facet is only in Evidence.** A rule standing alone is a row of What it does, its cases for existing users under
+**No facet is out of reach.** A rule standing alone is a row of What it does, its cases for existing users under
 its Affects. A row finds its facets by its own id only, so a flow named in a criterion's refs never lists that
 criterion's facets. An e2e check walks every facet in the proof card's and members-csv's records. Each one is on
-the page within two clicks: "+N more", then its behaviour.
+the page within two clicks: the fold its behaviour is in ("+N more" or the proven rows), then its behaviour.
 
 **On a done card** (Done.tsx `cardEnded`), the worktree and the stack are gone, and nothing waits on anyone. So the
 view offers nothing that needs them: no Try it, no Open in the app, no Update or Write them now, no Run or add a
@@ -1874,7 +1917,7 @@ walkthrough waits for Flow's own pass, and does not wait another window after it
 Api.prove_later, `test.auto` in the status, tests/autoprove_test.py). Rows only found in the code are then shown
 working by Flow the same way (section 19, "Flow shows it by itself").
 
-On Evidence, a row no longer asks for a click. Where Flow will test it, the row offers nothing and its state chip is
+On a Behaviour row, proof no longer asks for a click. Where Flow will test it, the row offers nothing and its state chip is
 quiet (no amber), with "Flow tests it by itself." in the chip's tooltip alone; it never says when. Where Flow could
 not, the row says what the person can do, never a dead end: a test Flow ran and couldn't (`untestable`) reads "Needs you
 to try it: <why, in one plain line>" with a quiet **Try again** beside it for Flow's other go, and a step only the
@@ -1882,7 +1925,7 @@ person can do reads "Needs you: <why Flow couldn't>"; either line opens Your ste
 **Try again** shows only where
 Flow already tried; **Prove it** stays as a button only where Flow does not prove the card by itself (a review card,
 an older engine). A click spins on that row alone. Other rows the same test proves say "Also rechecked by this run"
-quietly. A run nobody clicked a row for (a whole pass, Flow's own) is one line at the top of the list: "Testing all
+quietly. A run nobody clicked a row for (a whole pass, Flow's own) is one line in the tab's header: "Testing all
 behaviours again (3 of 7 done)." or "Flow is testing 6 behaviours that aren't proven yet (1 of 6 done)." (the bug
 was every row sharing "Empty name, v1" spinning; the engine had only rerun the clicked behaviour's scenarios). The
 Next panel offers no Prove it then. While Flow tests, it says "Flow is testing 6 behaviours that aren't proven yet.
@@ -2020,11 +2063,12 @@ screen. Where it conflicts with an earlier section, it wins.
 - **Card header:** "5 decisions · 1 open · 9 of 10 behaviours proven". Each part opens its view.
 - **Behaviour view (sections 17 and 18):** every behaviour and rule row carries its evidence chip: ✓ proven
   (video, Codex, you), stale, or not yet proven. An unproven behaviour is visibly unproven. On What it does the chip
-  opens the row at its proof, in place; elsewhere it opens Evidence at it, with the way back (section 18). A row carries no
+  opens the row at its proof, in place; elsewhere it opens Behaviour at that row, with the way back (section 18). A row carries no
   decision chip: decisions, open or conflicting ones too, live on Decisions, which the Next panel and the tab's
   count lead to (QA fresh P4).
 - **Tabs, overriding earlier sections:**
-  - Build cards: **Chat, Behaviour, Decisions, Evidence**, How it's built, Pull request. The tab a card opens on by
+  - Build cards: **Chat, Behaviour, Decisions**, How it's built, Pull request (no Evidence tab since 2026-12-18: its
+    proof is on Behaviour, section 18). The tab a card opens on by
     default is the first in the row. A build card opens on the Chat while Flow works on it and whenever nothing waits
     on the person, so the Chat leads; a stop opens Decisions or Behaviour, planning and talking it over the chat, a
     built change Behaviour, as the Next panel says. A tab the person picks holds while the card stays where it is (no
@@ -2042,12 +2086,12 @@ screen. Where it conflicts with an earlier section, it wins.
     - A stop the app has no words of its own for said Look and opened Activity; it now says Ask Flow and opens the
       chat with "<what the stop says> What does this need from me?" ready in the box (Discuss when the engine says to
       discuss it).
-    - What a test pass ran: Evidence, By test, its line over the list ("Tested 8 cases: 7 passed, 1 couldn't be
-      tested") and each test's result and when it ran; a test kept from an earlier pass says "Not tested again".
+    - What a test pass ran: Behaviour's "All N tests Flow ran" fold, its line ("Tested 8 cases: 7 passed, 1 couldn't
+      be tested") and each test's result and when it ran; a test kept from an earlier pass says "Not tested again".
     - The review rounds: Decisions' findings ledger ("N found, M fixed"). The plan review: Decisions, and the Next
       panel's plan review line while it asks for changes.
     - What the person did (approved the plan, reopened it, a step done, a comment edited): where it was done (the
-      stepper, the chat's dividers, Evidence's tests, Comments).
+      stepper, the chat's dividers, Behaviour's tests, Comments).
     - A step that ran on another of the person's tools (section 33) is said in the terminal only.
     The engine still writes every event (`events.jsonl`); a catch-up after sleep still reads them for the stops and the
     boards. A tab remembered from before (a review card's stored tab, a link to `activity`) falls back to the card's
@@ -2055,21 +2099,23 @@ screen. Where it conflicts with an earlier section, it wins.
   - Over the chat the Next panel is compact (no notes; the tabs carry the counts), so the chat keeps the room. The plan
     document stays one click away ("Read the plan" in `⋯`). Its content already lives in Behaviour (intended) and Decisions (open).
   - Review cards: **Chat**, then **Behaviour, Decisions** (triage is deciding on findings, so it lives here, alongside discuss
-    decisions), **Evidence**, **Comments** (everything between you and the PR's author: what goes to GitHub, then the
+    decisions), **Comments** (everything between you and the PR's author: what goes to GitHub, then the
     threads; Conversation was merged into it on 2026-12-18, section 31) and Pull request; the one Chat is the review's
     discussion. A tab that means the same thing has the same name on both (QA fresh P13). How many judgment calls are
     left is the Next panel's to say; Apply's bar says only what Apply does.
-- **Evidence view:** one list by behaviour, the code checks its first line. It shows what proves each one, how fresh
-  it is, and the gaps ("Not proven: invite expiry email"), each with "Prove it" to run that scenario. Then the one fold
-  of everything the tests captured (section 18, "One job per tab").
+- **No Evidence view** (2026-12-18): what proves each behaviour, how fresh it is, and the gaps ("Not proven: invite
+  expiry email", with "Prove it" to run that scenario) are on its Behaviour row; the code checks are the tab's header
+  line, and the tests, the proof tied to no behaviour and everything the tests captured are its closing folds
+  (section 18, "The Behaviour tab, with its proof"). A link to the Evidence tab (a stored tab, a note, a chat link)
+  opens Behaviour.
 - **No Record page** (section 24): `flow record` searches across changes in a terminal.
 
 **Ask about anything, in one step, over the page.** Asking takes one step: anything on the page, or a highlight of
 it, can be talked about right there. The conversation opens over the page rather than pushing it down, and can be
 minimised and opened again.
-- **One step.** Every decision and evidence row (in Decisions and Evidence) shows **Ask** on
+- **One step.** Every decision row, behaviour row and piece of proof (on Decisions and Behaviour) shows **Ask** on
   hover and focus; `a` on the row in focus does the same, and ⌘K offers "Ask about this" for it. `j` and `k` move
-  between rows. Highlight any text on any tab of a card (Behaviour, Decisions, Evidence, How it's built, the PR) and an
+  between rows. Highlight any text on any tab of a card (Behaviour, its folds included, Decisions, How it's built, the PR) and an
   **Ask** pill appears (and **Comment** on a review); `a` with a highlight does the same.
 - **A floating panel; nothing on the page moves.** The thread opens in a raised panel (about 450 px wide) anchored
   to its source: beside a passage when the card has room to its right, else below the row or highlight, above it when
@@ -2241,7 +2287,7 @@ evidence, not from code, which is hard to judge from a behaviour point of view.
   **Followed**, **Not followed**, **Out of date** (the code changed after it was seen), **Not seen yet**. Under the
   decision's own why, a muted line says why it stands so, then **What you'd see**: a line per expectation with its
   own status and the evidence beside it, a test's screenshot or video one click from full size, else a chip that
-  opens it in Evidence (CI at its page).
+  opens it on Behaviour, in the row of the behaviour it proves (CI at its page).
 - **Show it**, on a decision not seen yet or out of date, reruns the tests its evidence came from (Prove it's path,
   `test --only`); a decision no test shows yet gets a test pass, which adds one. Seen again on this code, it reads
   Followed.
@@ -2264,13 +2310,15 @@ evidence, not from code, which is hard to judge from a behaviour point of view.
 
 **Tests you can see, add to and run.** On build and review cards alike, the person sees every test scenario, adds
 cases or checks in plain words, runs end-to-end tests, and sees each outcome.
-- **By test**, a switch in Evidence beside By behaviour; no new tab. Each scenario is one line: its plain name,
+- **All N tests Flow ran**, a fold at the end of Behaviour (2026-12-18; it was By test, a switch on the Evidence tab);
+  no tab of its own. Each scenario is one line: its plain name,
   Passed / Failed / Couldn't be tested and why, when it ran, and a thumbnail. Opening it shows its steps as short
   lines with their timings, its checks each with its own result (and what was seen instead), its video and
   screenshots, the requests it made to the slot's mocks, and the behaviours and decisions it proves, with Ask, Run
-  this, and Remove for a case you added. `openView('evidence', 'tests' | 'test:T3')` opens it from elsewhere.
-- **Add a case in words.** A box at the top: "Describe a case to try, e.g. 'a name with an emoji should be
-  accepted'". Claude drafts it (skills/draft-scenario: steps, checks, the behaviour it is about) and the person runs
+  this, and Remove for a case you added. `openView('behaviour', 'tests' | 'test:T3')` opens it from elsewhere, at that
+  test (record/Evidence.tsx `testFocus`).
+- **Add a case in words.** "+ a behaviour to check", the last line of Behaviour, opens a box: "Say what you expect it
+  to do, e.g. 'a name with an emoji should be accepted'". Claude drafts it (skills/draft-scenario: steps, checks, the behaviour it is about) and the person runs
   it in one click or corrects it in a line ("use the API, not the page"). **Add a check** on any scenario does the
   same for one check. Kept cases are on the card (`scenarios.added.json`, ids H1, H2…; checks T2+1), marked
   "Added by you", rerun with every later pass, and count as evidence. A kept case that fails is a Needs-you item
@@ -2287,7 +2335,8 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   `test.scenarios[]` carries steps, checks, mocks, proves, decisions, `added_by` and `ran_at`, with `test.added` and
   `test.running` (shapes in app/src/shared/tests.ts). Views: docs/ux/tests-*.png.
 - **Your step.** Do the step always shows something. A test the pass could not finish
-  without the person (`needs-you`, the `test_needs_you` stop) is a panel at the top of Evidence
+  without the person (`needs-you`, the `test_needs_you` stop) is inside the Behaviour row it proves, opened (since
+  2026-12-18; it was a panel at the top of Evidence), or in Not tied to a behaviour when its test proves no row
   (components/YourStep.tsx, shared/step.ts): per scenario, what Flow did and saw (with its screenshots), what is left
   for you (the pass's `note`), **Start at /path in the browser** (the scenario's `start`; else the page its words send
   you to, "sign up at /admin/signup", "open", "go to", "start at", "visit"; never one named only as where something
@@ -2297,7 +2346,7 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   whole path in its title and accessible name, and a small copy button for the path (the Test logins one); it never
   wraps into columns, in a narrow window too. Views: docs/ux/your-step-start-long-*.png (a review step starting at a
   long invented path). **Do the step** (Next panel, act `step`, on a change and a
-  review) opens Evidence, scrolls the panel into view and marks it, and opens the pane at the step's page when the pane
+  review) opens Behaviour at that row, scrolls the step into view and marks it, and opens the pane at the step's page when the pane
   is closed; with the pane already open it still visibly lands on the step. Ways to finish, one click each: **It
   worked** / **It didn't** with an optional line of what you saw (`flow test --mark ID pass|fail [--saw TEXT]`,
   `POST /api/tasks/<id>/scenarios/<id>/mark`, API level 9: the scenario's result becomes yours, its open checks too,
@@ -2366,12 +2415,12 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   stop and `flow test --mark` takes it; an older engine's stop leaves it out, and the app still shows it. Its why is one
   plain line: what only the person has (an inbox, a login, a phone code), else the note's first plain sentence with
   its code, file paths, asides and dev-server talk taken out (`plainReason` in shared/display.ts), else "Flow had no
-  way to run it here."; the note itself, whole, is behind **Details** (and in By test's detail). What to do is what the
+  way to run it here."; the note itself, whole, is behind **Details** (and in the test's detail in All N tests). What to do is what the
   test does (its steps, else what it did), Start at its page, Then check its open checks, **It worked** / **It
   didn't** with what you saw, and **Try again** (just that test, Flow's other go). When what stopped it was an inbox or a
-  login, it has the same Give Flow a … button as any step (the engine's unblock takes it too). The Evidence row reads "Needs you to try it: <why>", By test "Needs you to try it: <why>"
-  instead of "Couldn't be tested", the Next panel "Flow needs you to try a test yourself." when the stop lists only such
-  tests, and otherwise a short note "1 behaviour needs you to try it" that opens Evidence at that row. Demo:
+  login, it has the same Give Flow a … button as any step (the engine's unblock takes it too). The Behaviour row's proof reads "Needs you to try it: <why>", All N tests "Needs you to try it:
+  <why>" instead of "Couldn't be tested", the Next panel "Flow needs you to try a test yourself." when the stop lists
+  only such tests, and otherwise a short note "1 behaviour needs you to try it" that opens Behaviour at that row. Demo:
   `FLOW_APP_DEMO_TRIED` (":older" leaves it out of the stop). Views: docs/ux/tried-step-{note,row,step}-*.png
   (tried-step.spec.mts).
 - **Let Flow set it up** (2026-12-16, after a person whose test waited on infrastructure the stack doesn't run, a
@@ -2395,7 +2444,7 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   its own cluster only, no `flow stack mocks add`), and Done removes what it started (lib/flowdone.py). A setup that
   edited the change's code counts as failed. Then that one test runs again (`flow test --only <id>`, told what was set
   up through unblocked.json `setup`), each step a line in the chat ("Setting it up for this change only…", "Set up: …
-  Testing it again…", "Tested it again: it passed."), and the result lands on Evidence as any rerun's. A setup that
+  Testing it again…", "Tested it again: it passed."), and the result lands on its Behaviour row as any rerun's. A setup that
   didn't work says why in a line and leaves every other way in place. What the repository needs every time is
   proposed as a stack profile change (`unblock/<id>/profile/`, file for file), never written there by the agent:
   **Remember this for the repository** keeps it (`flow test --remember <id>`, `POST /api/tasks/<id>/scenarios/<id>/remember`,
@@ -2432,18 +2481,18 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   person's, and Flow won't try again until its next pass); "Flow set this up by itself (…) and tested it again. It
   still needs you."; "Flow worked out a plan to set this up, but it needs … from you. Open its chat to go ahead.";
   "Flow tried to set this up by itself and couldn't: …". Let Flow set it up reads **Open its chat** once the chat has
-  anything in it, and Or check it yourself stays. A setup that passes leaves Your step, its result on Evidence as any
-  rerun's. Off with `"auto_setup": false` (config.defaults.json, on by default), in Settings under **Testing** ("Set up
+  anything in it, and Or check it yourself stays. A setup that passes leaves Your step, its result on its Behaviour row
+  as any rerun's. Off with `"auto_setup": false` (config.defaults.json, on by default), in Settings under **Testing** ("Set up
   a blocked test by itself"), kept in each machine's machine.json (GET/POST `/api/machine/testing` {auto_setup}).
   Demo: `FLOW_APP_DEMO_AUTOSETUP` with `FLOW_APP_DEMO_STEP` (fixtures.ts `autoSetup`). Views:
   docs/ux/your-step-auto-{working,stopped,stopped-narrow,settings}-*.png (your-step-auto.spec.mts).
 - **Every piece of proof shows somewhere.** Proof of a facet only (what you saw of a route, a check of a rule
-  underneath) shows By behaviour under the behaviour the facet belongs to, named by the facet, or in a group of its own
+  underneath) shows in the row of the behaviour the facet belongs to, named by the facet, or in Not tied to a behaviour
   when no behaviour counts it (`facetEvidence` in shared/record.ts).
 
 **How it's built, its own tab.** Behaviour's "How it's built · 5 choices" fold was unclear there. Implementation
-details are a section of their own, after Evidence, so Behaviour stays light.
-- Tabs: Chat, Behaviour, Decisions, Evidence, **How it's built**, (Pull request,) on build and review
+details are a section of their own, after Decisions, so Behaviour stays light.
+- Tabs: Chat, Behaviour, Decisions, **How it's built**, (Pull request,) on build and review
   cards, shown on a review card only when it has something in it (What it touches counts, even its one "nothing
   changes" line), and on a build card from the approved plan on, saying when it will be written until it is. It
   opens with one line: "How the code does it: what it touches underneath, the choices made while building and why, and
@@ -2629,8 +2678,8 @@ of item, with one model, one similarity and one set of thresholds; the app rende
   - Diagrams and contracts are compared as normalised text (shared/builtread.ts `diagramText`, `contractText`: spacing,
     case, comments and key order aside), so a re-laid diagram is not new.
   - Said once per list, never a chip or a sentence per row (shared/tests.ts `staleLine`): "The code changed since 3
-    results; 1 of them rests on what changed: ‘…’", on Evidence (proof that ran; a check of the code keeps its one
-    line under its behaviour) and on the tests. Why a row is stale or was kept is in its time's tooltip.
+    results; 1 of them rests on what changed: ‘…’", in Behaviour's header line (proof that ran; a check of the code
+    keeps its one line under its behaviour) and on the tests. Why a row is stale or was kept is in its time's tooltip.
   - A read mark reopens a row only when its kind's `rests_on` is false: a status that went stale is not a change, and
     "Reworded. It said …" waits for the meaning verdict (readmarks.ts `whatChanged`; a verdict that never comes falls
     back to word by word).
@@ -2698,8 +2747,8 @@ against the code) or Flow's to do (a fix decided and not made; the plan's revise
 accepted (a failing test whose finding, or the finding it went under, was dropped or noted), placed under another
 item, early (the reviews still run: listed apart, counted nowhere), or a candidate not checked yet. Never a model call.
 
-Every place reads it and recounts nothing: the tab counts (Decisions, and Evidence for a step only the person can
-do), the Reviews label ("1 needs you, 2 more to look at"), the Next panel's stops and notes (shared/open.ts), the
+Every place reads it and recounts nothing: the tab counts (Decisions, and Behaviour for a step only the person can
+do: the engine still names that tab `evidence`, and the app counts it on Behaviour, shared/open.ts `TAB_HOLDS`), the Reviews label ("1 needs you, 2 more to look at"), the Next panel's stops and notes (shared/open.ts), the
 needs-you stops (their items are its items: a finding whose fix is decided and waits is no longer "a serious finding
 needing your decision"), the chats' count line, and the gates: approving refuses on its questions and plan review
 findings, finishing and opening the PR on its serious findings and its fixes not made, each naming the same items.
@@ -2717,7 +2766,7 @@ the app its own counts. `docs/ux/open-list-*.png`.
 
 The person can always ask for evidence that a behaviour works.
 
-- **One honest chip per Evidence row** (shared/showit.ts `proofKind`):
+- **One honest chip per behaviour's proof** (shared/showit.ts `proofKind`):
   - "Shown working": a fresh passing test with a video or screenshots, or an observation.
   - "Tested": a test that passed, with nothing captured.
   - "Found in the code" (muted, never "Proven"): only read in the code. It used to say "Checked in the code" and
@@ -2741,8 +2790,8 @@ The person can always ask for evidence that a behaviour works.
     (engine `review_phase`, app `stageOf`). It used to put the strip back on "Reviewing", and the page followed that
     stage to the Behaviour tab, so clicking Show it working moved the person away from the row.
 - **A row found in the code shows that code, never a bare claim** (2026-12-15, after "Search button: Search" and
-  "Browser tab, results page: Search · Notes" each showed only "Checked in the code"). Under the row, on Evidence and
-  in the Behaviour tab's "What proves it" (components/record/CodeProof.tsx, shared/codeproof.ts):
+  "Browser tab, results page: Search · Notes" each showed only "Checked in the code"). Under the row, in the Behaviour
+  tab's "What proves it" (components/record/CodeProof.tsx, shared/codeproof.ts):
   - **The line that says it.** A snippet of the change, the line and one line either side, with the row's words
     marked and "Said in the code at templates/notes/index.html:6" above it. The words are the copy row's `after`, else
     what follows the row's colon, and any quoted text; a value's place (`{term}`, `{{ x }}`, `%s`) splits them into
@@ -2846,7 +2895,7 @@ The person can always ask for evidence that a behaviour works.
       `remove_test_containers`), and Done removes any a pass cut short left (lib/flowdone.py).
     - **Flow's tests are Flow's.** A test or check `flow test --show` writes and keeps is `added_by: "flow"` in
       scenarios.added.json (flowscenarios `keep(by=)`; an older one is Flow's when its words are the ones Flow writes,
-      "Show in the running app…"), status says so, and By test marks it "Written by Flow" (a check, "added by Flow"),
+      "Show in the running app…"), status says so, and All N tests Flow ran marks it "Written by Flow" (a check, "added by Flow"),
       without the "You asked" line; the person's stay "Added by you". The failure explainer no longer counts Flow's as
       the person's.
   - Demo: `FLOW_APP_DEMO_AUTOSHOW=1` with `FLOW_APP_DEMO_SEARCH=1` (main/fixtures-showit.ts); `=offer` makes its cap
@@ -2879,7 +2928,7 @@ as cryptic.
   one line, "Also shown by: Empty name, v1 · Empty name, v2 · Disallowed character". Each name opens that proof right
   there (the same item: what it did, what it saw, its video and screenshots) and closes again. Nothing scrolls, and no
   read mark changes, so reading it never means unmarking the row it lives in (shared/proofrow.ts `alsoShownBy`).
-- **Less said twice.** Evidence rows no longer say "Where it shows: 2 screens · 1 state · …": it read the same on every
+- **Less said twice.** A row's proof no longer says "Where it shows: 2 screens · 1 state · …": it read the same on every
   row, and Behaviour owns where a behaviour shows. "Checked against the code" shows only where it is the only proof
   and the chip doesn't already say it, or where the check found it fails (shared/showit.ts `saysCodeCheck`).
 - **A failing test leads with three plain lines**: Expected, What happened, and Why when it is known. Below them,
@@ -2913,22 +2962,21 @@ as cryptic.
 
 On a review the walkthrough lists each screen's words ("Search button: Search"), its loading, empty and error states
 and how long each step takes, and none of them shows a criterion (a review has none). Each stood alone as a behaviour,
-so Evidence listed dozens of cards that held nothing but "Also shown by" and Mark read (49 rows on the sandbox's
+so the Evidence tab listed dozens of cards that held nothing but "Also shown by" and Mark read (49 rows on the sandbox's
 "Search your notes"; 20 now).
 
 - **One that names its screen is part of that screen's row** (record.ts `foldOntoScreens`: a words, state or wait row
   with a `screen` that is a screen row of the record, not already a facet of a criterion, not around the change). It
-  is that screen's facet, so it is not counted on its own, on Behaviour or Evidence, and Behaviour lists it inside the
+  is that screen's facet, so it is not counted on its own, and Behaviour lists it inside the
   screen's row under its tag, as a build card's facets are. One with no screen stays a row of its own.
-- **On Evidence it is a line inside the screen's card**, under "Words on this screen", "Loading, empty and error states"
+- **In the screen's proof it is a line of its own**, under "Words on this screen", "Loading, empty and error states"
   or "How long it takes" (shared/evidence.ts `screenParts`): words by where they are and the words themselves
   (Search button “Search”), its own state chip, and what goes on with it (Testing…, Flow is capturing this). A click
   opens it in place to everything a row has: its proof, the code that says it, Show it working, Test again. Opened at it
   from anywhere, it opens.
 - **Nothing failing hides.** A part's proof counts with its screen's (record.ts `proofFor`): one word that fails fails
   the screen, in the count, the chips and the Next panel, and its own line says Fails.
-- **Read with its screen.** A part has no Mark read; the screen's mark covers its proof's results (on Evidence and on
-  Behaviour), so a part whose result changes makes the screen's row "Changed since …" with the line that says which.
+- **Read with its screen.** A part has no Mark read; the screen's mark covers its proof's results, so a part whose result changes makes the screen's row "Changed since …" with the line that says which.
 - The engine is unchanged: it still names each part by its own id (Show it working, the auto-capture of rows only found
   in the code), and the app reads it into the screen's row.
 
@@ -2937,15 +2985,15 @@ so Evidence listed dozens of cards that held nothing but "Also shown by" and Mar
 A test that failed once may be flaky, and code that changed since the last pass may have broken something. The person
 reruns any test whenever they like, on the code as it is, and is never told to wait.
 
-- **Test again** sits on every Evidence row that has tests behind it, on each test under it, and on each test in By
-  test. It is a button where the row fails and a quiet link elsewhere. It reruns just that item's tests
+- **Test again** sits on every opened Behaviour row that has tests behind it, on each test line under it, and on each
+  test in All N tests Flow ran. It is a button where the row fails and a quiet link elsewhere. It reruns just that item's tests
   (`flow test --only`). The row says "Testing it again…", and its test says "Testing again…". The row updates by
   itself when the result lands.
-- **Test everything again** sits in the Evidence header, in By behaviour and in By test alike. The Next panel offers it
+- **Test everything again** sits in Behaviour's header line. The Next panel offers it
   too, in one quiet row, before the last step: opening the pull request, merging, or posting a review. It reruns every
   test, the cases the person added too, afresh: `flow test --again` never resumes a pass stopped partway and never
-  keeps a result from older code. While it runs, the list's one line says so, and each row and the By test summary
-  update as results come in.
+  keeps a result from older code. While it runs, the list's one line says so, and each row and the summary in All N
+  tests Flow ran update as results come in.
 - **The code changed since the last full test**: a quiet line under the header and in the Next panel, shown only when
   it did. A pass of every test records the diff it ran on (status `test.full {at, fresh}`). Older engines fall back on
   the pass being out of date (shared/retest.ts `fullLine`).
@@ -3023,7 +3071,8 @@ round (`flow run`), a review run again after the author's new commits (`flow rev
   decision from any conversation, with its quote).
 - The draft pass: `POST /api/tasks/<id>/record/draft` and `flow record --draft` (shapes-record.md).
 
-**App (record app track).** The chips in Behaviour, the Decisions and Evidence tabs, and the suggestions that close
+**App (record app track).** The chips in Behaviour, the Decisions tab and the proof on Behaviour (once the Evidence
+tab), and the suggestions that close
 conversations.
 
 ## 20. Several repositories, and stacks that set themselves up
@@ -3040,7 +3089,7 @@ the cross-repo review, and comments going to each repository's PR. The app makes
   - Flow creates one worktree per repository and links them.
   - The summary line names every worktree.
 - **Card:** the header shows a chip per repository, and each repository has its own PR strip.
-  - Behaviour, Decisions and Evidence span every repository. The walkthrough already does, and the
+  - Behaviour (with its proof) and Decisions span every repository. The walkthrough already does, and the
     cross-repo review checks where they meet.
   - The record is written to each repository's Record.
 - **Review cards** can cover a PR in each repository: "Add a related PR".
@@ -3397,7 +3446,7 @@ the PR now, below) show as skipped, a dashed circle with a dash.
   when a behaviour isn't proven); **Merge** when GitHub says the person can, else why the PR waits and a link to
   it; **Clean up** once the PR was merged or closed elsewhere. A behaviour not proven is one short note, never the
   tests' names or Flow's reasons (those are the row's): "1 behaviour needs you to try it" (a test Flow couldn't run,
-  Your step), opening Evidence at that row, unless the step stop already says it; "1 behaviour isn't proven yet" where
+  Your step), opening Behaviour at that row, where the step is, unless the step stop already says it; "1 behaviour isn't proven yet" where
   Flow is not testing it by itself.
 - **stopped:** a command that ended before finishing (`next.stopped`: `interrupted` when its process is gone,
   `failed` when final checks ended on an error) says what stopped and why, with **Try again** and, when it failed,
@@ -3563,15 +3612,17 @@ Build**, or why it wasn't made), until Claude's first turn opens the change itse
 | Build card | Review card | Its one job |
 |---|---|---|
 | Chat | Chat | Talk to Flow. |
-| Behaviour | Behaviour | What it does, with the proof on each row. |
+| Behaviour | Behaviour | What it does and whether to believe it: each row with its proof, the tests and the rest of the proof in folds at the end (section 18). |
 | Decisions | Findings | What was chosen and why, and what is left to choose. |
-| Evidence | Evidence | What proves each behaviour. |
 | How it's built | How it's built | The code, for when you need it. |
 | Pull request | Pull request | The PR as GitHub has it. |
 | | Comments | Everything between you and the PR's author: what goes to GitHub, then the threads, round by round (section 31). |
 
 A review's Conversation tab is part of Comments since 2026-12-18; a stored tab or a link that still names it
-(`followup`) opens Comments (`reviewTabNow`, shared/review.ts). A tab carries a count only when something there needs
+(`followup`) opens Comments (`reviewTabNow`, shared/review.ts). There is no Evidence tab since 2026-12-18 either: its
+proof is on Behaviour, and a stored tab, a Next panel note, a chat link or a palette entry that still names it opens
+Behaviour (`TAB_NOW` in views/Card.tsx, `REVIEW_TAB_NOW` in shared/review.ts; a review's Behaviour is its `read` tab),
+at the row it named; a test (`test:T3`) opens All N tests Flow ran at that test. A tab carries a count only when something there needs
 the person.
 
 **Boards.** No Done column on either board. A quiet **Done · N** in the board's header opens a plain list of what
@@ -3584,7 +3635,7 @@ Reviewers said's `same_as`, count once: lib/flowapi.py `address_repeats`); a PR 
 **Words.** "New change" (the button, ⌘N, the dialog), and on pages "change" on Build and "pull request" on
 Review. "Not proven", never "Not yet proven". "Flow recommends" wherever a recommendation shows.
 
-There is no Record page: each change keeps its record (Decisions and Evidence, and Earlier on a new change), and
+There is no Record page: each change keeps its record (Decisions, the proof on Behaviour, and Earlier on a new change), and
 `flow record` in a terminal searches across them.
 
 Tests: `tests/run.py` (status_json_test, review_status_test, autopilot_test manual-pr, review_failed_test,
@@ -3834,15 +3885,16 @@ Tests: `app/tests/unit/diff.test.ts`, `app/tests/e2e/changes.spec.mts` (screensh
 A "done reading" mark, like marking files as viewed on GitHub, keeps a large change manageable. Before raising the PR (or, on a review, before posting it), the person goes
 through every behaviour and every decision, confirms it, and marks it read.
 
-**On each row.** Every behaviour row (Behaviour, What it does), every row of Evidence's list (each behaviour, and the
-code checks' line), every decided decision (Decisions, in every group: by who decided, and About the work) and every row of How it's built (below) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
+**On each row.** Every behaviour row (Behaviour, What it does: one mark for the row and all its proof), the project's
+own checks' line and each item of Not tied to a behaviour (both on Behaviour), every decided decision (Decisions, in every group: by who decided, and About the work) and every row of How it's built (below) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
 line, dimmed, its status chip and mark still in view; a click opens it again (still read), and closing it folds it
 back. Opened at from anywhere else (a chip on Behaviour, a link to a piece of proof inside it), a folded read row
-opens too, still read (`useReadRow`'s `inside`). Evidence never asks for a row to be unmarked to see proof it holds:
-"Also shown by" opens that proof in place (section 19). Open decisions are not read but answered, so they have none: the tab's amber count stays theirs.
+opens too, still read (`useReadRow`'s `inside`). A row never asks to be unmarked to see proof it holds: "Also shown
+by" opens that proof in place (section 19). "All N tests Flow ran" and "Everything the tests captured" have no marks:
+they are other views of proof already read on the rows, and marking them would mean reading everything twice again. Open decisions are not read but answered, so they have none: the tab's amber count stays theirs.
 
 **On each tab.** Beside the heading: "4 of 9 read", Next unread (also `n` anywhere on the tab but a text field), which
-opens what +N more or a folded group hides, and Show unread only. On Decisions, each group by who decided also says
+opens what +N more, the proven rows' fold, Not tied to a behaviour or a folded group hides, and Show unread only. On Decisions, each group by who decided also says
 how many of it are read in its heading ("Flow decided · 6, 4 read"; section 19). The tab itself carries a quiet grey count of what is
 not read yet, only where no amber count is already there (what needs a decision wins). Counts show once there is
 something built to read (Discussion and In review on a change; on a review once Flow has read the PR), never on a done
@@ -3856,12 +3908,13 @@ under the row, in amber, "Changed since you read it:" leads what changed, since 
 said ...", "The answer was ...". For that, each mark also keeps what the person saw on the item in words (`seen`:
 `ReadSeen` in shared/readmarks.ts; `whatChanged` compares). A row is "changed" only where there is something to say
 (`readState` with the marks' words): one whose words and results read the same stays read, and one marked before Flow
-kept the words is simply unread again, with no line about it. An Evidence row (`e:<behaviour id>`)
-keeps only its words and each piece of proof's result, never when it ran or what it printed: on a review's next round
-(the author pushes, the tests run again) only the rows whose results changed are unread again. The code checks' line
-(`e:checks`) keeps which checks ran and each one's result, so when one changes it says which: "Changed since your last round:
-type check now fails (it passed then)" (on a change, "Changed since you read it"; when the checks themselves changed, it
-says that). Evidence counts toward the gate too.
+kept the words is simply unread again, with no line about it. A behaviour's proof is kept by its words and each
+piece's result, never when it ran or what it printed: on a review's next round (the author pushes, the tests run
+again) only the rows whose results changed are unread again. The code checks' line (`e:checks`) keeps which checks ran
+and each one's result, so when one changes it says which: "Changed since your last round: type check now fails (it
+passed then)" (on a change, "Changed since you read it"; when the checks themselves changed, it says that). A Not tied
+item (`u:<evidence id>`, or `u:<facet id>` for a facet's proof with no row) keeps its title and result the same way.
+All of these count toward the gate on a change; on a review, only the behaviour rows (below).
 
 **Changed in meaning, not in words** (2026-12-17). An AI writes a card's behaviours, decisions and How it's built
 again each round, so their words differ a little every time; a row read before comes back only when its meaning or its
@@ -3896,13 +3949,26 @@ starts a check; embeddings are never used. An engine or a demo without the route
 answers at once with a stand-in that calls words the same when they differ only in case, punctuation and spacing
 (main/fixtures-read.ts).
 
-**A behaviour's proof is read with it** (issue 29). A Behaviour row shows its proof in place, so marking it read marks
-the Evidence tab's row for the same behaviour read too (`ReadItem.also`, shared/evidence.ts `withEvidenceReads`,
-shared/readmarks.ts `linkedMarks`), its mark saying by what (`seen.by`). An Evidence row already read stays as the
-person left it; taking the behaviour's mark off takes off only the marks it put there, never one the person made on
-Evidence. Proof tied to no behaviour row (the code checks' line, a behaviour with no row) keeps its own mark. Each tab
-still counts its own rows, but what is left before the PR counts such proof once, with its behaviour: only Evidence
-rows no Behaviour row shows count on their own.
+**One row, one mark: a behaviour's proof is read with it** (issue 29; one mark since 2026-12-18, when the Evidence tab
+joined Behaviour). The row's mark (`b:<id>`) covers its words, what is folded into it and all its proof: each piece
+with its result and freshness, its facets' proof too, so a proof change still un-reads the row and says what changed
+("“Search by title” passed then, failed now"). Before, the Evidence tab had its own mark for the same behaviour
+(`e:<id>`), and marking the Behaviour row read marked that one too. The marks people already made carry over, so no
+card comes back unread (shared/readmarks.ts `markOf`, `carryMarks`; shared/evidence.ts `behaviourReadItems`,
+`evidenceRowHash`):
+- read on both tabs: the Behaviour row's own mark decides, as it already covered the proof;
+- read only on Behaviour: the same;
+- read only on Evidence: read. The Evidence row showed the same claim and the same proof, so it was read. Its mark
+  counts for the row while it still matches the proof the Evidence row had (the old row's hash, recomputed); the app
+  then keeps it as the row's own mark (`useCarryMarks`, silently, once per row), so it no longer depends on the old
+  key. A row whose proof changed after it was read on Evidence is unread, as it already was on Evidence then;
+- after the carry-over, a proof change un-reads the row like any other change, with what changed said;
+- a row whose facets have proof of their own hashes that proof too; an old mark made before it counts (the row's
+  hash without it, `legacy`) only while the Evidence mark still matches, so nothing read comes back for the hash
+  alone;
+- taking the mark off a row takes off the Evidence mark it carried too, so it never comes back read by itself.
+The code checks' line keeps its own mark (`e:checks`), as before. What is left before the PR counts each behaviour
+once, by its row.
 
 **How it's built, for progress only** (section 19). Its rows are read the same way, under `h:` keys
 (shared/builtread.ts): the database (`h:db`) keeps each of its changes in a line; an API route (`h:route:<id>`, or its
@@ -3920,7 +3986,8 @@ count of what is left, the Next panel's "Read through N more" or the question be
 never holds anyone up. Decisions about the code (shown only on How it's built) are not Decisions' items either.
 
 **Kept with the card.** The engine keeps the marks in the task folder's `marks/read.json` (GET and POST
-`/api/tasks/<task>/read`, `{key, hash, seen?}`, a null hash to unmark; keys `b:`, `d:`, `e:` and `h:`; lib/flowapi.py), and what was seen with
+`/api/tasks/<task>/read`, `{key, hash, seen?}`, a null hash to unmark; keys `b:`, `d:`, `e:` (the code checks, and
+the old Evidence rows' marks being carried over), `u:` and `h:`; lib/flowapi.py), and what was seen with
 each in `marks/seen.json` beside it, so `read.json` stays key to hash. A folder of its own: the status stamp
 reads only the task folder's own files, so a mark never rebuilds the status, and Done keeps it. Marks are the person's
 own: on a review card, the reviewer's machine holds them. An engine older than the route keeps none, and the app then
@@ -3928,16 +3995,19 @@ shows no marks, counts or gate. The demo keeps them in the user data folder (mai
 
 **A soft gate.** While anything is unread, the Next panel says "Read through 5 more before opening the pull request"
 (on a review, "before posting your review") with Go to the next unread, which opens the tab at the first one. Open the
-pull request still works, but asks once first: "5 items not read yet", Cancel or Open it anyway. On a review, Post
+pull request still works, but asks once first: "5 items not read yet", Cancel or Open it anyway, saying where they
+are: "Next unread on Behaviour and Decisions" (two tabs since 2026-12-18; it named Evidence too). On a review, Post
 review already asks before anything goes up; that question says it too ("5 items not read yet. You can post now, ...").
 
 Code: `shared/readmarks.ts` (items, hashes, progress, the words, timings and the meaning check's pairs),
 `components/record/ReadMark.tsx` (the store, the row hook, the checkbox, the tab's bar, asking the meaning check),
 `components/record/reading.ts` (the card's counts), lib/flowmeaning.py and `flow record --meaning` (the check), wired into
-`behaviour/Layers.tsx`, `record/Decisions.tsx`, `record/Evidence.tsx` (with `shared/evidence.ts`),
+`behaviour/Layers.tsx` and `record/Evidence.tsx` (Behaviour's rows, header line and Not tied items, with
+`shared/evidence.ts`), `record/Decisions.tsx`,
 `behaviour/HowBuilt.tsx` and `behaviour/Underneath.tsx` (with `shared/builtread.ts` and `behaviour/BuiltRead.tsx`),
 `views/Card.tsx` and `views/ReviewCard.tsx`. Tests:
-`tests/run.py read_marks_test`, `tests/meaning_test.py`, `app/tests/unit/readmarks.test.ts`, `app/tests/unit/builtread.test.ts`,
+`tests/run.py read_marks_test`, `tests/meaning_test.py`, `app/tests/unit/readmarks.test.ts` (the carry-over),
+`app/tests/unit/evidence.test.ts`, `app/tests/unit/builtread.test.ts`,
 `app/tests/e2e/read-marks.spec.mts`, `app/tests/e2e/read-marks-built.spec.mts` (docs/ux/read-marks-*.png).
 
 ## 29. Load and polling (2026-12-14 incident: load average 360, "Can't reach Flow")
@@ -4037,7 +4107,7 @@ page does not say how or when.
 
 **A tab waits for the run still writing it.** `shared/rungate.ts` (`runGate`) says, per tab, whether it shows what it
 holds; `components/RunGate.tsx` wraps each tab's content and nothing inside it changes.
-- A review (`flow review` holding the card): Behaviour, Evidence and How it's built wait for the whole run (its
+- A review (`flow review` holding the card): Behaviour (with its proof) and How it's built wait for the whole run (its
   walkthrough and test pass are kept at its end); Decisions waits while the reviews write and while any finding is
   still `unconfirmed`. Raw candidates are what made "Judgment calls 1 of 36": a dozen reviews name the same few
   problems, and only confirm-findings folds the repeats (`same_as`, bin/flow fold_findings); until then
@@ -4045,7 +4115,8 @@ holds; `components/RunGate.tsx` wraps each tab's content and nothing inside it c
 - Waiting is one calm block: "Flow is reviewing the change", the Next panel's step and time left ("3 of 3: write the
   walkthrough (4 of 12 parts) · about 3 min left", its bar staying the panel's alone), and "This fills in when the
   review is done. Nothing needed from you." Behaviour adds the PR in its author's words below. Chat, the
-  PR, Comments and Do the step (above Evidence, it needs the person) never wait.
+  PR, Comments and Do the step never wait: while the run still holds Behaviour, the steps show above its waiting
+  state (it needs the person); once Behaviour shows, each is in the row it proves.
 - A later round (a follow-up round, or reviewing again after comments went up) keeps the last round's content with
   one slim line above it: "Reviewing the new commits. This updates when it's done."
 - A build: its approved plan, behaviours and live test pass show as they come; only the findings inside Decisions
@@ -4224,7 +4295,7 @@ it is not left to decide (`triage.undecided`, `followup.undecided`, and triage's
 decides themselves, or whose earlier decision was taken back, loses its `same_as`.
 
 **The banner's notes go somewhere.** "A case you added fails" opens the finding that test shows, scrolled to and
-marked; Evidence when no finding has it. What the running app doesn't do of what the change sets out to do is a note
+marked; when no finding has it, its test in Behaviour's All N tests Flow ran. What the running app doesn't do of what the change sets out to do is a note
 ("2 things the change sets out to do don't hold in the running app", to Behaviour), never the banner's sentence: the
 decisions' own wording ("… is not followed; …") never shows there. Clicking into it always
 does something.
@@ -4290,13 +4361,13 @@ first one not decided (Start triage only ever switched tabs; the one-at-a-time j
 rows are gone through in place, the next one opening after each). How far the reading is stays a quiet line ("12 of 30
 read") that goes nowhere. Once every finding is decided, Read the rest is the next action; once drafted, "3 comments
 drafted. Read the rest before you post: 4 left." with Post review beside it, whose question still says what is unread.
-The read gate on a review counts Behaviour's rows and the Findings tab's decided rows; Evidence's rows are left out (a
-behaviour's proof is read in its row, and a failed test is a finding), which takes the real review's 67 down to what is
-worth reading. Evidence keeps its own marks and count on its tab, so a row whose result changed in a later round
-still says so.
+The read gate on a review counts Behaviour's rows and the Findings tab's decided rows; the project's checks line and the
+Not tied items are left out (a behaviour's proof is read in its row, and a failed test is a finding), which takes the
+real review's 67 down to what is worth reading (shared/evidence.ts `gatesReview`). They keep their marks and count in
+Behaviour's progress, so one whose result changed in a later round still says so.
 
 **Findings of your own.** "Make it super easy to raise ad hoc findings." Add a finding sits at the top of the tab: a
-line, with a file:line if you know it; ⌘K has it on any tab. Selecting text on Behaviour, How it's built, Evidence or
+line, with a file:line if you know it; ⌘K has it on any tab. Selecting text on Behaviour (its folds too), How it's built or
 the diff offers Raise as finding beside Ask; the browser pane's Raise a finding takes a screenshot and the page's path;
 a finding the chat settles is offered as "Add this to your findings?". Each joins the list as Yours, already your
 comment (POST …/comment-drafts `{own: true, text, file?, line?, screenshot?, path?}`, `own_item`, a discussion point

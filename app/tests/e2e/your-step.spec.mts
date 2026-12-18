@@ -3,7 +3,8 @@
 // (2026-12-14: it said Flow could do it, with no way to start it). The others say why
 // in one plain line and lead with what lets Flow take over (Give Flow a test inbox, Give Flow a login), which runs the
 // test again by itself; checking it by hand is behind "Or check it yourself", and Walk me through it opens the chat.
-// See what it needs opens Your step at the top of Evidence, scrolled to and marked, even with the pane open. No word
+// See what it needs opens Behaviour at the row the step proves, with Your step inside it, scrolled to and marked, even
+// with the pane open. No word
 // names the AI underneath. The same on a review card. Views go to docs/ux/your-step-*.png, light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -62,6 +63,19 @@ const item = (id: string) => page.getByTestId('your-step-item').and(page.locator
 const row = (id: string) => page.getByTestId('test-row').and(page.locator(`[data-id="${id}"]`))
 const toggle = () => page.getByTestId('try-it-header')
 
+/** "All N tests Flow ran", at the end of Behaviour, opened (it opens by itself when a test failed). */
+async function openTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
+  await expect(fold).toHaveAttribute('data-open', '')
+}
+
+/** And closed again, as the tab first showed it. */
+async function closeTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) !== null) await fold.getByTestId('tests-fold-toggle').click()
+}
+
 /** The step's Start at row is one line however long its path: one line high, nothing overflowing, the whole path in
  * its title and its name, and a copy button for it. */
 async function expectOneLine(step: ReturnType<typeof item>, path: string) {
@@ -84,13 +98,13 @@ test('a step Flow can do itself, Flow does by itself: it is never asked of the p
   await openCard('build', 'Export members as CSV')
   // T2 waited on a slot reset: Flow ran it again by itself, and only the inbox step is left for the person.
   await expect(page.getByTestId('next-says')).toHaveText('Flow needs you to finish a test.')
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-behaviour').click()
   await expect(page.getByTestId('your-step-item')).toHaveCount(1)
   await expect(item('T2')).toHaveCount(0)
-  await page.getByTestId('evidence-by-test').click()
+  await openTests()
   await expect(row('T2')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
   await expect(item('T2')).toHaveCount(0)
-  await page.getByTestId('evidence-by-behaviour').click()
+  await closeTests()
 })
 
 test('with the pane already open, See what it needs shows why, what lets Flow take over, and nothing about the AI', async () => {
@@ -103,7 +117,26 @@ test('with the pane already open, See what it needs shows why, what lets Flow ta
   await expect(panel).toBeVisible()
   await expect(panel).toBeInViewport()
   await expect(panel).toHaveAttribute('data-focused', 'true')
-  await expect(page.getByTestId('tab-evidence')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
+  // Inside the row the test proves, opened: never a panel at the top of the tab.
+  await expect(page.getByTestId('behaviour-item').getByTestId('your-step')).toBeVisible()
+  await expect(page.getByTestId('behaviour-item').filter({ has: panel })).toHaveAttribute('data-open', '')
+  // The row with its step open inside it, light and dark, for the docs.
+  const stepRow = page.getByTestId('behaviour-item').filter({ has: panel })
+  // Tall enough for the whole row, its claim at the top, clear of the card's header.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 1800))
+  await page.setViewportSize({ width: 1440, height: 1800 })
+  await stepRow.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  for (const theme of ['light', 'dark'] as const) {
+    await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
+    await page.emulateMedia({ colorScheme: theme })
+    await page.waitForTimeout(300)
+    await stepRow.screenshot({ path: join(shots, `your-step-in-row-${theme}.png`), animations: 'disabled' })
+  }
+  await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
+  await page.emulateMedia({ colorScheme: 'light' })
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900))
+  await page.setViewportSize({ width: 1440, height: 900 })
   await expect(toggle()).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByTestId('your-step-lead')).toHaveText('Flow couldn’t finish a test by itself.')
 
@@ -157,7 +190,7 @@ test('Walk me through it puts the step in the chat, to send', async () => {
 
 // The old build's step waits while the plan is being changed, as its stop does in the Next panel (2026-12-14).
 test('while the plan is being changed, Your step waits; Cancel brings it back', async () => {
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-behaviour').click()
   await expect(page.getByTestId('your-step')).toBeVisible()
   await page.getByTestId('tab-conversation').click()
   // Built, so the plan is changed only by re-planning from scratch, in ⋯ (design.md section 25).
@@ -165,26 +198,26 @@ test('while the plan is being changed, Your step waits; Cancel brings it back', 
   await page.getByTestId('menu-replan').click()
   const banner = page.getByTestId('replan-banner')
   await expect(banner).toBeVisible({ timeout: 15_000 })
-  await page.getByTestId('tab-evidence').click()
-  await expect(page.getByTestId('evidence-view')).toBeVisible()
+  await page.getByTestId('tab-behaviour').click()
+  await expect(page.getByTestId('what-it-does')).toBeVisible()
   await expect(page.getByTestId('your-step')).toHaveCount(0)
   await shot('replanning')
   await expect(banner.getByTestId('replan-cancel')).toBeEnabled({ timeout: 15_000 })
   await banner.getByTestId('replan-cancel').click()
   await expect(banner).toHaveCount(0, { timeout: 10_000 })
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-behaviour').click()
   await expect(page.getByTestId('your-step')).toBeVisible()
   await expect(page.getByTestId('your-step-item')).toHaveCount(1)
 })
 
 test('Give Flow a test inbox: Flow takes over and runs the test again by itself, and the stop clears', async () => {
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-behaviour').click()
   await item('T1').getByTestId('your-step-unblock').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0, { timeout: 15_000 })
-  await page.getByTestId('evidence-by-test').click()
+  await openTests()
   await expect(row('T1')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
   await expect(page.getByTestId('next-says')).not.toContainText('Flow needs you')
-  await page.getByTestId('evidence-by-behaviour').click()
+  await closeTests()
 })
 
 test('on a review, a login only the person has: Give Flow one, or check it yourself; It worked settles it', async () => {

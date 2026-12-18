@@ -108,9 +108,9 @@ describe('the Next panel', () => {
     expect(v.state).toBe('ready')
     expect(v.primary).toMatchObject({ kind: 'action', action: 'finish', label: 'Open the pull request' })
     expect(v.secondary).toEqual({ kind: 'prove', label: 'Prove it', behaviour: 'A4' })
-    // One short line, never the test's name or Flow's reason (those are the row's): it opens Evidence at the row.
+    // One short line, never the test's name or Flow's reason (those are the row's): it opens Behaviour at the row.
     expect(v.notes.map((n) => n.text)).toEqual(["1 behaviour isn't proven yet", 'It changes the database'])
-    expect(v.notes[0]).toMatchObject({ tab: 'evidence', focus: 'A4' })
+    expect(v.notes[0]).toMatchObject({ tab: 'behaviour', focus: 'A4' })
     // Routine counts are not news: nothing proven-and-fine is mentioned.
     expect(nextView(status('6-ready-to-test')).notes).toEqual([])
   })
@@ -122,7 +122,7 @@ describe('the Next panel', () => {
       { id: 'A5', title: 'v2 empty name', why, fails: false }
     ] })
     expect(v.notes.map((n) => n.text)).toEqual(['1 behaviour needs you to try it', "1 behaviour isn't proven yet"])
-    expect(v.notes[0]).toMatchObject({ tab: 'evidence', focus: 'A4', needs: true })
+    expect(v.notes[0]).toMatchObject({ tab: 'behaviour', focus: 'A4', needs: true })
     expect(v.notes.map((n) => n.text).join(' ')).not.toMatch(/“|holds|redirect|preview|Flow couldn't/)
     const two = nextView(status('6-ready-to-test'), { unproven: [{ id: 'A4', title: 'a', why: null, fails: false, yours: true }, { id: 'A5', title: 'b', why: null, fails: false, yours: true }] })
     expect(two.notes[0].text).toBe('2 behaviours need you to try them')
@@ -357,16 +357,16 @@ describe('the Next panel on a review', () => {
     const quiet = at([{ code: 'app_not_started', title: "It didn't start", action: 'test', blocks: false },
       { code: 'no_stack', title: "Flow can't run this yet", action: 'stack_init', blocks: false }])
     expect(quiet.primary?.label).toBe('Post review (3)')
-    expect(quiet.notes).toEqual([{ text: "It didn't start for the tests, so only the code was reviewed", tab: 'evidence', needs: true }])
+    expect(quiet.notes).toEqual([{ text: "It didn't start for the tests, so only the code was reviewed", tab: 'behaviour', needs: true }])
   })
 
-  it("someone else's PR Flow has not run is a note to Evidence, where Run their code is; it never holds the review", () => {
+  it("someone else's PR Flow has not run is a note to Behaviour, where Run their code is; it never holds the review", () => {
     const s = review('5-comments')
     const why = "devon isn't a member of this repository, so Flow hasn't run their code."
     const needs_you = [{ code: 'untrusted_author', title: why, action: 'run-code', action_label: 'Run their code', blocks: false }]
     const v = nextReview({ ...s, needs_you }, reviewView({ ...s, needs_you }))
     expect(v.primary?.label).toBe('Post review (3)')
-    expect(v.notes).toEqual([{ text: "devon isn't a member of this repository, so Flow hasn't run their code", tab: 'evidence', needs: true }])
+    expect(v.notes).toEqual([{ text: "devon isn't a member of this repository, so Flow hasn't run their code", tab: 'read', needs: true }])
   })
 
   it('its steps are its own, the same on the board and the page', () => {

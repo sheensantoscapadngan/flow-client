@@ -7,20 +7,21 @@
 // review) with items unread asks once first. How it's built's rows are read the same way (shared/builtread.ts), for
 // progress only: they never hold anything up.
 import { aboutCode } from './built'
-import { behaviourFor, decisionsModel, followedOf, isProcess, proofFor, type CardRecord, type RecDecision, type RowRef } from './record'
+import { behaviourFor, decisionsModel, followedOf, isProcess, proofFor, type CardRecord, type RecDecision, type RecEvidence, type RowRef } from './record'
 import type { Criterion } from './behaviour'
 import { outcomeOf } from './decided'
 
 /** The person's marks on one card: item key to the hash of what they read. */
 export type ReadMarks = Record<string, string>
 
-/** Where an item is read: the Behaviour tab's rows, the Decisions tab's decided ones, the Evidence tab's rows
- * (shared/evidence.ts), or How it's built's rows and choices (shared/builtread.ts). */
-export type ReadTab = 'behaviour' | 'decisions' | 'evidence' | 'built'
+/** Where an item is read: the Behaviour tab's rows (each behaviour with its proof, the project's own checks and the
+ * proof tied to no behaviour, shared/evidence.ts), the Decisions tab's decided ones, or How it's built's rows and
+ * choices (shared/builtread.ts). There is no Evidence tab (2026-12-18): its rows are Behaviour's. */
+export type ReadTab = 'behaviour' | 'decisions' | 'built'
 
 export interface ReadItem {
-  /** `b:<behaviour id>`, `d:<decision id>`, `e:<behaviour id>` (`e:checks`) or `h:<part>` (How it's built: `h:db`,
-   * `h:route:<id>` …): what the mark is kept under. */
+  /** `b:<behaviour id>`, `d:<decision id>`, `e:checks` (the project's own checks), `u:<id>` (proof tied to no
+   * behaviour) or `h:<part>` (How it's built: `h:db`, `h:route:<id>` …): what the mark is kept under. */
   key: string
   tab: ReadTab
   /** The row's own id on the page (its data-entity or data-behaviour-id). */
@@ -31,9 +32,14 @@ export interface ReadItem {
   hash: string
   /** What it says, kept with the mark, so a changed item can say what changed (whatChanged). */
   seen?: ReadSeen
-  /** What is read with it: a Behaviour row's proof, shown in the row, is the Evidence tab's row for the same behaviour
-   * (shared/evidence.ts withEvidenceReads). Marking it read marks those read too (linkedMarks). */
-  also?: Pick<ReadItem, 'key' | 'hash' | 'seen'>[]
+  /** The mark the same behaviour's row had on the Evidence tab, before that tab joined Behaviour (2026-12-18): its key
+   * (`e:<behaviour id>`) and the hash it has when what it showed is unchanged (shared/evidence.ts). A row with no mark
+   * of its own whose Evidence mark still matches is read: marks carry over (markOf), and are kept as the row's own the
+   * next time the card is open (carryMarks). */
+  was?: { key: string; hash: string }
+  /** The row's hash as it was before the proof shown under its facets joined it, where that differs: a row marked read
+   * before then, whose Evidence mark still matches, is read (markOf). */
+  legacy?: string
 }
 
 /**
@@ -65,8 +71,8 @@ export interface ReadSeen {
   code?: string[]
   /** A short hash of the diagrams in a part of How the parts fit together: that one changed is all a line can say. */
   diagram?: string | null
-  /** Marked read with another item, by its key (a Behaviour row whose proof it is): taking that one's mark off takes
-   * this one's off too. Absent on a mark the person made on the item itself. */
+  /** Marked read with another item, by its key: an Evidence row marked with the Behaviour row whose proof it was,
+   * before the two were one row (2026-12-18). Kept on such marks; nothing writes it now. */
   by?: string
 }
 
@@ -100,23 +106,32 @@ export const criterionRow = (c: Pick<Criterion, 'id' | 'row' | 'text'>): RowRef 
  * walkthrough's share of it (fold.ts foldPrint). A facet or rule that changes reopens the row; one only reordered or
  * renumbered on the page does not. A row with nothing folded into it hashes as it always did.
  */
-export function behaviourReadItem(c: Criterion, record: Pick<CardRecord, 'behaviours' | 'evidence'> | null, fold: string[] = [], foldWords: string[] = []): ReadItem {
+export function behaviourReadItem(c: Criterion, record: Pick<CardRecord, 'behaviours' | 'evidence'> | null, fold: string[] = [], foldWords: string[] = [],
+  facetProof: RecEvidence[] = []): ReadItem {
   const rec = record ? behaviourFor(record, criterionRow(c)) : null
-  // A screen's words, states and waits are inside its row: their results are its too (proofFor).
-  const shown = rec && record ? proofFor(record, rec) : []
-  const proof = shown.map((e) => `${e.id}:${e.result}:${e.fresh ? 1 : 0}`).sort()
+  // A screen's words, states and waits are inside its row: their results are its too (proofFor). So is the proof of
+  // its facets shown under it (`facetProof`, shared/evidence.ts rowEvidence): one mark covers the row and all its proof.
+  const own = rec && record ? proofFor(record, rec) : []
+  const shown = [...own, ...facetProof.filter((e) => !own.some((x) => x.id === e.id))]
+  const line = (e: RecEvidence) => `${e.id}:${e.result}:${e.fresh ? 1 : 0}`
+  const proof = own.map(line).sort()
+  const extra = shown.slice(own.length).map(line).sort()
   const id = c.id ?? `text-${contentHash([c.text])}`
   const facets = (c.facets ?? []).map((f) => {
     const x = record?.behaviours.find((b) => b.id === f.ref.id)
     return `${f.ref.id}|${x?.statement ?? f.ref.statement}|${x?.before ?? ''}|${x?.after ?? ''}`
   }).sort()
   const folded = [...facets, ...fold]
+  const parts = [c.text, c.status, rec?.before, rec?.after, ...proof, ...[...c.scenarios].sort(), ...(folded.length ? ['folded', contentHash(folded)] : [])]
+  // A row with no proof under its facets hashes as it always did, so its mark still matches.
+  const hash = contentHash(extra.length ? [...parts, 'facet-proof', ...extra] : parts)
   return {
     key: `b:${id}`,
     tab: 'behaviour',
     id,
     title: c.text,
-    hash: contentHash([c.text, c.status, rec?.before, rec?.after, ...proof, ...[...c.scenarios].sort(), ...(folded.length ? ['folded', contentHash(folded)] : [])]),
+    hash,
+    ...(extra.length ? { legacy: contentHash(parts) } : {}),
     seen: {
       words: cut(c.text)!, status: STATUS_WORD[c.status] ?? c.status, before: cut(rec?.before), after: cut(rec?.after),
       proof: proofSeen(shown),
@@ -305,11 +320,11 @@ function verdictOn(pair: { key: string } | null, meaning: MeaningMap | null | un
  * check is asked about (the app asks once per pair; POST /api/tasks/<id>/read/meaning). A row read as it is now, or
  * marked before Flow kept the words, is not asked about.
  */
-export function meaningAsks(items: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'tab'>[], marks: ReadMarks | null | undefined, seen: ReadSeenMap | null | undefined,
+export function meaningAsks(items: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'tab' | 'was' | 'legacy'>[], marks: ReadMarks | null | undefined, seen: ReadSeenMap | null | undefined,
   meaning: MeaningMap | null | undefined): MeaningAsk[] {
   const out = new Map<string, MeaningAsk>()
   for (const i of items) {
-    const m = marks?.[i.key]
+    const m = markOf(marks, i)
     const was = seen?.[i.key]
     if (m === undefined || m === i.hash || !was || !i.seen) continue
     const pair = meaningPair(was, i.seen)
@@ -458,9 +473,32 @@ function slowerLines(was: string[] | undefined, now: string[] | undefined): stri
  * and one marked before Flow kept the words is unread again, as nothing can say what changed, and
  * a line saying so would only be noise (2026-12-14). An item that keeps no words (a code check) is changed as its hash says.
  */
-export function readState(marks: ReadMarks | null | undefined, item: Pick<ReadItem, 'key' | 'hash' | 'seen'>, seen?: ReadSeenMap | null,
-  meaning?: MeaningMap | null): ReadState {
+/**
+ * The mark an item holds: its own, else, for a behaviour's row, the mark its Evidence row had (`was`), carried over when
+ * that still matches what the row showed there (2026-12-18, when the Evidence tab joined Behaviour). A row read only
+ * on Evidence is read: there it showed the same claim and the same proof the row shows now. A row of its own mark
+ * goes by that mark; one marked before the proof under its facets joined its hash (`legacy`) is read when its Evidence
+ * mark, which held that proof, still matches. Read as the row's own hash, so a proof that changes after it un-reads it.
+ */
+export function markOf(marks: ReadMarks | null | undefined, item: Pick<ReadItem, 'key' | 'hash' | 'was' | 'legacy'>): string | undefined {
   const m = marks?.[item.key]
+  const carried = Boolean(item.was) && marks?.[item.was!.key] === item.was!.hash
+  return carried && (m === undefined || (item.legacy !== undefined && m === item.legacy)) ? item.hash : m
+}
+
+/**
+ * The marks to keep for rows read by a mark carried over (markOf): each as the row's own, with what it shows now, so
+ * that from then on a change says what changed. Nothing for a row already holding its own mark as it is now.
+ */
+export function carryMarks(items: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'was' | 'legacy'>[], marks: ReadMarks | null | undefined): MarkChange[] {
+  if (!marks) return []
+  return items.filter((i) => i.was && marks[i.key] !== i.hash && markOf(marks, i) === i.hash)
+    .map((i) => ({ key: i.key, hash: i.hash, seen: i.seen ?? null }))
+}
+
+export function readState(marks: ReadMarks | null | undefined, item: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'was' | 'legacy'>, seen?: ReadSeenMap | null,
+  meaning?: MeaningMap | null): ReadState {
+  const m = markOf(marks, item)
   if (m === undefined) return 'unread'
   if (m === item.hash) return 'read'
   if (!seen || !item.seen) return 'changed'
@@ -477,15 +515,13 @@ export interface MarkChange {
 }
 
 /**
- * The marks a click on an item's Mark read changes: its own, and those of what is read with it (`also`). Marked read,
- * each of those not read yet is marked too, saying by what (`seen.by`); one already read stays as the person left it.
- * Unmarked, only those its own mark put there come off: proof the person marked read on its own stays read.
+ * The marks a click on an item's Mark read changes: its own. Unmarked, the Evidence mark it carried over (`was`) comes
+ * off too, so the row is unread as the person asked, and stays so (markOf would read it as read again).
  */
-export function linkedMarks(item: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'also'>, read: boolean, marks: ReadMarks, seen?: ReadSeenMap | null,
-  meaning?: MeaningMap | null): MarkChange[] {
+export function linkedMarks(item: Pick<ReadItem, 'key' | 'hash' | 'seen' | 'was'>, read: boolean, marks: ReadMarks): MarkChange[] {
   const own: MarkChange = { key: item.key, hash: read ? item.hash : null, seen: read ? item.seen ?? null : null }
-  const also = (item.also ?? []).filter((x) => x.key !== item.key && (read ? readState(marks, x, seen, meaning) !== 'read' : seen?.[x.key]?.by === item.key))
-  return [own, ...also.map((x) => ({ key: x.key, hash: read ? x.hash : null, seen: read ? { ...(x.seen ?? {}), by: item.key } : null }))]
+  const was = !read && item.was && item.was.key !== item.key && marks[item.was.key] !== undefined ? [{ key: item.was.key, hash: null, seen: null }] : []
+  return [own, ...was]
 }
 
 export interface ReadProgress {

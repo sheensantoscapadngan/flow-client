@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { changedLine, checkName, checksChanged, checksHash, checksLine, evidenceReadItems, isCodeCheck, looseProof, readWith, rowEvidence, withEvidenceReads } from '@shared/evidence'
-import { linkedMarks, readProgress, readState, type ReadItem, type ReadMarks, type ReadSeenMap } from '@shared/readmarks'
-import { deriveRecord, evidenceModel, toRecord, type CardRecord, type RecEvidence, type RowRef } from '@shared/record'
+import { behaviourReadItems, behaviourTabReads, changedLine, checkName, checksChanged, checksHash, checksLine, checksReadItem, evidenceRowHash, gatesReview, isCodeCheck, looseProof, rowEvidence, untiedReadItems } from '@shared/evidence'
+import { carryMarks, contentHash as contentHashOf, readProgress, readState, type ReadMarks } from '@shared/readmarks'
+import { behaviourRows } from '@shared/fold'
+import { deriveRecord, evidenceModel, facetEvidence, toRecord, type CardRecord, type RecEvidence, type RowRef } from '@shared/record'
+import type { Intended } from '@shared/behaviour'
 import type { Scenario, TaskStatus } from '@shared/types'
 
 const FIX = join(__dirname, '..', '..', 'fixtures')
@@ -16,7 +18,10 @@ const check = (id: string, title: string, result: RecEvidence['result'] = 'holds
   id, kind: 'scenario', title, proves: [], result, observed: '', media: [], at: null, fresh, scenario: id.replace('test:', ''), url: null, card: null
 })
 
-describe('the Evidence list', () => {
+// The rows on Behaviour from the record alone, as a card Flow wrote no walkthrough for lists them.
+const rowsOf = (r: CardRecord) => behaviourRows({ answers: {}, criteria: [], scenarios: [], decisions: [], proven: true } as unknown as Intended, r, null)
+
+describe('the proof on Behaviour', () => {
   it('keeps only the project’s own checks in its first line: a scenario of the change run as a suite test is not one', () => {
     // The sandbox review's pass, run with no app: the change's scenarios as a suite file, and the project's npm test.
     const via = [{ id: 'T4', via: 'suite' }, { id: 'X1', via: 'suite' }, { id: 'X9', via: 'suite' }, { id: 'X10', via: 'command' }]
@@ -59,33 +64,70 @@ describe('the Evidence list', () => {
     expect(checkName(check('test:X5', 'The project’s tests'))).toBe('tests')
   })
 
-  it('reads the code checks and each behaviour as rows, in the list’s order', () => {
-    const { checks } = looseProof(proof, scenarios)
-    const items = evidenceReadItems(proof, checks)
-    expect(items[0]).toMatchObject({ key: 'e:checks', tab: 'evidence' })
-    expect(items.slice(1).map((i) => i.key)).toEqual(evidenceModel(proof).flatMap((g) => g.groups).map((g) => `e:${g.b.id}`))
-    expect(items.every((i) => /^[0-9a-f]{1,32}$/.test(i.hash))).toBe(true)
+  it('reads the code checks, each behaviour’s row and each piece of proof tied to no behaviour, in the tab’s order', () => {
+    const { items, folded } = rowsOf(proof)
+    const reads = behaviourTabReads(items, folded, proof, scenarios)
+    expect(reads[0]).toMatchObject({ key: 'e:checks', tab: 'behaviour' })
+    expect(reads.every((i) => i.tab === 'behaviour')).toBe(true)
+    // One mark per row: every behaviour the Evidence tab listed has its row here, under the row's own key.
+    expect(reads.slice(1).map((i) => i.key)).toEqual(items.map((c) => `b:${c.id}`))
+    const rows = new Set(reads.map((i) => i.was?.key).filter(Boolean))
+    expect(rows).toEqual(new Set(evidenceModel(proof).flatMap((g) => g.groups).map((g) => `e:${g.b.id}`)))
+    expect(reads.every((i) => /^[0-9a-f]{1,32}$/.test(i.hash))).toBe(true)
     // No code checks: no line to read.
-    expect(evidenceReadItems(proof, []).some((i) => i.key === 'e:checks')).toBe(false)
+    expect(checksReadItem([])).toBeNull()
+    expect(behaviourTabReads(items, folded, proof, []).some((i) => i.key === 'e:checks')).toBe(false)
+    // On a review, only the rows stand before posting.
+    expect(reads.filter(gatesReview).map((i) => i.key)).toEqual(items.map((c) => `b:${c.id}`))
+  })
+
+  it('carries each Evidence row’s mark over by the hash that row had', () => {
+    // The hash the Evidence tab kept on its row: the behaviour's words and its proof's results.
+    const facets = facetEvidence(proof)
+    for (const g of evidenceModel(proof).flatMap((x) => x.groups)) {
+      const shown = [...new Map([...g.items, ...g.parts.flatMap((p) => p.items), ...facets.filter((f) => f.owner === g.b.id).flatMap((f) => f.items)].map((e) => [e.id, e])).values()]
+      expect(evidenceRowHash(proof, g.b)).toBe(contentHashOf([g.b.statement, ...shown.map((e) => `${e.id}:${e.result}`).sort()]))
+    }
+    const { items, folded } = rowsOf(proof)
+    const rows = behaviourReadItems(items, folded, proof)
+    // Read on the Evidence tab only: every row is read here, and keeps that as its own mark.
+    const marks: ReadMarks = Object.fromEntries(rows.filter((i) => i.was).map((i) => [i.was!.key, i.was!.hash]))
+    expect(readProgress(rows, marks).read).toBe(rows.length)
+    const kept = carryMarks(rows, marks)
+    expect(kept.map((c) => c.key)).toEqual(rows.map((i) => i.key))
   })
 
   it('clears a mark only for a row whose results changed: a rerun with the same results stays read', () => {
-    const { checks } = looseProof(proof, scenarios)
-    const before = evidenceReadItems(proof, checks)
+    const { items, folded } = rowsOf(proof)
+    const before = behaviourTabReads(items, folded, proof, scenarios)
     const marks = Object.fromEntries(before.map((i) => [i.key, i.hash]))
+    const seen = Object.fromEntries(before.map((i) => [i.key, i.seen ?? {}]))
     // The next round: every test ran again, later, with new words, and only T3 now fails.
     const next: CardRecord = {
       ...proof,
       evidence: proof.evidence.map((e) => ({ ...e, at: '2026-12-15T10:00:00Z', observed: `${e.observed} (again)`, ...(e.id === 'test:T3' ? { result: 'fails' as const } : {}) }))
     }
-    const after = evidenceReadItems(next, looseProof(next, scenarios).checks)
-    const changed = after.filter((i) => readState(marks, i) === 'changed').map((i) => i.key)
+    const again = rowsOf(next)
+    const after = behaviourTabReads(again.items, again.folded, next, scenarios)
+    const changed = after.filter((i) => readState(marks, i, seen) !== 'read').map((i) => i.key)
     // The rows T3's proof shows under (in full, or pointing back to it), and only those.
-    const t3 = evidenceModel(next).flatMap((g) => g.groups).filter((g) => g.items.some((e) => e.id === 'test:T3')).map((g) => `e:${g.b.id}`)
+    const t3 = evidenceModel(next).flatMap((g) => g.groups).filter((g) => g.items.some((e) => e.id === 'test:T3')).map((g) => `b:${g.b.id}`)
     expect(t3.length).toBeGreaterThan(0)
     expect(t3.length).toBeLessThan(after.length - 1)
     expect(changed).toEqual(t3)
-    expect(readProgress(after, marks).read).toBe(after.length - t3.length)
+    expect(readProgress(after, marks, seen).read).toBe(after.length - t3.length)
+  })
+
+  it('gives each piece of proof tied to no behaviour a mark of its own, which a failure clears', () => {
+    const loose: CardRecord = { ...proof, evidence: [...proof.evidence, check('test:T9', 'A note list nobody claims', 'holds')] }
+    const items = untiedReadItems(loose, scenarios)
+    expect(items.map((i) => i.key)).toEqual(['u:test:T9'])
+    expect(items[0]).toMatchObject({ tab: 'behaviour', id: 'test:T9' })
+    const marks = { [items[0].key]: items[0].hash }
+    const failing = untiedReadItems({ ...loose, evidence: loose.evidence.map((e) => (e.id === 'test:T9' ? { ...e, result: 'fails' as const } : e)) }, scenarios)
+    expect(readState(marks, failing[0])).toBe('changed')
+    // The project's own checks are not here: they are the header's line.
+    expect(untiedReadItems(proof, scenarios)).toEqual([])
   })
 
   it('says which code check’s result changed since it was read, and nothing when the checks themselves changed', () => {
@@ -115,55 +157,20 @@ describe('the Evidence list', () => {
   })
 })
 
-// Issue 29: a Behaviour row shows its proof in place, and marking the row read reads that proof too.
+// A Behaviour row shows its proof in place (issue 29), the Evidence tab's row and all (2026-12-18).
 describe('a behaviour’s proof in its row', () => {
   const row = (id: string): RowRef => ({ id, kind: 'criterion' })
 
-  it('is the proof the Evidence tab shows on the same behaviour’s row, each once, under that row’s read mark', () => {
+  it('is the proof the Evidence tab showed on the same behaviour’s row, each once', () => {
     const groups = evidenceModel(proof).flatMap((g) => g.groups)
     const g = groups.find((x) => x.items.length > 0)!
     const shown = rowEvidence(proof, row(g.b.id))!
     expect(shown.key).toBe(`e:${g.b.id}`)
     expect(shown.b.id).toBe(g.b.id)
-    // Everything the Evidence row counts in its mark, and nothing twice.
     for (const e of [...g.items, ...g.parts.flatMap((p) => p.items)]) expect(shown.items.map((x) => x.id)).toContain(e.id)
     expect(new Set(shown.items.map((e) => e.id)).size).toBe(shown.items.length)
-    // A facet (a journey) is no row of its own on Evidence: its proof is shown, with no mark to read with it.
+    // A facet (a journey) had no row of its own on Evidence: no mark to carry over.
     expect(rowEvidence(proof, row('J1'))?.key).toBeNull()
-    // A row the record does not hold has none.
     expect(rowEvidence(proof, { id: 'X99', kind: 'criterion', statement: 'Nothing like this is recorded' })).toBeNull()
-  })
-
-  it('links each Behaviour row’s read item to its Evidence row, by the same hash the Evidence tab keeps', () => {
-    const evidence = evidenceReadItems(proof, [])
-    const items: ReadItem[] = [
-      { key: 'b:A1', tab: 'behaviour', id: 'A1', title: 'A1', hash: 'aaaa0001' },
-      { key: 'b:J1', tab: 'behaviour', id: 'J1', title: 'J1', hash: 'aaaa0002' },
-      { key: 'b:X99', tab: 'behaviour', id: 'X99', title: 'Nothing like this is recorded', hash: 'aaaa0003' }
-    ]
-    const linked = withEvidenceReads(items, [row('A1'), row('J1'), { id: 'X99', statement: 'Nothing like this is recorded' }], proof)
-    const a1 = evidence.find((i) => i.key === 'e:A1')!
-    expect(linked[0].also).toEqual([{ key: 'e:A1', hash: a1.hash, seen: a1.seen }])
-    expect(linked[1].also).toBeUndefined()
-    expect(linked[2].also).toBeUndefined()
-    expect(readWith(linked)).toEqual(new Set(['e:A1']))
-  })
-
-  it('marks the row’s proof read with it, and counts what is left once', () => {
-    const evidence = evidenceReadItems(proof, [])
-    const a1 = evidence.find((i) => i.key === 'e:A1')!
-    const b1: ReadItem = { key: 'b:A1', tab: 'behaviour', id: 'A1', title: 'A1', hash: 'aaaa0001', also: [{ key: a1.key, hash: a1.hash, seen: a1.seen }] }
-    const marks: ReadMarks = {}
-    const seen: ReadSeenMap = {}
-    for (const c of linkedMarks(b1, true, marks, seen)) {
-      marks[c.key] = c.hash!
-      if (c.seen) seen[c.key] = c.seen
-    }
-    expect(readState(marks, a1, seen)).toBe('read')
-    expect(seen['e:A1'].by).toBe('b:A1')
-    // Unread on Evidence, it is still counted there; read with its row, both tabs say so and the row counts once.
-    expect(readProgress(evidence, marks, seen).read).toBe(1)
-    const left = readProgress(evidence, {}, null).unread.filter((i) => !readWith([b1]).has(i.key))
-    expect(left.map((i) => i.key)).not.toContain('e:A1')
   })
 })

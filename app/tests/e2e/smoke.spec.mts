@@ -1,5 +1,5 @@
 // Launches the built app on the captured fixtures and walks the slice a person would: the board, a card that needs a
-// decision, the plan with Fable's review, a streamed conversation turn, evidence, and the machine screen.
+// decision, the plan with Fable's review, a streamed conversation turn, a behaviour's proof, and the machine screen.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -69,11 +69,21 @@ test('a card that needs you says so in the Next panel, and its one button opens 
   await finding.getByLabel('Reason').fill('callers check for empty lists first')
   await page.getByTestId('decide-save').click()
   await expect(next.getByTestId('primary')).toHaveText('Open the pull request', { timeout: 5000 })
-  await page.getByTestId('tab-evidence').click()
-  await expect(page.getByTestId('evidence-view')).toBeVisible()
-  await expect(page.locator('[data-testid=evidence-item][data-kind=scenario]').first()).toBeVisible()
-  await expect(page.getByTestId('evidence-view').locator('img, [data-testid=evidence-video]').first()).toBeVisible()
-  await page.screenshot({ path: join(shots, '3-evidence.png') })
+  // The proof, in its behaviours' rows on Behaviour (the Evidence tab joined it, 2026-12-18): a test, and what it
+  // captured once its line is open.
+  await page.getByTestId('tab-behaviour').click()
+  const view = page.getByTestId('behaviour')
+  await expect(view).toBeVisible()
+  const scenario = view.locator('[data-testid=row-proof] [data-testid=evidence-item][data-kind=scenario]').first()
+  const media = view.locator('[data-testid=row-proof] :is(img, [data-testid=evidence-video])').first()
+  for (let i = 0; i < 40 && !(await media.isVisible()); i++) {
+    const closed = view.locator('[data-testid="proven-fold"][aria-expanded="false"], [data-testid="show-more"], [data-testid="behaviour-open"][aria-expanded="false"], [data-testid="evidence-item-toggle"][aria-expanded="false"]')
+    if (!(await closed.count())) break
+    await closed.first().click()
+  }
+  await expect(scenario).toBeVisible()
+  await expect(media).toBeVisible()
+  await page.screenshot({ path: join(shots, '3-behaviour-proof.png') })
   await page.getByTestId('back').click()
 })
 

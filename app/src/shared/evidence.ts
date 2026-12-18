@@ -1,14 +1,14 @@
-// The Evidence tab's one list (design.md section 19): the project's own checks in one line at its top, each behaviour
-// with what proves it, the tests of the change that fit no behaviour ("Also tested"), and, only when there is any, the
-// rest of the proof tied to no behaviour under a quiet divider. The project's own checks are its lint, formatting,
-// types, build and test suite as the test pass ran them (the engine's `check`) and CI's checks; they show once, here. Each row of the list is read
-// like a behaviour on the Behaviour tab (shared/readmarks.ts): its mark keeps a fingerprint of its proof's results, so
-// a new round of a review clears only the rows whose results changed, and the code checks' line says which check's
-// result changed since the person last read it.
+// The proof on the Behaviour tab (design.md sections 18 and 19), where the Evidence tab's list now lives (2026-12-18):
+// the project's own checks in one line at its top, each behaviour with what proves it in its row, and, only when there
+// is any, the proof tied to no behaviour in a fold of its own. The project's own checks are its lint, formatting,
+// types, build and test suite as the test pass ran them (the engine's `check`) and CI's checks; they show once, there.
+// Each is read (shared/readmarks.ts): a row's mark keeps a fingerprint of its proof's results, so a new round of a
+// review clears only the rows whose results changed, and the code checks' line says which check's result changed since
+// the person last read it.
 import { behaviourReadItem, contentHash, criterionRow, proofSeen, type ReadItem } from './readmarks'
 import { foldPrint, foldWords, rowKey, type Folded } from './fold'
 import type { Criterion } from './behaviour'
-import { behaviourFor, behaviourTitle, countsAsBehaviour, evidenceModel, facetEvidence, looseEvidence, proofFor, type CardRecord, type EvidenceResult, type RecBehaviour, type RecEvidence, type RowRef } from './record'
+import { behaviourFor, behaviourTitle, countsAsBehaviour, facetEvidence, looseEvidence, proofFor, type CardRecord, type EvidenceResult, type RecBehaviour, type RecEvidence, type RowRef } from './record'
 import { plainText } from './display'
 
 /** How a test pass ran a scenario: the repository's own checks run as `suite` (or a bare `command`). */
@@ -146,67 +146,86 @@ export function changedLine(changes: CheckChange[], kind: 'build' | 'review'): s
   return `${since}: ${what}.`
 }
 
-/**
- * The Evidence list as read, in its order: the code checks' line (`e:checks`), then each behaviour (`e:<id>`). A
- * behaviour's mark holds its proof's results (and its facets' proof shown under it): a rerun with the same results
- * stays read, a result that changes clears it.
- */
-export function evidenceReadItems(r: CardRecord, checks: RecEvidence[]): ReadItem[] {
-  const items: ReadItem[] = []
-  if (checks.length) items.push({ key: 'e:checks', tab: 'evidence', id: 'code-checks', title: 'Code checks', hash: checksHash(checks) })
-  const facets = facetEvidence(r)
-  for (const g of evidenceModel(r).flatMap((x) => x.groups)) {
-    // A screen's words, states and waits are read with it: their results are in its mark.
-    const proof = [...new Map([...g.items, ...g.parts.flatMap((p) => p.items), ...facets.filter((f) => f.owner === g.b.id).flatMap((f) => f.items)].map((e) => [e.id, e])).values()]
-    items.push({
-      key: `e:${g.b.id}`, tab: 'evidence', id: g.b.id, title: behaviourTitle(g.b),
-      hash: contentHash([g.b.statement, ...proof.map((e) => `${e.id}:${e.result}`).sort()]),
-      // Results only, as the hash: a rerun that only goes out of date is not a change here.
-      seen: { words: g.b.statement, proof: proofSeen(proof.map((e) => ({ title: e.title, result: e.result }))) }
-    })
-  }
-  return items
+/** The project's own checks' line as read (`e:checks`): which checks, and each one's result. */
+export function checksReadItem(checks: RecEvidence[]): ReadItem | null {
+  return checks.length ? { key: 'e:checks', tab: 'behaviour', id: 'code-checks', title: 'Code checks', hash: checksHash(checks) } : null
+}
+
+/** A behaviour's proof as the Evidence tab showed it on its row: its own, its screen's parts' and its facets'. */
+function evidenceRowProof(r: CardRecord, b: RecBehaviour, facets: ReturnType<typeof facetEvidence>): RecEvidence[] {
+  return [...new Map([...proofFor(r, b), ...facets.filter((f) => f.owner === b.id).flatMap((f) => f.items)].map((e) => [e.id, e])).values()]
 }
 
 /**
- * A Behaviour row's proof, shown under its before and now (design.md section 18): what the Evidence tab shows on the
- * same behaviour's row (its own proof, its screen's parts' and its facets'), each once, the current first. `key` is
- * that Evidence row's read mark (`e:<id>`), null where the behaviour has no row there (one around the change). Null
- * when the record holds no such behaviour.
+ * The hash the Evidence tab's row for a behaviour had (`e:<id>`), as it was read there before the tab joined Behaviour
+ * (2026-12-18): the behaviour's words and its proof's results (a rerun that only went out of date did not change it).
+ * Kept only so a mark made there carries over to the behaviour's row (readmarks.ts markOf); nothing marks it now.
  */
-export function rowEvidence(r: CardRecord, row: RowRef): { b: RecBehaviour; items: RecEvidence[]; key: string | null } | null {
+export function evidenceRowHash(r: CardRecord, b: RecBehaviour, facets = facetEvidence(r)): string {
+  return contentHash([b.statement, ...evidenceRowProof(r, b, facets).map((e) => `${e.id}:${e.result}`).sort()])
+}
+
+/**
+ * A Behaviour row's proof, shown when it opens (design.md section 18): its own proof, its screen's parts' and its
+ * facets' (`facets`, the part that is not the behaviour's own), each once, the current first. `key` is the mark its row
+ * on the Evidence tab had (`e:<id>`), null where the behaviour had no row there (one around the change). Null when the
+ * record holds no such behaviour.
+ */
+export function rowEvidence(r: CardRecord, row: RowRef): { b: RecBehaviour; items: RecEvidence[]; facets: RecEvidence[]; key: string | null } | null {
   const b = behaviourFor(r, row)
   if (!b) return null
-  const facets = facetEvidence(r).filter((f) => f.owner === b.id).flatMap((f) => f.items)
-  const items = [...new Map([...proofFor(r, b), ...facets].map((e) => [e.id, e])).values()]
+  const own = proofFor(r, b)
+  const facets = facetEvidence(r).filter((f) => f.owner === b.id).flatMap((f) => f.items).filter((e) => !own.some((x) => x.id === e.id))
+  const items = [...new Map([...own, ...facets].map((e) => [e.id, e])).values()]
     .sort((x, y) => Number(y.fresh) - Number(x.fresh) || (y.at ?? '').localeCompare(x.at ?? ''))
-  return { b, items, key: countsAsBehaviour(b) ? `e:${b.id}` : null }
+  return { b, items, facets, key: countsAsBehaviour(b) ? `e:${b.id}` : null }
 }
 
 /**
- * The Behaviour tab's read items, each with the Evidence tab's row for the same behaviour read with it (`also`): the
- * row shows that proof in place, so marking it read marks that row read too (shared/readmarks.ts linkedMarks).
- * `rows[i]` is how `items[i]` names itself to the record.
+ * The Behaviour tab's rows as read (design.md section 28), in its order: one mark per row, covering the row, what is
+ * folded into it and all the proof it shows (readmarks.ts behaviourReadItem), so a change to the proof un-reads it.
+ * Each carries the mark its Evidence row had (`was`), so a row read there is read here (readmarks.ts markOf).
  */
-export function withEvidenceReads(items: ReadItem[], rows: RowRef[], r: CardRecord): ReadItem[] {
-  const byKey = new Map(evidenceReadItems(r, []).map((i) => [i.key, i]))
-  return items.map((item, i) => {
-    const key = rows[i] ? rowEvidence(r, rows[i])?.key : null
-    const e = key ? byKey.get(key) : undefined
-    return e ? { ...item, also: [{ key: e.key, hash: e.hash, seen: e.seen }] } : item
+export function behaviourReadItems(items: Criterion[], folded: Folded, r: CardRecord): ReadItem[] {
+  const facets = facetEvidence(r)
+  return items.map((c) => {
+    const row = criterionRow(c)
+    const ev = rowEvidence(r, row)
+    const item = behaviourReadItem(c, r, foldPrint(folded.rows.get(rowKey(c))), foldWords(folded.rows.get(rowKey(c))), ev?.facets ?? [])
+    return ev?.key ? { ...item, was: { key: ev.key, hash: evidenceRowHash(r, ev.b, facets) } } : item
   })
 }
 
-/** The Behaviour tab's rows as read (design.md section 28), in its order: what is folded into a row is part of what is
- * read on it, and its proof, shown in the row, is the Evidence tab's row for it, read with it (withEvidenceReads). */
-export function behaviourReadItems(items: Criterion[], folded: Folded, r: CardRecord): ReadItem[] {
-  const reads = items.map((c) => behaviourReadItem(c, r, foldPrint(folded.rows.get(rowKey(c))), foldWords(folded.rows.get(rowKey(c)))))
-  return withEvidenceReads(reads, items.map(criterionRow), r)
+/**
+ * The proof tied to no behaviour, as read (design.md section 28): each test or note of the change that fits no
+ * behaviour (`u:<evidence id>`), and each facet's proof whose facet belongs to no behaviour (`u:<facet id>`). It had no
+ * marks on the Evidence tab; now it is the one part of Behaviour outside a row, so a failure there is read, not missed.
+ * The project's own checks are `e:checks` (checksReadItem), never here.
+ */
+export function untiedReadItems(r: CardRecord, scenarios: Via[] | null | undefined): ReadItem[] {
+  const { other } = looseProof(r, scenarios)
+  const loose = [...other].sort((a, b) => Number(b.result === 'fails') - Number(a.result === 'fails'))
+  const item = (key: string, id: string, title: string, proof: RecEvidence[]): ReadItem => ({
+    key, tab: 'behaviour', id, title,
+    hash: contentHash([title, ...proof.map((e) => `${e.id}:${e.result}`).sort()]),
+    seen: { words: title, proof: proofSeen(proof.map((e) => ({ title: e.title, result: e.result }))) }
+  })
+  return [
+    ...loose.map((e) => item(`u:${e.id}`, e.id, plainText(e.title), [e])),
+    ...facetEvidence(r).filter((f) => !f.owner).map((f) => item(`u:${f.facet.id}`, f.facet.id, behaviourTitle(f.facet), f.items))
+  ]
 }
 
-/** The Evidence rows read with a Behaviour row (withEvidenceReads), by key: the card's count of what is left to read
- * leaves them out, as reading the behaviour reads them. */
-export const readWith = (items: ReadItem[]): Set<string> => new Set(items.flatMap((i) => (i.also ?? []).map((a) => a.key)))
+/** Everything read on the Behaviour tab: the project's own checks' line, each behaviour's row, then each piece of proof
+ * tied to no behaviour. */
+export function behaviourTabReads(items: Criterion[], folded: Folded, r: CardRecord, scenarios: Via[] | null | undefined): ReadItem[] {
+  const checks = checksReadItem(looseProof(r, scenarios).checks)
+  return [...(checks ? [checks] : []), ...behaviourReadItems(items, folded, r), ...untiedReadItems(r, scenarios)]
+}
+
+/** The items a review leaves out of what stands before posting (design.md sections 28 and 32): the project's own checks
+ * and the proof tied to no behaviour, as the Evidence tab's were. A review's failed tests are its findings. */
+export const gatesReview = (i: Pick<ReadItem, 'key'>): boolean => i.key.startsWith('b:')
 
 // ------------------------------------------------------------------------------------------------ a screen's parts
 

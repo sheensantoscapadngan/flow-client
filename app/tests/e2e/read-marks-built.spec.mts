@@ -75,7 +75,7 @@ const check = (key: string) => row(key).getByTestId('read-mark').first().getByRo
 
 test('a build card: each row of What it touches and each choice is marked read, folds, and counts on the tab alone', async () => {
   await openCard('build', 'Export members as CSV')
-  // What stands before the PR, from Behaviour, Decisions and Evidence: How it's built adds nothing to it.
+  // What stands before the PR, from Behaviour and Decisions: How it's built adds nothing to it.
   const note = page.getByTestId('next-note').filter({ hasText: 'Read through' })
   await expect(note).toContainText(/Read through \d+ more before opening the pull request/)
   const left = (await note.textContent()) ?? ''

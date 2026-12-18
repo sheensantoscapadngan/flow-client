@@ -131,7 +131,7 @@ function Step({ s, current, onZoom }: { s: HistoryStep; current: boolean; onZoom
       {s.evidence.length > 0 && (
         <div className="flex flex-col gap-1.5 border-t border-border pt-2">
           {s.evidence.map((e) => {
-            // As Evidence shows them: the video's first frame, played on a click, then up to three screenshots.
+            // As a Behaviour row's proof shows them: the video's first frame, played on a click, then up to three screenshots.
             const video = e.media.find((m) => m.kind === 'video')
             const videoSrc = video ? mediaUrl(s.card, video.path) : null
             const shots = e.media.filter((m) => m.kind === 'image').map((m) => mediaUrl(s.card, m.path)).filter((x): x is string => x !== null).slice(0, 3)

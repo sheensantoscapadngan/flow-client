@@ -33,7 +33,7 @@ export function chatRefs(s: TaskStatus | null | undefined, record?: Pick<CardRec
   }
   for (const q of s?.plan?.open_decisions ?? []) named(q.id, 'decisions', q.question)
   for (const f of s?.plan?.review?.findings ?? []) named(f.id, 'decisions', f.title || f.problem)
-  for (const t of [...(s?.plan?.scenarios ?? []), ...(s?.test?.scenarios ?? [])]) named(t.id, 'evidence', t.name)
+  for (const t of [...(s?.plan?.scenarios ?? []), ...(s?.test?.scenarios ?? [])]) named(t.id, 'tests', t.name)
   for (const f of s?.findings?.open ?? []) if (f.key) named(f.key.split('@')[0], 'decisions', f.title)
   for (const d of s?.decisions ?? []) if (/^[A-Z]+-\d+@/.test(d.subject)) named(d.subject.split('@')[0], 'decisions', d.question)
   for (const b of record?.behaviours ?? []) if (ID.test(b.id)) named(b.id, 'behaviour', behaviourTitle(b), behaviourName(b))
@@ -44,8 +44,10 @@ export function chatRefs(s: TaskStatus | null | undefined, record?: Pick<CardRec
   }
   for (const e of record?.evidence ?? []) {
     if (!ID.test(own(e.id))) continue
-    named(e.id, 'evidence', e.title)
-    named(own(e.id), 'evidence', e.title)
+    // A test is Behaviour's All N tests Flow ran's (`tests`); any other proof, the rows it proves.
+    const panel = e.id.startsWith('test:') ? 'tests' : 'behaviour'
+    named(e.id, panel, e.title)
+    named(own(e.id), panel, e.title)
   }
   return refs
 }

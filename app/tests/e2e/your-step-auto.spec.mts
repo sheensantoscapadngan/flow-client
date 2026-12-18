@@ -57,11 +57,18 @@ async function shot(name: string) {
 const item = (id: string) => page.getByTestId('your-step-item').and(page.locator(`[data-id="${id}"]`))
 const row = (id: string) => page.getByTestId('test-row').and(page.locator(`[data-id="${id}"]`))
 
+/** "All N tests Flow ran", at the end of Behaviour, opened (it opens by itself when a test failed). */
+async function openTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
+  await expect(fold).toHaveAttribute('data-open', '')
+}
+
 test('after its pass, Flow sets a test it can build for up by itself, says so on Your step, and can be stopped', async () => {
   await page.getByTestId('nav-build').click()
   await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
   await expect(page.getByTestId('head-row')).toBeVisible()
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-behaviour').click()
   const self = item('T1').getByTestId('your-step-self-setup')
   // It plans first, then goes ahead with no go ahead: its plan needs nothing from the person.
   await expect(self).toHaveAttribute('data-state', 'setting-up', { timeout: 30_000 })
@@ -79,7 +86,7 @@ test('after its pass, Flow sets a test it can build for up by itself, says so on
   const tile = page.getByTestId('tile').filter({ hasText: 'Export members as CSV' })
   await expect(tile.getByTestId('tile-running')).toBeVisible({ timeout: 10_000 })
   await tile.locator('.tile-title').click()
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-behaviour').click()
   await expect(self).toHaveAttribute('data-state', 'setting-up')
   await item('T1').scrollIntoViewIfNeeded()
   await shot('working')
@@ -113,7 +120,7 @@ test('its chat shows Flow’s own turns, and Go ahead still sets it up and tests
   await expect(chat).toContainText('Tested it again: it passed.', { timeout: 30_000 })
   await page.getByTestId('inline-close').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0, { timeout: 15_000 })
-  await page.getByTestId('evidence-by-test').click()
+  await openTests()
   await expect(row('T1')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
 })
 

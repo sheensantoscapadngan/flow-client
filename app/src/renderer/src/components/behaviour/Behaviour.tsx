@@ -1,11 +1,15 @@
-// The Behaviour view (design.md sections 17 and 18): what the change does for people, and nothing that asks the person
-// for anything (QA 2026-12-13: one job per tab). One list and nothing below it (2026-12-14): what the change is
-// (a headline and its scope), what it does, one row per behaviour with one status, each opening in place to its before
-// and now, who it affects and its proof, with the walkthrough's rules, contracts and cases for existing users folded
-// into the rows they belong to (shared/fold.ts); then the things around it, unchanged. How the code does it and what it
-// touches underneath is the How it's built tab's (HowBuilt.tsx). What needs a choice is the Decisions tab's; all the
-// proof is also in Evidence. Before the build,
-// the plan's intended behaviour; on a review card it is the Overview: the author's words until Flow's reading is ready.
+// The Behaviour view (design.md sections 17 and 18): what the change does for people, each behaviour with its proof.
+// Behaviour is where you judge; Decisions is where you choose (2026-12-18: it used to ask the person for nothing; now
+// the proof, the tests to run again and the step only the person can do are on each behaviour's row, as the Evidence
+// tab had them, and that tab is gone). The Next panel still says where the card stands. One list (2026-12-14): what
+// the change is (a headline and its scope), the header line (Test everything again, the project's own checks, the run
+// going on), what it does, one row per behaviour with one status, the ones that need the person first and the proven
+// ones folded, each opening in place to its before and now, who it affects and its proof, with the walkthrough's
+// rules, contracts and cases for existing users folded into the rows they belong to (shared/fold.ts); then the things
+// around it, unchanged, and the closing folds: "All N tests Flow ran", "Not tied to a behaviour", "Everything the tests
+// captured", and "+ a behaviour to check". How the code does it and what it touches underneath is the How it's built
+// tab's (HowBuilt.tsx). What needs a choice is the Decisions tab's. Before the build, the plan's intended behaviour;
+// on a review card it is the Overview: the author's words until Flow's reading is ready.
 import { MessageSquare, MessageSquarePlus } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
@@ -27,6 +31,7 @@ import { nowDoing } from '../../../../shared/logic'
 import { couldnt } from '../../../../shared/errors'
 import { reviewReading } from '../../../../shared/stages'
 import { behaviourRows } from '../../../../shared/fold'
+import { countsAsBehaviour } from '../../../../shared/record'
 import { docWriting } from '../../../../shared/built'
 import { cardRecord, contextOf, passageKey, passagePreface } from '../../../../shared/record'
 import { toPrDetails } from '../../../../shared/github'
@@ -37,6 +42,7 @@ import { cn } from '../../ui/cn'
 import { Banner, EmptyState, Skeleton } from '../../ui/feedback'
 import { usePublished } from '../record/store'
 import { InlineEvidenceProvider } from '../record/InlineEvidence'
+import { ProofProvider, type ProofSetup } from '../record/Evidence'
 import { StaleMark } from './StaleMark'
 import { Stopped } from './Stopped'
 import { Askable, BehaviourProvider, type AskKind, type BehaviourCtx, type Quote } from './context'
@@ -56,6 +62,9 @@ export interface BehaviourProps {
   s: TaskStatus
   /** The conversation "Ask about this" goes to: the plan's before the build, the discussion after. */
   session: 'plan' | 'discuss'
+  /** The card's proof and what runs it (record/Evidence.tsx): each row's proof, the header line and the closing
+   * folds. Absent, a row shows its proof as read only. */
+  proof?: ProofSetup | null
 }
 
 /** Whether the task has a walkthrough: D1's status says; a review lists its pages; else only reading tells. */
@@ -79,10 +88,10 @@ const hasCriteria = (s: TaskStatus) => {
 
 /**
  * The walkthrough and the plan as this card's status has them, read again when either changes: what the Behaviour
- * view reads, and what the Decisions and Evidence tabs take their change-wide parts from.
+ * view reads, and what the Decisions tab takes its change-wide parts from.
  */
 /** The last read of each card's walkthrough, so another tab reading it starts with it rather than an empty frame
- * that fills a moment later and pushes the page down (Decisions and Evidence read it too). Read again each time. */
+ * that fills a moment later and pushes the page down (Decisions reads it too). Read again each time. */
 const lastRead = new Map<string, BehaviourRead>()
 /** A read under way, shared by everything on the page that wants the same one (the page's counts and the open tab). */
 const reading = new Map<string, Promise<BehaviourRead>>()
@@ -122,8 +131,9 @@ export function useWalkthrough(task: string, kind: 'build' | 'review', s: TaskSt
   return { read, error, w, plan }
 }
 
-export function Behaviour({ task, kind, s, session }: BehaviourProps) {
+export function Behaviour({ task, kind, s, session, proof = null }: BehaviourProps) {
   const { read, error, w, plan } = useWalkthrough(task, kind, s)
+  const record = useMemo(() => cardRecord(s), [s])
   if (error && !read) return <Banner className="mt-2" testid="behaviour-error">{error}</Banner>
   if (!read)
     return (
@@ -133,23 +143,42 @@ export function Behaviour({ task, kind, s, session }: BehaviourProps) {
         <Skeleton className="h-40" />
       </div>
     )
-  if (w) return <Reading task={task} kind={kind} s={s} session={session} w={w} plan={plan} />
-  return (
+  const withProof = (n: ReactNode) => (proof ? <ProofProvider task={task} setup={proof}>{n}</ProofProvider> : n)
+  if (w) return withProof(<Reading task={task} kind={kind} s={s} session={session} w={w} plan={plan} />)
+  // No walkthrough, but proof of the record's behaviours (tests that ran before Flow wrote it, or none written): the
+  // record's rows with their proof, as the Evidence tab listed them, rather than the plan alone.
+  const rows = proof && record.behaviours.some(countsAsBehaviour) && (record.evidence.length > 0 || (kind === 'build' && plan.proven))
+    ? <Rows s={s} plan={plan} record={record} /> : null
+  return withProof(
     <Shell task={task} kind={kind} session={session} w={null} ended={cardEnded(s)}>
-      {kind === 'review' ? <ReviewReading s={s} /> : plan.proven ? <Unwritten task={task} s={s} plan={plan} /> : <IntendedView plan={plan} />}
+      {kind === 'review' ? <><ReviewReading s={s} />{rows}</> : plan.proven ? <Unwritten task={task} s={s} plan={plan} rows={rows} /> : rows ?? <IntendedView plan={plan} />}
     </Shell>
   )
 }
 
-/** A tested card Flow wrote no walkthrough for: the plan and its tests read back in the past tense, then a quiet line
- * saying so with a way to write it. Not an amber warning to open on: nothing is wrong with the change
- * (QA fresh P6). */
-function Unwritten({ task, s, plan }: { task: string; s: TaskStatus; plan: Intended }) {
+/** A walkthrough with nothing in it, for the rows of a card Flow wrote none for. */
+const NONE = behaviourModel(toWalkthrough({ sections: [] })!, null)
+
+/** What it does, from the record alone: its rows, each with its proof, and the folds after them. */
+function Rows({ s, plan, record }: { s: TaskStatus; plan: Intended; record: ReturnType<typeof cardRecord> }) {
+  const { items, folded } = useMemo(() => behaviourRows(plan, record, NONE, []), [plan, record])
+  const around = useMemo(() => contextOf(record), [record])
+  return (
+    <InlineEvidenceProvider s={s}>
+      <WhatItDoes items={items} folded={folded} record={record} m={NONE} around={around} />
+    </InlineEvidenceProvider>
+  )
+}
+
+/** A tested card Flow wrote no walkthrough for: its record's rows with their proof (`rows`), or the plan and its tests
+ * read back in the past tense, then a quiet line saying so with a way to write it. Not an amber warning to open on:
+ * nothing is wrong with the change (QA fresh P6). */
+function Unwritten({ task, s, plan, rows }: { task: string; s: TaskStatus; plan: Intended; rows?: ReactNode }) {
   const update = useUpdate(task, s)
   return (
     <>
       {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
-      <IntendedView plan={plan} done />
+      {rows ?? <IntendedView plan={plan} done />}
       {update.writing ? (
         <p className="m-0 mt-4 text-[12px] text-muted" data-testid="updating">Writing this change's behaviours. This page follows when it is done.</p>
       ) : (
@@ -166,7 +195,7 @@ function Unwritten({ task, s, plan }: { task: string; s: TaskStatus; plan: Inten
 
 /**
  * What every part can reach: the slide-overs, the media viewer, chapters, and asking about a selection. Exported for
- * the walkthrough's parts on the Decisions and Evidence tabs (`testid` names that frame).
+ * the walkthrough's parts on the Decisions tab (`testid` names that frame).
  */
 export function Shell({ task, kind, session, w, openChapter, ended = false, testid = 'behaviour', children }: {
   task: string

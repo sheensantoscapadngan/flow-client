@@ -122,7 +122,7 @@ test('each decision says whether it is followed, from what was seen running', as
   await expect(page.getByTestId('media-viewer')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('media-viewer')).toHaveCount(0)
-  // A ref without media is a chip: CI's opens its page; a test's opens Evidence at what it proves.
+  // A ref without media is a chip: CI's opens its page; a test's opens Behaviour at what it proves.
   const ci = row('plan:Q1').getByTestId('expect-ref').filter({ hasText: 'unit' })
   await expect(ci).toHaveAttribute('data-kind', 'ci')
   await ci.click()
@@ -188,8 +188,9 @@ test('a decision not followed is a Needs-you item: what you would see, what was 
   // The one state that needs the person, said once, in the Decided group's heading.
   await expect(page.getByTestId('decisions-current').getByTestId('followed-not')).toHaveText('1 not followed')
 
-  // Change the decision: what holds now, recorded to replace it, from its row.
-  await page.getByTestId('tab-evidence').click()
+  // Change the decision: what holds now, recorded to replace it, from its row (the Next panel takes it back to
+  // Decisions from another tab).
+  await page.getByTestId('tab-behaviour').click()
   await page.getByTestId('next').getByTestId('next-secondary').click()
   await expect(row('discuss:D1').getByTestId('record-say-form')).toBeVisible()
   await page.keyboard.press('Escape')

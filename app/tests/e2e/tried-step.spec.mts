@@ -1,8 +1,8 @@
 // A test Flow ran and couldn't (`untestable`) is never a dead end (2026-12-14): Flow works
 // through the problem, or marks it as one that needs the person's own testing. On demo data (FLOW_APP_DEMO_TRIED, fixtures-step.ts), the failed-export test of "Export
 // members as CSV" (T2, behaviour A2) could not run, with the kind of note a real pass writes: code, a file path, the
-// dev server. Its Evidence row says it needs the person to try it, in plain words, with Try again beside; its line opens
-// Your step (what to do, where, It worked / It didn't), the note whole behind Details; It worked proves it. The Next
+// dev server. Its Behaviour row, opened, says it needs the person to try it, in plain words, with Try again beside; its
+// line goes to Your step, in the same row (what to do, where, It worked / It didn't), the note whole behind Details; It worked proves it. The Next
 // panel says it in one short line that leads to the row (an older engine's stop leaves the test out), or, where the
 // stop lists it, its sentence and See what it needs. Views go to docs/ux/tried-step-*.png, light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -55,10 +55,25 @@ async function openCard() {
   await expect(page.getByTestId('head-row')).toBeVisible()
 }
 
-const row = (id: string) => page.locator(`[data-testid=evidence-behaviour][data-entity="${id}"]`)
+// A behaviour's row on Behaviour, and what proves it once the row is open (its state, the record's EvidenceState).
+const row = (id: string) => page.locator(`[data-testid=behaviour-item][data-entity="${id}"]`)
+const proof = (id: string) => page.locator(`[data-testid=row-proof][data-entity-proof="${id}"]`)
 const item = (id: string) => page.getByTestId('your-step-item').and(page.locator(`[data-id="${id}"]`))
 // What the person reads on the row, the step and the Next panel: never Flow's machinery, code or a dead end.
 const MACHINERY = /EXPORT_V2|flags\.ts|src\/|Vite|nginx|504|compil|\bslot\b|Claude|Codex|couldn't test this|Couldn't be tested/
+
+/** "All N tests Flow ran", at the end of Behaviour, opened (it opens by itself when a test failed). */
+async function openTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
+  await expect(fold).toHaveAttribute('data-open', '')
+}
+
+/** And closed again, as the tab first showed it. */
+async function closeTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) !== null) await fold.getByTestId('tests-fold-toggle').click()
+}
 
 test("the Next panel's short note leads to the row; the row needs you to try it; It worked proves it", async () => {
   await launch('members-csv:older')
@@ -72,23 +87,25 @@ test("the Next panel's short note leads to the row; the row needs you to try it;
   await page.getByTestId('head-row').evaluate((el) => el.scrollIntoView({ block: 'start' }))
   await shot('note')
 
-  // The note opens Evidence at the row.
+  // The note opens Behaviour at the row, opened.
   await note.click()
-  await expect(page.getByTestId('tab-evidence')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
   const a2 = row('A2')
   await expect(a2).toBeInViewport()
   // What the person can do, in plain words, with Try again for Flow's other go; never "Flow couldn't test this".
   await expect(a2.getByTestId('prove-try-it')).toHaveText('Needs you to try it: storage failures only reach the page on the v2 export path, and this stack runs v1.')
   await expect(a2.getByTestId('prove-retry')).toHaveText('Try again')
-  await expect(a2.getByTestId('evidence-state')).toHaveText('Needs you')
+  await expect(a2).toHaveAttribute('data-open', '')
+  await expect(proof('A2').getByTestId('row-proof-head').getByTestId('evidence-state')).toHaveText('Needs you')
   await expect(a2.getByTestId('prove-said')).not.toContainText(MACHINERY)
   await a2.evaluate((el) => el.scrollIntoView({ block: 'center' }))
   await shot('row')
 
-  // The line opens Your step: why, what the test does and where it starts, what to check, It worked / It didn't.
+  // The line goes to Your step, in the same row: why, what the test does and where it starts, what to check, It worked / It didn't.
   await a2.getByTestId('prove-try-it').click()
   const panel = page.getByTestId('your-step')
   await expect(panel).toBeInViewport()
+  await expect(a2.getByTestId('your-step')).toHaveCount(1)
   await expect(page.getByTestId('your-step-lead')).toHaveText('A test Flow couldn’t run, for you to try.')
   const t2 = item('T2')
   await expect(t2.getByTestId('your-step-why')).toHaveText('Storage failures only reach the page on the v2 export path, and this stack runs v1.')
@@ -114,19 +131,19 @@ test("the Next panel's short note leads to the row; the row needs you to try it;
   await panel.evaluate((el) => el.scrollIntoView({ block: 'start' }))
   await shot('step')
 
-  // By test says the same, plainly; the note is in the test's detail.
-  await page.getByTestId('evidence-by-test').click()
+  // "All N tests Flow ran" says the same, plainly; the note is in the test's detail.
+  await openTests()
   const test2 = page.getByTestId('test-row').and(page.locator('[data-id="T2"]'))
   await expect(test2.getByTestId('test-result')).toHaveText('Needs you to try it: Storage failures only reach the page on the v2 export path, and this stack runs v1')
   await test2.getByTestId('test-row-toggle').click()
   await expect(test2.getByTestId('test-note')).toContainText('nginx 504s')
-  await page.getByTestId('evidence-by-behaviour').click()
+  await closeTests()
 
   // It worked, with what they saw: the step goes, the behaviour is proven, and the note goes from the Next panel.
   await item('T2').getByTestId('your-step-saw').fill('The page said the export failed, and no email came')
   await item('T2').getByTestId('your-step-worked').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0)
-  await expect(row('A2')).toHaveAttribute('data-state', 'proven')
+  await expect(proof('A2')).toHaveAttribute('data-state', 'proven')
   await expect(row('A2').getByTestId('prove-try-it')).toHaveCount(0)
   await expect(next.getByTestId('next-note').filter({ hasText: /needs? you to try/ })).toHaveCount(0)
 })
@@ -142,7 +159,7 @@ test('where the step stop lists the test, the sentence says it and See what it n
   await expect(item('T2').getByTestId('your-step-why')).toHaveText('Storage failures only reach the page on the v2 export path, and this stack runs v1.')
   await item('T2').getByTestId('your-step-failed').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0)
-  await expect(row('A2')).toHaveAttribute('data-state', 'fails')
+  await expect(proof('A2')).toHaveAttribute('data-state', 'fails')
   await expect(next.getByTestId('next-says')).not.toContainText('Flow needs you to try')
 })
 
@@ -157,7 +174,7 @@ test("Can't prove this now leaves it untested as yours, with your reason, and it
   await expect(page.getByTestId('your-step')).toHaveCount(0)
   await expect(next.getByTestId('next-says')).not.toContainText('Flow needs you to try')
   await expect(row('A2').getByTestId('prove-try-it')).toHaveCount(0)
-  await page.getByTestId('evidence-by-test').click()
+  await openTests()
   const test2 = page.getByTestId('test-row').and(page.locator('[data-id="T2"]'))
   await test2.getByTestId('test-row-toggle').click()
   await expect(test2).toContainText('Storage can only be made to fail on v2, which is not on yet')

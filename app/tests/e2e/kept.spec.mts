@@ -1,7 +1,7 @@
 // Out of date only on a real change, said once (design.md "Answered once"): on demo data (FLOW_APP_DEMO_KEPT,
 // fixtures-retest.ts) the last pass of "Export members as CSV" reran only what the changes could affect and kept its
 // first test's result, a fourth test ran on older code the change does not reach, and the fifth rests on code that
-// changed. One line over each list names only the fifth; no row carries a chip or a note, and a kept one says why on
+// changed. One line over each list (Behaviour's header, and "All N tests Flow ran") names only the fifth; no row carries a chip or a note, and a kept one says why on
 // hover. A failure the person accepted (FLOW_APP_DEMO_ACCEPTED) reads "Failed · you accepted it" and is not one to
 // run again. Views go to docs/ux/retest-kept-*.png, light and dark, and a narrow window.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -52,13 +52,33 @@ async function shot(name: string) {
 const item = (id: string) => page.locator(`[data-testid=evidence-item][data-entity="test:${id}"]`)
 const testRow = (id: string) => page.getByTestId('test-row').and(page.locator(`[data-id="${id}"]`))
 
+/** Every behaviour's row shown (the proven ones, "+N more") and opened to its proof, each test one line in it. */
+async function openRows() {
+  const list = page.getByTestId('what-it-does')
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
+  for (let i = 0; i < 60; i++) {
+    const closed = list.locator('[data-testid=show-more], [data-testid=proven-fold][aria-expanded=false], [data-testid=behaviour-open][aria-expanded=false]')
+    if (!(await closed.count())) return
+    await closed.first().click()
+  }
+}
+
+/** "All N tests Flow ran", at the end of Behaviour, opened (it opens by itself when a test failed). */
+async function openTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
+  await expect(fold).toHaveAttribute('data-open', '')
+}
+
 test('out of date only on a real change, said once per list; a kept result is current and says why only on hover', async () => {
   await page.getByTestId('nav-build').click()
   await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
   await expect(page.getByTestId('head-row')).toBeVisible()
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-behaviour').click()
+  await openRows()
 
-  // By behaviour: one line for the tab names only what rests on code that changed (T5); no chip on any row.
+  // By behaviour: one line for the tab, in its header, names only what rests on code that changed (T5); no chip on any
+  // row or line of its proof.
   const line = page.getByTestId('evidence-stale')
   await expect(line).toHaveText('The code changed since 3 results; 1 of them rests on what changed: ‘A second export while one runs is refused’.')
   await expect(page.getByTestId('evidence-item').getByText(/^(Out of date|Earlier commit)$/)).toHaveCount(0)
@@ -67,8 +87,8 @@ test('out of date only on a real change, said once per list; a kept result is cu
   await expect(item('T1').getByTestId('stale')).toHaveCount(0)
   await expect(item('T5').getByTestId('stale')).toHaveAttribute('title', /The code it rests on changed after this was checked/)
 
-  // By test: the same one line over the list; each row says only its result.
-  await page.getByTestId('evidence-by-test').click()
+  // "All N tests Flow ran": the same one line over the list; each row says only its result.
+  await openTests()
   await expect(page.getByTestId('tests-stale')).toHaveText('The code changed since 3 results; 1 of them rests on what changed: ‘A second export while one runs is refused’.')
   for (const id of ['T1', 'T4', 'T5']) await expect(testRow(id).getByTestId('test-result')).toHaveText('Passed')
   await expect(testRow('T1').getByTestId('test-result')).toHaveAttribute('title', /ran on commit 1a2b3c4/)

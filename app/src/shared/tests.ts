@@ -1,4 +1,4 @@
-// A card's end-to-end tests as a person reads them (design.md section 19, Evidence "By test"): each scenario in one
+// A card's end-to-end tests as a person reads them (design.md section 18, Behaviour's "All N tests Flow ran"): each scenario in one
 // line - its name, Passed / Failed / Couldn't be tested and why, when it ran - opening to its steps, its checks each
 // with a result, its video and screenshots, the requests it made to mocks, its timings, and what it proves. The cases
 // the person added in plain words (status test.added, lib/flowscenarios.py) sit among them, marked "Added by you",

@@ -77,18 +77,38 @@ const words = (sel: string) => page.evaluate((s) => {
   return copy.textContent ?? ''
 }, sel)
 
-test('Evidence: each test says what it was and what it saw, with its screenshots, and no two rows read the same', async () => {
+/** Every behaviour's row shown (the proven ones, "+N more") and opened to what proves it. */
+async function openRows() {
+  const list = page.getByTestId('what-it-does')
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
+  for (let i = 0; i < 60; i++) {
+    const closed = list.locator('[data-testid=show-more], [data-testid=proven-fold][aria-expanded=false], [data-testid=behaviour-open][aria-expanded=false]')
+    if (!(await closed.count())) return
+    await closed.first().click()
+  }
+}
+
+/** Every line of proof in the rows opened to what it saw (only failing or needs-you proof opens by itself). */
+async function openLines() {
+  const closed = page.getByTestId('what-it-does').locator('[data-testid=evidence-item][data-open=false]')
+  for (let i = 0; i < 80 && (await closed.count()); i++) await closed.first().getByTestId('evidence-item-toggle').click()
+}
+
+// The proof is each behaviour's row on Behaviour, opened (2026-12-18: there is no Evidence tab).
+test('Behaviour: each test says what it was and what it saw, with its screenshots, and no two lines read the same', async () => {
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
-    await page.getByTestId('tab-evidence').click()
-    const view = page.getByTestId('evidence-view')
+    await page.getByTestId('tab-behaviour').click()
+    const view = page.getByTestId('behaviour')
     await expect(view).toBeVisible()
+    await openRows()
     // No count line: the header says how many are proven, and each behaviour its own (QA 2026-12-13).
     await expect(view.getByText(/\d+ of \d+ proven/)).toHaveCount(0)
     await expect(view.locator('[data-testid="evidence-state"][data-state="unproven"]')).toHaveCount(1)
     // The code checks open from their line, so every row is in view.
     if ((await view.getByTestId('code-checks-toggle').getAttribute('aria-expanded')) === 'false') await view.getByTestId('code-checks-toggle').click()
-    // Every row on the card, its name with what it saw: none twice, none an engine ID.
+    await openLines()
+    // Every line on the card, its name with what it saw: none twice, none an engine ID.
     const rows = (await view.getByTestId('evidence-item').evaluateAll((els) => els.map((e) => {
       const time = e.querySelector('[title]')?.parentElement?.lastElementChild
       return (e.textContent ?? '').replace(time?.textContent ?? '', '').trim()
@@ -102,14 +122,14 @@ test('Evidence: each test says what it was and what it saw, with its screenshots
     expect(await shot.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true)
     // A state is never its own behaviour: it sits under the criterion it shows, or around the change (FS6, FS7, FS12,
     // and the rule it keeps and the case that stays the same, R6 and U6), counted nowhere; the fold says what it holds.
-    await expect(view.getByTestId('evidence-behaviour')).toHaveCount(6)
-    const a2 = view.locator('[data-testid="evidence-behaviour"][data-entity="A2"]')
-    // Where it shows is Behaviour's to say: on Evidence it read the same on every row (2026-12-14).
+    await expect(view.getByTestId('behaviour-item')).toHaveCount(6)
+    const a2 = view.locator('[data-testid="behaviour-item"][data-entity="A2"]')
+    // Where it shows is the row's own to say once, never again in its proof (2026-12-14).
     await expect(view.getByTestId('evidence-facets')).toHaveCount(0)
-    await expect(view.getByText(/^Where it shows/)).toHaveCount(0)
+    await expect(view.getByTestId('row-proof').getByText(/^Where it shows/)).toHaveCount(0)
     // "Checked against the code" only where it is all there is, never beside a test with its video.
     await expect(a2.getByTestId('also-checked')).toHaveCount(0)
-    expect(engineWords(await words('[data-testid="evidence-view"]')).map((f) => `${f.name}: ${f.match}`)).toEqual([])
+    expect(engineWords(await words('[data-testid="behaviour"]')).map((f) => `${f.name}: ${f.match}`)).toEqual([])
     await shoot(`record-proof-evidence-${theme}`)
     // Closed again: as the tab opens, with every check passed.
     await view.getByTestId('code-checks-toggle').click()
@@ -117,22 +137,26 @@ test('Evidence: each test says what it was and what it saw, with its screenshots
   }
 })
 
-// One question on the tab (2026-12-14): is each behaviour proven, and how. One list, by behaviour, the code
-// checks its first line; no section about the whole change or across it; one fold, closed, for everything the tests
-// captured; Details by area is How it's built's.
-test('Evidence: one list, the code checks one line at its top, and one fold for everything the tests captured', async () => {
+// One question on the proof (2026-12-14): is each behaviour proven, and how. One list, by behaviour, the code
+// checks one line above it, in the tab's header (2026-12-18); no section about the whole change or across it; one
+// fold, closed, for everything the tests captured; Details by area is How it's built's.
+test('Behaviour: one list, the code checks one line at its top, and one fold for everything the tests captured', async () => {
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
-    await page.getByTestId('tab-evidence').click()
-    const view = page.getByTestId('evidence-view')
-    await expect(view.getByTestId('evidence-behaviour').first()).toBeVisible()
+    await page.getByTestId('tab-behaviour').click()
+    const view = page.getByTestId('behaviour')
+    await expect(view.getByTestId('behaviour-item').first()).toBeVisible()
     for (const gone of ['About the whole change', 'Across the change']) await expect(page.getByText(gone)).toHaveCount(0)
     for (const gone of ['evidence-across', 'evidence-loose', 'details-fold', 'evidence-untied']) await expect(page.getByTestId(gone), gone).toHaveCount(0)
     // The project's three own checks are one line, first in the list, in plain words, and closed while they all passed.
     const checks = view.getByTestId('code-checks')
     await expect(checks).toHaveCount(1)
-    const first = await view.getByTestId('evidence-group').evaluate((el) => el.firstElementChild?.getAttribute('data-testid'))
-    expect(first).toBe('code-checks')
+    // In the header line, before the first row: nothing of the list comes before it.
+    await expect(view.getByTestId('proof-header').getByTestId('code-checks')).toHaveCount(1)
+    expect(await checks.evaluate((el) => {
+      const rows = document.querySelector('[data-testid="behaviours"]')!
+      return Boolean(el.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING)
+    })).toBe(true)
     await expect(checks.getByTestId('code-checks-toggle')).toHaveText('The project’s own checks · lint, formatting and types all pass')
     await expect(checks).toHaveAttribute('data-state', 'passed')
     await expect(checks.getByTestId('code-checks-toggle')).toHaveAttribute('aria-expanded', 'false')
@@ -163,12 +187,13 @@ test('Evidence: one list, the code checks one line at its top, and one fold for 
   }
 })
 
-test('Evidence: "Also shown by" opens the proof right there, and read rows open without losing their mark', async () => {
+test('Behaviour: "Also shown by" opens the proof right there, and read rows open without losing their mark', async () => {
   await setTheme('light')
-  await page.getByTestId('tab-evidence').click()
-  const view = page.getByTestId('evidence-view')
-  const rows = view.getByTestId('evidence-behaviour')
+  await page.getByTestId('tab-behaviour').click()
+  const view = page.getByTestId('behaviour')
+  const rows = view.getByTestId('behaviour-item')
   await expect(rows.first()).toBeVisible()
+  await openRows()
   // Never a jump: no "Shown by … ↑" rows; the proof shown under another row is named once, on one line.
   await expect(view.getByTestId('evidence-ref')).toHaveCount(0)
   const lines = view.getByTestId('evidence-also-line')
@@ -181,11 +206,11 @@ test('Evidence: "Also shown by" opens the proof right there, and read rows open 
   // The row a name points at, with the proof in full: marked read, it folds.
   const name = lines.first().getByTestId('evidence-also-name').first()
   const id = (await name.getAttribute('data-id'))!
-  const viewer = lines.first().locator('xpath=ancestor::*[@data-testid="evidence-behaviour"]')
+  const viewer = lines.first().locator('xpath=ancestor::*[@data-testid="behaviour-item"]')
   const holder = rows.filter({ has: page.locator(`[data-testid=evidence-item][data-entity="${id}"]`) })
   await expect(holder).toHaveCount(1)
   const entity = (await holder.getAttribute('data-entity'))!
-  const home = view.locator(`[data-testid=evidence-behaviour][data-entity="${entity}"]`)
+  const home = view.locator(`[data-testid=behaviour-item][data-entity="${entity}"]`)
   await home.getByTestId('read-mark').locator('input').check()
   await expect(home).toHaveAttribute('data-read', 'read')
   await expect(home).toHaveAttribute('data-read-collapsed', '')
@@ -218,33 +243,25 @@ test('Evidence: "Also shown by" opens the proof right there, and read rows open 
   await expect(home).toHaveAttribute('data-read', 'read')
   await expect(home.getByTestId('read-mark')).toHaveAttribute('data-state', 'read')
   await expect(home.locator(`[data-testid=evidence-item][data-entity="${id}"]`)).toBeVisible()
-  // Opened at it from elsewhere (a link, a chip), a folded read row opens too, still read: fold it again, then open
-  // the card's Evidence at it.
+  // Opened at it from elsewhere (its status chip), a folded read row opens too, still read: fold it again, then click
+  // its chip.
   await home.getByTestId('read-mark').locator('input').uncheck()
   await home.getByTestId('read-mark').locator('input').check()
   await expect(home).toHaveAttribute('data-read-collapsed', '')
-  await page.getByTestId('tab-behaviour').click()
-  const chip = page.locator(`[data-behaviour-id="${entity}"]`).getByTestId('evidence-chip').first()
-  if (!(await chip.isVisible())) await page.getByTestId('show-more').first().click().catch(() => {})
-  // The chip opens the row at its proof, in place (issue 29); Open in Evidence is the full view, with the way back.
+  const chip = home.getByTestId('criterion').getByTestId('evidence-chip')
+  // The chip opens the row at its proof, in place (issue 29): the proof is the row's own now, so nothing leaves the
+  // tab and there is no way back to show.
   await chip.click()
   await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
-  const item = page.getByTestId('behaviour-item').filter({ has: page.locator(`[data-testid=criterion][data-behaviour-id="${entity}"]`) })
-  await expect(item).toHaveAttribute('data-open', '')
-  await item.getByTestId('open-in-evidence').click()
-  await expect(page.getByTestId('tab-evidence')).toHaveAttribute('aria-current', 'page')
+  await expect(home).toHaveAttribute('data-open', '')
   await expect(home).not.toHaveAttribute('data-read-collapsed', '')
   await expect(home).toHaveAttribute('data-read', 'read')
   await expect(home.locator(`[data-testid=evidence-item][data-entity="${id}"]`)).toBeVisible()
+  await expect(home).toBeInViewport()
+  await expect(page.getByTestId('jump-back')).toHaveCount(0)
   // Leave it as it was.
   await home.getByTestId('read-mark').locator('input').uncheck()
   await expect(home).toHaveAttribute('data-read', 'unread')
-  // And back to Behaviour, to the row as it was: still open.
-  await page.getByTestId('jump-back').click()
-  await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
-  await expect(item).toHaveAttribute('data-open', '')
-  await expect(item).toBeInViewport()
-  await expect(page.getByTestId('jump-back')).toHaveCount(0)
 })
 
 test('Decisions: the choice about behaviour leads, the code choices are a line pointing to How it’s built, the run’s own under About the work, and chips never collide', async () => {
@@ -275,13 +292,15 @@ test('Decisions: the choice about behaviour leads, the code choices are a line p
   }
 })
 
-test('How it’s built: its own tab after Evidence, one line saying what it is, and each choice saying what each part is', async () => {
+test('How it’s built: its own tab after Decisions, one line saying what it is, and each choice saying what each part is', async () => {
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
-    // After Evidence; the Chat is a build card's first tab (the one it opens on while Flow works).
+    // After Decisions, there being no Evidence tab (2026-12-18); the Chat is a build card's first tab (the one it opens
+    // on while Flow works).
     const labels = (await page.locator('[data-testid^="tab-"]').allInnerTexts()).map((l) => l.replace(/\s*\d+$/, ''))
-    expect(labels.indexOf('How it’s built')).toBe(labels.indexOf('Evidence') + 1)
-    expect(labels.slice(0, 4)).toEqual(['Chat', 'Behaviour', 'Decisions', 'Evidence'])
+    expect(labels.indexOf('How it’s built')).toBe(labels.indexOf('Decisions') + 1)
+    expect(labels.slice(0, 4)).toEqual(['Chat', 'Behaviour', 'Decisions', 'How it’s built'])
+    expect(labels).not.toContain('Evidence')
     await page.getByTestId('tab-built').click()
     const view = page.getByTestId('how-built')
     await expect(view.getByTestId('how-built-lead')).toHaveText('How the code does it: what it touches underneath, the choices made while building and why, and how the parts fit together. What people see is on Behaviour.')
@@ -352,11 +371,12 @@ test('Behaviour: what it is, what it does and whether it can be approved fit the
     await expect(view.getByTestId('headline')).toBeVisible()
     // Its own walkthrough, so no fallback to the plan.
     await expect(page.getByText('Flow didn\'t write this change\'s behaviours')).toHaveCount(0)
-    // The first screen, unscrolled: the headline and the behaviours are in view.
+    // The first screen, unscrolled: the headline and the behaviours are in view. A1 waits on Your step, so its row is
+    // open with the step inside it (2026-12-18) and the list runs on past the screen: its first row's line is in it.
     await page.evaluate(() => (document.querySelector('.content')!.scrollTop = 0))
     const bottom = await page.evaluate(() => window.innerHeight)
-    for (const id of ['headline', 'what-it-does']) {
-      const box = (await view.getByTestId(id).boundingBox())!
+    for (const [id, at] of [['headline', view.getByTestId('headline')], ['what-it-does', view.getByTestId('behaviour-item').first().getByTestId('criterion')]] as const) {
+      const box = (await at.boundingBox())!
       expect(box.y + box.height, `${id} ends inside the first screen`).toBeLessThanOrEqual(bottom)
     }
     // No approve strip: what needs the person is the Next panel's and Decisions' (QA 2026-12-13).
@@ -368,11 +388,16 @@ test('Behaviour: what it is, what it does and whether it can be approved fit the
     const why = view.getByTestId('why-not')
     await expect(why).toHaveCount(1)
     await expect(why).toContainText('couldn’t be tested')
-    await expect(why.getByTestId('why-not-ref')).toHaveCount(0)
+    // A1's row is open by itself, with its step (2026-12-18), so it names that evidence; a closed row never does.
+    await expect(view.locator('[data-testid=behaviour-item]:not([data-open]) [data-testid=why-not-ref]')).toHaveCount(0)
+    await expect(view.locator('[data-testid=behaviour-item][data-open] [data-testid=why-not] [data-testid=why-not-ref]').first()).toBeVisible()
     expect(engineWords(await words('[data-testid="behaviour"]')).map((f) => `${f.name}: ${f.match}`)).toEqual([])
     await shootScreen(`behaviour-first-screen-${theme}`)
-    // One row per behaviour the count counts, the six criteria, every one in view.
+    // One row per behaviour the count counts, the six criteria, every one in view: the one that needs the person,
+    // then the proven ones behind one fold (2026-12-18), with no "+N more".
     const rows = view.getByTestId('behaviour-item')
+    await expect(view.getByTestId('proven-fold')).toHaveText('5 more, proven')
+    if ((await view.getByTestId('proven-fold').getAttribute('aria-expanded')) === 'false') await view.getByTestId('proven-fold').click()
     await expect(rows).toHaveCount(6)
     await expect(view.getByTestId('what-it-does').getByTestId('show-more')).toHaveCount(0)
     // One status per row, never "Proven · test, code check", and no "Seen in" line.
@@ -412,17 +437,19 @@ test('Behaviour: what it is, what it does and whether it can be approved fit the
     await size(1440, 900)
     // Opened, A1's why names the evidence it rests on, and its chips bring that proof into view, in the row (issue 29).
     const a1 = rows.filter({ has: page.locator('[data-behaviour-id="A1"]') }).first()
-    await a1.getByTestId('behaviour-open').click()
+    // Open by itself, with its step inside.
+    const wasOpen = (await a1.getAttribute('data-open')) !== null
+    if (!wasOpen) await a1.getByTestId('behaviour-open').click()
     const ref = a1.getByTestId('why-not-ref').first()
     await ref.click()
-    await expect(page.getByTestId('evidence-view')).toHaveCount(0)
-    await expect(a1.getByTestId('inline-evidence').getByTestId('evidence-item').first()).toBeInViewport()
-    await a1.getByTestId('behaviour-open').click()
+    await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
+    await expect(a1.getByTestId('row-proof').getByTestId('evidence-item').first()).toBeInViewport()
+    if (!wasOpen) await a1.getByTestId('behaviour-open').click()
   }
   await size(1100, 860)
 })
 
-// Nothing is only in Evidence: every facet the proof card's record holds is under its behaviour within two clicks.
+// Nothing is out of reach: every facet the proof card's record holds is under its behaviour within two clicks.
 test('Behaviour: every facet in the record is within two clicks of the first screen', async () => {
   await setTheme('light')
   await size(1440, 900)

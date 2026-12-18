@@ -30,7 +30,7 @@ describe("a review of someone else's PR, on demo data", () => {
     expect(s.needs_you?.find((n) => n.code === UNTRUSTED)).toMatchObject({ action: 'run-code', action_label: 'Run their code', blocks: false })
     const v = nextReview(s, reviewView(s))
     expect(v.primary?.label).toBe('Post review (3)')
-    expect(v.notes?.some((n) => n.text === why.replace(/\.$/, '') && n.tab === 'evidence')).toBe(true)
+    expect(v.notes?.some((n) => n.text === why.replace(/\.$/, '') && (n.tab as string) === 'read')).toBe(true)
   })
 
   it('reads as it always did once allowed, and a member\'s PR never waits', () => {

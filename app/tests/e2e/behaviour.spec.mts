@@ -98,26 +98,35 @@ async function settled(scope: Locator) {
   await page.waitForTimeout(200)
 }
 
-/** Opens every fold in scope: each "Show …" row, each behaviour and "Show N more", and the ones they reveal. */
+/** Opens every fold in scope: each "Show …" row, each behaviour, "+N more" and the proven rows, and the ones they
+ * reveal. */
 async function openAll(scope: Locator) {
   // The view renders its rows after it reads the walkthrough: wait for them, or there is nothing yet to open.
-  await expect(scope.locator('[data-testid="show-row"], [data-testid="behaviour-open"]').first()).toBeVisible()
+  await expect(scope.locator('[data-testid="show-row"], [data-testid="behaviour-open"], [data-testid="proven-fold"]').first()).toBeVisible()
   for (let i = 0; i < 120; i++) {
-    const closed = scope.locator('[data-testid="show-row"][aria-expanded="false"], [data-testid="behaviour-open"][aria-expanded="false"], [data-testid="show-more"]')
+    const closed = scope.locator('[data-testid="show-row"][aria-expanded="false"], [data-testid="behaviour-open"][aria-expanded="false"], [data-testid="show-more"], [data-testid="proven-fold"][aria-expanded="false"]')
     if (!(await closed.count())) return
     await closed.first().click()
   }
 }
 
-/** Evidence's one fold, "Everything the tests captured", opened at one kind (Screens, Videos, Timings …): its panel. */
+/** Behaviour's last fold, "Everything the tests captured", opened at one kind (Screens, Videos, Timings …): its panel. */
 async function captured(kind: string): Promise<Locator> {
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-behaviour').click()
   const fold = page.getByTestId('evidence-captured')
   if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('captured-toggle').click()
   await fold.getByTestId(`captured-${kind}`).click()
   const panel = fold.getByTestId('captured-panel')
   await expect(panel).toHaveAttribute('data-kind', kind)
   return panel
+}
+
+/** The rows folded away, "+N more" and the proven ones, shown: one click each. */
+async function openFolds(view: Locator) {
+  const list = view.getByTestId('what-it-does')
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
+  if (await list.getByTestId('show-more').count()) await list.getByTestId('show-more').click()
+  if (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count()) await list.getByTestId('proven-fold').click()
 }
 
 /** The first screen at 1440 x 900, unscrolled: what it is and what it does both end inside it. */
@@ -207,7 +216,8 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(view.getByText(/^Seen in /)).toHaveCount(0)
     await expect(view.getByText('No test shows this')).toHaveCount(0)
     for (const t of await view.getByTestId('what-it-does').getByTestId('evidence-chip').allInnerTexts()) expect(t).toMatch(/^(Proven|Not proven|Out of date|Fails)$/)
-    await expect(view.getByTestId('criterion').first()).toHaveAttribute('data-status', /proven|partly|failed|untested/)
+    // The rows that need the person first (2026-12-18): this one is out of date.
+    await expect(view.getByTestId('criterion').first()).toHaveAttribute('data-status', /stale|partly|failed|untested/)
     // Folded, a finished card reads in about two screens of 760 (it was 12,400 px, then 3,400).
     const height = (await view.boundingBox())!.height
     expect(height, `folded height ${height}`).toBeLessThan(2.5 * 760)
@@ -219,7 +229,7 @@ for (const theme of ['light', 'dark'] as const) {
     // ⌘B, as Try it pressed again, closes it.
     await page.keyboard.press('ControlOrMeta+b')
     await expect(page.getByTestId('browser-split')).toHaveCount(0)
-    // Opened, everything is there. File names only in Details by area, on Evidence.
+    // Opened, everything is there. File names only in Details by area, on How it's built.
     await openAll(view)
     await expect(view.getByTestId('code-ref').first()).toHaveText('code')
     await expect(view.getByText('The page against the code')).toHaveCount(0)
@@ -230,8 +240,10 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(view.getByTestId('behaviour-contract').first()).toContainText('POST /api/members/export')
     await expect(view.getByTestId('contract')).toHaveCount(0)
     // Every behaviour row carries its id (design.md section 19): D2's where it gives one.
-    for (const id of ['A1', 'T1', 'S1', 'U1', 'R1', 'ST1'])
+    for (const id of ['A1', 'S1', 'U1', 'R1', 'ST1'])
       await expect(view.locator(`[data-behaviour-id="${id}"]`).first(), id).toBeAttached()
+    // A test is a line of the proof of the rows it proves, by its record id.
+    await expect(view.locator('[data-entity="test:T1"]').first(), 'T1').toBeAttached()
     // The choices made while building are How it's built's, not here; there, DC1 is left out, as the record holds it
     // as a decision about what users see (Decisions').
     await expect(view.locator('[data-decision-id]')).toHaveCount(0)
@@ -251,7 +263,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(built.locator('[data-decision-id="DC1"]')).toHaveCount(0)
     await expect(built.getByTestId('flow')).toHaveText([/An export, from the click to the file/, /Where an export starts/, /^Data/])
     await page.getByTestId('tab-behaviour').click()
-    // The screens before and after, across the change, are Evidence's, with the rest of the proof: in its one fold.
+    // The screens before and after, across the change, are in Behaviour's last fold, with the rest of the proof.
     const screens = await captured('screens')
     await expect(screens.getByTestId('before-after').first()).toBeVisible()
     await expect(screens.getByTestId('open-in-app').first()).toBeEnabled()
@@ -270,7 +282,7 @@ test('a behaviour opens to its before and now, who it affects and its proof, and
   await expect(view.getByTestId('behaviour-item').first()).toBeVisible()
   // Nothing below What it does: the first screen is the whole tab.
   expect(await view.evaluate((el) => [...el.querySelectorAll(':scope > *')].filter((c) => c.getAttribute('data-testid') !== 'first-screen' && (c.textContent ?? '').trim()).length)).toBe(0)
-  await view.getByTestId('what-it-does').getByTestId('show-more').click()
+  await openFolds(view)
   // R5, a default the change adds that stands alone: its before and now, the organisations it affects, its proof.
   const item = view.getByTestId('behaviour-item').filter({ has: page.locator('[data-testid="criterion"][data-behaviour-id="R5"]') })
   await item.getByTestId('behaviour-open').click()
@@ -295,6 +307,10 @@ test('a behaviour opens to its before and now, who it affects and its proof, and
   // A7: its test said what it saw in shorthand; the plain words lead, and the shorthand stays under Details.
   const a7 = view.getByTestId('behaviour-item').filter({ has: page.locator('[data-testid="criterion"][data-behaviour-id="A7"]') })
   await a7.getByTestId('behaviour-open').click()
+  // Its proof is one line per piece; a test that passed opens to what it saw with a click.
+  const lines = a7.getByTestId('behaviour-proof').locator('[data-testid="evidence-item"][data-open="false"]')
+  await expect(a7.getByTestId('behaviour-proof').getByTestId('evidence-item').first()).toBeVisible()
+  while (await lines.count()) await lines.first().getByTestId('evidence-item-toggle').click()
   const seen = a7.getByTestId('behaviour-proof').getByTestId('evidence-seen').first()
   await expect(seen).toContainText('The second was refused with the message; one file and one email went out.')
   await expect(seen).not.toContainText('0.5s')
@@ -318,16 +334,15 @@ test('a behaviour opens to its before and now, who it affects and its proof, and
   await page.keyboard.press('Escape')
 })
 
-// Nothing is only in Evidence: every facet in the record is under its behaviour within two clicks, and a rule that
+// Nothing is out of reach: every facet in the record is under its behaviour within two clicks, and a rule that
 // is a behaviour of its own (R5, which a case for existing users shows) is a row, that case under Affects.
 test('every facet is within two clicks, and a rule standing alone shows its own', async () => {
   await setTheme('light')
   await openCard('build', 'Export members as CSV')
   const view = page.getByTestId('behaviour')
   expect(await facetsWithinTwoClicks(view, join(root, 'fixtures', 'record', 'members-csv.json'))).toBeGreaterThanOrEqual(12)
-  // The helper opened "+N more" when anything was under it.
-  const more = view.getByTestId('what-it-does').getByTestId('show-more')
-  if (await more.count()) await more.click()
+  // The helper opened the folds when anything was under them.
+  await openFolds(view)
   const rule = view.getByTestId('behaviour-item').filter({ has: page.locator('[data-testid="criterion"][data-behaviour-id="R5"]') })
   await rule.getByTestId('behaviour-open').click()
   const facet = rule.getByTestId('behaviour-affects').locator('[data-testid="facet"][data-behaviour-id="U4"]')
@@ -347,10 +362,11 @@ test('every facet is within two clicks, and a rule standing alone shows its own'
   await page.keyboard.press('Escape')
 })
 
-// Proof is Evidence's, and each behaviour's own share opens from its row (QA 2026-12-13): every proof item the
-// walkthrough lists (each test, screen, output, wait, state and line of copy) opens from a behaviour row on Behaviour,
-// or from Evidence, where the rest of the change's proof is. None is only in a place that is gone.
-test('every proof item opens from a behaviour row or from Evidence', async () => {
+// Each behaviour's own proof opens from its row (QA 2026-12-13), and the rest of the change's proof is in the folds at
+// the end of the same tab (2026-12-18): every proof item the walkthrough lists (each test, screen, output, wait, state
+// and line of copy) opens from a behaviour row, from "Everything the tests captured" or from "All N tests Flow ran".
+// None is only in a place that is gone.
+test('every proof item opens from a behaviour row or from the folds at the end of Behaviour', async () => {
   await setTheme('light')
   await openCard('build', 'Export members as CSV')
   const w = JSON.parse(readFileSync(join(root, 'fixtures', 'behaviour', 'members-csv', 'walkthrough.json'), 'utf8'))
@@ -363,18 +379,17 @@ test('every proof item opens from a behaviour row or from Evidence', async () =>
     for (const x of sec.data?.[k] ?? []) proof.set(x.id, '')
   expect(proof.size).toBeGreaterThanOrEqual(15)
   const ids = (scope: Locator) => scope.evaluate((el) => [...el.querySelectorAll('[data-behaviour-id]')].map((e) => e.getAttribute('data-behaviour-id')!))
-  // Behaviour: every row opened, and the rows under "+N more".
+  // Behaviour: every row opened, and the rows under "+N more" and the proven ones.
   const list = page.getByTestId('behaviour').getByTestId('what-it-does')
   await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
   for (let i = 0; i < 60; i++) {
-    const closed = list.locator('[data-testid="behaviour-open"][aria-expanded="false"], [data-testid="show-more"]')
+    const closed = list.locator('[data-testid="behaviour-open"][aria-expanded="false"], [data-testid="show-more"], [data-testid="proven-fold"][aria-expanded="false"]')
     if (!(await closed.count())) break
     await closed.first().click()
   }
   const onRows = new Set(await ids(list))
-  // Evidence: everything the tests captured, each kind in its switch, every fold in it opened.
+  // Everything the tests captured, each kind in its switch, every fold in it opened.
   const onEvidence = new Set<string>()
-  await page.getByTestId('tab-evidence').click()
   await page.getByTestId('captured-toggle').click()
   const kinds = await page.getByTestId('captured-switch').getByRole('radio').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')!.replace('captured-', '')))
   expect(kinds.length).toBeGreaterThan(2)
@@ -387,13 +402,70 @@ test('every proof item opens from a behaviour row or from Evidence', async () =>
     }
     for (const id of await ids(panel)) onEvidence.add(id)
   }
-  // By test: each test by its name.
-  await page.getByTestId('evidence-by-test').click()
-  const byTest = await page.getByTestId('evidence-view').innerText()
+  // All N tests Flow ran: each test by its name.
+  await page.getByTestId('tests-fold-toggle').click()
+  const byTest = await page.getByTestId('tests-fold').innerText()
   const missing = [...proof].filter(([id, name]) => !onRows.has(id) && !onEvidence.has(id) && !(id.startsWith('T') && name && byTest.includes(name)))
   expect(missing.map(([id]) => id), 'proof items reachable from nowhere').toEqual([])
-  await page.getByTestId('evidence-by-behaviour').click()
+  await page.getByTestId('tests-fold-toggle').click()
+})
+
+// Behaviour is where you judge (2026-12-18): an opened row carries everything that proves it, one line per piece with
+// what the person can do about it, and the change's proof that belongs to no one row is in the folds at the end.
+test('an opened row carries its proof line by line, and the tab ends with the tests and the rest of the proof', async () => {
+  await openCard('build', 'Export members as CSV')
   await page.getByTestId('tab-behaviour').click()
+  const view = page.getByTestId('behaviour')
+  const list = view.getByTestId('what-it-does')
+  // The header line: the heading, the tab's progress, Test everything again and Add what you saw, the stale line.
+  const header = list.getByTestId('proof-header')
+  await expect(header).toContainText('What it does')
+  await expect(header.getByTestId('read-progress')).toBeVisible()
+  await expect(header.getByTestId('add-observation')).toBeVisible()
+  // The rows that need the person come first: none of them is proven, and the proven ones are folded.
+  const first = list.getByTestId('behaviour-item').first()
+  await expect(first.getByTestId('criterion')).not.toHaveAttribute('data-status', 'proven')
+  // A closed row offers no test action; opened, its proof is there, one line per piece, each with its own Ask.
+  await expect(first.getByTestId('row-proof')).toHaveCount(0)
+  await first.getByTestId('behaviour-open').click()
+  const proof = first.getByTestId('row-proof')
+  await expect(proof).toBeVisible()
+  // A test shows in full under the first row it proves, as the tab lists them: here, the first row.
+  const lines = proof.getByTestId('row-proof-list').getByTestId('evidence-item')
+  await expect(lines.first()).toBeVisible()
+  await expect(lines.first().getByTestId('ask-row')).toHaveCount(1)
+  // Out of date is the row's own chip; the proof's head says it no second time.
+  await expect(proof.getByTestId('row-proof-head').getByTestId('evidence-state')).toHaveCount(0)
+  // A test's line opens to its full run.
+  const test = proof.locator('[data-testid="evidence-item"][data-kind="scenario"]').first()
+  if ((await test.getAttribute('data-open')) === 'false') await test.getByTestId('evidence-item-toggle').click()
+  await expect(test.getByTestId('evidence-item-body')).toBeVisible()
+  await first.scrollIntoViewIfNeeded()
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(theme)
+    await first.screenshot({ path: join(shots, `behaviour-row-proof-${theme}.png`), animations: 'disabled' })
+  }
+  await first.getByTestId('behaviour-open').click()
+  // The closing folds, in order: All N tests Flow ran, Not tied to a behaviour (when anything is), Everything the
+  // tests captured, then + a behaviour to check.
+  const folds = view.getByTestId('closing-folds')
+  const order = await folds.evaluate((el) => [...el.querySelectorAll('[data-testid=tests-fold], [data-testid=evidence-untied], [data-testid=evidence-captured], [data-testid=add-behaviour]')].map((c) => c.getAttribute('data-testid')))
+  expect(order.filter((t) => ['tests-fold', 'evidence-untied', 'evidence-captured', 'add-behaviour'].includes(t ?? ''))
+    .filter((t) => t !== 'evidence-untied')).toEqual(['tests-fold', 'evidence-captured', 'add-behaviour'])
+  if (order.includes('evidence-untied')) expect(order.indexOf('evidence-untied')).toBe(1)
+  await expect(folds.getByTestId('tests-fold-toggle')).toContainText(/^All \d+ tests Flow ran/)
+  await folds.getByTestId('tests-fold-toggle').click()
+  await expect(folds.getByTestId('tests-fold').getByTestId('test-row').first()).toBeVisible()
+  // No read marks in the tests or the captures: they are other views of proof read on the rows.
+  await expect(folds.getByTestId('tests-fold').getByTestId('read-mark')).toHaveCount(0)
+  await expect(folds.getByTestId('add-behaviour-open')).toHaveText(/^a behaviour to check$/)
+  await folds.scrollIntoViewIfNeeded()
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(theme)
+    await folds.screenshot({ path: join(shots, `behaviour-closing-folds-${theme}.png`), animations: 'disabled' })
+  }
+  await folds.getByTestId('tests-fold-toggle').click()
+  await setTheme('light')
 })
 
 // Ask works on every row: a behaviour, a facet, a behaviour's proof, and on Decisions a risk.
@@ -666,9 +738,9 @@ for (const theme of ['light', 'dark'] as const) {
   test(`${theme}: Details by area, at the end of How it's built, names the files, and a reference the diff leaves out opens the file at the branch's head`, async () => {
     await setTheme(theme)
     await openCard('build', 'Export members as CSV')
-    // How the code does it, not proof: on How it's built, its last part, and nowhere on Evidence.
-    await page.getByTestId('tab-evidence').click()
-    await expect(page.getByTestId('evidence-view')).toBeVisible()
+    // How the code does it, not proof: on How it's built, its last part, and nowhere on Behaviour with the proof.
+    await page.getByTestId('tab-behaviour').click()
+    await expect(page.getByTestId('closing-folds')).toBeVisible()
     await expect(page.getByTestId('details-fold')).toHaveCount(0)
     await page.getByTestId('tab-built').click()
     const view = page.getByTestId('how-built')
@@ -700,7 +772,7 @@ test('a decision that conflicts with another change is said by the Next panel an
   await openCard('build', 'Export members as CSV')
   const view = page.getByTestId('behaviour')
   await expect(view.getByTestId('row-conflict')).toHaveCount(0)
-  await view.getByTestId('what-it-does').getByTestId('show-more').click()
+  await openFolds(view)
   await expect(view.getByTestId('what-it-does').getByTestId('row-chips').first()).toBeVisible()
   await expect(view.getByTestId('decision-chip')).toHaveCount(0)
   await expect(view.getByText(/Needs a decision|Settles (a|\d+) decisions?|A decision conflicts/)).toHaveCount(0)
@@ -719,6 +791,7 @@ test('a narrow view wraps a row\'s chips under its words', async () => {
   await openCard('build', 'Export members as CSV')
   const view = page.getByTestId('behaviour')
   await view.evaluate((el) => (el.style.maxWidth = '560px'))
+  await openFolds(view)
   const row = view.getByTestId('criterion').filter({ hasText: /owner or admin can export/i }).first()
   await expect(row).toBeVisible()
   expect(await overflow(page)).toEqual([])
@@ -734,6 +807,7 @@ test("a criterion's screens and waits are under it by tag, with only their own c
   await setTheme('light')
   await openCard('build', 'Export members as CSV')
   const view = page.getByTestId('behaviour')
+  await openFolds(view)
   const a3 = view.getByTestId('behaviour-item').filter({ has: page.locator('[data-behaviour-id="A3"]') }).first()
   await a3.getByTestId('behaviour-open').click()
   // Each tag names what the thing is (a screen, a wait), never the question it answers (QA 2026-12-13).
@@ -810,9 +884,14 @@ test('a finished card without a walkthrough says so and reads back what its test
   await expect(view.getByTestId('write-now')).toHaveText('Write them now')
   await expect(view.getByText('What will be true')).toHaveCount(0)
   await expect(view.getByTestId('intended-lead')).toHaveCount(0)
-  const tests = view.getByTestId('planned-scenarios')
-  // Proven, as Evidence says it, not "Passed" (QA fresh P6); and no amber warning to open on.
-  await expect(tests.locator('> *')).toHaveText([/each day's average in the viewer's own timezone\s*Proven\s*Ask$/, /nothing to average yet\s*Proven\s*Ask$/])
+  // Its record's rows with their proof (2026-12-18: the Evidence tab's list is Behaviour's now), all proven, so folded:
+  // Proven, not "Passed" (QA fresh P6); and no amber warning to open on.
+  await expect(view.getByTestId('proven-fold')).toHaveText('All 2 proven')
+  await view.getByTestId('proven-fold').click()
+  await expect(view.getByTestId('what-it-does').getByTestId('criterion')).toHaveText([/each day's average in the viewer's own timezone.*Proven/, /nothing to average yet.*Proven/])
+  // Each test it ran, in "All 2 tests Flow ran".
+  await view.getByTestId('tests-fold-toggle').click()
+  await expect(view.getByTestId('tests-fold').getByTestId('test-row')).toHaveCount(2)
   await expect(view.locator('[role=status]')).toHaveCount(0)
   // Its decisions are the Decisions tab's, not read back here too (QA 2026-12-13).
   await expect(view.getByTestId('planned-decisions')).toHaveCount(0)
@@ -825,10 +904,11 @@ test("Open in the app opens the screen in the card's browser pane", async () => 
   // At 1440 the pane splits the window with the card (below 1200 it is a sheet over it).
   await size(1440, 900)
   await openCard('build', 'Export members as CSV')
-  // The screens across the change are in Evidence's fold; each opens in the app.
+  // The screens across the change are in Behaviour's last fold; each opens in the app.
   await (await captured('screens')).getByTestId('open-in-app').first().click()
   await expect(page.getByTestId('browser-pane')).toBeVisible()
   await page.getByTestId('tab-behaviour').click()
+  await openFolds(page.getByTestId('behaviour'))
   // Beside the pane, rows keep their words whole: nothing overflows, no statement under 240 px.
   const row = page.getByTestId('behaviour').getByTestId('criterion').filter({ hasText: /owner or admin can export/i }).first()
   await page.screenshot({ path: join(shots, 'behaviour-pane-open-light.png'), animations: 'disabled' })

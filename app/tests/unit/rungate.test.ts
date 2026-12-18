@@ -15,21 +15,21 @@ const review = (over: Partial<TaskStatus> & Record<string, unknown> = {}): TaskS
   followup: { rounds: [], points: [], author_pushed: false },
   ...over
 }) as unknown as TaskStatus
-const TABS: GateTab[] = ['behaviour', 'decisions', 'evidence', 'built']
+const TABS: GateTab[] = ['behaviour', 'decisions', 'built']
 const states = (s: TaskStatus) => Object.fromEntries(TABS.map((t) => [t, runGate(s, 'review', t).state]))
 
 describe('a review still running: its record tabs wait for it', () => {
   it('waits on every record tab while the reviews write their raw candidates', () => {
     const s = review({ stages: [{ name: 'review-bugs', status: 'running' }], findings: { open: [finding('BUG-1@a', 'unconfirmed'), finding('CDX-1@b', 'unconfirmed')] } } as never)
     expect(unconfirmed(s)).toBe(true)
-    expect(states(s)).toEqual({ behaviour: 'waiting', decisions: 'waiting', evidence: 'waiting', built: 'waiting' })
+    expect(states(s)).toEqual({ behaviour: 'waiting', decisions: 'waiting', built: 'waiting' })
   })
 
   it('opens Decisions once the findings are checked, while the walkthrough still writes', () => {
     const raw = review({ working: working('review', 'doc', 3), findings: { open: [finding('BUG-1@a', 'unconfirmed')] } } as never)
     expect(runGate(raw, 'review', 'decisions').state).toBe('waiting')
     const checked = review({ working: working('review', 'doc', 3), findings: { open: [finding('BUG-1@a', 'valid'), finding('TEST-1@c', 'valid')] } } as never)
-    expect(states(checked)).toEqual({ behaviour: 'waiting', decisions: 'open', evidence: 'waiting', built: 'waiting' })
+    expect(states(checked)).toEqual({ behaviour: 'waiting', decisions: 'open', built: 'waiting' })
     // The reviews themselves still running: nothing to decide yet, even with no candidate written.
     expect(runGate(review({ working: working('review', 'reviews', 1) } as never), 'review', 'decisions').state).toBe('waiting')
   })
@@ -42,7 +42,7 @@ describe('a review still running: its record tabs wait for it', () => {
   })
 
   it('is open once the run ends, and for any other run (a setup, a test pass, drafting)', () => {
-    expect(states(review({ running: [] }))).toEqual({ behaviour: 'open', decisions: 'open', evidence: 'open', built: 'open' })
+    expect(states(review({ running: [] }))).toEqual({ behaviour: 'open', decisions: 'open', built: 'open' })
     for (const command of ['stack-init', 'test', 'comments', 'discuss'])
       expect(states(review({ running: [{ lock: 'run', command, pid: 1 }], findings: { open: [finding('BUG-1@a', 'unconfirmed')] } } as never)).behaviour).toBe('open')
   })

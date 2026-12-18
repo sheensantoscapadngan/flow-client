@@ -1,7 +1,7 @@
 // Someone else's PR whose author is not a member of the repository (lib/flowtrust.py): Flow reviews it by reading the
 // code and does not run it until the person allows it once for that PR. On demo data (FLOW_APP_DEMO_UNTRUSTED,
 // fixtures-trust.ts) "Retry failed card payments" is priya's PR and priya is not a member: the Next panel says so in a
-// line that leads to Evidence, where one button, Run their code, allows it; Try it waits for it too. After the click
+// line that leads to Behaviour, where one button, Run their code, allows it; Try it waits for it too. After the click
 // the card reads as any other, and the test pass runs. "Fix average" is a member's PR and never asks. Shots in light
 // and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -59,7 +59,7 @@ const why = "priya isn't a member of this repository, so Flow hasn't run their c
 
 test("a non-member's PR is reviewed without running it, and Run their code allows it for that PR", async () => {
   await openReview('Retry failed card payments')
-  // The Next panel: the review goes on (Post review), with why Flow has not run it as a line that leads to Evidence.
+  // The Next panel: the review goes on (Post review), with why Flow has not run it as a line that leads to Behaviour.
   const note = page.getByTestId('next').getByTestId('next-note').filter({ hasText: "priya isn't a member of this repository" })
   await expect(note).toHaveText(why.replace(/\.$/, ''))
   await expect(page.getByTestId('next').getByRole('button', { name: /Post review/ })).toBeVisible()
@@ -68,13 +68,14 @@ test("a non-member's PR is reviewed without running it, and Run their code allow
   await shot('1-next')
 
   await note.click()
-  await expect(page.getByTestId('tab-evidence')).toHaveAttribute('aria-current', 'page')
+  // Behaviour, where the proof is (the Evidence tab joined it, 2026-12-18): Run their code is at its top.
+  await expect(page.getByTestId('tab-read')).toHaveAttribute('aria-current', 'page')
   const panel = page.getByTestId('run-code')
   await expect(panel.getByTestId('run-code-why')).toHaveText(why)
   await expect(panel).toContainText('Flow reviewed it from the code alone.')
   await expect(panel.getByTestId('run-code-button')).toHaveText('Run their code')
   await expect(page.getByTestId('run-code-button')).toHaveCount(1)
-  await shot('2-evidence')
+  await shot('2-behaviour')
 
   await panel.getByTestId('run-code-button').click()
   await expect(page.getByTestId('run-code')).toHaveCount(0, { timeout: 10_000 })
@@ -87,9 +88,7 @@ test("a member's PR never asks", async () => {
   await openReview('Fix average')
   await expect(page.getByTestId('next')).toBeVisible()
   await expect(page.getByTestId('next').getByText('member of this repository')).toHaveCount(0)
-  if (await page.getByTestId('tab-evidence').count()) {
-    await page.getByTestId('tab-evidence').click()
-    await expect(page.getByTestId('evidence-view')).toBeVisible()
-  }
+  await page.getByTestId('tab-read').click()
+  await expect(page.getByTestId('read').getByTestId('behaviour')).toBeVisible({ timeout: 15_000 })
   await expect(page.getByTestId('run-code')).toHaveCount(0)
 })

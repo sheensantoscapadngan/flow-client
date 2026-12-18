@@ -1,8 +1,8 @@
 // A card beside the browser pane (design.md section 16): Try it splits the window, and the card's column is narrower
 // than the card's own width even on a wide window. Every tab lays out from the width its column has (the `narrow:`
-// variant, a container query on the card's column), never the window's: on Behaviour and Evidence a row's title takes
-// the whole width and its status, Mark read, Ask and Raise are one line under it, lined up with the title; nothing
-// runs off the column on any tab. With the pane closed the same window shows the rows as before, status beside the
+// variant, a container query on the card's column), never the window's: on Behaviour a row's title takes the whole
+// width and its status, Mark read, Ask and Raise are one line under it, lined up with the title; opened, what proves it
+// (its lines of proof, once Evidence's rows) takes the row's whole width; nothing runs off the column on any tab. With the pane closed the same window shows the rows as before, status beside the
 // title. On demo data at 1920 x 1080, the review shaped like "Search your notes" (long titles, chips, Before and Now)
 // and a build. On How it's built no row's Ask (and Raise) ever sits on its Mark read, Read or chips, wide or narrow,
 // hovered or not, read or not. Screenshots, light and dark, go to FLOW_NARROW_SHOTS (test-results/shots/narrow-column by default).
@@ -125,9 +125,9 @@ async function narrowBehaviourRow(row: Locator) {
   expect(actions.x + actions.width).toBeLessThanOrEqual(rowBox.x + rowBox.width + 1)
 }
 
-/** An Evidence row in a narrow column: the title the whole width, its state under it and lined up with it, what
- * proves it (Before and Now) the whole width. */
-async function narrowEvidenceRow(row: Locator) {
+/** A screen's part (under an opened Behaviour row's proof) in a narrow column: the title the whole width, its state
+ * under it and lined up with it, what proves it the whole width. */
+async function narrowPartRow(row: Locator) {
   const head = row.getByTestId('evidence-head').first()
   const [headBox, title, status] = await Promise.all([box(head), box(head.getByTestId('evidence-title')), box(head.getByTestId('evidence-status'))])
   const inner = await head.evaluate((el) => { const s = getComputedStyle(el); return el.getBoundingClientRect().width - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) })
@@ -136,9 +136,59 @@ async function narrowEvidenceRow(row: Locator) {
   expect(titleCell.width, 'the title takes the row').toBeGreaterThan(inner * 0.95)
   expect(titleCell.width, 'the title is wider than its status area').toBeGreaterThan(headBox.width * 0.6)
   expect(status.y, 'the status is under the title').toBeGreaterThanOrEqual(title.y + title.height - 1)
-  expect(Math.abs(status.x - title.x), 'the status lines up with the title').toBeLessThanOrEqual(2)
+  // The status's box starts at the row's left; its padding puts what it says under the title's words.
+  const pad = await head.getByTestId('evidence-status').evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft))
+  expect(Math.abs(status.x + pad - title.x), 'the status lines up with the title').toBeLessThanOrEqual(2)
   const detail = head.getByTestId('evidence-detail')
   if (await detail.count()) expect((await box(detail)).width, 'Before and Now take the row').toBeGreaterThan(inner * 0.95)
+}
+
+/** Every row's folds shown: "+N more" and the proven ones. */
+async function openFolds(list: Locator) {
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
+  if (await list.getByTestId('show-more').count()) await list.getByTestId('show-more').click()
+  if (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count()) await list.getByTestId('proven-fold').click()
+}
+
+/** A Behaviour row opened in a narrow column (what Evidence's row showed is here now): what proves it takes the row's
+ * whole width, its head ("What proves it" and Prove it) the same, each line of proof stays in the row with its title
+ * and its Ask, and a screen's parts lay out as narrowPartRow says. Returns whether the row had proof. */
+async function narrowProof(row: Locator): Promise<boolean> {
+  if ((await row.getAttribute('data-open')) === null) await row.getByTestId('behaviour-open').click()
+  await expect(row).toHaveAttribute('data-open', '')
+  const proof = row.getByTestId('row-proof')
+  if (!(await proof.count())) return false
+  const [rowBox, proofBox] = await Promise.all([box(row.getByTestId('criterion')), box(proof)])
+  expect(proofBox.width, 'what proves it takes the row').toBeGreaterThan(rowBox.width * 0.85)
+  const head = proof.getByTestId('row-proof-head')
+  if (await head.count()) {
+    const h = await box(head)
+    expect(h.width, 'its head takes the proof').toBeGreaterThan(proofBox.width * 0.95)
+    const status = head.getByTestId('evidence-status')
+    if (await status.count()) {
+      const st = await box(status)
+      expect(st.x + st.width, 'Prove it stays in the row').toBeLessThanOrEqual(proofBox.x + proofBox.width + 1)
+    }
+  }
+  const list = proof.getByTestId('row-proof-list')
+  if (await list.count()) {
+    expect((await box(list)).width, 'its lines take the proof').toBeGreaterThan(proofBox.width * 0.95)
+    const lines = list.getByTestId('evidence-item')
+    for (let i = 0; i < await lines.count(); i++) {
+      const line = lines.nth(i)
+      if (!(await line.isVisible())) continue
+      const l = await box(line)
+      expect(l.x + l.width, 'a line of proof stays in the row').toBeLessThanOrEqual(proofBox.x + proofBox.width + 1)
+      const title = line.getByTestId('evidence-item-toggle')
+      if (await title.count()) {
+        const t = await box(title)
+        expect(t.x + t.width, 'its title stays in the line').toBeLessThanOrEqual(l.x + l.width + 1)
+      }
+    }
+  }
+  const parts = proof.locator('[data-testid=evidence-behaviour][data-part]')
+  for (let i = 0; i < await parts.count(); i++) if (await parts.nth(i).isVisible()) await narrowPartRow(parts.nth(i))
+  return true
 }
 
 /** On How it's built: every Ask/Raise pair that would sit on another row's control. Each pair of Ask (and Raise) and
@@ -231,7 +281,7 @@ test('How it’s built: on every row, Ask never sits on its Mark read, Read or c
   })
 })
 
-test('a review beside the pane: Behaviour and Evidence rows put the title first, the whole width, at 1920 x 1080', async () => {
+test('a review beside the pane: Behaviour rows put the title first, the whole width, and their proof the row, at 1920 x 1080', async () => {
   await openCard('review', 'Search your notes')
   await openPane()
   // The card's column is narrower than the card's own width (832 px) though the window is 1920 wide.
@@ -240,7 +290,7 @@ test('a review beside the pane: Behaviour and Evidence rows put the title first,
 
   await page.getByTestId('tab-read').click()
   const rows = page.getByTestId('read').locator('[data-testid=what-it-does] [data-testid=behaviour-item]')
-  await expect(rows.first()).toBeVisible()
+  await openFolds(page.getByTestId('read').getByTestId('what-it-does'))
   const n = await rows.count()
   expect(n).toBeGreaterThan(2)
   for (let i = 0; i < n; i++) if (await rows.nth(i).isVisible()) await narrowBehaviourRow(rows.nth(i))
@@ -250,15 +300,11 @@ test('a review beside the pane: Behaviour and Evidence rows put the title first,
   expect(await overflow()).toEqual([])
   await shoot('review-behaviour-narrow')
 
-  await page.getByTestId('tab-evidence').click()
-  await page.getByTestId('evidence-by-behaviour').click()
-  const ev = page.locator('[data-testid=evidence-behaviour]:not([data-part])')
-  await expect(ev.first()).toBeVisible()
-  const m = await ev.count()
-  expect(m).toBeGreaterThan(2)
-  for (let i = 0; i < m; i++) if (await ev.nth(i).isVisible()) await narrowEvidenceRow(ev.nth(i))
+  // Each row opened: what proves it (once Evidence's row) takes the row's whole width.
+  let proven = 0
+  for (let i = 0; i < n; i++) if (await rows.nth(i).isVisible() && await narrowProof(rows.nth(i))) proven++
+  expect(proven).toBeGreaterThan(2)
   expect(await overflow()).toEqual([])
-  await shoot('review-evidence-narrow')
 
   // The card's other tabs, at the same width: nothing runs off the column.
   for (const tab of ['pr', 'conversation', 'decisions', 'built']) {
@@ -279,31 +325,36 @@ test('with the pane closed the same window shows the rows as before: the status 
   const [head, words, status] = await Promise.all([box(row.getByTestId('criterion')), box(row.locator('[data-statement]')), box(row.getByTestId('row-status'))])
   expect(status.y, 'beside the title, on its first line').toBeLessThan(words.y + 20)
   expect(status.x, 'at the right').toBeGreaterThan(head.x + head.width * 0.5)
-  await page.getByTestId('tab-evidence').click()
-  const ev = page.locator('[data-testid=evidence-behaviour]:not([data-part])').first()
-  const [title, st] = await Promise.all([box(ev.getByTestId('evidence-title').first()), box(ev.getByTestId('evidence-status').first())])
+  // Opened, what proves it has its state and actions beside "What proves it", at the right, on its first line; and a
+  // line of proof has its title at the left and its Ask beside it at the right, on one line.
+  if ((await row.getAttribute('data-open')) === null) await row.getByTestId('behaviour-open').click()
+  const proofHead = row.getByTestId('row-proof').getByTestId('row-proof-head')
+  if (await proofHead.count()) {
+    const [h, s] = await Promise.all([box(proofHead), box(proofHead.getByTestId('evidence-status'))])
+    expect(s.y, 'beside "What proves it", on its first line').toBeLessThan(h.y + 20)
+    expect(s.x, 'at the right').toBeGreaterThan(h.x + 200)
+  }
+  const ev = row.getByTestId('row-proof').getByTestId('evidence-item').first()
+  const [title, st] = await Promise.all([box(ev.getByTestId('evidence-item-toggle')), box(ev.getByTestId('ask-row'))])
   expect(st.y).toBeLessThan(title.y + 20)
   expect(st.x).toBeGreaterThan(title.x + 200)
   expect(await overflow()).toEqual([])
-  await shoot('review-evidence-wide')
+  await row.getByTestId('behaviour-open').click()
 })
 
-test('a build beside the pane: the same on its Behaviour and Evidence, and nothing runs off any tab', async () => {
+test('a build beside the pane: the same on its Behaviour, rows and their proof, and nothing runs off any tab', async () => {
   await openCard('build', 'Export members as CSV')
   await openPane()
   await page.getByTestId('tab-behaviour').click()
   const rows = page.locator('[data-testid=what-it-does] [data-testid=behaviour-item]')
-  await expect(rows.first()).toBeVisible()
+  await openFolds(page.getByTestId('what-it-does'))
   for (let i = 0; i < await rows.count(); i++) if (await rows.nth(i).isVisible()) await narrowBehaviourRow(rows.nth(i))
   expect(await overflow()).toEqual([])
   await shoot('build-behaviour-narrow')
-  await page.getByTestId('tab-evidence').click()
-  await page.getByTestId('evidence-by-behaviour').click()
-  const ev = page.locator('[data-testid=evidence-behaviour]:not([data-part])')
-  await expect(ev.first()).toBeVisible()
-  for (let i = 0; i < await ev.count(); i++) if (await ev.nth(i).isVisible()) await narrowEvidenceRow(ev.nth(i))
+  let proven = 0
+  for (let i = 0; i < await rows.count(); i++) if (await rows.nth(i).isVisible() && await narrowProof(rows.nth(i))) proven++
+  expect(proven).toBeGreaterThan(0)
   expect(await overflow()).toEqual([])
-  await shoot('build-evidence-narrow')
   for (const tab of ['conversation', 'decisions', 'built', 'pr']) {
     const t = page.getByTestId(`tab-${tab}`)
     if (!(await t.count())) continue

@@ -1,4 +1,4 @@
-// Show it working (design.md section 19): a behaviour only read in the code is not "Proven", and the Evidence list can
+// Show it working (design.md section 19): a behaviour only read in the code is not "Proven", and its row on Behaviour can
 // ask Flow for real evidence. Its chip says how it is known (shown working in the app, tested, found in the code,
 // failing); Show it working on a row has Flow write a test for it and run it on the card's own app with video and
 // screenshots (`flow test --show`); Gather evidence does that for every row only found in the code, as one pass with one

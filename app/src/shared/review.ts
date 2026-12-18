@@ -282,7 +282,7 @@ export type ReviewPrimary =
 export type ReviewTab = 'pr' | 'triage' | 'read' | 'comments' | 'followup' | 'decisions' | 'evidence' | 'built' | 'code' | 'conversation'
 
 /** Where a tab that moved is now, for a stored tab, a Next panel note or any other link that still names it. */
-const REVIEW_TAB_NOW: Partial<Record<ReviewTab, ReviewTab>> = { triage: 'decisions', followup: 'comments' }
+const REVIEW_TAB_NOW: Partial<Record<ReviewTab, ReviewTab>> = { triage: 'decisions', followup: 'comments', evidence: 'read' }
 export const reviewTabNow = (t: ReviewTab): ReviewTab => REVIEW_TAB_NOW[t] ?? t
 
 /**

@@ -29,7 +29,7 @@ function aboutOf(record: { behaviours: RecBehaviour[] } | null, t: AskTarget): B
 }
 
 /**
- * The open thread of a view (Decisions, Evidence, the Record page): `ask(target)` opens it, `sheet` draws it. Esc or
+ * The open thread of a view (Decisions, Behaviour's proof, the Record page): `ask(target)` opens it, `sheet` draws it. Esc or
  * Close shuts it, and focus goes back to the row it was opened from.
  */
 export function useAskThread(task: string, session: 'plan' | 'discuss', record: { behaviours: RecBehaviour[] } | null) {

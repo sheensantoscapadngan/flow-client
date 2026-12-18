@@ -107,9 +107,10 @@ async function standInOff() {
 
 test('near the top and near the bottom of the window, the box shows whole', async () => {
   await openCard('Export members as CSV')
-  for (const tab of ['tab-behaviour', 'tab-evidence', 'tab-decisions'] as const) {
+  // Behaviour holds what Evidence did (2026-12-18): its rows' proof is inside them, its folds after them.
+  for (const tab of ['tab-behaviour', 'tab-decisions'] as const) {
     await page.getByTestId(tab).click()
-    // Behaviour is one list of folded rows now (nothing below it): an opened row gives it passages to ask about.
+    // Behaviour is one list of folded rows now (its folds closed after it): an opened row gives it passages to ask about.
     if (tab === 'tab-behaviour') await page.getByTestId('criterion').first().click()
     // Passages along the tab: its first lines, and its last.
     // The tab's own passages: the header above the tabs and the Next panel are not asked about.
@@ -138,7 +139,9 @@ test('a long thread scrolls in the panel, opens on its newest message, and the w
   await openCard('Export members as CSV')
   await standIn({ paragraphs: 30 })
   try {
-    await page.getByTestId('tab-evidence').click()
+    // Behaviour, with a row open: its proof is the passage asked about (it was the Evidence tab's).
+    await page.getByTestId('tab-behaviour').click()
+    await page.getByTestId('criterion').first().click()
     await askAt(tabHost().locator(':is(h2, h3, p, li, dd, td):visible').filter({ hasText: /\w{4,}/ }).first(), 'top')
     const box = thread().getByTestId('composer-input')
     for (const [n, words] of ['First question about this', 'Second question about this'].entries()) {

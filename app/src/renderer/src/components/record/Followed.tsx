@@ -45,7 +45,7 @@ export function FollowedChip({ f, className }: { f: Pick<FollowedView, 'state'>;
 }
 
 /**
- * A piece of evidence as the media that shows it: a screenshot or video, else a chip that opens it in Evidence. With
+ * A piece of evidence as the media that shows it: a screenshot or video, else a chip that opens it on Behaviour. With
  * `result`, the chip too, saying how it came out ("fails"): a Needs-you item names the test that saw it.
  */
 function Shown({ task, e, onZoom, onBehaviour, result }: { task: string; e: RecEvidence; onZoom: (z: Zoomed) => void; onBehaviour?: (id: string) => void; result?: boolean }) {
@@ -67,7 +67,7 @@ function Shown({ task, e, onZoom, onBehaviour, result }: { task: string; e: RecE
     const src = fileUrl(e.card?.task ?? task, video.path)
     return <span className="inline-flex flex-none" title={`${KIND_LABEL[e.kind]}: ${name}`}><VideoTile small src={src} onOpen={() => onZoom({ src, video: true })} /></span>
   }
-  // Opens it in Evidence, under the behaviour it proves; a CI check that proves none, at its page.
+  // Opens it on Behaviour, in the row of the behaviour it proves; a CI check that proves none, at its page.
   const to = e.proves[0]
   const page = !to && e.url && /^https:\/\/github\.com\//.test(e.url) ? e.url : null
   const open = to && onBehaviour ? () => onBehaviour(to) : page ? () => void flow().openGithub(page) : null

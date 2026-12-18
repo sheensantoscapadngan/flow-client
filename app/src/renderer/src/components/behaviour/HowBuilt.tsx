@@ -1,4 +1,4 @@
-// The How it's built tab (design.md section 19), after Evidence: how the code does it and what it touches, apart from
+// The How it's built tab (design.md section 19), after Decisions: how the code does it and what it touches, apart from
 // what the change does for people (2026-12-14: Behaviour answers "what does it do for people?", How it's built
 // "how does the code do it, and what does it touch?"). One plain line says what the tab is; then What it touches (the
 // database, the API routes with their request and response, config, permissions, jobs, outside services,
@@ -112,7 +112,7 @@ export function HowBuilt({ task, kind, s, session, record }: {
     const fold = document.querySelector<HTMLElement>('[data-testid="underneath-fold"]')
     if (fold && !fold.hasAttribute('data-open')) fold.querySelector<HTMLElement>('[data-testid="show-row"]')?.click()
   }, [])
-  // Back from Evidence, after a row's chip sent the person there: the row at the height it was (store.ts jumpTo).
+  // Back from another tab, after a row's chip sent the person there: the row at the height it was (store.ts jumpTo).
   useJumpReturn(task, 'built', Boolean(read))
   if (error && !read && !choices.length) return <Banner className="mt-2" testid="how-built-error">{error}</Banner>
   if (!read && !choices.length)

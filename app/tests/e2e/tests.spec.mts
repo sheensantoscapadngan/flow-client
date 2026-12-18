@@ -1,8 +1,10 @@
-// End-to-end tests the person can see, add to and run (design.md section 19, Evidence "By test") on demo data: every
-// scenario in one line that opens to its steps, checks, media, mocks and timings; a case described in plain words
-// that Claude drafts (fixtures-tests.ts stands in), corrected in a line and run in one click; a case that fails as a
-// stop on the card with Fix it; Run the failed one; a check added to a scenario; and the same on a review card, whose PR slot runs them. By behaviour, proof of a facet only (a route) shows
-// under the behaviour it belongs to. Views go to docs/ux/tests-*.png, light and dark.
+// End-to-end tests the person can see, add to and run (design.md section 19; "All N tests Flow ran", the fold at the end
+// of Behaviour, 2026-12-18) on demo data: every scenario in one line that opens to its steps, checks, media, mocks and
+// timings; a case described in plain words ("+ a behaviour to check", at the end of the tab) that Claude drafts
+// (fixtures-tests.ts stands in), corrected in a line and run in one click; a case that fails as a stop on the card with
+// Fix it; Run the failed one; a check added to a scenario; and the same on a review card, whose PR slot runs them. On a
+// behaviour's row, proof of a facet only (a route) shows under the behaviour it belongs to. Views go to
+// docs/ux/tests-*.png, light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -56,23 +58,49 @@ async function openCard(board: 'build' | 'review', title: string) {
 
 const row = (id: string) => page.getByTestId('test-row').and(page.locator(`[data-id="${id}"]`))
 
-test('By test lists every scenario in a line, and one opens to its steps, checks, mocks and timings', async () => {
+/** "+ a behaviour to check", at the end of Behaviour, opened to its box: where a case is described. */
+async function addBox() {
+  const open = page.getByTestId('add-behaviour-open')
+  if (await open.count()) await open.click()
+  await expect(page.getByTestId('tests-add-input')).toBeVisible()
+}
+
+/** "All N tests Flow ran", at the end of Behaviour, opened (it opens by itself when a test failed). */
+async function openTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
+  await expect(fold).toHaveAttribute('data-open', '')
+}
+
+test('"All N tests Flow ran" lists every scenario in a line, and one opens to its steps, checks, mocks and timings', async () => {
   await openCard('build', 'Export members as CSV')
-  await page.getByTestId('tab-evidence').click()
-  await expect(page.getByTestId('evidence-view')).toHaveAttribute('data-view', 'behaviour')
+  await page.getByTestId('tab-behaviour').click()
+  // The tab reads by behaviour; the tests one by one are its closing fold, closed while every test passed.
+  await expect(page.getByTestId('behaviour-item').first()).toBeVisible()
+  await expect(page.getByTestId('tests-fold')).not.toHaveAttribute('data-open', '')
   // Proof of a facet only (what you saw of the route P1) shows under the behaviour the route belongs to, screenshot
-  // and all; it is never left out.
-  const facet = page.locator('[data-testid=evidence-behaviour][data-entity=A1]').getByTestId('evidence-facet-proof')
+  // and all, in its row once opened; it is never left out.
+  const a1 = page.locator('[data-testid=behaviour-item][data-entity=A1]')
+  if (!(await a1.count())) await page.getByTestId('proven-fold').click()
+  if ((await a1.getAttribute('data-open')) === null) await a1.getByTestId('behaviour-open').click()
+  const facet = a1.getByTestId('evidence-facet-proof')
   await expect(facet).toHaveAttribute('data-entity', 'P1')
   await expect(facet).toContainText('POST /api/members/export')
+  // Its line opens to what it saw.
+  if ((await facet.getByTestId('evidence-item').getAttribute('data-open')) === 'false') await facet.getByTestId('evidence-item-toggle').click()
   await expect(facet.getByTestId('evidence-item')).toContainText('answered 202')
   await expect(facet.getByTestId('evidence-item').locator('img')).toHaveCount(1)
-  await page.getByTestId('evidence-by-test').click()
-  await expect(page.getByTestId('evidence-view')).toHaveAttribute('data-view', 'test')
+  await a1.getByTestId('behaviour-open').click()
+  await openTests()
+  await expect(page.getByTestId('tests-fold').getByTestId('tests-view')).toBeVisible()
   await expect(page.getByTestId('test-row')).toHaveCount(5)
   await expect(page.getByTestId('tests-summary')).toHaveText('Tested 5 cases: 5 passed')
   await expect(row('T1').getByTestId('test-result')).toHaveText('Passed')
-  await expect(page.getByTestId('tests-add-input')).toHaveAttribute('placeholder', /Describe a case to try/)
+  // Adding a case is "+ a behaviour to check", the tab's last line, not inside the fold.
+  await expect(page.getByTestId('tests-fold').getByTestId('tests-add-input')).toHaveCount(0)
+  await addBox()
+  await expect(page.getByTestId('tests-add-input')).toHaveAttribute('placeholder', /Say what else it should do/)
+  await page.getByTestId('tests-fold').evaluate((el) => el.scrollIntoView({ block: 'start' }))
   await shot('by-test')
 
   await row('T1').getByTestId('test-row-toggle').click()
@@ -97,6 +125,7 @@ test('By test lists every scenario in a line, and one opens to its steps, checks
 })
 
 test('a case in plain words is drafted, corrected in a line, and run in one click; its failure is a stop', async () => {
+  await addBox()
   await page.getByTestId('tests-add-input').fill('a name with an emoji should be accepted')
   await page.getByTestId('tests-add-submit').click()
   const draft = page.getByTestId('test-draft')
@@ -132,6 +161,7 @@ test('a case in plain words is drafted, corrected in a line, and run in one clic
 })
 
 test('a second case passes; Run the failed one runs only that again', async () => {
+  await addBox()
   await page.getByTestId('tests-add-input').fill('an organisation with one member exports one row')
   await page.getByTestId('tests-add-submit').click()
   await page.getByTestId('test-draft').getByTestId('test-draft-run').click()
@@ -163,14 +193,15 @@ test('a check added to a scenario runs with it, marked as yours', async () => {
 
 test('a review card runs its tests in the PR slot the same way', async () => {
   await openCard('review', 'Rewrite the onboarding emails')
-  await page.getByTestId('tab-evidence').click()
-  await page.getByTestId('evidence-by-test').click()
+  await page.getByTestId('tab-read').click()
+  await openTests()
   await expect(page.getByTestId('test-row')).toHaveCount(2)
+  await addBox()
   await page.getByTestId('tests-add-input').fill('a welcome email to a name with an apostrophe reads right')
   await page.getByTestId('tests-add-submit').click()
   await page.getByTestId('test-draft').getByTestId('test-draft-run').click()
   await expect(row('H1')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
-  await page.getByTestId('evidence-view').getByTestId('retest-all').click()
+  await page.getByTestId('proof-header').getByTestId('retest-all').click()
   await expect(row('T1')).toHaveAttribute('data-result', 'running', { timeout: 5000 })
   await expect(page.getByTestId('tests-summary')).toHaveText('Tested 3 cases: 3 passed', { timeout: 15_000 })
   await shot('review')

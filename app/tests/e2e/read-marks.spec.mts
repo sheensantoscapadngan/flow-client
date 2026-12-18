@@ -2,7 +2,8 @@
 // its one dimmed line, with its status still in view; the tab's progress and its quiet count follow, Next unread (and
 // `n`) goes through what is left, Show unread only hides what is read. The marks outlast the app starting again, and
 // clear when what was read changes. The Next panel says how many are left before the PR, and Open the pull request
-// asks once while some are. A review reads the same way, before posting. Saved in light and dark to
+// asks once while some are. The project's own checks and each row's proof are read on Behaviour too (the Evidence tab
+// joined it, 2026-12-18). A review reads the same way, before posting. Saved in light and dark to
 // docs/ux/read-marks-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -76,9 +77,16 @@ async function openCard(board: 'build' | 'review', title: string) {
 
 const behaviour = (id: string) => page.locator(`[data-testid=behaviour-item][data-read-key="b:${id}"]`)
 const decision = (id: string) => page.locator(`[data-testid=decision][data-read-key="d:${id}"]`)
-const proofRow = (id: string) => page.locator(`[data-read-key="e:${id}"]`)
+/** The project's own checks' line on Behaviour, read on its own. */
+const checksRow = () => page.locator('[data-read-key="e:checks"]')
 const progress = (tab: string) => page.locator(`[data-testid=read-bar][data-tab=${tab}] [data-testid=read-progress]`)
 const unreadOn = (tab: string) => page.getByTestId(`tab-${tab}`).getByTestId('unread-count')
+
+/** Opens Behaviour's proven rows, folded after the rows that need the person. */
+async function openProven() {
+  const fold = page.locator('[data-testid=proven-fold][aria-expanded="false"]')
+  if (await fold.count()) await fold.click()
+}
 
 /** "3 of 9 read" as numbers. */
 async function counts(tab: string): Promise<{ read: number; total: number }> {
@@ -92,6 +100,9 @@ async function counts(tab: string): Promise<{ read: number; total: number }> {
 test('Behaviour: Mark read folds a row to its line, and the progress, the tab count and the Next panel follow', async () => {
   await openCard('build', 'Export members as CSV')
   await page.getByTestId('tab-behaviour').click()
+  // A1 to A5 are proven: they are folded after the rows that need the person.
+  await expect(behaviour('A6')).toBeVisible()
+  await openProven()
   await expect(behaviour('A1')).toBeVisible()
   const before = await counts('behaviour')
   expect(before.read).toBe(0)
@@ -101,13 +112,15 @@ test('Behaviour: Mark read folds a row to its line, and the progress, the tab co
   await expect(note).toContainText(/Read through \d+ more before opening the pull request/)
   const left = Number(/Read through (\d+)/.exec((await note.textContent()) ?? '')?.[1])
 
-  // Open, then mark read: it folds to one line, its status chip still there. Opened, it shows its proof in place, as
-  // Evidence does (issue 29): the test, its result, its checks and its screenshots.
+  // Open, then mark read: it folds to one line, its status chip still there. Opened, it shows its proof in place
+  // (issue 29; the Evidence tab's, before it joined Behaviour): each piece with its result, a click opening the rest.
   await behaviour('A1').getByTestId('behaviour-open').click()
   await expect(behaviour('A1').getByTestId('behaviour-detail')).toBeVisible()
-  const proof = behaviour('A1').getByTestId('inline-evidence').getByTestId('evidence-item')
+  const proof = behaviour('A1').getByTestId('row-proof').getByTestId('evidence-item')
   await expect(proof.first()).toBeVisible()
-  await expect(proof.first().getByTestId('evidence-result')).toBeVisible()
+  // Its result only where it is news: A1's proof holds, so its line says no result, never the engine's "holds".
+  await expect(proof.first().getByTestId('evidence-result')).toHaveCount(0)
+  await expect(proof.first()).not.toContainText('holds')
   const mark = behaviour('A1').getByTestId('read-mark')
   await expect(mark).toHaveText('Mark read')
   await mark.getByRole('checkbox').check()
@@ -127,12 +140,13 @@ test('Behaviour: Mark read folds a row to its line, and the progress, the tab co
   await expect(behaviour('A1').getByTestId('behaviour-detail')).toBeVisible()
   await behaviour('A1').getByTestId('behaviour-open').click()
 
-  // Next unread goes to the first row not read; `n` to the one after.
+  // Next unread goes to the first item not read, in the page's order: the project's own checks' line, at the top;
+  // `n` to the one after, the first row that needs the person.
   await page.getByTestId('next-unread').first().click()
-  await expect(behaviour('A2')).toHaveAttribute('data-focused', 'true')
+  await expect(checksRow()).toHaveAttribute('data-focused', 'true')
   await page.locator('body').click({ position: { x: 5, y: 5 } })
   await page.keyboard.press('n')
-  await expect(behaviour('A3')).toHaveAttribute('data-focused', 'true')
+  await expect(behaviour('A6')).toHaveAttribute('data-focused', 'true')
   await behaviour('A2').getByTestId('read-mark').getByRole('checkbox').focus()
   await page.keyboard.press('Space')
   await expect(behaviour('A2')).toHaveAttribute('data-read', 'read')
@@ -169,42 +183,46 @@ test('Decisions: a decided one marked read folds to its answer, and the tab coun
   await expect(d).not.toHaveAttribute('data-read-collapsed', '')
 })
 
-test('Evidence reads the same way: each behaviour and the code checks, with the tab’s progress and Next unread', async () => {
-  await page.getByTestId('tab-evidence').click()
-  await expect(proofRow('A1')).toBeVisible()
-  // The code checks' line is the first row, read like the others.
-  const first = await page.locator('[data-read-key^="e:"]').first().getAttribute('data-read-key')
+test('The code checks and each row’s proof read on Behaviour too, with the tab’s progress and Next unread', async () => {
+  // What the Evidence tab read (each behaviour with its proof, and the project's own checks) is Behaviour's now
+  // (2026-12-18): one tab, one count.
+  await page.getByTestId('tab-behaviour').click()
+  await openProven()
+  await expect(behaviour('A1')).toBeVisible()
+  // The code checks' line is the first item, read like the rows.
+  const first = await page.locator('[data-testid=behaviour] [data-read-key]').first().getAttribute('data-read-key')
   expect(first).toBe('e:checks')
-  // A1 and A2, read on Behaviour with their proof shown in their rows, are read here too (issue 29).
+  // A1 and A2, read with their proof shown in their rows, stay read (issue 29).
   for (const id of ['A1', 'A2']) {
-    await expect(proofRow(id)).toHaveAttribute('data-read', 'read')
-    await expect(proofRow(id)).toHaveAttribute('data-read-collapsed', '')
+    await expect(behaviour(id)).toHaveAttribute('data-read', 'read')
+    await expect(behaviour(id)).toHaveAttribute('data-read-collapsed', '')
   }
-  const before = await counts('evidence')
+  const before = await counts('behaviour')
   expect(before.read).toBe(2)
-  await expect(unreadOn('evidence')).toHaveText(String(before.total - 2))
+  await expect(unreadOn('behaviour')).toHaveText(String(before.total - 2))
   // Marked read, a behaviour folds to its title, its status still in view, and its proof hides.
-  await proofRow('A4').getByTestId('read-mark').getByRole('checkbox').check()
-  await expect(proofRow('A4')).toHaveAttribute('data-read', 'read')
-  await expect(proofRow('A4')).toHaveAttribute('data-read-collapsed', '')
-  await expect(proofRow('A4').getByTestId('evidence-state')).toBeVisible()
-  await expect(proofRow('A4').getByTestId('evidence-item')).toHaveCount(0)
-  await expect(proofRow('A4').getByTestId('read-mark')).toHaveText('Read')
-  await expect(progress('evidence')).toHaveText(`3 of ${before.total} read`)
-  await expect(unreadOn('evidence')).toHaveText(String(before.total - 3))
-  await proofRow('checks').getByTestId('read-mark').getByRole('checkbox').check()
-  await expect(proofRow('checks')).toHaveAttribute('data-read-collapsed', '')
+  await behaviour('A4').getByTestId('read-mark').getByRole('checkbox').check()
+  await expect(behaviour('A4')).toHaveAttribute('data-read', 'read')
+  await expect(behaviour('A4')).toHaveAttribute('data-read-collapsed', '')
+  await expect(behaviour('A4').getByTestId('evidence-chip')).toBeVisible()
+  await expect(behaviour('A4').getByTestId('evidence-item')).toHaveCount(0)
+  await expect(behaviour('A4').getByTestId('read-mark')).toHaveText('Read')
+  await expect(progress('behaviour')).toHaveText(`3 of ${before.total} read`)
+  await expect(unreadOn('behaviour')).toHaveText(String(before.total - 3))
+  await checksRow().getByTestId('read-mark').getByRole('checkbox').check()
+  await expect(checksRow()).toHaveAttribute('data-read-collapsed', '')
+  await expect(progress('behaviour')).toHaveText(`4 of ${before.total} read`)
   // A click on a folded row opens it again, still read.
-  await proofRow('A1').click({ position: { x: 40, y: 12 } })
-  await expect(proofRow('A1')).not.toHaveAttribute('data-read-collapsed', '')
-  await expect(proofRow('A1')).toHaveAttribute('data-read', 'read')
+  await behaviour('A1').click({ position: { x: 40, y: 12 } })
+  await expect(behaviour('A1')).not.toHaveAttribute('data-read-collapsed', '')
+  await expect(behaviour('A1')).toHaveAttribute('data-read', 'read')
   // Next unread goes past what is read.
-  await page.locator('[data-testid=read-bar][data-tab=evidence] [data-testid=next-unread]').click()
-  const at = page.locator('[data-read-key^="e:"][data-focused=true]')
+  await page.locator('[data-testid=read-bar][data-tab=behaviour] [data-testid=next-unread]').click()
+  const at = page.locator('[data-testid=behaviour] [data-read-key][data-focused=true]')
   await expect(at).toHaveAttribute('data-read', 'unread')
   await page.waitForTimeout(1700)
   await page.evaluate(() => (document.querySelector('.content')!.scrollTop = 0))
-  await shoot('read-marks-evidence')
+  await shoot('read-marks-proof')
 })
 
 test('The Next panel goes to the next unread, and Open the pull request asks once while some are unread', async () => {
@@ -216,6 +234,8 @@ test('The Next panel goes to the next unread, and Open the pull request asks onc
   await page.getByTestId('primary').click()
   const ask = page.getByTestId('confirm-unread')
   await expect(ask).toContainText(/\d+ items not read yet/)
+  // Two tabs hold what is left: Behaviour (with the proof the Evidence tab had) and Decisions.
+  await expect(ask).toContainText('Next unread on Behaviour and Decisions')
   await expect(ask.getByTestId('confirm-unread-ok')).toHaveText('Open it anyway')
   await shoot('read-marks-gate')
   await ask.getByRole('button', { name: 'Cancel' }).click()
@@ -229,6 +249,7 @@ test('The marks outlast the app starting again, and a mark clears when what was 
   await launch()
   await openCard('build', 'Export members as CSV')
   await page.getByTestId('tab-behaviour').click()
+  await openProven()
   await expect(behaviour('A1')).toHaveAttribute('data-read', 'read')
   await expect(behaviour('A2')).toHaveAttribute('data-read', 'read')
 
@@ -259,22 +280,25 @@ test('The marks outlast the app starting again, and a mark clears when what was 
   // Its reason was rewritten: the meaning check (the demo's stand-in for it) says what changed in one phrase.
   await expect(decision('discuss:D1').getByTestId('read-changes')).toContainText('A new reason: “Two at once would double the load on the database”')
   await expect(decision('discuss:D1').getByTestId('read-changes')).not.toContainText('Why was')
-  // On Evidence, only the rows whose proof's results changed are unread again; the code checks did not change.
-  await page.getByTestId('tab-evidence').click()
-  await expect(proofRow('A2')).toHaveAttribute('data-read', 'changed')
-  await expect(proofRow('A2').getByTestId('read-changes')).toContainText(/ passed then, failed now/)
-  await expect(proofRow('A1')).toHaveAttribute('data-read', 'read')
-  await expect(proofRow('checks')).toHaveAttribute('data-read', 'read')
+  // Back on Behaviour, only the rows whose proof's results changed are unread again; the code checks did not change.
+  await page.getByTestId('tab-behaviour').click()
+  await openProven()
+  await expect(behaviour('A2')).toHaveAttribute('data-read', 'changed')
+  await expect(behaviour('A2').getByTestId('read-changes')).toContainText(/ passed then, failed now/)
+  await expect(behaviour('A1')).toHaveAttribute('data-read', 'read')
+  await expect(checksRow()).toHaveAttribute('data-read', 'read')
 })
 
-test('A review’s next round: only the Evidence rows whose results changed are unread again, and the code checks say which check changed', async () => {
+test('A review’s next round: only the rows whose results changed are unread again, and the code checks say which check changed', async () => {
   await openCard('review', 'Fix average')
-  await page.getByTestId('tab-evidence').click()
+  // Its proof is on Behaviour (the Evidence tab joined it, 2026-12-18), in each row and the code checks' line.
+  await page.getByTestId('tab-read').click()
+  await openProven()
   // Read in the last round when both passed: the type check fails now, so the line is unread again and says so.
   const checks = page.getByTestId('code-checks')
   await expect(checks).toHaveAttribute('data-state', 'failed')
   await expect(checks.getByTestId('code-checks-line')).toHaveText(' · types fail · lint passes')
-  await expect(proofRow('checks')).toHaveAttribute('data-read', 'changed')
+  await expect(checksRow()).toHaveAttribute('data-read', 'changed')
   await expect(checks.getByTestId('code-checks-changed')).toHaveText('Changed since your last round: types now fail (they passed then).')
   // A failure is open at first, each check with what it printed.
   await expect(checks.getByTestId('code-checks-toggle')).toHaveAttribute('aria-expanded', 'true')
@@ -282,15 +306,15 @@ test('A review’s next round: only the Evidence rows whose results changed are 
   // The same one list as on a change: no section about the whole change or across it, one fold closed at the end.
   for (const gone of ['About the whole change', 'Across the change']) await expect(page.getByText(gone)).toHaveCount(0)
   await expect(page.getByTestId('evidence-captured').getByTestId('captured-toggle')).toHaveAttribute('aria-expanded', 'false')
-  await shoot('read-marks-evidence-review')
+  await shoot('read-marks-proof-review')
   // Read now, then the author pushes and the tests run again: only the row whose result changed is unread again.
-  await proofRow('checks').getByTestId('read-mark').getByRole('checkbox').check()
+  await checksRow().getByTestId('read-mark').getByRole('checkbox').check()
   await expect(checks.getByTestId('code-checks-changed')).toHaveCount(0)
   for (const id of ['T1', 'T2']) {
-    await proofRow(id).getByTestId('read-mark').getByRole('checkbox').check()
-    await expect(proofRow(id)).toHaveAttribute('data-read', 'read')
+    await behaviour(id).getByTestId('read-mark').getByRole('checkbox').check()
+    await expect(behaviour(id)).toHaveAttribute('data-read', 'read')
   }
-  await expect(unreadOn('evidence')).toHaveCount(0)
+  await expect(unreadOn('read')).toHaveCount(0)
   await app.evaluate(() => {
     const f = (globalThis as unknown as { __flowFixtures: { reviewSnapshots: { test?: { scenarios?: { id: string; result?: string; actual?: string }[] } }[] } }).__flowFixtures
     for (const s of f.reviewSnapshots) for (const sc of s.test?.scenarios ?? []) {
@@ -299,10 +323,10 @@ test('A review’s next round: only the Evidence rows whose results changed are 
       if (sc.id === 'T2') sc.result = 'fail'
     }
   })
-  await expect(proofRow('T2')).toHaveAttribute('data-read', 'changed', { timeout: 10_000 })
-  await expect(proofRow('T1')).toHaveAttribute('data-read', 'read')
-  await expect(proofRow('checks')).toHaveAttribute('data-read', 'read')
-  await expect(unreadOn('evidence')).toHaveText('1')
+  await expect(behaviour('T2')).toHaveAttribute('data-read', 'changed', { timeout: 10_000 })
+  await expect(behaviour('T1')).toHaveAttribute('data-read', 'read')
+  await expect(checksRow()).toHaveAttribute('data-read', 'read')
+  await expect(unreadOn('read')).toHaveText('1')
 })
 
 test('A review reads the same way, and says how far the reading is, quietly', async () => {

@@ -1,5 +1,5 @@
 // Whether a card's tab shows what it holds, or waits for the run still writing it (design.md "Progress, not
-// machinery"). A review writes Behaviour, Evidence and How it's built from its walkthrough and test pass, which it
+// machinery"). A review writes Behaviour and How it's built from its walkthrough and test pass, which it
 // keeps only at its end, and its findings arrive as raw candidates from a dozen reviews (several naming the same
 // problem) until confirm-findings checks them against the code and folds the repeats. Half of that is not worth
 // reading, so the tab says what Flow is doing instead. Once a round has finished, the next one keeps it in view with
@@ -9,8 +9,8 @@ import { active, toWorking, type Working } from './progress'
 import { runs } from './running'
 import type { Finding, TaskStatus } from './types'
 
-/** The parts that can wait: a review's four record tabs, and a build's findings (inside its Decisions). */
-export type GateTab = 'behaviour' | 'decisions' | 'evidence' | 'built' | 'findings'
+/** The parts that can wait: a review's record tabs, and a build's findings (inside its Decisions). */
+export type GateTab = 'behaviour' | 'decisions' | 'built' | 'findings'
 
 export type Gate =
   | { state: 'open' }

@@ -1,5 +1,5 @@
 // Progress, not half-made lists (design.md "Progress, not machinery"): while a review runs, Behaviour, Decisions and
-// Evidence wait for it with one calm state that says what Flow is doing (the Next panel's step and time left), and fill
+// How it's built wait for it with one calm state that says what Flow is doing (the Next panel's step and time left), and fill
 // in once it is done; the Chat stays usable. A later round keeps the last round's content under one slim
 // line. Demo data: FLOW_APP_DEMO_PROGRESS=review holds the reviewing card's `flow review` at the walkthrough step.
 // Shots in light and dark.
@@ -92,9 +92,13 @@ test('while the review runs, its record tabs say what Flow is doing, and the Cha
   await expect(page.getByText('Not decided')).toHaveCount(0)
   await shot('2-decisions-waiting')
 
-  await tab('evidence').click()
-  await expect(gate()).toHaveAttribute('data-tab', 'evidence')
-  await shot('3-evidence-waiting')
+  // How it's built, where the record has it (Evidence's proof is on Behaviour now, 2026-12-18): it waits the same way.
+  // A first round has none until the review writes it, so the tab is not there yet.
+  if (await tab('built').count()) {
+    await tab('built').click()
+    await expect(gate()).toHaveAttribute('data-tab', 'built')
+    await shot('3-built-waiting')
+  }
 
   // What is not the run's: the chat.
   await tab('conversation').click()
@@ -111,9 +115,11 @@ test('once the review is done, the tabs fill in', async () => {
   await expect(gate()).toHaveCount(0)
   await expect(page.getByTestId('findings-list')).toBeVisible()
   await shot('4-decisions-done')
-  await tab('evidence').click()
-  await expect(gate()).toHaveCount(0)
-  await expect(page.getByTestId('run-gate-updating')).toHaveCount(0)
+  if (await tab('built').count()) {
+    await tab('built').click()
+    await expect(gate()).toHaveCount(0)
+    await expect(page.getByTestId('run-gate-updating')).toHaveCount(0)
+  }
 })
 
 test('a later round keeps the last one in view, under one slim line, until it is done', async () => {
@@ -125,8 +131,8 @@ test('a later round keeps the last one in view, under one slim line, until it is
   await expect(gate()).toHaveCount(0)
   await expect(page.getByTestId('read').getByTestId('behaviour')).toBeVisible({ timeout: 15_000 })
   await shot('5-round-updating')
-  if (await tab('evidence').count()) {
-    await tab('evidence').click()
+  if (await tab('built').count()) {
+    await tab('built').click()
     await expect(updating).toBeVisible()
     await expect(gate()).toHaveCount(0)
   }

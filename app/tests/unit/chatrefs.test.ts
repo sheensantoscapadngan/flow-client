@@ -31,7 +31,7 @@ describe('ids in a reply show as names', () => {
   it('names a behaviour, a question, a scenario, a plan review finding and a finding, keeping the id in the link', () => {
     expect(render('A4 holds for refunds.')).toBe('[Every order sends a receipt](#flow/behaviour/A4 "Every order sends the customer a receipt by email.") holds for refunds.')
     expect(render('We decided this (Q2).')).toBe('We decided this ([How long should a download link last](#flow/decisions/Q2 "How long should a download link last?")).')
-    expect(render('T1 failed')).toBe('[A refund sends a receipt](#flow/evidence/T1 "A refund sends a receipt") failed')
+    expect(render('T1 failed')).toBe('[A refund sends a receipt](#flow/tests/T1 "A refund sends a receipt") failed')
     expect(render('That is the case from PLAN-3.')).toContain('[The plan never says what an empty cart…](#flow/decisions/PLAN-3 "The plan never says what an empty cart shows")')
     // A finding's key with its version: the name stands for both.
     expect(render('See SEC-2@abc1234 first.')).toBe('See [Any member can download another shop’s orders](#flow/decisions/SEC-2 "Any member can download another shop’s orders") first.')
@@ -40,7 +40,7 @@ describe('ids in a reply show as names', () => {
   it('names the record’s decisions and evidence by their own ids and their full ones', () => {
     expect(render('Q5 and plan:Q5')).toBe('[Should a refund send a receipt too](#flow/decisions/Q5 "Should a refund send a receipt too?") and '
       + '[Should a refund send a receipt too](#flow/decisions/plan%3AQ5 "Should a refund send a receipt too?")')
-    expect(render('T6 passed')).toMatch(/^\[An order over 100 items sends one receipt\]\(#flow\/evidence\/T6 /)
+    expect(render('T6 passed')).toMatch(/^\[An order over 100 items sends one receipt\]\(#flow\/tests\/T6 /)
   })
 
   it('leaves unknown ids, code spans and code blocks as they are', () => {

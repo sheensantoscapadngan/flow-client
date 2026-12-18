@@ -130,7 +130,7 @@ const mainErrors = () =>
     return { logged: (g.__flowLoggedErrors?.() ?? []).filter((e) => e.kind !== 'renderer').map((e) => `${e.kind}: ${e.message}`), dialogs: g.__dialogs }
   })
 
-const TABS = ['tab-behaviour', 'tab-decisions', 'tab-evidence', 'tab-built', 'tab-conversation']
+const TABS = ['tab-behaviour', 'tab-decisions', 'tab-built', 'tab-conversation']
 
 test('switching cards and tabs quickly while the machine’s answers are in flight leaves the main process up', async () => {
   await page.getByTestId('nav-build').click()

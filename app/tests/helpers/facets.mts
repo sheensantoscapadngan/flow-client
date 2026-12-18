@@ -1,5 +1,6 @@
 // Every facet a card's record holds is on the Behaviour view within two clicks of its first screen (design.md section
-// 18): "+N more" when its behaviour is folded away, then the behaviour itself, which lists its facets in place.
+// 18): the fold its behaviour is in ("+N more" among the rows that need the person, or the proven rows' fold) when it
+// is folded away, then the behaviour itself, which lists its facets in place.
 import { expect, type Locator } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
@@ -24,15 +25,17 @@ export async function facetsWithinTwoClicks(view: Locator, recordFile: string): 
   const list = view.getByTestId('what-it-does')
   await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
   const item = (id: string) => list.getByTestId('behaviour-item').filter({ has: list.page().locator(`[data-testid="criterion"][data-behaviour-id="${id}"]`) })
-  // Click one, at most: the behaviours folded under "+N more".
+  // Click one, at most: the fold the behaviour is in, "+N more" or the proven rows'. Each opens with one click, and a
+  // behaviour is in one of them only.
   const folded = []
   for (const id of owners.keys()) if (!(await item(id).count())) folded.push(id)
-  if (folded.length) await list.getByTestId('show-more').click()
+  if (folded.length && (await list.getByTestId('show-more').count())) await list.getByTestId('show-more').click()
+  if (folded.length && (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count())) await list.getByTestId('proven-fold').click()
   // Click two: the behaviour, with every one of its facets in it.
   let seen = 0
   for (const [id, facets] of owners) {
     const row = item(id)
-    await expect(row, `${id} is on the first screen${folded.includes(id) ? ' after "+N more"' : ''}`).toHaveCount(1)
+    await expect(row, `${id} is on the first screen${folded.includes(id) ? ' after opening its fold' : ''}`).toHaveCount(1)
     const open = row.getByTestId('behaviour-open')
     const was = (await open.getAttribute('aria-expanded')) === 'true'
     if (!was) await open.click()

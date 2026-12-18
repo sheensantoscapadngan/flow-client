@@ -737,7 +737,9 @@ export function deriveRecord(s: TaskStatus): CardRecord {
       seen.add(t.id)
       // The repository's own checks (lint, format, type check) are no behaviour: Evidence's code checks line holds them.
       if ((t as { via?: string }).via === 'suite' && !(t as { proves?: string[] }).proves?.length) continue
-      add({ kind: 'scenario', id: t.id, question: toQuestion((t as { question?: unknown }).question), statement: t.name || t.id, status: statusFrom([t.id]), scenarios: [t.id] })
+      // What it expected is the claim, in words; its name is often a slug ("empty").
+      const expected = str((t as { expected?: unknown }).expected)
+      add({ kind: 'scenario', id: t.id, question: toQuestion((t as { question?: unknown }).question), statement: expected || t.name || t.id, status: statusFrom([t.id]), scenarios: [t.id] })
     }
   }
   // A review's findings: behaviours the change threatens.
@@ -1038,7 +1040,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 export interface SummaryPart {
   text: string
-  view: 'decisions' | 'evidence'
+  view: 'decisions' | 'behaviour'
   tone: 'needs' | null
   testid: string
   /** The entity it opens the view at: the first decision not followed. */
@@ -1052,7 +1054,7 @@ export function summaryParts(sum: RecordSummary): SummaryPart[] {
   if (sum.open) parts.push({ text: `${sum.open} open`, view: 'decisions', tone: 'needs', testid: 'summary-open' })
   if (sum.conflicts) parts.push({ text: plural(sum.conflicts, 'conflict'), view: 'decisions', tone: 'needs', testid: 'summary-conflicts' })
   if (sum.followed?.not_followed) parts.push({ text: `${sum.followed.not_followed} not followed`, view: 'decisions', tone: 'needs', testid: 'summary-not-followed', focus: sum.followed.first })
-  if (sum.behaviours) parts.push({ text: `${sum.proven} of ${plural(sum.behaviours, 'behaviour')} proven`, view: 'evidence', tone: null, testid: 'summary-proven' })
+  if (sum.behaviours) parts.push({ text: `${sum.proven} of ${plural(sum.behaviours, 'behaviour')} proven`, view: 'behaviour', tone: null, testid: 'summary-proven' })
   return parts
 }
 

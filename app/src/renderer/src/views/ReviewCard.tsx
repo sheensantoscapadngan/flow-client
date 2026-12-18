@@ -37,13 +37,13 @@ import { displayText, displayTitle, noTicks } from '../../../shared/display'
 import '../components/record/Slots'
 import { Decisions } from '../components/record/Decisions'
 import { HowBuilt, useHowBuilt } from '../components/behaviour/HowBuilt'
-import { Evidence } from '../components/record/Evidence'
 import { RecordDecision } from '../components/record/RecordDecision'
 import { MachineLabel } from '../components/Machines'
 import { openStackSetup, useStackSetupUnderway } from '../components/StackSetup'
 import { ChevronRight } from 'lucide-react'
 import { InlineAsk } from '../components/InlineAsk'
 import { RunGate } from '../components/RunGate'
+import { runGate } from '../../../shared/rungate'
 import { ReviewAuthorWords } from '../components/behaviour/Behaviour'
 import { Chat, type Pending } from '../components/Chat'
 import { ChatStrip, useCardChats } from '../components/CardChats'
@@ -62,7 +62,8 @@ import { failedReviews } from '../../../shared/failed'
 
 // The pull request itself first, always: on a PR review it is always there and always the first thing
 // (2026-12-14); then the one Chat, as on a change; Behaviour (design.md
-// section 17); Findings (section 32), what Flow and you found, each your comment or dropped; Evidence; How it's built;
+// section 17), each of the author's behaviours with its proof (there is no Evidence tab, 2026-12-18); Findings
+// (section 32), what Flow and you found, each your comment or dropped; How it's built;
 // then Comments, everything between you and the PR's author (section 31). There is no Activity tab (2026-12-18): what
 // needs the person is the Next panel's.
 const TABS: { id: ReviewTab; label: string }[] = [
@@ -70,7 +71,6 @@ const TABS: { id: ReviewTab; label: string }[] = [
   { id: 'conversation', label: 'Chat' },
   { id: 'read', label: 'Behaviour' },
   { id: 'decisions', label: 'Findings' },
-  { id: 'evidence', label: 'Evidence' },
   { id: 'built', label: 'How it’s built' },
   // What goes to GitHub, then your threads with the author, round by round (design.md section 31); what is new to
   // decide is on Findings.
@@ -81,8 +81,9 @@ const TABS: { id: ReviewTab; label: string }[] = [
  * own decision, and the answer to a walkthrough risk or point worth raising (shared/findings.ts). */
 const onFindings = (d: RecDecision) => d.source === 'triage' || /^(Risk|Raise): /.test(d.title)
 
-/** Tabs that moved, as a stored tab or a link may still name them: `triage` is the Findings tab now, and Conversation
- * (`followup`) is part of Comments (2026-12-18). As TAB_NOW on a change (views/Card.tsx). */
+/** Tabs that moved, as a stored tab or a link may still name them: `triage` is the Findings tab now, Conversation
+ * (`followup`) is part of Comments, and Evidence is each behaviour's row on Behaviour (2026-12-18). As TAB_NOW on a
+ * change (views/Card.tsx). */
 const tabOf = reviewTabNow
 
 /** The tab a review was last on, per card: the Pull request the first time (2026-12-14). */
@@ -105,11 +106,9 @@ function storeTab(name: string, t: ReviewTab) {
 
 /** The tabs with something in them; Comments once there is something to post or your review is up. The pull request
  * always. */
-function visibleTabs(v: ReviewView, record: { decisions: number; evidence: number; built: boolean; findings: number; notRun?: boolean }): Set<ReviewTab> {
+function visibleTabs(v: ReviewView, record: { decisions: number; built: boolean; findings: number }): Set<ReviewTab> {
   const tabs = new Set<ReviewTab>(['pr', 'read', 'conversation'])
   if (triageCounts(v).total || v.followup.findings?.length || v.stage === 'triage' || record.decisions || record.findings || ['ready_to_read', 'comments'].includes(v.stage)) tabs.add('decisions')
-  // Evidence holds Run their code while Flow has not run the PR's code.
-  if (record.evidence || record.notRun) tabs.add('evidence')
   if (record.built) tabs.add('built')
   // Comments holds what is still to post and, once your review is up, each thread with the author and where it stands.
   if (v.drafts.length || v.toDraft.length || v.posted.length || v.followup.points.length || ['comments', 'round'].includes(v.stage)) tabs.add('comments')
@@ -166,7 +165,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   // The browser pane (Try it, ⌘T): this PR's app, beside the review.
   const pane = usePaneLayout(name)
   const app = useAppState(name)
-  // Do the step: the tests waiting on the person, at the top of Evidence, as on a change (components/YourStep.tsx).
+  // Do the step: the tests waiting on the person, each in its behaviour's row, as on a change (components/YourStep.tsx).
   const step = useYourStep(name, s, pane)
   // Test again (shared/retest.ts) in the PR's slot, as on a change: asked while the card is busy, it waits its turn.
   const retest = useRetest(name, s, { enabled: Boolean(s && !cardEnded(s)), onError: (why) => toast(proveError(why)), onChange: refresh })
@@ -243,7 +242,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const pr = prRef(v.pr)
   const repos = toCardRepos(s.repos)
   const multi = spansRepos(repos)
-  const visible = visibleTabs(v, { decisions: record?.decisions.length ?? 0, evidence: (record?.evidence.length ?? 0) + (record?.behaviours.length ?? 0), built: howBuilt, findings: findings?.tally.total ?? 0, notRun: Boolean(notRun) })
+  const visible = visibleTabs(v, { decisions: record?.decisions.length ?? 0, built: howBuilt, findings: findings?.tally.total ?? 0 })
   const current = tab && visible.has(tab) ? tab : 'read'
   // A tab the card has, and how to go there (Comments, from a finding's row).
   const inTab = (t: ReviewTab, label: string) => (visible.has(t) ? { label, open: () => setTab(t) } : undefined)
@@ -285,20 +284,21 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     if (a.kind === 'merge') return setEnding('merge')
     if (a.kind === 'clean') return setEnding('done')
     if (a.kind === 'action' && a.action === 'test') return void act('test')
-    if (a.kind === 'step') return (setTab('evidence'), step.show())
+    if (a.kind === 'step') return (setTab('read'), step.show())
     if (a.kind === 'read') return nextUnread()
     go(a)
   }
   const onNote = (n: NextNote) => {
     if (n.act?.kind === 'read') return nextUnread()
-    // A case you added that fails: the finding it shows, opened and marked; Evidence when no finding has it.
+    // A case you added that fails: the finding it shows, opened and marked; its test on Behaviour when no finding has it.
     if (n.focus?.startsWith('scenario:')) {
       const id = n.focus.slice('scenario:'.length)
       const row = [...(findings?.rows ?? []), ...(findings?.tidy ?? [])].find((r) => r.scenarios.some((x) => x.id === id))
       if (row) return (focusEntity(name, row.key), setTab('decisions'))
-      return setTab('evidence')
+      return (focusEntity(name, `test:${id}`), setTab('read'))
     }
-    if (n.tab) setTab(n.tab as ReviewTab)
+    // Behaviour is the review's `read` tab.
+    if (n.tab) setTab(n.tab === 'behaviour' ? 'read' : n.tab as ReviewTab)
   }
   // The first thing not read yet, on its tab: Behaviour's, then Findings'.
   const nextUnread = () => {
@@ -412,8 +412,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           testid: `tab-${t.id}`,
           // Distinct problems still to decide, in any round (what came after your review is up counts too).
           count: t.id === 'decisions' && !ended && v.stage !== 'reviewing' ? findings?.tally.left ?? 0 : 0,
-          // What is not read yet, quietly (design.md section 28); Evidence's is its own, not part of what stands before posting.
-          unread: t.id === 'read' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length : t.id === 'evidence' ? reading?.evidence.unread.length
+          // What is not read yet, quietly (design.md section 28).
+          unread: t.id === 'read' ? reading?.behaviours.unread.length : t.id === 'decisions' ? reading?.decisions.unread.length
             : t.id === 'built' ? reading?.built.unread.length : 0
         }))}
         current={current}
@@ -444,8 +444,30 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       <InlineAsk task={name} kind="review" session="discuss" place={TABS.find((t) => t.id === current)?.label ?? 'Review'} passages={s.passages} threads={s.threads}>
       {/* What the review run is still writing waits for it (design.md "Progress, not machinery"): Do the step and the
           chat stay outside. */}
+      {/* Flow has not run their code: why, and Run their code, at the top of Behaviour. */}
+      {current === 'read' && notRun && (
+        <RunTheirCode why={notRun} busy={starting === 'run-code'} disabled={stale || acting || running} onRun={() => void act('run-code')} />
+      )}
+      {/* A step only the person can do never waits for the run: while the run still holds Behaviour, its steps show above
+          the wait; once Behaviour shows, each is in the row it proves. */}
+      {current === 'read' && !ended && step.steps.length > 0 && runGate(s, 'review', 'behaviour').state === 'waiting' && (
+        <YourStepPanel task={name} steps={step.steps} groups={step.groups} at={step.at} onMarked={refresh} className="mb-3"
+          onWalk={(st) => (setTab('conversation'), setPending({ message: stepMessage(st), nonce: Date.now(), send: false }))}
+          onRerun={retest ? (ids) => runTests(ids) : null} />
+      )}
       {current === 'read' && (
-        <RunGate s={s} kind="review" tab="behaviour" below={<ReviewAuthorWords s={s} />}><OverviewPanel s={s} v={v} /></RunGate>
+        <RunGate s={s} kind="review" tab="behaviour" below={<ReviewAuthorWords s={s} />}>
+          <OverviewPanel s={s} v={v} proof={record ? {
+            record, change: { s, kind: 'review' }, session: 'discuss', threads: s.threads, onRecorded: refresh, untested: untestedNoStack(s),
+            onProve: null, retest,
+            // The PR's slot runs its tests the same way; nothing goes to GitHub.
+            tests: { test: s.test, working: s.working, kind: 'review', onRun: retest && !notRun ? runTests : null, onRefresh: refresh },
+            onPane: () => pane.layout === 'closed' && pane.cycle(),
+            steps: ended ? null : { steps: step.steps, groups: step.groups, at: step.at, onMarked: refresh,
+              onWalk: (st) => (setTab('conversation'), setPending({ message: stepMessage(st), nonce: Date.now(), send: false })),
+              onRerun: retest ? (ids) => runTests(ids) : null }
+          } : null} />
+        </RunGate>
       )}
       {current === 'pr' && (details ? (multi ? <RepoPrStrip repos={repos} own={details} />
         : <PrPanel d={details} onChanges={ended ? undefined : () => setChanges('all')} below={<RoundsLine v={v} onOpen={() => setTab('comments')} />} />)
@@ -456,26 +478,9 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
             points they restate, show there and nowhere else: decided items show once. */}
         <Decisions task={name} record={record} threads={s.threads} onChoose={choose} hideOpen={onFindings} hideCurrent={onFindings} change={{ s, kind: 'review' }}
           deciding={findings ? <Findings s={s} v={v} model={findings} record={record} toast={toast} onChanged={refresh} onComments={inTab('comments', '')?.open} /> : undefined}
-          onBehaviour={(id) => openView('evidence', id)}
+          onBehaviour={(id) => openView('behaviour', id)}
           footer={<RecordDecision task={name} session="discuss" onRecorded={refresh} />}
           session="discuss" onRecorded={refresh} />
-        </RunGate>
-      )}
-      {current === 'evidence' && notRun && (
-        <RunTheirCode why={notRun} busy={starting === 'run-code'} disabled={stale || acting || running} onRun={() => void act('run-code')} />
-      )}
-      {current === 'evidence' && !ended && (
-        <YourStepPanel task={name} steps={step.steps} groups={step.groups} at={step.at} onMarked={refresh} className="mb-4"
-          onWalk={(st) => (setTab('conversation'), setPending({ message: stepMessage(st), nonce: Date.now(), send: false }))}
-          onRerun={retest ? (ids) => runTests(ids) : null} />
-      )}
-      {current === 'evidence' && record && (
-        <RunGate s={s} kind="review" tab="evidence">
-        <Evidence task={name} record={record} threads={s.threads} session="discuss" onRecorded={refresh} onProve={null} change={{ s, kind: 'review' }} retest={retest}
-          untested={untestedNoStack(s)}
-          // The PR's slot runs its tests the same way; nothing goes to GitHub.
-          tests={{ test: s.test, working: s.working, kind: 'review', onRun: retest && !notRun ? runTests : null, onRefresh: refresh }}
-          onPane={() => pane.layout === 'closed' && pane.cycle()} />
         </RunGate>
       )}
       {current === 'built' && <RunGate s={s} kind="review" tab="built"><HowBuilt task={name} kind="review" s={s} session="discuss" record={record} /></RunGate>}

@@ -214,8 +214,17 @@ test.describe('the whole app on demo data', () => {
       await page.waitForTimeout(400)
     })
     await maybe('media viewer', async () => {
-      await page.getByTestId('tab-evidence').click()
-      await page.getByTestId('evidence-video').first().click()
+      // A recording in a behaviour's proof on Behaviour (the Evidence tab joined it, 2026-12-18): its row and its
+      // proof line opened.
+      await page.getByTestId('tab-behaviour').click()
+      const view = page.getByTestId('behaviour')
+      const video = view.locator('[data-testid=evidence-video]:visible').first()
+      for (let i = 0; i < 40 && !(await video.count()); i++) {
+        const closed = view.locator('[data-testid="proven-fold"][aria-expanded="false"], [data-testid="show-more"], [data-testid="behaviour-open"][aria-expanded="false"], [data-testid="evidence-item-toggle"][aria-expanded="false"]')
+        if (!(await closed.count())) break
+        await closed.first().click()
+      }
+      await video.click()
       await expect(page.getByTestId('media-viewer')).toBeVisible()
       await page.waitForTimeout(600)
       await shot('c2-media-viewer')

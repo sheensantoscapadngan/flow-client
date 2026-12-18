@@ -1,7 +1,7 @@
 // No engine IDs in what people read: walks the main screens on the demo data and fails
 // on finding keys (BUG-1, CDX-1@…), question and scenario IDs (Q1:, T1), `plan:` prefixes and commit hashes in
 // visible text. Code (code, pre, kbd) is left out: a file:line or a snippet may carry anything. The surfaces other
-// tracks own (Behaviour, and Decisions, Evidence and Record) are checked at the end.
+// tracks own (Behaviour with its rows' proof, Decisions and Record) are checked at the end.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -100,6 +100,19 @@ test('every review card: its head and Comments', async () => {
   }
 })
 
+/** Behaviour with every row open, as the Evidence tab showed each behaviour with its proof (it joined Behaviour,
+ * 2026-12-18): the proven rows, "+N more", and each row. */
+async function proofOpen() {
+  const view = page.locator('[data-testid=behaviour]').first()
+  await page.waitForTimeout(300)
+  if (!(await view.count())) return
+  for (let i = 0; i < 60; i++) {
+    const closed = view.locator('[data-testid="proven-fold"][aria-expanded="false"], [data-testid="show-more"], [data-testid="behaviour-open"][aria-expanded="false"]')
+    if (!(await closed.count())) break
+    await closed.first().click()
+  }
+}
+
 // The surfaces other tracks own. Each owner turns its line on when it passes.
 test.describe('owned elsewhere', () => {
   test('Behaviour (both kinds of card), and the review Overview', async () => {
@@ -112,14 +125,22 @@ test.describe('owned elsewhere', () => {
       if (await tab('read')) await clean(`${title}: Overview`)
     }
   })
-  test('Decisions and Evidence', async () => {
+  test('Decisions, and the proof on Behaviour (it was the Evidence tab’s)', async () => {
     for (const title of BUILD) {
       await openCard('build', title)
-      for (const id of ['decisions', 'evidence']) if (await tab(id)) await clean(`${title}: ${id}`)
+      if (await tab('decisions')) await clean(`${title}: decisions`)
+      if (await tab('behaviour')) {
+        await proofOpen()
+        await clean(`${title}: Behaviour's proof`)
+      }
     }
     for (const title of REVIEW) {
       await openCard('review', title)
-      for (const id of ['decisions', 'evidence']) if (await tab(id)) await clean(`${title}: ${id}`)
+      if (await tab('decisions')) await clean(`${title}: decisions`)
+      if (await tab('read')) {
+        await proofOpen()
+        await clean(`${title}: Behaviour's proof`)
+      }
     }
   })
 })

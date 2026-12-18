@@ -1,31 +1,35 @@
-// What a card has left to read (design.md section 28), for the page around its tabs: the Behaviour, Decisions (a
-// review's Findings) and, on a build, Evidence tabs' counts, the Next panel's "Read through N more", and the soft gate before the PR is opened or a review posted. The
-// same items, in the same order, as the tabs list them (shared/readmarks.ts). How it's built's count is its own, for
-// progress only (shared/builtread.ts): it is never part of what is left or the gate.
+// What a card has left to read (design.md section 28), for the page around its tabs: the Behaviour and Decisions (a
+// review's Findings) tabs' counts, the Next panel's "Read through N more", and the soft gate before the PR is opened or
+// a review posted. The same items, in the same order, as the tabs list them (shared/readmarks.ts): on Behaviour each
+// behaviour's row with its proof, the project's own checks' line and each piece of proof tied to no behaviour. How
+// it's built's count is its own, for progress only (shared/builtread.ts): it is never part of what is left or the gate.
 import { useMemo } from 'react'
-import { behaviourModel } from '../../../../shared/behaviour'
+import { behaviourModel, toWalkthrough } from '../../../../shared/behaviour'
 import { buildChoices } from '../../../../shared/built'
 import { builtPartsOf, builtReadItems, codeKeysOf } from '../../../../shared/builtread'
 import { behaviourRows } from '../../../../shared/fold'
-import { behaviourReadItems, evidenceReadItems, looseProof, readWith } from '../../../../shared/evidence'
+import { behaviourTabReads, gatesReview } from '../../../../shared/evidence'
 import { decisionReadItems, readProgress, type ReadItem, type ReadProgress } from '../../../../shared/readmarks'
 import type { CardRecord, RecDecision } from '../../../../shared/record'
 import type { TaskStatus } from '../../../../shared/types'
 import { useWalkthrough } from '../behaviour/Behaviour'
-import { useMeaningCheck, useReadMarks } from './ReadMark'
+import { useCarryMarks, useMeaningCheck, useReadMarks } from './ReadMark'
 
 export interface CardReading {
+  /** Everything read on the Behaviour tab: its progress and its tab's count. */
   behaviours: ReadProgress
   decisions: ReadProgress
-  evidence: ReadProgress
   /** How it's built's rows (what it touches, the choices made while building): progress only, never in `unread` or
    * `first`, so it never holds up opening the PR or posting a review. */
   built: ReadProgress
-  /** Everything unread, behaviours first. */
+  /** Everything unread that stands before the PR or the post, behaviours first. */
   unread: number
   /** Where Go to the next unread goes first. */
   first: ReadItem | null
 }
+
+/** A walkthrough with nothing in it: the rows of a card Flow wrote none for are its record's (Behaviour.tsx). */
+const NONE = behaviourModel(toWalkthrough({ sections: [] })!, null)
 
 /**
  * The card's reading, or null where it does not count: before there is anything to read (`active` false), while the
@@ -34,39 +38,36 @@ export interface CardReading {
 export function useCardReading(task: string, kind: 'build' | 'review', s: TaskStatus | undefined, record: CardRecord | null, active: boolean,
   hide?: (d: RecDecision) => boolean): CardReading | null {
   const { marks, seen, meaning } = useReadMarks(task, true)
-  const { w, plan } = useWalkthrough(task, kind, s ?? ({} as TaskStatus), Boolean(s) && active)
+  const { w, plan, read } = useWalkthrough(task, kind, s ?? ({} as TaskStatus), Boolean(s) && active)
+  const scenarios = s?.test?.scenarios
+  // The rows as the Behaviour tab lists them: the walkthrough's, or with none, the record's (Behaviour.tsx Rows).
   const behaviours = useMemo(() => {
-    if (!w || !record) return []
-    const { items, folded } = behaviourRows(plan, record, behaviourModel(w, null), w.tests)
-    return behaviourReadItems(items, folded, record)
-  }, [w, plan, record])
+    if (!record || (!w && (!read || !record.behaviours.length))) return []
+    const m = w ? behaviourModel(w, null) : NONE
+    const { items, folded } = behaviourRows(plan, record, m, m.w.tests)
+    return behaviourTabReads(items, folded, record, scenarios)
+  }, [w, read, plan, record, scenarios])
+  useCarryMarks(task, behaviours)
   const built = useMemo(() => {
     if (!w) return []
     const m = behaviourModel(w, null)
     return builtReadItems(builtPartsOf(m), buildChoices(m.flows?.decisions, record), record, m.flows, codeKeysOf(s))
   }, [w, record, s])
   const decisions = useMemo(() => (record ? decisionReadItems(record, hide) : []), [record, hide])
-  const scenarios = s?.test?.scenarios
-  // On a review the proof is read in each behaviour's row and the failed tests are findings, so Evidence's rows are
-  // not counted (their marks stay on the tab): what stands between you and posting is what it does and what you post
+  // On a review the project's own checks and the proof tied to no behaviour are read on Behaviour, but are not part of
+  // what stands before posting, as the Evidence tab's rows were not: a review's failed tests are its findings
   // (design.md sections 28 and 32).
-  const evidence = useMemo(() => (record ? evidenceReadItems(record, looseProof(record, scenarios).checks) : []), [record, scenarios])
-  const gated = kind !== 'review'
+  const gated = useMemo(() => (kind === 'review' ? behaviours.filter(gatesReview) : behaviours), [kind, behaviours])
   // Rows on any tab whose words changed since they were read: whether they still mean the same is asked here, once
   // for the card, so every tab's rows have their verdict wherever they show.
-  const all = useMemo(() => [...behaviours, ...decisions, ...evidence, ...built], [behaviours, decisions, evidence, built])
+  const all = useMemo(() => [...behaviours, ...decisions, ...built], [behaviours, decisions, built])
   useMeaningCheck(task, all, active)
   return useMemo(() => {
     if (!active || !marks) return null
     const b = readProgress(behaviours, marks, seen, meaning)
+    const g = readProgress(gated, marks, seen, meaning)
     const d = readProgress(decisions, marks, seen, meaning)
-    const e = readProgress(evidence, marks, seen, meaning)
-    // A behaviour's proof is read in its row (marking the row marks it), so what is left counts it once, with the row:
-    // only the Evidence rows no behaviour row shows (the code checks, a behaviour with no row) count on their own.
-    const shown = readWith(behaviours)
-    const own = gated ? e.unread.filter((i) => !shown.has(i.key)) : []
-    return { behaviours: b, decisions: d, evidence: e, built: readProgress(built, marks, seen, meaning), unread: b.unread.length + d.unread.length + own.length,
-      first: b.unread[0] ?? d.unread[0] ?? own[0] ?? null }
-  }, [active, marks, seen, meaning, behaviours, decisions, evidence, built, gated])
+    return { behaviours: b, decisions: d, built: readProgress(built, marks, seen, meaning), unread: g.unread.length + d.unread.length,
+      first: g.unread[0] ?? d.unread[0] ?? null }
+  }, [active, marks, seen, meaning, behaviours, gated, decisions, built])
 }
-

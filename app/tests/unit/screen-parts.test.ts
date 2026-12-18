@@ -2,7 +2,7 @@
 // they show no criterion, each stood alone and Evidence listed dozens of rows that only said "Also shown by".
 import { describe, expect, it } from 'vitest'
 import { behaviourCount, countsAsBehaviour, evidenceModel, toRecord } from '@shared/record'
-import { evidenceReadItems, partWords, screenParts } from '@shared/evidence'
+import { evidenceRowHash, partWords, screenParts } from '@shared/evidence'
 import { behaviourReadItem } from '@shared/readmarks'
 
 const b = (id: string, kind: string, statement: string, more: Record<string, unknown> = {}) =>
@@ -50,12 +50,13 @@ describe('a screen’s parts', () => {
     expect(s1(bad).state).toBe('fails')
     expect(s1(bad).items.map((e) => e.id)).toEqual(['test:H1'])
     expect(s1(bad).parts.find((p) => p.b.id === 'FC1')!.state).toBe('fails')
-    // Read with the screen: a part's result changing makes the screen's row changed, on Evidence and on Behaviour.
-    const mark = (r: typeof ok) => evidenceReadItems(r, []).find((x) => x.key === 'e:S1')!
-    expect(mark(ok).hash).not.toBe(mark(bad).hash)
-    expect(mark(bad).seen?.proof?.map((p) => p.title)).toContain('H2')
+    // Read with the screen: a part's result changing makes the screen's row changed (and the mark its Evidence row
+    // had no longer carries over).
+    const b = (r: typeof ok) => r.behaviours.find((x) => x.id === 'S1')!
+    expect(evidenceRowHash(ok, b(ok))).not.toBe(evidenceRowHash(bad, b(bad)))
     const row = { id: 'S1', text: 'Note list', question: 'looks' as const, status: 'proven' as const, scenarios: [], row: 'screen' as const }
     expect(behaviourReadItem(row, ok).hash).not.toBe(behaviourReadItem(row, bad).hash)
+    expect(behaviourReadItem(row, bad).seen?.proof?.map((p) => p.title)).toContain('H2')
   })
 
   it('says a word by where it is and the words themselves', () => {

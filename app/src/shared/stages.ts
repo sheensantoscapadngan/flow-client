@@ -397,7 +397,7 @@ function stopSays(code: string, s: TaskStatus, ctx: NextContext): { says: string
     }
     case 'verify_failed':
       // The checks ran and found problems: what failed is the one place to go (QA L8).
-      return { says: 'Final checks found problems.', act: { kind: 'tab', label: 'See what failed', tab: 'evidence' } }
+      return { says: 'Final checks found problems.', act: { kind: 'tab', label: 'See what failed', tab: 'behaviour' } }
     case 'no_stack':
       return ctx.settingUp
         ? { says: 'Setting up how it runs, in the pane.', act: { kind: 'setup', label: 'Show the setup' } }
@@ -462,16 +462,16 @@ function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNo
   const yours = unproven.filter((b) => !b.fails && b.yours)
   const gaps = unproven.filter((b) => !b.fails && !b.yours)
   if (fails.length)
-    notes.push({ text: fails.length === 1 ? `1 behaviour fails (${fails[0].title})` : `${fails.length} behaviours fail`, tab: 'evidence', focus: fails[0].id, needs: true })
-  // A test Flow couldn't run is the person's to try: one short line, opening Evidence at the first such row (its line
-  // there opens Your step). Never the tests' names or Flow's reasons: those are the row's and the step's. Unless the
+    notes.push({ text: fails.length === 1 ? `1 behaviour fails (${fails[0].title})` : `${fails.length} behaviours fail`, tab: 'behaviour', focus: fails[0].id, needs: true })
+  // A test Flow couldn't run is the person's to try: one short line, opening Behaviour at the first such row (Your
+  // step is open inside it). Never the tests' names or Flow's reasons: those are the row's and the step's. Unless the
   // card's step stop already says it (the sentence and See what it needs).
   if (yours.length && !skip.has('test_needs_you'))
-    notes.push({ text: yours.length === 1 ? '1 behaviour needs you to try it' : `${yours.length} behaviours need you to try them`, tab: 'evidence', focus: yours[0].id, needs: true })
+    notes.push({ text: yours.length === 1 ? '1 behaviour needs you to try it' : `${yours.length} behaviours need you to try them`, tab: 'behaviour', focus: yours[0].id, needs: true })
   // Flow tests them by itself: no note, since nothing is asked of the person and when it does is not theirs to follow
   // (design.md section 30); while it tests, the sentence says so. Otherwise one short line, never why.
   if (gaps.length && !autoPending(ctx.autoProve ?? null) && (stage === 'discussion' || stage === 'in_review'))
-    notes.push({ text: gaps.length === 1 ? "1 behaviour isn't proven yet" : `${gaps.length} behaviours aren't proven yet`, tab: 'evidence', focus: gaps[0].id })
+    notes.push({ text: gaps.length === 1 ? "1 behaviour isn't proven yet" : `${gaps.length} behaviours aren't proven yet`, tab: 'behaviour', focus: gaps[0].id })
   if (ctx.notFollowed?.length && !skip.has('not_followed'))
     notes.push({ text: ctx.notFollowed.length === 1 ? `A decision isn't followed (${ctx.notFollowed[0].title})` : `${ctx.notFollowed.length} decisions aren't followed`, tab: 'decisions', focus: ctx.notFollowed[0].id, needs: true })
   if (ctx.conflicts && !skip.has('decision_conflict'))
@@ -779,11 +779,12 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
   // to run the app is the page's own line in the panel, with Set up and Not needed.
   const stops = (s.needs_you ?? []).filter((n) => n.code !== 'no_stack')
   // What the running app does against what the change sets out to do is something to read, never what holds a review:
-  // a note to Behaviour, as is a case you added that fails, which opens the finding it shows (`scenario:<id>`).
+  // a note to Behaviour (the review's `read` tab), as is a case you added that fails, which opens the finding it shows
+  // (`scenario:<id>`).
   const notes = stops.filter((n) => n.blocks === false || n.code === 'decision_not_followed').flatMap((n): NextNote[] => {
     const x = reviewStopSays(n, s)
     const failed = n.code === 'added_test_failed' ? n.scenarios?.[0] : undefined
-    return x ? [{ text: stripEnd(x.says), tab: x.act?.kind === 'tab' ? x.act.tab as TabId : 'evidence', needs: true, ...(failed ? { focus: `scenario:${failed}` } : {}) }] : []
+    return x ? [{ text: stripEnd(x.says), tab: x.act?.kind === 'tab' ? x.act.tab as TabId : 'behaviour', needs: true, ...(failed ? { focus: `scenario:${failed}` } : {}) }] : []
   })
   const holding = stops.find((n) => n.blocks !== false && n.code !== 'decision_not_followed')
   if (holding) {
@@ -823,8 +824,8 @@ function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number], s: Task
     case 'app_not_started':
       return { says: n.cause ? `It didn't start for the tests (${stripEnd(n.cause)}), so only the code was reviewed.` : "It didn't start for the tests, so only the code was reviewed.", act: { kind: 'action', label: 'Try again', action: 'test' } }
     case 'untrusted_author':
-      // Someone else's PR whose author Flow does not trust: the reason, leading to Evidence, where Run their code is.
-      return { says: n.title, act: { kind: 'tab', label: 'See why', tab: 'evidence' } }
+      // Someone else's PR whose author Flow does not trust: the reason, leading to Behaviour, where Run their code is.
+      return { says: n.title, act: { kind: 'tab', label: 'See why', tab: 'read' } }
     case 'added_test_failed':
       return { says: many === 1 ? 'A case you added fails' : `${many} cases you added fail`, act: { kind: 'tab', label: 'See the finding', tab: 'decisions' } }
     case 'decision_not_followed':

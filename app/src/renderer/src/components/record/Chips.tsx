@@ -1,6 +1,6 @@
 // The chips on every behaviour row (design.md section 19): what proves it (proven, out of date, or not proven), and,
 // when it carries on one from an earlier change, a way to its history. On a row that shows its proof in place (What it
-// does), the status chip opens the row there; elsewhere it opens Evidence at that behaviour, with the way back. Decisions
+// does), the status chip opens the row there; elsewhere it opens Behaviour at that row, with the way back. Decisions
 // live on Decisions alone (QA fresh P4): a row carries no decision chip. They hook into the Behaviour view through its
 // slots, so the view never needs to know about the record.
 import { Check, CircleDashed, CircleX, Clock, FlaskConical } from 'lucide-react'
@@ -55,7 +55,7 @@ export function RowChipsFor({ task, row, onEvidence }: { task: string; row: RowR
   if (!pub) return null
   const chips = rowChips(pub.record, row)
   if (!chips || (!chips.b && !chips.evidence.length)) return null
-  const go = (view: 'decisions' | 'evidence', id: string | null, at: HTMLElement) => jumpTo(task, view, id, at)
+  const go = (view: 'decisions' | 'behaviour', id: string | null, at: HTMLElement) => jumpTo(task, view, id, at)
   return (
     // The history, then the one status chip, last so the right edge lines up.
     <span className="inline-flex flex-none items-center gap-1" data-testid="row-chips" data-state={chips.state}>
@@ -66,7 +66,7 @@ export function RowChipsFor({ task, row, onEvidence }: { task: string; row: RowR
         </span>
       ) : null}
       {/* A test's row says its own result (Passed): not "Proven" beside it (QA 2026-12-13). */}
-      {!row.ownResult && (!row.under || chips.evidence.length > 0) && <EvidenceChip chips={chips} auto={pub.auto} onOpen={(at) => (onEvidence ? onEvidence() : go('evidence', chips.b?.id ?? null, at))} />}
+      {!row.ownResult && (!row.under || chips.evidence.length > 0) && <EvidenceChip chips={chips} auto={pub.auto} onOpen={(at) => (onEvidence ? onEvidence() : go('behaviour', chips.b?.id ?? null, at))} />}
     </span>
   )
 }

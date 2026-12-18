@@ -171,13 +171,23 @@ test('with an engine older than the dismiss route, Not needed is kept in this ap
 test('a build card with no way to run the app counts what has no proof as not tested by Flow', async () => {
   await noStack('Export members as CSV')
   await openCard('build', 'Export members as CSV')
-  await page.getByTestId('tab-evidence').click()
-  const state = page.getByTestId('evidence-state').filter({ hasText: 'Not tested by Flow' }).first()
+  await page.getByTestId('tab-behaviour').click()
+  // On Behaviour (where Evidence's rows are now), each row opened: its proof's state says it.
+  const list = page.getByTestId('what-it-does')
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
+  if (await list.getByTestId('show-more').count()) await list.getByTestId('show-more').click()
+  if (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count()) await list.getByTestId('proven-fold').click()
+  for (let i = 0; i < 40; i++) {
+    const closed = list.locator('[data-testid="behaviour-open"][aria-expanded="false"]')
+    if (!(await closed.count())) break
+    await closed.first().click()
+  }
+  const state = list.getByTestId('row-proof-head').getByTestId('evidence-state').filter({ hasText: 'Not tested by Flow' }).first()
   await expect(state).toBeVisible({ timeout: 10_000 })
-  await expect(page.getByTestId('evidence-view')).not.toContainText('Not proven')
+  // And no proof calls it "Not proven" (what Evidence's view held: each row's state and its proof).
+  for (const proof of await list.getByTestId('row-proof').all()) await expect(proof).not.toContainText('Not proven')
   await state.scrollIntoViewIfNeeded()
   await shot('build-not-tested')
-  await page.getByTestId('tab-behaviour').click()
   await restore()
 })
 

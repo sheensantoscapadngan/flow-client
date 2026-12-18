@@ -443,14 +443,15 @@ export function groupDecisions(decisions: Decision[] = []): DecisionGroup[] {
 
 /**
  * The IDs a card's chat links to their panels: its findings (by key, without the @version), the plan's open
- * decisions and review findings (Decisions), and its test scenarios (Evidence).
+ * decisions and review findings (Decisions), and its test scenarios (`tests`: Behaviour's "All N tests Flow ran", at
+ * that test).
  */
-export function cardRefs(s: TaskStatus): Record<string, TabId> {
-  const refs: Record<string, TabId> = {}
+export function cardRefs(s: TaskStatus): Record<string, TabId | 'tests'> {
+  const refs: Record<string, TabId | 'tests'> = {}
   for (const d of s.plan?.open_decisions ?? []) if (d.id) refs[d.id] = 'decisions'
   for (const f of s.plan?.review?.findings ?? []) if (f.id) refs[f.id] = 'decisions'
-  for (const t of s.plan?.scenarios ?? []) if (t.id) refs[t.id] = 'evidence'
-  for (const t of s.test?.scenarios ?? []) if (t.id) refs[t.id] = 'evidence'
+  for (const t of s.plan?.scenarios ?? []) if (t.id) refs[t.id] = 'tests'
+  for (const t of s.test?.scenarios ?? []) if (t.id) refs[t.id] = 'tests'
   for (const f of s.findings?.open ?? []) if (f.key) refs[f.key.split('@')[0]] = 'decisions'
   for (const d of s.decisions ?? []) if (/^[A-Z]+-\d+@/.test(d.subject)) refs[d.subject.split('@')[0]] ??= 'decisions'
   return refs

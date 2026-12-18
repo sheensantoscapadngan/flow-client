@@ -1,6 +1,6 @@
-// Your step (design.md section 19): a test Flow couldn't finish by itself, at the top of Evidence. See what it needs
-// (the Next panel, a row's "Needs you") opens it there, scrolled to and marked, and the browser pane beside the card
-// when the step is done in the app. Users shouldn't have to do anything, so each step leads with why Flow couldn't, in
+// Your step (design.md section 19): a test Flow couldn't finish by itself, inside the Behaviour row it proves
+// (2026-12-18; never a panel at the top). See what it needs (the Next panel) opens that row, scrolled to and marked,
+// and the browser pane beside the card when the step is done in the app. Users shouldn't have to do anything, so each step leads with why Flow couldn't, in
 // one plain line, and the one thing that lets Flow take over (Let Flow do it, Give Flow a test inbox, Give Flow a
 // login): Flow then runs the test again by itself. Doing it by hand (It worked / It didn't, `flow test --mark`) is the
 // last resort, behind "Or check it yourself" when there is a way to unblock Flow; Walk me through it opens the card's
@@ -40,7 +40,8 @@ interface Pane {
 }
 
 /** The card's waiting steps (its test_needs_you stop, and the tests Flow couldn't run that are the person's to try,
- * which an older engine's stop leaves out), and See what it needs: Evidence, scrolled to them, the pane beside. A step
+ * which an older engine's stop leaves out), and See what it needs: Behaviour, at the row that holds them, the pane
+ * beside. A step
  * a test run is on now (Flow took it over) waits for that run. */
 export function useYourStep(task: string, s: TaskStatus | null | undefined, pane: Pane) {
   const [at, setAt] = useState(0)

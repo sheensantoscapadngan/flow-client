@@ -1,5 +1,5 @@
 // Under a behaviour that is not proven, the record's plain reason why ("v2 couldn't be tested: the live v2 page sends
-// you to /admin/signup"), with the evidence it rests on as chips that open it in the card's Evidence. What ran on older
+// you to /admin/signup"), with the evidence it rests on as chips that open it where it shows in full, in the row. What ran on older
 // code is one line ("8 checks ran on older code", lib/flowrecord.py older_code), with "Retesting now." while a run
 // tests the row again; the chips, once the row is open, name each piece once.
 import type { BehaviourRef } from '../../../../shared/behaviour'
@@ -10,11 +10,11 @@ import { cn } from '../../ui/cn'
 import { jumpTo, usePublished } from '../record/store'
 import { useBehaviour } from './context'
 
-/** A piece of proof the row shows in place (its inline evidence) is brought into view there; any other opens in
- * Evidence, with the way back. */
+/** A piece of proof the row shows is brought into view there; any other (shown in full under another row, or in a row
+ * not open yet) opens the row it is in, on the same tab. */
 function openProof(task: string, id: string, from: HTMLElement) {
-  const here = from.closest('[data-testid="behaviour-item"]')?.querySelector<HTMLElement>(`[data-testid="inline-evidence"] [data-entity="${CSS.escape(id)}"]`)
-  if (!here) return jumpTo(task, 'evidence', id, from)
+  const here = from.closest('[data-testid="behaviour-item"]')?.querySelector<HTMLElement>(`[data-testid="behaviour-detail"] [data-entity="${CSS.escape(id)}"]`)
+  if (!here) return jumpTo(task, 'behaviour', id, from)
   here.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   here.dataset.focused = 'true'
   setTimeout(() => delete here.dataset.focused, 1600)

@@ -232,27 +232,42 @@ test('How it’s built › What it touches leads where the repositories meet wit
   await shot('contracts-where')
 })
 
-test('each test scenario says which apps it exercised, under the behaviour it proves and in Evidence', async () => {
+test('each test scenario says which apps it exercised, on every line of proof under the behaviours it proves', async () => {
   const view = await behaviourOf('Export members as CSV')
+  const list = view.getByTestId('what-it-does')
   const row = (id: string) => view.getByTestId('behaviour-item').filter({ has: page.locator(`[data-testid="criterion"][data-behaviour-id="${id}"]`) }).first()
-  const more = view.getByTestId('what-it-does').getByTestId('show-more')
-  if (await more.count()) await more.click()
-  for (const id of ['A1', 'A7']) await row(id).getByTestId('behaviour-open').click()
-  // Under What proves it, each test as the record has it (design.md: its proof in place, as in Evidence).
-  const proof = (id: string, test: string) => row(id).getByTestId('behaviour-detail').locator(`[data-testid=evidence-item][data-kind=scenario][data-entity$="test:${test}"]`)
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
+  if (await list.getByTestId('show-more').count()) await list.getByTestId('show-more').click()
+  if (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count()) await list.getByTestId('proven-fold').click()
+  for (const id of ['A1', 'A7']) {
+    if ((await row(id).getAttribute('data-open')) === null) await row(id).getByTestId('behaviour-open').click()
+    // A test shown in full under another row it proves is "Also shown by" here, opened in place with a click.
+    const also = row(id).locator('[data-testid="evidence-also-name"][aria-expanded="false"]')
+    while (await also.count()) await also.first().click()
+  }
+  // Under What proves it, each test as the record has it (design.md: its proof in place).
+  const proof = (id: string, test: string) => row(id).getByTestId('behaviour-detail').locator(`[data-testid=evidence-item][data-kind=scenario][data-entity$="test:${test}"]`).first()
   await expect(proof('A1', 'T1').getByTestId('repo-tag')).toHaveText(['app', 'dashboard'])
   await expect(proof('A1', 'T1').getByTestId('ran-against')).toHaveAttribute('title', 'Ran against app and dashboard')
   await expect(proof('A7', 'T5').getByTestId('repo-tag')).toHaveText(['app', 'cli'])
-  await page.getByTestId('tab-evidence').click()
-  const evidence = page.getByTestId('evidence-view')
-  const tests = evidence.locator('[data-testid=evidence-item][data-kind=scenario]')
+  // Every row opened (what Evidence listed is each row's proof now): every test line says which apps it ran against.
+  for (let i = 0; i < 40; i++) {
+    const closed = list.locator('[data-testid="behaviour-open"][aria-expanded="false"]')
+    if (!(await closed.count())) break
+    await closed.first().click()
+  }
+  const tests = list.locator('[data-testid=row-proof-list] [data-testid=evidence-item][data-kind=scenario]')
   await expect(tests.first()).toBeVisible()
   expect(await tests.count()).toBeGreaterThan(0)
   for (const item of await tests.all()) await expect(item.getByTestId('ran-against')).toBeVisible()
-  await expect(evidence.getByTestId('ran-against').filter({ hasText: 'cli' }).first()).toHaveAttribute('title', 'Ran against app and cli')
+  await expect(list.getByTestId('ran-against').filter({ hasText: 'cli' }).first()).toHaveAttribute('title', 'Ran against app and cli')
   expect(await overflowing('[data-testid="evidence-item"]')).toEqual([])
-  await shot('evidence')
-  await page.getByTestId('tab-behaviour').click()
+  // Each row closed again, for the tests after this one.
+  for (let i = 0; i < 40; i++) {
+    const open = list.locator('[data-testid="behaviour-open"][aria-expanded="true"]')
+    if (!(await open.count())) break
+    await open.first().click()
+  }
 })
 
 test('New card across two repositories: a row each, a base each, and every worktree named', async () => {

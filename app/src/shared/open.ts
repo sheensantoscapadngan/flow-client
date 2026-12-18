@@ -16,7 +16,7 @@ export interface OpenItem {
   kind: OpenKind
   key: string
   title: string
-  /** The tab it is answered on. */
+  /** The tab it is answered on, as the engine names it: `evidence` is Behaviour now (2026-12-18; tabCount). */
   tab: 'decisions' | 'evidence'
   /** Where it comes from: a finding's source (current, stale, own_review, deferred, merge, test), plan, plan-review,
    * walkthrough, record, discuss, change, walk. */
@@ -65,12 +65,18 @@ export function openOf(s: Pick<TaskStatus, 'open'> | null | undefined): OpenView
 
 const needsOf = (o: OpenView, kind: OpenKind) => o.counts.kinds?.[kind]?.needs ?? 0
 
+/** Where the engine's tabs are in the app: what it counts on `evidence` (a test waiting on the person's step) is on
+ * Behaviour, in the row of the behaviour the test shows, since the Evidence tab joined Behaviour (2026-12-18). The
+ * engine still names it `evidence`. */
+const TAB_HOLDS: Record<string, string[]> = { behaviour: ['behaviour', 'evidence'], evidence: [] }
+
 /**
  * The count a tab shows: what needs the person there. `choicesLeft` is the walkthrough's choices the app counted
  * itself (ToDecide.tsx useChoicesLeft), added only when the engine could not list them.
  */
 export function tabCount(o: OpenView, tab: string, choicesLeft = 0): number {
-  return (o.counts.tabs?.[tab] ?? 0) + (tab === 'decisions' && !o.choices_listed ? choicesLeft : 0)
+  const own = (TAB_HOLDS[tab] ?? [tab]).reduce((n, t) => n + (o.counts.tabs?.[t] ?? 0), 0)
+  return own + (tab === 'decisions' && !o.choices_listed ? choicesLeft : 0)
 }
 
 /** The Reviews label's split: the serious findings still to decide, and the rest to look at. */

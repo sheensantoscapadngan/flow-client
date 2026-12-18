@@ -49,11 +49,24 @@ async function shot(name: string) {
 
 const row = (id: string) => page.getByTestId('test-row').and(page.locator(`[data-id="${id}"]`))
 
+/** "All N tests Flow ran", at the end of Behaviour, opened (it opens by itself when a test failed). */
+async function openTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
+  await expect(fold).toHaveAttribute('data-open', '')
+}
+
+/** And closed again, as the tab first showed it. */
+async function closeTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) !== null) await fold.getByTestId('tests-fold-toggle').click()
+}
+
 test('two tests the same inbox holds up are one ask: why once, both named, one Give Flow a test inbox that runs both again', async () => {
   await page.getByTestId('nav-build').click()
   await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
   await expect(page.getByTestId('head-row')).toBeVisible()
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-behaviour').click()
   const group = page.getByTestId('your-step-group')
   await expect(group).toHaveCount(1)
   await expect(group).toHaveAttribute('data-count', '2')
@@ -80,13 +93,13 @@ test('two tests the same inbox holds up are one ask: why once, both named, one G
   await page.setViewportSize({ width: 1440, height: 900 })
   // T2 waited on a slot reset, which Flow does itself: it started that run as the card opened (your-step.spec). A card
   // runs one test pass at a time (the engine answers 409 while one runs), so the inbox is given once that run is over.
-  await page.getByTestId('evidence-by-test').click()
+  await openTests()
   await expect(row('T2')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
-  await page.getByTestId('evidence-by-behaviour').click()
+  await closeTests()
   // One click: both run again, and the step is gone.
   await group.getByTestId('your-step-unblock').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0, { timeout: 15_000 })
-  await page.getByTestId('evidence-by-test').click()
+  await openTests()
   await expect(row('T1')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
   await expect(row('T3')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
   await expect(page.getByTestId('next-says')).not.toContainText('Flow needs you')

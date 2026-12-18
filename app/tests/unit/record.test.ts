@@ -137,7 +137,7 @@ describe('reading the engine record', () => {
     // The behaviour counts are the one count, whatever the engine's summary says.
     expect(r.summary).toEqual({ decisions: 5, open: 1, behaviours: 10, proven: 5, stale: 4, threatened: 0, conflicts: 1, followed: { followed: 3, not_followed: 0, stale: 1, unseen: 1, first: null } })
     expect(summaryParts(r.summary).map((p) => p.text)).toEqual(['5 decisions', '1 open', '1 conflict', '5 of 10 behaviours proven'])
-    expect(summaryParts(r.summary).map((p) => p.view)).toEqual(['decisions', 'decisions', 'decisions', 'evidence'])
+    expect(summaryParts(r.summary).map((p) => p.view)).toEqual(['decisions', 'decisions', 'decisions', 'behaviour'])
     expect(summaryParts({ decisions: 1, open: 0, behaviours: 1, proven: 1, stale: 0, threatened: 0, conflicts: 0 }).map((p) => p.text)).toEqual(['1 decision', '1 of 1 behaviour proven'])
   })
 })
@@ -215,7 +215,7 @@ describe('one behaviour per fact (the proof card, as lib/flowrecord.py builds it
     // A valid name in v2 could not be submitted (X1, untestable), so that behaviour is not proven.
     expect([c.behaviours, c.proven, c.states.get('A1')]).toEqual([6, 5, 'unproven'])
     expect(proof.summary).toMatchObject({ behaviours: 6 })
-    expect(summaryParts(proof.summary).find((p) => p.view === 'evidence')!.text).toBe('5 of 6 behaviours proven')
+    expect(summaryParts(proof.summary).find((p) => p.view === 'behaviour')!.text).toBe('5 of 6 behaviours proven')
     // The Evidence list is those six, each facet under the criterion it shows; a state is never its own (P1-3).
     const groups = evidenceModel(proof).flatMap((q) => q.groups)
     expect(groups.map((g) => g.b.id).sort()).toEqual(['A1', 'A2', 'A3', 'A4', 'A5', 'A6'])

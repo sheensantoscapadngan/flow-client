@@ -1,7 +1,7 @@
 // Let Flow set it up (design.md section 19, shared/unblock.ts) on demo data (FLOW_APP_DEMO_STEP, fixtures-step.ts):
 // a test Flow couldn't finish has a chat of its own. The click opens it beside the card with Flow's plan (what is
 // missing, what it would add or run for this change only, what it needs); the person can talk it through, and Go ahead
-// has Flow set it up and test it again by itself, each step a line in the chat, the result on Evidence. No word names
+// has Flow set it up and test it again by itself, each step a line in the chat, the result on Behaviour. No word names
 // the AI underneath. Views go to docs/ux/your-step-setup-*.png, light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -51,15 +51,28 @@ async function shot(name: string) {
 const item = (id: string) => page.getByTestId('your-step-item').and(page.locator(`[data-id="${id}"]`))
 const row = (id: string) => page.getByTestId('test-row').and(page.locator(`[data-id="${id}"]`))
 
+/** "All N tests Flow ran", at the end of Behaviour, opened (it opens by itself when a test failed). */
+async function openTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
+  await expect(fold).toHaveAttribute('data-open', '')
+}
+
+/** And closed again, as the tab first showed it. */
+async function closeTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) !== null) await fold.getByTestId('tests-fold-toggle').click()
+}
+
 test('Let Flow set it up opens the test’s own chat with Flow’s plan, to talk through', async () => {
   await page.getByTestId('nav-build').click()
   await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
   await expect(page.getByTestId('head-row')).toBeVisible()
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-behaviour').click()
   // Flow first does the step it can by itself (T2, a slot reset) as soon as the card is seen; that run ends first.
-  await page.getByTestId('evidence-by-test').click()
+  await openTests()
   await expect(row('T2')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
-  await page.getByTestId('evidence-by-behaviour').click()
+  await closeTests()
   const t1 = item('T1')
   // Beside the one thing that unblocks Flow (a test inbox) and Walk me through it.
   await expect(t1.getByTestId('your-step-unblock-row').getByRole('button')).toHaveText(['Give Flow a test inbox', 'Let Flow set it up', 'Walk me through it'])
@@ -83,7 +96,7 @@ test('Let Flow set it up opens the test’s own chat with Flow’s plan, to talk
   await expect(item('T1')).toHaveCount(1)
 })
 
-test('Go ahead: Flow sets it up, says each step in the chat, and tests it again; the result lands on Evidence', async () => {
+test('Go ahead: Flow sets it up, says each step in the chat, and tests it again; the result lands on Behaviour', async () => {
   const chat = page.getByTestId('inline-ask')
   await chat.getByTestId('setup-go').click()
   await expect(chat).toContainText('Setting it up for this change only…')
@@ -94,7 +107,7 @@ test('Go ahead: Flow sets it up, says each step in the chat, and tests it again;
   await shot('tested')
   await page.getByTestId('inline-close').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0, { timeout: 15_000 })
-  await page.getByTestId('evidence-by-test').click()
+  await openTests()
   await expect(row('T1')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
   await expect(page.getByTestId('next-says')).not.toContainText('Flow needs you')
 })

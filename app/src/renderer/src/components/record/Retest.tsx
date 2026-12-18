@@ -2,7 +2,7 @@
 // card, run again on the code as it is whenever the person likes. Never refused while the card is busy: it waits its
 // turn ("Up next", with Cancel) and starts by itself once the card is free. Each item says it is being tested again and
 // updates by itself when its result lands; Test everything again says, quietly, when the code changed since the last
-// full test. The same pieces sit on build and review cards: Evidence's rows and header, By test, and the Next panel
+// full test. The same pieces sit on build and review cards: Behaviour's rows and header, All N tests, and the Next panel
 // before opening the PR, merging or posting a review.
 import { Loader2, RotateCcw } from 'lucide-react'
 import { useEffect, useState } from 'react'

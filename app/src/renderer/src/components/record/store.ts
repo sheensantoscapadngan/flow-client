@@ -1,12 +1,13 @@
 // What the record's pieces on a card share: the card's record (the Behaviour view's chips read it without the view
-// knowing about it), how to open the Decisions or Evidence view at one entity, and a screenshot the Evidence view is
+// knowing about it), how to open the Behaviour or Decisions view at one entity, and a screenshot Add what you saw is
 // waiting for from the browser pane.
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { cardRecord, type CardRecord } from '../../../../shared/record'
 import { autoProveOf, proofRun, type AutoProve, type ProofRun } from '../../../../shared/autoprove'
 import type { TaskStatus } from '../../../../shared/types'
 
-export type RecordView = 'decisions' | 'evidence' | 'built' | 'behaviour'
+/** The views a card opens at one entity. A behaviour's proof is on its row in Behaviour (there is no Evidence view). */
+export type RecordView = 'decisions' | 'built' | 'behaviour'
 /** Opens a view of the card, scrolled to an entity (a decision or behaviour id) when given. */
 export type OpenView = (view: RecordView, id?: string | null) => void
 
@@ -169,7 +170,7 @@ type Waiting = (shot: File, path: string) => void
 const waiting = new Map<string, Waiting>()
 const waitListeners = new Set<() => void>()
 
-/** The Evidence view asks for the next capture from the browser pane; null stops waiting. */
+/** Add what you saw (on Behaviour) asks for the next capture from the browser pane; null stops waiting. */
 export function waitForShot(task: string, take: Waiting | null) {
   if (take) waiting.set(task, take)
   else waiting.delete(task)

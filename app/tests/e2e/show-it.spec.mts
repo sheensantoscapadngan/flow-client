@@ -2,7 +2,7 @@
 // 19): a behaviour only read in the code says "Found in the code", not "Proven", and shows that code: the line that
 // says its words, marked, opening the code sheet, and a screenshot a test took of its screen; the end-to-end scenario that failed
 // sits on its behaviour, which fails, with what was seen in plain words and the markup under Details; the project's own
-// tests are the first line alone; a test that fits no behaviour is under "Also tested". Show it working on one row
+// tests are the first line alone; a test that fits no behaviour is under "Not tied to a behaviour". Show it working on one row
 // tests that row alone ("Testing…") and then shows its video and "Shown working"; another row clicked meanwhile waits
 // its turn ("Up next") and goes once that run ends; Gather evidence takes the rest as one pass with one progress line. Saved in light and dark to docs/ux/show-it-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -51,8 +51,24 @@ async function shoot(name: string) {
   await page.emulateMedia({ colorScheme: 'light' })
 }
 
-const row = (id: string) => page.locator(`[data-testid=evidence-behaviour][data-entity="${id}"]`)
-const chip = (id: string) => row(id).getByTestId('evidence-state')
+// A behaviour's row on Behaviour, or one of a screen's parts inside its row (its words, a state, a wait), by id.
+const row = (id: string) => page.locator(`[data-testid=behaviour-item][data-entity="${id}"], [data-testid=evidence-behaviour][data-entity="${id}"]`)
+// How it is known (shown working, found in the code, fails): a row's beside what proves it once it is open, a part's
+// beside its title.
+const chip = (id: string) => page.locator(`[data-testid=row-proof][data-entity-proof="${id}"] > [data-testid=row-proof-head] [data-testid=evidence-state], [data-testid=evidence-behaviour][data-entity="${id}"] > [data-testid=evidence-head] [data-testid=evidence-state]`)
+// A row's own chip, on its line: what proves it adds none of its own where that says the same (Fails, Out of date).
+const rowChip = (id: string) => page.locator(`[data-testid=behaviour-item][data-entity="${id}"] > [data-testid=criterion] [data-testid=evidence-chip]`)
+
+/** Every behaviour's row shown (the proven ones, "+N more") and opened to its proof: Behaviour as Evidence showed it. */
+async function openRows() {
+  const list = page.getByTestId('what-it-does')
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
+  for (let i = 0; i < 60; i++) {
+    const closed = list.locator('[data-testid=show-more], [data-testid=proven-fold][aria-expanded=false], [data-testid=behaviour-open][aria-expanded=false]')
+    if (!(await closed.count())) return
+    await closed.first().click()
+  }
+}
 
 /** A screen's part (its words, a state, a wait) is one line inside the screen's row until it is opened (2026-12-15). */
 async function open(id: string) {
@@ -60,27 +76,29 @@ async function open(id: string) {
   await expect(row(id)).toHaveAttribute('data-open', 'true')
 }
 
-test('a review’s Evidence says how each behaviour is known, and the project’s own checks are only its own', async () => {
+test('a review’s Behaviour says how each behaviour is known, and the project’s own checks are only its own', async () => {
   await page.getByTestId('nav-review').click()
   await page.getByTestId('tile').filter({ hasText: 'Search your notes' }).locator('.tile-title').click()
   await expect(page.getByTestId('change-title')).toBeVisible()
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-read').click()
+  await openRows()
 
-  // Read in the code only: "Found in the code", never "Proven".
+  // Read in the code only: "Found in the code", never "Proven", in what proves each row (the closed row's own chip is
+  // the record's one word).
   await expect(chip('J1')).toHaveText('Found in the code')
   await expect(chip('J1')).toHaveAttribute('data-proof', 'code')
-  await expect(page.getByTestId('evidence-view')).not.toContainText('Proven')
-  await page.getByTestId('evidence-view').evaluate((el) => el.closest('main, [data-scroll], .overflow-y-auto')?.scrollTo?.(0, 0))
+  await expect(page.getByTestId('row-proof').filter({ hasText: /Proven/ })).toHaveCount(0)
+  await page.getByTestId('behaviour').evaluate((el) => el.closest('main, [data-scroll], .overflow-y-auto')?.scrollTo?.(0, 0))
   await shoot('show-it-evidence')
 
   // The failing end-to-end scenario is on its behaviour (the rule, and the heading's words that show it), which fails,
   // in plain words: what should have happened, and what did; the markup is under Details.
-  await expect(chip('R6')).toHaveText('Fails')
+  await expect(rowChip('R6')).toHaveText('Fails')
   await expect(chip('FC3')).toHaveText('Fails')
   // A screen's words and states are inside its row, one line each by kind, with no mark of their own; the screen
   // fails with the words that fail (2026-12-15).
   await expect(row('S2').getByTestId('evidence-parts-label')).toHaveText(['Words on this screen', 'Loading, empty and error states'])
-  await expect(row('S2').getByTestId('evidence-state').first()).toHaveText('Fails')
+  await expect(rowChip('S2')).toHaveText('Fails')
   await expect(row('FC2').getByTestId('evidence-title')).toHaveText('Search button “Search”')
   await expect(row('FC2')).toHaveAttribute('data-open', 'false')
   await expect(row('FC2').getByTestId('read-mark')).toHaveCount(0)
@@ -93,12 +111,14 @@ test('a review’s Evidence says how each behaviour is known, and the project’
   await t4.getByTestId('evidence-details').click()
   await expect(t4.getByTestId('evidence-raw')).toContainText('<h1>Results for')
 
-  // The first line is the project's own tests alone; the test that fits no behaviour is under "Also tested".
+  // The first line is the project's own tests alone; the test that fits no behaviour is under "Not tied to a
+  // behaviour" (it was "Also tested"), open as it is not read yet.
   const checks = page.getByTestId('code-checks')
   await expect(checks.getByTestId('code-checks-toggle')).toHaveText('The project’s own checks · tests pass')
   await expect(checks).not.toContainText('escaped in the heading')
   const also = page.getByTestId('evidence-also-tested')
-  await expect(also).toContainText('Also tested')
+  await expect(page.getByTestId('evidence-untied-toggle')).toContainText('Not tied to a behaviour')
+  await expect(page.getByTestId('evidence-untied').getByTestId('evidence-also-tested')).toHaveCount(1)
   await expect(also).toContainText('navigation links keep & and +')
   await expect(also).not.toContainText('%2B')
 })
@@ -110,7 +130,7 @@ test('a failing row says what should have happened, what did and why, and names 
   // Where it is shows as a tag before what it shows, never as words of the sentence (issue 31).
   await expect(fs1.getByTestId('evidence-title')).toHaveText('Results page Heading, search box, empty list, Back link. No "no results" text')
   await expect(fs1.getByTestId('evidence-title').getByTestId('row-tag')).toHaveText('Results page')
-  await expect(page.getByTestId('evidence-view')).not.toContainText(/the (empty|other|partial) state/)
+  await expect(page.getByTestId('behaviour')).not.toContainText(/the (empty|other|partial) state/)
   await expect(chip('FS1')).toHaveText('Fails')
   // Beside a test that ran, "Checked against the code" is noise; the title already says what it shows.
   await expect(fs1.getByTestId('also-checked')).toHaveCount(0)
@@ -140,10 +160,12 @@ test('a failing row says what should have happened, what did and why, and names 
   const finding = page.locator('[data-testid=finding-row][data-entity="BUG-2@5e1a0b"]')
   await expect(finding).toBeVisible()
   await expect(finding.getByTestId('finding-detail')).toBeVisible()
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-read').click()
 })
 
 test('a row found only in the code shows the line that says it, and a screenshot of its screen', async () => {
+  // Back on Behaviour, every row opened again.
+  await openRows()
   // The words row: its literal text, marked, on the line of the change that says it, with its file and line.
   const fc1 = row('FC1')
   await expect(chip('FC1')).toHaveText('Found in the code')
@@ -212,16 +234,19 @@ test('Show it working tests that row alone, then shows its video and that it is 
   await other.getByTestId('show-it').click()
   await expect(row(next).getByTestId('show-queued-row')).toHaveText('Up next')
   await expect(page.getByTestId('show-queued')).toHaveText('1 behaviour waiting to be shown')
-  await expect(page.getByTestId('tab-evidence')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('tab-read')).toHaveAttribute('aria-current', 'page')
   await shoot('show-it-queued')
   await expect(chip('J1')).toHaveText('Shown working', { timeout: 15_000 })
   // Once J1's run ends, what waited goes by itself.
   await expect(row(next).getByTestId('showing-also')).toBeVisible({ timeout: 10_000 })
   await expect(page.getByTestId('show-queued')).toHaveCount(0)
   await expect(chip(next)).not.toHaveText('Found in the code', { timeout: 15_000 })
-  await expect(page.getByTestId('tab-evidence')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('tab-read')).toHaveAttribute('aria-current', 'page')
   await expect(row('J1').getByTestId('showing')).toHaveCount(0)
-  await expect(row('J1').locator('[data-testid=evidence-item][data-kind=scenario]').getByTestId('evidence-video')).toBeVisible()
+  // Its test's line opens to its video.
+  const ran = row('J1').locator('[data-testid=evidence-item][data-kind=scenario]').first()
+  if ((await ran.getAttribute('data-open')) === 'false') await ran.getByTestId('evidence-item-toggle').click()
+  await expect(ran.getByTestId('evidence-video')).toBeVisible()
   await expect(row('J1').getByTestId('show-it')).toHaveCount(0)
 })
 

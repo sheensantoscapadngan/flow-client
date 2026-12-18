@@ -47,8 +47,34 @@ async function shoot(name: string) {
   await page.emulateMedia({ colorScheme: 'light' })
 }
 
-const row = (id: string) => page.locator(`[data-testid=evidence-behaviour][data-entity="${id}"]`)
-const chip = (id: string) => row(id).getByTestId('evidence-state')
+// A behaviour's row on Behaviour, or one of a screen's parts inside its row (its words, a state, a wait), by id.
+const row = (id: string) => page.locator(`[data-testid=behaviour-item][data-entity="${id}"], [data-testid=evidence-behaviour][data-entity="${id}"]`)
+// How it is known: a row's beside what proves it once it is open, a part's beside its title.
+const chip = (id: string) => page.locator(`[data-testid=row-proof][data-entity-proof="${id}"] > [data-testid=row-proof-head] [data-testid=evidence-state], [data-testid=evidence-behaviour][data-entity="${id}"] > [data-testid=evidence-head] [data-testid=evidence-state]`)
+
+/** Every behaviour's row shown (the proven ones, "+N more") and opened to its proof: Behaviour as Evidence showed it. */
+async function openRows() {
+  const list = page.getByTestId('what-it-does')
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
+  for (let i = 0; i < 60; i++) {
+    const closed = list.locator('[data-testid=show-more], [data-testid=proven-fold][aria-expanded=false], [data-testid=behaviour-open][aria-expanded=false]')
+    if (!(await closed.count())) return
+    await closed.first().click()
+  }
+}
+
+/** "All N tests Flow ran", at the end of Behaviour, opened (it opens by itself when a test failed). */
+async function openTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) === null) await fold.getByTestId('tests-fold-toggle').click()
+  await expect(fold).toHaveAttribute('data-open', '')
+}
+
+/** And closed again, as the tab first showed it. */
+async function closeTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) !== null) await fold.getByTestId('tests-fold-toggle').click()
+}
 
 /** A screen's part (its words, a state, a wait) is one line inside the screen's row until it is opened (2026-12-15). */
 async function open(id: string) {
@@ -60,7 +86,8 @@ test('Flow captures every row only found in the code by itself, a test per scree
   await page.getByTestId('nav-review').click()
   await page.getByTestId('tile').filter({ hasText: 'Search your notes' }).locator('.tile-title').click()
   await expect(page.getByTestId('change-title')).toBeVisible()
-  await page.getByTestId('tab-evidence').click()
+  await page.getByTestId('tab-read').click()
+  await openRows()
 
   // Flow's own run: the rows it takes say so quietly, one line counts them off, and nothing asks for a click.
   await expect(row('FC1').getByTestId('capturing')).toHaveText('Flow is capturing this', { timeout: 15_000 })
@@ -71,7 +98,7 @@ test('Flow captures every row only found in the code by itself, a test per scree
   // While it runs, the row still shows the line that says it.
   await open('FC1')
   await expect(row('FC1').getByTestId('code-snippet')).toBeVisible()
-  await page.getByTestId('evidence-view').evaluate((el) => el.closest('main, [data-scroll], .overflow-y-auto')?.scrollTo?.(0, 0))
+  await page.getByTestId('behaviour').evaluate((el) => el.closest('main, [data-scroll], .overflow-y-auto')?.scrollTo?.(0, 0))
   await shoot('evidence-capturing')
 
   // Done: nothing is left only found in the code; each row shows what was captured, its screen's screenshot included.
@@ -82,6 +109,8 @@ test('Flow captures every row only found in the code by itself, a test per scree
   // The note list and the words on it were one test: the screen's row shows it, its words' rows name it.
   const item = row('S1').locator('[data-testid=evidence-item][data-kind=scenario]')
   await expect(item).toHaveCount(1)
+  // Its line opens to what it captured.
+  if ((await item.getAttribute('data-open')) === 'false') await item.getByTestId('evidence-item-toggle').click()
   await expect(item.getByTestId('evidence-video')).toBeVisible()
   await expect(item.locator('img[src*="show-notes.png"]')).toHaveCount(1)
   await expect(fc1.getByTestId('evidence-also-line')).toContainText('Also shown by:')
@@ -95,9 +124,9 @@ test('Flow captures every row only found in the code by itself, a test per scree
   await row('S1').scrollIntoViewIfNeeded()
   await shoot('evidence-auto-captured')
   // The tests it wrote are Flow's, not the person's.
-  await page.getByTestId('evidence-by-test').click()
+  await openTests()
   const written = page.locator('[data-testid=test-row]').filter({ hasText: 'Note list, in the app' }).getByTestId('test-added')
   await expect(written).toHaveText('Written by Flow')
   await expect(page.locator('[data-testid=test-added][data-by=you]')).toHaveCount(0)
-  await page.getByTestId('evidence-by-behaviour').click()
+  await closeTests()
 })

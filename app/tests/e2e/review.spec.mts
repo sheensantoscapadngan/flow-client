@@ -230,7 +230,8 @@ test('a finding of your own: from the box on Findings, from ⌘K, from a highlig
   // A highlight on Behaviour: Raise as finding, beside Ask.
   await page.getByTestId('tab-read').click()
   const view = page.getByTestId('read').getByTestId('behaviour')
-  await view.getByTestId('behaviour-item').first().waitFor({ timeout: 15_000 })
+  // Its rows, or the fold its proven rows are in (every row proven folds them all away).
+  await view.locator('[data-testid=behaviour-item], [data-testid=proven-fold]').first().waitFor({ timeout: 15_000 })
   await view.getByTestId('as-written-toggle').click()
   const story = view.getByTestId('as-written').locator('.bmd p').first()
   await story.selectText()
@@ -300,13 +301,14 @@ test('every finding decided: Flow drafts the comments by itself, where they will
   // The Overview is the Behaviour view (design.md section 17): flow's walkthrough in the app's own type. Each
   // behaviour opens to its own proof, the tests among it (QA 2026-12-13: no proof cluster of its own).
   const overview = page.getByTestId('read').getByTestId('what-it-does')
-  await expect(overview.getByTestId('behaviour-item').first()).toBeVisible({ timeout: 15_000 })
-  const closed = overview.locator('[data-testid="behaviour-open"][aria-expanded="false"], [data-testid="show-more"]')
+  await expect(overview.locator('[data-testid=behaviour-item], [data-testid=proven-fold]').first()).toBeVisible({ timeout: 15_000 })
+  const closed = overview.locator('[data-testid="behaviour-open"][aria-expanded="false"], [data-testid="show-more"], [data-testid="proven-fold"][aria-expanded="false"]')
   while (await closed.count()) await closed.first().click()
   await expect(overview).toContainText('average')
   await page.screenshot({ path: join(shots, 'r5-read-walkthrough.png') })
-  // Each test shows in its behaviour's row as Evidence shows it, with its result and checks (issue 29).
-  const proof = page.getByTestId('read').getByTestId('inline-evidence').getByTestId('evidence-item').first()
+  // Each test shows in its behaviour's row, with its result and checks (issue 29): the row's proof, where the
+  // Evidence tab's was before it joined Behaviour (2026-12-18).
+  const proof = page.getByTestId('read').getByTestId('row-proof').getByTestId('evidence-item').first()
   await proof.scrollIntoViewIfNeeded()
   await expect(proof).toBeVisible()
   await page.screenshot({ path: join(shots, 'r6-read-test-report.png') })
@@ -517,13 +519,15 @@ test("a review's Behaviour is one list, and How it's built starts with What it t
   await page.getByTestId('tab-read').click()
   const view = page.getByTestId('read').getByTestId('behaviour')
   const list = view.getByTestId('what-it-does')
-  await expect(list.getByTestId('behaviour-item').first()).toBeVisible({ timeout: 15_000 })
+  await expect(list.locator('[data-testid=behaviour-item], [data-testid=proven-fold]').first()).toBeVisible({ timeout: 15_000 })
   for (const gone of ['reference', 'ref-works', 'rule-folds', 'underneath-fold', 'what-it-touches', 'contracts', 'existing'])
     await expect(view.getByTestId(gone), gone).toHaveCount(0)
   await expect(view.getByText(/^(How it works|The rules|What changes for existing users|What changed underneath)$/)).toHaveCount(0)
   // Each row opens in place; who the change reaches is in the rows, not a table of its own.
   const more = list.getByTestId('show-more')
   if (await more.count()) await more.click()
+  const provenFold = list.locator('[data-testid="proven-fold"][aria-expanded="false"]')
+  if (await provenFold.count()) await provenFold.click()
   const closed = list.locator('[data-testid="behaviour-open"][aria-expanded="false"]')
   while (await closed.count()) await closed.first().click()
   await expect(list.getByTestId('behaviour-detail').first()).toBeVisible()

@@ -96,20 +96,34 @@ test('a change still being planned says once that the proof comes after the buil
   await expect(page.getByTestId('planned-scenarios')).toBeVisible()
   // Not a "Not proven" on every row as well.
   await expect(page.getByTestId('intended').getByTestId('evidence-chip').filter({ visible: true })).toHaveCount(0)
-  // Evidence has nothing to show yet, and says so instead of listing the same rows again.
-  await page.getByTestId('tab-evidence').click()
-  await expect(page.getByTestId('evidence-unbuilt')).toContainText('Flow tests the change once it is built.')
-  await expect(page.getByTestId('evidence-group')).toHaveCount(0)
-  await expect(page.getByTestId('evidence-by-test')).toBeVisible()
+  // Nothing proves anything yet, and the tab says so once (the lead above) instead of under every row: no row has
+  // "What proves it" or a line of proof, and none of the closing folds (All N tests, Not tied to a behaviour,
+  // Everything the tests captured) shows; the tests it will run are listed (where Evidence's By test listed them).
+  const view = page.getByTestId('behaviour')
+  await expect(view.getByTestId('row-proof')).toHaveCount(0)
+  await expect(view.getByTestId('evidence-item')).toHaveCount(0)
+  await expect(view.getByTestId('closing-folds')).toHaveCount(0)
+  await expect(view.getByTestId('tests-fold')).toHaveCount(0)
 })
 
-test('a piece of evidence says what it is, and its result only when the behaviour chip does not already say it', async () => {
+test('a line of proof says what it is and its result; "You saw" says who, not a kind', async () => {
   await openCard('build', 'Export members as CSV')
-  await page.getByTestId('tab-evidence').click()
-  const items = page.getByTestId('evidence-item')
+  await page.getByTestId('tab-behaviour').click()
+  // Every row opened, its proof in place (where Evidence listed it).
+  const list = page.getByTestId('what-it-does')
+  await expect(list.getByTestId('behaviour-item').first()).toBeVisible()
+  if (await list.getByTestId('show-more').count()) await list.getByTestId('show-more').click()
+  if (await list.locator('[data-testid="proven-fold"][aria-expanded="false"]').count()) await list.getByTestId('proven-fold').click()
+  for (let i = 0; i < 40; i++) {
+    const closed = list.locator('[data-testid="behaviour-open"][aria-expanded="false"]')
+    if (!(await closed.count())) break
+    await closed.first().click()
+  }
+  const items = list.getByTestId('evidence-item')
   await expect(items.first()).toBeVisible()
   // Never the engine's "holds": a proven behaviour's chip says it once.
-  await expect(page.getByTestId('evidence-meta').filter({ hasText: 'holds' })).toHaveCount(0)
+  await expect(list.getByTestId('evidence-chip').filter({ hasText: 'holds' })).toHaveCount(0)
+  await expect(list.getByTestId('evidence-meta').filter({ hasText: 'holds' })).toHaveCount(0)
   await expect(items.filter({ hasText: 'An admin exports 2,400 members' }).first().getByTestId('evidence-meta')).toHaveText('Test')
   await expect(items.filter({ hasText: 'You saw' }).first().getByTestId('evidence-meta')).toHaveCount(0)
 })
