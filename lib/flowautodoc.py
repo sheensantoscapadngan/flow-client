@@ -32,46 +32,24 @@ CHANGES = re.compile(r"^(implement|autofix|fix|discuss|followup|test)")
 NOT_NOW = ("planning",)
 # In the environment of the run Flow starts by itself (lib/flowapi.py doc_later): it gives way to the person.
 AUTO_ENV = "FLOW_AUTO_DOC"
-# The locks of what the person starts on a card, which an automatic run gives way to: the card's command (a build, a
-# test, finishing), a discussion, the main chat, a walk, triage, addressing comments, a UI review, and every side chat
-# and thread (YIELD_PREFIX). Flow's own background work (drafting comments, checking a merge, an automatic address
+# The names (an old lock's, kept on registry entries) of what the person starts on a card, which an automatic run gives
+# way to: the card's command (a build, a test, finishing), a discussion, the main chat, a walk, triage, addressing
+# comments, a UI review, and every side chat and thread (YIELD_PREFIX). Flow's own background work (drafting comments, checking a merge, an automatic address
 # round, setting a blocked test up) is not the person's and is left out.
 YIELD_TO = (".lock", ".lock-discuss", ".lock-main-chat", ".lock-walk", ".lock-triage", ".lock-address", ".lock-ui")
 YIELD_PREFIX = (".lock-chat-", ".lock-thread-")
 
 
-def lock_pid(path):
-    """The live pid holding a lock file (its first word), or None."""
-    try:
-        pid = int(Path(path).read_text().split()[0])
-    except (OSError, ValueError, IndexError):
-        return None
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return None
-    except PermissionError:
-        pass
-    return pid
-
-
 def yield_to(task_dir, own_pid=None):
-    """What an automatic run gives way to: {lock, pid, command} of the first live holder of a lock the person's work
-    holds (YIELD_TO, YIELD_PREFIX) other than `own_pid`, or None."""
-    try:
-        names = sorted(p.name for p in Path(task_dir).iterdir() if p.name.startswith(".lock"))
-    except OSError:
-        return None
-    for name in names:
-        if name not in YIELD_TO and not name.startswith(YIELD_PREFIX):
+    """What an automatic run gives way to: {lock, pid, command} of the first live entry on the card's registry
+    (lib/flowres.py lock_holders) going by a name the person's work goes by (YIELD_TO, YIELD_PREFIX) other than
+    `own_pid`, or None."""
+    import flowres
+    for h in flowres.lock_holders(task_dir):
+        if h["lock"] not in YIELD_TO and not h["lock"].startswith(YIELD_PREFIX):
             continue
-        pid = lock_pid(Path(task_dir) / name)
-        if pid and pid != own_pid:
-            try:
-                words = (Path(task_dir) / name).read_text().split()
-            except OSError:
-                words = []
-            return {"lock": name, "pid": pid, "command": words[1] if len(words) > 1 else "flow"}
+        if h["pid"] != own_pid:
+            return h
     return None
 
 

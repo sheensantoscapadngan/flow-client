@@ -129,6 +129,13 @@ def files_test():
     fn.stage(path, "turn-2")
     fn.finish(path, "turn-2")
     check(path.read_text() == before, "a turn that changed nothing changes nothing")
+    # A turn stopped while it was being staged leaves only its base: it is listed, and finishing it clears it.
+    fn.stage(path, "turn-3")
+    fn.staged_path(path, "turn-3").unlink()
+    check(fn.pending_turns(path) == ["turn-3"], "a base left alone is listed as a turn to finish")
+    fn.finish(path, "turn-3")
+    check(not fn.pending_turns(path) and path.read_text() == before and not fn.base_path(path, "turn-3").exists(),
+          "and finishing it removes the base and changes nothing")
 
 
 def concurrent_test():

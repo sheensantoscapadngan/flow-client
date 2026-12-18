@@ -1187,7 +1187,9 @@ def concurrent_walk_test():
         except (OSError, ValueError):
             pass
         time.sleep(0.5)
-    check("another `flow review`" in e.flow("review", expect=1), "a second flow review is refused while one runs")
+    waited, said = waits_then_cancel(e, os.path.join(e.work, "review-feature"), "review")
+    check(waited and said.count("Waiting for") == 1 and "Ctrl+C" in said,
+          "a second flow review waits for the first, saying so once and how to cancel, never refused (%s)" % said[-300:])
     out = e.flow("walk")
     check("Walk complete" in out and "Still running: review-impact" in out, "a review walk completes without waiting for a slow review")
     check("Still running: review-impact" in open(e.count + "/walk-last-prompt").read(), "the walk is told which review is still running")
@@ -4885,9 +4887,9 @@ def approve_once_test():
               and (d.get("working") or {}).get("command") == "approve",
               "status says approve is running, so the card shows the work instead of the button")
         count = len(events(e, "TEST-40"))
-        out = e.flow("approve", "--no-run", expect=1)
-        check("another `flow approve` (pid %d) is running for this task" % p.pid in out,
-              "a second approve exits at once, saying another is running (%r)" % out[-300:])
+        waited, out = waits_then_cancel(e, task, "approve", "--no-run")
+        check(waited and out.count("Waiting for") == 1,
+              "a second approve waits its turn, saying so once, and Ctrl+C cancels it (%r)" % out[-300:])
         check(e.n("writing-pass") == passes + 1 and progress().get("pid") == p.pid and progress().get("state") == "running",
               "the second approve started no writing pass and left the running one's progress as it was")
         check(not [x for x in events(e, "TEST-40")[count:] if x["type"] == "progress"],
@@ -4984,14 +4986,6 @@ def merge_check_test():
             refused.append(x.code)
     check(refused == [400] * 4, "a merge that is not a commit hash (a ref, an option, too long, not text) is a 400")
     task = os.path.join(e.work, "TEST-9")
-    open(os.path.join(task, ".lock-merge-check"), "w").write("%d merge-check" % os.getpid())
-    try:
-        api.route("POST", "/api/tasks/TEST-9/actions/merge-check", {}, {})
-        busy = None
-    except flowapi.ApiError as x:
-        busy = x.code
-    os.unlink(os.path.join(task, ".lock-merge-check"))
-    check(busy == 409, "Check the merge is refused while a merge check runs")
     confirms = e.n("confirm-findings")
     code, started = api.route("POST", "/api/tasks/TEST-9/actions/merge-check", {}, {"args": ["--force"]})
     for _ in range(300):
@@ -6542,14 +6536,10 @@ def api_sessions_test():
 def fix_it_checks(e, base, token, task):
     """POST /api/tasks/<t>/fix: "Fix it" records the fix, the discussion makes it, its check runs, and the run
     resumes, in one stream."""
-    folder = os.path.join(e.work, task)
-    open(os.path.join(folder, ".lock-discuss"), "w").write("%d discuss" % os.getpid())
-    code, _ = api_call(base, token, "/api/tasks/%s/fix" % task, "POST", {})
-    os.remove(os.path.join(folder, ".lock-discuss"))
-    code2, err = api_call(base, token, "/api/tasks/%s/fix" % task, "POST", {"key": "NOPE-1@abc"})
-    check(code == 409 and code2 == 409 and "no finding" in err["error"] and not os.path.exists(
-          os.path.join(folder, ".lock-discuss")), "Fix it waits while a discussion turn runs, and refuses a key that "
-          "names no finding before it starts anything")
+    code, err = api_call(base, token, "/api/tasks/%s/fix" % task, "POST", {"key": "NOPE-1@abc"})
+    check(code == 409 and "no finding" in err["error"],
+          "Fix it refuses a key that names no finding before it starts anything (a running turn is waited for, "
+          "never refused: norefuse_test)")
     keys = [f["key"] for f in api_call(base, token, "/api/tasks/%s" % task)[1]["findings"]["open"]]
     before = e.n("discuss")
     code, lines = api_stream(base, token, "/api/tasks/%s/fix" % task, {"key": keys[0]} if keys else {})
@@ -7431,20 +7421,20 @@ def planning_findings_test():
     answer("Totals can drift by a cent", "Fix it first")
     check(len(risk_points()) == 1, "answering Fix it first again adds no second fix")
 
-    # Flow busy on the change (a discussion turn holds its lock): the answer is recorded at once, its fix written
-    # into the notes once that work ends.
+    # Flow busy on the change (a discussion turn holds the code and the discussion): the answers and their fixes are
+    # written into the notes at once all the same (the turn merges its own copy when it ends).
     release = hold_lock(folder, "discuss")
     try:
         later = answer("Exports keep old column names", "Fix it first")
         dropped = answer("Totals can drift by a cent", "Accept it")
-        check(later.get("fix") == "waiting" and "fix" not in dropped and len(risk_points()) == 1,
-              "while Flow is busy both answers are recorded, and the notes wait")
+        fixes = risk_points()
+        check(later.get("fix") == "pending" and "fix" not in dropped
+              and [p["risk"] for p in fixes] == ["Risk: Exports keep old column names"],
+              "while Flow is busy both answers are written at once: the new fix is in the notes, and the one answered "
+              "Accept it since is taken out")
     finally:
         release()
     e.flow("decide", keys[1], "defer", "--reason", "next sprint", "--json")
-    fixes = risk_points()
-    check([p["risk"] for p in fixes] == ["Risk: Exports keep old column names"],
-          "once the work ends, the fix waiting is written and the one answered Accept it since is taken out")
     e.flow("discuss", "--turn", "--new", "--message", "hello")
     prompts = turn_prompts(e, "discuss")
     check(prompts and "Exports keep old column names" in prompts[-1]["prompt"] and "not made yet" in prompts[-1]["prompt"],
@@ -7643,10 +7633,10 @@ def thread_decide_test():
     check("no finding with key NOPE-1@abc" in out, "deciding a finding that does not exist is refused")
     sleeper = subprocess.Popen(["sleep", "30"])
     open(os.path.join(folder, ".lock-discuss"), "w").write("%d discuss" % sleeper.pid)
-    queued = json.loads(e.flow("decide", key, "fix", "--json"))
-    check(queued.get("queued") and queued["finding"] == key and not queued["fixes_due"]
-          and json.loads(e.flow("status", "--json"))["findings"]["queued"] == [key],
-          "a decision made while a discussion turn writes the notes is saved, not refused")
+    written = json.loads(e.flow("decide", key, "fix", "--json"))
+    check(not written.get("queued") and written["finding"] == key and written["status"] == "pending"
+          and not json.loads(e.flow("status", "--json"))["findings"].get("queued"),
+          "a decision made while a discussion turn writes the notes is written at once, never refused or held")
     sleeper.kill()
     sleeper.wait()
     os.remove(os.path.join(folder, ".lock-discuss"))
@@ -7684,7 +7674,7 @@ def thread_decide_test():
                        capture_output=True, text=True)
     prompts = [json.loads(l) for l in open(e.count + "/discuss-turn-prompts")]
     check(r.returncode == 0 and "Decided as `change` in the app" in prompts[0]["prompt"] and point["id"] in prompts[0]["prompt"]
-          and "read the notes file again" in prompts[0]["prompt"],
+          and "read it again before you rewrite it" in prompts[0]["prompt"],
           "the discussion is told to make the pending fix and to keep what the app recorded")
     told = os.path.join(folder, "decided-fixes.json")
     check("the user's note on how to fix it: guard the empty list" in prompts[0]["prompt"] and told in prompts[0]["prompt"]
@@ -7816,10 +7806,12 @@ def change_after_build_test():
           and e.state("ABC-140")["stages"]["approve"]["accepted"][-1]["by"] == "decision"
           and not [x for x in st["needs_you"] if x["code"] == "plan_changed"] and kept_stage(st),
           "Make the code match records the edit's difference as a decision, accepts the edit, and makes it a fix")
-    e.flow("discuss", "--turn", "--message", "Make the decided fixes.")
+    turn = e.flow("discuss", "--turn", "--message", "Make the decided fixes.")
     st = json.loads(e.flow("status", "--json"))
     check(not [x for x in st["needs_you"] if x["code"] in ("plan_changed", "fixes_pending")] and kept_stage(st),
-          "its fix is made with no notice either")
+          "its fix is made with no notice either (%r, %r)" % ([x["code"] for x in st["needs_you"]],
+                                                              [(p.get("id"), p.get("status"), p.get("turn_said"))
+                                                               for p in notes_points(folder)]))
 
     # A wording-only edit is simply accepted: no notice, and the next command takes it in.
     open(plan, "a").write("\n## Release note\n\nArchived orders are left out of the export.\n")
@@ -7896,6 +7888,28 @@ def locks_held(folder):
     return {h["lock"]: h["command"] for h in flowres.lock_holders(folder)}
 
 
+def waits_then_cancel(e, folder, *args, env=None):
+    """Starts `flow <args>` beside work that holds what it needs and returns (whether it waited its turn in the card's
+    registry instead of being refused, what it said) once it is cancelled (SIGTERM, as the app's Stop and Ctrl+C:
+    a background shell may start it with SIGINT ignored)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowres
+    p = subprocess.Popen([FLOW] + list(args), cwd=e.repo, env=dict(e.env, **(env or {})), start_new_session=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    deadline, waited = time.time() + 60, False
+    while time.time() < deadline and p.poll() is None and not waited:
+        waited = any(h.get("pid") == p.pid and h.get("waits") for h in flowres.holders(folder))
+        time.sleep(0.1)
+    if p.poll() is None:
+        os.killpg(p.pid, signal.SIGTERM)
+    try:
+        out = p.communicate(timeout=60)[0]
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out = p.communicate()[0]
+    return waited, out
+
+
 def hold_lock(folder, name, command="discuss"):
     """Another process holding one of the card's locks (a sleeper standing in for it); kill it to let go."""
     sleeper = subprocess.Popen(["sleep", "60"])
@@ -7912,7 +7926,7 @@ def hold_lock(folder, name, command="discuss"):
 
 def decide_queue_test():
     print("== deciding never blocks: Fix it records only, the fixes start once all is decided, and a decision made "
-          "while Flow is busy is saved and applied when that work ends")
+          "while Flow is busy is written at once")
     e = Env("decide-queue")
     # Two serious findings for the person, the one the review-fix loop deferred and a failing test, and medium ones.
     # The test fails at another line than the deferred finding's, so it is a problem of its own (at the same spot it
@@ -7943,22 +7957,20 @@ def decide_queue_test():
     check(not point["fixes_due"] and not status["findings"]["fixes_due"],
           "the fixes wait while the other serious finding is undecided")
     e.flow("discuss", "--turn", "--new", "--message", "hello")
-    # Flow busy on a turn that may edit, or the check of fixes (another process holds the discussion's lock): the
-    # decision is saved, and applied when that work ends; the newest on a finding replaces one saved before it.
+    # Flow busy on a turn that may edit, or the check of fixes (another process holds the code and the discussion):
+    # the decision is written into the notes at once all the same, the newest on a finding replacing the one before.
     release = hold_lock(folder, "discuss")
     try:
         a = json.loads(e.flow("decide", second, "drop", "--reason", "not worth it", "--json"))
         b = json.loads(e.flow("decide", second, "defer", "--reason", "next sprint", "--json"))
-        queue = json.load(open(os.path.join(folder, "decisions-queue.json")))
         status = json.loads(e.flow("status", "--json"))
-        check(a.get("queued") and b.get("queued") and [q["choice"] for q in queue] == ["defer"]
-              and [f.get("queued") for f in status["findings"]["open"] if f["key"] == second] == ["defer"]
-              and status["findings"]["queued"] == [second] and not status["findings"]["fixes_due"],
-              "a decision while Flow is busy is saved, a later one on the same finding replaces it, and the row shows it")
-        check(not [p for p in notes_points(folder) if p.get("finding") == second],
-              "nothing is written into the notes while Flow is busy")
-        # One saved on a finding the busy turn fixes meanwhile is dropped when it would be applied.
-        e.flow("decide", first, "drop", "--reason", "never mind", "--json")
+        mine = {p.get("finding"): p for p in notes_points(folder)}
+        check(not a.get("queued") and not b.get("queued") and mine.get(second, {}).get("deferred")
+              and "next sprint" in mine[second].get("note", "") and not status["findings"].get("queued")
+              and not os.path.exists(os.path.join(folder, "decisions-queue.json")),
+              "a decision while Flow is busy is written into the notes at once, and a later one on the same finding "
+              "replaces it")
+        # The busy turn makes the first finding's fix meanwhile.
         points = notes_points(folder)
         for p in points:
             if p.get("finding") == first:
@@ -7972,12 +7984,10 @@ def decide_queue_test():
     done = flow_events(ndjson(r.stdout), "done")
     mine = {p.get("finding"): p for p in notes_points(folder)}
     check(mine.get(second, {}).get("decision") == "note" and mine[second].get("deferred")
-          and "next sprint" in mine[second]["note"] and not os.path.exists(os.path.join(folder, "decisions-queue.json")),
-          "once the work ends, the saved decision is written into the notes")
-    check(mine[first]["decision"] == "change" and mine[first]["status"] == "applied",
-          "a saved decision on a finding fixed meanwhile is dropped")
+          and mine[first]["decision"] == "change" and mine[first]["status"] == "applied",
+          "once the work ends, the decision and the fix the turn made are both in the notes")
     check(done and done[-1].get("fixes_due") is False, "the check's done line says no fixes are due")
-    # A main-chat turn that only reads while the build holds the card holds no lock a decision waits for.
+    # A main-chat turn that only reads while the build holds the code holds nothing a decision waits for.
     release_run = hold_lock(folder, "run", "run")
     try:
         turn = subprocess.Popen([FLOW, "discuss", "--turn", "--message", "what is left?"], cwd=e.repo,
@@ -7988,7 +7998,7 @@ def decide_queue_test():
             time.sleep(0.1)
         held = locks_held(folder)
         check(".lock-main-chat" in held and ".lock-discuss" not in held,
-              "a reading turn of the main chat takes its own lock, not the discussion's")
+              "a reading turn of the main chat is in the registry as the main chat's, not the discussion's")
         running = json.loads(e.flow("status", "--json"))["running"]
         check([r for r in running if r["lock"] == "main-chat" and r["command"] == "discuss"],
               "the status still shows the main chat working")
@@ -8000,18 +8010,7 @@ def decide_queue_test():
         turn.wait(timeout=60)
     finally:
         release_run()
-    # Fixes due with a decision on them still saved wait for it.
-    release = hold_lock(folder, "discuss")
-    try:
-        e.flow("decide", second, "drop", "--reason", "changed my mind")
-        check(not json.loads(e.flow("status", "--json"))["findings"]["fixes_due"],
-              "fixes wait while a decision on them is still saved for later")
-    finally:
-        release()
-    out = json.loads(e.flow("decide", second, "fix", "--reason", "guard it", "--json"))
-    check(not out.get("queued") and out["fixes_due"] and not os.path.exists(os.path.join(folder, "decisions-queue.json")),
-          "the next decision, with the lock free, applies what was saved first")
-    # A fix saved while the check ran is due once it ends: Fix it's stream (lib/flowapi.py fix) makes it in one more
+    # A fix decided while the check ran is due once it ends: Fix it's stream (lib/flowapi.py fix) makes it in one more
     # pass, which its done line tells it.
     release = hold_lock(folder, "discuss")
     try:
@@ -8022,7 +8021,7 @@ def decide_queue_test():
     done = flow_events(ndjson(r.stdout), "done")
     check(done and done[-1]["fixes_due"] and [p for p in notes_points(folder) if p.get("finding") == second
                                                and p.get("said") == "guard it and say so"],
-          "a fix saved while the check ran is applied when it ends, and its done line says the fixes are due")
+          "a fix decided while the check ran is in the notes, and the check's done line says the fixes are due")
     # How each fix will be made, on its row: the person's Say how line, or what the finding's thread settled, the newer.
     row = lambda: [f for f in json.loads(e.flow("status", "--json"))["findings"]["open"] if f["key"] == second][0]
     check(row().get("fix_how") == {"text": "guard it and say so", "from": "you"}, "the row shows the Say how line")
@@ -9583,10 +9582,13 @@ def update_base_test():
           and "update_base" not in e.state("TEST-7"),
           "an edit Flow never saw is refused in plain words, and nothing changes")
     os.remove(e.repo + "/mine.txt")
-    open(task + "/.lock-discuss", "w").write("%d discuss" % os.getpid())
-    out = e.flow("update-base", expect=1)
-    os.remove(task + "/.lock-discuss")
-    check("Flow is busy with this change (flow discuss" in out, "a card mid-run (a chat turn included) is refused")
+    release = hold_lock(task, "discuss")
+    try:
+        waited, out = waits_then_cancel(e, task, "update-base")
+    finally:
+        release()
+    check(waited and "Waiting for" in out and e.git("rev-parse", "HEAD") == head,
+          "a card whose code a turn is changing makes the update wait, saying so, never refused (%s)" % out[-300:])
     repo_json = os.path.join(FIXTURE_REPO, "repo.json")
     open(repo_json, "w").write(json.dumps({"base_branches": ["origin/nope"]}) + "\n")
     out = e.flow("update-base", expect=1)
@@ -9679,18 +9681,11 @@ def update_base_test():
     check("no update from the base branch is waiting" in e.flow("update-base", "--push", expect=1),
           "Push with nothing waiting is refused")
 
-    # The API: Update, Push and Undo are the card's actions, refused while Flow works on the card.
+    # The API: Update, Push and Undo are the card's actions (one that waits for the code says so, never refused:
+    # norefuse_test).
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
     import flowapi
     api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env={k: e.env[k] for k in e.env if k.startswith(("FLOW_", "FAKE_"))})
-    open(task + "/.lock-discuss", "w").write("%d discuss" % os.getpid())
-    try:
-        api.route("POST", "/api/tasks/TEST-7/actions/update-base", {}, {})
-        busy = None
-    except flowapi.ApiError as x:
-        busy = (x.code, str(x))
-    os.remove(task + "/.lock-discuss")
-    check(busy and busy[0] == 409 and "Update it once that is done" in busy[1], "POST .../actions/update-base waits for a chat turn")
     code, started = api.route("POST", "/api/tasks/TEST-7/actions/update-base", {}, {"args": ["--rebase", "--force"]})
     for _ in range(300):
         if not api.lock_holders(flowapi.Path(task)) and e.state("TEST-7")["update_base"]["state"] != "undone":
@@ -9963,16 +9958,19 @@ def pr_now_test():
         gh = e.count + "/gh-calls"
         if not waiting and p.poll() is not None:
             print("  " + p.communicate()[0][-1500:])
-        check(waiting == "a round of fixes is changing the code"
+        check(waiting and "Waiting for the build to finish with the code" in waiting
               and (not os.path.exists(gh) or "pr create" not in open(gh).read()),
               "while a round of fixes edits the code, the PR waits and says why (%r)" % waiting)
         d = json.loads(e.flow("status", "--json"))
         check((d.get("pr_now") or {}).get("waiting") == waiting and not d["pr_now"]["left"],
-              "the card shows what it waits for, and offers it no second time meanwhile")
+              "the card shows what it waits for, and offers it no second time meanwhile (%r)" % d.get("pr_now"))
         set_fix("done")
+        sleeper.kill()
+        sleeper.wait()
         out = p.communicate(timeout=180)[0]
-        check("the pull request opens as soon as that ends" in out and "PR opened:" in out
-              and e.state("ABC-124")["stages"]["pr"]["status"] == "done",
+        check(out.count("Waiting for the build") == 1 and "PR opened:" in out
+              and e.state("ABC-124")["stages"]["pr"]["status"] == "done"
+              and not (e.state("ABC-124").get("pr_now") or {}).get("waiting"),
               "once the round ends, the PR opens (%s)" % out[-500:])
         check("could not be written" in out and e.git("log", "-1", "--format=%s")
               and open(os.path.join(task, "pr.md")).read().startswith("# "),
@@ -9989,6 +9987,7 @@ def lifecycle_review_test():
     from pathlib import Path
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
     import flowapi
+    import flowres
     import flowstack
     url = "https://github.com/acme/app/pull/42"
     sleepers = []
@@ -10058,7 +10057,7 @@ def lifecycle_review_test():
             flow.emit(flow.Task(kind="build"), "needs_you", code="high_findings", message="A high finding is open.")
             said_live = events(e, task)[-1]["type"]
         check(not stale and live and not live_opened,
-              "it holds the fix loop off only while its `flow pr --now` still runs (.lock-pr)")
+              "it holds the fix loop off only while its `flow pr --now` still runs (holding conversation:pr)")
         check(said_live == "needs_you", "while the PR is still being opened, a stop is still a stop (%s)" % said_live)
         check(status()["pr_now"]["left"] == [], "and while it runs, it is not offered a second time")
         free(e, task, ".lock-pr")
@@ -10081,31 +10080,19 @@ def lifecycle_review_test():
               "a run whose build is not current does not write it again either (%s)" % out[-300:])
         out = e.flow("run", "--restart", expect=1)
         check("not started over" in out and e.n("implement") == builds, "nor does --restart start it over")
-        change_state(e, task, lambda st: st["stages"].setdefault("gate", {}).update(status="running"))
-        hold(e, task, ".lock", "run")
-        with inside(e, "flow_life_gate") as flow:
-            why = flow.code_changing_now(flow.Task(kind="build"))
-        check(why and "simplicity check" in why, "a running simplicity check counts as possibly changing the code (%r)" % why)
-        free(e, task, ".lock")
 
         # ---- Open the PR now beside finishing, and chats while it commits.
         e = card("life-pr2", "ABC-141")
         task = "ABC-141"
         status = lambda: json.loads(e.flow("status", "--json"))
         hold(e, task, ".lock", "finish")
-        out = e.flow("pr", "--now", expect=1)
+        out = e.flow("pr", "--now")
         gh = os.path.join(e.count, "gh-calls")
-        check("is finishing this change" in out and (not os.path.exists(gh) or "pr create" not in open(gh).read())
+        check("is finishing this change" in out and "opens the pull request itself" in out
+              and (not os.path.exists(gh) or "pr create" not in open(gh).read())
               and not (status().get("pr_now") or {}).get("left"),
-              "while `flow finish` runs, Open the PR now refuses and is not offered (%s)" % out[-300:])
-        api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test")
-        try:
-            api.start(task, "pr-now")
-            refused = None
-        except flowapi.ApiError as x:
-            refused = (x.code, str(x))
-        check(refused and refused[0] == 409 and "finishing" in refused[1],
-              "the app's pr-now action is refused while finishing runs (%r)" % (refused,))
+              "while `flow finish` runs, Open the PR now is not offered, and asked for, says the finish opens the PR "
+              "(%s)" % out[-300:])
         free(e, task, ".lock")
         hold(e, task, ".lock-pr", "pr")
         r = subprocess.run([FLOW, "chat", "--new", "--turn", "--message", "rename the total"], cwd=e.repo, env=e.env,
@@ -10121,7 +10108,12 @@ def lifecycle_review_test():
         # The order Open the PR now goes in, and what it leaves when opening the PR fails part-way.
         with inside(e, "flow_life_order") as flow:
             seen = []
-            flow.wait_for_code = lambda t: seen.append("wait")
+
+            @contextlib.contextmanager
+            def code(t):
+                seen.append("wait")
+                yield
+            flow.pr_now_code = code
             flow.draft_pr_now = lambda t: seen.append("draft")
             flow.commit_for_pr = lambda t, *a, **k: seen.append("commit")
             flow.record_pr_now = lambda t, left: None
@@ -10256,25 +10248,28 @@ def lifecycle_review_test():
               "only with no copy of the approved plan at all does it fall back to approving the change (%r)" % stop)
         open(plan, "w").write(old_text)
 
-        # Changes while a turn holds the discussion: the plan is never put back under it, and a fix waits for it.
+        # Changes while a turn holds the discussion: the plan is never put back under it, and a decided fix is
+        # written at once.
         open(plan, "a").write("\n## Release note\n\nTotals now skip archived orders.\n")
         e.flow("findings")
-        hold(e, task, ".lock-discuss", "discuss")
+        turn = hold(e, task, ".lock-discuss", "discuss")
         notes = os.path.join(folder, "discuss-notes.md")
-        before = open(notes).read() if os.path.exists(notes) else None
-        out = e.flow("change", "--undo-plan-edit", expect=1)
-        check("working right now" in out and "Release note" in open(plan).read(),
-              "Undo my edit waits for a turn that may be editing the plan (%s)" % out[-200:])
+        undo = subprocess.Popen([FLOW, "change", "--undo-plan-edit"], cwd=e.repo, env=e.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        waited = wait_for(lambda: [h for h in flowres.holders(folder) if h.get("pid") == undo.pid and h.get("waits")],
+                          60)
+        check(waited and undo.poll() is None and "Release note" in open(plan).read(),
+              "Undo my edit waits for a turn that may be editing the plan, never refused")
         out = e.flow("change", "leave out archived orders", "--no-check", "--json")
         made = json.loads(out.strip().splitlines()[-1])
-        check(made.get("fix") == "waiting" and (open(notes).read() if os.path.exists(notes) else None) == before,
-              "a change decided while a turn runs waits to become a fix, the notes left to the turn (%r)" % made)
+        check(made.get("fix") == "pending" and "leave out archived orders" in open(notes).read(),
+              "a change decided while a turn runs becomes a fix at once, written into the notes beside it (%r)" % made)
+        turn.kill()
+        turn.wait()
+        said = undo.communicate(timeout=120)[0]
+        check(said.count("Waiting for") == 1 and ("Release note" not in open(plan).read() or "no copy" in said),
+              "once the turn ends, the undo carries on, having said once what it waited for (%s)" % said[-300:])
         free(e, task, ".lock-discuss")
-        with inside(e, "flow_life_notes") as flow:
-            answers = iter([None, {"pid": "1", "command": "discuss"}])
-            flow.card_busy = lambda t, name: next(answers, {"pid": "1", "command": "discuss"})
-            check(flow.sync_change_fixes(flow.Task(kind="build")) is None,
-                  "a turn that takes the discussion while the notes lock was awaited is seen inside it")
 
         # Item 13: the newest accepted version without a scope does not send the scope back to the original approval.
         with inside(e, "flow_life_scope") as flow:
@@ -10284,36 +10279,7 @@ def lifecycle_review_test():
                                                            {"plan": "c" * 16, "scope": None}]}}}
             check(flow.approved_scope(t) == "second", "the newest accepted version that has a scope is the one compared")
 
-        # ---- Fix it with Flow and the card's own commands, and one command at a time on a slot.
-        hold(e, task, ".lock", "test")
-        api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test")
-        try:
-            api.card_repair_route(task, "POST", ["turn"], {"message": "the app did not start"})
-            refused = None
-        except flowapi.ApiError as x:
-            refused = (x.code, str(x))
-        check(refused and refused[0] == 409 and "flow test" in refused[1],
-              "a turn of Fix it with Flow waits for the card's own command, in a line (%r)" % (refused,))
-        free(e, task, ".lock")
-        os.makedirs(os.path.join(folder, "repair"), exist_ok=True)
-        repair = subprocess.Popen(["sleep", "300"])
-        sleepers.append(repair)
-        open(os.path.join(folder, "repair", ".lock-repair"), "w").write("%d fix" % repair.pid)
-        with inside(e, "flow_life_repair") as flow:
-            flow.REPAIR_WAIT_S, flow.REPAIR_POLL_S = 0.5, 0.1
-            try:
-                flow.wait_for_repair(flow.Task(kind="build"))
-                waited = None
-            except flow.FlowError as x:
-                waited = str(x)
-            os.environ["FLOW_REPAIR_SLOT"] = e.repo
-            flow.wait_for_repair(flow.Task(kind="build"))
-            del os.environ["FLOW_REPAIR_SLOT"]
-            repair.kill()
-            repair.wait()
-            flow.wait_for_repair(flow.Task(kind="build"))
-        check(waited and "Fix it with Flow" in waited,
-              "Try again waits while a turn of Fix it with Flow runs, and not for the commands that turn runs (%r)" % waited)
+        # ---- One command at a time on a slot.
         slots = os.path.join(TMP, "life-slots")
         os.makedirs(slots)
         holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\n"
@@ -12878,19 +12844,6 @@ def replay_play_test():
         # The service: the routes the app calls.
         import flowapi
         api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=e.env, browser_dir=browser_dir)
-        sleeper = subprocess.Popen(["sleep", "60"])
-        path = flowplay.claim(browser_dir, "test", task=task, pid=sleeper.pid)
-        try:
-            api.route("POST", "/api/tasks/%s/replay" % task, {}, {"scenario": "T1"})
-            refused = None
-        except flowapi.ApiError as err:
-            refused = (err.code, str(err))
-        finally:
-            flowplay.release(path)
-            sleeper.kill()
-            sleeper.wait()
-        check(refused == (409, "Flow is testing; replay when it's done."),
-              "POST /api/tasks/<t>/replay while a test pass uses the browser: 409, in plain words (%s)" % (refused,))
         code, got = api.route("GET", "/api/tasks/%s/replay" % task, {}, None)
         check(code == 200 and got["offered"] and set(got["tests"]) == {"T1", "T2", "X1"},
               "GET /api/tasks/<t>/replay: the card's recordings and their replays")

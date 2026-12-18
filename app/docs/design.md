@@ -184,16 +184,11 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   only when the notice says something else first (`fixNowOnList`, shared/deciding.ts). The `fixes_pending` stop stays
   out of the way while the serious ones are still to decide.
   The engine's own `flow next` makes no pending fix by itself, so the app's stream is the one path.
-  A decision is never refused for Flow being busy. While another process holds the discussion's lock (a turn that
-  may edit writes the notes, or the check of fixes runs), it is saved in `decisions-queue.json` (under the notes' file
-  lock, one per finding, the newest replacing an earlier one) and `flow decide` answers `queued: true`; it is written
-  into discuss-notes.md (`apply_queued_decisions`) when that work ends: at the end of a discussion turn and of the
-  check (`discuss_after`, a chat's turn and Done), before the next turn starts, and at the next decision. One whose
-  finding was fixed meanwhile, or is gone, is dropped. The status gives `findings.queued` (keys) and each open
-  finding's `queued` (its choice); the app toasts "Saved. Flow applies it when its current work ends.", the row says
-  **Saved** and "Saved: Drop. Flow applies it when its current work ends.", and the high-severity stop counts it as
-  decided. When the work ends and the queue is applied with the fixes due, the app starts them (Card.tsx
-  `waitingToFix`: only after a decision this window saved, or a fix it asked for while the card was held, and once).
+  A decision is never refused for Flow being busy, and never held: it is written into discuss-notes.md at once,
+  also while a discussion turn or the check of fixes runs (they edit their own copy of the notes and merge it when
+  they end, the person's decision winning; section 43). `decisions-queue.json` and `queued` are gone. When the work
+  ends with the fixes due, the app starts them (Card.tsx `waitingToFix`: only after a decision this window made, or a
+  fix it asked for while the card was busy, and once).
   Fixes saved while Fix it's own stream ran come out of its check's `done` line as `fixes_due`, and the stream makes
   them in one more turn and check before `flow next` (once). A save that fails keeps the row's field open with what
   was typed (shared/deciding.ts `rowDraft`, which also keeps it across a refresh). An engine older than this answers
@@ -371,9 +366,8 @@ decision (Add a note, section 32) counts the same way: it reaches the drafting w
 follows it, and a changed note makes only that draft due again, unless the person edited it.
 
 **Comments never wait for the test pass (2026-12-16).** Drafting, editing and posting the comments are text only, so
-they run beside a test pass or anything else running on the card: `flow comments` holds a lock of its own
-(`.lock-comments`), never the card's run lock, and the service refuses `draft-comments` and `post-comments` only while
-another `flow comments` runs. Each state save merges what the other process wrote, field by field inside `review` too,
+they run beside a test pass or anything else running on the card: `flow comments` holds its own conversation
+(`conversation:comments`, section 43), never the code or the app, and a second `flow comments` waits for the first. Each state save merges what the other process wrote, field by field inside `review` too,
 so a test pass or a round saving its part keeps what was posted while it ran. While both run, the card's `working` is
 the test pass's and the Next panel says "Testing, and drafting your comments"; once the drafts are in, it says
 "Testing. 3 drafted comments to look at." with **Read them** and Stop (until 0.4.1: Post review (3)). They wait only for
@@ -1071,11 +1065,9 @@ Flow's repair agent looks and fixes what it can. It is Repair with Claude (secti
   `flow review`, Carry on). **Done**, or closing the overlay, ends the conversation ("Ended. The card stays where it
   stopped.") and leaves the stop as it was; a turn after that is a new conversation with a new backup. **Undo** puts
   the private folder back from this conversation's backup only (`flow fix --task <card> --undo --if-latest <backup>`).
-- **One at a time with the card's own commands.** The conversation runs outside the card's locks, so the two wait for
-  each other: a turn is refused in a line while a command holds the card ("Flow is running `flow test` on this card;
-  Fix it with Flow can go on once it ends.", the repair route and `flow fix --task --turn`), and a command taking the
-  card, Try again included, waits while a turn holds `repair/.lock-repair` (bin/flow `wait_for_repair`, once said;
-  never the commands that turn runs itself). The slot itself takes one starting or changing command at a time
+- **Beside the card's own commands.** A turn holds its conversation and, on a card, the card's app (`app: restart`,
+  section 43): it waits, saying so once, only for what drives or restarts the app (a test pass, a replay), and work
+  that needs the app waits for the turn the same way; nothing is refused. The slot itself takes one starting or changing command at a time
   (lib/flowstack.py `slot_lock`, a per-slot flock around `up` and its rebuild, `restart` and `reset`): a second one
   waits, saying so, and finds the slot as the first left it.
 - The conversation pieces take what they are about as props (`RepairEnd`'s `card`), so a later general "?" help chat
@@ -1676,9 +1668,8 @@ Whatever needs deciding belongs in Decisions (2026-12-13).
     notes as a pending `change` point that names the risk (`risk`, the answer's `subject` or question; `record`, the
     decision's id; its note says what happens if it goes wrong, from the answer's quote), and the discussion makes it
     with the findings' fixes (bin/flow `sync_risk_fixes`, `pending_changes_line`). The card's stop then says a fix is
-    not made yet, with **Make the fixes**. `POST /api/decisions` answers the decision with `fix: "pending"`, or
-    `"waiting"` while another process holds the discussion: the answer is recorded at once and its point written once
-    that work ends (`apply_queued_decisions`). The row says "Recorded: Fix it first. Flow makes this fix with the
+    not made yet, with **Make the fixes**. `POST /api/decisions` answers the decision with `fix: "pending"`: the
+    answer and its point are written at once, whatever runs (section 43). The row says "Recorded: Fix it first. Flow makes this fix with the
     other fixes you chose, or now with Make the fixes." It opens no thread: **Ask about this** is there for that.
     Answered again with Accept it before the fix is made, the point is taken out; Fix it first twice is one fix. The
     risk's point is not listed again among the decisions (the record's `Risk: …` decision is the one).
@@ -2308,8 +2299,7 @@ minimised and opened again.
   so Flow asks again." (or, reworded, "It read then: …"), with **Keep that decision**, which records the same choice
   and words. A decision on such a finding takes the earlier
   one's place (the same point, `before` naming the old key), so the record holds it once; a fix already made there
-  stays beside it. A decision queued while Flow was busy whose finding a check reworded meanwhile is written under its
-  old key with what the finding was, and so lands on the new one too.
+  stays beside it.
 - **Early findings (2026-12-18).** While the build's run is still in its reviews or its review-fix rounds (bin/flow
   `findings_early`: the run's lock, and its progress in implement, simplicity, reviews or autofix, else one of those
   stages running), the checked findings show and can be decided, but they are early: the status says
@@ -3504,17 +3494,17 @@ arrives on the card as findings to decide. From then on nothing edits the code b
 the check of fixes only report. Decided fixes not made yet don't hold the PR; they stay on the card, and when the
 person makes them (Make the fixes, Fix it, a chat), the check of fixes commits them ("Make the fixes decided in
 review") and pushes them to the PR. Committing only touches git's index and the branch, so it runs beside reviews
-and tests that only read; it has its own lock (`.lock-pr`), so it never waits on the run.
+and tests that only read; it holds its own conversation (`conversation:pr`), never the build's.
 
-What keeps it from racing the code: it waits for whatever changes the code (a round of fixes, the build, a running
-simplicity check, which may send the build back, a chat turn) once before it writes the PR text and again right
-before it commits; while it holds `.lock-pr`, a chat's or the main discussion's turn only reads, as while the build
-runs; and from the moment it is chosen nothing writes the build again by itself (the simplicity check's retry and a
+What keeps it from racing the code: it takes the code for reading (section 43), so it waits for whatever changes
+the code (a round of fixes, the build, a chat turn) once before it writes the PR text and again right before it
+commits, saying so once, and runs beside the reviews and tests; while it holds the code, a chat's or the main
+discussion's turn only reads, as while the build runs; and from the moment it is chosen nothing writes the build again by itself (the simplicity check's retry and a
 run whose build is not current stop with a quiet line, `build_after_pr`; `flow run --restart` is refused). It is not
-offered, and refuses, while `flow finish` or `flow pr` runs, which open the PR themselves; `flow pr` refuses while it
-runs. Whether the PR is open is read from the PR, never from how far the command got: `flow pr` keeps the stage the
+offered while `flow finish` runs, which opens the PR itself; asked for then, it says so and leaves it to the finish.
+`flow pr` and Open the PR now share `conversation:pr`, so one waits for the other. Whether the PR is open is read from the PR, never from how far the command got: `flow pr` keeps the stage the
 moment GitHub opened it, and an opening that failed asks GitHub before clearing `pr_now`. A `pr_now` with no
-`opened` counts only while its `flow pr --now` still holds `.lock-pr`: one left by a command that was killed reads
+`opened` counts only while its `flow pr --now` still holds `conversation:pr`: one left by a command that was killed reads
 as never chosen, so the fix loop, the stops and what blocks come back and the action is offered again. Stops become
 quiet lines only once the PR is open, not while it is being opened.
 
@@ -3787,9 +3777,8 @@ by itself: the plan's conversation refuses it (`flow plan` says to reopen first;
     go back to Planning or approve again.
   - **A chat that may edit** makes a decided fix the same way the main discussion's turn does: a wording edit made
     before is taken in first and a fix's edit of the plan is accepted after the turn (`chat_turn`).
-  - **Writes beside a turn.** `flow change` takes the discussion's lock, without waiting, for its writes of
-    discuss-notes.md and plan.md (`notes_writer`): while a turn or a check holds it, a decided change waits to become
-    a fix (applied when that work ends, as a decision is queued) and Undo my edit refuses in a line.
+  - **Writes beside a turn.** `flow change` writes discuss-notes.md at once under the notes' short lock, whatever
+    runs (section 43); Undo my edit takes the code for writing, waiting for a turn or a check that edits it.
   - **Findings are "not rechecked" only when the code changed.** A review's report is current while the code in
     every repository of the change is as it reviewed it (bin/flow `on_current_code`: the change's diff across its
     linked worktrees, never Flow's own files such as plan.md, which live in the task folder), whatever plan it was
@@ -4285,8 +4274,8 @@ each covers (a draft's number can shift when another is drafted again), as they 
 in plain words a draft that is gone ("that comment is not among the drafts any more"), already up, or being drafted
 again ("Flow is drafting that comment again; post it once the new draft is in"). The service route is `POST
 /api/tasks/<t>/comments/post {drafts: [[ids], …]}` (API_LEVEL 20); a Flow older than that on another machine answers
-404, and the app then asks once, "Post all N drafted comments?", and posts them together as before. Posting holds its
-own lock (`.lock-post`), never drafting's (`.lock-comments`): a comment or reply goes up while Flow drafts the others,
+404, and the app then asks once, "Post all N drafted comments?", and posts them together as before. Posting holds
+`post`, never drafting's conversation (section 43): a comment or reply goes up while Flow drafts the others,
 and two posts never go up at once ("another comment or reply is going up now"). Comment on all N clear defects
 (section 32) posts its comments together, as one review, once Flow has drafted them all, with no other click.
 
@@ -4949,14 +4938,13 @@ What one may do follows where the card is, worked out on each turn (`chat_powers
   chat's: asked to, it says so and names Change the plan.
 - **After approval, on a build card**: a discussion of its own. Its first turn is the discussion's opening (the
   discuss-change skill, the findings, the same `discuss-notes.md`), and it may edit the branch. Each such turn takes
-  the discussion's lock as well as its own, so only one turn that can edit runs on a card: a second gets 409
-  "another chat on this change is working; try again when it finishes". Before it runs, the check of the fixes
+  the code for writing as well as its own conversation, so only one turn that can edit runs on a card: a second,
+  meanwhile, answers reading only, as below (section 43). Before it runs, the check of the fixes
   begins (or carries on), so **Done discussing** checks its edits with the discussion's. Done discussing works when
   only a chat edited (no main discussion yet), and a chat can run the same check itself (`POST .../chats/<id>/done`).
-- **Busy, on a build card**: while another process holds the card's run lock (`.lock`: the build itself, for example
-  its step that fixes what the reviews found, a test pass, or any command holding the card) or the discussion's lock
-  (the main discussion, another chat's editing turn, a check of fixes), a chat that could edit answers at once and
-  reads only, as on a review. It is told something else is changing the code (the build named first) and that the
+- **Busy, on a build card**: while other work holds the code (the build's implementing or fixing steps, the main
+  discussion, another chat's editing turn, a check of fixes, Open the PR now; section 43), a chat that could edit
+  answers at once and reads only, as on a review. It is told something else is changing the code (the build named first) and that the
   code and findings may still change, starts no confirmation of the findings, leaves `findings.md` to the command
   holding the card (`chat_findings`), begins no check of edits, and runs without the editing tools. The first turn
   after that work ends gets its edit powers back (the chat is told it moved on, with the discussion's opening).
@@ -4965,13 +4953,12 @@ On a review, the main chat is read-only too (`flow discuss --turn`, `review_chat
 the review runs, from what is there so far (the PR, its diff, the reports already written), and is told when the
 review is still running or has finished since. It takes only its own conversation's lock, never the review's, and owes
 no check. What the person settles is offered for the record after the turn, as from every conversation; editing
-someone else's PR is `flow discuss` in a terminal. The main chat of a build card does the same while another process
-holds the card's run lock (`flow discuss --turn`, `discuss_busy_turn`; the app does not hold the main chat back while
-the build runs): the turn answers at once, reading only, told which command holds the card, and starts no
-confirmation and no check. It takes its own lock (`.lock-main-chat`, bin/flow `MAIN_CHAT_READ`), not the discussion's,
-so a decision on a finding made while it answers is written at once; the service counts that lock as the main chat's
-(lib/flowapi.py `session_locks`: Stop finds it, a second turn is refused as already running, Fix it waits for it), the
-status lists it under `running` (command `discuss`), and a turn that may edit waits for it to end. The first turn
+someone else's PR is `flow discuss` in a terminal. The main chat of a build card does the same while other work
+holds the code for writing (`flow discuss --turn`, `discuss_busy_turn`; the app does not hold the main chat back while
+the build runs): the turn answers at once, reading only, told which command holds the code, and starts no
+confirmation and no check. It holds only its conversation (`conversation:discuss`), so a decision on a finding made
+while it answers is written at once; Stop finds it in the registry, the status lists it under `running` (command
+`discuss`), and a second turn waits for it to end. The first turn
 after the work ends is told it may change the code again, with the
 discussion's whole opening when the conversation began during the build.
 **Before a chat turn: nothing slow.** A turn's first word should come as fast as the agent's own, so before its
@@ -4989,8 +4976,8 @@ agent starts a turn does only what the turn needs, cheaply:
   writes `findings.md` when it ends; the app picks the findings up from the status. One that fails leaves the
   findings as they were, and the next turn tries again. The check of fixes (Done discussing) still confirms what its
   own reviews found: that runs after the turns, never before a first word.
-- *Bookkeeping out of the way.* Decisions queued while Flow was busy go in first (`apply_queued_decisions`: cheap,
-  and the turn must see them), and so does the check-of-fixes snapshot for a turn that may edit (`begin_fix_check`).
+- *Bookkeeping out of the way.* The check-of-fixes snapshot for a turn that may edit is taken first
+  (`begin_fix_check`).
   `manifest.md` and `findings.md` are written beside the stream once the agent's process is spawned (run_turn's
   `meanwhile`); the manifest only when the code changed since it was last written (`turn_manifest`: each
   repository's HEAD and `git status`, and the size and time of each file it names). The slot is read
@@ -4998,7 +4985,7 @@ agent starts a turn does only what the turn needs, cheaply:
   only for a turn that sends it.
 - *The browser only when needed* (section 16, "A chat drives the browser").
 - *Each turn timed.* One `{"type": "flow", "event": "timing"}` per turn, inside it (before `turn_end`), in
-  milliseconds: each step before the agent starts (`steps`: queued_decisions, fix_check, findings, browser, slot,
+  milliseconds: each step before the agent starts (`steps`: fix_check, findings, browser, slot,
   opening, code), the work beside the stream (`meanwhile`: manifest, findings), `before_spawn` (from the process's
   start, Python's own start and Flow's loading included), `first_event` and `first_text` (from the spawn), `total`,
   the `runner` and whether it had the `browser`. The same goes to the card's log (`events.jsonl`, `turn_timing`), which
@@ -5494,3 +5481,100 @@ Tests: `app/tests/unit/resource.test.ts`, `steady.test.ts`, `board-steady.test.t
 `tests/helpers/steady.mts`), `tests/address_cache_test.py`, `tests/run.py address_app_test`, `tests/inbox_test.py
 unit_test`, `tests/boot_test.py`. `app/tests/e2e/timing.spec.mts` reports click, tab-switch and card-open times
 measured in the renderer (`tests/helpers/timing.mts`) against 100, 50 and 200 ms, without failing on them.
+
+## 43. Nothing you ask for is refused because other work runs (0.4.3)
+
+"You can't run flow test while a review is ongoing … these are two completely separate things." Every command
+took one of a dozen named card locks (`.lock`, `.lock-discuss`, `.lock-pr`, ...) for its whole life, and the
+service, the routes and the commands refused in some 28 places with "Flow is already running X on this card; try
+again once it ends". A test pass waited out a review's write-up, Go ahead was refused while the walkthrough was being
+written, a decision was parked in a queue while a discussion turn ran, and Fix it, Undo, Update from the base branch,
+Mark done and the replay each had a refusal of their own.
+
+The rule: **work waits only for what it really shares, and only for as long as that part runs. A wait is said once,
+with what it waits for, roughly how long, and how to cancel. The person's records are written at once, whatever
+runs.**
+
+### Resources, not the card
+
+`lib/flowres.py`. A step of Flow's work declares what it uses and how (`wants`, such as `{"code": "read", "app":
+"drive"}`) and holds it for as long as that step runs. Two pieces of work wait on each other only when they want the
+same resource in modes that conflict (`COMPAT`); the card itself is never a resource.
+
+| Resource | Modes | Who holds it |
+|---|---|---|
+| `code` (per worktree: every card in it shares one) | read (shared), write | a test pass, the reviews and Open the PR now (its commit moves the branch, never a file) read; implementing, fixes, an editing turn and Update from the base branch write |
+| `app` (the card's slot) | drive, restart | a test pass, a UI review, a replay drive it; a test's setup (Go ahead), Fix it with Flow restart it |
+| `profile` (the repository's) | read, write | stack-init writes |
+| `browser` (the machine's) | tab (shared), whole | a chat turn takes a tab; a replay takes the whole browser |
+| `conversation:<id>` | turn | one agent conversation: a chat, a thread, the build, the review, a round of comments |
+| `post`, `walkthrough`, `merge-check` | x | posting to GitHub, writing the walkthrough, one merge check |
+
+A command holds its conversation for its life and takes the rest step by step (bin/flow `hold`, `step`,
+`holds_while`): `flow review` holds its reviews' code read, then the app for its test pass, and only the walkthrough
+for its write-up, so a test pass or a Go ahead runs beside the write-up and a second test pass waits only for the
+review's own. The running code of each step (`running.review.test`, `running.review.writeup`, ...) is a reason code
+in `lib/flowreasons.json`.
+
+### One registry of what runs
+
+Every holder writes a claim, `<card>/.res/holders/<pid>-<seq>.json`, and keeps a flock on its own lock file while
+it holds; liveness is that flock, so a killed command frees what it held at once. The claims are the card's
+registry: what runs, what it holds or waits for, who started it, and how to stop it (`holders`, `holding`,
+`running`). Every "is something running" read in bin/flow and the service reads it (`holding_res`, `others`);
+nothing globs `.lock*` files any more. A live `.lock*` file from a process started before an update is read as a
+holder of what its name stood for (`LEGACY`), for one release.
+
+Waiting is first come first served, the person's work before Flow's own, and nothing holds one resource while it
+waits for another, so there are no deadlocks. A waiting claim is in the registry too (`waits`: the resource, what it
+waits behind, and roughly how long), so a status can say what a request waits for.
+
+### Waits said once
+
+A step that has to wait says it once (bin/flow `waiting_line`): one line in the terminal in the reason's own words
+(`wait.app`: "Waiting for the review's test pass to finish with the app (about 10 min). Press Ctrl+C to cancel."), a
+`waiting` event, and a line in the turn's stream for a command the app streams. When the wait ends, a second
+`waiting` event says how long it took. No wait has a time limit: Ctrl+C, or the app's Stop, cancels it. Open the PR
+now's "waiting for the code" note comes from the same wait.
+
+### The person's requests: intents
+
+`lib/flowintent.py`, `lib/flowowner.py`. Every action is an intent `{id, kind, args}`. Records (a decision, a mark,
+a title, an answer) are written at once. Work that wants resources starts at once when they are free, or is saved
+and started by itself once they are, as the person asked; a saved request that is no longer needed by then is said
+once (`not_needed.*`) and dropped, and one that fails stays failed until the person asks again. `flow home` keeps one
+owner per card that carries out its intents one at a time and keeps the card's `rev`; `POST
+/api/tasks/<card>/intents`, `GET` the same (`{entries, intents, applied, rev}`), `DELETE .../intents/<id>`. An app
+that sends `X-Flow-Intents: 1` gets the older routes answered as the intent they stand for, never a 409 for busy.
+
+### Notes a turn and the person both write
+
+A discussion turn, a chat turn that may edit, the address session and Fix it no longer own discuss-notes.md,
+address-notes.md or replies.md for their turn. The turn edits its own staged copy (`lib/flownotes.py` `stage`; the
+prompt names that copy, `kept_notes_line`), and when it ends Flow merges it into the file as it is then (`finish`:
+three-way, item by item, the person's version winning where both changed one). Decisions, Undo, and thread decisions
+go to the file at once under its short lock (`notes_locked`, re-entrant within a process). `decisions-queue.json`,
+`apply_queued_decisions` and the "Saved. Flow applies it when its current work ends." toast are gone: a decision is
+recorded the moment it is made.
+
+### Marks during a test pass
+
+Marking a test (passed, failed, can't test) while a test pass runs writes test-report.md at once, and also keeps the
+mark in `test-marks.json`. When the pass's own report lands (`accept_pending`), the marks are applied again to the
+scenarios still waiting on the person (`keep_marks`); a scenario the pass ran again keeps the pass's result, with a
+note saying so.
+
+### What still waits, and what is gone
+
+- **Mark done and merge** wait for everything running on the card to finish (`wait_for_card`: the exclusive modes of
+  what its entries hold or want), saying so once.
+- **Deleting a card or a repository chat** stops what runs on it, after the confirmation says so.
+- **Gone**: every "already running", "once it ends" and busy 409 refusal (R1–R28 of the owner design); the show-it
+  queue files and `started_test`; `CHAT_BUSY`, `REPAIR_WAIT_S`, the stack-setup and PR-now bounded waits; `card_busy`,
+  `lock_holder`, `acquire_lock`. A run of the person's own terminal (Try) still answers 409 while their previous
+  command there runs: that is one terminal, not the card.
+
+Tests: `tests/norefuse_test.py` (matrix: what runs together and what waits, from the resources; guard: no way left
+to refuse for being busy; proof: the real engine with stand-in agents: a test pass beside a review's write-up, a
+test pass waiting on a review's test pass and starting when it ends, deciding during a discussion turn, Go ahead
+during a review's write-up), `tests/res_test.py`, `tests/notes_merge_test.py`, `tests/owner_test.py`.

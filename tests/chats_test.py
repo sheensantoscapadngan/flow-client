@@ -14,8 +14,10 @@ chats_test.)
 """
 import json
 import os
+import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -277,9 +279,17 @@ def card_test():
     code, out = api.route("POST", "/api/tasks/TEST-80/chats/c2/stop", {}, {})
     check(code == 200 and out == {"stopped": False}, "stopping a chat with no turn running stops nothing")
     holder = Holder(task, ".lock-chat-c2", "chat")
-    code, why = refused(api, "POST", "/api/tasks/TEST-80/chats/c2/turn", {"message": "again"})
-    check(code == 409, "a second turn of the same chat is refused while one runs")
+    got = {}
+    second = threading.Thread(target=lambda: got.update(r=stream(api, "/api/tasks/TEST-80/chats/c2/turn",
+                                                                 {"message": "again"})))
+    second.start()
+    import flowres
+    waited = rt.wait_for(lambda: [h for h in flowres.holders(task) if h.get("waits")], 60)
     holder.end()
+    second.join(180)
+    code, lines = got.get("r") or (None, [])
+    check(waited and code == 200 and events(lines, "exit")[-1]["code"] == 0,
+          "a second turn of the same chat waits for the first to end, then runs, never refused")
     holder = Holder(task, ".lock-discuss", "discuss")
     code, lines = stream(api, "/api/tasks/TEST-80/chats/c2/turn", {"message": "still planning?"})
     check(code == 200 and events(lines, "exit")[-1]["code"] == 0,
@@ -308,8 +318,10 @@ def card_test():
           "its agent may use the editing tools")
     edit_prompt = prompts(e, "chat")[-1]["prompt"]
     check("discuss-change/SKILL.md" in edit_prompt and "Done discussing" in edit_prompt
-          and os.path.join(task, "discuss-notes.md") in edit_prompt and "several chats on this change" in edit_prompt,
-          "its first turn is the discussion's opening, with the same notes file and Done discussing")
+          and re.search(re.escape(os.path.join(task, ".pending", "discuss-notes.")) + r"p\d+-\d+\.md", edit_prompt)
+          and "several chats on this change" in edit_prompt,
+          "its first turn is the discussion's opening, with Done discussing and the discussion's notes, as this "
+          "turn's own copy (merged into the same notes file when it ends)")
     state = json.load(open(os.path.join(task, "state.json")))
     check(state.get("fix_check"), "the check of the fixes is owed")
     r = e.run("chat", "c1", "--turn", "--message", "now that it is approved?")
@@ -324,9 +336,6 @@ def card_test():
     check(code == 200 and res.get("can_edit") is False and "--disallowedTools" in open(e.count + "/chat-turn-args").read()
           and "Something else is changing this code right now" in busy_prompt,
           "while something else holds the card's code, a chat still answers, reading only, and says why (flow#5)")
-    code, why = refused(api, "POST", "/api/tasks/TEST-80/chats/%s/done" % out["id"], {})
-    check(code == 409 and why == "another chat on this change is working; try again when it finishes",
-          "its Done discussing waits for the other work to finish")
     holder.end()
     r = e.run("discuss", "--done")
     done = events(ndjson(r.stdout), "done")
@@ -671,9 +680,12 @@ def repo_test():
 
     holder = Holder(folder, ".lock-chat", "repo-chat")
     check(e.json("repo-chat", "--list", "--json")["chats"][0]["running"], "a chat whose turn runs says so")
+    reaper = threading.Thread(target=holder.proc.wait)
+    reaper.start()
     code, _ = refused(api, "DELETE", "/api/chats/%s" % cid)
-    r = e.run("repo-chat", cid, "--delete", expect=1)
-    check(code == 409 and "working" in r.stderr and os.path.isdir(folder), "a chat is not deleted while it works")
+    reaper.join(30)
+    check(code == 200 and holder.proc.poll() is not None and not os.path.isdir(folder),
+          "deleting a chat whose turn runs stops the turn, then deletes it")
     holder.end()
     code, made = api.route("POST", "/api/chats", {}, {"repos": [{"repo": e.repo}], "title": "Throwaway"})
     check(code == 201 and made["title"] == "Throwaway" and made["repos"][0]["repo"] == repo,

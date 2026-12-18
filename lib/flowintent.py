@@ -1,4 +1,4 @@
-"""Intents: one queue for every request of the person's that has to wait (design.md section 42).
+"""Intents: one queue for every request of the person's that has to wait (design.md section 43).
 
 Every action the person takes on a card is an intent {id, kind, args}. Its kind (KINDS) says what it needs:
   records only   written at once (a decision, a mark, a title): never waits, never refused for anything running
@@ -36,21 +36,28 @@ SCENARIO = re.compile(r"^[A-Z]{1,3}\d{1,4}$")
 
 # What a test pass holds: stable code, the card's app, a tab of the shared browser, the stack profile to read.
 TEST = {"code": "read", "app": "drive", "browser": "tab", "profile": "read"}
-# The old named lock each Next-panel action takes until its command holds phases (lib/flowres.py LEGACY).
-ACTION_LOCK = {"pr-now": "pr", "draft-comments": "comments", "post-comments": "post", "doc": "doc",
-               "merge-check": "merge-check"}
-# What each Next-panel action holds when it starts, once its command is converted to phases.
-ACTION_WANTS = {}
+# What the command behind each Next-panel action holds as it starts (bin/flow: its first `hold`); its later steps take
+# what they use as they go. One that holds nothing at first ({}) starts at once and waits inside, said once.
+CODE_WRITE = {"code": "write"}
+ACTION_WANTS = {"approve": {"conversation:plan": "turn"}, "run": {"conversation:build": "turn"}, "test": TEST,
+                "finish": {"conversation:build": "turn"}, "next": {}, "pr": {"conversation:pr": "turn"},
+                "pr-now": {"conversation:pr": "turn"},
+                "review": dict(CODE_WRITE, **{"conversation:review": "turn"}),
+                "run-code": dict(CODE_WRITE, **{"conversation:review": "turn"}),
+                "followup": {"walkthrough": "x", "conversation:review": "turn"},
+                "draft-comments": {"conversation:comments": "turn"}, "post-comments": {"conversation:comments": "turn"},
+                "doc": {"walkthrough": "x"}, "merge-check": {"merge-check": "x"},
+                "update-base": CODE_WRITE, "update-base-push": dict(CODE_WRITE, post="x"),
+                "update-base-undo": CODE_WRITE, "reopen-plan": {"conversation:plan": "turn"},
+                "keep-plan": {"conversation:plan": "turn"}, "revise-plan": {"conversation:plan": "turn"},
+                "change-match": {}, "change-undo": CODE_WRITE, "change-here": {}, "change-new-card": {}}
 # Everything on a card: Mark done and Merge wait for all of it.
 ALL = {"code": "write", "app": "restart", "walkthrough": "x", "post": "x", "merge-check": "x"}
 
 
 def action_wants(action):
     """What the command behind a Next-panel action holds as it starts."""
-    import flowres
-    if action in ACTION_WANTS:
-        return dict(ACTION_WANTS[action])
-    return flowres.legacy_set(ACTION_LOCK.get(action, "run"))
+    return dict(ACTION_WANTS.get(action) or {})
 
 
 class Kind:

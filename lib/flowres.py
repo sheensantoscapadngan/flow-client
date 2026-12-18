@@ -1,4 +1,4 @@
-"""Resources: what a step of Flow's work really shares with other work, held for that step only (design.md section 42).
+"""Resources: what a step of Flow's work really shares with other work, held for that step only (design.md section 43).
 
 A step declares the resources it uses and in which mode (`wants`, such as {"code": "read", "app": "drive"}) and holds
 them for as long as the step runs (phase). Two pieces of work wait on each other only when they want the same resource
@@ -29,10 +29,8 @@ The scope of a resource is the card's own folder, except `profile` (the reposito
 (the machine's, browser_scope), whose claims are mirrored into those folders. The card of a folder is card_of: a round
 in the address folder, a check of fixes in its own folder and a follow-up review all claim under their card.
 
-Commands not converted to phases yet take the old named locks through legacy(): the name maps to its conservative set
-(LEGACY), two legacy holders conflict only when they have the same name in the same folder (as the old `.lock-<name>`
-files did), and a legacy holder conflicts with a phase as its set says. A live `.lock*` file a process from before an
-update still holds is read as a legacy holder too, for one release.
+Every command takes resources; nothing takes a named card lock any more. A live `.lock*` file that a process from
+before an update still holds is read as a holder of the resources its name stood for (LEGACY), for one release.
 
 Standard library only: bin/flow, the service and the tests import it."""
 import contextlib
@@ -58,9 +56,9 @@ MODES = {"code": ("read", "write"), "profile": ("read", "write"), "app": ("drive
 COMPAT = {"code": {("read", "read")}, "profile": {("read", "read")}, "app": set(), "browser": {("tab", "tab")},
           "conversation": set(), "post": set(), "walkthrough": set(), "merge-check": set()}
 # Resources outside the card's own folder, and where their claims are mirrored.
-SCOPED = ("profile", "browser")
+SCOPED = ("code", "profile", "browser")
 
-# The old named locks, each as the resources it stood for, held for the command's whole life.
+# The old named locks, each as the resources it stood for: how a live `.lock*` file from before an update is read.
 LEGACY = {"run": {"code": "write", "app": "drive"},
           "discuss": {"code": "write", "conversation:discuss": "turn"},
           "main-chat": {"conversation:discuss": "turn"},
@@ -75,7 +73,7 @@ LEGACY = {"run": {"code": "write", "app": "drive"},
           "ui": {"conversation:ui": "turn", "app": "drive"},
           "unblock": {"app": "restart"},
           "merge-check": {"merge-check": "x"},
-          "pr": {"post": "x"},
+          "pr": {"conversation:pr": "turn", "code": "read", "post": "x"},
           "stack-init": {"conversation:stack-init": "turn"},
           "repair": {"conversation:repair": "turn"},
           "chat": {"conversation:chat": "turn"}}
@@ -208,6 +206,12 @@ def card_of(folder):
 def profile_scope(cache_dir, repo):
     """Where a repository's stack profile's claims are kept."""
     return Path(cache_dir) / "res" / ("profile-" + hashlib.sha1(str(repo).encode()).hexdigest()[:16])
+
+
+def code_scope(cache_dir, worktree):
+    """Where a worktree's code claims are kept, so every card working in the same worktree (a build, a review of the
+    person's own branch, a check of fixes) takes the code from one place."""
+    return Path(cache_dir) / "res" / ("code-" + hashlib.sha1(str(Path(worktree).resolve()).encode()).hexdigest()[:16])
 
 
 def browser_scope(browser_dir):
@@ -360,7 +364,9 @@ def _legacy_files(folder):
 
 def holders(folder, waiting=True):
     """The card's registry: every live entry of the card `folder` belongs to (card_of), its sub-folders' included,
-    each with what it holds and, when it waits, what it waits for. Old `.lock*` files of the card's folders count."""
+    each with what it holds and, when it waits, what it waits for. Old `.lock*` files of the card's folders count.
+    `waiting` off: only the entries that hold something or wait for nothing (a command waiting for one more resource
+    still holds what it took before)."""
     card = card_of(folder)
     out = _read_claims(card)
     seen = {(c.get("pid"), c.get("legacy"), c.get("folder")) for c in out}
@@ -369,7 +375,7 @@ def holders(folder, waiting=True):
             if (c["pid"], c["legacy"], c["folder"]) not in seen:
                 out.append(c)
     if not waiting:
-        out = [c for c in out if c.get("waits") is None]
+        out = [c for c in out if c.get("waits") is None or c.get("holds")]
     return sorted(out, key=lambda c: (c.get("created") or 0, c.get("id") or ""))
 
 
@@ -851,11 +857,6 @@ def lock_holders(folder):
             out.append({"lock": lock_file_name(name_of(c)), "pid": int(c["pid"]),
                         "command": c.get("command") or what_command(c)})
     return sorted(out, key=lambda h: (h["lock"], h["pid"]))
-
-
-def any_holder(folder):
-    """Whether any live process holds anything for the card (a phase or a named lock)."""
-    return bool(holders(folder, waiting=False))
 
 
 def running_cards(work_dir):

@@ -1,4 +1,4 @@
-"""Notes files both the person and an agent write, merged instead of locked (design.md section 42).
+"""Notes files both the person and an agent write, merged instead of locked (design.md section 43).
 
 A notes file (discuss-notes.md, address-notes.md, replies.md, triage-notes.md) is Markdown prose that ends in one JSON
 block whose lists hold the items: discussion points, thread decisions, replies. No agent owns such a file for its
@@ -23,6 +23,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 from pathlib import Path
 
 LISTS = ("points", "decisions", "replies")
@@ -163,13 +164,30 @@ def lock_path(path):
     return Path(path).parent / ".notes.lock"
 
 
+_HELD = {}
+_GUARD = threading.Lock()
+
+
 @contextlib.contextmanager
 def locked(path):
-    p = lock_path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with open(str(p), "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
+    """The card's notes lock, held for a short write. Re-entrant within a process (a write that calls another write
+    of the same card's notes takes it once); other threads of the process wait like other processes."""
+    p = str(lock_path(path))
+    with _GUARD:
+        held = _HELD.setdefault(p, [threading.RLock(), 0, None])
+    with held[0]:
+        if held[1] == 0:
+            Path(p).parent.mkdir(parents=True, exist_ok=True)
+            held[2] = open(p, "w")
+            fcntl.flock(held[2], fcntl.LOCK_EX)
+        held[1] += 1
+        try:
+            yield
+        finally:
+            held[1] -= 1
+            if held[1] == 0:
+                held[2].close()
+                held[2] = None
 
 
 def write(path, text):
@@ -249,7 +267,8 @@ def update(path, fn):
 
 
 def pending_turns(path):
-    """The turn ids with a staged copy of this notes file still there (a turn that died before it merged)."""
+    """The turn ids with a staged copy of this notes file, or only its base, still there (a turn that died before it
+    merged, or while it was being staged)."""
     path = Path(path)
     d = path.parent / STAGED
     try:
@@ -259,6 +278,7 @@ def pending_turns(path):
     out = []
     for n in names:
         m = re.match(r"^%s\.(.+?)%s$" % (re.escape(path.stem), re.escape(path.suffix)), n)
-        if m and not m.group(1).endswith(".base"):
-            out.append(m.group(1))
+        turn = m.group(1)[:-len(".base")] if m and m.group(1).endswith(".base") else m.group(1) if m else None
+        if turn and turn not in out:
+            out.append(turn)
     return sorted(out)

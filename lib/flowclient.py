@@ -1,4 +1,4 @@
-"""A command's line to the card's owner in `flow home`, when the service runs here (design.md section 42).
+"""A command's line to the card's owner in `flow home`, when the service runs here (design.md section 43).
 
 A flow command in a terminal behaves the same with and without the service: the same library functions decide
 (lib/flownotes.py, lib/flowintent.py, lib/flowres.py); only the transport differs. With the service, a command

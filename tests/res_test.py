@@ -315,6 +315,22 @@ def steps_test():
         check(e.entry["holds"] == {"conversation:thread-a": "turn"} and e.entry["what"]["code"] == "running.thread",
               "and gives back only its own")
     check(e.entry["holds"] == {}, "the outer step gives back the rest")
+    # A command waiting for one more resource still holds what it took before, and the registry says so.
+    e.take({"conversation:pr": "turn"}, "running.pr")
+    writer = hold(d, {"code": "write"})
+    waiting = threading.Thread(target=lambda: e.take({"code": "read"}, "running.pr"))
+    waiting.start()
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline and not (e.entry.get("waits") and (d / ".res").exists()):
+            time.sleep(0.05)
+        check(e.entry.get("waits") and fr.holding(d, "conversation:pr", others=False)
+              and [h for h in fr.holders(d, waiting=False) if h.get("id") == e.id],
+              "a command waiting for the code still holds its conversation, as the registry reads it")
+    finally:
+        let_go(writer)
+        waiting.join(10)
+    check(e.entry["holds"] == {"conversation:pr": "turn", "code": "read"}, "and takes the code once it is free")
     e.release()
 
 

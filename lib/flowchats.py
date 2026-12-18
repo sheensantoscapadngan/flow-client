@@ -82,8 +82,9 @@ def clean_title(title):
 
 
 def lock_pid(folder, name):
-    """The pid holding the named lock in `folder` (CARD_TURN_LOCK, REPO_TURN_LOCK), while it runs; else None."""
-    holder = flowres.legacy_holder(folder, flowres.lock_name(name))
+    """The pid of the live entry in `folder` going by the named lock's name (CARD_TURN_LOCK, REPO_TURN_LOCK: the
+    chat's conversation, lib/flowres.py named), while it runs; else None."""
+    holder = flowres.named(folder, flowres.lock_name(name))
     return int(holder["pid"]) if holder else None
 
 

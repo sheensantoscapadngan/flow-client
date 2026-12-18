@@ -1,4 +1,4 @@
-"""The owner of each card's live state, inside `flow home` (design.md section 42).
+"""The owner of each card's live state, inside `flow home` (design.md section 43).
 
 The service keeps one CardOwner per card. It is the single writer of what the person asks on that card: every intent
 (lib/flowintent.py) goes through it, one at a time per card. It knows what runs on the card from the card's registry

@@ -76,7 +76,7 @@ Real listing after a stand-in run: `plan.md plan-review.md plan-review/round-N.m
 review-*.md (11) finding-confirmations/ findings.md autofix/round-N/{findings.json,findings.md,report.md}
 autofix-report.md test-report.md test-report.html test-shots/ test-videos/ test-replays/ test-capture.jsonl replays/ test-progress.md
 walkthrough.html
-discuss-notes.md finish-report.md pr.md logs/*.log state.json .pending/ .lock*`.
+discuss-notes.md finish-report.md pr.md logs/*.log state.json .pending/ .res/holders/`.
 
 `state.json` (written through `Task.save()`, which merges with disk under a file lock so two flow processes
 can save concurrently):
@@ -190,8 +190,10 @@ notification).
   What happens after the session (validation, plan review, fixes check) runs when the process exits:
   **exiting the session is the "I'm done" signal.**
 - `setup_chat()` (a short question before a run) only runs on a TTY and is skipped with `FLOW_SETUP=0`.
-- Locks: `.lock` (run, plan, finish) and `.lock-<name>` (discuss, ui, merge-check) hold `pid command`;
-  `lock_holder` checks the pid is alive. `flow home` shows "running: <command>" from these.
+- No card locks: each step of a command holds the resources it uses (the code, the app, a conversation, ...) for as
+  long as it runs, as a claim in `.res/holders/` kept alive by a flock (`lib/flowres.py`, design.md section 43).
+  The claims are the card's registry of what runs; `flow home` shows "running: <command>" from them, and work that
+  conflicts waits its turn, saying so once, instead of being refused.
 - `notify()` prints `>> message` and, with a task, writes it to the event log. It posts no desktop notification.
 - Model choice per stage: `claude_models` (plan review on Fable by default).
 
