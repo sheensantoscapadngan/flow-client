@@ -477,7 +477,7 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
     // own home, and a card's media comes from there.
     record: local.record ? (repo, q) => everyHome((s) => s.record?.(repo, q)).then(mergeRecord) : undefined,
     recordRecent: local.recordRecent ? (repo) => everyHome((s) => s.recordRecent?.(repo)).then(mergeRecord) : undefined,
-    // Words inside the cards (design.md section 43): every home's, a card elsewhere named by its key. A home whose Flow
+    // Words inside the cards (design.md section 44): every home's, a card elsewhere named by its key. A home whose Flow
     // has no such route answers null and is left out; none has it, and ⌘K shows no "In cards".
     searchCards: local.searchCards ? (q) => everyHome((s) => s.searchCards?.(q)).then(({ mine, theirs }) =>
       mergeSearch([mine as CardSearch | null, ...theirs.map((t) => keyedSearch(t.answer as CardSearch | null, t.machine))])) : undefined,

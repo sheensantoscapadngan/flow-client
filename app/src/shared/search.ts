@@ -1,4 +1,4 @@
-// Find and search (design.md section 43): the words a card holds, wherever they are on it, and the words of every card
+// Find and search (design.md section 44): the words a card holds, wherever they are on it, and the words of every card
 // from ⌘K. One matching rule for both, and for the engine's route (lib/flowsearch.py): the query's words as typed, in
 // that order, any case, any run of spaces; a match shows as a short snippet around it. A card's words are the ones its
 // views show (displayText, nameIds), never its raw ids, so what is found is what the person reads there.

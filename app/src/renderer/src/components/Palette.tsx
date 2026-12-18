@@ -3,7 +3,7 @@
 // ticket, PR number or repository; Ask about this, when a decision, evidence or finding row was in
 // focus; what the page offers now (a button marked `data-palette`: Check the merge on a card, Repair with Claude on
 // This Mac); every keyboard shortcut, under Keyboard shortcuts (or by typing "keys"); and, from three letters on, what
-// the cards themselves say, under In cards (design.md section 43), opened at the match. Arrows move, Enter goes, Esc
+// the cards themselves say, under In cards (design.md section 44), opened at the match. Arrows move, Enter goes, Esc
 // closes.
 import { ChevronsUpDown, FileSearch, PanelLeft, CircleArrowRight, GitMerge, GitPullRequest, Hammer, Keyboard, MessageSquare, MessagesSquare, Minus, Play, Plus, Search, Server, Settings, Signpost, SquareTerminal, Wrench } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'

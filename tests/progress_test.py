@@ -1004,8 +1004,29 @@ def busy_beside_test():
           "every call back and silence past STALL_S: stalled")
 
 
+def entries_test():
+    print("== each command keeps its own progress file beside progress.json: two side by side never hide each other")
+    history()
+    d = card("entries")
+    (d / fp.ENTRY_DIR).mkdir()
+    lead = fp.Progress("review", ["context", "reviews"], path=d / fp.FILE, also=[d / fp.entry_file(999991)], pid=999991)
+    beside = fp.Progress("test", ["setup", "scenarios"], path=None, also=[d / fp.entry_file(999992)], pid=999992)
+    check(json.loads((d / fp.FILE).read_text())["command"] == "review", "progress.json stays the lead command's")
+    alive = lambda pid: int(pid) in (999991, 999992)  # noqa: E731
+    running = fp.current_all(d, is_alive=alive)
+    check(sorted(w["command"] for w in running.values()) == ["review", "test"],
+          "current_all lists both commands running side by side (%s)" % sorted(running))
+    check(fp.current(d, is_alive=alive)["command"] == "review", "current() still says the lead one")
+    beside.end("done")
+    check([w["command"] for w in fp.current_all(d, is_alive=alive).values()] == ["review"],
+          "a finished one leaves the list")
+    os.utime(str(d / fp.entry_file(999992)), (time.time() - fp.ENTRY_KEEP_S - 5,) * 2)
+    fp.prune_entries(d)
+    check(not (d / fp.entry_file(999992)).exists(), "a gone command's file is pruned after a day")
+
+
 try:
-    for suite in (estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test, round_test,
+    for suite in (entries_test, estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test, round_test,
                   activity_test, stall_test, detail_activity_test, newest_action_test, lanes_detail_test,
                   resumed_run_test, command_steps_test, light_read_test, latest_shown_test, busy_beside_test):
         suite()

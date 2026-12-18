@@ -265,7 +265,7 @@ export function App() {
         e.preventDefault()
         toggleSidebar()
       } else if (e.key === 'f' && !e.shiftKey) {
-        // ⌘F (design.md section 43): on a card, the whole card; anywhere else, the page.
+        // ⌘F (design.md section 44): on a card, the whole card; anywhere else, the page.
         e.preventDefault()
         openFind()
       } else if (e.key === 'k') {
@@ -309,7 +309,7 @@ export function App() {
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [])
-  // ⌘F's bar (design.md section 43), over the page's top right. Another page closes it, unless ⌘K opened that card
+  // ⌘F's bar (design.md section 44), over the page's top right. Another page closes it, unless ⌘K opened that card
   // at a match.
   const find = useFind()
   const navKey = nav.view === 'card' || nav.view === 'review' ? `${nav.view}:${nav.name}` : nav.view === 'board' ? `board:${nav.kind}` : nav.view

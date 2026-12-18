@@ -1,0 +1,294 @@
+{
+ "address.decide": {
+  "records_only": true,
+  "card": true
+ },
+ "address.redraft": {
+  "records_only": false,
+  "card": true
+ },
+ "address.undo": {
+  "records_only": true,
+  "card": true
+ },
+ "card.create": {
+  "records_only": true,
+  "card": false
+ },
+ "card.title": {
+  "records_only": true,
+  "card": true
+ },
+ "case.draft": {
+  "records_only": false,
+  "card": true
+ },
+ "case.keep": {
+  "records_only": true,
+  "card": true
+ },
+ "case.remove": {
+  "records_only": true,
+  "card": true
+ },
+ "chat.card_done": {
+  "records_only": false,
+  "card": true
+ },
+ "chat.card_send": {
+  "records_only": false,
+  "card": true
+ },
+ "chat.card_stop": {
+  "records_only": true,
+  "card": true
+ },
+ "chat.close": {
+  "records_only": true,
+  "card": true
+ },
+ "chat.new": {
+  "records_only": true,
+  "card": true
+ },
+ "chat.rename": {
+  "records_only": true,
+  "card": true
+ },
+ "chat.reopen": {
+  "records_only": true,
+  "card": true
+ },
+ "chat.send": {
+  "records_only": false,
+  "card": true
+ },
+ "chat.stop": {
+  "records_only": true,
+  "card": true
+ },
+ "check.edits": {
+  "records_only": false,
+  "card": true
+ },
+ "decide": {
+  "records_only": true,
+  "card": true
+ },
+ "delete": {
+  "records_only": true,
+  "card": true
+ },
+ "done.mark": {
+  "records_only": false,
+  "card": true
+ },
+ "done.merge": {
+  "records_only": false,
+  "card": true
+ },
+ "done.reopen": {
+  "records_only": true,
+  "card": true
+ },
+ "draft.edit": {
+  "records_only": true,
+  "card": true
+ },
+ "fix.make": {
+  "records_only": false,
+  "card": true
+ },
+ "go_ahead": {
+  "records_only": false,
+  "card": true
+ },
+ "inbox.hide": {
+  "records_only": true,
+  "card": false
+ },
+ "inbox.start": {
+  "records_only": true,
+  "card": false
+ },
+ "intent.cancel": {
+  "records_only": true,
+  "card": true
+ },
+ "plan.answer": {
+  "records_only": true,
+  "card": true
+ },
+ "post.comments": {
+  "records_only": false,
+  "card": true
+ },
+ "post.replies": {
+  "records_only": false,
+  "card": true
+ },
+ "pr.addition": {
+  "records_only": true,
+  "card": true
+ },
+ "pr.addition.drop": {
+  "records_only": true,
+  "card": true
+ },
+ "read.mark": {
+  "records_only": true,
+  "card": true
+ },
+ "record.decision": {
+  "records_only": true,
+  "card": true
+ },
+ "record.evidence": {
+  "records_only": true,
+  "card": true
+ },
+ "repair.send": {
+  "records_only": false,
+  "card": true
+ },
+ "replay.start": {
+  "records_only": false,
+  "card": true
+ },
+ "replay.stop": {
+  "records_only": true,
+  "card": true
+ },
+ "start.approve": {
+  "records_only": false,
+  "card": true
+ },
+ "start.change-here": {
+  "records_only": false,
+  "card": true
+ },
+ "start.change-match": {
+  "records_only": false,
+  "card": true
+ },
+ "start.change-new-card": {
+  "records_only": false,
+  "card": true
+ },
+ "start.change-undo": {
+  "records_only": false,
+  "card": true
+ },
+ "start.doc": {
+  "records_only": false,
+  "card": true
+ },
+ "start.draft-comments": {
+  "records_only": false,
+  "card": true
+ },
+ "start.finish": {
+  "records_only": false,
+  "card": true
+ },
+ "start.followup": {
+  "records_only": false,
+  "card": true
+ },
+ "start.keep-plan": {
+  "records_only": false,
+  "card": true
+ },
+ "start.merge-check": {
+  "records_only": false,
+  "card": true
+ },
+ "start.next": {
+  "records_only": false,
+  "card": true
+ },
+ "start.post-comments": {
+  "records_only": false,
+  "card": true
+ },
+ "start.pr": {
+  "records_only": false,
+  "card": true
+ },
+ "start.pr-now": {
+  "records_only": false,
+  "card": true
+ },
+ "start.reopen-plan": {
+  "records_only": false,
+  "card": true
+ },
+ "start.review": {
+  "records_only": false,
+  "card": true
+ },
+ "start.revise-plan": {
+  "records_only": false,
+  "card": true
+ },
+ "start.run": {
+  "records_only": false,
+  "card": true
+ },
+ "start.run-code": {
+  "records_only": false,
+  "card": true
+ },
+ "start.test": {
+  "records_only": false,
+  "card": true
+ },
+ "start.update-base": {
+  "records_only": false,
+  "card": true
+ },
+ "start.update-base-push": {
+  "records_only": false,
+  "card": true
+ },
+ "start.update-base-undo": {
+  "records_only": false,
+  "card": true
+ },
+ "step.mark": {
+  "records_only": true,
+  "card": true
+ },
+ "step.remember": {
+  "records_only": true,
+  "card": true
+ },
+ "step.unblock": {
+  "records_only": false,
+  "card": true
+ },
+ "stop": {
+  "records_only": true,
+  "card": true
+ },
+ "stop.dismiss": {
+  "records_only": true,
+  "card": true
+ },
+ "test.again": {
+  "records_only": false,
+  "card": true
+ },
+ "test.show": {
+  "records_only": false,
+  "card": true
+ },
+ "try.run": {
+  "records_only": true,
+  "card": true
+ },
+ "try.stop": {
+  "records_only": true,
+  "card": true
+ }
+}

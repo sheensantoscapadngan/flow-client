@@ -229,7 +229,7 @@ export interface DataSource {
    * cards, finished ones included. `repo` is a repository's name or checkout, or null for every one.
    */
   record?(repo: string | null, q: string): Promise<unknown>
-  /** Words inside every card (GET /api/search, design.md section 43): ⌘K's "In cards". Null from an engine without the
+  /** Words inside every card (GET /api/search, design.md section 44): ⌘K's "In cards". Null from an engine without the
    * route. */
   searchCards?(q: string): Promise<CardSearch | null>
   /** What changed lately (GET /api/record/recent, src/shared/record.ts toRecent); null where flow cannot say. */

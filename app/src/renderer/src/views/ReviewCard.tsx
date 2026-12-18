@@ -228,7 +228,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   }, [stage, seenStage, v])
 
   openRef.current = (view, id) => (focusEntity(name, id), setTab(view === 'behaviour' ? 'read' : view))
-  // ⌘F on the review (design.md section 43): every tab's rows and every chat, found and gone to.
+  // ⌘F on the review (design.md section 44): every tab's rows and every chat, found and gone to.
   const findInput = useMemo(() => (s ? {
     kind: 'review' as const, s, record,
     choices: builtRead.w && !cardEnded(s) ? changeChoices(behaviourModel(builtRead.w, null), 'review') : [],

@@ -592,6 +592,10 @@ def fake_turn():
     m = re.search(r"\bQ1\s*[:=]\s*(\w+)", prompt)
     if m:
         info["answer"] = m.group(1)
+    # Each turn that may rewrite the notes has its own copy (bin/flow kept_notes_line): this turn writes that one.
+    m = re.search(r"The notes file for this reply is (\S+?) \(each reply has its own copy", prompt)
+    if m:
+        info["notes"] = m.group(1)
     json.dump(sessions, open(path, "w"))
     kind, task = info["kind"], info["task"]
     n = bump("%s-turn" % kind)

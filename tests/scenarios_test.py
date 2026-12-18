@@ -271,13 +271,18 @@ def mark_test():
               for x in notices), "Activity says the person did the step")
 
     e.run("test", env={"FAKE_T2": "needs-you"})
-    open(os.path.join(task, ".lock"), "w").write("%d run" % os.getpid())
-    r = e.run("test", "--mark", "T2", "fail", expect=1)
-    check("`flow run` is running for this change" in r.stderr, "not while a run or a test pass holds the card")
-    os.unlink(os.path.join(task, ".lock"))
     api = flowapi.Api([sys.executable, rt.FLOW], e.work, "t", "test",
                       env={k: v for k, v in e.env.items() if k.startswith(("FLOW_", "FAKE_")) or k == "PATH"})
-    code, out = api.route("POST", "/api/tasks/TEST-71/scenarios/T2/mark", {}, {"result": "fail", "saw": "--it said NaN"})
+    # While a run or a test pass holds the card: written at once, and kept for the report that pass writes.
+    open(os.path.join(task, ".lock"), "w").write("%d run" % os.getpid())
+    try:
+        code, out = api.route("POST", "/api/tasks/TEST-71/scenarios/T2/mark", {}, {"result": "fail",
+                                                                                 "saw": "--it said NaN"})
+        kept = json.load(open(os.path.join(task, "test-marks.json")))
+    finally:
+        os.unlink(os.path.join(task, ".lock"))
+    check(kept.get("T2", {}).get("result") == "fail",
+          "a mark made while a run or a test pass holds the card is written at once, and kept for that pass's report")
     s = e.json("status", "--json")
     check(code == 200 and out["marked"]["result"] == "fail" and out["marked"]["actual"] == "--it said NaN"
           and s["test"]["failed"] == ["T2"] and any(f.get("review") == "test" and f.get("title", "").startswith("T2 ")

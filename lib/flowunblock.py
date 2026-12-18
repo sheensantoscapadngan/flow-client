@@ -53,12 +53,10 @@ GO = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|yep|yeah|sure|great|sounds good|perfec
 
 
 # Flow setting it up by itself: what the attempt file is, how many tests one pass tries, and how long one may take
-# (its plan and the setup; it stops once set up, `set-up`, and the person's Test again checks it). A go ahead waits
-# this long for the card to be free (a run or review going on).
+# (its plan and the setup; it stops once set up, `set-up`, and the person's Test again checks it).
 AUTO = "auto.json"
 AUTO_MOST = 4
 AUTO_MINUTES = 45
-LOCK_WAIT_S = 900
 AUTO_STATES = ("queued", "planning", "setting-up", "set-up", "waiting", "done", "failed", "stopped")
 WORKING = ("queued", "planning", "setting-up")
 # What only the person can do, in an older pass's note that does not say `buildable`: a code on their phone, a device

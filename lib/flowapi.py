@@ -6,6 +6,7 @@ token `flow home start --json` prints, and a Host of 127.0.0.1 or localhost: oth
 machine can neither read the token nor reach the API through a rebound domain name. The pages flow home serves
 outside /api/ need the same Host and a page key in their path (see page_key).
 """
+import contextlib
 import hashlib
 import hmac
 import json
@@ -24,8 +25,11 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import flowattach
+import flowintent
 import flowmeaning
 import flowprogress
+import flowreasons
+import flowres
 
 # Commands the app starts with a button. Each runs detached in the task's worktree and reports through the task's
 # events.jsonl; its output goes to logs/app-<command>-<time>.log.
@@ -100,16 +104,16 @@ ADDRESS_REFRESH_FAILED = "Flow couldn't check GitHub for new comments just now."
 STATUS_TRUST = 30
 # Why the service last stopped a card's app for the card's sake, and the main checkout of each worktree it saw run.
 APP_DONE = ".app-done.json"
-# The conversations the app holds turn by turn, and the lock each one's turns take.
+# The conversations the app holds turn by turn, and the name each one's turns go by on the card's registry (an old
+# lock's, lib/flowres.py lock_holders).
 SESSIONS = {"plan": ".lock", "discuss": ".lock-discuss", "stack-init": ".lock-stack-init"}
-# A main-chat turn that only reads, while the build or another command holds the card (bin/flow discuss_busy_turn,
-# MAIN_CHAT_READ), takes this lock instead of the discussion's, so decisions made meanwhile are written at once. It is
-# the same conversation, so it counts wherever the main chat's turn is looked for (session_locks).
+# A main-chat turn that only reads, while something else writes the code (bin/flow discuss_busy_turn), goes by this
+# name instead. It is the same conversation, so it counts wherever the main chat's turn is looked for (session_locks).
 MAIN_CHAT_READ = ".lock-main-chat"
 
 
 def session_locks(kind):
-    """The locks a conversation's turns take: its own, and for the main chat also the one its reading turns take."""
+    """The names a conversation's turns go by: its own, and for the main chat also the one its reading turns go by."""
     return (SESSIONS[kind], MAIN_CHAT_READ) if kind == "discuss" else (SESSIONS[kind],)
 DECISIONS = ("fix", "drop", "note", "defer", "comment", "ask", "undecided")
 # What "Fix it" says to the discussion; the discussion's prompt already lists the fixes decided and not made.
@@ -300,11 +304,18 @@ def interrupt(holders, wait):
 LINUX_CHROMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
 
 class ApiError(Exception):
-    def __init__(self, code, message, reason=None, source=None):
+    def __init__(self, code, message, reason=None, source=None, fields=None):
         Exception.__init__(self, message)
         self.code = code
         self.reason = reason
         self.source = source
+        # The reason's fields, when `reason` is a code of lib/flowreasons.json the app words itself.
+        self.fields = fields
+
+    @classmethod
+    def refused(cls, r, code=422):
+        """A Refusal (lib/flowreasons.py) as an answer: its reason code and fields, its words for older apps."""
+        return cls(code, str(r), r.code, fields=r.fields)
 
 
 # A ticket problem as an HTTP answer; `reason` says which, since a 401 here is the tracker's, not the app's token.
@@ -368,12 +379,80 @@ def cloned(progress, event):
         progress.count(int(event["percent"]), 100, "percent")
 
 
+def flow_reason(r):
+    """The reason code a flow command refused with ({code, fields}, its `flow-reason:` line), or None."""
+    for line in reversed((r.stderr or "").splitlines()):
+        if line.startswith(REASON_LINE):
+            try:
+                found = json.loads(line[len(REASON_LINE):])
+            except ValueError:
+                return None
+            return found if isinstance(found, dict) and flowreasons.is_known(found.get("code")) else None
+    return None
+
+
+def command_failed(r, status, default):
+    """A failed flow command as an answer: its reason code and fields when it refused with one (the app words it),
+    and its words (flow_error) for older apps."""
+    found = flow_reason(r)
+    return ApiError(status, flow_error(r) or default, found["code"] if found else None,
+                    fields=found.get("fields") if found else None)
+
+
+REASON_LINE = "flow-reason: "
+
+
 def flow_error(r):
     """Why a flow command failed, for the app, which shows the first line: from its `flow: ` error on, when it printed
     one, so a line printed before it (a note) cannot stand in for the reason; else all it printed."""
-    lines = (r.stderr or r.stdout).strip().splitlines()
+    lines = [l for l in (r.stderr or r.stdout).strip().splitlines() if not l.startswith(REASON_LINE)]
     start = next((i for i, line in enumerate(lines) if line.startswith("flow: ")), 0)
     return "\n".join(lines[start:]).replace("flow: ", "", 1)[-500:]
+
+
+def legacy_intent(method, parts, body):
+    """The intent an older route stands for, when the app asks for intents (X-Flow-Intents: 1): (card, kind, args), or
+    None for a route that is not one. Its args are the route's body, with what its path named."""
+    body = body if isinstance(body, dict) else {}
+    if len(parts) < 3 or parts[0] != "tasks" or method not in ("POST", "PUT", "DELETE"):
+        return None
+    name, rest = parts[1], [unquote(p) for p in parts[2:]]
+    args = {k: v for k, v in body.items() if k != "intent_id"}
+    if len(rest) == 2 and rest[0] == "actions":
+        if rest[1] == "stop":
+            return name, "stop", {}
+        if rest[1] == "test" and args.get("show") is not None:
+            return name, "test.show", {"show": args["show"], **({"only": args["only"]} if args.get("only") else {})}
+        return (name, "start." + rest[1], args) if "start." + rest[1] in flowintent.KINDS else None
+    if rest == ["retest"]:
+        return name, "test.again", {"scenarios": args["scenarios"]} if args.get("scenarios") else {}
+    if rest == ["doc"]:
+        return name, "start.doc", args
+    if rest == ["fix"]:
+        return name, "fix.make", args
+    if rest == ["decisions"]:
+        return name, "decide", args
+    if rest == ["address", "post"]:
+        return name, "post.replies", args
+    if rest == ["comments", "post"]:
+        return name, "post.comments", args
+    if rest == ["replay"]:
+        return name, "replay.start", args
+    if len(rest) == 3 and rest[0] == "sessions" and rest[2] == "turn":
+        return name, ("repair.send" if rest[1] == "repair" else "chat.send"), dict(args, session=rest[1])
+    if len(rest) == 3 and rest[0] == "sessions" and rest[2] == "done" and rest[1] == "discuss":
+        return name, "check.edits", {}
+    if len(rest) == 3 and rest[0] == "threads" and rest[2] == "turn":
+        return name, "go_ahead", dict(args, thread=rest[1])
+    if len(rest) == 3 and rest[0] == "chats" and rest[2] in ("turn", "done"):
+        return name, "chat.card_" + ("send" if rest[2] == "turn" else "done"), dict(args, chat=rest[1])
+    if len(rest) == 3 and rest[0] == "scenarios" and rest[2] in ("unblock", "mark"):
+        return name, "step." + rest[2], dict(args, case=rest[1])
+    if len(rest) == 3 and rest[:2] == ["address", "threads"]:
+        return name, "address.decide", dict(args, key=rest[2])
+    if len(rest) == 4 and rest[:2] == ["address", "threads"] and rest[3] in ("undo", "redraft"):
+        return name, "address." + rest[3], dict(args, key=rest[2])
+    return None
 
 
 class Api:
@@ -436,6 +515,14 @@ class Api:
         self._test_runs = {}
         # Search inside the cards (GET /api/search, lib/flowsearch.py): what each card's files said, by their stamp.
         self._search = None
+        # The owner of each card's live state: the person's requests (intents), what runs on the card, its rev
+        # (lib/flowowner.py).
+        import flowowner
+        self.owner = flowowner.Owner(self)
+        # What an intent being carried out adds to the environment of the commands it starts (intent_env).
+        self._local = threading.local()
+        # The commands this service started, by pid ((process, when)), so the owner can follow one to its exit code.
+        self._procs = {}
 
     # ---------------------------------------------------------------------------------------- checks
 
@@ -477,6 +564,8 @@ class Api:
         # sends the private folder to a machine itself before a card is placed there (`flow machine prepare`), and on
         # stderr such a note came first and the app showed it in place of the reason a command failed.
         env["FLOW_NO_UPDATE_NOTICE"] = "1"
+        # The owner's own commands write their records themselves: they never ask the owner back (lib/flowclient.py).
+        env["FLOW_OWNER_CALL"] = "1"
         # The app's Behaviour view is the walkthrough, so the runs it starts write one (`run_doc`, off in a terminal).
         env.setdefault("FLOW_RUN_DOC", "1")
         # Their output goes to `.app-logs` files, which stay empty until exit when Python buffers it.
@@ -486,7 +575,39 @@ class Api:
             env.update({"FLOW_BROWSER": "cdp-local", "FLOW_CDP_ENDPOINT": live["endpoint"]})
         if task:
             env["FLOW_APP_TASK"] = task
+        env.update(getattr(self._local, "intent", None) or {})
         return env
+
+    @contextlib.contextmanager
+    def intent_env(self, intent_id, by="you", at=None):
+        """Commands started in the block carry out intent `intent_id` (FLOW_INTENT): they take over its reservation
+        on the card's registry (lib/flowres.py) instead of waiting behind it, and keep its place in line (`at`)."""
+        self._local.intent = dict({"FLOW_INTENT": intent_id, "FLOW_BY": by}, **({"FLOW_INTENT_AT": str(at)} if at else {}))
+        try:
+            yield
+        finally:
+            self._local.intent = None
+
+    def res_scopes(self, d):
+        """Where the card's resources outside its folder keep their claims: the machine's browser, the repository's
+        stack profile (lib/flowres.py)."""
+        out = {}
+        if self.browser_dir:
+            out["browser"] = flowres.browser_scope(self.browser_dir)
+        try:
+            repo = self.task_state(d).get("repo")
+        except ApiError:
+            repo = None
+        if repo:
+            cache = os.environ.get("FLOW_CACHE_DIR") or (self.settings() or {}).get("cache_dir") or "~/.cache/flow"
+            out["profile"] = flowres.profile_scope(os.path.expanduser(cache), repo)
+        return out
+
+    def proc_of(self, pid):
+        """The process this service started with that pid (Api.start), or None."""
+        with self._lock:
+            got = self._procs.pop(pid, None)
+        return got[0] if got else None
 
     def flow(self, args, cwd, task=None, timeout=120):
         r = subprocess.run(self.flow_cmd + list(args), cwd=str(cwd), env=self.command_env(task), capture_output=True,
@@ -553,7 +674,9 @@ class Api:
         for e in entries:
             try:
                 # progress.json changes every few seconds while a command runs; status() reads it fresh instead.
-                if e.is_file() and e.name not in (flowprogress.FILE, flowprogress.DRAFTING_FILE):
+                # The card's intents are read live from its owner (status), never from a cached build.
+                if e.is_file() and e.name not in (flowprogress.FILE, flowprogress.DRAFTING_FILE, flowintent.FILE,
+                                                  flowintent.LOCK):
                     st = e.stat()
                     parts.append((e.name, st.st_mtime_ns, st.st_size))
             except OSError:
@@ -565,12 +688,10 @@ class Api:
             parts.append(("marks/" + flowmeaning.CACHE, st.st_mtime_ns, st.st_size))
         except OSError:
             pass
-        for lock in sorted(d.glob(".lock*")):
-            try:
-                text = lock.read_text()
-            except OSError:
-                continue
-            parts.append((lock.name, text, pid_alive(text.split()[0] if text.split() else "")))
+        # Who runs what on the card, from its registry (lib/flowres.py): an entry starting, moving on or ending.
+        for h in flowres.holders(d):
+            parts.append((h.get("id"), h.get("legacy"), json.dumps(h.get("holds"), sort_keys=True),
+                          json.dumps(h.get("what"), sort_keys=True), bool(h.get("waits"))))
         state = self.task_state(d)
         trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or [] if isinstance(l, dict)]
         return tuple(parts) + tuple(tree_stamp(wt) for wt in trees if wt)
@@ -671,7 +792,6 @@ class Api:
         is `flow fix --undo`, only for the backup this repair made. Nothing here signs in or reaches another machine."""
         d = self.repair_dir()
         cwd = self.work if self.work.is_dir() else Path.home()
-        busy = [h for h in self.lock_holders(d) if h["lock"] == ".lock-repair"] if d.is_dir() else []
         if method == "GET" and not rest:
             return 200, self.repair()
         if method == "POST" and rest == ["stop"]:
@@ -681,8 +801,7 @@ class Api:
             return 200, self.attach_to(d, body)
         if method != "POST" or rest not in (["turn"], ["done"], ["undo"]):
             raise ApiError(404, "no such route")
-        if busy:
-            raise ApiError(409, "a turn of the repair is already running (pid %d)" % busy[0]["pid"])
+        # A turn sent while the last one still answers waits for it (bin/flow repair_app), never refused.
         with self._lock:
             self._cache.pop("doctor", None)
         if rest == ["turn"]:
@@ -724,22 +843,15 @@ class Api:
         conversation and leaves the card's stop as it was; undo is `flow fix --undo` for this conversation's backup
         only. A turn may name the stop (`stop`); without one it is the card's first failure stop."""
         td = self.task_dir(name)
-        d = td / "repair"
-        busy = [h for h in self.lock_holders(d) if h["lock"] == ".lock-repair"] if d.is_dir() else []
         if method == "GET" and not rest:
             return 200, self.card_repair(name)
         if method == "POST" and rest == ["stop"]:
-            return 200, self.stop_turn(d, ".lock-repair", "fix") if d.is_dir() else {"stopped": False}
+            # Its turns are entries on the card itself (bin/flow repair_app).
+            return 200, self.stop_turn(td, ".lock-repair", "fix")
         if method != "POST" or rest not in (["turn"], ["done"], ["undo"]):
             raise ApiError(404, "no such route")
-        if busy:
-            raise ApiError(409, "a turn of Fix it with Flow is already running (pid %d)" % busy[0]["pid"])
-        # The card's own command (a Try again, the test pass) may be starting or changing the same slot: a turn waits
-        # for it to end, as Try again waits for a turn (bin/flow wait_for_repair).
-        running = [h for h in self.lock_holders(td) if h["lock"] == ".lock"] if rest == ["turn"] else []
-        if running:
-            raise ApiError(409, "Flow is running `flow %s` on this card; Fix it with Flow can go on once it ends."
-                           % running[0]["command"], "busy")
+        # A turn waits for the last one, and for a test pass driving the card's app, said once in its stream; a test
+        # pass waits for the turn the same way (bin/flow repair_app). Never refused.
         wt = self.worktree(td)
         if rest == ["turn"]:
             stop = (body or {}).get("stop")
@@ -819,16 +931,11 @@ class Api:
         if what not in ("turn", "done"):
             raise ApiError(404, "no such endpoint")
         wt = self.worktree(d)
-        if [h for h in self.lock_holders(d) if h["lock"] == lock]:
-            raise ApiError(409, "this chat is already working; wait for it, or stop it", "busy")
         if what == "turn" and chat.get("closed"):
             raise ApiError(409, "this chat is closed; reopen it to carry on", "closed")
-        # Done discussing takes the discussion's lock: one check at a time on a card. A turn that finds the lock held
-        # answers reading only (bin/flow chat_turn), so the person is never turned away from asking (flow#5).
-        if what == "done":
-            busy = [h for h in self.lock_holders(d) if h["lock"] == SESSIONS["discuss"]]
-            if busy:
-                raise ApiError(409, "another chat on this change is working; try again when it finishes", "busy")
+        # A message sent while the chat still answers waits for that reply, said once in its stream; Done discussing
+        # waits for a check of the edits already running. A turn that finds the code taken answers reading only
+        # (bin/flow chat_turn), so the person is never turned away.
         if what == "done":
             return 200, self.stream(["chat", cid, "--done"], wt, name, self.app_log(d, "chat-done"))
         attached = self.turn_attachments(d, body)
@@ -912,14 +1019,12 @@ class Api:
             return 201, self.flow_out(args, cwd, timeout=300)
         cid = rest[0]
         d = self.repo_chat_dir(cid)
-        running = [h for h in self.lock_holders(d) if h["lock"] == flowchats.REPO_TURN_LOCK]
         if len(rest) == 1 and method == "GET":
             chat = flowchats.repo_load(self.work, cid)
             return 200, {"chat": flowchats.repo_public(self.work, chat),
                          "lines": flowchats.lines(d, chat.get("session_id"))}
         if len(rest) == 1 and method == "DELETE":
-            if running:
-                raise ApiError(409, "this chat is working; stop it first, then delete it", "busy")
+            # Deleting stops its reply first (bin/flow repo_chat).
             return 200, self.flow_out(["repo-chat", cid, "--delete", "--json"], cwd)
         what = "/".join(rest[1:])
         if method != "POST":
@@ -953,8 +1058,7 @@ class Api:
                                       timeout=300)
         if what != "turn":
             raise ApiError(404, "no such endpoint")
-        if running:
-            raise ApiError(409, "this chat is already working; wait for it, or stop it", "busy")
+        # A message sent while the chat still answers waits for that reply, said once in its stream.
         if flowchats.repo_load(self.work, cid).get("closed"):
             raise ApiError(409, "this chat is closed; reopen it to carry on", "closed")
         attached = self.turn_attachments(d, body)
@@ -1216,12 +1320,6 @@ class Api:
             raise ApiError(409, "could not bring the worktree back: %s" % e, e.reason or "restore_failed")
         self.forget_status(name)
 
-    def busy_for_done(self, d):
-        busy = self.lock_holders(d)
-        if busy:
-            raise ApiError(409, "flow %s (pid %d) is running for this card; stop it first" % (
-                busy[0]["command"], busy[0]["pid"]), "busy")
-
     def merge_check(self, name, fresh=False):
         """GET /api/tasks/<t>/merge[?fresh=1]: whether the card's PRs can be merged now, by the person, as GitHub has
         them (lib/flowmerge.py readiness): {ready, why, can_merge, method, methods, prs}, kept 20 seconds."""
@@ -1238,8 +1336,8 @@ class Api:
         method = (body or {}).get("method")
         if method is not None and method not in ("squash", "merge", "rebase"):
             raise ApiError(400, "method is squash, merge or rebase")
-        d = self.task_dir(name)
-        self.busy_for_done(d)
+        self.task_dir(name)
+        # It waits for what runs on the card, said once in its stream (bin/flow wait_for_card).
         with self._lock:
             self._cache.pop(("merge", name), None)
         args = ["merge", name, "--yes", "--json"] + (["--method", method] if method else [])
@@ -1248,9 +1346,9 @@ class Api:
 
     def done(self, name, body):
         """POST /api/tasks/<t>/done {force?}: the person marks the card done (or deletes a kept worktree anyway):
-        `flow done` as a stream of `progress` lines, then `done` and `exit`."""
-        d = self.task_dir(name)
-        self.busy_for_done(d)
+        `flow done` as a stream of `progress` lines, then `done` and `exit`. It waits for what runs on the card, said
+        once (bin/flow wait_for_card)."""
+        self.task_dir(name)
         args = ["done", name, "--json"] + (["--force"] if (body or {}).get("force") else [])
         return self.stream(args, self.work, name, self.work / ".app-logs" / ("done-%s-%s.log" % (
             name, time.strftime("%Y%m%d-%H%M%S"))))
@@ -1458,14 +1556,17 @@ class Api:
         if isinstance(s, dict) and "task" in s:
             # How far along a running command is, read now: it moves between cached builds.
             s = dict(s, working=flowprogress.current(d), drafting=flowprogress.read(d, name=flowprogress.DRAFTING_FILE))
-            # Show it working and Test again clicked while something held the card: started here once nothing does,
-            # before anything Flow would start by itself.
-            waiting, started = self.queue_next(name, d)
-            if waiting["show"] or waiting["retest"] or waiting["all"] or started:
-                s = dict(s, test=dict(s.get("test") or {}, show_queue=waiting["show"],
-                                      **({"retest_queue": self.queue_view(waiting)}
-                                         if waiting["retest"] or waiting["all"] else {})))
-            if started:
+            # The card's live state from its owner (lib/flowowner.py): what runs (`entries`), the person's requests
+            # (`intents`), the ids applied lately (`applied`) and `rev`. Show it working and Test again that wait
+            # are said the way older apps read them too.
+            live = self.owner.sections(name)
+            s = dict(s, **live)
+            retest, show = self.retest_queue(name), self.show_waiting(name)
+            if show or retest["all"] or retest["scenarios"]:
+                s = dict(s, test=dict(s.get("test") or {}, show_queue=show,
+                                      **({"retest_queue": retest} if retest["all"] or retest["scenarios"] else {})))
+            if any(i.get("state") == "saved" for i in live["intents"]):
+                # What the person asked goes before anything Flow would start by itself.
                 return s
             # A test pass never starts here: tests run only when the person asks, or as `flow finish`'s final pass
             # (design.md section 18). A review card's PR its author pushed to is checked again by Flow itself once it
@@ -1587,51 +1688,8 @@ class Api:
         found = flowmulti.checked_seams(flowmulti.seams(d), s.get("seam_findings")) if len(s["repos"]) > 1 else []
         return dict(s, seams=found) if found else s
 
-    # What waits for a busy card to be free: Show it working and Test again, in one file per card.
-    SHOW_QUEUE = "show-queue.json"
+    # The most scenarios one Test again names.
     SHOW_QUEUE_MAX = 100
-
-    def queue_load(self, d):
-        """What waits for the card to be free (show-queue.json): `show`, the behaviours Show it working was asked for;
-        `retest`, the scenarios Test again was asked for; `all`, Test everything again, which takes in any `retest`.
-        Each list in the order asked."""
-        try:
-            raw = json.loads((d / self.SHOW_QUEUE).read_text())
-        except (OSError, ValueError):
-            raw = {}
-        raw = raw if isinstance(raw, dict) else {}
-
-        def ids(key):
-            v = raw.get(key)
-            return [i for i in v if isinstance(i, str)] if isinstance(v, list) else []
-        return {"show": ids("show"), "retest": ids("retest"), "all": raw.get("all") is True}
-
-    def queue_save(self, d, q):
-        path = d / self.SHOW_QUEUE
-        kept = {k: v for k, v in q.items() if k in ("show", "retest", "all") and v}
-        if not kept:
-            try:
-                path.unlink()
-            except OSError:
-                pass
-            return
-        fd, tmp = tempfile.mkstemp(prefix=".show-", suffix=".json", dir=str(d))
-        with os.fdopen(fd, "w") as f:
-            json.dump(kept, f)
-        os.replace(tmp, str(path))
-
-    @staticmethod
-    def queue_view(q):
-        """The card's waiting Test again, as its status says it (`test.retest_queue`): every scenario (`all`), or these
-        (`scenarios`)."""
-        return {"all": q["all"], "scenarios": [] if q["all"] else q["retest"]}
-
-    def show_queued(self, d):
-        """The behaviours Show it working was asked for while the card was busy, in the order asked."""
-        return self.queue_load(d)["show"]
-
-    def show_save(self, d, ids):
-        self.queue_save(d, dict(self.queue_load(d), show=ids))
 
     def may_run_code(self, name, d):
         """Whether Flow may run this card's code (its tests, its app) when the person asks: the one place that decides
@@ -1648,31 +1706,27 @@ class Api:
     def test_covers(self, name, d):
         """What the test run holding the card reruns: a set of scenario ids, "all" for a whole pass, or None when no
         test run holds it (or what it runs is not known yet)."""
-        mine = self._test_runs.get(name)
-        if mine and pid_alive(mine[0]):
-            return mine[1]
-        self._test_runs.pop(name, None)
-        if not any(h["lock"] == ".lock" and h["command"] == "test" for h in self.lock_holders(d)):
+        # A Test again this service is carrying out: what it reruns is known before its command is even up.
+        c = self.owner.cards.get(name)
+        for w in list(c.work.values()) if c is not None else []:
+            if w.intent.get("kind") == "test.again":
+                ids = (w.intent.get("args") or {}).get("scenarios")
+                return set(ids) if ids else "all"
+        if not any(h.get("command") == "test" or (h.get("what") or {}).get("code") == "running.test"
+                   for h in flowres.holders(d, waiting=False)):
             return None
         st = ((self.task_state(d).get("stages") or {}).get("test")) or {}
         if st.get("status") != "running":
             return None
         return set(st["only"]) if st.get("only") else "all"
 
-    def started_test(self, name, started, covers):
-        """A test run this service started for the person: it holds the card from the start (its lock comes a moment
-        later), and what it reruns is known before the engine says so."""
-        self._show_pids[name] = started["pid"]
-        self._test_runs[name] = (started["pid"], covers)
-
     def retest(self, name, body):
         """POST /api/tasks/<task>/retest {scenarios?}: Test again. With `scenarios` (T3, H1) just those run again on the
         code as it is (`flow test --only`); without, Test everything again: every scenario, the cases the person added
-        too, as a fresh pass (`flow test --again`). It starts now when nothing holds the card; otherwise it waits in the
-        card's queue, the one Show it working uses, and starts by itself once the card is free (queue_next). A retest
-        of what already runs or waits is not added again, and Test everything again takes in the single ones waiting.
-        Answers {started, pid, scenarios}, {queued: {all, scenarios}}, or {running: scenarios} when the run going on
-        already reruns them."""
+        too, as a fresh pass (`flow test --again`). It is the intent `test.again` (lib/flowintent.py): it starts now
+        when the card's app is free; otherwise it is saved and starts by itself once it is, merged with any Test again
+        already waiting (Test everything again takes in the single ones). Answers {started, pid, scenarios},
+        {queued: {all, scenarios}}, or {running: scenarios} when the run going on already reruns them."""
         d = self.task_dir(name)
         body = body if isinstance(body, dict) else {}
         ids = body.get("scenarios")
@@ -1683,105 +1737,79 @@ class Api:
                                     "test everything again")
             ids = list(dict.fromkeys(ids))
         self.require_run_code(name, d)
-        with self._show_lock:
-            q = self.queue_load(d)
-            covers = self.test_covers(name, d)
-            if covers == "all" or (ids and covers and set(ids) <= covers):
-                return {"running": ids}
-            if q["all"] or (ids and set(ids) <= set(q["retest"])):
-                return {"queued": self.queue_view(q)}
-            if not self.show_busy(name, d, (".lock",)):
-                started = self.start(name, "test", ["--only", ",".join(ids)] if ids else ["--again"])
-                self.started_test(name, started, set(ids) if ids else "all")
-                if not ids and q["retest"]:
-                    self.queue_save(d, dict(q, retest=[]))
-                self.forget_status(name)
-                return dict(started, scenarios=ids)
-            if ids:
-                retest = q["retest"] + [i for i in ids if i not in q["retest"]]
-                if len(retest) > self.SHOW_QUEUE_MAX:
-                    raise ApiError(409, "%d tests are already waiting to run again on this card" % len(q["retest"]))
-                q = dict(q, retest=retest)
-            else:
-                q = dict(q, all=True, retest=[])
-            self.queue_save(d, q)
+        got = self.owner.intent(name, {"id": body.get("intent_id"), "kind": "test.again",
+                                       "args": {"scenarios": ids} if ids else {}})
         self.forget_status(name)
-        return {"queued": self.queue_view(q)}
+        if got["state"] == "not_needed":
+            return {"running": ids}
+        if got["state"] == "saved":
+            return {"queued": self.retest_queue(name)}
+        return dict(got.get("result") or {}, scenarios=ids, intent=got["id"])
+
+    def retest_now(self, name, args):
+        """Starts the Test again an intent asked for (`flow test --only …`, or `--again` for every scenario)."""
+        ids = args.get("scenarios")
+        return self.start(name, "test", ["--only", ",".join(ids)] if ids else ["--again"])
+
+    def retest_moot(self, name, args):
+        """A Test again no longer needed: the run going on reruns what it asks for already."""
+        covers = self.test_covers(name, self.task_dir(name))
+        ids = args.get("scenarios")
+        if covers == "all" or (ids and covers and set(ids) <= covers):
+            return "not_needed.running", {"what": "running.test"}
+        return None
+
+    def retest_queue(self, name):
+        """The card's waiting Test again, as its status says it (`test.retest_queue`): every scenario (`all`), or
+        these (`scenarios`)."""
+        waiting = [i for i in self.owner.card(name).items if i.get("state") == "saved" and i.get("kind") == "test.again"]
+        every = any((i.get("args") or {}).get("scenarios") is None for i in waiting)
+        ids = [x for i in waiting for x in (i.get("args") or {}).get("scenarios") or []]
+        return {"all": every, "scenarios": [] if every else list(dict.fromkeys(ids))}
+
+    def show_waiting(self, name):
+        """The behaviours Show it working was asked for and waits to show, in the order asked."""
+        waiting = [i for i in self.owner.card(name).items if i.get("state") == "saved" and i.get("kind") == "test.show"]
+        return list(dict.fromkeys(x for i in waiting for x in (i.get("args") or {}).get("show") or []))
 
     def retest_cancel(self, name, body):
-        """POST /api/tasks/<task>/retest/cancel {scenarios?}: takes a waiting Test again out of the card's queue: those
-        scenarios, or without them every one waiting, Test everything again too. A run already going on goes on (Stop
-        ends it); what waits to be shown working stays. Answers {queued: {all, scenarios}}."""
-        d = self.task_dir(name)
+        """POST /api/tasks/<task>/retest/cancel {scenarios?}: takes a waiting Test again back: those scenarios, or
+        without them every one waiting, Test everything again too. A run already going on goes on (Stop ends it);
+        what waits to be shown working stays. Answers {queued: {all, scenarios}}."""
+        self.task_dir(name)
         body = body if isinstance(body, dict) else {}
         ids = body.get("scenarios")
         if ids is not None and (not isinstance(ids, list) or not all(isinstance(i, str) for i in ids)):
             raise ApiError(400, "scenarios is a list of scenario ids; leave it out to cancel every retest waiting")
-        with self._show_lock:
-            q = self.queue_load(d)
-            if ids is None:
-                q = dict(q, retest=[], all=False)
-            else:
-                q = dict(q, retest=[i for i in q["retest"] if i not in ids])
-            self.queue_save(d, q)
+        c = self.owner.card(name)
+        with c.lock:
+            for i in [i for i in c.items if i.get("state") == "saved" and i.get("kind") == "test.again"]:
+                left = None if ids is None else [x for x in (i.get("args") or {}).get("scenarios") or [] if x not in ids]
+                if ids is None or (i.get("args") or {}).get("scenarios") is not None and not left:
+                    self.owner.cancel(name, i["id"])
+                elif left is not None and (i.get("args") or {}).get("scenarios") is not None:
+                    i["args"] = dict(i["args"], scenarios=left)
+            self.owner.touch(c)
         self.forget_status(name)
-        return {"queued": self.queue_view(q)}
+        return {"queued": self.retest_queue(name)}
 
     def show(self, name, ids, extra):
-        """Show it working (`flow test --show`): started now when nothing holds the card; otherwise the behaviours wait
-        in the card's queue and start as one run once it is free (queue_next), so a second click is never refused."""
+        """Show it working (`flow test --show`), the intent `test.show`: started now when the card's app is free;
+        otherwise the behaviours are saved and start as one run once it is, so a second click is never refused."""
         d = self.task_dir(name)
         self.require_run_code(name, d)
-        with self._show_lock:
-            if not self.show_busy(name, d, (".lock",)):
-                started = self.start(name, "test", extra)
-                self.started_test(name, started, set())
-                return started
-            queued = self.show_queued(d)
-            queued += [i for i in ids if i not in queued]
-            if len(queued) > self.SHOW_QUEUE_MAX:
-                raise ApiError(409, "%d behaviours are already waiting to be shown on this card" % len(self.show_queued(d)))
-            self.show_save(d, queued)
+        only = extra[extra.index("--only") + 1].split(",") if "--only" in extra else None
+        got = self.owner.intent(name, {"kind": "test.show", "args": dict({"show": list(ids)},
+                                                                      **({"only": only} if only else {}))})
         self.forget_status(name)
-        return {"queued": queued}
+        if got["state"] == "saved":
+            return {"queued": self.show_waiting(name)}
+        return dict(got.get("result") or {}, intent=got["id"])
 
-    def show_busy(self, name, d, locks=None):
-        """Whether something holds the card: a lock (any, or those in `locks`), or a run this service just started for
-        the person (Show it working, Test again) whose lock is not there yet."""
-        pid = self._show_pids.get(name)
-        if pid and pid_alive(pid):
-            return True
-        self._show_pids.pop(name, None)
-        return any(locks is None or h["lock"] in locks for h in self.lock_holders(d))
-
-    def queue_next(self, name, d):
-        """What waits for the card (queue_load), and whether a run of it started now. Once nothing holds the card, Test
-        everything again goes first, as one fresh pass (`flow test --again`); otherwise every behaviour waiting to be
-        shown working and every scenario waiting to be tested again go as one run (`flow test --show … --only …`).
-        What started leaves the queue; a start that fails keeps it waiting."""
-        with self._show_lock:
-            q = self.queue_load(d)
-            if not (q["show"] or q["retest"] or q["all"]) or self.show_busy(name, d):
-                return q, False
-            if q["all"]:
-                # Every scenario again; what waits to be shown working goes after it, as its own run.
-                args, covers, rest = ["--again"], "all", dict(q, all=False, retest=[])
-            else:
-                args = (["--show", ",".join(q["show"])] if q["show"] else []) + \
-                    (["--only", ",".join(q["retest"])] if q["retest"] else [])
-                covers, rest = set(q["retest"]), {"show": [], "retest": [], "all": False}
-            try:
-                started = self.start(name, "test", args)
-            except (ApiError, OSError, subprocess.SubprocessError) as e:
-                print("flow home: what waited on %s did not start (flow test %s): %s" % (name, " ".join(args), e),
-                      file=sys.stderr, flush=True)
-                return q, False
-            self.started_test(name, started, covers)
-            self.queue_save(d, rest)
-        self.forget_status(name)
-        print("flow home: %s is free; running flow test %s (pid %d)" % (name, " ".join(args), started["pid"]),
-              file=sys.stderr, flush=True)
-        return rest, True
+    def show_now(self, name, args):
+        """Starts the Show it working an intent asked for."""
+        return self.start(name, "test", ["--show", ",".join(args.get("show") or [])] +
+                          (["--only", ",".join(args["only"])] if args.get("only") else []))
 
     def forget_status(self, name):
         """A change the stamp cannot see (the card's app started or stopped): its next status is built again."""
@@ -1993,18 +2021,8 @@ class Api:
     # ---------------------------------------------------------------------------------------- actions
 
     def lock_holders(self, d):
-        holders = []
-        for lock in sorted(d.glob(".lock*")):
-            try:
-                parts = lock.read_text().split()
-                pid = int(parts[0])
-                os.kill(pid, 0)
-            except PermissionError:
-                pass
-            except (OSError, ValueError, IndexError):
-                continue
-            holders.append({"lock": lock.name, "pid": pid, "command": parts[1] if len(parts) > 1 else "flow"})
-        return holders
+        """The live holders of the old named locks in folder `d` ({lock, pid, command}), from the card's registry."""
+        return flowres.lock_holders(d)
 
     def test_home(self, name, d):
         """(name, folder) of the card a test run for this card works in. A follow-up review of the author's new
@@ -2042,26 +2060,10 @@ class Api:
         wt = self.worktree(d)
         if action == "run-code" and (self.task_state(d).get("kind") or "build") != "review":
             raise ApiError(400, "Run their code is for a review of someone else's PR")
-        # A merge check waits for the command holding the card, and runs one at a time. Bringing in the base branch
-        # waits for everything, a chat turn included: either could be changing the code it merges into. A review's
-        # comments are text only: drafting and posting them wait only for each other (`flow comments` holds a lock of
-        # its own), never for a test pass or anything else running on the card.
-        # Open the PR now runs beside whatever runs on the card (the reviews, the test pass, a check of fixes): only
-        # another opening holds it up, or finishing (`flow finish`, `flow pr`), which opens the PR itself; it waits by
-        # itself while something changes the code (bin/flow wait_for_code, finishing_now).
-        locks = (".lock", ".lock-merge-check") if action == "merge-check" else (
-            (".lock-comments",) if action in COMMENT_ACTIONS else (".lock-pr",) if action == "pr-now" else (".lock",))
-        holders = self.lock_holders(d)
-        finishing = [h for h in holders if action == "pr-now" and h["lock"] == ".lock" and h["command"] in ("finish", "pr")]
-        if finishing:
-            raise ApiError(409, "Flow is finishing this change (flow %s), which opens the pull request itself."
-                           % finishing[0]["command"], "busy")
-        busy = [h for h in holders if h["lock"] in locks or action.startswith("update-base")]
-        if busy and action.startswith("update-base"):
-            raise ApiError(409, "Flow is busy with this change (flow %s). Update it once that is done."
-                           % busy[0]["command"], "busy")
-        if busy:
-            raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
+        # Never refused because something else runs on the card: the command takes only the resources it uses, waiting
+        # its turn for those (said once, on the card's registry), and Open the PR now beside finishing says that
+        # finishing opens the pull request itself (bin/flow cmd_pr_now). The owner saves an intent instead while its
+        # resources are taken (lib/flowowner.py).
         logs = d / "logs"
         logs.mkdir(exist_ok=True)
         log = logs / ("app-%s-%s.log" % (action, time.strftime("%Y%m%d-%H%M%S")))
@@ -2071,6 +2073,12 @@ class Api:
                                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                     start_new_session=True)
         threading.Thread(target=proc.wait, daemon=True).start()
+        with self._lock:
+            now = time.time()
+            for pid, (p, at) in list(self._procs.items()):
+                if p.poll() is not None and now - at > 600:
+                    self._procs.pop(pid, None)
+            self._procs[proc.pid] = (proc, now)
         return {"started": action, "pid": proc.pid, "log": str(log)}
 
     def action_args(self, action, body):
@@ -2111,18 +2119,31 @@ class Api:
         d = self.task_dir(name)
         # Stop is for everything Flow is doing on the card: what waits to be shown working or tested again does not
         # start after it.
-        with self._show_lock:
-            self.queue_save(d, {})
-        holders = self.lock_holders(d)
+        self.owner.cancel_saved(name)
+        holders = self.stoppable(d)
         # A follow-up review's test runs work in its PR's review's folder (test_home): its Stop stops them too.
         home = self.test_home(name, d)
         if home is not None and home[1] != d:
-            holders += [h for h in self.lock_holders(home[1]) if h["command"] == "test"
+            holders += [h for h in self.stoppable(home[1]) if h["command"] == "test"
                         and h["pid"] not in [x["pid"] for x in holders]]
         if not holders:
             return {"stopped": [], "result": "not running"}
         interrupt(holders, wait)
         return {"stopped": [h["command"] for h in holders], "result": "stopped"}
+
+    def stoppable(self, d):
+        """What the card's Stop stops: every process holding something for the card (its registry, lib/flowres.py),
+        one entry per process, but never a reservation of this service's or a session in a terminal that needs its
+        own confirm."""
+        out = []
+        for h in flowres.holders(d, waiting=False):
+            if h.get("reserve") or (h.get("stop") or {}).get("confirm") or not h.get("pid") \
+                    or h["pid"] in [x["pid"] for x in out]:
+                continue
+            name = flowres.name_of(h)
+            out.append({"pid": int(h["pid"]), "command": h.get("command") or flowres.what_command(h),
+                        "lock": flowres.lock_file_name(name) if name else None, "entry": h.get("id")})
+        return out
 
     # ---------------------------------------------------------------------------------------- conversations
 
@@ -2194,9 +2215,8 @@ class Api:
             raise ApiError(404, "no %s conversation" % kind)
         d = self.task_dir(name)
         wt = self.worktree(d)
-        busy = [h for h in self.lock_holders(d) if h["lock"] in session_locks(kind)]
-        if busy:
-            raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
+        # A message sent while Flow still answers the last one waits for that reply, said once in the stream
+        # (bin/flow: one turn of a conversation at a time). Never refused.
         attached = self.turn_attachments(d, body)
         # The card's main chat drives the browser too (chat_browser_up); planning has none.
         pane = self.chat_browser_up(d, body, ((self.task_state(d).get("stages") or {}).get("discuss") or {})
@@ -2214,10 +2234,7 @@ class Api:
         for h in holders:
             with self._lock:
                 self._stopping.add(h["pid"])
-            try:
-                os.kill(h["pid"], signal.SIGINT)
-            except OSError:
-                pass
+            flowres.stop_pid(h["pid"])
         return {"stopped": bool(holders)}
 
     def session_stop(self, name, kind):
@@ -2274,16 +2291,15 @@ class Api:
         wt = self.worktree(d)
         if self.task_state(d).get("kind", "build") != "build":
             raise ApiError(400, "Fix it is for your own branch's task")
-        busy = [h for h in self.lock_holders(d) if h["lock"] in (".lock",) + session_locks("discuss")]
-        if busy:
-            raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
+        # The decision is written now; making the fix waits for the code while something else writes it or a test
+        # pass reads it, said once (`flow discuss --turn --edit`). Never refused.
         message = body.get("message") or FIX_MESSAGE
         if not isinstance(message, str):
             raise ApiError(400, "message is text")
         point = self.decide(name, {"key": body["key"], "decision": "fix", "note": body.get("note") or ""}) \
             if body.get("key") else None
         msg = self.message_file(message)
-        steps = [("discuss", ["discuss", "--turn", "--message-file", msg], [msg]),
+        steps = [("discuss", ["discuss", "--turn", "--edit", "--message-file", msg], [msg]),
                  ("check", ["discuss", "--done"], []), ("next", ["next", "--resume"], [])]
         if body.get("no_next"):
             # Reviewers said: the fixes are made and checked, and the person pushes them with their replies.
@@ -2322,11 +2338,11 @@ class Api:
                     return
                 put({"type": "flow", "event": "step_end", "step": step, "code": 0})
                 if step == "check" and not again and (checked or {}).get("fixes_due"):
-                    # Decisions the person made while this ran were saved, and applied once it ended (bin/flow
-                    # apply_queued_decisions): the fixes among them are made and checked in one more pass, once.
+                    # Decisions the person made while this ran were written at once: the fixes among them are made
+                    # and checked in one more pass, once.
                     again = True
                     more = self.message_file(message)
-                    steps[i + 1:i + 1] = [("discuss", ["discuss", "--turn", "--message-file", more], [more]),
+                    steps[i + 1:i + 1] = [("discuss", ["discuss", "--turn", "--edit", "--message-file", more], [more]),
                                           ("check", ["discuss", "--done"], [])]
                 i += 1
 
@@ -2364,9 +2380,7 @@ class Api:
             raise ApiError(404, "no %s conversation" % kind)
         d = self.task_dir(name)
         wt = self.worktree(d)
-        busy = [h for h in self.lock_holders(d) if h["lock"] in session_locks(kind) + (".lock",)]
-        if busy:
-            raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
+        # Waits for a turn or a check still running, said once in the stream; never refused.
         return self.stream([kind, "--done"], wt, name, self.app_log(d, "%s-done" % kind))
 
     def app_log(self, d, what):
@@ -2405,9 +2419,7 @@ class Api:
     def thread_turn(self, name, key, body):
         d = self.task_dir(name)
         wt = self.worktree(d)
-        lock = ".lock-thread-" + self.thread_path(d, key).stem
-        if [h for h in self.lock_holders(d) if h["lock"] == lock]:
-            raise ApiError(409, "a turn of this thread is already running")
+        # A message sent while Flow still answers in the thread waits for that reply, said once in the stream.
         attached = self.turn_attachments(d, body)
         msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
         args = ["thread", key, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached
@@ -4147,8 +4159,8 @@ class Api:
     def replay_start(self, name, body):
         """POST /api/tasks/<task>/replay {scenario}: plays that test again in Flow's browser (`flow replay <task>
         <ID>`), started detached: its steps arrive as `replay` events. A replay playing in the browser, on this card or
-        another, is stopped first. 409, with why in plain words, when it can't start: a test pass or a chat turn uses
-        the browser, or the test can't be replayed."""
+        another, is stopped first. Beside a test pass or a chat turn using the browser it waits for that, said once
+        (bin/flow replay_play). 409, with why in plain words, when the test can't be replayed."""
         import flowplay
         import flowreplay
         d = self.task_dir(name)
@@ -4162,9 +4174,6 @@ class Api:
             raise ApiError(409, "Can't replay this test: %s." % rec["why"], "not_replayable")
         if not self.browser_dir:
             raise ApiError(409, "Replay needs Flow's own browser, which this machine's Flow doesn't run.", "no_browser")
-        why = flowplay.busy(self.browser_dir)
-        if why:
-            raise ApiError(409, why, "busy")
         self.browser_start()
         wt = self.worktree(d)
         logs = d / "logs"
@@ -4425,9 +4434,7 @@ class Api:
             sc = next((x for x in report if isinstance(x, dict) and str(x.get("id")) == c), None)
             if not flowscenarios.your_step(sc):
                 raise ApiError(400, "%s is not waiting on a step from you" % c)
-        busy = [h for h in self.lock_holders(d) if h["lock"] == ".lock"]
-        if busy:
-            raise ApiError(409, "flow %s (pid %d) is already running for this task" % (busy[0]["command"], busy[0]["pid"]))
+        # What the person gave is kept at once; the rerun waits its turn beside anything else running (flow test).
         try:
             entry = None
             for c in cases:
@@ -4438,6 +4445,20 @@ class Api:
         started = self.start(name, "test", ["--only", ",".join(cases)])
         self.forget_status(name)
         return {"unblocked": {k: v for k, v in entry.items() if k != "file"}, "started": started}
+
+    def step_waits(self, name, case):
+        """Whether scenario `case` still waits on a step from the person (a saved Go ahead or Give it to Flow for it
+        is no longer needed once it does not)."""
+        import flowrecord
+        import flowscenarios
+        report = flowrecord.last_block(self.task_dir(name) / "test-report.md").get("scenarios") or []
+        sc = next((x for x in report if isinstance(x, dict) and str(x.get("id")) == str(case)), None)
+        return bool(flowscenarios.your_step(sc))
+
+    def pr_is_open(self, name):
+        """Whether the card's pull request is open already (a saved Open the PR now is then not needed)."""
+        stages = self.task_state(self.task_dir(name)).get("stages") or {}
+        return (stages.get("pr") or {}).get("status") == "done"
 
     def scenario_remember(self, name, case):
         """POST /api/tasks/<task>/scenarios/<id>/remember: keeps for the repository what Flow set up by itself so a
@@ -4604,12 +4625,9 @@ class Api:
                 parts.append((r.name, r.stat().st_mtime_ns))
             except OSError:
                 pass
-        for lock in sorted(folder.glob(".lock*")):
-            try:
-                text = lock.read_text()
-            except OSError:
-                continue
-            parts.append((lock.name, text, pid_alive(text.split()[0] if text.split() else "")))
+        # What runs on it now (a round, a session), from its registry.
+        for h in flowres.lock_holders(folder):
+            parts.append((h["lock"], h["pid"], h["command"]))
         return tuple(parts) + (tree_stamp(worktree),)
 
     def address_decide(self, name, key, body):
@@ -4677,9 +4695,17 @@ class Api:
         except (ValueError, IndexError):
             raise ApiError(500, "flow record printed no JSON: %s" % r.stdout[-300:])
 
-    def route(self, method, path, query, body):
-        """(status, JSON-able object) for one request; raises ApiError."""
+    def route(self, method, path, query, body, intents=False):
+        """(status, JSON-able object) for one request; raises ApiError. With `intents` (the app sent X-Flow-Intents:
+        1), a route that starts or saves work answers as the intent it is (legacy_intent): never 409 for busy."""
         parts = [p for p in path.split("/") if p][1:]  # drop "api"
+        if intents:
+            found = legacy_intent(method, parts, body)
+            if found:
+                name, kind, args = found
+                return 200, self.owner.intent(name, {"id": (body or {}).get("intent_id"), "kind": kind, "args": args})
+        if method == "POST" and parts == ["intents"]:
+            return 200, self.owner.intent(None, body)
         if method == "GET" and parts == ["machine"]:
             return 200, self.machine()
         if parts[:2] == ["machine", "repair"]:
@@ -4787,6 +4813,16 @@ class Api:
                 return 200, self.status(name)
             if method == "GET" and rest == ["progress"]:
                 return 200, self.progress(name)
+            if rest == ["intents"] and method == "POST":
+                return 200, self.owner.intent(name, body)
+            if rest == ["intents"] and method == "GET":
+                return 200, self.owner.sections(name)
+            if len(rest) == 2 and rest[0] == "intents" and method == "DELETE":
+                return 200, self.owner.cancel(name, unquote(rest[1]))
+            if rest == ["work"] and method == "GET":
+                return 200, {"entries": self.owner.sections(name)["entries"]}
+            if len(rest) == 3 and rest[0] == "work" and rest[2] == "stop" and method == "POST":
+                return 202, self.owner.stop_entry(name, unquote(rest[1]), bool((body or {}).get("confirm")))
             if method == "GET" and rest == ["events"]:
                 try:
                     after = int(query.get("after", ["0"])[0])

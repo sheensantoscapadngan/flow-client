@@ -1,4 +1,4 @@
-// ⌘F (design.md section 43). On a change or a review, the bar searches the whole card: every tab's rows, folded ones
+// ⌘F (design.md section 44). On a change or a review, the bar searches the whole card: every tab's rows, folded ones
 // included, and every chat, closed ones and Earlier discussion too; its results are grouped by where they are, each
 // with a snippet, and going to one opens its tab or chat, unfolds its row, scrolls to it and marks the words. Anywhere
 // else it is Chromium's own find in the window (findInPage). The same bar for both: the words, a count, ↑ and ↓

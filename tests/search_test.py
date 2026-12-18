@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Tests search inside the cards (design.md section 43): lib/flowsearch.py and GET /api/search, on invented task
+"""Tests search inside the cards (design.md section 44): lib/flowsearch.py and GET /api/search, on invented task
 folders in a throwaway work folder: python3 tests/search_test.py
 
 The route reads the cards' own files (the record, the plan, the walkthrough, every chat's transcript) and the statuses

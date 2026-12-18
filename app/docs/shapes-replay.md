@@ -198,7 +198,7 @@ The status carries what counts, never the file itself:
 | Route | Answers |
 |---|---|
 | `GET /api/tasks/<t>/replay` | the view below |
-| `POST /api/tasks/<t>/replay` `{"scenario": "T1"}` | 202 `{"started": "replay", "scenario", "pid"}`; 404 no recording; 409 `{error, reason}` with `reason` `busy`, `not_replayable` or `no_browser` and the error in plain words |
+| `POST /api/tasks/<t>/replay` `{"scenario": "T1"}` | 202 `{"started": "replay", "scenario", "pid"}`; 404 no recording; 409 `{error, reason}` with `reason` `not_replayable` or `no_browser` and the error in plain words. While a test pass or a chat uses the browser, the replay waits its turn for it (design.md section 43), never refused |
 | `POST /api/tasks/<t>/replay/stop` `{"take_over": true?, "scenario": "T1"?}` | `{"result": "taken_over" \| "stopped" \| "closed" \| "not running"}`; `closed`: the person's turn in a replay they took over ended. With nothing playing, `take_over` takes over the page the card's last ended replay left (`scenario`'s, when given): `taken_over`, or `not running` when its tab is gone or Flow is testing; 400 for a `scenario` that isn't a test's id |
 
 The view (`flowplay.view`, also `flow replay --status --json`):

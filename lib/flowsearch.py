@@ -1,4 +1,4 @@
-"""Search inside every card (app/docs/design.md section 43): GET /api/search?q=<words>, what the app's ⌘K lists under
+"""Search inside every card (app/docs/design.md section 44): GET /api/search?q=<words>, what the app's ⌘K lists under
 "In cards".
 
 A card's words are read from what its folder already holds, never by running an agent, git or `flow status`: the

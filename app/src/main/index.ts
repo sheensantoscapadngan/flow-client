@@ -801,7 +801,7 @@ app.whenReady().then(() => {
       if (!d.record) throw new Error("This Flow doesn't keep a record yet.")
       return d.record(typeof repo === 'string' && repo ? repo : null, typeof q === 'string' ? q : '')
     }))
-  // Words inside every card (design.md section 43), for ⌘K's "In cards": null from a Flow without the route.
+  // Words inside every card (design.md section 44), for ⌘K's "In cards": null from a Flow without the route.
   ipcMain.handle('search-cards', async (_e, q: unknown) =>
     result(async () => {
       const d = await ds()

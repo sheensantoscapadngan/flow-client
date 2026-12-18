@@ -1,4 +1,4 @@
-// Find and search (design.md section 43), on the demo data: ⌘F on a card finds its words on every tab and in every
+// Find and search (design.md section 44), on the demo data: ⌘F on a card finds its words on every tab and in every
 // chat, closed ones included, and goes there (the tab, the row unfolded, the chat, the words marked); ⌘F anywhere
 // else finds on the page; ⌘K lists what the cards say, under In cards, and opens the card at it. Saved to
 // docs/ux/search-card-*.png and docs/ux/search-palette-*.png.

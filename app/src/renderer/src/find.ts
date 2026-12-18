@@ -1,4 +1,4 @@
-// ⌘F (design.md section 43). A card publishes what can be found on it and how to go to a place (useCardFind); the
+// ⌘F (design.md section 44). A card publishes what can be found on it and how to go to a place (useCardFind); the
 // find bar (components/FindBar.tsx) reads it, and ⌘K's "In cards" asks the bar to open on a card at a place. Going to a
 // place, the words are marked where they show with the CSS Custom Highlight API: nothing in the page is rewritten.
 import { useSyncExternalStore } from 'react'

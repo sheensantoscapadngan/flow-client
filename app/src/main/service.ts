@@ -652,7 +652,7 @@ export class ServiceSource implements DataSource {
     return out
   }
 
-  /** Words inside every card on this machine (GET /api/search, design.md section 43); null from an engine without it. */
+  /** Words inside every card on this machine (GET /api/search, design.md section 44); null from an engine without it. */
   async searchCards(q: string): Promise<CardSearch | null> {
     return toCardSearch(await this.maybe<unknown>(`/api/search?${new URLSearchParams({ q, limit: '50' })}`))
   }

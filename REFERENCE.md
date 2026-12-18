@@ -93,6 +93,14 @@ Machine-only (`machine.json`):
 do not cover. Every agent prompt points at it, and editing it reruns the reviews it affects, as editing a skill
 does.
 
+## Two commands on one card
+
+Any flow command runs beside the others on the same card. One waits only while another holds what it needs (the
+change's code for writing, the card's app, the same conversation), and says so once, with roughly how long and how to
+cancel: "Waiting for the review's test pass to finish with the app (about 10 min). Press Ctrl+C to cancel." It starts
+by itself when that ends. A decision, a mark or an answer is written at once, whatever runs. `flow done` and
+`flow merge` wait for everything running on the card to end.
+
 ## Commands that keep a machine healthy
 
 - `flow doctor`: tools and sign-ins, the install, the private folder, stack profiles, the browser, ports
@@ -179,7 +187,7 @@ does.
   the app's stack down, removes each worktree Flow made and its local branch, takes the card's record out of the
   repository's store, and removes its task folder with its chats. Nothing on GitHub changes: no PR is closed and no
   remote branch is deleted. Uncommitted or unpushed work refuses it unless `--force` is given. `--check` only says what
-  would go and what would be lost. It asks first, or takes `--yes`, and refuses while a flow command runs for the card.
+  would go and what would be lost. It asks first, or takes `--yes`, and stops whatever flow command runs for the card before it deletes it.
 - `flow decide <key> <decision>`: records a decision on one finding without a session. On your own change
   `fix`, `drop`, `note`, or `defer` (a point in `discuss-notes.md`; a `fix` stays pending until `flow discuss`
   makes it); on a review `comment`, `drop`, or `ask` (a decision in `triage-notes.md`). A follow-up round's own

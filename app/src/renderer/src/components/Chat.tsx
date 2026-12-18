@@ -288,7 +288,7 @@ export function useChatSession(task: string, session: string) {
 }
 
 /** A session's lines once its transcript has come (the same read the chat shows): what ⌘F searches (design.md
- * section 43), without opening the chat. */
+ * section 44), without opening the chat. */
 export function chatLines(task: string, session: string): Promise<StreamLine[]> {
   const s = sessionOf(task, session)
   if (s.loaded) return Promise.resolve(s.lines)

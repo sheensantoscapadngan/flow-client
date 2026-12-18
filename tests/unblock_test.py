@@ -11,6 +11,7 @@ with tests/fake_agent.py setting up and testing.
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 
@@ -23,6 +24,7 @@ sys.path.insert(0, os.path.join(rt.ROOT, "lib"))
 import flowapi  # noqa: E402
 import flowdone  # noqa: E402
 import flowops  # noqa: E402
+import flowres  # noqa: E402
 import flowscenarios as fs  # noqa: E402
 import flowunblock as fu  # noqa: E402
 
@@ -282,12 +284,24 @@ def cli_test():
           "nor does one that edited the change's code")
     e.git("checkout", "--", "calc.js")
 
+    # A test pass or review driving the card's app: Go ahead waits for it, saying so once, never refused, and sets
+    # nothing up meanwhile.
     lock = os.path.join(task, ".lock")
-    open(lock, "w").write("%d review" % os.getpid())
-    out = e.run("thread", "step:T2", "--turn", "--message", "Go ahead").stdout
+    holder = subprocess.Popen(["sleep", "120"])
+    open(lock, "w").write("%d review" % holder.pid)
+    go = subprocess.Popen([rt.FLOW, "thread", "step:T2", "--turn", "--message", "Go ahead"], cwd=e.repo, env=e.env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    waits = rt.wait_for(lambda: [h for h in flowres.holders(task) if h.get("pid") == go.pid
+                                 and (h.get("waits") or {}).get("res") == "app"], 60)
+    set_up = e.n("test")
+    os.killpg(go.pid, signal.SIGTERM)  # as the app's Stop, or Ctrl+C
+    said = go.communicate(timeout=60)[0]
+    holder.kill()
+    holder.wait()
     os.unlink(lock)
-    check(notes(out) and notes(out)[0][0] == "refused" and "busy with this change (`flow review`)" in notes(out)[0][1]
-          and e.n("test") == tests, "while a test pass or review runs on the card, nothing is set up to disturb it")
+    check(waits and set_up == tests and "refused" not in [n[0] for n in notes(said)],
+          "while a test pass or review drives the card's app, Go ahead waits for it, sets nothing up meanwhile, and "
+          "is never refused")
 
     print("== unblock: someone else's PR whose code Flow does not run is planned for, never set up")
     e = rt.Env("unblock-review")

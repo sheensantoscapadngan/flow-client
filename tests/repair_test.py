@@ -101,12 +101,6 @@ try:
     check(len(flow_lines(got["lines"], "turn_start")) == 2 and got["backup"] == state["backup"],
           "GET /api/machine/repair gives the conversation so far and its backup")
 
-    lock = WORK / ".repair" / ".lock-repair"
-    lock.write_text("%d fix" % os.getpid())
-    code, why = post("/turn", {"message": "again"})
-    code2, _ = post("/done")
-    lock.unlink()
-    check(code == 409 and code2 == 409, "a turn or Done waits while a turn of the repair runs")
     check(post("/stop") == (200, {"stopped": False}), "Stop with no turn running stops nothing")
 
     r = subprocess.run([sys.executable, str(ROOT / "bin" / "flow"), "fix", "--undo", "--if-latest", "19990101-000000-fix"],

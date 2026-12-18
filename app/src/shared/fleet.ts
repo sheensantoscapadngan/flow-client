@@ -30,7 +30,7 @@ export function machineIdOf(t: Card, list: readonly Named[]): string {
  * The level of the app's routes (lib/flowops.py API_LEVEL, a machine's `flow.api`) each feature needs from the Flow a
  * card runs on. An older Flow takes the request as something else (a plain decision instead of a change Flow makes, a
  * new decision instead of a settled conflict) or has no route for it, so the app offers it only where it is there.
- * `searchCards`: search inside every card (GET /api/search, design.md section 43), ⌘K's "In cards".
+ * `searchCards`: search inside every card (GET /api/search, design.md section 44), ⌘K's "In cards".
  */
 export const NEEDS_API = { changeWhatItDoes: 19, settleConflict: 19, fixWithFlow: 19, searchCards: 21 } as const
 export type ApiFeature = keyof typeof NEEDS_API
