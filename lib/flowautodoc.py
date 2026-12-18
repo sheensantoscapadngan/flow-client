@@ -8,6 +8,12 @@ walkthrough stale, it is not tried again until something else lands (the card sa
 
 What "landed" means: the newest of the card's code-changing stages and test pass finishing, each repository's
 HEAD commit, and each changed or untracked file in its worktrees (an edit not committed yet counts too).
+
+It gives way to the person (2026-12-19): the run is started with AUTO_ENV, and while it writes it looks every couple
+of seconds for something the person started on the card (yield_to: a build, a test, a discussion, a chat turn, a
+walk). When it finds one it stops its writers and ends (bin/flow DocBuilder.check_yield), and the try is marked
+`yielded_at` (mark_yielded): it is not a failed try, and it starts again once the card has been quiet for another
+settle window from then. Update now, `flow run` and `flow review` write the walkthrough without giving way.
 """
 import json
 import os
@@ -24,6 +30,59 @@ TRIED = ".doc-auto.json"
 CHANGES = re.compile(r"^(implement|autofix|fix|discuss|followup|test)")
 # Where the card is not worth a walkthrough by itself: before the build, and once it is done.
 NOT_NOW = ("planning",)
+# In the environment of the run Flow starts by itself (lib/flowapi.py doc_later): it gives way to the person.
+AUTO_ENV = "FLOW_AUTO_DOC"
+# The locks of what the person starts on a card, which an automatic run gives way to: the card's command (a build, a
+# test, finishing), a discussion, the main chat, a walk, triage, addressing comments, a UI review, and every side chat
+# and thread (YIELD_PREFIX). Flow's own background work (drafting comments, checking a merge, an automatic address
+# round, setting a blocked test up) is not the person's and is left out.
+YIELD_TO = (".lock", ".lock-discuss", ".lock-main-chat", ".lock-walk", ".lock-triage", ".lock-address", ".lock-ui")
+YIELD_PREFIX = (".lock-chat-", ".lock-thread-")
+
+
+def lock_pid(path):
+    """The live pid holding a lock file (its first word), or None."""
+    try:
+        pid = int(Path(path).read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    except PermissionError:
+        pass
+    return pid
+
+
+def yield_to(task_dir, own_pid=None):
+    """What an automatic run gives way to: {lock, pid, command} of the first live holder of a lock the person's work
+    holds (YIELD_TO, YIELD_PREFIX) other than `own_pid`, or None."""
+    try:
+        names = sorted(p.name for p in Path(task_dir).iterdir() if p.name.startswith(".lock"))
+    except OSError:
+        return None
+    for name in names:
+        if name not in YIELD_TO and not name.startswith(YIELD_PREFIX):
+            continue
+        pid = lock_pid(Path(task_dir) / name)
+        if pid and pid != own_pid:
+            try:
+                words = (Path(task_dir) / name).read_text().split()
+            except OSError:
+                words = []
+            return {"lock": name, "pid": pid, "command": words[1] if len(words) > 1 else "flow"}
+    return None
+
+
+def mark_yielded(task_dir, by, now=None):
+    """Keeps that the automatic run gave way to the person (`by`: the lock it gave way to) at `now`: decide waits a
+    whole settle window from then, and does not count it as a failed try."""
+    tried = load_tried(task_dir) or {}
+    path = Path(task_dir) / TRIED
+    tmp = path.with_name(TRIED + ".tmp")
+    tmp.write_text(json.dumps(dict(tried, yielded_at=time.time() if now is None else now, by=by)) + "\n")
+    os.replace(str(tmp), str(path))
 
 
 def settle_seconds(settings=None, env=None):
@@ -89,15 +148,12 @@ def tree_times(worktree):
     return out
 
 
-def last_change(status, trees, times=tree_times, skip=()):
+def last_change(status, trees, times=tree_times):
     """When the newest change landed on the card, in epoch seconds: the stages that change the code or prove it, the
-    worktrees' commits and edits, and never earlier than when the walkthrough was written. `skip` names stages that
-    do not count this time (the test pass Flow started by itself, lib/flowautoprove.py: the walkthrough follows it
-    rather than waiting another window)."""
+    worktrees' commits and edits, and never earlier than when the walkthrough was written."""
     found = []
     for st in status.get("stages") or []:
-        if isinstance(st, dict) and CHANGES.match(str(st.get("name") or "")) and not st.get("skipped") \
-                and st.get("name") not in skip:
+        if isinstance(st, dict) and CHANGES.match(str(st.get("name") or "")) and not st.get("skipped"):
             at = parse_time(st.get("finished"))
             if at is not None:
                 found.append(at)
@@ -151,15 +207,19 @@ def decide(status, locks, last, settle, now, tried):
       writing  `flow doc` is running for the card
       failed   a try was made for the code as it is now and left the walkthrough stale: not tried again until
                something lands
-    `locks` are the card's live lock holders ([{lock, ...}]); `tried` is load_tried's record."""
+    `locks` are the card's live lock holders ([{lock, ...}]); `tried` is load_tried's record. A try that gave way to
+    the person (`yielded_at`, mark_yielded) is not a failed one: it waits a whole window from when it gave way."""
     if not eligible(status) or last is None:
         return None
+    yielded = (tried or {}).get("yielded_at")
+    if isinstance(yielded, (int, float)):
+        last = max(last, yielded)
     due = last + settle
     view = {"settle": int(settle), "changed": iso(last), "due": iso(due)}
     names = {str(l.get("lock") or "") for l in locks or []}
     if names & {".lock-doc", "doc"}:
         return dict(view, state="writing")
-    if tried and tried.get("change") == last:
+    if tried and tried.get("change") == last and not yielded:
         return dict(view, state="failed")
     if now < due:
         return dict(view, state="waiting")

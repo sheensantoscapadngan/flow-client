@@ -363,12 +363,6 @@ def check_stack(rest, tool="flow stack", cwd=None):
     setup = os.environ.get("FLOW_STACK_SETUP")
     if rest[:1] and rest[0] in ("baseline", "purge") and len(rest) > 1 and not (setup and rest[0] == "baseline"):
         return "%s %s changes data shared by every slot" % (tool, rest[0])
-    # The run Flow starts by itself to show rows working (lib/flowautoshow.py) shows the app as it is: the slot is the
-    # person's, and recreating its services again and again interrupts whatever they are doing in it.
-    if os.environ.get("FLOW_AUTO_SHOW") and (rest[:1] in (["reset"], ["restart"], ["down"], ["up"])
-                                             or rest[:2] in (["env", "set"], ["env", "unset"])):
-        return ("%s %s changes the app the person may be using, and Flow started this run by itself: show it as it "
-                "runs now, and report what needs the app changed as not testable, with why" % (tool, " ".join(rest[:2])))
     if rest[:1] and rest[0] in ("reset", "down") and not setup and not own_slot_reset(rest, cwd):
         return "%s %s would wipe or stop the slot the user may be testing in by hand" % (tool, rest[0])
     # Fix it with Flow keeps the slot's data unless the person said otherwise: starting a slot without --keep-data

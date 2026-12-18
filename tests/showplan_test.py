@@ -17,12 +17,24 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 ROOT = Path(os.path.dirname(os.path.abspath(__file__))).parent
 sys.path.insert(0, str(ROOT / "lib"))
-import flowautoshow  # noqa: E402
 import flowrecord as fr  # noqa: E402
 import flowshowplan as fp  # noqa: E402
 
 TMP = Path(os.path.realpath(tempfile.mkdtemp(prefix="flow-showplan-tests-")))
 failures = []
+
+
+def read_only(status):
+    """The behaviours whose only proof is a reading of the code (the app's shared/showit.ts proofKind 'code'): what
+    Show it working is offered for."""
+    rec = status.get("record") or {}
+    ev = {e.get("id"): e for e in rec.get("evidence") or []}
+    seen = lambda e: e.get("kind") in ("test", "observation", "read") and e.get("fresh") is not False \
+        and e.get("result") == "holds"  # noqa: E731
+    return [b["id"] for b in rec.get("behaviours") or []
+            if b.get("status") == "proven" and not (b.get("shows") or b.get("context") or b.get("origin") == "threatened")
+            and [ev[i] for i in b.get("evidence") or [] if i in ev]
+            and not any(seen(ev[i]) for i in b.get("evidence") or [] if i in ev)]
 
 
 def check(cond, msg):
@@ -169,7 +181,7 @@ def record_unit_test():
     ev = {e["id"]: e for e in rec["evidence"]}
     check("J1" in ev["test:T2"]["proves"] and "FC1" in ev["test:T1"]["proves"],
           "a journey and the words on a page name the tests that showed them, and those tests are their proof")
-    check(flowautoshow.targets({"record": rec}) == ["FC2", "FC3"], "so only the rows no test showed are left to show")
+    check(read_only({"record": rec}) == ["FC2", "FC3"], "so only the rows no test showed are left to show")
     rows = {b["id"]: b for b in rec["behaviours"]}
     fp.link(d, rows, [{"how": "use", "rows": ["FC3"], "scenario": "T1"}])
     wt = TMP / "rec-wt"
@@ -183,7 +195,7 @@ def record_unit_test():
           and ev["read:1"]["observed"] == "docs/shipping.md says “Orders ship within 2 days”"
           and "read:1" in {b["id"]: b for b in rec["behaviours"]}["FC2"]["evidence"],
           "Flow's reading of the docs page is FC2's evidence")
-    check(flowautoshow.targets({"record": rec}) == [], "and nothing is left to show in the app")
+    check(read_only({"record": rec}) == [], "and nothing is left to show in the app")
     fr.add_reading(d, ["FC2"], "docs/shipping.md", "Orders ship within 2 days", "def", root=wt)
     later = fr.build(d, status, diff_hash="xyz", head="h2")
     read = {e["id"]: e for e in later["evidence"]}["read:1"]
@@ -199,7 +211,7 @@ def record_unit_test():
 
 def by_screen_unit_test():
     print("== the rows a test is drafted for when the planning pass gives no answer")
-    check(flowautoshow.by_screen(["FC1", "FC2", "J1", "S2", "FC3", "R4"], ROWS)
+    check(fp.by_screen(["FC1", "FC2", "J1", "S2", "FC3", "R4"], ROWS)
           == [["FC1", "S2"], ["FC2", "FC3"], ["J1"], ["R4"]],
           "the rows on one screen are one test, and so are the words of one file; a row with neither is on its own")
 

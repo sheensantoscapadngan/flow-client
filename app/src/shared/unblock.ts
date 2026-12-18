@@ -7,19 +7,19 @@
 // proposed for its stack profile and kept only when the person confirms it (Remember this for the repository).
 // Flow sets it up by itself (2026-12-17): after a test pass, Flow starts this same chat on its own for a test whose
 // blocker it can build; it goes ahead with no go ahead when its plan needs nothing from the person, and otherwise its
-// plan waits for them. Those turns are Flow's own (no words of the person's), their lines marked `auto`; status says
-// where it stands (`self_setup`, selfSetupLine), and the person can stop it, open its chat, or check it themselves.
+// plan waits for them. Once set up it stops (2026-12-19): Flow never runs the test again by itself, so the step says
+// it is set up and offers Test again. Those turns are Flow's own (no words of the person's), their lines marked
+// `auto`; status says where it stands (`self_setup`, selfSetupLine), and the person can stop it, open its chat, or
+// check it themselves.
 import type { YourStep } from './step'
 import type { SelfSetup, StreamLine, TaskStatus } from './types'
 
 export const SETUP_LABEL = 'Let Flow set it up'
 
 /** How Flow tests on a machine (GET/POST /api/machine/testing, machine.json): `auto_setup`, whether it sets up a blocked
- * test by itself after a pass; `auto_show`, whether it shows the rows only found in the code working by itself
- * (lib/flowautoshow.py; missing from an older Flow). Each on unless turned off. */
+ * test by itself after a pass (on unless turned off). */
 export interface TestingSettings {
   auto_setup: boolean
-  auto_show?: boolean
 }
 /** What the click says for the person: the request, in the chat as theirs. */
 export const SETUP_FIRST = 'Can you set up what this test needs by yourself, and test it?'
@@ -131,7 +131,6 @@ export function canGoAhead(s: SetupState): boolean {
 
 /** The line above the chat's box: where the setup stands, in a few plain words; null when the chat says it. */
 export function setupLine(s: SetupState): string | null {
-  const alone = s.byItself ? ' by itself' : ''
   switch (s.phase) {
     case 'planning':
       return 'Flow is working out how to set this up by itself…'
@@ -144,11 +143,11 @@ export function setupLine(s: SetupState): string | null {
     case 'testing':
       return 'Testing it again…'
     case 'tested':
-      return s.result === 'pass' ? `Set up${alone} and tested again: it passed.` : s.result === 'fail' ? `Set up${alone} and tested again: it failed.` : `Set up${alone} and tested again.`
+      return s.result === 'pass' ? 'Set up and tested again: it passed.' : s.result === 'fail' ? 'Set up and tested again: it failed.' : 'Set up and tested again.'
     case 'stopped':
       return 'Stopped. Say go ahead to set it up, or check it yourself.'
     case 'set-up':
-      return 'Set up; Try again on the test runs it.'
+      return 'Set up. Test again to check it.'
     case 'failed':
       return 'It didn’t work. Your other ways stay: give Flow what it asks for, or check it yourself.'
     case 'refused':
@@ -195,13 +194,16 @@ export function selfSetupLine(st: SelfSetup | null | undefined): string | null {
       return 'Flow is working out how to set this up by itself…'
     case 'setting-up':
       return what ? `Flow is setting this up by itself: ${lowerFirst(what)}…` : 'Flow is setting this up by itself…'
+    case 'set-up':
+      return what ? `Flow set up ${lowerFirst(what)}. Test again to check it.` : 'Flow set it up. Test again to check it.'
+    // An older Flow tested it again on its own once set up.
     case 'testing':
-      return what ? `Flow set up ${lowerFirst(what)} by itself, and is testing it again…` : 'Flow set it up by itself, and is testing it again…'
+      return what ? `Flow set up ${lowerFirst(what)}, and is testing it again…` : 'Flow set it up, and is testing it again…'
     case 'waiting':
       return `Flow worked out a plan to set this up, but ${trimEnd(st.why ?? 'it waits for your go ahead')}. Open its chat to go ahead.`
     case 'done':
       return st.went_ahead
-        ? `Flow set this up by itself${what ? ` (${lowerFirst(what)})` : ''} and tested it again. It still needs you.`
+        ? `Flow set this up${what ? ` (${lowerFirst(what)})` : ''} and tested it again. It still needs you.`
         : 'Flow tried this by itself. It still needs you.'
     case 'failed':
       return `Flow tried to set this up by itself and couldn’t${st.why ? `: ${trimEnd(st.why)}` : ''}.`

@@ -49,8 +49,9 @@ WORK = TMP / "work"
 WORK.mkdir()
 RAN = TMP / "ran"
 RAN.mkdir()
-# The stand-in `flow`: `doc` holds the card's doc lock for STUB_SECONDS, notes that it ran, and fails (the walkthrough
-# stays stale, as when `flow doc` stops on an error).
+# The stand-in `flow`: `doc` holds the card's doc lock for STUB_SECONDS, notes that it ran (and "(gives way)" when it
+# was started as Flow's own run, flowautodoc.AUTO_ENV), and fails (the walkthrough stays stale, as when `flow doc`
+# stops on an error).
 STUB = TMP / "flow-stub.py"
 STUB.write_text("""import os, sys, time
 from pathlib import Path
@@ -58,7 +59,7 @@ task = Path(os.environ["STUB_WORK"]) / os.environ["FLOW_APP_TASK"]
 lock = task / ".lock-doc"
 lock.write_text("%d doc" % os.getpid())
 with open(os.path.join(os.environ["STUB_RAN"], os.environ["FLOW_APP_TASK"]), "a") as f:
-    f.write(" ".join(sys.argv[1:]) + "\\n")
+    f.write(" ".join(sys.argv[1:] + (["(gives way)"] if os.environ.get("FLOW_AUTO_DOC") else [])) + "\\n")
 time.sleep(float(os.environ.get("STUB_SECONDS", "1")))
 lock.unlink()
 sys.exit(1)
@@ -174,6 +175,46 @@ def decide_test():
     check(decide(st=dict(s, phase="finished"))["state"] == "waiting", "a card whose PR is open still gets it")
 
 
+def yield_test():
+    print("== Flow's own run gives way to the person, and a try that gave way is not a failed one")
+    d = WORK / "YIELD-1"
+    d.mkdir()
+    check(flowautodoc.yield_to(d) is None, "nothing held: nothing to give way to")
+    sleeper = subprocess.Popen(["sleep", "60"])
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    try:
+        (d / ".lock-doc").write_text("%d doc" % sleeper.pid)
+        (d / ".lock-comments").write_text("%d comments" % sleeper.pid)
+        check(flowautodoc.yield_to(d) is None, "Flow's own work (writing the walkthrough, drafting comments): not the person's")
+        (d / ".lock-discuss").write_text("%d discuss" % gone.pid)
+        check(flowautodoc.yield_to(d) is None, "a lock its process left behind holds nothing")
+        (d / ".lock-discuss").write_text("%d discuss" % sleeper.pid)
+        check(flowautodoc.yield_to(d) == {"lock": ".lock-discuss", "pid": sleeper.pid, "command": "discuss"},
+              "a discussion turn: it gives way, and says to what")
+        check(flowautodoc.yield_to(d, own_pid=sleeper.pid) is None, "never to its own lock")
+        (d / ".lock-discuss").unlink()
+        for name, command in ((".lock", "test"), (".lock-chat-c1", "chat"), (".lock-main-chat", "chat"),
+                              (".lock-walk", "walk")):
+            (d / name).write_text("%d %s" % (sleeper.pid, command))
+            check((flowautodoc.yield_to(d) or {}).get("lock") == name, "and to %s (%s)" % (command, name))
+            (d / name).unlink()
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+    s = status("X")
+    last = flowautodoc.parse_time("2026-12-01T10:00:00")
+    flowautodoc.save_tried(d, last, 1)
+    flowautodoc.mark_yielded(d, ".lock-discuss", now=last + 600)
+    tried = flowautodoc.load_tried(d)
+    check(tried.get("yielded_at") == last + 600 and tried.get("by") == ".lock-discuss", "the card keeps that it gave way")
+    v = flowautodoc.decide(s, [], last, 1800, last + 1800, tried)
+    check(v["state"] == "waiting" and v["due"] == flowautodoc.iso(last + 600 + 1800),
+          "it waits a whole window from when it gave way")
+    v = flowautodoc.decide(s, [], last, 1800, last + 600 + 1800, tried)
+    check(v["state"] == "due", "then it is due again: a try that gave way is never shown as failed")
+
+
 def api_test():
     print("== flow home starts flow doc once the code has settled, once per change, one card at a time")
     d, wt = task("AUTO-1")
@@ -185,7 +226,7 @@ def api_test():
               "the code changed less than the window ago (its commit is new): waiting, nothing started")
         os.environ["FLOW_DOC_SETTLE_SECONDS"] = "0"
         v = API.doc_later(d.name, d, status(d.name))
-        check(v and v["state"] == "writing" and ran(d.name, 1) == ["doc"], "quiet long enough: flow doc starts by itself")
+        check(v and v["state"] == "writing" and ran(d.name, 1) == ["doc (gives way)"], "quiet long enough: flow doc starts by itself")
         tried = flowautodoc.load_tried(d)
         check(tried and tried.get("change") is not None, "and the card remembers which change it tried")
         for _ in range(100):
@@ -193,23 +234,23 @@ def api_test():
                 break
             time.sleep(0.05)
         v = API.doc_later(d.name, d, status(d.name))
-        check(v["state"] == "writing" and ran(d.name) == ["doc"], "while it writes, it is not started again")
+        check(v["state"] == "writing" and ran(d.name) == ["doc (gives way)"], "while it writes, it is not started again")
         v = API.doc_later(other.name, other, status(other.name))
         check(v["state"] == "held" and not ran(other.name), "another card waits: one at a time on this machine")
         check(wait_gone(d), "the stand-in flow doc ends")
         time.sleep(0.2)
         API._cache.clear()
         v = API.doc_later(d.name, d, status(d.name))
-        check(v["state"] == "failed" and ran(d.name) == ["doc"],
+        check(v["state"] == "failed" and ran(d.name) == ["doc (gives way)"],
               "it ended with the walkthrough still stale: shown as failed, and not tried again")
         v = API.doc_later(other.name, other, status(other.name))
-        check(v["state"] == "writing" and ran(other.name, 1) == ["doc"], "the waiting card's turn comes")
+        check(v["state"] == "writing" and ran(other.name, 1) == ["doc (gives way)"], "the waiting card's turn comes")
         wait_gone(other)
         time.sleep(1.1)
         (wt / "calc.js").write_text("a\nb\n")
         API._cache.clear()
         v = API.doc_later(d.name, d, status(d.name))
-        check(v["state"] == "writing" and ran(d.name, 2) == ["doc", "doc"],
+        check(v["state"] == "writing" and ran(d.name, 2) == ["doc (gives way)", "doc (gives way)"],
               "after a new change lands (an edit), it is tried again once the code has settled")
         wait_gone(d)
         check(API.doc_later(d.name, d, status(d.name, phase="planning")) is None, "nothing for a card in planning")
@@ -223,6 +264,7 @@ try:
     settle_test()
     last_change_test()
     decide_test()
+    yield_test()
     api_test()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

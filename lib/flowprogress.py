@@ -28,7 +28,9 @@ about ACTIVITY_S of the action. An action still open (a tool call whose result h
 is never stalled. These stay in progress.json; the progress events do not carry them.
 
 Estimates are medians of earlier runs of the same step (durations.jsonl in flow's state folder): this repository's,
-otherwise every repository's, otherwise the step's default."""
+otherwise every repository's, otherwise the step's default (`estimate_known` false: no earlier run to go by). judge()
+calls a step `late` once it has run LATE_FACTOR times its estimate and at least LATE_MIN_S past it; nothing is ever
+stopped for it, the person decides."""
 import calendar
 import json
 import os
@@ -51,6 +53,10 @@ FILE = "progress.json"
 # The progress of drafting a review's comments, which runs beside whatever else runs on the card.
 DRAFTING_FILE = "progress-drafting.json"
 STALL_S = 300
+# A step (or a running review) is late, far past its usual time, at LATE_FACTOR times its estimate and at least LATE_MIN_S
+# past it: a 2-minute step at 6 minutes is only longer than usual.
+LATE_FACTOR = 3
+LATE_MIN_S = 900
 TICK_S = 5
 # How often the Ticker looks at the agents' activity files between its full looks: a new action is in progress.json
 # within about this long, and a look that finds no file grown costs a stat per agent.
@@ -62,7 +68,7 @@ ACTION_KINDS = ("read", "edit", "run", "search", "web", "browser", "say", "helpe
 # How many of the latest runs of a step its estimate is the median of.
 RECENT = 20
 # A round of rework (Progress.set_round) as an event carries it, and how long one usually takes before any has run.
-ROUND_FIELDS = ("kind", "n", "of", "why", "doing", "count", "estimate_s")
+ROUND_FIELDS = ("kind", "n", "of", "why", "doing", "count", "estimate_s", "estimate_known")
 ROUND_DEFAULTS = {"round-build-building": 600, "round-build-checking": 300, "round-fix-fixing": 600,
                   "round-fix-reviewing": 600}
 
@@ -112,8 +118,8 @@ def remember(command, phase, repo, took):
 
 
 def estimate(command, phase, repo, default):
-    """The step's usual length in seconds: the median of its latest runs on this repository, otherwise on every
-    repository, otherwise `default`."""
+    """(seconds, known): the step's usual length, the median of its latest runs on this repository, otherwise on
+    every repository, with known True; otherwise (`default`, False)."""
     try:
         lines = history_path().read_text().splitlines()[-2000:]
     except OSError:
@@ -131,8 +137,8 @@ def estimate(command, phase, repo, default):
             mine.append(x["s"])
     for found in (mine, every):
         if found:
-            return int(statistics.median(found[-RECENT:]))
-    return default
+            return int(statistics.median(found[-RECENT:])), True
+    return default, False
 
 
 # ------------------------------------------------------------------------------------------------ one command
@@ -157,7 +163,9 @@ class Progress:
         self.tail = []
         self.took = []  # each finished step's length, in seconds
         self.state = "running"
-        self.estimates = [estimate(command, phase, repo, default) for phase, _, default in self.steps]
+        # Each step's estimate, and whether it is a median of earlier runs (estimate_known).
+        self.estimates, self.known = map(list, zip(*[estimate(command, phase, repo, default)
+                                                     for phase, _, default in self.steps]))
         # A round of rework inside the current step (set_round), and why the whole command redoes work on a change that
         # already reached a later stage (reworking): known from the start, so even the first event says it.
         self.round = None
@@ -178,7 +186,8 @@ class Progress:
         return {"command": self.command, "phase": phase, "step": self.n, "of": len(self.steps), "label": label,
                 "steps": [s[1] for s in self.steps], "count": self.counted, "detail": self.inside,
                 "started": stamp(self.step_began),
-                "command_started": stamp(self.began), "estimate_s": est, "later_s": later,
+                "command_started": stamp(self.began), "estimate_s": est, "estimate_known": self.known[self.n - 1],
+                "later_s": later,
                 "eta_s": int(left) if self.state == "running" else 0, "took": list(self.took),
                 "last_output": stamp(self.last_output),
                 "pid": self.pid, "state": self.state,
@@ -270,9 +279,9 @@ class Progress:
             self._close_round(now)
             at = next((i + 1 for i, s in enumerate(self.steps) if s[0] == phase), self.n)
             key = "round-%s-%s" % (kind, doing or "")
+            est, known = estimate(self.command, key, self.repo, ROUND_DEFAULTS.get(key, 600))
             self.round = {"kind": kind, "n": int(n), "of": of, "why": why, "doing": doing, "count": count,
-                          "step": max(at, self.n), "began": now, "key": key,
-                          "estimate_s": estimate(self.command, key, self.repo, ROUND_DEFAULTS.get(key, 600))}
+                          "step": max(at, self.n), "began": now, "key": key, "estimate_s": est, "estimate_known": known}
             self._changed()
 
     def _close_round(self, now, keep=True):
@@ -309,7 +318,7 @@ class Progress:
         from the last build of it)."""
         with self.lock:
             if self.state == "running" and seconds and int(seconds) != self.estimates[self.n - 1]:
-                self.estimates[self.n - 1] = int(seconds)
+                self.estimates[self.n - 1], self.known[self.n - 1] = int(seconds), True
                 self._changed()
 
     def count(self, done, of, unit):
@@ -922,7 +931,9 @@ def alive(pid):
 def judge(working, now=None, is_alive=alive):
     """progress.json as status shows it: the same fields, with `state` running, stalled (nothing written and no action
     for STALL_S while the process lives, and no action still going), stopped (the process is gone before it ended),
-    done or failed; `idle_s`; `eta_s` counted down to now; `over` once the step has run past its estimate. An action
+    done or failed; `idle_s`; `eta_s` counted down to now; `over` once the step has run past its estimate, `late` once
+    it has run far past it (late()), `usual_s` that estimate (a round's, in a round), and `late` on each running review
+    against the step's estimate. Nothing is stopped for being late. An action
     still open (`activity.open`: a tool call whose result has not come, a 10-minute test suite) is running however
     long it takes; a run with no activity file (an older engine, a tool that does not stream) is judged by its files
     alone (`last_output`)."""
@@ -935,7 +946,7 @@ def judge(working, now=None, is_alive=alive):
                [seconds(out.get("started")) or now])
     out["idle_s"] = max(0, int(now - last))
     if out.get("state") != "running":
-        out["over"] = False
+        out["over"] = out["late"] = False
         return out
     going = (isinstance(out.get("activity"), dict) and out["activity"].get("open") is True) or out.get("busy") is True
     if not is_alive(out.get("pid")):
@@ -950,9 +961,24 @@ def judge(working, now=None, is_alive=alive):
         began, est = seconds(r["started"]), r["estimate_s"]
     took = max(0, now - began)
     out["over"] = bool(est) and took > est
+    out["late"] = late(took, est)
+    out["usual_s"] = est
     if isinstance(est, (int, float)):
         out["eta_s"] = int(max(est - took, 0) + (out.get("later_s") or 0))
+    d = out.get("detail")
+    if isinstance(d, dict) and isinstance(d.get("items"), list):
+        # A running review far past the step's estimate is late on its own, whatever the others do.
+        step_est = out.get("estimate_s")
+        out["detail"] = dict(d, items=[
+            dict(i, late=late(now - seconds(i["started"]), step_est))
+            if isinstance(i, dict) and i.get("state") == "running" and seconds(i.get("started")) else i
+            for i in d["items"]])
     return out
+
+
+def late(took, est):
+    """Whether `took` seconds is far past an estimate of `est`: LATE_FACTOR times it and at least LATE_MIN_S past."""
+    return isinstance(est, (int, float)) and est > 0 and took >= LATE_FACTOR * est and took - est >= LATE_MIN_S
 
 
 def free(task_dir, pid=None, name=FILE):

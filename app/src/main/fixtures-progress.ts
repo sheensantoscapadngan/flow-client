@@ -9,6 +9,8 @@
 //              there until a test moves it on;
 //   "testing"  the building card's `flow run` is trying it end to end (step 5 of 5), one scenario passed, one failed
 //              and the third being tried, and stays there.
+//   "late"     the building card's reviews have run 4 h 35 min, against a usual 10 min: the engine calls the step and
+//              its two running reviews `late` (lib/flowprogress.py judge), and the card says so, with Stop.
 //   "activity" the building card is 4 min 12 s into building it, its last action 12 s ago, and the reviewing card's
 //              reviews are under way, each running one with its own latest action; every time is counted from
 //              FLOW_APP_DEMO_NOW (ms), so a test that fixes the window's clock there reads exact ages. A test adds an action
@@ -78,7 +80,7 @@ interface Run {
   began: number
   /** Stalled: frozen at this step, its last output long ago. Stopped: its process gone. `stepAgo`: how long ago the
    * step started, in seconds (default 7 min). */
-  frozen?: { step: number; idle: number; state: 'running' | 'stopped'; within?: number; stepAgo?: number }
+  frozen?: { step: number; idle: number; state: 'running' | 'stopped'; within?: number; stepAgo?: number; late?: boolean }
   /** Actions a test added (globalThis.flowDemoAct), newest last. */
   acts?: Act[]
   done?: () => void
@@ -114,6 +116,8 @@ export class DemoProgress {
       this.runs.set('members-csv', { command: 'finish', steps: FINISH, began: now - 9 * 60_000, frozen: { step: 2, idle: 4 * 60, state: 'stopped' } })
     }
     if (this.mode === 'testing') this.runs.set('login-rate-limit', { command: 'run', steps: RUN, began: now - 40 * 60_000, frozen: { step: 5, idle: 5, state: 'running', within: 0.6 } })
+    if (this.mode === 'late')
+      this.runs.set('login-rate-limit', { command: 'run', steps: RUN, began: now - 5 * 3600_000, frozen: { step: 3, idle: 5, state: 'running', within: 0.4, stepAgo: 16_500, late: true } })
     if (this.mode === 'review') this.runs.set('review-search-filters', { command: 'review', steps: REVIEW, began: now - 12 * 60_000, frozen: { step: 3, idle: 5, state: 'running' } })
   }
 
@@ -162,10 +166,14 @@ export class DemoProgress {
     // The estimate scaled so the bar and the time left move as the demo does.
     const est = f ? estimate : Math.round(ms / 1000 * (estimate / 300))
     const inside = detail(phase, within, stepBegan)
+    // Far past its usual time, as the engine judges it: the step, and each review still running.
+    if (f?.late && Array.isArray(inside?.items))
+      for (const x of inside.items as Record<string, unknown>[]) if (x.state === 'running') x.late = true
+    const late = f?.late ? { late: true, usual_s: est, estimate_known: true } : {}
     const acts = this.old ? null : activity(r, phase, within, stepBegan, now, ms, inside)
     return {
       command: r.command, phase, step: i + 1, of, label, steps: r.steps.map((s) => s[1]), count, detail: inside, ...acts,
-      started: local(stepBegan), command_started: local(r.began), estimate_s: est,
+      started: local(stepBegan), command_started: local(r.began), estimate_s: est, ...late,
       later_s: r.steps.slice(i + 1).reduce((n, s) => n + (f ? s[2] : Math.round(ms / 1000 * (s[2] / 300))), 0),
       took: r.steps.slice(0, i).map((s) => (f ? Math.round(s[2] * 0.8) : Math.round(ms / 1000))),
       last_output: local(f ? now - f.idle * 1000 : now - 1000), pid: f?.state === 'stopped' ? 0 : process.pid,

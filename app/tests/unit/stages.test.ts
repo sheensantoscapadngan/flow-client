@@ -126,10 +126,6 @@ describe('the Next panel', () => {
     expect(v.notes.map((n) => n.text).join(' ')).not.toMatch(/“|holds|redirect|preview|Flow couldn't/)
     const two = nextView(status('6-ready-to-test'), { unproven: [{ id: 'A4', title: 'a', why: null, fails: false, yours: true }, { id: 'A5', title: 'b', why: null, fails: false, yours: true }] })
     expect(two.notes[0].text).toBe('2 behaviours need you to try them')
-    // Flow testing the rest by itself later does not hide what the person has to try.
-    const auto = { state: 'waiting' as const, settle: 1800, changed: null, due: null, behaviours: ['A5'], scenarios: null, doing: [] }
-    expect(nextView(status('6-ready-to-test'), { unproven: [{ id: 'A4', title: 'a', why: null, fails: false, yours: true }, { id: 'A5', title: 'b', why: null, fails: false }], autoProve: auto }).notes.map((n) => n.text))
-      .toEqual(['1 behaviour needs you to try it'])
     // The step stop already says it: the sentence, and See what it needs; no second line.
     const stop = { code: 'test_needs_you', title: 'Test scenarios need a step only you can do', action: 'test', scenarios: ['T2'] }
     const s = status('6-ready-to-test')

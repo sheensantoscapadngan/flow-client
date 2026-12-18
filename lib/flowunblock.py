@@ -23,13 +23,15 @@ is something Flow can build (`buildable`: a mock of an outside service, another 
 seed data, a local container), never for one only the person can do (their device or key, their own account, a
 judgement). Its plan is made as any planning turn's; when the plan can be done here and needs nothing from the person
 (`auto_go`: feasible "yes", nothing under needs), Flow goes ahead with no go ahead, under the same limits; otherwise
-the plan waits for the person's go ahead as before. One attempt per scenario per test pass (`pass_key`: the last full
+the plan waits for the person's go ahead as before. Once set up it stops (2026-12-19): it never runs the test by
+itself, and the person's Test again checks it. One attempt per scenario per test pass (`pass_key`: the last full
 pass), a time limit (AUTO_MINUTES), and a setup that fails leaves the person's step as it was. Off with
 `"auto_setup": false`. What it did is in
 
   auto.json         {pass, state, summary?, why?, went_ahead?, at, driver?}: the attempt for this pass. `state` is
-                    queued, planning, setting-up, testing, waiting (its plan waits for the person), done, failed or
-                    stopped (the person stopped it).
+                    queued, planning, setting-up, set-up (waiting for the person's Test again), waiting (its plan
+                    waits for the person), done (it no longer waits on them), failed or stopped (the person stopped
+                    it).
 """
 import json
 import os
@@ -51,13 +53,14 @@ GO = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|yep|yeah|sure|great|sounds good|perfec
 
 
 # Flow setting it up by itself: what the attempt file is, how many tests one pass tries, and how long one may take
-# (its plan, the setup and the rerun). A go ahead waits this long for the card to be free (a run or review going on).
+# (its plan and the setup; it stops once set up, `set-up`, and the person's Test again checks it). A go ahead waits
+# this long for the card to be free (a run or review going on).
 AUTO = "auto.json"
 AUTO_MOST = 4
 AUTO_MINUTES = 45
 LOCK_WAIT_S = 900
-AUTO_STATES = ("queued", "planning", "setting-up", "testing", "waiting", "done", "failed", "stopped")
-WORKING = ("queued", "planning", "setting-up", "testing")
+AUTO_STATES = ("queued", "planning", "setting-up", "set-up", "waiting", "done", "failed", "stopped")
+WORKING = ("queued", "planning", "setting-up")
 # What only the person can do, in an older pass's note that does not say `buildable`: a code on their phone, a device
 # or key, their own account or inbox, a judgement (as lib/flowscenarios.py PERSON_STEP, without "device" alone, which a
 # note about a client Flow lacks may say too).
@@ -357,18 +360,17 @@ def board_stops(status):
                     and set(n.get("scenarios") or []) <= busy)]
 
 
-def set_setting(config_dir, on, key="auto_setup"):
-    """Turns Flow setting blocked tests up by itself on or off for this machine (machine.json `auto_setup`), or
-    another of how it tests by itself (`key`: `auto_show`, lib/flowautoshow.py), keeping the file's other settings.
-    Returns the setting."""
+def set_setting(config_dir, on):
+    """Turns Flow setting blocked tests up by itself on or off for this machine (machine.json `auto_setup`), keeping
+    the file's other settings. Returns the setting."""
     path = Path(config_dir) / "machine.json"
     data = read_json(path) if path.exists() else {}
     if data is None:
         raise UnblockError("%s is not a JSON object; fix it first (flow fix)" % path)
-    data[key] = bool(on)
+    data["auto_setup"] = bool(on)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.%d.tmp" % os.getpid())
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     os.chmod(str(tmp), 0o600)
     os.replace(str(tmp), str(path))
-    return {key: bool(on)}
+    return {"auto_setup": bool(on)}

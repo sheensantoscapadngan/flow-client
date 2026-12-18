@@ -256,26 +256,27 @@ def review_later_test():
         v = API.review_later(a.name, a, status(a.name, pushed=time.time() - 60))
         check(v and v["state"] == "waiting" and not ran(a.name), "pushed a minute ago: waiting, nothing started")
         v = API.review_later(a.name, a, status(a.name, pushed=OLD))
-        check(v and v["state"] == "reviewing" and v["command"] == "review" and ran(a.name, 1) == ["review --yes --no-triage"],
-              "pushed two hours ago, no comments posted (Flow just opened): a fresh review starts right away")
+        check(v and v["state"] == "reviewing" and v["command"] == "review" and ran(a.name, 1) == ["review --yes --no-triage --no-test"],
+              "pushed two hours ago, no comments posted (Flow just opened): a fresh review starts right away, with no "
+              "test pass (only the person's Test again runs one)")
         rec = flowautoreview.load(a)
         check((rec.get("tried") or {}).get("head") == "h2" and rec["tried"]["command"] == "review",
               "the card remembers which push it tried")
         check(wait_held(a), "the stand-in review holds the card")
         v = API.review_later(a.name, a, status(a.name, pushed=OLD))
-        check(v["state"] == "reviewing" and ran(a.name) == ["review --yes --no-triage"], "while it runs, not again")
+        check(v["state"] == "reviewing" and ran(a.name) == ["review --yes --no-triage --no-test"], "while it runs, not again")
         v = API.review_later(b.name, b, status(b.name, posted=True, pushed=OLD))
         check(v["state"] == "held" and not ran(b.name), "another card waits: one at a time on this machine")
         check(wait_gone(a), "the stand-in review ends")
         v = API.review_later(a.name, a, status(a.name, pushed=OLD))
-        check(v["state"] == "tried" and ran(a.name) == ["review --yes --no-triage"],
+        check(v["state"] == "tried" and ran(a.name) == ["review --yes --no-triage --no-test"],
               "it ended with the push still unread: not tried again for that push")
         v = API.review_later(b.name, b, status(b.name, posted=True, pushed=OLD))
-        check(v["state"] == "reviewing" and v["command"] == "followup" and ran(b.name, 1) == ["followup"],
-              "the waiting card's turn comes: comments were posted, so a follow-up round, nothing posted")
+        check(v["state"] == "reviewing" and v["command"] == "followup" and ran(b.name, 1) == ["followup --no-test"],
+              "the waiting card's turn comes: comments were posted, so a follow-up round, nothing posted, no test pass")
         wait_gone(b)
         v = API.review_later(a.name, a, status(a.name, pushed=OLD, head="h3"))
-        check(v["state"] == "reviewing" and ran(a.name, 2) == ["review --yes --no-triage"] * 2,
+        check(v["state"] == "reviewing" and ran(a.name, 2) == ["review --yes --no-triage --no-test"] * 2,
               "the author pushes again: tried again once that push has settled")
         wait_gone(a)
         mine = c / ".lock-discuss"
@@ -323,7 +324,8 @@ def status_test():
         API._cache.clear()
         s = API.status(d.name, max_age=0)
         check(((s.get("followup") or {}).get("auto") or {}).get("state") == "reviewing"
-              and ran(d.name, 1) == ["review --yes --no-triage"], "once settled, the review starts by itself")
+              and ran(d.name, 1) == ["review --yes --no-triage --no-test"],
+              "once settled, the review starts by itself, with no test pass")
         wait_gone(d)
         calls = gh_calls()
         check(calls and all(c[:2] in (["pr", "view"], ["api", "graphql"]) for c in calls)

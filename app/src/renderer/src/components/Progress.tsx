@@ -5,11 +5,12 @@
 // dot that pulses once per new action (design.md section 30, "Always alive"). It opens to the steps with their times,
 // the current one's reviews or scenarios each with its own latest action, and the last actions, newest first, in
 // plain words: never raw output. Stalled (only when the engine says so), the live line names the last action and how
-// long it has been quiet, amber, with Stop; stopped, it says so, with Retry. Before a run shows, StartingLine says the
+// long it has been quiet, amber, with Stop; far past its usual time (the engine's `late`), a line says so beside the
+// Next panel's Stop, and nothing stops it by itself; stopped, it says so, with Retry. Before a run shows, StartingLine says the
 // click's own words ("Starting the build…").
 import { Check, ChevronRight, LoaderCircle } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { active, activityLine, clock, countWords, duration, fraction, insideList, insideWords, latestAction, progressLine, recentActions, stallLine, stepList, tellsActivity, timing, whenWords, type Working } from '../../../shared/progress'
+import { active, activityLine, clock, countWords, duration, fraction, insideList, insideWords, lateLine, latestAction, progressLine, recentActions, stallLine, stepList, tellsActivity, timing, whenWords, type Working } from '../../../shared/progress'
 import { startingPhase, startingWords } from '../../../shared/starting'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -80,6 +81,8 @@ export function ProgressLine({ w, onStop, onRetry, className, named = true }: {
           {w.state === 'stopped' && onRetry && <Button size="sm" variant="outline" className="h-6 px-2" onClick={onRetry} data-testid="progress-retry">Retry</Button>}
         </div>
         <LiveLine w={w} now={now} />
+        {/* Far past its usual time: said once, beside the panel's one Stop; Flow never stops it by itself. */}
+        {lateLine(w) && <p className="m-0 text-[12px] text-needs" data-testid="progress-late">{lateLine(w)}</p>}
       </div>
       {open && (
         <div className="rounded-lg border border-border bg-surface px-3 py-2" data-testid="progress-steps">

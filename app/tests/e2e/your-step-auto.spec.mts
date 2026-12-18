@@ -3,7 +3,8 @@
 // whose blocker Flow can build (a stand-in inbox) is planned and set up by Flow on its own, with no go ahead. Your step
 // says plainly what Flow is doing and what it is building, and the Next panel that Flow is setting it up (needs you
 // again once the attempt ended); the person can stop it, open its chat (Flow's own turns,
-// never words put in their mouth), or check it themselves, and Go ahead still works after a stop. Settings has the
+// never words put in their mouth), or check it themselves, and Go ahead still works after a stop. Once set up, Flow
+// stops there: it never tests it again by itself, and the step offers Test again (2026-12-19). Settings has the
 // switch that turns it off. Views go to docs/ux/your-step-auto-*.png, light and dark, and a narrow window.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -17,7 +18,9 @@ let app: ElectronApplication
 let page: Page
 let userData: string
 
-test.beforeAll(async () => {
+test.beforeAll(launch)
+
+async function launch() {
   userData = mkdtempSync(join(tmpdir(), 'flow-app-auto-'))
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
   app = await electron.launch({
@@ -30,7 +33,7 @@ test.beforeAll(async () => {
   await size(1440, 900)
   await page.evaluate(() => localStorage.clear())
   mkdirSync(shots, { recursive: true })
-})
+}
 
 test.afterAll(async () => {
   await closeApp(app)
@@ -64,11 +67,26 @@ async function openTests() {
   await expect(fold).toHaveAttribute('data-open', '')
 }
 
-test('after its pass, Flow sets a test it can build for up by itself, says so on Your step, and can be stopped', async () => {
+/** And closed again, as the tab first showed it. */
+async function closeTests() {
+  const fold = page.getByTestId('tests-fold')
+  if ((await fold.getAttribute('data-open')) !== null) await fold.getByTestId('tests-fold-toggle').click()
+}
+
+async function openCard() {
   await page.getByTestId('nav-build').click()
   await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
   await expect(page.getByTestId('head-row')).toBeVisible()
   await page.getByTestId('tab-behaviour').click()
+}
+
+test('after its pass, Flow sets a test it can build for up by itself, says so on Your step, and can be stopped', async () => {
+  await openCard()
+  // T2 waits on a slot reset, which Flow can do but never does unasked: Let Flow do it runs it, so only T1 is left.
+  await item('T2').getByTestId('your-step-unblock').click()
+  await openTests()
+  await expect(row('T2')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
+  await closeTests()
   const self = item('T1').getByTestId('your-step-self-setup')
   // It plans first, then goes ahead with no go ahead: its plan needs nothing from the person.
   await expect(self).toHaveAttribute('data-state', 'setting-up', { timeout: 30_000 })
@@ -140,4 +158,38 @@ test('Settings has the switch that turns it off', async () => {
   await expect(page.getByTestId('testing-auto-setup-toggle')).not.toBeChecked()
   await page.getByTestId('testing-auto-setup-toggle').click()
   await expect(page.getByTestId('testing-auto-setup-toggle')).toBeChecked()
+})
+
+test('left to finish, Flow stops once it is set up: the step says so and offers Test again, and nothing runs it', async () => {
+  // A fresh start, so Flow's attempt runs to its end.
+  await closeApp(app)
+  rmSync(userData, { recursive: true, force: true })
+  await launch()
+  await openCard()
+  const self = item('T1').getByTestId('your-step-self-setup')
+  await expect(self).toHaveAttribute('data-state', 'set-up', { timeout: 45_000 })
+  await expect(self.getByTestId('your-step-self-setup-line')).toHaveText('Flow set up a stand-in inbox beside this change’s copy of the app. Test again to check it.')
+  const again = self.getByTestId('your-step-self-setup-retest')
+  await expect(again).toHaveText('Test again')
+  // Flow did not test it again by itself: the test still waits on its step, and no run is going on.
+  await openTests()
+  await expect(row('T1')).toHaveAttribute('data-result', 'needs-you')
+  await expect(page.getByTestId('tests-running')).toHaveCount(0)
+  await closeTests()
+  await expect(page.getByTestId('next-says')).toHaveText('Flow needs you to finish 2 tests.')
+  await expect(item('T1')).not.toContainText(/by itself and tested|testing it again|Testing it again/)
+  await item('T1').scrollIntoViewIfNeeded()
+  await shot('set-up')
+  // Its chat says the same, as Flow's own last line.
+  await item('T1').getByTestId('your-step-setup').click()
+  const chat = page.getByTestId('inline-ask')
+  await expect(chat).toContainText('Set up: A stand-in inbox beside this change’s copy of the app. Test again to check it.', { timeout: 15_000 })
+  await expect(chat.getByTestId('setup-line')).toHaveText('Set up. Test again to check it.')
+  await expect(chat).not.toContainText('Testing it again')
+  await page.getByTestId('inline-close').click()
+  // The person's click runs it, and the step is gone once it passes.
+  await again.click()
+  await openTests()
+  await expect(row('T1')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
+  await expect(item('T1')).toHaveCount(0)
 })

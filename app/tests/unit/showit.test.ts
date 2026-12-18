@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { autoShowOf, autoShowPending, capturing, gatherLabel, gathers, NO_APP, offerLabel, offerLine, offersShow, PROOF_LABEL, proofKind, seenWords, showLine, showRun, showWhy, STOPPED_LINE } from '@shared/showit'
+import { gatherLabel, gathers, NO_APP, offersShow, PROOF_LABEL, proofKind, seenWords, showLine, showRun, showWhy } from '@shared/showit'
 import type { RecEvidence } from '@shared/record'
 
 const ev = (id: string, kind: RecEvidence['kind'], result: RecEvidence['result'] = 'holds', more: Partial<RecEvidence> = {}): RecEvidence => ({
@@ -38,36 +38,6 @@ describe('how a behaviour is known', () => {
     expect(gatherLabel(12)).toBe('Gather evidence for 12 behaviours')
     expect(gatherLabel(1)).toBe('Gather evidence for 1 behaviour')
   })
-
-  it('reads what Flow shows by itself, and says a row is being captured only once it is next or running', () => {
-    expect(autoShowOf({})).toBeNull()
-    expect(autoShowOf({ test: { auto_show: { state: 'nonsense' } } })).toBeNull()
-    const a = autoShowOf({ test: { auto_show: { state: 'held', behaviours: ['FC1', 3, 'S2'], settle: 1800 } } })
-    expect(a).toEqual({ state: 'held', behaviours: ['FC1', 'S2'], minutes: null })
-    expect(capturing(a, 'FC1')).toBe(true)
-    expect(capturing(a, 'J1')).toBe(false)
-    // Still settling: nothing is happening yet, so the row says nothing; Gather evidence would only do the same.
-    const later = autoShowOf({ test: { auto_show: { state: 'waiting', behaviours: ['FC1'] } } })
-    expect(capturing(later, 'FC1')).toBe(false)
-    expect(autoShowPending(later)).toBe(true)
-    // Tried on this code: Gather evidence is the person's again.
-    expect(autoShowPending(autoShowOf({ test: { auto_show: { state: 'tried', behaviours: ['FC1'] } } }))).toBe(false)
-  })
-
-  it('offers what is too much to start unasked, with about how long it takes, and says when the person stopped it', () => {
-    const offer = autoShowOf({ test: { auto_show: { state: 'offer', behaviours: Array.from({ length: 36 }, (_, i) => `FC${i}`), minutes: 55 } } })!
-    expect(offer.minutes).toBe(55)
-    // Not Flow's to do: no row says it is being captured, and the person's button stays.
-    expect(capturing(offer, 'FC1')).toBe(false)
-    expect(autoShowPending(offer)).toBe(false)
-    expect(offerLine(offer)).toBe("36 behaviours are only found in the code. Showing them working in the app takes about 55 minutes, so Flow didn't start it without you.")
-    expect(offerLine({ state: 'offer', behaviours: ['FC1'], minutes: null })).toBe("1 behaviour is only found in the code. Showing it working in the app takes a while, so Flow didn't start it without you.")
-    expect(offerLabel(36)).toBe('Show 36 behaviours working')
-    const stopped = autoShowOf({ test: { auto_show: { state: 'stopped', behaviours: ['FC1'] } } })!
-    expect(stopped.state).toBe('stopped')
-    expect(autoShowPending(stopped)).toBe(false)
-    expect(STOPPED_LINE).toBe("You stopped Flow showing these. It won't start again until the code changes.")
-  })
 })
 
 describe('the run going on', () => {
@@ -85,9 +55,6 @@ describe('the run going on', () => {
     expect(going).toMatchObject({ clicked: null, writing: false, done: 1 })
     expect(showLine(going)).toBe('Showing 2 of 3…')
     expect(showLine(showRun({ only: ['H1', 'H2', 'T1'], progress: { H1: 'pass', H2: 'fail', T1: 'pass' }, show: ['R6', 'J1', 'S2'] }, null, scenariosOf))).toBe('Showing 3 of 3…')
-    // Flow's own run counts off what it has captured.
-    expect(showLine(writing, true)).toBe('Flow is capturing 3 behaviours in the app…')
-    expect(showLine(going, true)).toBe('Flow is capturing 3 behaviours in the app (1 of 3 done)')
     // A test pass that is not showing anything is not a show run.
     expect(showRun({ only: ['T1'], progress: {} }, null, scenariosOf)).toBeNull()
   })

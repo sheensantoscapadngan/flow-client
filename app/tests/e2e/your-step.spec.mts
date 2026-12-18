@@ -1,8 +1,8 @@
 // Your step (design.md section 19) on demo data: a test pass left steps it couldn't finish (FLOW_APP_DEMO_STEP,
-// fixtures-step.ts). A step Flow can do itself (a slot reset) Flow does by itself at once: it is never shown or asked
-// (2026-12-14: it said Flow could do it, with no way to start it). The others say why
-// in one plain line and lead with what lets Flow take over (Give Flow a test inbox, Give Flow a login), which runs the
-// test again by itself; checking it by hand is behind "Or check it yourself", and Walk me through it opens the chat.
+// fixtures-step.ts). A step Flow can do itself (a slot reset) says so, with Let Flow do it, which runs the test again:
+// Flow never reruns a test unasked (2026-12-19). The others say why in one plain line and lead with what lets Flow take
+// over (Give Flow a test inbox, Give Flow a login), which runs the test again; checking it by hand is behind "Or check
+// it yourself", and Walk me through it opens the chat.
 // See what it needs opens Behaviour at the row the step proves, with Your step inside it, scrolled to and marked, even
 // with the pane open. No word
 // names the AI underneath. The same on a review card. Views go to docs/ux/your-step-*.png, light and dark.
@@ -94,16 +94,25 @@ async function expectOneLine(step: ReturnType<typeof item>, path: string) {
   for (const [scroll, client] of [m.button, m.code, m.row]) expect(scroll).toBeLessThanOrEqual(client + 1)
 }
 
-test('a step Flow can do itself, Flow does by itself: it is never asked of the person', async () => {
+test('a step Flow can do itself waits for Let Flow do it: Flow never reruns the test unasked', async () => {
   await openCard('build', 'Export members as CSV')
-  // T2 waited on a slot reset: Flow ran it again by itself, and only the inbox step is left for the person.
-  await expect(page.getByTestId('next-says')).toHaveText('Flow needs you to finish a test.')
+  // T2 waits on a slot reset Flow can do: it is the person's to hand over, beside the inbox step.
+  await expect(page.getByTestId('next-says')).toHaveText('Flow needs you to finish 2 tests.')
   await page.getByTestId('tab-behaviour').click()
-  await expect(page.getByTestId('your-step-item')).toHaveCount(1)
-  await expect(item('T2')).toHaveCount(0)
+  await expect(page.getByTestId('your-step-item')).toHaveCount(2)
+  await expect(item('T2').getByTestId('your-step-why')).toHaveText('Flow can do this step itself.')
+  await expect(item('T2').getByTestId('your-step-unblock')).toHaveText('Let Flow do it')
+  // Nothing runs it meanwhile: no test pass, and T2 still waits on its step.
   await openTests()
+  await expect(row('T2')).toHaveAttribute('data-result', 'needs-you')
+  await expect(page.getByTestId('tests-running')).toHaveCount(0)
+  await expect(page.getByTestId('evidence-run-line')).toHaveCount(0)
+  // The person's click runs it again, and only the inbox step is left.
+  await item('T2').getByTestId('your-step-unblock').click()
   await expect(row('T2')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
   await expect(item('T2')).toHaveCount(0)
+  await expect(page.getByTestId('your-step-item')).toHaveCount(1)
+  await expect(page.getByTestId('next-says')).toHaveText('Flow needs you to finish a test.')
   await closeTests()
 })
 
@@ -210,7 +219,7 @@ test('while the plan is being changed, Your step waits; Cancel brings it back', 
   await expect(page.getByTestId('your-step-item')).toHaveCount(1)
 })
 
-test('Give Flow a test inbox: Flow takes over and runs the test again by itself, and the stop clears', async () => {
+test('Give Flow a test inbox: Flow takes over and runs the test again, and the stop clears', async () => {
   await page.getByTestId('tab-behaviour').click()
   await item('T1').getByTestId('your-step-unblock').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0, { timeout: 15_000 })

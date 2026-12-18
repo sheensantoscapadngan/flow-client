@@ -2306,6 +2306,14 @@ def fresh(t, name):
     return st.get("status") == "done" and same_inputs(st.get("inputs"), current_inputs(t, name))
 
 
+def build_test_due(t):
+    """Whether the build's own test pass is still to run: the test stage has not finished (never run, or a pass
+    stopped partway; starting the build over clears it). Once it has, tests the code has moved past stay out of date
+    until the person asks (Test again) or `flow finish` reruns them: a resumed run, a fix, or Fix it's `flow next
+    --resume` never starts a pass (design.md section 18)."""
+    return not fresh(t, "test") and (t.state["stages"].get("test") or {}).get("status") != "done"
+
+
 def approved(t):
     """Whether the build goes on under the approved plan (plan_approval): plan.md as approved or accepted into that
     approval since, or changed after the change was built on it. Not while it is open to change (`flow plan
@@ -2794,7 +2802,7 @@ def next_action(t):
         return "run", "reviews to run: %s" % ", ".join(stale)
     if autofix_due(t):
         return "run", "the review findings have not been through the review-fix loop"
-    if not fresh(t, "test"):
+    if build_test_due(t):
         return "run", "the end-to-end test pass has not run on the current code"
     if not fresh(t, "finish"):
         if walk_fixes(t):
@@ -6137,8 +6145,9 @@ def cmd_run(t, args):
 
     # The code has settled (the test pass never edits it), so the page is written beside the test pass.
     doc = start_doc(t) if (RUN_DOC or getattr(args, "doc", False)) and not args.no_doc else None
-    if not fresh(t, "test"):
-        # After a change to code a finished pass ran on: only what the change could affect runs again.
+    if build_test_due(t):
+        # The build's own pass. One that stopped partway after an earlier pass finished reruns only what the changes
+        # since could affect.
         run_test(t, narrow=True)
         if app_not_started_now(t) and isinstance(doc, DocBuilder) \
                 and (lock_holder(t, "doc") or {}).get("pid") == str(os.getpid()):
@@ -6149,6 +6158,9 @@ def cmd_run(t, args):
             release_lock(t, "doc")
             acquire_lock(t, "doc", command="doc")
             release_lock(t)
+    elif not fresh(t, "test"):
+        print("The code changed since the last test pass, so its tests are out of date. Test again reruns them, and "
+              "`flow finish` reruns them before the pull request.")
     # Built and tested: the card has reached Discussion now, before the walkthrough ends the command.
     note_reached(t)
     # The review-fix loop has spent its rounds, so whatever the last review raised reaches the user only from here.
@@ -7323,13 +7335,50 @@ def doc_over_budget(key, text):
     return "; ".join(problems) or None
 
 
+def autodoc_lib():
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowautodoc
+    return flowautodoc
+
+
+class DocYield(Exception):
+    """Flow's own walkthrough run giving way to what the person started on the card (DocBuilder.check_yield): never a
+    failure, so the page never says it stopped."""
+
+    def __init__(self, by):
+        super().__init__("the walkthrough gave way to `flow %s`" % by.get("command"))
+        self.by = by
+
+
+# What each part of a version of the walkthrough was written on, in its folder (DocBuilder.write_basis): {tree, head:
+# the code as its build started (test_code), parts: {key: the files it describes, or "*" for the whole change}}. The
+# next version starts from it (DocBuilder.carry).
+DOC_BASIS = "basis.json"
+# What a version started from the last one still has to do, in its folder (DocBuilder.carry): {since: the tree the
+# last one was written on, changed: the files changed since, light: the parts to refresh}.
+DOC_CARRY = "carry.json"
+# The chapter for files changed since the walkthrough was written that no chapter covers (DocBuilder.carry).
+ALSO_CHANGED = "Also changed"
+# The parts that sum up the whole change: carried to the next version with a light refresh (the skill's Refresh).
+DOC_LIGHT = ("overview", "risk")
+
+
 class DocBuilder:
     """Writes the walkthrough's parts with Claude in a background thread: the outline first, then the overview and
     every chapter in parallel. Parts already written for this version of the code are kept, so it can run beside
-    the reviews or the test pass and a rerun only writes what is missing. `finish()` waits and builds the page."""
+    the reviews or the test pass and a rerun only writes what is missing. A new version of the code starts from the
+    last version's parts (carry): only the parts about files that changed are written again, and the overview and
+    risks get a light refresh; `force` (Update now, `flow doc --force`) writes every part again. Flow's own run
+    (flowautodoc.AUTO_ENV) gives way to the person (check_yield). `finish()` waits and builds the page."""
 
     def __init__(self, t, force=False, verbose=False):
         self.t, self.verbose, self.error, self.warning = t, verbose, None, None
+        self.force = force
+        # Flow's own run, started by flow home: it gives way once the person starts something on the card, and what
+        # it gave way to (check_yield).
+        self.auto, self.yielded = bool(os.environ.get(autodoc_lib().AUTO_ENV)), None
+        # The code as this build started (test_code), for basis.json; and whether it started from the last version.
+        self.code, self.carried = None, False
         # Why the whole build stopped, and each part it could not write with why (record_outcome).
         self.stopped, self.failed = None, {}
         self.edit_dir = None
@@ -7341,6 +7390,11 @@ class DocBuilder:
         if force:
             for p in self.dir.glob("*.md"):
                 p.unlink()
+            # An outline carried from the last version is planned again too, so its chapters are regrouped.
+            if (self.dir / DOC_CARRY).exists():
+                (self.dir / DOC_CARRY).unlink()
+                if self.outline.exists():
+                    self.outline.unlink()
         # The Claude session that last wrote or updated each part, so its revision can continue that session.
         try:
             sessions_file = self.dir / "sessions.json"
@@ -7424,12 +7478,16 @@ class DocBuilder:
 
     def build(self):
         try:
+            self.code = test_code(self.t)
+            # Started from the last version now, or by an earlier run of this one that gave way or stopped.
+            self.carried = self.carry() if not self.force and not self.outline.exists() else \
+                (self.dir / DOC_CARRY).exists()
             if not self.outline.exists():
                 self.say("Planning the chapters...")
                 job = self.spawn("doc-outline", self.prompt(
                     "Part: the outline. Write it as the skill's Outline section says. Your final message is the "
                     "outline file's content; flow saves it as %s." % self.outline), self.outline)
-                job[0].wait()
+                self.wait(job)
                 failed = self.collect(job)
                 if failed or not walk_outline_groups(self.outline):
                     raise FlowError("the walkthrough's outline could not be written: %s" % (failed or "no chapters"))
@@ -7449,29 +7507,40 @@ class DocBuilder:
                 self.say("Writing %d part%s of the walkthrough with Claude..." % (len(todo), "" if len(todo) == 1 else "s"))
             failures = self.run_jobs([(label, self.prompt(body + PART_OUTPUT), self.dir / brief_name(key), False)
                                       for key, label, body in todo])
+            # Carried from the last version: the overview and risks refreshed for what changed, once the parts
+            # written again are there to point to.
+            refreshed = self.refresh([key for key, _, _ in todo])
             for f in failures:
                 stem, _, why = f.partition(" (")
                 self.failed[stem] = why[:-1] if why.endswith(")") else why
             # The parts that were written still get cut to their budgets and checked: one part's failure never
-            # costs the others theirs. Every part, not only the ones just written, so `flow doc` also cuts a page
-            # written before the budgets.
-            for doing, step in (("cutting the parts to their budgets",
-                                 lambda: self.fit_budgets([p.stem for p in sorted(self.dir.glob("*.md"))
-                                                           if p.name != ILLUSTRATIONS])),
+            # costs the others theirs. On a full build every part, not only the ones just written, so `flow doc` also
+            # cuts a page written before the budgets; a version carried from the last one only cuts what this build
+            # wrote or refreshed, so a carried part reads word for word as before.
+            every = [p.stem for p in sorted(self.dir.glob("*.md")) if p.name != ILLUSTRATIONS]
+            fit = [k for k in every if k in {key for key, _, _ in todo} | set(refreshed)] if self.carried else every
+            for doing, step in (("cutting the parts to their budgets", lambda: self.fit_budgets(fit)),
                                 ("checking the parts against the code", self.check)):
                 try:
                     step()
+                except DocYield:
+                    raise
                 except Exception as e:  # noqa: BLE001 - the next step and the page still run
                     self.stopped = self.stopped or "the walkthrough stopped while %s: %s" % (doing, doc_failure_words(e))
             if failures:
                 self.error = "some walkthrough parts could not be written: %s" % ", ".join(failures)
+            self.write_basis()
+        except DocYield as e:
+            self.yielded = e.by
         except FlowError as e:
             self.stopped = str(e)
         except Exception as e:  # a failed page must never take down a review
             self.stopped = "the walkthrough stopped: %s" % doc_failure_words(e)
         finally:
-            self.error = self.stopped or self.error
-            self.record_outcome()
+            # Gave way to the person: nothing is wrong with the walkthrough, so the page's record stays as it was.
+            if not self.yielded:
+                self.error = self.stopped or self.error
+                self.record_outcome()
 
     def record_outcome(self):
         """What this build left unwritten, for the page (assemble_doc's `stopped`): why the whole build stopped, if
@@ -7480,6 +7549,176 @@ class DocBuilder:
             (self.dir / DOC_OUTCOME).write_text(json.dumps({"stopped": self.stopped, "parts": self.failed}, indent=1))
         except OSError:
             pass
+
+    def carry(self):
+        """Starts this version of the walkthrough from the last one (design.md section 18), so a small change rewrites
+        only what it is about. The outline is copied with its chapters as they were, a file no longer in the change
+        dropped from its chapter (a chapter left with none goes), and the changed files no chapter covers go in a
+        chapter of their own (ALSO_CHANGED). A part is copied word for word, checks and all, when none of the files it
+        describes (the last version's basis.json) changed since; the build writes the others again. The overview and
+        risks, which sum up the whole change, are copied and refreshed for what changed (refresh); Feel is copied, and
+        written again after the next test pass. Returns whether it did: not on a card spanning several repositories,
+        nor from a version written before basis.json, which are written whole."""
+        t = self.t
+        old_outline, old_dir = previous_doc(t)
+        if old_dir is None or old_dir == self.dir or linked(t) or self.code is None or not old_outline.exists() \
+                or (self.dir / brief_name("overview")).exists():
+            return False
+        try:
+            basis = json.loads((old_dir / DOC_BASIS).read_text())
+            groups = walk_outline_groups(old_outline)
+        except (OSError, ValueError, FlowError):
+            return False
+        changed = files_changed_since(t, basis.get("tree")) if isinstance(basis, dict) and basis.get("tree") else None
+        if changed is None:
+            return False
+        changed, paths = set(changed), {f["path"] for f in t.manifest()}
+        rests = basis.get("parts") if isinstance(basis.get("parts"), dict) else {}
+        diff = subprocess.run(["git", "diff", basis["tree"], self.code["tree"], "--"] + sorted(changed),
+                              cwd=str(t.worktree), capture_output=True, text=True)
+        if diff.returncode:
+            return False
+        shutil.copy(str(old_outline), str(self.outline))
+        set_outline_groups(self.outline, lambda gs: ([dict(g, files=[f for f in g.get("files") or [] if f in paths])
+                                                      for g in gs if any(f in paths for f in g.get("files") or [])],
+                                                     None))
+        add_uncovered_chapter(self.outline, changed & paths, ALSO_CHANGED,
+                              "the files changed since the walkthrough was written that no other chapter covers")
+        now = {g["id"]: set(g.get("files") or []) for g in walk_outline_groups(self.outline)}
+        light, again = [], []
+        for part in sorted(old_dir.glob("*.md")):
+            key = part.stem
+            if part.name == ILLUSTRATIONS:
+                continue
+            if key in DOC_LIGHT or key == "feel":
+                if key in DOC_LIGHT and changed:
+                    light.append(key)
+            elif key not in now and key not in DOC_SECTION_KEYS and key != "testing":
+                continue  # a chapter whose files all left the change
+            elif not isinstance(rests.get(key), list) or (set(rests[key]) | now.get(key, set())) & changed:
+                again.append(key)
+                continue
+            shutil.copy(str(part), str(self.dir / part.name))
+        for extra in (DOC_SKILL_SIGS, "sessions.json", ILLUSTRATIONS, ILLUSTRATIONS.replace(".md", ".sig"), "feel.sig"):
+            if (old_dir / extra).exists():
+                shutil.copy(str(old_dir / extra), str(self.dir / extra))
+        if (old_dir / "check").exists() and not (self.dir / "check").exists():
+            shutil.copytree(str(old_dir / "check"), str(self.dir / "check"))
+        try:
+            self.sessions = json.loads((self.dir / "sessions.json").read_text())
+        except (OSError, ValueError):
+            self.sessions = {}
+        (self.dir / "since.diff").write_text(diff.stdout)
+        (self.dir / DOC_CARRY).write_text(json.dumps({"from": old_dir.name, "since": basis["tree"],
+                                                      "changed": sorted(changed), "light": light, "again": again},
+                                                     indent=1))
+        self.say("Starting from the walkthrough written before: %d file%s changed since, so %s written again%s." % (
+            len(changed), "" if len(changed) == 1 else "s",
+            "%d part%s" % (len(again), "" if len(again) == 1 else "s") if again else "no part is",
+            ", and %s refreshed" % " and ".join(light) if light else ""))
+        return True
+
+    def refresh(self, written):
+        """The light refresh of the parts carried with one (carry.json's `light`): each part's writer is given what
+        changed since it was written and edits only what that makes wrong (the skill's Refresh section), and Codex then
+        checks only the passages it changed. `written`: the parts this build wrote again, for the writer to point to.
+        Returns the parts it changed."""
+        try:
+            plan = json.loads((self.dir / DOC_CARRY).read_text())
+        except (OSError, ValueError):
+            return []
+        keys = [k for k in plan.get("light") or [] if (self.dir / brief_name(k)).exists()]
+        if not keys:
+            return []
+        folder = self.dir / "refresh"
+        folder.mkdir(exist_ok=True)
+        titles = {g["id"]: g.get("title") or g["id"] for g in walk_outline_groups(self.outline)}
+        again = ", ".join("%s (%s)" % (k, titles[k]) if k in titles else k for k in written
+                          if (self.dir / brief_name(k)).exists()) or "none"
+        self.say("Refreshing %s for what changed..." % " and ".join(keys))
+        failed = self.run_jobs([("doc-refresh-%s" % key, self.prompt(
+            "Part: refresh %s, following the skill's Refresh section. The part: %s. What changed in the code since it "
+            "was written: %s. Parts written again for it: %s; the outline: %s. Your final message is the edits JSON "
+            "block." % (key, self.dir / brief_name(key), self.dir / "since.diff", again, self.outline)),
+            folder / (key + ".md"), False) for key in keys])
+        changed = []
+        for key in keys:
+            if any(f.startswith(key + " ") for f in failed):
+                continue
+            record = folder / (key + ".applied.json")
+            apply_part_edits(self.dir / brief_name(key), folder / (key + ".md"), record, summary=False)
+            log = json.loads(record.read_text()) if record.exists() else {}
+            texts = [c["text"] for c in log.get("changes") or [] if c.get("op") != "remove"]
+            if log.get("changes"):
+                changed.append(key)
+                (folder / (key + ".changed.md")).write_text("\n\n---\n\n".join(texts) or "(passages removed only)")
+                self.check_scope[key] = {"changed": folder / (key + ".changed.md"), "diff": self.dir / "since.diff",
+                                         "refresh": True}
+        if failed:
+            self.failed.update({f.partition(" (")[0]: "it was not refreshed for what changed" for f in failed})
+        plan["light"] = [k for k in plan.get("light") or [] if k not in keys or any(f.startswith(k + " ") for f in failed)]
+        (self.dir / DOC_CARRY).write_text(json.dumps(plan, indent=1))
+        return changed
+
+    def write_basis(self):
+        """basis.json: what each part now in the folder was written on, for the next version to start from (carry).
+        A chapter describes its outline files; a reading section or the manual tests, the files of the change it
+        names; the overview, risks and Feel, the whole change."""
+        if self.code is None or linked(self.t):
+            return
+        paths = {f["path"] for f in self.t.manifest()}
+        groups = {g["id"]: g.get("files") or [] for g in walk_outline_groups(self.outline)}
+        parts = {}
+        for part in sorted(self.dir.glob("*.md")):
+            key = part.stem
+            if part.name == ILLUSTRATIONS:
+                continue
+            parts[key] = "*" if key in DOC_LIGHT or key == "feel" else sorted(groups[key]) if key in groups else \
+                sorted(set(carry_lib().named_files(part.read_text())) & paths)
+        (self.dir / DOC_BASIS).write_text(json.dumps(dict(self.code, parts=parts), indent=1))
+
+    def check_yield(self):
+        """In Flow's own run (flowautodoc.AUTO_ENV): a DocYield once the person has started something on the card
+        (flowautodoc.yield_to), so the run gives way to it. Nothing for the person's own runs."""
+        if not self.auto:
+            return
+        by = self.yielded or autodoc_lib().yield_to(self.t.dir, os.getpid())
+        if by:
+            self.yielded = by
+            raise DocYield(by)
+
+    def wait(self, job):
+        """Waits for one writer, giving way as run_jobs does."""
+        try:
+            while job[0].poll() is None:
+                self.check_yield()
+                time.sleep(1)
+        except DocYield:
+            self.stop_jobs([job])
+            raise
+
+    def stop_jobs(self, running):
+        """Ends the writers still running when the run gives way: Ctrl+C, then a kill for one still there after
+        5 s. What they were writing is dropped."""
+        for proc, _, _ in running:
+            try:
+                proc.send_signal(signal.SIGINT)
+            except OSError:
+                pass
+        deadline = time.time() + 5
+        for proc, _, out in running:
+            try:
+                proc.wait(timeout=max(0.1, deadline - time.time()))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            if proc in CHILDREN:
+                CHILDREN.remove(proc)
+            self.started.pop(out, None)
+            try:
+                part_tmp(out).unlink()
+            except OSError:
+                pass
 
     def start(self):
         holder = lock_holder(self.t, "doc")
@@ -7493,10 +7732,16 @@ class DocBuilder:
 
     def run_jobs(self, todo):
         """Runs (label, prompt, out, on_codex[, resume]) jobs, `doc_parallel` at a time; returns the ones that failed.
-        `resume` is a Claude session ID the job continues a copy of."""
+        `resume` is a Claude session ID the job continues a copy of. In Flow's own run it gives way to the person
+        (check_yield, every couple of seconds): the writers still running are stopped, and a DocYield ends the run."""
         running, failures, limit = [], [], CONFIG.get("doc_parallel", 10)
         todo = list(todo)
         while todo or running:
+            try:
+                self.check_yield()
+            except DocYield:
+                self.stop_jobs(running)
+                raise
             while todo and len(running) < limit:
                 job = todo.pop(0)
                 label, prompt, out, on_codex = job[:4]
@@ -7574,7 +7819,13 @@ class DocBuilder:
                      "before reading the part" if key in DOC_SECTION_KEYS else
                      "chapter %s's files and sections, as planned in the outline %s" % (key, self.outline))
             focus = self.check_scope.get(key)
-            if focus:
+            if focus and focus.get("refresh"):
+                scope += (". It was refreshed for what changed in the code since it was written; check it as the "
+                          "skill's Follow-up round check says, with that refresh as the round: verify every claim in "
+                          "the passages the refresh changed, listed in %s, and in the rest of the part only the claims "
+                          "about code that diff changes, %s; report missing only what the diff adds"
+                          % (focus["changed"], focus["diff"]))
+            elif focus:
                 scope += (". This is a follow-up round, following the skill's Follow-up round check: verify every claim "
                           "in the passages this round changed, listed in %s, and in the rest of the part only the claims "
                           "about code this round's diff changes, %s; report missing only what this round adds"
@@ -7727,7 +7978,7 @@ class DocBuilder:
                 "%s:\n- %s\nWhat each one shows is described in: %s. Your final message is the illustrations file; "
                 "flow saves it." % (self.dir, self.t.dir, "\n- ".join(shots), ", ".join(context)))
         job = self.spawn("doc-illustrate", self.prompt(body), out)
-        job[0].wait()
+        self.wait(job)
         failed = self.collect(job)
         if failed:
             print("note: the screenshots were not placed in the walkthrough: %s" % failed)
@@ -7753,13 +8004,21 @@ class DocBuilder:
     def finish(self):
         self.thread.join()
         try:
-            self.feel()
-        except Exception as e:  # the page is still worth building without it
-            print("note: the walkthrough's Feel part was not written: %r" % e)
-        try:
-            self.illustrate()
-        except Exception as e:  # the page is still worth building without its screenshots
-            print("note: the screenshots were not placed in the walkthrough: %r" % e)
+            for step, why in ((self.feel, "the walkthrough's Feel part was not written"),
+                              (self.illustrate, "the screenshots were not placed in the walkthrough")):
+                if self.yielded:
+                    break
+                try:
+                    step()
+                except DocYield:
+                    raise
+                except Exception as e:  # the page is still worth building without them
+                    print("note: %s: %r" % (why, e))
+        except DocYield as e:
+            self.yielded = e.by
+        if self.yielded:
+            # Gave way to the person: the page stays as it was, and flow home tries again once the card is quiet.
+            return None
         try:
             path = assemble_doc(self.t)
         except FlowError as e:
@@ -8376,6 +8635,11 @@ def cmd_doc(t, args):
     ensure_slot(t, reset=False, start=False)
     builder = DocBuilder(t, force=args.force, verbose=True).start()
     path = builder.finish()
+    if builder.yielded:
+        autodoc_lib().mark_yielded(t.dir, builder.yielded["lock"])
+        print("Stopped writing the walkthrough so it doesn't run beside your work (`flow %s`); Flow tries again once "
+              "the card is quiet." % builder.yielded["command"])
+        return 0
     # Rebuilding the walkthrough is when an older card's words are brought up to date: its tests' too (record_plain).
     plain_later(t)
     return 0 if path and not builder.error else 1
@@ -9116,7 +9380,9 @@ def prepare_refresh(t, builder, n, rdir, old_outline, old_dir, new_outline, new_
     touched = round_files(rdir)
     affected = {"overview", "testing"} | DOC_SECTION_KEYS | {g["id"] for g in walk_outline_groups(new_outline)
                                                             if touched & set(g.get("files") or [])}
-    added = add_followup_chapter(t, n, rdir, new_outline)
+    diff = (rdir / "changes.diff").read_text() if (rdir / "changes.diff").exists() else ""
+    added = add_uncovered_chapter(new_outline, re.findall(r"^\+\+\+ b/(.+)$", diff, re.M),
+                                  "New in follow-up round %d" % n, "all of the round's changes to these files")
     # A walkthrough written before these sections existed gets them written in full, for the code as it is now.
     jobs = [("doc-" + key, builder.prompt(section_prompt(key, new_outline) + PART_OUTPUT), new_dir / brief_name(key), False)
             for key, _ in DOC_SECTIONS if key not in keys and key not in DOC_AFTER_TEST
@@ -9272,26 +9538,41 @@ def apply_part_edits(part, edits_file, record, summary=True):
     return failed
 
 
-def add_followup_chapter(t, n, rdir, outline):
-    """A chapter for files this round changed that no chapter covers yet, so new behavior reaches the walkthrough."""
+def add_uncovered_chapter(outline, files, title, sections):
+    """A chapter for the `files` no chapter of the outline covers yet, so what they add reaches the walkthrough: a
+    new one at the end titled `title`, or the files added to the chapter already titled so. Returns that chapter, or
+    None when every file is covered."""
     if not outline.exists():
         return None
     groups = walk_outline_groups(outline)
     covered = {f for g in groups for f in g.get("files") or []}
-    diff = (rdir / "changes.diff").read_text() if (rdir / "changes.diff").exists() else ""
-    files = sorted(set(re.findall(r"^\+\+\+ b/(.+)$", diff, re.M)) - covered)
+    files = sorted(set(files) - covered)
     if not files:
         return None
-    nums = [int(m.group(1)) for g in groups for m in [re.match(r"G(\d+)$", g["id"])] if m]
-    group = {"id": "G%d" % (max(nums or [0]) + 1), "title": "New in follow-up round %d" % n, "files": files,
-             "sections": "all of the round's changes to these files"}
+    return set_outline_groups(outline, lambda groups: add_to_chapter(groups, files, title, sections))
+
+
+def add_to_chapter(groups, files, title, sections):
+    """`groups` with `files` added to the chapter titled `title`, or to a new one at the end; and that chapter."""
+    same = next((g for g in groups if g.get("title") == title), None)
+    if same:
+        same["files"] = list(same.get("files") or []) + files
+        return groups, same
+    nums = [int(m.group(1)) for g in groups for m in [re.match(r"G(\d+)$", str(g.get("id")))] if m]
+    group = {"id": "G%d" % (max(nums or [0]) + 1), "title": title, "files": files, "sections": sections}
+    return groups + [group], group
+
+
+def set_outline_groups(outline, change):
+    """Rewrites the outline's chapters (its final JSON block's `groups`) with change(groups) -> (groups, result), and
+    returns the result."""
     text = outline.read_text()
     blocks = list(re.finditer(r"^```json[^\n]*\n(.*?)\n```", text, re.S | re.M))
     data = json.loads(blocks[-1].group(1))
-    data["groups"] = data.get("groups", []) + [group]
+    data["groups"], result = change([g for g in data.get("groups") or [] if isinstance(g, dict)])
     block = blocks[-1]
     outline.write_text(text[:block.start(1)] + json.dumps(data) + text[block.end(1):])
-    return group
+    return result
 
 
 def doc_versions(t, folder):
@@ -11057,8 +11338,8 @@ def step_go_rules(t, sid, folder, auto=False):
         ("Flow is going ahead by itself, because your plan can be done here and needs nothing from the user: set up "
          "what the test %s lacks now, as the plan says, then stop. If it turns out to need anything from the user "
          "after all (their account, device or key, a secret Flow was not given, money, or a call only they should "
-         "make), stop there and say so: it is theirs to give. Flow runs the test again when you finish. These limits "
-         "are hard:" if auto else
+         "make), stop there and say so: it is theirs to give. The test runs again only when the user asks for it, so "
+         "do not run it yourself. These limits are hard:" if auto else
          "The user said go ahead: set up what the test %s lacks now, by yourself, then stop. Flow runs the test again "
          "when you finish. These limits are hard:") % sid,
         "\n".join([
@@ -11108,8 +11389,10 @@ SETUP_RESULT = {"pass": "it passed", "fail": "it failed; Evidence has what it sa
 
 def step_go(t, key, sid, sc, info, first, words, attached, stream, folder, auto=False):
     """The person's go ahead (or, `auto`, Flow going ahead by itself: step_auto): refused plainly when Flow may not run
-    the code, the test no longer waits, or something else is working on the change; else the setup turn, then that one
-    test again. On its own, Flow keeps how it went in the test's attempt (lib/flowunblock.py auto.json)."""
+    the code, the test no longer waits, or something else is working on the change; else the setup turn, then, on the
+    person's go ahead, that one test again. On its own, Flow stops once it is set up (`set-up`): it never runs a test
+    by itself, so the person's Test again checks it (design.md section 18). On its own, Flow keeps how it went in the
+    test's attempt (lib/flowunblock.py auto.json)."""
     fu, fs = unblock_lib(), scenarios_lib()
     mark = {"auto": True} if auto else {}
     keep = (lambda **f: fu.write_auto(t.dir, sid, **f)) if auto else (lambda **f: None)
@@ -11170,9 +11453,16 @@ def step_go(t, key, sid, sc, info, first, words, attached, stream, folder, auto=
         return 0 if code == 0 else 1
     summary = setup["summary"] or "what the test lacked"
     fs.unblock(t.dir, sid, fs.SETUP, summary=summary)
-    keep(state="testing", summary=summary)
+    if auto:
+        # Nobody asked for a test run: it stops here, set up, and the person's Test again checks it.
+        emit(t, "notice", message="Flow set up what %s (%s) needed by itself; Test again checks it." % (
+            sid, sc.get("name") or sid))
+        keep(state="set-up", summary=summary)
+        step_note(stream, t, key, sid, "set-up", "Set up: %s. Test again to check it." % summary.rstrip("."),
+                  summary=summary, remember=fu.proposal(t.dir, sid), **mark)
+        return 0
     stream.flow("step_setup", state="testing", scenario=sid, summary=summary,
-                message="Set up%s: %s. Testing it again…" % (" by itself" if auto else "", summary.rstrip(".")), **mark)
+                message="Set up: %s. Testing it again…" % summary.rstrip("."))
     # The rerun is the card's own (`flow test --only`), under its own lock, its output in a log of its own. Stopping
     # the setup (Ctrl+C, the app's Stop) stops it too, as main's handler stops every child.
     log = log_path(t, "thread-step-%s-test" % sid)
@@ -11190,29 +11480,24 @@ def step_go(t, key, sid, sc, info, first, words, attached, stream, folder, auto=
         tail = [l for l in log.read_text(errors="replace").splitlines() if l.strip()]
         why = (tail[-1] if tail else "the test run stopped").replace("flow: ", "", 1)[:300]
         emit(t, "notice", message="Flow set up what %s needed, but couldn't test it again: %s" % (sid, why))
-        keep(state="done", why=why)
-        step_note(stream, t, key, sid, "set-up", "Set up, but Flow couldn't test it again: %s Try again on the test "
-                  "runs it." % why, why=why, summary=summary, remember=remember, **mark)
+        step_note(stream, t, key, sid, "set-up", "Set up, but Flow couldn't test it again: %s Test again runs it."
+                  % why, why=why, summary=summary, remember=remember)
         return 0
     try:
         result = step_scenario(t, sid).get("result")
     except FlowError:
         result = None
     said = SETUP_RESULT.get(result, "see Evidence")
-    emit(t, "notice", message="Flow set up what %s (%s) needed%s and tested it again: %s." % (
-        sid, sc.get("name") or sid, " by itself" if auto else "", said))
-    keep(state="done", why=None)
+    emit(t, "notice", message="Flow set up what %s (%s) needed and tested it again: %s." % (
+        sid, sc.get("name") or sid, said))
     step_note(stream, t, key, sid, "tested", "Tested it again: %s." % said, result=result, summary=summary,
-              remember=remember, **mark)
+              remember=remember)
     return 0
 
 
 # Flow setting a blocked test up by itself after its pass (lib/flowunblock.py, set_up_later): the line that opens its
 # turn in the test's chat, and what the planning turn is told besides the usual opening.
 AUTO_SETUP_ENV = "FLOW_AUTO_SETUP"
-# In the environment of a test pass the service started by itself to prove what isn't proven (lib/flowapi.py
-# prove_later): it leaves out the tests whose replay broke (run_test).
-AUTO_TEST_ENV = "FLOW_AUTO_TEST"
 AUTO_SETUP_START = "Flow couldn't finish this test in its pass, so it is working out how to set it up by itself…"
 AUTO_PLAN = (
     "Nobody has asked yet: Flow opened this chat by itself, right after its test pass, to set up what the test lacks "
@@ -11229,7 +11514,8 @@ def step_auto(t, key, sid):
     """`flow thread step:<id> --turn --auto`: Flow sets up a blocked test by itself after its pass (set_up_later). A
     planning turn makes its plan, as the person's first click would; when the plan can be done here and needs nothing
     from them (lib/flowunblock.py auto_go), Flow goes ahead with no go ahead, waiting for the card to be free first,
-    and the setup and the rerun run as the person's go ahead runs them; otherwise the plan waits for their go ahead.
+    and sets it up as the person's go ahead does, then stops: the test runs again only on the person's Test again.
+    Otherwise the plan waits for their go ahead.
     Each turn is Flow's own in the test's chat, and the attempt is kept in auto.json. Stopping it (the app's Stop)
     leaves the person's step as it was."""
     global HEADLESS_SESSIONS
@@ -11286,8 +11572,8 @@ def step_auto(t, key, sid):
 
 
 def setup_pass(t):
-    """What one automatic attempt per test is counted against: the last full test pass (a rerun of some tests, Flow's
-    own setup's included, is the same pass)."""
+    """What one automatic attempt per test is counted against: the last full test pass (a rerun of some tests is the
+    same pass)."""
     full = (t.state.get("stages", {}).get("test") or {}).get("full")
     return (full.get("at") if isinstance(full, dict) else None) or "first"
 
@@ -11305,7 +11591,7 @@ def self_setup_view(t, sid):
 def set_up_later(t, waiting):
     """After a test pass that left tests waiting on the person: Flow sets up by itself, in the background (`flow test
     --set-up-blocked`, auto_setup_cmd), what each one whose blocker it can build lacks. Off with "auto_setup": false;
-    never from a setup's own rerun, on a PR whose code Flow does not run, or for a test already tried this pass.
+    never from inside Flow's own setup, on a PR whose code Flow does not run, or for a test already tried this pass.
     Returns the ids it will try."""
     fu = unblock_lib()
     if not CONFIG.get("auto_setup", True) or os.environ.get(AUTO_SETUP_ENV) or not code_trust(t)["allowed"]:
@@ -11338,7 +11624,7 @@ def auto_setup_cmd(t):
         except OSError:
             print("Flow is already setting up this card's blocked tests.")
             return 0
-        # A test whose replay broke waits on the person (design.md section 41): never set up and rerun by itself.
+        # A test whose replay broke waits on the person (design.md section 41): never set up by itself.
         broke = set(replay_callouts(t))
         for sid in fu.candidates(waiting_on_you(t), t.dir, "-", your_step):
             rec = fu.read_auto(t.dir, sid)
@@ -11354,7 +11640,7 @@ def auto_setup_cmd(t):
             try:
                 proc.wait(timeout=fu.AUTO_MINUTES * 60)
             except subprocess.TimeoutExpired:
-                # As the app's Stop: the setup and its rerun stop, the chat keeps what they did.
+                # As the app's Stop: the setup stops, the chat keeps what they did.
                 proc.send_signal(signal.SIGINT)
                 try:
                     proc.wait(timeout=60)
@@ -16254,8 +16540,7 @@ def untrusted_stop(t):
     """The stop a review card shows while Flow has not run its PR's code: the reason, and Run their code. It does not
     hold the review, which goes on from the code alone."""
     return {"code": trust_lib().SKIPPED, "title": code_trust(t)["why"] or "Flow hasn't run this PR's code",
-            "detail": "Flow reviewed the code without running it. Run their code to test it end to end; Flow then also "
-                      "tests the author's later pushes by itself.",
+            "detail": "Flow reviewed the code without running it. Run their code to test it end to end.",
             "action": "run-code", "action_label": "Run their code", "blocks": False}
 
 
@@ -16466,19 +16751,12 @@ def slugify_name(text):
 
 
 def own_containers_lines(t):
-    """The test pass's lines on what it starts itself, and, in the run Flow started by itself to show rows working
-    (lib/flowautoshow.py), that it leaves the person's slot as it is (hooks/guard.py holds both)."""
+    """The test pass's line on what it starts itself (hooks/guard.py holds it)."""
     sys.path.insert(0, str(ROOT / "lib"))
     import flowunblock
     mine = flowunblock.test_prefix(t.dir.name)
-    lines = ["- A container you start yourself (`docker run`, a stand-in or a client) is named %s-<what it is> "
-             "(`--name %s-…`), outside the slot's own; Flow removes those when the pass ends or is stopped." % (mine, mine)]
-    if os.environ.get("FLOW_AUTO_SHOW"):
-        lines.append("- Flow started this run by itself, to show behaviours only read in the code working in the app; "
-                     "nobody asked for it, and the person may be using this slot. Show the app as it runs now: never "
-                     "restart, reset or recreate the slot's services or change its environment. A behaviour that "
-                     "needs the app changed to be shown is `untestable`, with why.")
-    return lines
+    return ["- A container you start yourself (`docker run`, a stand-in or a client) is named %s-<what it is> "
+            "(`--name %s-…`), outside the slot's own; Flow removes those when the pass ends or is stopped." % (mine, mine)]
 
 
 def remove_test_containers(t):
@@ -16515,8 +16793,8 @@ def test_code(t):
 
 
 def retest_scope(t, suites):
-    """What a pass Flow starts by itself (after the reviews, a fix round, the author's new commits) reruns when it
-    follows a finished pass on older code (design.md section 19, "Only what the changes could reach"). None when there
+    """What a pass inside a command the person started (a review of the author's new commits, a run whose test stage
+    never finished) reruns when it follows a finished pass on older code (design.md section 19, "Only what the changes could reach"). None when there
     is no such pass to build on, or the code is the same: every scenario runs, as before. Else {"of": every scenario's
     id, "names": {id: name}, "must": the ones that rerun whatever the changes are, "changed": the files changed since,
     "since": the commit the last pass ran on, "because": why every scenario runs again after all, or None when the
@@ -16670,28 +16948,21 @@ def stopped_said_line(t, progress, only=None):
             "rest again." % ", ".join("%s %s" % (i, r) for i, r in results.items()))
 
 
-def run_test(t, hand_off=False, only=None, anew=False, narrow=False, auto=False, adding=False):
+def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     """The end-to-end pass: Claude sets up the slot and exercises the change once the code has settled. Failing
     scenarios become findings. Without a free slot it is skipped, so a review still gives its code-only results.
     `only` reruns just those scenarios on the current code and merges their results into the report; the others'
     results stand, each as fresh as the code it ran on (`scenario_diffs`). `anew` runs every scenario again even where
-    a pass on this same code stopped partway (`flow test --again`). `narrow`: a pass Flow starts by itself after the
-    code changed reruns only the scenarios the changes since the last finished pass could affect, when they can be
-    told apart (retest_scope), and keeps the others' results, each marked with the commit it ran on (`kept`,
-    `scenario_code`). The person's own `flow test` and Test everything again run every scenario.
-    A pass Flow starts by itself (`narrow`, or `auto`: the service's own test passes) leaves out every test whose replay
-    broke and waits on the person (design.md section 41): its result, recording, video and call-out stay as they are,
-    and a pass left with nothing to run starts nothing. `adding`: the pass is there to add a scenario for a behaviour
-    nothing tests yet, so it is never empty."""
+    a pass on this same code stopped partway (`flow test --again`). `narrow`: a pass inside a command the person
+    started (a review of new commits, a `flow run` whose test stage never finished) reruns only the scenarios the
+    changes since the last finished pass could affect, when they can be told apart (retest_scope), and keeps the
+    others' results, each marked with the commit it ran on (`kept`, `scenario_code`). The person's own `flow test` and
+    Test everything again run every scenario. A `narrow` pass leaves out every test whose replay broke and waits on
+    the person (design.md section 41): its result, recording, video and call-out stay as they are, and a pass left
+    with nothing to run starts nothing. Flow never starts a test pass by itself (design.md section 18)."""
     st = t.stage("test")
-    leave = set(replay_callouts(t)) if (narrow or auto) else set()
-    if leave and only:
-        only = [i for i in only if i not in leave]
-        if not only:
-            print("Nothing to run: each test asked for waits on you, because its replay broke.")
-            return
-        leave = set()
-    if leave and not adding and all(str(i) in leave for i in test_expected(t, None)):
+    leave = set(replay_callouts(t)) if narrow and not only else set()
+    if leave and all(str(i) in leave for i in test_expected(t, None)):
         print("Nothing to run: every test waits on you, because its replay broke.")
         return
     t.write_manifest()
@@ -20214,7 +20485,7 @@ def cmd_review(_t, args):
             link["pr"].update({"author": None, "association": None}, **pr_author(
                 link["pr"]["owner"], link["pr"]["repo"], link["pr"]["number"], link["worktree"]))
     if getattr(args, "run_code", False):
-        # The person allows this PR's code to run: the test pass now, and after each later push of the author's.
+        # The person allows this PR's code to run: the test pass now, and whenever they test it again.
         t.state["review"]["run_code"] = {"at": now()}
         print("Flow runs this PR's code from now on, as you allowed: the test pass, and the slot its app runs in.")
     t.save()
@@ -20656,11 +20927,10 @@ def show_plan(t, todo, rows, report, kept):
 
 def show_drafts(t, todo, rows, status, picks, said, failed):
     """What `flow test --show` did before it planned a run's tests in one pass, for the rows that pass left: a test
-    drafted for each screen's rows (or each file's, lib/flowautoshow.py by_screen), side by side, and kept on the card."""
+    drafted for each screen's rows (or each file's, lib/flowshowplan.py by_screen), side by side, and kept on the card."""
     fs = scenarios_lib()
     # The rows on one screen (the words on a page, the page itself) are one test: one capture shows them all.
-    import flowautoshow
-    groups = flowautoshow.by_screen(todo, rows)
+    groups = showplan_lib().by_screen(todo, rows)
     bodies = []
     for group in groups:
         says = []
@@ -20791,9 +21061,6 @@ def cmd_test(t, args):
         print("note: the worktree holds your uncommitted edits from `flow discuss` (%s), so the app runs them with the "
               "PR's code; the report says which results they could change." % review_edits_names(t))
     only = test_only(t, args.only) if getattr(args, "only", None) else None
-    # A pass the service started by itself (proving what isn't proven, showing rows working) leaves out the tests whose
-    # replay broke (run_test); the person's own `flow test`, Test again and Show it working include them.
-    auto = bool(os.environ.get(AUTO_TEST_ENV) or os.environ.get("FLOW_AUTO_SHOW"))
     if getattr(args, "show", None):
         # Show these behaviours working: their scenarios in the app, drafting the ones they lack (the rows' "Testing…"
         # reads `show` while the command holds the card). With --only too (the app's queue runs what waited as one
@@ -20801,7 +21068,7 @@ def cmd_test(t, args):
         try:
             picked = list(dict.fromkeys(show_scenarios(t, args.show) + (only or [])))
             if picked:
-                run_test(t, hand_off=True, only=picked, auto=auto)
+                run_test(t, hand_off=True, only=picked)
             else:
                 # Every row is shown by a test that already ran on this code, read in its file, or not about the app.
                 print("Nothing to run: each of %s is shown already or needs no test in the app." % args.show)
@@ -20810,7 +21077,7 @@ def cmd_test(t, args):
             t.stage("test").pop("show", None)
             t.save()
     elif only:
-        run_test(t, hand_off=True, only=only, auto=auto)
+        run_test(t, hand_off=True, only=only)
     elif waiting_on_you(t) and not args.again:
         print("The last pass is current and waiting on you; picking up those scenarios. `flow test --again` reruns it all.")
         hand_off_test(t)
@@ -20818,8 +21085,7 @@ def cmd_test(t, args):
     else:
         # --again (the app's Test everything again) is a fresh pass: every scenario runs on the code as it is, even
         # where a pass on this same code stopped partway.
-        # Flow's own plain pass is there to add a scenario for a behaviour nothing tests yet (lib/flowautoprove.py).
-        run_test(t, hand_off=True, anew=bool(args.again), auto=auto, adding=auto)
+        run_test(t, hand_off=True, anew=bool(args.again))
     failures = test_findings(t)
     for f in failures:
         print("  %-8s %s" % (f["id"], f["title"]))
@@ -21232,7 +21498,9 @@ def files_changed_since(t, rev):
             blobs[name] = meta.split()[-1] if meta.split() else None
         hashed = subprocess.run(["git", "hash-object", "--"] + new, cwd=wt, capture_output=True, text=True)
         now = hashed.stdout.split() if hashed.returncode == 0 else [None] * len(new)
-        files |= {name for name, h in zip(new, now) if h is None or blobs.get(name) != h}
+        # git diff lists a file `rev` has and the index does not (a tree taken with the untracked files, test_code) as
+        # deleted, though it is still there: an untracked file is changed only when its content differs.
+        files = (files - set(new)) | {name for name, h in zip(new, now) if h is None or blobs.get(name) != h}
     since[rev] = sorted(files)
     if len(since) > 40:
         cache["since"] = {rev: since[rev]}
@@ -21763,7 +22031,8 @@ STAGE_RANK = {"planning": 0, "building": 1, "discussion": 2, "in_review": 3}
 
 def stage_now(t):
     """The stage a change's work is at now: In review once its PR is open, Planning while its plan waits for approval,
-    Discussion once it is built and tested on the current code, Building otherwise."""
+    Discussion once it is built, reviewed and its build's test pass has run (tests the code has moved past since wait
+    for Test again or finishing, build_test_due), Building otherwise."""
     if (t.state["stages"].get("pr") or {}).get("status") == "done":
         return "in_review"
     if not approved(t):
@@ -21841,7 +22110,7 @@ def task_phase(t, plan, stops, locks):
         return "needs_you"
     if not fresh(t, "implement"):
         return "approved"
-    if not fresh(t, "test"):
+    if build_test_due(t):
         return "building"
     if fresh(t, "finish"):
         return "finishing"
@@ -23850,6 +24119,10 @@ def cmd_next(t, args):
     print("%s: %s" % (action, why))
     handlers = {"plan": cmd_plan, "run": cmd_run, "walk": cmd_walk, "finish": cmd_finish, "review": cmd_review,
                 "triage": cmd_triage, "ui": cmd_ui, "comments": cmd_comments, "merge-check": cmd_merge_check}
+    if getattr(args, "resume", False) and action != "run":
+        # Picking the run up again after a fix (the app's Fix it): only an unfinished build goes on. Finishing the
+        # change, which commits, pushes and opens the PR, is the person's own step.
+        return 0
     if action in handlers:
         defaults = argparse.Namespace(request=[], new=False, restart=False, from_stage=None, accept_gate=False,
                                       again=False, target=None, light=False, full=False, test=False, no_test=False,
@@ -26359,8 +26632,7 @@ class CardRepair(Repair):
             t.slot = {"number": view["number"]}
         env = dict(t.env(), FLOW_WORKTREE=str(CONFIG_DIR), FLOW_TASK_DIR=str(self.dir), FLOW_LINKED_WORKTREES="",
                    FLOW_REPAIR_SLOT=os.pathsep.join(self.slot_worktrees()), CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="0")
-        for k in ("FLOW_TEST_PASS", "FLOW_TEST_CONTAINERS", "FLOW_STACK_SETUP", "FLOW_UNBLOCK", "FLOW_AUTO_SHOW",
-                  AUTO_TEST_ENV):
+        for k in ("FLOW_TEST_PASS", "FLOW_TEST_CONTAINERS", "FLOW_STACK_SETUP", "FLOW_UNBLOCK"):
             env.pop(k, None)
         return env
 
@@ -27907,7 +28179,8 @@ def main():
     sub.add_parser("walk", help="walk the change chapter by chapter with Codex (interactive)")
     p = sub.add_parser("doc", help="write walkthrough.html: a technical page explaining the change chapter by chapter, "
                                    "with its findings and test results (unattended)")
-    p.add_argument("--force", action="store_true", help="rewrite the overview and chapters even if they exist")
+    p.add_argument("--force", action="store_true", help="write every part again; without it, only the parts whose "
+                                                        "files changed since the last walkthrough")
     p = sub.add_parser("link", help="list the other repositories' worktrees linked to this task, or link one (part of "
                                     "the same change: reviewed with it, comments go to its PR)")
     p.add_argument("path", nargs="?", help="the worktree to link")
@@ -28057,7 +28330,7 @@ def main():
                    help="skip the end-to-end test pass that runs after the reviews in this worktree's slot")
     p.add_argument("--run-code", action="store_true",
                    help="allow Flow to run this PR's code when its author is not the repository's owner, a member or "
-                        "a collaborator: the test pass now, and again after each of the author's later pushes")
+                        "a collaborator: the test pass now, and each time you test it again")
     p.add_argument("--no-triage", action="store_true", help="print the findings without offering to go through them")
     p.add_argument("--yes", action="store_true", help="skip the setup question and start right away")
     p.add_argument("--with", dest="with_paths", action="append", metavar="WORKTREE",
@@ -28188,7 +28461,9 @@ def main():
                                       "(--json; --set-file FILE replaces them with FILE's JSON list)")
     p.add_argument("--json", action="store_true")
     p.add_argument("--set-file", metavar="FILE")
-    sub.add_parser("next", help="run the next step for this task")
+    p = sub.add_parser("next", help="run the next step for this task")
+    p.add_argument("--resume", action="store_true",
+                   help="only carry on an unfinished build (`flow run`); print the next step and stop otherwise")
     p = sub.add_parser("logs", help="list logs, or show the latest log for a stage")
     p.add_argument("stage", nargs="?")
     p.add_argument("-n", dest="lines", type=int, default=80)

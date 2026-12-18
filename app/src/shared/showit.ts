@@ -2,9 +2,8 @@
 // ask Flow for real evidence. Its chip says how it is known (shown working in the app, tested, found in the code,
 // failing); Show it working on a row has Flow write a test for it and run it on the card's own app with video and
 // screenshots (`flow test --show`); Gather evidence does that for every row only found in the code, as one pass with one
-// progress line. Flow also does it by itself, once the code settles, on a card whose app can run (lib/flowautoshow.py,
-// the status's `test.auto_show`): those rows say "Flow is capturing this" meanwhile. Clicked while something holds the
-// card, a row waits in the card's queue ("Up next") and goes once it is free (showQueue).
+// progress line. Only the person's click starts it: Flow never shows rows working by itself. Clicked while something
+// holds the card, a row waits in the card's queue ("Up next") and goes once it is free (showQueue).
 import type { EvidenceState, RecEvidence } from './record'
 import type { TestRun } from './tests'
 
@@ -46,59 +45,8 @@ export function saysCodeCheck(state: EvidenceState, items: RecEvidence[]): boole
 export const offersShow = (kind: 'build' | 'review', k: ProofKind): boolean => (kind === 'review' ? k !== 'shown' : k === 'code')
 
 /** The rows Gather evidence takes: only checked in the code, and on a review also those with nothing for them at all
- * (a build card's have Prove it, and Flow tests them by itself). */
+ * (a build card's have Prove it). */
 export const gathers = (kind: 'build' | 'review', k: ProofKind): boolean => k === 'code' || (kind === 'review' && k === 'unproven')
-
-// ------------------------------------------------------------------------------------------------ Flow's own
-
-/** `offer`: more rows than Flow shows unasked (lib/flowautoshow.py CAP), so the card offers them to the person;
- * `stopped`: the person stopped Flow's run, and it does not start again until the code changes. */
-export type AutoShowState = 'capturing' | 'idle' | 'tried' | 'stopped' | 'offer' | 'waiting' | 'held' | 'due'
-
-/** The service's `test.auto_show` (lib/flowautoshow.py): Flow showing the rows only found in the code by itself. */
-export interface AutoShow {
-  state: AutoShowState
-  /** The rows it shows (or is showing, or offers). */
-  behaviours: string[]
-  /** About how long showing them takes, in minutes; null from an engine that does not say. */
-  minutes: number | null
-}
-
-const SHOW_STATES: AutoShowState[] = ['capturing', 'idle', 'tried', 'stopped', 'offer', 'waiting', 'held', 'due']
-
-/** The card's automatic Show it working, or null where Flow does not do it (no app to run, turned off, an older engine). */
-export function autoShowOf(s: object | null | undefined): AutoShow | null {
-  const t = (s as { test?: unknown } | null | undefined)?.test
-  const a = t && typeof t === 'object' ? (t as { auto_show?: unknown }).auto_show : null
-  if (!a || typeof a !== 'object') return null
-  const o = a as Record<string, unknown>
-  if (!SHOW_STATES.includes(o.state as AutoShowState)) return null
-  return { state: o.state as AutoShowState, behaviours: Array.isArray(o.behaviours) ? o.behaviours.filter((x): x is string => typeof x === 'string') : [],
-    minutes: typeof o.minutes === 'number' && o.minutes > 0 ? Math.round(o.minutes) : null }
-}
-
-/** The most rows Flow shows by itself in one run; more are offered (lib/flowautoshow.py CAP). */
-export const AUTO_SHOW_MAX = 8
-
-const many = (n: number) => (n === 1 ? '1 behaviour' : `${n} behaviours`)
-const about = (m: number | null) => (m ? ` takes about ${m === 1 ? 'a minute' : `${m} minutes`}` : ' takes a while')
-
-/** What the card says when Flow offers its run instead of starting it: too many to start without asking. */
-export const offerLine = (a: AutoShow): string =>
-  `${many(a.behaviours.length)} ${a.behaviours.length === 1 ? 'is' : 'are'} only found in the code. Showing ${a.behaviours.length === 1 ? 'it' : 'them'} working in the app${about(a.minutes)}, so Flow didn't start it without you.`
-
-/** The offer's button: "Show 12 behaviours working". */
-export const offerLabel = (n: number): string => `Show ${many(n)} working`
-
-/** What the card says after the person stopped Flow's own run. */
-export const STOPPED_LINE = "You stopped Flow showing these. It won't start again until the code changes."
-
-/** Whether Flow is capturing this row now, or has it next (quiet long enough, after what runs first): the row says
- * "Flow is capturing this". While the code is still settling it says nothing: nothing is happening yet. */
-export const capturing = (a: AutoShow | null, id: string): boolean => Boolean(a && ['capturing', 'held', 'due'].includes(a.state) && a.behaviours.includes(id))
-
-/** Whether Flow will show these rows by itself, so Gather evidence would only do what Flow is about to. */
-export const autoShowPending = (a: AutoShow | null): boolean => Boolean(a && ['capturing', 'held', 'due', 'waiting'].includes(a.state) && a.behaviours.length)
 
 // ------------------------------------------------------------------------------------------------ the run going on
 
@@ -137,12 +85,10 @@ export function showRun(running: Running, local: { ids: string[]; clicked: strin
 }
 
 /** The one line at the top of the list while Gather evidence runs: "Writing a test for each of 12 behaviours…", then
- * "Showing 4 of 12…"; Flow's own run (`auto`) is "Flow is capturing 12 behaviours in the app (4 of 12 done)". Null for a
- * row's own click (its row says it) or with no run. */
-export function showLine(run: ShowRun | null, auto = false): string | null {
+ * "Showing 4 of 12…". Null for a row's own click (its row says it) or with no run. */
+export function showLine(run: ShowRun | null): string | null {
   if (!run || run.clicked) return null
   const n = run.behaviours.length
-  if (auto) return `Flow is capturing ${n === 1 ? 'one behaviour' : `${n} behaviours`} in the app${run.writing ? '…' : ` (${Math.min(run.done, n)} of ${n} done)`}`
   if (run.writing) return n === 1 ? 'Writing a test for one behaviour…' : `Writing a test for each of ${n} behaviours…`
   return `Showing ${Math.min(run.done + 1, n)} of ${n}…`
 }

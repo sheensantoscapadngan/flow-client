@@ -3,17 +3,16 @@
 // does), the status chip opens the row there; elsewhere it opens Behaviour at that row, with the way back. Decisions
 // live on Decisions alone (QA fresh P4): a row carries no decision chip. They hook into the Behaviour view through its
 // slots, so the view never needs to know about the record.
-import { Check, CircleDashed, CircleX, Clock, FlaskConical, MonitorX } from 'lucide-react'
+import { Check, CircleDashed, CircleX, Clock, MonitorX } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { REPLAY_BROKE_CHIP, rowChips, type EvidenceState, type RowChips, type RowRef } from '../../../../shared/record'
-import { autoPending, autoSoonTitle, type AutoProve } from '../../../../shared/autoprove'
 import { cn } from '../../ui/cn'
 import { LineageChip } from './History'
 import { jumpTo, usePublished } from './store'
 
 const STATE: Record<EvidenceState, { icon: ReactNode; className: string; title: string }> = {
   proven: { icon: <Check aria-hidden />, className: 'text-muted [&_svg]:text-ready', title: 'Proven by evidence taken on the current code' },
-  stale: { icon: <Clock aria-hidden />, className: 'bg-needs-soft text-needs', title: 'The code changed after this was proven' },
+  stale: { icon: <Clock aria-hidden />, className: 'bg-needs-soft text-needs', title: 'The code changed after this was proven. Test again to check it.' },
   fails: { icon: <CircleX aria-hidden />, className: 'bg-failed-soft text-failed', title: 'A check on the current code fails' },
   unproven: { icon: <CircleDashed aria-hidden />, className: 'text-muted [&_svg]:text-faint', title: 'Nothing proves this yet' }
 }
@@ -28,23 +27,13 @@ function Chip({ children, className, title, onClick, testid }: { children: React
 }
 
 /** Where the behaviour stands, one word: "Proven", "Out of date", "Not proven" (what proves it opens in the row). */
-export function EvidenceChip({ chips, onOpen, auto = null }: { chips: RowChips; onOpen: (at: HTMLElement) => void; auto?: AutoProve | null }) {
+export function EvidenceChip({ chips, onOpen }: { chips: RowChips; onOpen: (at: HTMLElement) => void }) {
   const s = STATE[chips.state]
-  // Flow tests it by itself (shared/autoprove.ts): "Testing" while its own run goes on; before, the chip is quiet (no
-  // amber: nothing is asked of the person), with that in its tooltip alone.
-  const mine = Boolean(auto && chips.b && chips.state !== 'proven' && auto.behaviours.includes(chips.b.id))
-  if (mine && auto!.state === 'testing')
-    return (
-      <Chip testid="evidence-chip" onClick={onOpen} className="text-muted [&_svg]:text-running" title="Flow is testing this now">
-        <FlaskConical aria-hidden /><span className="truncate">Testing</span>
-      </Chip>
-    )
-  const soon = mine && autoPending(auto) && (chips.state === 'stale' || chips.state === 'unproven') ? chips.state : null
   // Out of date because a replay of its test broke (shared/record.ts chipLabel): said so, never "the code changed".
   const broke = chips.label === REPLAY_BROKE_CHIP
   return (
-    <Chip testid="evidence-chip" onClick={onOpen} className={soon ? STATE.unproven.className : s.className}
-      title={soon ? autoSoonTitle(soon) : broke ? 'A replay of the test that proves it couldn’t do a step' : s.title}>
+    <Chip testid="evidence-chip" onClick={onOpen} className={s.className}
+      title={broke ? 'A replay of the test that proves it couldn’t do a step' : s.title}>
       {broke ? <MonitorX aria-hidden /> : s.icon}
       <span className="truncate">{chips.label}</span>
     </Chip>
@@ -69,7 +58,7 @@ export function RowChipsFor({ task, row, onEvidence }: { task: string; row: RowR
         </span>
       ) : null}
       {/* A test's row says its own result (Passed): not "Proven" beside it (QA 2026-12-13). */}
-      {!row.ownResult && (!row.under || chips.evidence.length > 0) && <EvidenceChip chips={chips} auto={pub.auto} onOpen={(at) => (onEvidence ? onEvidence() : go('behaviour', chips.b?.id ?? null, at))} />}
+      {!row.ownResult && (!row.under || chips.evidence.length > 0) && <EvidenceChip chips={chips} onOpen={(at) => (onEvidence ? onEvidence() : go('behaviour', chips.b?.id ?? null, at))} />}
     </span>
   )
 }

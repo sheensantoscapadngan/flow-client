@@ -1,7 +1,7 @@
 // The walkthrough written again by itself once the code has settled (design.md sections 18 and 30, shared/autodoc.ts):
 // a stale walkthrough is a quiet mark beside its headline, never a banner with the window or a countdown, Update now is
-// a quiet icon, and once the window passes the update starts by itself while the Next panel keeps the person's own
-// next step. On the demo data:
+// a quiet icon that writes the whole walkthrough again (`flow doc --force`), and once the window passes the update
+// (only what changed) starts by itself while the Next panel keeps the person's own next step. On the demo data:
 // FLOW_APP_DEMO_STALE makes "Export members as CSV" out of date from the start, and FLOW_DOC_SETTLE_SECONDS is the
 // window (src/main/fixtures-autodoc.ts), so nothing waits 30 real minutes. Screenshots go to docs/ux/autodoc-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -42,6 +42,9 @@ async function setTheme(theme: 'light' | 'dark') {
   await page.emulateMedia({ colorScheme: theme })
 }
 
+/** The demo's walkthrough runs so far, each with whether it wrote every part again (src/main/behaviour.ts). */
+const docRuns = () => app!.evaluate(() => (globalThis as { __flowDocRuns?: { name: string; force: boolean }[] }).__flowDocRuns ?? [])
+
 async function openBehaviour() {
   await page.getByTestId('nav-build').click()
   await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
@@ -65,6 +68,7 @@ test('a stale walkthrough is a quiet mark beside its headline, with when in its 
   // Update now: one quiet icon button, named for screen readers and in its tooltip.
   await expect(stale.getByRole('button')).toHaveCount(1)
   await expect(stale.getByTestId('update')).toHaveAttribute('aria-label', 'Update now')
+  await expect(stale.getByTestId('update')).toHaveAttribute('title', 'Write the whole walkthrough again')
   expect(await stale.getByTestId('update').evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe('0px')
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
@@ -72,8 +76,11 @@ test('a stale walkthrough is a quiet mark beside its headline, with when in its 
     await view.getByTestId('lead').screenshot({ path: join(shots, `autodoc-waiting-${theme}.png`) })
   }
   await setTheme('light')
+  expect(await docRuns()).toEqual([])
   await stale.getByTestId('update').click()
   await expect(view.getByTestId('updating')).toHaveText('Updating…')
+  // Update now writes every part again, not only what changed.
+  expect(await docRuns()).toEqual([{ name: 'members-csv', force: true }])
   await expect(view.getByTestId('updating')).toBeHidden({ timeout: 10_000 })
   await expect(stale).toHaveCount(0)
 })
@@ -90,6 +97,7 @@ test("How it's built carries the same mark, so it never shows an older version a
   await expect(stale.getByTestId('stale-mark')).toHaveAttribute('title', /^Written before /)
   await stale.getByTestId('update').click()
   await expect(view.getByTestId('updating')).toHaveText('Updating…')
+  expect(await docRuns()).toEqual([{ name: 'members-csv', force: true }])
   await expect(view.getByTestId('updating')).toBeHidden({ timeout: 10_000 })
   await expect(view.getByTestId('stale')).toHaveCount(0)
 })
@@ -101,6 +109,8 @@ test('once the code has been quiet for the window, the update starts by itself a
   // Nobody clicks: the update starts once the window passes, a muted "Updating…" where the mark was.
   await expect(view.getByTestId('updating')).toBeVisible({ timeout: 15_000 })
   await expect(view.getByTestId('updating')).toHaveText('Updating…')
+  // The automatic update rewrites only what changed: never --force.
+  expect(await docRuns()).toEqual([{ name: 'members-csv', force: false }])
   await expect(view.getByTestId('lead').getByTestId('updating')).toBeVisible()
   // The person's own next step stays in the Next panel, with no note about the writing.
   const next = page.getByTestId('next')

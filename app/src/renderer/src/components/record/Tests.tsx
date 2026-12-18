@@ -10,7 +10,6 @@
 // it live.
 import { Check, ChevronRight, CircleDashed, CircleSlash, CircleX, Hand, Loader2, Play, Plus, RotateCcw, Sparkles, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { autoProveOf } from '../../../../shared/autoprove'
 import { couldnt } from '../../../../shared/errors'
 import { triedBlocker, triedForYou } from '../../../../shared/step'
 import { active, toWorking } from '../../../../shared/progress'
@@ -96,8 +95,6 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
   adding?: boolean
 }) {
   const rows = testRows(test)
-  // A test Flow couldn't run that is the person's to try says so, not "Couldn't be tested" (shared/step.ts).
-  const auto = autoProveOf({ test })
   const waiting = drafts(test)
   const [opened, setOpened] = useState<Set<string>>(() => new Set(openAt ? [openAt] : []))
   const [error, setError] = useState<string | null>(null)
@@ -166,7 +163,7 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
       {rows.length > 0 ? (
         <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid="tests-list">
           {rows.map((r) => (
-            <Row key={r.id} task={task} r={r} yours={triedForYou(r, auto)} open={opened.has(r.id)} onToggle={() => toggle(r.id)} label={label} onZoom={onZoom}
+            <Row key={r.id} task={task} r={r} yours={triedForYou(r)} open={opened.has(r.id)} onToggle={() => toggle(r.id)} label={label} onZoom={onZoom}
               onAsk={onAsk} asking={asking(r.id)} checkDrafts={waiting.filter((d) => d.of === r.id)} onError={setError} onRefresh={onRefresh}
               onRun={onRun ? () => void run([r.id], r.id) : null} starting={starting === r.id} retest={retest} />
           ))}

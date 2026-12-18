@@ -565,7 +565,7 @@ function useNotNeeded(name: string): [boolean, (v: boolean) => void] {
 }
 
 /** Flow has not run someone else's PR (lib/flowtrust.py): why, in one line, and the one button that allows it for
- * this PR. After it, Flow tests the PR now and each of the author's later pushes by itself. */
+ * this PR. After it, Flow tests the PR now, and again whenever the person asks (Test again). */
 function RunTheirCode({ why, busy, disabled, onRun }: { why: string; busy: boolean; disabled: boolean; onRun: () => void }) {
   return (
     <div className="mb-4 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-surface-2 px-4 py-3" data-testid="run-code">

@@ -19,11 +19,11 @@ describe('a row whose proof ran on older code', () => {
   it('is being retested while a run has one of its tests still to report', () => {
     expect(rowTesting(null, 'A1', ['T1'])).toBe(false)
     // A whole pass, T1 not reported yet: retesting; reported: no longer.
-    expect(rowTesting(proofRun({ only: null, progress: {} }, null, null), 'A1', ['T1'])).toBe(true)
-    expect(rowTesting(proofRun({ only: null, progress: { T1: 'pass' } }, null, null), 'A1', ['T1'])).toBe(false)
-    // A run of other tests does not retest it; a click on its own Prove it does.
-    expect(rowTesting(proofRun({ only: ['T2'], progress: {} }, null, null), 'A1', ['T1'])).toBe(false)
-    expect(rowTesting(proofRun(null, { ids: ['T1'], behaviour: 'A1' }, null), 'A1', ['T1'])).toBe(true)
+    expect(rowTesting(proofRun({ only: null, progress: {} }, null), 'A1', ['T1'])).toBe(true)
+    expect(rowTesting(proofRun({ only: null, progress: { T1: 'pass' } }, null), 'A1', ['T1'])).toBe(false)
+    // A run of other tests does not retest it; a click on its own Test again does.
+    expect(rowTesting(proofRun({ only: ['T2'], progress: {} }, null), 'A1', ['T1'])).toBe(false)
+    expect(rowTesting(proofRun(null, { ids: ['T1'], behaviour: 'A1' }), 'A1', ['T1'])).toBe(true)
   })
 })
 

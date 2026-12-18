@@ -101,7 +101,7 @@ export function HowBuilt({ task, kind, s, session, record }: {
   const fresh = w ? freshness(s, w) : null
   const ended = Boolean(cardEnded(s))
   const mark = w && (update.writing || fresh?.stale)
-    ? <StaleMark s={s} written={fresh?.written ?? null} ended={ended} writing={update.writing} onUpdate={update.run} />
+    ? <StaleMark s={s} written={fresh?.written ?? null} ended={ended} writing={update.writing} onUpdate={() => update.run(true)} />
     : null
   // What can be marked read, in page order: only once something built is written, and never on a done card.
   const codeKeys = useMemo(() => codeKeysOf(s), [s])
@@ -129,7 +129,7 @@ export function HowBuilt({ task, kind, s, session, record }: {
           {/* Sent here from a Behaviour row (Request and response): the way back to it. */}
           <BackTo task={task} here="built" />
           {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
-          {w && <Stopped w={w} writing={update.writing} ended={ended} onRerun={update.run} className="mb-3" />}
+          {w && <Stopped w={w} writing={update.writing} ended={ended} onRerun={() => update.run()} className="mb-3" />}
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
             <p className="m-0 max-w-[68ch] text-[13px] text-muted" data-testid="how-built-lead">{HOW_BUILT_LEAD}</p>
             {mark}
@@ -223,7 +223,7 @@ function NotWritten({ task, s, state }: { task: string; s: TaskStatus; state: Ho
         {!writing && state === 'unwritten' && (
           <p className="m-0 mt-1 flex flex-wrap items-baseline gap-x-2 text-[12px] text-muted">
             It is written from the code as built, so it shows what was built rather than what was planned.
-            {!ended && <Button size="sm" variant="link" className="text-[12px]" onClick={update.run} data-testid="write-how-built">Write it now</Button>}
+            {!ended && <Button size="sm" variant="link" className="text-[12px]" onClick={() => update.run()} data-testid="write-how-built">Write it now</Button>}
           </p>
         )}
       </div>
