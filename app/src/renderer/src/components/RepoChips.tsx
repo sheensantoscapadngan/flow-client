@@ -1,6 +1,6 @@
 // A card's repositories (design.md section 20): a chip per repository on tiles and in the card's head row, each with
-// its PR's number and CI when it has one, and on the PR tab a row per repository's PR with the chosen one's
-// description below, so the card reads as one change. A card with one repository shows none of this; its PR chip and
+// its PR's number and CI when it has one, and, one click from the head row (PrSheet.tsx), a row per repository's PR
+// with the chosen one's description and checks below, so the card reads as one change. A card with one repository shows none of this; its PR chip and
 // `repo · branch` stay as they were.
 import { FolderGit2 } from 'lucide-react'
 import { useState } from 'react'
@@ -9,7 +9,7 @@ import { spansRepos, tileRepos, type CardRepo } from '../../../shared/multi'
 import { Dot } from '../ui/badge'
 import { cn } from '../ui/cn'
 import { CI_TONE, PrChip, openGithub, prWords } from './PrChip'
-import { PrPanel } from './PrDetails'
+import { CiChecks, PrDescription } from './PrDetails'
 
 function chipTitle(r: CardRepo): string {
   return [r.github ?? r.name, r.pr ? `#${r.pr.number} ${r.pr.title ?? ''}`.trim() : 'No PR yet', ...(r.pr ? prWords(r.pr).slice(1) : []),
@@ -62,8 +62,8 @@ export function RepoChips({ repos, inert, max, className }: { repos: CardRepo[] 
   )
 }
 
-/** The PR tab for a card across repositories, as one change: a row per repository with its PR's title, state and
- * checks (the branch in the row's tooltip), then the chosen PR's description and checks, picked by repository. */
+/** A card across repositories, as one change: a row per repository with its PR's title, state and checks (the branch
+ * in the row's tooltip), then the chosen PR's description and checks, picked by repository. */
 export function RepoPrStrip({ repos, own, className }: { repos: CardRepo[] | null | undefined; own?: PrDetails | null; className?: string }) {
   const withPr = (repos ?? []).filter((r) => r.pr)
   const [picked, setPicked] = useState<string | null>(null)
@@ -72,7 +72,7 @@ export function RepoPrStrip({ repos, own, className }: { repos: CardRepo[] | nul
   const details = current ? (current.primary && own ? own : toPrDetails(current.prInfo)) : null
   return (
     <>
-      <div className={cn('mb-6 overflow-hidden rounded-[10px] border border-border bg-surface', className)} data-testid="repo-pr-strip">
+      <div className={cn('mb-3 overflow-hidden rounded-[10px] border border-border bg-surface', className)} data-testid="repo-pr-strip">
         {repos!.map((r) => (
           <div key={r.name} className="flex min-h-9 min-w-0 items-center gap-3 border-b border-border px-4 py-1.5 last:border-b-0" data-testid="repo-pr-row" data-repo={r.name}
             title={[r.github ?? r.name, r.branch && `branch ${r.branch}`, r.base && `from ${r.base}`].filter(Boolean).join(' · ')}>
@@ -99,7 +99,12 @@ export function RepoPrStrip({ repos, own, className }: { repos: CardRepo[] | nul
           ))}
         </div>
       )}
-      {details && <div data-testid="repo-pr-details" data-repo={current?.name}><PrPanel d={details} /></div>}
+      {details && (
+        <div className="flex flex-col gap-3" data-testid="repo-pr-details" data-repo={current?.name}>
+          <PrDescription d={details} />
+          <CiChecks key={current?.name} d={details} />
+        </div>
+      )}
     </>
   )
 }

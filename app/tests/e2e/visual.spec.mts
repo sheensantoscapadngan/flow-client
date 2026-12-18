@@ -119,7 +119,7 @@ for (const theme of ['light', 'dark'] as const) {
       await openCard(title)
       await look(`card-${name}`, theme, 1100)
     }
-    for (const [tab, name] of [['Behaviour', 'behaviour'], ['Decisions', 'decisions'], ['Chat', 'chat'], ['Pull request', 'pr']]) {
+    for (const [tab, name] of [['Behaviour', 'behaviour'], ['Decisions', 'decisions'], ['Chat', 'chat']]) {
       await page.locator('.tabs .tab').filter({ hasText: new RegExp(`^${tab}`) }).click()
       await look(`card-finished-${name}`, theme, 1100)
     }

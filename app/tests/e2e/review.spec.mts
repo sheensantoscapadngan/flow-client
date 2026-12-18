@@ -1,5 +1,5 @@
 // Review cards on the captured stand-in review (design.md section 6) and the PR chip (section 7): the review board,
-// the Pull request tab a review opens on, Findings (design.md section 32: one row per problem, each your comment or
+// Behaviour, which a review opens on under the author's words, Findings (design.md section 32: one row per problem, each your comment or
 // dropped at once, your own findings among them), reading, editing and posting the comments, the follow-up, a new
 // review from the waiting list, and PR links that open only on GitHub.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -71,31 +71,38 @@ const theme = async (t: 'light' | 'dark') => {
   await page.waitForTimeout(250)
 }
 
-// A review opens on its pull request (2026-12-14): what it is first, permanent and first among the tabs.
-test('a review opens on its pull request, the first tab; the PR chip opens it on GitHub', async () => {
+// A review opens on Behaviour (2026-12-18; on its Pull request tab from 2026-12-14 until that tab went): the author's
+// words at its top, two lines once Flow's own summary is under them.
+test('a review opens on Behaviour under the author\'s words; the size opens the diff; the PR chip opens it on GitHub', async () => {
   await page.getByText('Fix average').click()
   await expect(page.getByTestId('stepper').locator('[data-step=your_turn]')).toHaveAttribute('data-status', 'needs')
   const tabs = page.locator('[data-testid^="tab-"]')
-  await expect(tabs.first()).toHaveAttribute('data-testid', 'tab-pr')
-  await expect(tabs.first()).toHaveText(/^Pull request/)
-  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Pull request/)
-  const pr = page.getByTestId('pr-panel')
-  await expect(pr).toBeVisible()
-  await expect(pr.getByTestId('pr-author')).toBeVisible()
-  // The size line opens the diff.
-  await expect(pr.getByTestId('pr-size-line')).toContainText('View changes')
-  await pr.getByTestId('pr-size-line').click()
+  await expect(tabs.first()).toHaveAttribute('data-testid', 'tab-conversation')
+  await expect(page.getByTestId('tab-pr')).toHaveCount(0)
+  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Behaviour/)
+  const says = page.getByTestId('author-says')
+  await expect(says).toContainText('The author says')
+  // Flow's summary is there: two lines of the author's words, opened in place.
+  await expect(says.locator('[data-folded]')).toHaveAttribute('data-folded', 'true')
+  await expect(says.getByTestId('author-words-gist')).toHaveText(/^Round half up in average, and a title helper/)
+  await says.getByTestId('author-words-toggle').click()
+  await expect(says.locator('[data-folded]')).toHaveAttribute('data-folded', 'false')
+  await expect(says.getByTestId('author-words')).toContainText('Closes ENG-131.')
+  await says.getByTestId('author-words-toggle').click()
+  await expect(page.getByTestId('read').getByTestId('headline')).toBeVisible()
+  await expect(page.getByTestId('head-row').getByTestId('author')).toBeVisible()
+  // The head row's size opens the diff, as View changes in ⋯ does.
+  await page.getByTestId('head-row').getByTestId('pr-size').click()
   await expect(page.getByTestId('changes')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('changes')).toHaveCount(0)
-  await page.screenshot({ path: join(shots, 'r2-review-pr-tab.png') })
+  await page.screenshot({ path: join(shots, 'r2-review-behaviour-top.png') })
   // The chip opens the PR on GitHub and leaves the tab where it is (issue #12).
-  await page.getByTestId('tab-read').click()
   const before = (await opened()).length
   await page.locator('.card-head').getByTestId('pr-chip').click()
   await expect.poll(async () => (await opened()).length).toBe(before + 1)
   expect((await opened()).at(-1)).toMatch(/^https:\/\/github\.com\/.+\/pull\/\d+$/)
-  await expect(page.locator('.tabs .tab.active')).not.toHaveText(/^Pull request/)
+  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Behaviour/)
 })
 
 // Findings (design.md section 32): one row per problem, each your comment or dropped the moment you say so, with
@@ -247,9 +254,9 @@ test('a finding of your own: from the box on Findings, from ⌘K, from a highlig
   await page.getByTestId('findings-comments-toggle').click()
   await expect(rows.filter({ hasText: 'The empty case needs a dash, not 0.' })).toHaveAttribute('data-source', 'own')
 
-  // And on the diff: View changes takes a highlight the same way.
-  await page.getByTestId('tab-pr').click()
-  await page.getByTestId('pr-size-line').click()
+  // And on the diff, from the head row's size: View changes takes a highlight the same way.
+  await page.getByTestId('tab-read').click()
+  await page.getByTestId('head-row').getByTestId('pr-size').click()
   const line = page.getByTestId('diff-body').first().locator('.whitespace-pre').nth(1)
   await line.selectText()
   await line.dispatchEvent('mouseup')
@@ -315,7 +322,7 @@ test('every finding decided: Flow drafts the comments by itself, where they will
 })
 
 test("a review's tabs are named as a change's, and it has the one Chat", async () => {
-  // Behaviour, not "Overview"; "Pull request", never "PR"; and a Chat, as a change has (QA fresh P13).
+  // Behaviour, not "Overview"; never "PR"; and a Chat, as a change has (QA fresh P13).
   const labels = await page.locator('[data-testid^="tab-"]').allInnerTexts()
   expect(labels.map((l) => l.replace(/\s*\d+$/, ''))).toContain('Behaviour')
   expect(labels.join('|')).not.toMatch(/Overview|\bPR\b/)
@@ -495,7 +502,9 @@ test('a new review from the waiting list starts and lands ready to read', async 
   await expect(page.getByTestId('change-title')).toHaveText('Cache the pricing table')
   await expect(page.getByTestId('crumb')).toHaveText('Cache the pricing table')
   await expect(page.getByTestId('primary')).toHaveText('Go through findings', { timeout: 5000 })
-  await expect(page.getByTestId('pr-panel').or(page.getByTestId('pr-loading'))).toBeVisible()
+  // It opens on Behaviour, the author's words (or the wait for them) at its top.
+  await expect(page.getByTestId('tab-read')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('author-says')).toBeVisible()
   await expect(page.locator('.card-head').getByTestId('pr-chip')).toHaveText('#31')
 })
 

@@ -9,11 +9,13 @@
 // around it, unchanged, and the closing folds: "All N tests Flow ran", "Not tied to a behaviour", "Everything the tests
 // captured", and "+ a behaviour to check". How the code does it and what it touches underneath is the How it's built
 // tab's (HowBuilt.tsx). What needs a choice is the Decisions tab's. Before the build, the plan's intended behaviour;
-// on a review card it is the Overview: the author's words until Flow's reading is ready.
-import { MessageSquare, MessageSquarePlus } from 'lucide-react'
+// on a review card it is the Overview, under "The author says" (AuthorSays, which the review card puts at the top,
+// above the run's wait too), and how far Flow's reading has got until it is ready.
+import { ChevronRight, MessageSquare, MessageSquarePlus } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   behaviourModel,
+  hasWalkthrough,
   itemKeys,
   checkRows,
   freshness,
@@ -34,12 +36,12 @@ import { behaviourRows } from '../../../../shared/fold'
 import { countsAsBehaviour } from '../../../../shared/record'
 import { docWriting } from '../../../../shared/built'
 import { cardRecord, contextOf, passageKey, passagePreface } from '../../../../shared/record'
-import { toPrDetails } from '../../../../shared/github'
+import { descriptionGist, toPrDetails } from '../../../../shared/github'
 import type { TaskStatus } from '../../../../shared/types'
 import { flow } from '../../api'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
-import { Banner, EmptyState, Skeleton } from '../../ui/feedback'
+import { Banner, Skeleton } from '../../ui/feedback'
 import { usePublished } from '../record/store'
 import { InlineEvidenceProvider } from '../record/InlineEvidence'
 import { ProofProvider, type ProofSetup } from '../record/Evidence'
@@ -49,6 +51,7 @@ import { Askable, BehaviourProvider, type AskKind, type BehaviourCtx, type Quote
 import { MediaViewer, type Zoomed } from '../Media'
 import { askChapter } from './DetailsByArea'
 import { cardEnded } from '../Done'
+import { CiChecks } from '../PrDetails'
 import { useInlineAsk } from '../InlineAsk'
 import { IntendedView } from './Intended'
 import { Md } from './Md'
@@ -65,14 +68,6 @@ export interface BehaviourProps {
   /** The card's proof and what runs it (record/Evidence.tsx): each row's proof, the header line and the closing
    * folds. Absent, a row shows its proof as read only. */
   proof?: ProofSetup | null
-}
-
-/** Whether the task has a walkthrough: D1's status says; a review lists its pages; else only reading tells. */
-function hasWalkthrough(s: TaskStatus): boolean | null {
-  const d1 = (s as { walkthrough?: unknown }).walkthrough
-  if (d1 !== undefined) return Boolean(d1)
-  if (s.pages) return s.pages.some((p) => p.name === 'walkthrough')
-  return null
 }
 
 /** What makes the walkthrough or plan worth reading again: a new page, a stage finishing, the plan changing. */
@@ -405,7 +400,7 @@ export function unchecked(m: BehaviourModel, id: string): boolean {
 
 // ------------------------------------------------------------------------------------------------ a review, before the reading
 
-/** Until Flow's reading is ready: the PR in the author's words, and how far Flow has got. */
+/** Until Flow's reading is ready: how far Flow has got (the author's words are above it, AuthorSays). */
 function ReviewReading({ s }: { s: TaskStatus }) {
   const { stages, done, now, running, stopped } = reviewReading(s)
   return (
@@ -428,32 +423,64 @@ function ReviewReading({ s }: { s: TaskStatus }) {
           </div>
         )}
       </div>
-      <AuthorWords s={s} />
     </>
   )
 }
 
-/** The PR in its author's words on its own, with the view's highlight-to-ask: what a person can read while the review
- * runs (components/RunGate.tsx). */
-export function ReviewAuthorWords({ s }: { s: TaskStatus }) {
+/**
+ * "The author says" (design.md section 32): the PR's description at the top of a review's Behaviour, the claims its rows
+ * are checked against, with the view's highlight-to-ask. Before Flow has read the PR it is there in full with the PR's
+ * size, View changes (`onChanges`) and the PR's checks on GitHub, above the run's wait, so the tab is never only a
+ * wait. Once Flow's own summary is there (the walkthrough's headline, under it) it folds to two lines, opened in place,
+ * and the checks are on the header line of what it does (record/Evidence.tsx ProofHeader).
+ */
+export function AuthorSays({ s, onChanges }: { s: TaskStatus; onChanges?: () => void }) {
+  const d = toPrDetails(s.pr)
+  const body = d?.body.trim() ?? ''
+  const summary = hasWalkthrough(s) === true
+  const [open, setOpen] = useState(false)
+  const folded = summary && !open
+  const gist = useMemo(() => (folded ? descriptionGist(body) : ''), [folded, body])
+  const size = d && d.additions != null && d.deletions != null
+    ? `+${d.additions} −${d.deletions}${d.changedFiles != null ? ` in ${d.changedFiles} ${d.changedFiles === 1 ? 'file' : 'files'}` : ''}` : null
   return (
-    <Shell task={s.task?.name ?? ''} kind="review" session="discuss" w={null} ended={cardEnded(s)}>
-      <AuthorWords s={s} />
+    <Shell task={s.task?.name ?? ''} kind="review" session="discuss" w={null} ended={cardEnded(s)} testid="author-says">
+      <section className="mb-5" data-folded={summary ? String(folded) : undefined}>
+        <div className="mb-2 text-[12px] font-medium text-muted">The author says</div>
+        {!d ? (
+          <p className="m-0 text-[13px] text-muted" data-testid="pr-loading">{s.pr?.url ? 'Getting the pull request from GitHub…' : 'No pull request yet.'}</p>
+        ) : !body ? (
+          <p className="m-0 text-[13px] text-muted" data-testid="author-words-none">The author left the PR description empty.</p>
+        ) : folded ? (
+          <button type="button" onClick={() => setOpen(true)} data-testid="author-words" data-part="PR description" title="Read all of it"
+            className="w-full cursor-pointer rounded-[10px] border border-border px-4 py-2 text-left text-[13px] outline-none transition-colors duration-150 hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60">
+            <span className="line-clamp-2" data-testid="author-words-gist">{gist}</span>
+          </button>
+        ) : (
+          <div className="rounded-[10px] border border-border px-4 py-1" data-part="PR description" data-testid="author-words">
+            <Md text={body} where="PR description" />
+          </div>
+        )}
+        {(summary && body) || (!summary && size) ? (
+          <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">
+            {summary && body && (
+              <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} data-testid="author-words-toggle"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-sm outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+                {open ? 'Show less' : 'Read all'}
+              </button>
+            )}
+            {/* The size and the diff before Flow has read it; after, both are in the head row and ⋯. */}
+            {!summary && size && (onChanges ? (
+              <button type="button" onClick={onChanges} data-testid="pr-size-line" title="View changes"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-sm underline-offset-2 outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
+                {size}<span aria-hidden className="text-faint">·</span>View changes<ChevronRight className="size-3" aria-hidden />
+              </button>
+            ) : <span data-testid="pr-size-line">{size}</span>)}
+          </div>
+        ) : null}
+        {/* The PR's checks, until Flow's reading puts them on Behaviour's header beside the project's own. */}
+        {!summary && <CiChecks d={d} className="mt-3" />}
+      </section>
     </Shell>
-  )
-}
-
-/** The PR as its author described it. */
-function AuthorWords({ s }: { s: TaskStatus }) {
-  const body = toPrDetails(s.pr)?.body?.trim() ?? ''
-  return (
-    <div className="mt-6">
-      <div className="mb-2 text-[12px] font-medium text-muted">In the author's words</div>
-      {body ? (
-        <div className="rounded-[10px] border border-border px-4 py-1" data-part="PR description" data-testid="author-words">
-          <Md text={body} where="PR description" />
-        </div>
-      ) : <EmptyState className="mt-6" title="No description" line="The author left the PR description empty." />}
-    </div>
   )
 }

@@ -46,6 +46,8 @@ import { RowText } from '../../ui/row-text'
 import { Shot } from '../../ui/shot'
 import { sendTurn } from '../Chat'
 import { RanAgainst } from '../RepoChips'
+import { CiChecks } from '../PrDetails'
+import { toPrDetails } from '../../../../shared/github'
 import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
 import { useInlineAsk } from '../InlineAsk'
 import { peekFocus, takeFocus, usePublished, useWaitingForShot, waitForShot, watchFocus } from './store'
@@ -66,7 +68,7 @@ import type { YourStep } from '../../../../shared/step'
 import { GatherLine, ScenariosCtx, Seen, ShowItSlot, useScenarioChecks, useShowIt, WhyLine, type ShowIt } from './ShowIt'
 import { CodeProof } from './CodeProof'
 import { CodeSheet } from '../behaviour/Side'
-import type { CodeRef } from '../../../../shared/behaviour'
+import { hasWalkthrough, type CodeRef } from '../../../../shared/behaviour'
 import { FullRetest, Queued, RetestLink, type Retest } from './Retest'
 import { YourStepPanel } from '../YourStep'
 import type { EvidenceProposal } from '../../../../shared/draft'
@@ -372,7 +374,7 @@ export function ProofProvider({ task, setup, children }: { task: string; setup: 
 /**
  * The Behaviour tab's header line (design.md section 18): Test everything again, Add what you saw, then, each only when
  * there is something to say: that the code changed since the last full test, what is out of date, the project's own
- * checks (read on their own, `e:checks`), the test run going on (a click opens "All N tests Flow ran") and Show it
+ * checks (read on their own, `e:checks`) and the PR's checks on GitHub (PrDetails.tsx CiChecks), the test run going on (a click opens "All N tests Flow ran") and Show it
  * working for what is only read in the code.
  */
 export function ProofHeader({ actions, className }: { actions?: ReactNode; className?: string }) {
@@ -404,6 +406,10 @@ export function ProofHeader({ actions, className }: { actions?: ReactNode; class
       {/* Out of date, said once for the tab: only what rests on code that changed (staleLine), never a chip per row. */}
       {p.staleProof && record.evidence.length > 0 && <p className="m-0 px-1 text-[12px] text-muted" data-testid="evidence-stale">{p.staleProof}.</p>}
       {p.checks.length > 0 && <CodeChecks task={task} checks={p.checks} kind={p.kind} read={checksReadItem(p.checks)} onZoom={p.zoom} />}
+      {/* The PR's checks on GitHub beside them (the Pull request tab's until 2026-12-18): a failing one lists them, each
+          with its log. A review without Flow's summary has them under the author's words (behaviour/Behaviour.tsx
+          AuthorSays). */}
+      {(p.kind === 'build' || hasWalkthrough(setup.change.s) === true) && <CiChecks d={toPrDetails(setup.change.s.pr)} />}
       {/* A run nobody clicked a row for (a whole pass, Flow's own): one line here, never a spinner on every row. It
           opens "All N tests Flow ran", where each test says how far it got. */}
       {p.line && (

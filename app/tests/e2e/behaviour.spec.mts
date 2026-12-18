@@ -537,11 +537,14 @@ for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await openCard('review', 'Add filters to search')
     await page.getByTestId('tab-read').click()
-    // While the review runs, one waiting state (components/RunGate.tsx), then the PR in its author's words.
+    // While the review runs, the PR in its author's words, then one waiting state (components/RunGate.tsx).
     await expect(page.getByTestId('run-gate')).toContainText('Flow is reviewing the change')
     await expect(page.getByTestId('run-gate')).toContainText('This fills in when the review is done. Nothing needed from you.')
-    await expect(page.getByText("In the author's words")).toBeVisible()
-    await shoot(`behaviour-review-reading-${theme}`)
+    await expect(page.getByText('The author says')).toBeVisible()
+    // Above the wait, so the tab is never only a wait (design.md section 32).
+    expect((await page.getByTestId('author-says').boundingBox())!.y).toBeLessThan((await page.getByTestId('run-gate').boundingBox())!.y)
+    expect(await overflow(page)).toEqual([])
+    await page.screenshot({ path: join(shots, `behaviour-review-reading-${theme}.png`), animations: 'disabled' })
 
     await openCard('review', 'Rewrite the onboarding emails')
     await page.getByTestId('tab-read').click()

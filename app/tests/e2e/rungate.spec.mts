@@ -73,14 +73,15 @@ test('while the review runs, its record tabs say what Flow is doing, and the Cha
   // The Next panel's line, and the same step and time left on the tab.
   const line = page.getByTestId('next').getByTestId('progress-line')
   await expect(line).toContainText('3 of 3: write it up (4 of 12 parts)')
-  // It opens on the pull request (design.md section 32); Behaviour waits for the review.
-  await expect(tab('pr')).toHaveAttribute('aria-current', 'page')
-  await tab('read').click()
+  // It opens on Behaviour (design.md section 32, 2026-12-18), which waits for the review under the author's words.
+  await expect(tab('read')).toHaveAttribute('aria-current', 'page')
+  await expect(tab('pr')).toHaveCount(0)
   await expect(gate()).toContainText('Flow is reviewing the change')
   await expect(gate().getByTestId('run-gate-progress')).toHaveText(/^3 of 3: write it up \(4 of 12 parts\) · (about \d+ min|less than a minute) left$/)
   await expect(gate()).toContainText('This fills in when the review is done. Nothing needed from you.')
-  // Behaviour: the PR in its author's words meanwhile; no walkthrough or reading banner half made.
+  // Behaviour: the PR in its author's words meanwhile, above the wait; no walkthrough or reading banner half made.
   await expect(page.getByTestId('author-words')).toBeVisible()
+  expect((await page.getByTestId('author-says').boundingBox())!.y).toBeLessThan((await gate().boundingBox())!.y)
   await expect(page.getByTestId('what-it-does')).toHaveCount(0)
   await expect(page.getByTestId('reading')).toHaveCount(0)
   await shot('1-behaviour-waiting')

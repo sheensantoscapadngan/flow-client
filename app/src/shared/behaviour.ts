@@ -2448,3 +2448,11 @@ export function behaviourModel(w: Walkthrough, want?: number | null): BehaviourM
     }
   }
 }
+
+/** Whether the task has a walkthrough: D1's status says; a review lists its pages; else only reading tells (null). */
+export function hasWalkthrough(s: TaskStatus): boolean | null {
+  const d1 = (s as { walkthrough?: unknown }).walkthrough
+  if (d1 !== undefined) return Boolean(d1)
+  if (s.pages) return s.pages.some((p) => p.name === 'walkthrough')
+  return null
+}

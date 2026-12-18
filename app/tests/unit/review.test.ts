@@ -176,10 +176,12 @@ describe('review board and card', () => {
     for (const n of ['5-comments', '6-waiting', '7-author-pushed', '8-followup']) expect([n, defaultReviewTab(reviewView(snap(n)))]).toEqual([n, 'comments'])
     expect(defaultReviewTab(reviewView(snap('3-triage')))).toBe('decisions')
   })
-  it('sends a tab that moved to where it is now: Conversation is part of Comments, triage is Findings', () => {
+  it('sends a tab that moved to where it is now: Conversation is part of Comments, triage is Findings, Evidence and Pull request are Behaviour', () => {
     expect(reviewTabNow('followup')).toBe('comments')
     expect(reviewTabNow('triage')).toBe('decisions')
-    for (const t of ['pr', 'read', 'decisions', 'comments', 'conversation'] as const) expect(reviewTabNow(t)).toBe(t)
+    expect(reviewTabNow('evidence')).toBe('read')
+    expect(reviewTabNow('pr')).toBe('read')
+    for (const t of ['read', 'decisions', 'comments', 'conversation'] as const) expect(reviewTabNow(t)).toBe(t)
   })
   it('offers to review again when the reviews went stale before anything was posted', () => {
     const s = snap('2-ready-to-read')

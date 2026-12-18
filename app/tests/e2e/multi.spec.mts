@@ -104,19 +104,24 @@ test('the board: a card across repositories has its repositories in one row, tho
   await shot('board')
 })
 
-test("the card's head row names every repository, and the PR tab reads as one change", async () => {
+test("the card's head row names every repository, and its PR details read as one change", async () => {
   await openCard('Export members as CSV')
   const head = page.getByTestId('head-row')
   await expect(head.getByTestId('repo-chip')).toHaveCount(3)
   // No branch slug after the chips: each chip has its branch in its tooltip.
   await expect(head.getByTestId('branch')).toHaveCount(0)
   await expect(head.locator('[data-testid=repo-chip][data-repo=cli]')).toHaveAttribute('title', /branch members-csv/)
-  // A chip with a PR opens that PR on GitHub (issue #12); the PR tab is its tab.
+  // A chip with a PR opens that PR on GitHub (issue #12); PR details beside the chips opens every PR's description and
+  // checks (there is no Pull request tab, 2026-12-18), as Read the PR descriptions in ⋯ does.
   await head.locator('[data-testid=repo-chip][data-repo=dashboard]').click()
   await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened.at(-1)))
     .toBe('https://github.com/acme/dashboard/pull/12')
-  await page.getByTestId('tab-pr').click()
-  const strip = page.getByTestId('repo-pr-strip')
+  await expect(page.getByTestId('tab-pr')).toHaveCount(0)
+  await page.getByTestId('more').click()
+  await expect(page.getByTestId('read-pr')).toHaveText('Read the PR descriptions')
+  await page.keyboard.press('Escape')
+  await head.getByTestId('repo-prs-open').click()
+  const strip = page.getByTestId('pr-sheet').getByTestId('repo-pr-strip')
   await expect(strip.getByTestId('repo-pr-row')).toHaveCount(3)
   // Each row is the PR as it reads: its title, state and checks, not a branch name.
   await expect(strip.locator('[data-repo=dashboard]').getByTestId('repo-pr-title')).toHaveText('Dashboard: export members as CSV')
@@ -130,11 +135,14 @@ test("the card's head row names every repository, and the PR tab reads as one ch
   await expect(pick.getByRole('tab')).toHaveText(['dashboard', 'cli'])
   await expect(page.getByTestId('repo-pr-details')).toHaveAttribute('data-repo', 'dashboard')
   await expect(page.getByTestId('repo-pr-details')).toContainText('polls it until the file is ready')
+  await expect(page.getByTestId('repo-pr-details').getByTestId('pr-description')).toBeVisible()
   expect(await overflowing('[data-testid="repo-pr-strip"], [data-testid="head-row"]')).toEqual([])
   await shot('card-pr')
   await pick.getByRole('tab', { name: 'cli' }).click()
   await expect(page.getByTestId('repo-pr-details')).toHaveAttribute('data-repo', 'cli')
   await expect(page.getByTestId('repo-pr-details')).toContainText('waits for the export and saves the file')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('pr-sheet')).toHaveCount(0)
 })
 
 test('the browser pane has a tab per running app; the CLI runs against the app and has none', async () => {

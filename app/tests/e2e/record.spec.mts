@@ -493,7 +493,7 @@ for (const theme of ['light', 'dark'] as const) {
   test(`${theme}: a review card's Findings: one row per problem, the tidy-ups folded at the end`, async () => {
     await setTheme(theme)
     await openCard('review', 'Fix average')
-    await expect(page.locator('.tabs .tab')).toHaveText([/^Pull request/, /^Chat/, /^Behaviour/, /^Findings/, /^How it’s built/])
+    await expect(page.locator('.tabs .tab')).toHaveText([/^Chat/, /^Behaviour/, /^Findings/, /^How it’s built/])
     // No count line here either: the Next panel says what is left and the tab counts it.
     await expect(page.getByTestId('record-summary')).toHaveCount(0)
     await expect(page.getByTestId('next-says')).toHaveText(/^Your review so far: 1 comment · \d+ to go\.$/)

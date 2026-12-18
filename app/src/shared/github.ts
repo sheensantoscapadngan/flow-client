@@ -140,9 +140,36 @@ export function toPrDetails(v: unknown): PrDetails | null {
   }
 }
 
-/** Whether flow has given more than the PR's link and title (so there is a PR tab to show). */
+/** Whether flow has given more than the PR's link and title (so there is a description to read, in a change's ⋯). */
 export function hasDetails(d: PrDetails | null): boolean {
   return Boolean(d && (d.checks || d.reviews.length || d.body || d.additions != null || d.comments))
+}
+
+/**
+ * A PR description's words without its Markdown, for "The author says" folded to two lines once Flow's own summary is
+ * there: headings (a template's "Summary", "Testing") go whole; list, quote and emphasis marks, images, HTML comments
+ * and code blocks go; a link keeps its text and a code span its words; a list item ends with a full stop. What is left
+ * is one run of text.
+ */
+export function descriptionGist(body: string): string {
+  return body
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/```[\s\S]*?(```|$)/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .split('\n')
+    .filter((l) => !/^\s{0,3}#{1,6}(\s|$)/.test(l))
+    // A list item is a sentence of its own: it ends with a full stop unless it has its own.
+    .map((l) => /^\s{0,3}([-*+]|\d+[.)])\s+/.test(l) ? l.trimEnd().replace(/([^.!?:;])$/, '$1.') : l)
+    .map((l) => l.replace(/^\s{0,3}(>\s?|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+)/, '').trim())
+    .filter((l) => l && !/^([-*_]\s*){3,}$/.test(l))
+    .join(' ')
+    .replace(/(\*\*|__|~~)(.+?)\1/g, '$2')
+    .replace(/(^|[\s(])[*_]([^*_\s][^*_]*?)[*_](?=[\s).,;:!?]|$)/g, '$1$2')
+    .replace(/<[^>]+>/g, '')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
 export function ciWords(c: PrDetails['checks']): string | null {

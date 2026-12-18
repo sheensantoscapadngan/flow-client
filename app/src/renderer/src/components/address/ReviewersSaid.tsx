@@ -27,6 +27,7 @@ import { refreshInbox, useMinePr } from './mine'
 import { addressConversation, reviewerRound } from '../../../../shared/rounds'
 import { toPrDetails } from '../../../../shared/github'
 import { ThreadStateBadge, Turns } from '../Conversation'
+import { PrComments } from '../PrDetails'
 import { A_TERMINAL } from '../../os'
 
 /** Threads decided in a row before the batch's summary: make its fixes, post its replies. */
@@ -500,5 +501,11 @@ function PostSheet({ view, task, onCancel, onPosted, onError }: {
   )
 }
 
-// The card's Decisions tab shows it first; importing this module registers it.
-registerBehaviourSlots({ toDecide: (p) => (p.kind === 'build' ? <ReviewersSaid task={p.task} s={p.s} /> : null) })
+// The card's Decisions tab shows it first, with the latest comments others left on the PR's conversation under it
+// (they were the Pull request tab's until 2026-12-18); importing this module registers it.
+registerBehaviourSlots({ toDecide: (p) => (p.kind === 'build' ? (
+  <>
+    <ReviewersSaid task={p.task} s={p.s} />
+    <PrComments d={toPrDetails(p.s.pr)} title="Latest comments on your pull request" />
+  </>
+) : null) })

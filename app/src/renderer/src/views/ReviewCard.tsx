@@ -10,7 +10,7 @@ import { flow, useLastKnown, usePoll, usePrRefresh } from '../api'
 import { Banner } from '../ui/feedback'
 import { Changes } from '../components/panels'
 import { PrChip } from '../components/PrChip'
-import { PrHeaderLine, PrPanel } from '../components/PrDetails'
+import { PrComments, PrHeaderLine } from '../components/PrDetails'
 import { Avatar } from '../components/TicketCard'
 import { toPrDetails } from '../../../shared/github'
 import { CommentsPanel, OverviewPanel } from '../components/review'
@@ -27,10 +27,11 @@ import { FixHost, FixWithFlowButton } from '../components/Repair'
 import { useAction, type Toast } from '../starting'
 import { BrowserPane, BrowserSplit, ScreenNote, useAppState, usePaneLayout } from '../components/BrowserPane'
 import { TryItButton } from '../components/TryIt'
-import { RepoChips, RepoPrStrip } from '../components/RepoChips'
+import { RepoChips } from '../components/RepoChips'
+import { PrDetailsButton, PrSheet } from '../components/PrSheet'
 import { AddRelatedPr } from '../components/RelatedPr'
 import { spansRepos, toCardRepos } from '../../../shared/multi'
-import { reviewConversations, reviewSince, stateCounts } from '../../../shared/rounds'
+import { reviewSince } from '../../../shared/rounds'
 import { decisionRequest, type RecDecision } from '../../../shared/record'
 import { couldnt, offlineLine } from '../../../shared/errors'
 import { displayText, displayTitle, noTicks } from '../../../shared/display'
@@ -44,7 +45,7 @@ import { ChevronRight } from 'lucide-react'
 import { InlineAsk } from '../components/InlineAsk'
 import { RunGate } from '../components/RunGate'
 import { runGate } from '../../../shared/rungate'
-import { ReviewAuthorWords } from '../components/behaviour/Behaviour'
+import { AuthorSays } from '../components/behaviour/Behaviour'
 import { Chat, type Pending } from '../components/Chat'
 import { ChatStrip, useCardChats } from '../components/CardChats'
 import { cardChatEmpty, chatSession, MAIN_CHAT } from '../../../shared/chats'
@@ -60,14 +61,13 @@ import { goToNextUnread, useReadRounds } from '../components/record/ReadMark'
 import { FailedReviews } from '../components/FailedReviews'
 import { failedReviews } from '../../../shared/failed'
 
-// The pull request itself first, always: on a PR review it is always there and always the first thing
-// (2026-12-14); then the one Chat, as on a change; Behaviour (design.md
-// section 17), each of the author's behaviours with its proof (there is no Evidence tab, 2026-12-18); Findings
-// (section 32), what Flow and you found, each your comment or dropped; How it's built;
-// then Comments, everything between you and the PR's author (section 31). There is no Activity tab (2026-12-18): what
-// needs the person is the Next panel's.
+// The one Chat, as on a change; Behaviour (design.md section 17), under "The author says", each of the author's
+// behaviours with its proof (there is no Evidence tab, 2026-12-18); Findings (section 32), what Flow and you found, each
+// your comment or dropped; How it's built; then Comments, everything between you and the PR's author (section 31).
+// There is no Activity tab (2026-12-18): what needs the person is the Next panel's. There is no Pull request tab either
+// (2026-12-18): its description is "The author says" at the top of Behaviour, its checks are on Behaviour's header, its
+// line (author, reviewers, labels, size) is the head row's, and others' latest comments are on Comments.
 const TABS: { id: ReviewTab; label: string }[] = [
-  { id: 'pr', label: 'Pull request' },
   { id: 'conversation', label: 'Chat' },
   { id: 'read', label: 'Behaviour' },
   { id: 'decisions', label: 'Findings' },
@@ -82,11 +82,12 @@ const TABS: { id: ReviewTab; label: string }[] = [
 const onFindings = (d: RecDecision) => d.source === 'triage' || /^(Risk|Raise): /.test(d.title)
 
 /** Tabs that moved, as a stored tab or a link may still name them: `triage` is the Findings tab now, Conversation
- * (`followup`) is part of Comments, and Evidence is each behaviour's row on Behaviour (2026-12-18). As TAB_NOW on a
- * change (views/Card.tsx). */
+ * (`followup`) is part of Comments, and Evidence and Pull request are Behaviour (2026-12-18). As TAB_NOW on a change
+ * (views/Card.tsx). */
 const tabOf = reviewTabNow
 
-/** The tab a review was last on, per card: the Pull request the first time (2026-12-14). */
+/** The tab a review was last on, per card: Behaviour the first time (2026-12-18; it was the Pull request tab from
+ * 2026-12-14). */
 const tabKey = (name: string) => `flow.reviewTab.${name}`
 function storedTab(name: string): ReviewTab | null {
   try {
@@ -100,14 +101,14 @@ function storeTab(name: string, t: ReviewTab) {
   try {
     localStorage.setItem(tabKey(name), t)
   } catch {
-    // Not kept: the card opens on the Pull request next time.
+    // Not kept: the card opens on Behaviour next time.
   }
 }
 
-/** The tabs with something in them; Comments once there is something to post or your review is up. The pull request
- * always. */
+/** The tabs with something in them; Comments once there is something to post or your review is up. Behaviour always:
+ * the author's words are there before Flow has read the PR. */
 function visibleTabs(v: ReviewView, record: { decisions: number; built: boolean; findings: number }): Set<ReviewTab> {
-  const tabs = new Set<ReviewTab>(['pr', 'read', 'conversation'])
+  const tabs = new Set<ReviewTab>(['read', 'conversation'])
   if (triageCounts(v).total || v.followup.findings?.length || v.stage === 'triage' || record.decisions || record.findings || ['ready_to_read', 'comments'].includes(v.stage)) tabs.add('decisions')
   if (record.built) tabs.add('built')
   // Comments holds what is still to post and, once your review is up, each thread with the author and where it stands.
@@ -133,6 +134,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   // View changes; `since`: opened on what changed since your last review.
   const [changes, setChanges] = useState<false | 'all' | 'since'>(false)
   const [relating, setRelating] = useState(false)
+  // Every PR's description and checks, on a review across repositories (PrSheet.tsx).
+  const [readPr, setReadPr] = useState(false)
   const v = s ? reviewView(s) : null
   const markDone = useMarkDone(s, refresh, toast)
   // Delete card… until the review has ended; its PR then shows in the inbox as waiting again.
@@ -187,8 +190,10 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   // Findings, one row per problem (shared/findings.ts): the tab, its count and the Next panel's tally.
   const findings = useFindings(name, s, v, record)
 
+  // Behaviour the first time (2026-12-18): the author's words and View changes are at its top before Flow has read
+  // the PR, its rows after.
   useEffect(() => {
-    if (v && !tab) setTab('pr')
+    if (v && !tab) setTab('read')
   }, [v, tab])
 
   // When the review moves on by itself (every finding decided, the comments drafted), follow it to the next useful tab.
@@ -354,9 +359,12 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
         <h1 className="m-0 text-[20px] leading-[1.3] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]" data-testid="change-title">{title}</h1>
         <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1" data-testid="head-row">
           {/* A review across repositories (design.md section 20) shows a chip per repository, each with its PR. */}
-          {multi ? <RepoChips repos={repos} />
-            : <PrChip pr={pr} />}
-          {details && <PrHeaderLine d={details} compact />}
+          {multi ? (
+            <>
+              <RepoChips repos={repos} />
+              <PrDetailsButton onOpen={() => setReadPr(true)} />
+            </>
+          ) : <PrChip pr={pr} />}
           {!multi && v.pr?.owner && v.pr.repo && <span className="flex-none text-[12px] text-muted">{v.pr.owner}/{v.pr.repo}</span>}
           {author && (
             <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] text-muted" data-testid="author">
@@ -364,6 +372,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
               <span className="truncate">{author.login}</span>
             </span>
           )}
+          {/* Who reviewed it, its labels, and its size, which opens View changes. */}
+          {details && <PrHeaderLine d={details} onChanges={ended ? undefined : () => setChanges('all')} />}
           <MachineLabel name={name} />
           {/* ⌘K's Add a finding, from any tab: the Findings tab, the cursor in its box. */}
           {!ended && (
@@ -455,8 +465,11 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           onWalk={(st) => (setTab('conversation'), setPending({ message: stepMessage(st), nonce: Date.now(), send: false }))}
           onRerun={retest ? (ids) => runTests(ids) : null} />
       )}
+      {/* The author's words first: before Flow has read the PR, in full with its size and View changes, above the run's
+          wait; after, two lines over Flow's own summary. */}
+      {current === 'read' && <AuthorSays s={s} onChanges={ended ? undefined : () => setChanges('all')} />}
       {current === 'read' && (
-        <RunGate s={s} kind="review" tab="behaviour" below={<ReviewAuthorWords s={s} />}>
+        <RunGate s={s} kind="review" tab="behaviour">
           <OverviewPanel s={s} v={v} proof={record ? {
             record, change: { s, kind: 'review' }, session: 'discuss', threads: s.threads, onRecorded: refresh, untested: untestedNoStack(s),
             onProve: null, retest,
@@ -469,9 +482,6 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           } : null} />
         </RunGate>
       )}
-      {current === 'pr' && (details ? (multi ? <RepoPrStrip repos={repos} own={details} />
-        : <PrPanel d={details} onChanges={ended ? undefined : () => setChanges('all')} below={<RoundsLine v={v} onOpen={() => setTab('comments')} />} />)
-        : <p className="m-0 text-[13px] text-muted" data-testid="pr-loading">{v.pr?.url ? 'Getting the pull request from GitHub…' : 'No pull request yet.'}</p>)}
       {current === 'decisions' && record && (
         <RunGate s={s} kind="review" tab="decisions">
         {/* One row per problem (design.md section 32): the findings' own decisions, and the walkthrough's risks and
@@ -489,9 +499,12 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
           onPost={(hold) => act('post', { hold }).then(() => {})} onDraft={() => void act('draft')}
           onViewChanges={() => setChanges('since')} newFindings={findings?.tally.left ?? 0} onFindings={goFindings} />
       )}
+      {/* What others said on the PR's conversation, under your threads with the author. */}
+      {current === 'comments' && <PrComments d={details} className="mt-6" />}
       </InlineAsk>
       )}
     </Page>
+    {readPr && <PrSheet d={details} repos={repos} multi={multi} sub={title} onClose={() => setReadPr(false)} />}
     {ending && summary && <FinishDialog t={summary} mode={ending} onClose={() => setEnding(null)} onFinished={refresh} toast={toast} />}
     {confirmStop && secondary && (
       <Confirm title="Stop the review?" action="Stop" testid="confirm-stop" onCancel={() => setConfirmStop(false)}
@@ -506,20 +519,6 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       </InlineAsk>
     )}
     </BrowserSplit>
-  )
-}
-
-/** Your review's threads so far, in a line under the description, to the Comments tab where the rounds are. */
-function RoundsLine({ v, onOpen }: { v: ReviewView; onOpen: () => void }) {
-  if (!v.followup.rounds.length && !v.posted.length) return null
-  const c = stateCounts(reviewConversations(v))
-  const parts = [c.fixed && `${c.fixed} fixed`, c.answered && `${c.answered} answered`, c.open && `${c.open} still open`, c.new && `${c.new} new`].filter(Boolean)
-  return (
-    <button type="button" onClick={onOpen} data-testid="pr-rounds"
-      className="mt-2 flex w-fit cursor-pointer items-center gap-1 rounded-sm text-left text-[12px] text-muted underline-offset-2 outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
-      Your review threads{v.followup.rounds.length ? ` after round ${v.followup.rounds.length}` : ''}{parts.length ? `: ${parts.join(', ')}` : ''}
-      <span aria-hidden className="text-faint">·</span>Comments<ChevronRight className="size-3" aria-hidden />
-    </button>
   )
 }
 

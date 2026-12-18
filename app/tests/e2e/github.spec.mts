@@ -1,6 +1,7 @@
 // The PR and the ticket everywhere (design.md section 15), on demo data: the tile's compact PR status, the card
-// header's line (CI, review decision, reviewers, size), the Pull request tab, a review card leading with the PR while
-// Flow's review runs, and the ticket on a card. Nothing opens for real: shell.openExternal is replaced.
+// header's line (reviewers, labels, a size that opens View changes), the PR's description in ⋯, its checks on
+// Behaviour and others' comments on Decisions (there is no Pull request tab, 2026-12-18), a review card opening on
+// Behaviour with the author's words above Flow's wait, and the ticket on a card. Nothing opens for real: shell.openExternal is replaced.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -43,6 +44,17 @@ async function shot(name: string) {
     await page.screenshot({ path: join(shots, `${t}-${name}.png`) })
   }
 }
+/** The views where the PR's parts live since its tab went (2026-12-18), kept in docs/ux in both themes. */
+async function docShot(name: string) {
+  for (const t of themes) {
+    await app.evaluate(({ nativeTheme }, x) => (nativeTheme.themeSource = x), t)
+    await page.emulateMedia({ colorScheme: t })
+    await page.waitForTimeout(250)
+    await page.screenshot({ path: join(root, 'docs', 'ux', `pr-parts-${name}-${t}.png`), animations: 'disabled' })
+  }
+  await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
+  await page.emulateMedia({ colorScheme: 'light' })
+}
 
 test('a tile shows the PR compactly: state, CI and the review decision, in words on hover', async () => {
   await page.getByTestId('nav-review').click()
@@ -57,16 +69,17 @@ test('a tile shows the PR compactly: state, CI and the review decision, in words
   await shot('1-board')
 })
 
-test('a build card with a PR: the head row and the PR tab', async () => {
+test('a build card with a PR: the head row, the description in ⋯, the checks on Behaviour, the comments on Decisions', async () => {
   await page.getByText('Show reports in the viewer’s timezone').click()
-  // The chip carries state and CI; the line after it the reviewers, with the decision in their tooltip
-  // and in the strip's words. No diff size in the header.
+  // The chip carries state and CI; the line after it the reviewers, with the decision in their tooltip and in the
+  // strip's words, the labels, and the size.
   const head = page.getByTestId('head-row')
   await expect(head.getByTestId('pr-chip')).toHaveAttribute('data-ci', 'passing')
   const line = head.getByTestId('pr-line')
   await expect(line.getByTestId('pr-ci')).toHaveCount(0)
-  await expect(line.getByTestId('pr-size')).toHaveCount(0)
   await expect(line.getByTestId('pr-decision')).toHaveCount(0)
+  await expect(line.getByTestId('pr-label')).toHaveText(['feature', 'web'])
+  await expect(line.getByTestId('pr-size')).toHaveText(/^\+212\s*−31\s*· 11 files$/)
   await expect(line.getByTestId('pr-reviewers')).toHaveAttribute('title', /· approved$/)
   // Each face says whose it is, in its tooltip and to a screen reader: initials alone say nothing (QA R9).
   const faces = line.getByTestId('reviewer-avatar')
@@ -78,48 +91,74 @@ test('a build card with a PR: the head row and the PR tab', async () => {
   await expect(line.getByTestId('pr-reviewers-line')).toHaveText('Priya approved, Sam commented')
   await line.getByTestId('pr-reviewers').click()
   await expect.poll(opened).toEqual(['https://github.com/acme/app/pull/42'])
-  // The chip opens the PR on GitHub, by click and by keyboard (issue #12); the PR tab is its tab.
+  // The chip opens the PR on GitHub, by click and by keyboard (issue #12).
   await head.getByTestId('pr-chip').click()
   await expect.poll(opened).toEqual(['https://github.com/acme/app/pull/42'])
   await head.getByTestId('pr-chip').press('Enter')
   await expect.poll(opened).toEqual(['https://github.com/acme/app/pull/42'])
-  const panel = page.getByTestId('pr-panel')
-  await page.getByTestId('tab-pr').click()
-  await expect(panel.getByTestId('pr-description')).toContainText('Lets people archive projects')
-  await expect(panel.getByTestId('pr-label')).toHaveText(['feature', 'web'])
-  // The size, at most, as one quiet line here.
-  await expect(panel.getByTestId('pr-size-line')).toHaveText('+212 −31 in 11 files')
-  // All passing: one line, the checks behind a click.
-  await expect(panel.getByTestId('pr-check')).toHaveCount(0)
-  await panel.getByTestId('pr-checks-more').click()
-  await expect(panel.getByTestId('pr-check')).toHaveCount(3)
-  await expect(panel.getByTestId('pr-comment')).toContainText('Can archived projects be restored from search?')
-  await shot('2-build-card-pr-tab')
+  // There is no Pull request tab (2026-12-18).
+  await expect(page.getByTestId('tab-pr')).toHaveCount(0)
+  // The size opens View changes, not GitHub.
+  await line.getByTestId('pr-size').click()
+  await expect(page.getByTestId('changes')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('changes')).toHaveCount(0)
+  expect(await opened()).toEqual([])
+  // The description Flow wrote, in ⋯, with its labels and checks.
+  await page.getByTestId('more').click()
+  await expect(page.getByTestId('read-pr')).toHaveText('Read the PR description')
+  await docShot('build-menu')
+  await page.getByTestId('read-pr').click()
+  const sheet = page.getByTestId('pr-sheet')
+  await expect(sheet.getByTestId('pr-description')).toContainText('Lets people archive projects')
+  await expect(sheet.getByTestId('pr-label')).toHaveText(['feature', 'web'])
+  await shot('2-build-card-pr-description')
+  await docShot('build-description')
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  // The checks, beside the project's own on Behaviour: all passing, one line, the checks behind a click.
+  await page.getByTestId('tab-behaviour').click()
+  const ci = page.getByTestId('ci-checks')
+  await expect(ci.getByTestId('ci-checks-line')).toHaveText(' · 3 checks passed')
+  await expect(ci.getByTestId('pr-check')).toHaveCount(0)
+  await ci.getByTestId('ci-checks-toggle').click()
+  await expect(ci.getByTestId('pr-check')).toHaveCount(3)
+  // What others said on the PR, on Decisions beside Reviewers said.
+  await page.getByTestId('tab-decisions').click()
+  await expect(page.getByTestId('pr-comments').getByTestId('pr-comment')).toContainText('Can archived projects be restored from search?')
+  await shot('2-build-card-pr-comments')
   await page.getByTestId('back').click()
 })
 
-test('a review card: the pull request first, while Flow reviews too, failing checks first', async () => {
+test('a review card: Behaviour first, the author\'s words above Flow\'s wait, failing checks listed', async () => {
   await page.getByTestId('nav-review').click()
   await page.getByText('Add filters to search').click()
-  // The Pull request tab first (design.md section 32); Behaviour waits for the review (components/RunGate.tsx).
-  await expect(page.getByTestId('tab-pr')).toHaveAttribute('aria-current', 'page')
-  await expect(page.getByTestId('pr-panel')).toBeVisible()
-  await page.getByTestId('tab-read').click()
+  // Behaviour first (design.md section 32, 2026-12-18): the author's words, the size and View changes above the wait
+  // for the review (components/RunGate.tsx).
+  await expect(page.getByTestId('tab-read')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('tab-pr')).toHaveCount(0)
+  const says = page.getByTestId('author-says')
+  await expect(says).toContainText('The author says')
+  await expect(says.getByTestId('author-words')).toBeVisible()
+  await expect(says.getByTestId('pr-size-line')).toContainText('View changes')
   await expect(page.getByTestId('run-gate')).toBeVisible()
+  expect((await says.boundingBox())!.y).toBeLessThan((await page.getByTestId('run-gate').boundingBox())!.y)
   await expect(page.getByTestId('head-row').getByTestId('pr-chip')).toHaveAttribute('data-ci', 'failing')
-  // The PR chip opens the PR on GitHub; the Pull request tab shows it as GitHub has it.
+  await expect(page.getByTestId('head-row').getByTestId('author')).toContainText('devon')
+  // The PR chip opens the PR on GitHub.
   await page.getByTestId('head-row').getByTestId('pr-chip').click()
   await expect.poll(opened).toHaveLength(1)
-  await page.getByTestId('tab-pr').click()
-  await expect(page.getByTestId('pr-panel')).toBeVisible()
-  await expect(page.getByTestId('pr-author')).toContainText('devon')
-  const checks = page.getByTestId('pr-check')
-  // Failing and running first; the passing ones behind a click.
+  // A failing check lists the checks, failing and running first, each with its log; the passing ones behind a click.
+  const ci = page.getByTestId('ci-checks')
+  await expect(ci).toHaveAttribute('data-state', 'failing')
+  const checks = ci.getByTestId('pr-check')
   await expect(checks).toHaveCount(2)
   await expect(checks.first()).toHaveAttribute('data-state', 'failing')
-  await page.getByTestId('pr-checks-more').click()
+  await expect(checks.first()).toContainText('Log')
+  await ci.getByTestId('pr-checks-more').click()
   await expect(checks).toHaveCount(4)
-  await shot('3-review-card-pr')
+  await shot('3-review-card-behaviour-top')
+  await docShot('review-behaviour-top')
   await page.getByTestId('back').click()
 })
 

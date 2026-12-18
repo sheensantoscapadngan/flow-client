@@ -180,6 +180,8 @@ export type Primary =
   | { kind: 'link'; label: string; url: string }
   | { kind: 'wait'; label: string }
 
+/** A change's tabs. `plan`, `findings`, `evidence` and `pr` are tabs that went (TAB_NOW in views/Card.tsx says where
+ * each is now), kept for a link that still names one. */
 export type TabId = 'behaviour' | 'conversation' | 'plan' | 'evidence' | 'built' | 'preview' | 'pr' | 'decisions' | 'findings' | 'code'
 
 /**

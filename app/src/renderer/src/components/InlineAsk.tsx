@@ -158,7 +158,7 @@ export function InlineAsk({ task, kind, session, place, passages, threads, class
   kind: 'build' | 'review'
   /** The card's own conversation: what a thread's end slot records a decision against. */
   session: 'plan' | 'discuss'
-  /** The tab, for a passage outside any Behaviour part ("Decisions", "Pull request"). */
+  /** The tab, for a passage outside any Behaviour part ("Decisions", "Comments"). */
   place: string
   /** The card's passage threads and their first messages (status `passages`), for the markers. */
   passages?: Record<string, string>

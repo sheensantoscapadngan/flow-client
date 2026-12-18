@@ -23,11 +23,12 @@ import { openStackSetup, SetupLeft, useStackSetupUnderway } from '../components/
 import { BrowserPane, BrowserSplit, useAppState, usePaneLayout } from '../components/BrowserPane'
 import { offerToComposer } from '../composer'
 import { PrChip } from '../components/PrChip'
-import { RepoChips, RepoPrStrip } from '../components/RepoChips'
+import { RepoChips } from '../components/RepoChips'
+import { PrDetailsButton, PrSheet } from '../components/PrSheet'
 import { spansRepos, toCardRepos } from '../../../shared/multi'
 import { TicketChip } from '../components/TicketChip'
 import { TicketCard } from '../components/TicketCard'
-import { PrHeaderLine, PrPanel } from '../components/PrDetails'
+import { PrHeaderLine } from '../components/PrDetails'
 import { Behaviour, docRuns } from '../components/behaviour/Behaviour'
 import { useChoicesLeft } from '../components/behaviour/ToDecide'
 import { HowBuilt, useHowBuilt } from '../components/behaviour/HowBuilt'
@@ -94,9 +95,10 @@ export interface CardNav {
   pending?: Pending
 }
 
-/** The plan and the findings live in Decisions now (design.md section 19), and each behaviour's proof on its row in
- * Behaviour (2026-12-18): old links to their tabs land there. */
-const TAB_NOW: Partial<Record<TabId, TabId>> = { plan: 'decisions', findings: 'decisions', evidence: 'behaviour' }
+/** The plan and the findings live in Decisions now (design.md section 19), each behaviour's proof on its row in
+ * Behaviour, and the pull request's parts where they are used (2026-12-18: its checks on Behaviour's header, its
+ * description in ⋯, its comments on Decisions): old links to their tabs land there. */
+const TAB_NOW: Partial<Record<TabId, TabId>> = { plan: 'decisions', findings: 'decisions', evidence: 'behaviour', pr: 'behaviour' }
 
 /** The view a link opens at one entity (a Next panel note's tab): where its tab is now. */
 const viewOf = (t: TabId | string | undefined): RecordView => {
@@ -108,14 +110,15 @@ const viewOf = (t: TabId | string | undefined): RecordView => {
 // also comes first (2026-12-14). A build card opens on the Chat while Flow works on it (what it is doing is the Next
 // panel's line, which opens to its steps), so the Chat leads; then Behaviour, each behaviour with its proof (there is
 // no Evidence tab, 2026-12-18), Decisions (design.md section 19) and How it's built. Only something waiting on the person opens another tab (phaseTab), the one the Next panel names.
+// There is no Pull request tab (2026-12-18): the PR's line is the head row's, its checks are on Behaviour's header,
+// its description is "Read the PR description" in ⋯ and its comments are on Decisions.
 // The plan document is "Read the plan" in ⋯. There is no Activity tab (2026-12-18): a card's history was more to read
 // than it was worth; what needs the person is the Next panel's.
 const TABS: { id: TabId; label: string }[] = [
   { id: 'conversation', label: 'Chat' },
   { id: 'behaviour', label: 'Behaviour' },
   { id: 'decisions', label: 'Decisions' },
-  { id: 'built', label: 'How it’s built' },
-  { id: 'pr', label: 'Pull request' }
+  { id: 'built', label: 'How it’s built' }
 ]
 
 /** A stop that holds the card up (a stop that does not block, like "flow cannot test this app yet", only shows). The
@@ -124,7 +127,7 @@ const TABS: { id: TabId; label: string }[] = [
 const blockingStop = (s: TaskStatus) => s.needs_you?.find((n) => n.blocks !== false && !(n.code === 'fixes_pending' && onlyChangesPending(s, n)))
 
 /** The tabs with something in them. The Chat always. */
-function visibleTabs(s: TaskStatus, hasPr: boolean, rec: { decisions: number; behaviours: number; built: boolean }): Set<TabId> {
+function visibleTabs(s: TaskStatus, rec: { decisions: number; behaviours: number; built: boolean }): Set<TabId> {
   const tabs = new Set<TabId>(['conversation'])
   // Behaviour (design.md section 17): the plan's intended behaviour, then the walkthrough once the change is read, and
   // what proves each behaviour.
@@ -134,7 +137,6 @@ function visibleTabs(s: TaskStatus, hasPr: boolean, rec: { decisions: number; be
   // How it's built: how it works as built, the choices made while building and the system diagrams; from the start of
   // the build, saying when it will be written until it is (`rec.built` counts that).
   if (rec.built) tabs.add('built')
-  if (hasPr) tabs.add('pr')
   return tabs
 }
 
@@ -154,7 +156,7 @@ function phaseTab(s: TaskStatus, visible: Set<TabId>): TabId {
     case 'planning':
       return s.plan?.open_decisions?.some((d) => !d.answer) ? pick('decisions', 'conversation') : 'conversation'
     case 'finished':
-      return pick('behaviour', 'pr')
+      return pick('behaviour')
     default:
       return 'conversation'
   }
@@ -213,6 +215,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const openView = useCallback<OpenView>((v, id) => openRef.current(v, id), [])
   const record = useCardRecord(name, s, openView)
   const [readPlan, setReadPlan] = useState(false)
+  // The pull request one click away (PrSheet.tsx): "Read the PR description" in ⋯, or the head row's PR details on a
+  // card across repositories.
+  const [readPr, setReadPr] = useState(false)
   // Change what it does, open over the chat's box (design.md section 25), with words to start from when given.
   const [changeWhat, setChangeWhat] = useState<{ text: string; done?: ChangeRecorded } | null>(null)
   const [renameError, setRenameError] = useState<string | null>(null)
@@ -324,12 +329,13 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
 
   const act = (action: (Primary & { kind: 'action' })['action']) => run(action, () => flow().action(name, action))
   const pr = toPrDetails(s.pr)
-  const hasPr = hasDetails(pr)
-  // A card across repositories (design.md section 20): a chip per repository, and a row each on the PR tab.
+  // A card across repositories (design.md section 20): a chip per repository, and a row each in its PR details.
   const repos = toCardRepos(s.repos)
   const multi = spansRepos(repos)
+  // What there is to read of the pull request: its description, or, across repositories, any repository's PR.
+  const prToRead = multi ? repos.some((r) => r.pr) : hasDetails(pr)
   const ticket = toTicket(s.ticket)
-  const visible = visibleTabs(s, hasPr || (multi && repos.some((r) => r.pr)), { decisions: record?.decisions.length ?? 0, behaviours: record?.behaviours.length ?? 0, built: howBuilt })
+  const visible = visibleTabs(s, { decisions: record?.decisions.length ?? 0, behaviours: record?.behaviours.length ?? 0, built: howBuilt })
   const key = phaseKey(s)
   const chosen = picked && picked.phase !== null && holds(picked.phase, key) ? picked.tab : phaseTab(s, visible)
   const tab = visible.has(chosen) || chosen === 'preview' ? chosen : phaseTab(s, visible)
@@ -580,6 +586,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           // line saying what isn't done.
           ...(prNow && !ended ? [{ label: PR_NOW_LABEL, hint: prNow, onSelect: () => act('pr-now'), testid: 'menu-pr-now' }] : []),
           ...(ended ? [] : [{ label: 'View changes', onSelect: () => setChanges(true), testid: 'view-changes' }]),
+          // The PR as GitHub has it, which Flow wrote from the card (there is no Pull request tab, 2026-12-18).
+          ...(prToRead ? [{ label: multi ? 'Read the PR descriptions' : 'Read the PR description', onSelect: () => setReadPr(true), testid: 'read-pr' }] : []),
           ...(markDone.item ? [markDone.item] : []),
           ...(deleting.item ? [deleting.item] : [])
         ]} />
@@ -604,14 +612,19 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         )}
         <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1" data-testid="head-row">
           {multi ? (
-            // One change: the repositories, each chip with its PR and, in its tooltip, its branch.
-            <RepoChips repos={repos} />
+            // One change: the repositories, each chip with its PR and, in its tooltip, its branch; each PR's description
+            // and checks one click away.
+            <>
+              <RepoChips repos={repos} />
+              {prToRead && <PrDetailsButton onOpen={() => setReadPr(true)} />}
+            </>
           ) : (
             <>
               <RepoBranch repo={(pr && /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(pr.url)?.[1]) || repoName(s.task?.worktree ?? s.worktree)} branch={s.task?.branch ?? s.branch} />
               <PrChip pr={prRef(s.pr)} />
-              {/* Who reviewed it, each face named (QA R9); the decision is in their tooltip. */}
-              {pr && <PrHeaderLine d={pr} compact />}
+              {/* Who reviewed it, each face named (QA R9), the decision in their tooltip; its labels; its size, which
+                  opens View changes. */}
+              {pr && <PrHeaderLine d={pr} onChanges={ended ? undefined : () => setChanges(true)} />}
             </>
           )}
           {line && (
@@ -768,8 +781,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       {/* Earlier thinking where new thinking happens: what earlier changes decided about this, while it plans. Below
           what needs the person: it is reference, not the question. */}
       {tab === 'decisions' && s.phase === 'planning' && <FromRecord repos={recordRepos(s)} query={recordQuery(s)} task={name} className="mt-6" />}
-      {tab === 'pr' && multi && <RepoPrStrip repos={repos} own={pr} />}
-      {tab === 'pr' && pr && !multi && <PrPanel d={pr} />}
       {tab === 'built' && <HowBuilt task={name} kind="build" s={s} session={sess} record={record} />}
       </InlineAsk>
       )}
@@ -802,6 +813,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         onPush={() => void baseAct('push')} onUndo={() => void baseAct('undo')}
         onFindings={() => (setBaseOpen(false), pick('decisions'))} />
     )}
+    {readPr && <PrSheet d={pr} repos={repos} multi={multi} sub={title} onClose={() => setReadPr(false)} />}
     {changes && <Changes task={name} own={repos.find((r) => r.primary)?.name} onClose={() => setChanges(false)} round={reviewerSince(pr?.reviews ?? [], s.pr?.head_sha)} />}
     {readPlan && (
       <Sheet title="The plan" sub={title} onClose={() => setReadPlan(false)} testid="plan-sheet" wide>

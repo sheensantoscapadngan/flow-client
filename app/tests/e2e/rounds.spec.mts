@@ -65,11 +65,11 @@ test('round 2 starts from what GitHub has: priya’s commits and replies, and on
   await expect(page.getByTestId('head-row')).toBeVisible()
   await expect(says()).toHaveText('priya pushed 2 new commits since your review: 1 of your 3 comments looks addressed.')
   await expect(page.getByTestId('primary')).toHaveText('Review what changed')
-  // It opens on the pull request (design.md section 32), whose line leads to Comments: each of your comments, and what
-  // priya said on it since. There is no Conversation tab (2026-12-18).
-  await expect(page.getByTestId('pr-rounds')).toContainText('Comments')
+  // Comments has each of your comments, and what priya said on it since, under the rounds line. There is no
+  // Conversation tab, and no Pull request tab whose line led there (2026-12-18).
   await expect(page.getByTestId('tab-followup')).toHaveCount(0)
-  await page.getByTestId('pr-rounds').click()
+  await expect(page.getByTestId('tab-pr')).toHaveCount(0)
+  await page.getByTestId('tab-comments').click()
   await expect(page.getByTestId('tab-comments')).toHaveAttribute('aria-current', 'page')
   await expect(page.getByTestId('round-line')).toContainText('Round 1 · you: 3 comments · priya: 2 new, 1 open')
   await expect(threads()).toHaveCount(3)

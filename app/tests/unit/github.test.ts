@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { finishedDetail, reviewersLine, toPrDetails } from '../../src/shared/github'
+import { descriptionGist, finishedDetail, reviewersLine, toPrDetails } from '../../src/shared/github'
 
 describe('a finished card in words', () => {
   const pr = (extra: object) => toPrDetails({ url: 'https://github.com/acme/app/pull/42', number: 42, state: 'open', ...extra })
@@ -26,5 +26,30 @@ describe('who reviewed, in words beside their faces (QA fresh P5)', () => {
     expect(reviewersLine([r('devon', 'pending', 'Devon Park')])).toBe('Devon is reviewing')
     expect(reviewersLine([r('a', 'requested'), r('b', null)])).toBe('A and B are reviewing')
     expect(reviewersLine([r('a', 'changes_requested'), r('b', 'changes_requested'), r('c', 'changes_requested')])).toBe('A, B and 1 more asked for changes')
+  })
+})
+
+describe('"The author says" in two lines: the description without its Markdown', () => {
+  it('keeps the words, drops headings, marks, comments, images and code blocks, and keeps a link\'s text and a code span\'s words', () => {
+    const body = [
+      '## Summary',
+      '<!-- say what it does -->',
+      'Adds **scheduled** rotation for [Postgres](https://example.com/pg) credentials.',
+      '',
+      '- Admins set an _interval_ per secret.',
+      '- [x] The old password works until the new one is confirmed',
+      '> Closes ABC-123.',
+      '```sh',
+      'npm test',
+      '```',
+      '![screen](https://example.com/a.png)',
+      '---',
+      '## Testing',
+      'Ran `npm test`.'
+    ].join('\n')
+    expect(descriptionGist(body)).toBe('Adds scheduled rotation for Postgres credentials. Admins set an interval per secret. The old password works until the new one is confirmed. Closes ABC-123. Ran npm test.')
+  })
+  it('is empty for a template left unfilled', () => {
+    expect(descriptionGist('## Summary\n\n<!-- what and why -->\n\n## Testing\n')).toBe('')
   })
 })

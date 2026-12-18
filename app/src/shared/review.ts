@@ -277,12 +277,13 @@ export type ReviewPrimary =
   | { kind: 'link'; label: string; url: string }
   | { kind: 'wait'; label: string }
 
-/** `triage` is the Decisions tab (design.md section 19: deciding on findings is deciding), and `followup` (the
- * Conversation tab until 2026-12-18) is part of Comments; both kept as aliases for a stored tab or an old link. */
+/** `triage` is the Decisions tab (design.md section 19: deciding on findings is deciding), `followup` (the
+ * Conversation tab until 2026-12-18) is part of Comments, and `evidence` and `pr` (the Evidence and Pull request tabs
+ * until 2026-12-18) are Behaviour's (`read`); all kept as aliases for a stored tab or an old link. */
 export type ReviewTab = 'pr' | 'triage' | 'read' | 'comments' | 'followup' | 'decisions' | 'evidence' | 'built' | 'code' | 'conversation'
 
 /** Where a tab that moved is now, for a stored tab, a Next panel note or any other link that still names it. */
-const REVIEW_TAB_NOW: Partial<Record<ReviewTab, ReviewTab>> = { triage: 'decisions', followup: 'comments', evidence: 'read' }
+const REVIEW_TAB_NOW: Partial<Record<ReviewTab, ReviewTab>> = { triage: 'decisions', followup: 'comments', evidence: 'read', pr: 'read' }
 export const reviewTabNow = (t: ReviewTab): ReviewTab => REVIEW_TAB_NOW[t] ?? t
 
 /**

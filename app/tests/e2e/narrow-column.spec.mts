@@ -307,7 +307,7 @@ test('a review beside the pane: Behaviour rows put the title first, the whole wi
   expect(await overflow()).toEqual([])
 
   // The card's other tabs, at the same width: nothing runs off the column.
-  for (const tab of ['pr', 'conversation', 'decisions', 'built']) {
+  for (const tab of ['conversation', 'decisions', 'built', 'comments']) {
     const t = page.getByTestId(`tab-${tab}`)
     if (!(await t.count())) continue
     await t.click()
@@ -355,7 +355,7 @@ test('a build beside the pane: the same on its Behaviour, rows and their proof, 
   for (let i = 0; i < await rows.count(); i++) if (await rows.nth(i).isVisible() && await narrowProof(rows.nth(i))) proven++
   expect(proven).toBeGreaterThan(0)
   expect(await overflow()).toEqual([])
-  for (const tab of ['conversation', 'decisions', 'built', 'pr']) {
+  for (const tab of ['conversation', 'decisions', 'built']) {
     const t = page.getByTestId(`tab-${tab}`)
     if (!(await t.count())) continue
     await t.click()

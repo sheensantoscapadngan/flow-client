@@ -23,7 +23,8 @@ true.
   as decisions with their options. Code behind a click.
 - **Behaviour, not diffs (section 17).** The user is a behaviour engineer. Agents do the line-by-line work,
   both writing and reviewing. Every screen helps a person judge how the system behaves, how its parts touch,
-  and which decisions were made. File lists, line counts and diffs never lead; they sit behind "View changes".
+  and which decisions were made. File lists, line counts and diffs never lead; they sit behind "View changes" (the
+  PR's size is one quiet part of a card's head row that opens it, since 2026-12-18).
 
 ## 1. Structured state and events (engine)
 
@@ -1126,12 +1127,28 @@ ticket wherever a card appears, without the user opening GitHub or Linear to fin
 **The PR, on every card that has one (build and review):**
 - Tile: number, state (draft / open / merged / closed), CI as one dot (passing / failing / running), review
   decision (approved / changes requested / waiting), and a conflict mark when it cannot merge.
-- Card header: the same, plus reviewers with their state and avatars; each part links to the right GitHub
-  page (checks, conversation). (Line and file counts: PR tab only, see section 17.)
-- A **PR tab** on the card: the description rendered as Markdown, labels, the checks list (name, state,
-  duration, link to its log), and the latest review comments by others.
+- Card header: the same, plus reviewers with their state and avatars, each part linking to the right GitHub
+  page; the PR's labels; and its size ("+212 −31 · 11 files"), which opens View changes (on a card that has ended,
+  the files on GitHub). A review's header names its author too.
+- **No PR tab** (2026-12-18). It repeated the header for most of what it showed; each of its parts now lives where it
+  is used:
+
+  | It showed | Now |
+  |---|---|
+  | The description, on a review | The top of Behaviour, "The author says": in full with the size and View changes before Flow has read the PR (above the run's wait), two lines once Flow's own summary is under it, opened in place. |
+  | The description, on a change | "Read the PR description" in `⋯` (Flow wrote it from the card), a sheet with its author, labels and checks. |
+  | The checks, one per CI job | "Checks on GitHub" beside the project's own checks on Behaviour's header line. A failing check opens the list, failing and running first, each with its log; the passing ones are a click further. On a review before Flow's summary, under the author's words. |
+  | The latest comments by others | A change's Decisions, under Reviewers said ("Latest comments on your pull request"); a review's Comments, under the threads. |
+  | Author, labels | The header line. |
+  | The size line opening View changes | The header's size part; View changes stays in `⋯` on both cards. |
+  | The rounds line, on a review | Comments (section 31). |
+  | A row per repository's PR (`RepoPrStrip`) | "PR details" beside the repository chips in the header (and "Read the PR descriptions" in a change's `⋯`): a sheet with a row per repository's PR and the chosen one's description and checks (section 20). |
+
+  A stored tab or a link that still names it (`pr`) opens Behaviour (`TAB_NOW` in views/Card.tsx, `REVIEW_TAB_NOW` in
+  shared/review.ts).
 - Review cards: the PR's title, author with avatar, description, labels, size and checks are the card's
-  overview before Flow's own review has even finished.
+  overview before Flow's own review has even finished: the head row, and the author's words with the size, View
+  changes and the checks at the top of Behaviour.
 - Refreshes: on open, every minute while visible, and on the card's own events (push, finish); cached as
   today (`.pr.json`).
 
@@ -1151,8 +1168,10 @@ comments count), normalised to `{…, checks: {state, total, passing, failing, r
 assignee avatar, priority, labels and the full description. The main engine track then puts the details
 into status (`pr` grows these fields, `ticket` grows its own) and the PR lookup cache.
 
-**App (A13):** the tile, header, PR tab and Ticket section above, sharing one `PrStatus` and one
-`TicketCard` component; avatars cached; every link goes through the GitHub/tracker allow-list.
+**App (A13):** the tile, header and Ticket section above, sharing one `PrStatus` and one `TicketCard` component, and
+the PR's parts where they are used (components/PrDetails.tsx: `PrHeaderLine`, `PrDescription`, `CiChecks`,
+`PrComments`; components/PrSheet.tsx); avatars cached; every link goes through the GitHub/tracker allow-list. Tests:
+`app/tests/e2e/github.spec.mts` (docs/ux/pr-parts-*.png: the ⋯ menu, the description sheet, a review's Behaviour top), `app/tests/unit/github.test.ts`.
 
 ## 16. The app, inside the app
 
@@ -1441,7 +1460,7 @@ end of the same tab: there is no Evidence tab), and Decisions takes the risks to
 - The code chapters (`chapters`, grouped by journey with files) are reference material. They sit folded at the
   end of How it's built as "Details by area" (behaviour/DetailsByArea.tsx; a link to a chapter opens it there), and
   only there do file names appear.
-- The diff is "View changes" in the `⋯` menu, and nowhere else.
+- The diff is "View changes" in the `⋯` menu, and the PR's size in the head row opens it too (2026-12-18).
 
 **Build cards.**
 - Before the build: Behaviour shows the plan's intended behaviours (acceptance criteria and test scenarios)
@@ -1453,7 +1472,8 @@ end of the same tab: there is no Evidence tab), and Decisions takes the risks to
 **Review cards.**
 - Overview *is* Behaviour. The PR's GitHub state (state, CI, review decision, conflicts, reviewers) is a
   compact strip in the header.
-- The PR's description sits in the PR tab, with labels, checks and comments.
+- The PR's description is the top of Behaviour, "The author says" (section 32); its labels are in the header, its
+  checks on Behaviour's header line, others' comments on Comments (there is no PR tab, section 15).
 - Until Flow's reading is ready, Behaviour shows the PR description, labelled as the author's words, with
   "Flow is reading the change" and its progress.
 
@@ -1465,8 +1485,9 @@ excerpt sit behind "Show code"; a finding merged from repeats lists the other pl
 **Decisions** stay first-class: in Behaviour beside the flow they shape, and in the plan. A decision states
 options and consequences, never implementation detail.
 
-**Numbers that measure code** (`+additions −deletions`, files changed) are left off tiles and the card header.
-At most they appear as one quiet line in the PR tab.
+**Numbers that measure code** (`+additions −deletions`, files changed) are left off tiles. On a card they are one
+quiet part of the head row, which opens View changes (2026-12-18, when the PR tab that held them went), and, before
+Flow has read a review, a line under the author's words.
 
 **The walkthrough is the centrepiece.** A person should be able to reason about a change because of the way the
 app presents the PR. Flow review's walkthrough holds most of the detail
@@ -1699,7 +1720,11 @@ Whatever needs deciding belongs in Decisions (2026-12-13).
      changed), which opens to each check with what it printed and Ask, and keeps its own read mark (`e:checks`);
      while a pass nobody clicked a row for runs, its one progress line, which opens "All N tests Flow ran". The code
      checks are the test rows no behaviour claims that the pass ran as the repository's own checks (`via: suite` or
-     `command`) and CI's checks (shared/evidence.ts); they show nowhere else.
+     `command`) and CI's checks (shared/evidence.ts); they show nowhere else. Beside them, "Checks on GitHub" with the
+     PR's own checks as GitHub has them (components/PrDetails.tsx `CiChecks`, the Pull request tab's until
+     2026-12-18): one line ("3 checks passed"), opened at first when one fails, listing the failing and running ones
+     with their logs and the passing ones a click further. It has no read mark: GitHub moves it on its own, and the
+     chip in the head row already says "checks failing".
   2. **The rows, the ones that need the person first**: one that fails, needs the person, is not proven or out of
      date, or changed since it was read. Past seven of those, the first six show, then "+N more". The proven rows
      fold behind one line, "5 more, proven" ("All 6 proven" when nothing needs the person). A row that comes to need
@@ -2067,8 +2092,8 @@ screen. Where it conflicts with an earlier section, it wins.
   decision chip: decisions, open or conflicting ones too, live on Decisions, which the Next panel and the tab's
   count lead to (QA fresh P4).
 - **Tabs, overriding earlier sections:**
-  - Build cards: **Chat, Behaviour, Decisions**, How it's built, Pull request (no Evidence tab since 2026-12-18: its
-    proof is on Behaviour, section 18). The tab a card opens on by
+  - Build cards: **Chat, Behaviour, Decisions**, How it's built (no Evidence tab since 2026-12-18: its proof is on
+    Behaviour, section 18; no Pull request tab since 2026-12-18 either: its parts are where they are used, section 15). The tab a card opens on by
     default is the first in the row. A build card opens on the Chat while Flow works on it and whenever nothing waits
     on the person, so the Chat leads; a stop opens Decisions or Behaviour, planning and talking it over the chat, a
     built change Behaviour, as the Next panel says. A tab the person picks holds while the card stays where it is (no
@@ -2100,7 +2125,7 @@ screen. Where it conflicts with an earlier section, it wins.
     document stays one click away ("Read the plan" in `⋯`). Its content already lives in Behaviour (intended) and Decisions (open).
   - Review cards: **Chat**, then **Behaviour, Decisions** (triage is deciding on findings, so it lives here, alongside discuss
     decisions), **Comments** (everything between you and the PR's author: what goes to GitHub, then the
-    threads; Conversation was merged into it on 2026-12-18, section 31) and Pull request; the one Chat is the review's
+    threads; Conversation was merged into it on 2026-12-18, section 31); no Pull request tab (section 15); the one Chat is the review's
     discussion. A tab that means the same thing has the same name on both (QA fresh P13). How many judgment calls are
     left is the Next panel's to say; Apply's bar says only what Apply does.
 - **No Evidence view** (2026-12-18): what proves each behaviour, how fresh it is, and the gaps ("Not proven: invite
@@ -2492,7 +2517,7 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
 
 **How it's built, its own tab.** Behaviour's "How it's built · 5 choices" fold was unclear there. Implementation
 details are a section of their own, after Decisions, so Behaviour stays light.
-- Tabs: Chat, Behaviour, Decisions, **How it's built**, (Pull request,) on build and review
+- Tabs: Chat, Behaviour, Decisions, **How it's built** on build and review
   cards, shown on a review card only when it has something in it (What it touches counts, even its one "nothing
   changes" line), and on a build card from the approved plan on, saying when it will be written until it is. It
   opens with one line: "How the code does it: what it touches underneath, the choices made while building and why, and
@@ -3088,7 +3113,10 @@ the cross-repo review, and comments going to each repository's PR. The app makes
   - Each repository has its own base branch, and they all share the card's branch name and ticket.
   - Flow creates one worktree per repository and links them.
   - The summary line names every worktree.
-- **Card:** the header shows a chip per repository, and each repository has its own PR strip.
+- **Card:** the header shows a chip per repository, each opening its PR on GitHub, and beside them **PR details**:
+  a sheet with a row per repository's PR (its title, state and checks) and the chosen one's description and checks,
+  picked by repository (`RepoPrStrip`, components/PrSheet.tsx; the Pull request tab's until 2026-12-18). A change's
+  `⋯` has it as "Read the PR descriptions".
   - Behaviour (with its proof) and Decisions span every repository. The walkthrough already does, and the
     cross-repo review checks where they meet.
   - The record is written to each repository's Record.
@@ -3168,7 +3196,9 @@ there until the reviewer writes in it again.
 
 **One thread at a time.** Each comment needs a choice, so they are first on the card's Decisions tab, as "Comments
 on your pull request" (QA 2026-12-13; the `toDecide` slot, `components/address/ReviewersSaid.tsx`). It appears on a
-card with no walkthrough too. A line says who commented and that Claude has a proposal for each, or that Claude is
+card with no walkthrough too. Under it, "Latest comments on your pull request": what others last said on the PR's
+conversation, not on a line of code, each with Open and "All N on GitHub" (the Pull request tab's until 2026-12-18,
+section 15). They ask nothing, so they have no proposal and no count. A line says who commented and that Claude has a proposal for each, or that Claude is
 still reading them, and the threads follow, one at a time, the first taking the keys:
 - the reviewer's words, unchanged, and "and 1 more saying the same" when other threads ask the same thing (the
   brief's `same_as`; those threads are decided together);
@@ -3615,11 +3645,17 @@ Build**, or why it wasn't made), until Claude's first turn opens the change itse
 | Behaviour | Behaviour | What it does and whether to believe it: each row with its proof, the tests and the rest of the proof in folds at the end (section 18). |
 | Decisions | Findings | What was chosen and why, and what is left to choose. |
 | How it's built | How it's built | The code, for when you need it. |
-| Pull request | Pull request | The PR as GitHub has it. |
-| | Comments | Everything between you and the PR's author: what goes to GitHub, then the threads, round by round (section 31). |
+| | Comments | Everything between you and the PR's author: what goes to GitHub, then the threads, round by round (section 31), and the latest comments others left on the PR. |
+
+There is no Pull request tab since 2026-12-18: it repeated the header. The PR's line (reviewers, labels, a size that
+opens View changes) is the head row's, its checks are on Behaviour's header line, its description is "The author says"
+on a review's Behaviour and "Read the PR description" in a change's `⋯`, and others' comments are on a change's
+Decisions and a review's Comments (section 15 has the table). A stored tab, a link or a note that still names it
+(`pr`) opens Behaviour.
 
 A review's Conversation tab is part of Comments since 2026-12-18; a stored tab or a link that still names it
-(`followup`) opens Comments (`reviewTabNow`, shared/review.ts). There is no Evidence tab since 2026-12-18 either: its
+(`followup`) opens Comments (`reviewTabNow`, shared/review.ts); one that names the Pull request tab (`pr`) opens
+Behaviour. There is no Evidence tab since 2026-12-18 either: its
 proof is on Behaviour, and a stored tab, a Next panel note, a chat link or a palette entry that still names it opens
 Behaviour (`TAB_NOW` in views/Card.tsx, `REVIEW_TAB_NOW` in shared/review.ts; a review's Behaviour is its `read` tab),
 at the row it named; a test (`test:T3`) opens All N tests Flow ran at that test. A tab carries a count only when something there needs
@@ -4114,8 +4150,9 @@ holds; `components/RunGate.tsx` wraps each tab's content and nothing inside it c
   cached_findings lists every candidate as a judgment call.
 - Waiting is one calm block: "Flow is reviewing the change", the Next panel's step and time left ("3 of 3: write the
   walkthrough (4 of 12 parts) · about 3 min left", its bar staying the panel's alone), and "This fills in when the
-  review is done. Nothing needed from you." Behaviour adds the PR in its author's words below. Chat, the
-  PR, Comments and Do the step never wait: while the run still holds Behaviour, the steps show above its waiting
+  review is done. Nothing needed from you." On Behaviour the PR in its author's words is above it, with its size, View
+  changes and checks ("The author says", section 32), so landing there is never only a wait. Chat, Comments and Do the
+  step never wait: while the run still holds Behaviour, the steps show above its waiting
   state (it needs the person); once Behaviour shows, each is in the row it proves.
 - A later round (a follow-up round, or reviewing again after comments went up) keeps the last round's content with
   one slim line above it: "Reviewing the new commits. This updates when it's done."
@@ -4144,7 +4181,10 @@ Comments and Conversation were one exchange split only by whether it had been po
   it. Nothing goes up without that Post; the Next panel's **Post review** and **Post your replies** open the same
   question.
 - **Below, the threads with the author, round by round**, under the rounds line, each with its state. This part is
-  empty before the first review is posted.
+  empty before the first review is posted. The rounds line is here alone since the Pull request tab went
+  (2026-12-18), which had a line leading to it.
+- **Last, what others said on the PR's conversation**: "Latest comments on the pull request", each with Open and "All
+  N on GitHub" (the Pull request tab's until 2026-12-18, section 15). Nothing there goes through you.
 
 The replies stay on their threads, never lifted out of them: a reply is judged against what the author said and did.
 Views: docs/ux/rounds-threads-*.png and rounds-confirm-*.png (a round), docs/ux/later-post-*.png (a later comment).
@@ -4374,13 +4414,23 @@ comment (POST …/comment-drafts `{own: true, text, file?, line?, screenshot?, p
 with source `own`); Flow drafts its comment with the others, it posts with the review and shows in rounds as your
 comment. It counts as decided, never as left to go.
 
-**The pull request first.** The Pull request tab is permanent and first, and a review opens on it the first time (later
-visits remember the last tab; Flow's reviews finishing leaves the page where it is): the description, the author, a
-size line that opens View changes, and a line to the Comments tab once there are rounds. The #7 chip selects it;
-GitHub is "On GitHub".
+**Behaviour first, under the author's words (2026-12-18).** A review opens on Behaviour the first time (later visits
+remember the last tab; Flow's reviews finishing leaves the page where it is). This reverses the 2026-12-14 choice to
+open on the Pull request tab, which went with that tab (section 15): Behaviour now always has something to read, so
+landing there is never an empty wait.
+- **"The author says"** is the top of Behaviour: the PR's description, the claims its rows are checked against.
+- **Before Flow has read the PR** it is there in full, with the PR's size and View changes and its checks on GitHub,
+  above the run's waiting state ("Flow is reviewing the change").
+- **Once Flow's own summary is there** (the walkthrough's headline, under it) it folds to two lines of its words
+  without the Markdown (`descriptionGist`, shared/github.ts), opened in place with Read all; the size is the head row's
+  and the checks are on the header line of what it does.
+- The author, reviewers, labels and size are the head row's; the size opens View changes, as `⋯` does. The #7 chip
+  opens the PR on GitHub (issue #12). The rounds line is on Comments.
+
+A stored tab of `pr` opens Behaviour (`REVIEW_TAB_NOW`).
 
 Code: `shared/findings.ts`, `components/record/Findings.tsx`, `views/ReviewCard.tsx`, `shared/stages.ts`
-(`reviewStageView`), `components/PrDetails.tsx`; engine `bin/flow` (`attach_scenarios`, `review_findings`, `own_item`,
+(`reviewStageView`), `components/PrDetails.tsx`, `components/behaviour/Behaviour.tsx` (`AuthorSays`); engine `bin/flow` (`attach_scenarios`, `review_findings`, `own_item`,
 `TRIAGE_UNDO`, `explain_failures`, `match_earlier`, `remember_settled`, `note_only`, `carried_from`),
 lib/flowexplain.py, skills/explain-failure, skills/same-finding, lib/flowapi.py. Tests: `tests/unit_test.py`
 (attach_scenarios), `tests/explain_test.py` (failing tests explained, later findings matched, a drop's note carried),
