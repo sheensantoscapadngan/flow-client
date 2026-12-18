@@ -25,6 +25,7 @@ import { jumpTo, peekFocus, peekJump, takeFocus, useJumpReturn, usePublished, wa
 import { InlineEvidence, inlineProof } from '../record/InlineEvidence'
 import { behaviourReadItems, checksReadItem, rowEvidence, untiedReadItems } from '../../../../shared/evidence'
 import { VideoTile } from '../Media'
+import { Replay } from '../Replay'
 import { fileUrl } from '../../api'
 import { Trailing } from './slots'
 import { WhyNot } from './WhyNot'
@@ -445,6 +446,7 @@ function BehaviourDetail({ c, b, fold, record, m }: { c: Criterion; b: Behaviour
               <div key={j.id} className="flex flex-col gap-1 text-[12px] text-muted" {...rowAttrs(behaviourRef('journey', 'feels', j.name, j.id))}>
                 <VideoTile src={fileUrl(ctx.task, j.video!)} label={name} onOpen={() => ctx.zoom(fileUrl(ctx.task, j.video!), name, [{ src: fileUrl(ctx.task, j.video!), caption: name, video: true }])} />
                 <span className="max-w-[160px] truncate" title={name}>{displayText(name)}</span>
+                <Replay task={ctx.task} scenario={j.id} className="self-start" />
               </div>
             )
           })}

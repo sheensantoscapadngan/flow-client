@@ -54,6 +54,7 @@ import { peekFocus, takeFocus, usePublished, useWaitingForShot, waitForShot, wat
 import { AddCase, DraftCard, RunDetail, Tests, type TestsProps } from './Tests'
 import { ProposalIcon } from './RecordDecision'
 import { MediaViewer, OpenableImage, VideoTile, type Media, type Zoomed } from '../Media'
+import { Replay } from '../Replay'
 import { Captured } from '../behaviour/Captured'
 import { BehaviourTitle } from '../behaviour/RowTitle'
 import { labelLine } from '../../../../shared/rowlabel'
@@ -916,6 +917,8 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
             {media && (
               <div className="mt-2 flex flex-wrap gap-2">
                 {video && <VideoTile src={fileUrl(task, video.path)} onOpen={() => open(fileUrl(task, video.path))} />}
+                {/* A test of this card: play it again in Flow's browser (design.md section 41). */}
+                {e.kind === 'scenario' && (!e.card || e.card.task === task) && <Replay task={task} scenario={e.scenario} />}
                 {images.slice(0, 4).map((m) => (
                   <Shot key={m.path} src={fileUrl(task, m.path)} onOpen={() => open(fileUrl(task, m.path))} />
                 ))}

@@ -844,6 +844,22 @@ app.whenReady().then(() => {
     if (!source.retestCancel) throw new Error('This version of Flow cannot cancel a waiting test yet; update it.')
     return source.retestCancel(name, scenarioIds(scenarios))
   }))
+  // Replay a test in Flow's browser (design.md section 41): the card's recordings and their replays (null: this Flow
+  // has no such route), one started or refused in plain words, and one stopped or taken over.
+  const testId = (x: unknown) => (typeof x === 'string' && /^[THX]\d+$/.test(x) ? x : null)
+  ipcMain.handle('replay', async (_e, name: string) => result(async () => ((await ds()).replay?.(name) ?? null)))
+  ipcMain.handle('replay-start', async (_e, name: string, scenario: unknown) => result(async () => {
+    const source = await ds()
+    const id = testId(scenario)
+    if (!id) throw new Error('No such test.')
+    if (!source.replayStart) return { started: false, reason: 'old', message: 'This copy of Flow is too old to replay a test. Update Flow, then try again.' }
+    return source.replayStart(name, id)
+  }))
+  ipcMain.handle('replay-stop', async (_e, name: string, takeOver: unknown, scenario: unknown) => result(async () => {
+    const source = await ds()
+    if (!source.replayStop) return { result: 'not running' }
+    return source.replayStop(name, takeOver === true, testId(scenario) ?? undefined)
+  }))
   // The change's chat (design.md section 25): what the person adds for the pull request, kept until Flow posts it.
   ipcMain.handle('pr-add', async (_e, name: string, where: unknown, body: unknown) => result(async () => {
     const source = await ds()

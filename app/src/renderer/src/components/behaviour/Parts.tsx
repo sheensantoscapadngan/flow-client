@@ -40,6 +40,7 @@ import { openInPane } from '../BrowserPane'
 import { RanAgainst } from '../RepoChips'
 import { Shot } from '../../ui/shot'
 import { VideoTile } from '../Media'
+import { Replay } from '../Replay'
 import { Exchanges } from '../Exchange'
 import { ShowRow, ShowRows, useMore } from './More'
 
@@ -247,6 +248,8 @@ export function TestMedia({ t, max, height = 'h-[96px]', className }: { t: Proof
   return (
     <div className={cn('flex flex-wrap items-start gap-2', className)} data-testid="behaviour-media">
       {t.video && <VideoTile src={fileUrl(c.task, t.video)} label={name} onOpen={() => c.zoom(fileUrl(c.task, t.video!), name, items)} />}
+      {/* Play it again in Flow's browser (design.md section 41). */}
+      <Replay task={c.task} scenario={t.id} />
       {shown.map((x) => (
         <Shot key={x.src} src={x.src} alt={x.was ? `${name}, before the change` : name} className={cn('block w-auto', height)} before={x.was}
           onOpen={() => c.zoom(x.src, x.caption, items)}>
@@ -496,7 +499,12 @@ export function Journeys({ f, tests }: { f: Feel; tests: ProofScenario[] }) {
           const b = behaviourRef('journey', 'feels', j.name, j.id)
           return (
             <Panel key={j.id} className="overflow-hidden" attrs={rowAttrs(b)}>
-              {j.video && <div className="px-4 pt-3"><VideoTile size="large" src={fileUrl(c.task, j.video)} label={j.name} onOpen={() => c.zoom(fileUrl(c.task, j.video!), j.name, [{ src: fileUrl(c.task, j.video!), caption: j.name, video: true }])} /></div>}
+              {j.video && (
+                <div className="flex flex-wrap items-center gap-3 px-4 pt-3">
+                  <VideoTile size="large" src={fileUrl(c.task, j.video)} label={j.name} onOpen={() => c.zoom(fileUrl(c.task, j.video!), j.name, [{ src: fileUrl(c.task, j.video!), caption: j.name, video: true }])} />
+                  <Replay task={c.task} scenario={j.id} />
+                </div>
+              )}
               <div className="px-4 py-3">
                 <div className="flex items-center gap-2 text-[13px] font-medium">
                   <span className="min-w-0 flex-1">{displayText(j.name)}</span>

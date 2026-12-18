@@ -158,12 +158,13 @@ export const isFileUrl = (url: string): boolean => url.startsWith(`${FILES_SCHEM
 // ------------------------------------------------------------------------------------------------ tabs
 
 /** What a tab shows, for its icon: the app, a page's kind, a chat's file, the web, or Flow's browser live. */
-export type TabIcon = StackPageKind | 'file' | 'web' | 'live'
+export type TabIcon = StackPageKind | 'file' | 'web' | 'live' | 'replay'
 
 /** One key per thing a tab can show, so asking for it again switches to it. */
 export function targetKey(t: PaneTarget): string {
   if (t.kind === 'live') return 'live'
   if (t.kind === 'terminal') return 'terminal'
+  if (t.kind === 'replay') return 'replay'
   if (t.kind === 'page') return `page:${t.id}`
   if (t.kind === 'file') return `file:${t.chat}\n${t.path.replace(/^\/+/, '')}`
   return `web:${fullAddress(t.url) || t.url}`

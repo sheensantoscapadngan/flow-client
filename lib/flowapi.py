@@ -4216,12 +4216,16 @@ class Api:
     def replay_stop(self, name, body):
         """POST /api/tasks/<task>/replay/stop {take_over?}: ends the card's replay at once where it is, the page left
         as it is (`flow replay --stop`). With take_over, Pause and take over: the browser is the person's from there,
-        and Flow's own test runs wait until they close the replay (this again, which then ends their turn). Answers
+        and Flow's own test runs wait until they close the replay (this again, which then ends their turn); with
+        `scenario` too, a replay of that test that already ended is taken over where it left its page. Answers
         {result: taken_over | stopped | closed | not running}."""
         d = self.task_dir(name)
         take = isinstance(body, dict) and body.get("take_over") is True
-        r = self.flow(["replay", name, "--stop", "--json"] + (["--take-over"] if take else []), d, task=name,
-                      timeout=60)
+        sid = body.get("scenario") if isinstance(body, dict) else None
+        if sid is not None and not (isinstance(sid, str) and SCENARIO_ID.match(sid)):
+            raise ApiError(400, "scenario is one test's id, such as \"T2\"")
+        r = self.flow(["replay", name] + ([sid] if sid else []) + ["--stop", "--json"]
+                      + (["--take-over"] if take else []), d, task=name, timeout=60)
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):

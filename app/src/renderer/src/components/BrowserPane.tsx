@@ -39,6 +39,8 @@ import { setPaneAddress, useChatDriving } from '../chat-browser'
 import { openTerminal, TerminalPlace, TerminalView, useCloseTerminal, useTerminals } from './Terminal'
 import { termTitle } from '../../../shared/terminal'
 import { SquareTerminal } from 'lucide-react'
+import { ReplayTab } from './Replay'
+import { loadReplays } from '../replay'
 
 // ------------------------------------------------------------------------------------------------ layout and ⌘B
 
@@ -621,6 +623,20 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     if (blank) ops.settleNew(blank.id, null)
   }
 
+  /** A test played again in Flow's browser, in its own tab beside the card's app (design.md section 41): one at a time,
+   * as the browser plays one at a time, so a new replay takes the tab over. "Show the replay" of the one in it shows it. */
+  const showReplay = (r: Extract<PaneRequest, { kind: 'replay' }>) => {
+    const ask = { scenario: r.scenario, name: r.name, since: r.since, at: Date.now(), taken: false }
+    const open = tabs.find((t) => t.kind === 'replay')
+    if (open) {
+      if (!(r.since === null && open.replay?.scenario === r.scenario)) patch(open.id, { replay: ask })
+      return setActive(open.id)
+    }
+    const t = makeTab('replay', { replay: ask })
+    setTabs((ts) => (ts.some((x) => x.kind === 'replay') ? ts : placeLive(ts, t)))
+    setActive(t.id)
+  }
+
   /** Flow's browser as a tab of its own, beside the card's app, shown: what a card's chat drives (chat-browser.ts). */
   const showLive = () => {
     const open = tabs.find((t) => t.kind === 'live')
@@ -661,11 +677,14 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     const t = ops.tabs.find((x) => x.term === id)
     if (t) close(t.id)
   })
-  /** A tab's ×: a terminal asks first when a program is running in it. */
+  /** A tab's ×: a terminal asks first when a program is running in it. Closing a replay's tab ends it: a replay still
+   * playing stops where it is, and one the person took over is done with, so Flow's own test runs can use the browser
+   * again (design.md section 41). */
   const closeTab = (id: number) => {
     const t = tabs.find((x) => x.id === id)
-    if (t?.kind === 'terminal' && t.term) void closeTerm(t.term)
-    else close(id)
+    if (t?.kind === 'terminal' && t.term) return void closeTerm(t.term)
+    if (t?.kind === 'replay') void flow().replay.stop(task, false).then(() => loadReplays(task)).catch(() => {})
+    close(id)
   }
 
   // ---------------------------------------------------------------------------------------------- open requests
@@ -676,6 +695,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   useEffect(() => {
     for (const w of wanted) {
       if (w.req.kind === 'live') (showLive(), opened(w.n))
+      else if (w.req.kind === 'replay') (showReplay(w.req), opened(w.n))
       else if (w.req.kind === 'terminal') (void newTerminal(), opened(w.n))
       else if (w.req.kind === 'file') (ops.openFile(w.req.chat, w.req.path), opened(w.n))
       else if (w.req.kind === 'url') {
@@ -779,6 +799,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
         ...(i?.state === 'failed' ? { state: { tone: 'failed' as Tone, word: 'Didn’t start', pulse: false } }
           : i?.state === 'starting' ? { state: { tone: 'running' as Tone, word: 'Starting', pulse: true } } : {}) }
     }
+    if (t.kind === 'replay') return { id: t.id, name: 'Replay', icon: 'replay', closable: true }
     if (t.kind === 'live')
       return { id: t.id, name: LIVE_TAB, icon: 'live', closable: true,
         ...(chatDriving ? { state: { tone: 'running' as Tone, word: 'Flow is using it', pulse: true } } : {}) }
@@ -790,6 +811,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   // Flow's browser shows live: in the app's own tab while Flow tests the change, or in its own tab (a chat drives it).
   const testLive = driving && onApp
   const onLive = tab?.kind === 'live'
+  const onReplay = tab?.kind === 'replay' && tab.replay != null
   const live = testLive || onLive
   // Whoever drives it now: Flow while it tests or a chat uses it, the person once they take over.
   const who = liveDriver(testLive || chatDriving, taken)
@@ -880,7 +902,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
         <TabStrip tabs={strip} active={active} onPick={pick} onClose={closeTab} onNew={plus}
           onBrokenIcon={(id) => patch(id, { favicon: null })} />
       )}
-      {!(tryPane && onApp) && (
+      {!(tryPane && onApp) && !onReplay && (
       <div className="flex h-9 flex-none items-center gap-1 border-b border-border px-2" data-testid="browser-toolbar">
         {onTerm ? (
           <TerminalPlace info={termOf(tab)} />
@@ -1010,6 +1032,19 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
               <Button variant="outline" size="sm" onClick={() => (tab.src ? view()?.reload() : patch(tab.id, { failed: null }))}>Try again</Button>
             </Empty>
           </Centered>
+        )}
+        {/* A replay's tab: its own toolbar, its steps beside the page (Replay.tsx). */}
+        {onReplay && tab?.replay && (
+          <div className="absolute inset-0 flex flex-col" data-testid="replay-pane">
+            <ReplayTab task={task} ask={tab.replay} taken={tab.replay.taken}
+              onTaken={() => patch(tab.id, { replay: { ...tab.replay!, taken: true } })}
+              tools={layout && onLayout && !asSheet && (
+                <IconButton label={layout === 'full' ? 'Back beside the page' : 'Fill the window'} testid="pane-expand"
+                  onClick={() => onLayout(layout === 'full' ? 'split' : 'full')}>
+                  {layout === 'full' ? <Minimize2 /> : <Maximize2 />}
+                </IconButton>
+              )} />
+          </div>
         )}
         {flash && <div className="pointer-events-none absolute inset-0 bg-white/20" data-testid="capture-flash" />}
         {overlay}
@@ -1199,7 +1234,7 @@ const modifiers = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shi
 const BUTTONS = ['left', 'middle', 'right'] as const
 
 /** Claude's browser, streamed; input reaches it only after Take over. */
-export function LiveView({ task, taken, onTaken, onPath, base, driving = true }: {
+export function LiveView({ task, taken, onTaken, onPath, base, driving = true, page, kept = false }: {
   task: string
   taken: boolean
   onTaken: (on: boolean) => void
@@ -1207,6 +1242,11 @@ export function LiveView({ task, taken, onTaken, onPath, base, driving = true }:
   base: string | null
   /** Flow is the one driving it now: a ring round the page says so. */
   driving?: boolean
+  /** One tab of the browser only (a replay's, design.md section 41), never following Flow to another. */
+  page?: string
+  /** Taken over for good (a replay the person took over): taken over again whenever the page connects, and no way
+   * back (no Shift+Esc). */
+  kept?: boolean
 }) {
   const [status, setStatus] = useState<LiveStatus>({ state: 'connecting', takenOver: false })
   const [frame, setFrame] = useState<LiveFrame | null>(null)
@@ -1220,13 +1260,17 @@ export function LiveView({ task, taken, onTaken, onPath, base, driving = true }:
     const offFrame = live.onFrame(setFrame)
     const offStatus = live.onStatus(setStatus)
     setFrame(null)
-    void live.start(task).then(setStatus)
+    void live.start(task, page).then(setStatus)
     return () => {
       offFrame()
       offStatus()
       void live.stop()
     }
-  }, [attempt, task])
+  }, [attempt, task, page])
+  // Kept: once the page is live (again: the tab shown anew, the view reconnected), it is the person's.
+  useEffect(() => {
+    if (kept && status.state === 'live' && !status.takenOver) void flow().live.takeOver(true)
+  }, [kept, status.state, status.takenOver])
   useEffect(() => {
     if (status.url) onPath(displayAddress(status.url, base).path)
   }, [status.url, base, onPath])
@@ -1257,7 +1301,8 @@ export function LiveView({ task, taken, onTaken, onPath, base, driving = true }:
         },
         onWheel: (e: React.WheelEvent) => send({ kind: 'wheel', ...at(e), deltaX: e.deltaX, deltaY: e.deltaY, modifiers: modifiers(e) }),
         onKeyDown: (e: React.KeyboardEvent) => {
-          if (e.key === 'Escape' && e.shiftKey) return void flow().live.takeOver(false).then(onTaken) // a way out that never reaches the page
+          // A way out that never reaches the page; none once it is the person's for good.
+          if (e.key === 'Escape' && e.shiftKey && !kept) return void flow().live.takeOver(false).then(onTaken)
           if (mod(e) && e.key.toLowerCase() === 'b') return
           e.preventDefault()
           send({ kind: 'key', type: 'down', key: e.key, code: e.code, keyCode: e.keyCode, modifiers: modifiers(e) })

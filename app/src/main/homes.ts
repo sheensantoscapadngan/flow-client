@@ -250,6 +250,8 @@ const PER_CARD = new Set<keyof DataSource>([
   'mergeCheck', 'merge', 'markDone', 'reopen', 'doneBrowser', 'deleteCheck', 'deleteCard',
   'relatedPr', 'file', 'chatFile', 'diff', 'appAction', 'appLog', 'appMocks', 'doc', 'commentDraft', 'ownFinding', 'keepPoint', 'fileAt', 'repairUndo',
   'address', 'addressDecide', 'addressRedraft', 'addressUndo', 'logins', 'saveLogins', 'addressPost', 'tryRun', 'tryStop', 'prAdd', 'prDrop', 'postReplies', 'postComments', 'raiseFinding',
+  // Replaying a test (design.md section 41) runs on the card's machine, with its own browser and stack.
+  'replay', 'replayStart', 'replayStop', 'replayStandIn',
   // A card's extra chats (design.md section 37) live with the card. A repository chat is this Mac's: its id has no
   // machine in it, so its transcript and turns reach this Mac's home by the same routing.
   'chats', 'chatNew', 'chatSet'

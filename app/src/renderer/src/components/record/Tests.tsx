@@ -42,6 +42,7 @@ import { ButtonProgress, LiveLine } from '../Progress'
 import { AskButton } from './Ask'
 import { RetestLink, type Retest } from './Retest'
 import { VideoTile, type Media, type Zoomed } from '../Media'
+import { Replay } from '../Replay'
 
 export interface TestsProps {
   task: string
@@ -453,6 +454,7 @@ function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh,
                 ? <VideoTile key={m.src} src={m.src} label={r.name} onOpen={() => onZoom({ ...m, items })} />
                 : <Shot key={m.src} src={m.src} onOpen={() => onZoom({ ...m, items })} />)
             })()}
+            <Replay task={task} scenario={r.id} />
           </div>
         </Section>
       )}

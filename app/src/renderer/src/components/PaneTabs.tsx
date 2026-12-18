@@ -2,7 +2,7 @@
 // a tab's webview, the address field, and what a card's pane (BrowserPane.tsx) and a repository chat's (ChatPane.tsx)
 // share. The decisions (what a typed address opens, what "+" offers, the mail count) are shared/pane-model.ts's.
 import {
-  AppWindow, Check, Copy, ExternalLink, FileText, FolderGit2, Globe, Mail, MoreHorizontal, MousePointer2, Plus, SquareTerminal, Wrench, X
+  AppWindow, Check, Copy, ExternalLink, FileText, FolderGit2, Globe, Mail, MonitorPlay, MoreHorizontal, MousePointer2, Plus, SquareTerminal, Wrench, X
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { fitPath } from '../../../shared/browser'
@@ -12,6 +12,7 @@ import {
   type TabIcon
 } from '../../../shared/pane-model'
 import type { StackPage } from '../../../shared/pane-tabs'
+import type { ReplayAsk } from '../../../shared/replay'
 import { faviconUrl, flow } from '../api'
 import { Dot, type Tone } from '../ui/badge'
 import { cn } from '../ui/cn'
@@ -36,7 +37,7 @@ export type WebviewEl = HTMLElement & {
  * rest open and close. `live` is Flow's browser, streamed, while a card's chat drives it (no webview of its own). */
 export interface Tab {
   id: number
-  kind: 'app' | 'page' | 'file' | 'web' | 'new' | 'live' | 'terminal'
+  kind: 'app' | 'page' | 'file' | 'web' | 'new' | 'live' | 'terminal' | 'replay'
   /** app: the repository's (undefined: the card's one app). */
   repo?: string
   /** page: its StackPage id. */
@@ -45,6 +46,9 @@ export interface Tab {
   file?: { chat: string; path: string }
   /** terminal: its id in the main process (main/terminals.ts), which keeps it running while the tab is out of sight. */
   term?: string
+  /** replay: the test it plays and how to tell its replay from an earlier one (shared/replay.ts ReplayAsk), and
+   * whether the person took it over here (final: it stays theirs). */
+  replay?: ReplayAsk & { taken: boolean }
   /** The webview's session; null until the main process says (an app's, a page's). */
   partition: string | null
   /** The address its paths are shown against (an app's or a page's, or the page that opened it); null shows the full
@@ -74,6 +78,7 @@ export function makeTab(kind: Tab['kind'], patch: Partial<Tab> = {}): Tab {
 export function tabKey(t: Tab): string | null {
   if (t.kind === 'app') return `app:${t.repo ?? ''}`
   if (t.kind === 'live') return targetKey({ kind: 'live' })
+  if (t.kind === 'replay') return 'replay'
   if (t.kind === 'page') return `page:${t.page}`
   if (t.kind === 'file' && t.file) return targetKey({ kind: 'file', ...t.file })
   if (t.kind === 'terminal' && t.term) return `term:${t.term}`
@@ -84,7 +89,8 @@ export function tabKey(t: Tab): string | null {
 // The files and pages a pane opened, kept while it is out of sight (closed, or another card or chat shown), so they
 // are there when it comes back. The app's and the stack's own tabs come back from the stack.
 const kept = new Map<string, { tabs: Tab[]; active: number | null }>()
-const keepable = (t: Tab) => t.kind === 'file' || t.kind === 'terminal' || (t.kind === 'web' && Boolean(t.src))
+// A replay's tab too: the replay goes on, or is the person's, while the pane is out of sight.
+const keepable = (t: Tab) => t.kind === 'file' || t.kind === 'terminal' || t.kind === 'replay' || (t.kind === 'web' && Boolean(t.src))
 
 /** A pane's tabs and the one shown, with the ways to open, switch, load and close them; `pane` keeps the ones it
  * opened while it is out of sight. */
@@ -245,7 +251,7 @@ export interface StripTab {
   terminal?: boolean
 }
 
-const ICONS: Record<TabIcon, typeof AppWindow> = { app: AppWindow, mail: Mail, tool: Wrench, file: FileText, web: Globe, live: MousePointer2 }
+const ICONS: Record<TabIcon, typeof AppWindow> = { app: AppWindow, mail: Mail, tool: Wrench, file: FileText, web: Globe, live: MousePointer2, replay: MonitorPlay }
 
 export function TabGlyph({ icon, favicon, repo, terminal, onBroken }: { icon: TabIcon; favicon?: string | null; repo?: boolean; terminal?: boolean; onBroken?: () => void }) {
   if (favicon) return <img src={favicon} alt="" className="size-3.5 flex-none" onError={onBroken} />

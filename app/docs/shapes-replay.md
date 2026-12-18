@@ -149,17 +149,21 @@ The scenario id is for matching; nothing shown names it (the app shows `name`).
 ### The test's last replay (replays/<ID>.json in the task folder)
 
 ```
-{"replay": 1, "id": "T4", "recording": "2026-12-18T10:00:00", "started": "2026-12-18T11:02:10",
+{"replay": 1, "id": "T4", "recording": "2026-12-18T10:00:00", "started": "2026-12-18T11:02:10", "run": "3f9c0a7d21be",
  "state": "playing" | "done" | "taken_over" | "stopped" | "broke" | "setup",
  "step": 4, "of": 9, "set_up": "requests" | "agent", "ended": "2026-12-18T11:02:31",
  "name": "Save the invoice", "reason": "no Save button on the page",
- "message": "Couldn't do step 4, Save the invoice: no Save button on the page"}
+ "message": "Couldn't do step 4, Save the invoice: no Save button on the page", "tab": "<CDP target id>"}
 ```
 
 `recording` is the `recorded` of the recording it played: once the test runs again (a new recording), the state is
 not the current one's (`flowplay.view` says `current: false`). `pid` is there only while it plays; one still `playing`
 whose process has gone reads as `stopped` where it was (`flowplay.load_state`). A file that doesn't hold this shape
-reads as no replay. `name` and `reason` are there for `broke` (and `reason` for `setup`).
+reads as no replay. `name` and `reason` are there for `broke` (and `reason` for `setup`). `run` tells this replay from
+an earlier one of the test started in the same second (`started` is to the second): the app's replay tab follows the
+replay whose `run` differs from the one before it was asked for. `tab` (once it ended) is
+the tab of Flow's browser it left its page in, which the person may still take over (`flowplay.last_ended`); never
+shown.
 `replays/setup-<ID>.json` is the setup agent's answer (`{"ready": true}` or `{"ready": false, "why": "..."}`), and
 `replays/.play-*.json` the player's plan while it starts (readable only by the user, removed once read).
 
@@ -169,18 +173,22 @@ reads as no replay. `name` and `reason` are there for `broke` (and `reason` for 
 |---|---|
 | `GET /api/tasks/<t>/replay` | the view below |
 | `POST /api/tasks/<t>/replay` `{"scenario": "T1"}` | 202 `{"started": "replay", "scenario", "pid"}`; 404 no recording; 409 `{error, reason}` with `reason` `busy`, `not_replayable` or `no_browser` and the error in plain words |
-| `POST /api/tasks/<t>/replay/stop` `{"take_over": true?}` | `{"result": "taken_over" \| "stopped" \| "closed" \| "not running"}`; `closed`: the person's turn in a replay they took over ended |
+| `POST /api/tasks/<t>/replay/stop` `{"take_over": true?, "scenario": "T1"?}` | `{"result": "taken_over" \| "stopped" \| "closed" \| "not running"}`; `closed`: the person's turn in a replay they took over ended. With nothing playing, `take_over` takes over the page the card's last ended replay left (`scenario`'s, when given): `taken_over`, or `not running` when its tab is gone or Flow is testing; 400 for a `scenario` that isn't a test's id |
 
 The view (`flowplay.view`, also `flow replay --status --json`):
 
 ```
 {"offered": true, "why_not": null,
- "now": {"state": "playing", "scenario": "T1", "name": "Create a team", "step": 1, "of": 2} | {"state": "yours", ...} | null,
+ "now": {"state": "playing", "scenario": "T1", "name": "Create a team", "step": 1, "of": 2, "tab": "<CDP target id>"}
+        | {"state": "yours", ...} | null,
  "tests": {"T1": {"name": "Create a team", "replayable": true, "steps": ["fill in the team", "create the team"],
                   "last": {<the state above, without replay and pid>, "current": true}},
            "X1": {"name": "Open an order and come back", "replayable": false,
                   "why": "it does something in the browser Flow can't repeat step by step"}}}
 ```
+
+`now.tab` is there once the replay has a tab: the app shows that tab of Flow's browser, and only that one. The app
+reads the view as `shared/replay.ts` `toReplayView` (the tab as `page`), and never shows an id or a tab.
 
 ### Flow's browser's folder (the service's agent-browser folder, bin/flow agent_browser_dir)
 
@@ -189,7 +197,7 @@ The view (`flowplay.view`, also `flow replay --status --json`):
 - `replay.json`: the replay in the browser. Playing: `{"state": "playing", "task", "scenario", "name", "pid",
   "endpoint", "since", "tab"?, "player"?, "ending"?}` (`tab`: the CDP target id of its tab; `player`: the player's
   process group; `ending`: what a stop asked for). Taken over: `{"state": "yours", "task", "scenario", "name",
-  "endpoint", "tab", "since"}` until the person closes it, its tab is gone, the browser stops or an hour passes.
+  "endpoint", "tab", "since"}` (also after Take over on a replay that had ended) until the person closes it, its tab is gone, the browser stops or an hour passes.
 - `replay.lock`: taken while one starts or ends.
 
 ### The player (lib/flowplay.js)

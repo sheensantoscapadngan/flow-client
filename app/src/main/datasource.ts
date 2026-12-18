@@ -35,6 +35,7 @@ import type { Draft, DraftAsk } from '../shared/draft'
 import type { CaseOp, CaseResult } from '../shared/tests'
 import type { StepMark, StepUnblock } from '../shared/step'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
+import type { ReplayStart } from '../shared/replay'
 import type { MachinesApi } from './machines'
 import type { CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
@@ -270,6 +271,18 @@ export interface DataSource {
   retest?(name: string, scenarios: string[] | null): Promise<RetestAnswer | null>
   /** A waiting Test again taken out of the card's queue (POST /api/tasks/<id>/retest/cancel); null: every one. */
   retestCancel?(name: string, scenarios: string[] | null): Promise<RetestQueue>
+  /**
+   * Replay a test in Flow's browser (design.md section 41, app/docs/shapes-replay.md): the card's recorded tests and
+   * their last replays (GET /api/tasks/<id>/replay, read by shared/replay.ts toReplayView; null where flow has no such
+   * route), one started (POST …/replay: started, or refused in plain words), and one stopped or taken over (POST
+   * …/replay/stop; `scenario`: a replay of that test that already ended is taken over where it left its page).
+   */
+  replay?(name: string): Promise<unknown | null>
+  replayStart?(name: string, scenario: string): Promise<ReplayStart>
+  replayStop?(name: string, takeOver: boolean, scenario?: string): Promise<{ result: string }>
+  /** The demo data's own: the stand-in page a demo replay shows for one of its made-up browser tabs, instead of a real
+   * browser (main/standin-browser.ts); null when the tab is not one of its own. */
+  replayStandIn?(name: string, page: string): Promise<{ url: string; html: string } | null>
   /**
    * Reviewers said (design.md section 21, GET /api/tasks/<id>/address): the review comments waiting on the person on
    * their own PR, each with Claude's proposal; null where flow cannot list them yet (flowops.API_LEVEL below 5).

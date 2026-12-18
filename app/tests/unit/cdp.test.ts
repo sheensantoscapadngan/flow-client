@@ -1,7 +1,7 @@
 // The live pane's CDP client against a real headless Chrome on a local page: frames arrive, input is ignored until
 // the person takes over, clicks and typing reach the page while they have it, and handing back stops them.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { LiveBrowser, pickTarget, type LiveFrame, type LiveStatus } from '../../src/main/cdp'
+import { LiveBrowser, PAGE_GONE, pickTarget, type LiveFrame, type LiveStatus } from '../../src/main/cdp'
 import { findChrome, launchChrome, serveTestPage, type TestChrome } from '../helpers/chrome.mts'
 
 const exe = findChrome()
@@ -92,5 +92,56 @@ describe.skipIf(!exe)('live browser against headless Chrome', { timeout: 40_000 
     await until(() => statuses.at(-1)?.state === 'live' && statuses.at(-1)?.url === page.url)
     const shown = frames.length
     await until(() => frames.length > shown)
+  })
+})
+
+// A replay's tab (design.md section 41): the live view shows that one tab, never Flow's others, and says when it is gone.
+describe.skipIf(!exe)('a pinned tab, as a replay’s', { timeout: 40_000 }, () => {
+  let chrome: TestChrome
+  let page: { url: string; close: () => void }
+  const statuses: LiveStatus[] = []
+  let live: LiveBrowser
+  const until = async (check: () => boolean, ms = 10_000) => {
+    const end = Date.now() + ms
+    while (!check()) {
+      if (Date.now() > end) throw new Error('timed out')
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  }
+  const open = async (url: string) => (await (await fetch(`${chrome.endpoint}/json/new?${url}`, { method: 'PUT' })).json()) as { id: string }
+
+  beforeAll(async () => {
+    page = await serveTestPage()
+    chrome = await launchChrome(exe!, page.url)
+  }, 30_000)
+
+  afterAll(async () => {
+    await live?.stop()
+    chrome?.close()
+    page?.close()
+  })
+
+  it('stays on its tab while others open, and says so when it closes', async () => {
+    const replayed = `${page.url}${page.url.includes('?') ? '&' : '?'}replay=1`
+    const tab = await open(replayed)
+    live = new LiveBrowser(chrome.endpoint, () => {}, (s) => statuses.push(s), { pin: tab.id })
+    await live.start()
+    await until(() => statuses.at(-1)?.state === 'live')
+    expect(statuses.at(-1)?.url).toBe(replayed)
+    // Flow opens another tab (a test pass, a chat): the view stays where the replay is.
+    await open(`${page.url}${page.url.includes('?') ? '&' : '?'}other=1`)
+    await new Promise((r) => setTimeout(r, 2_000))
+    expect(statuses.at(-1)).toMatchObject({ state: 'live', url: replayed })
+    await fetch(`${chrome.endpoint}/json/close/${tab.id}`)
+    await until(() => statuses.at(-1)?.state === 'closed')
+    expect(statuses.at(-1)?.message).toBe(PAGE_GONE)
+  })
+
+  it('a tab that is not there says so at once', async () => {
+    const seen: LiveStatus[] = []
+    const gone = new LiveBrowser(chrome.endpoint, () => {}, (s) => seen.push(s), { pin: 'NO-SUCH-TAB' })
+    await gone.start()
+    expect(seen.at(-1)).toMatchObject({ state: 'none', message: PAGE_GONE })
+    await gone.stop()
   })
 })

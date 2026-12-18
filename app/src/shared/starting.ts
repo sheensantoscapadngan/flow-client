@@ -32,7 +32,9 @@ const WORDS: Record<string, [doing: string, what: string]> = {
   'update-base': ['Bringing in the base branch', 'Bringing in the base branch'],
   'change-match': ['Starting the fix', 'The fix'],
   'change-here': ['Starting the change', 'The change'],
-  fix: ['Starting the fixes', 'The fixes']
+  fix: ['Starting the fixes', 'The fixes'],
+  // A test played again in Flow's browser (design.md section 41): the pane's replay tab says it, not the card.
+  replay: ['Starting the replay', 'The replay']
 }
 
 /** Whether the action starts a run the card then shows (it gets a starting line); any other is done when it answers. */

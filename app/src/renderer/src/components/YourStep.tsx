@@ -31,6 +31,7 @@ import { sendTurn, useChatSession } from './Chat'
 import { useInlineAsk } from './InlineAsk'
 import { CopyValue } from './TestLogins'
 import { MediaViewer, VideoTile, type Media, type Zoomed } from './Media'
+import { Replay } from './Replay'
 
 interface Pane {
   layout: string
@@ -292,6 +293,7 @@ function Step({ task, st, grouped, onZoom, onWalk, onRerun, onMarked }: {
                 {media.map((m) => (m.video
                   ? <VideoTile key={m.src} src={m.src} label={st.name} onOpen={() => onZoom({ ...m, items: media })} />
                   : <Shot key={m.src} src={m.src} onOpen={() => onZoom({ ...m, items: media })} />))}
+                <Replay task={task} scenario={st.id} />
               </div>
             )}
           </div>

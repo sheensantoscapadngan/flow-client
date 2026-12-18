@@ -19,6 +19,7 @@ import type { Draft, DraftAsk } from '../shared/draft'
 import type { CaseOp, CaseResult } from '../shared/tests'
 import type { StepMark, StepUnblock } from '../shared/step'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
+import type { ReplayStart } from '../shared/replay'
 import type { AppAction, AppLine, AppState } from '../shared/browser'
 import type { TryAsk } from '../shared/tryit'
 import type { RemoteLogin, SetupLine, SetupState, SetupStepId } from '../shared/setup'
@@ -252,6 +253,14 @@ const api = {
   retest: (name: string, scenarios: string[] | null): Promise<Result & { value?: RetestAnswer | null }> => ipcRenderer.invoke('retest', name, scenarios),
   /** A waiting Test again cancelled (null: every one); answers what still waits. */
   retestCancel: (name: string, scenarios: string[] | null): Promise<Result & { value?: RetestQueue }> => ipcRenderer.invoke('retest-cancel', name, scenarios),
+  /** Replay a test in Flow's browser (design.md section 41): the card's recordings and their replays (`value` null:
+   * this Flow can't replay), one started or refused in plain words, and one stopped or taken over. */
+  replay: {
+    view: (name: string): Promise<Result & { value?: unknown }> => ipcRenderer.invoke('replay', name),
+    start: (name: string, scenario: string): Promise<Result & { value?: ReplayStart }> => ipcRenderer.invoke('replay-start', name, scenario),
+    stop: (name: string, takeOver: boolean, scenario?: string): Promise<Result & { value?: { result: string } }> =>
+      ipcRenderer.invoke('replay-stop', name, takeOver, scenario)
+  },
   /** Keeps a comment or a line for the description for the pull request; Flow posts it when it opens the PR or pushes. */
   prAdd: (name: string, where: 'comment' | 'description', body: string): Promise<Result & { value?: PrAddition }> => ipcRenderer.invoke('pr-add', name, where, body),
   prDrop: (name: string, id: string): Promise<Result> => ipcRenderer.invoke('pr-drop', name, id),
@@ -377,8 +386,9 @@ const api = {
   },
   /** The agent's browser, live: frames and status arrive through the listeners; input counts only while taken over. */
   live: {
-    /** Claude's browser on the card's machine. */
-    start: (task: string): Promise<LiveStatus> => ipcRenderer.invoke('live-start', task),
+    /** Claude's browser on the card's machine; `page`: that one browser tab only (a replay's, design.md section 41),
+     * never following Flow to another. */
+    start: (task: string, page?: string): Promise<LiveStatus> => ipcRenderer.invoke('live-start', task, page),
     stop: (): Promise<void> => ipcRenderer.invoke('live-stop'),
     takeOver: (on: boolean): Promise<boolean> => ipcRenderer.invoke('live-takeover', on),
     input: (e: LiveInput): Promise<boolean> => ipcRenderer.invoke('live-input', e),

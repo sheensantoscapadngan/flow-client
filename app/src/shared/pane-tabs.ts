@@ -69,6 +69,10 @@ export type PaneTarget =
   | { kind: 'live' }
   /** A new terminal in the card's folder, on the card's machine (design.md, "Terminals"). A card's pane only. */
   | { kind: 'terminal' }
+  /** A test played again in Flow's browser, in a tab of its own with its steps beside the page (design.md section
+   * 41): `scenario` is the test's id (for the engine, never shown), `since` its last replay's start before this one
+   * (shared/replay.ts ReplayAsk). A card's pane only; one at a time, as Flow's browser plays one at a time. */
+  | { kind: 'replay'; scenario: string; name: string; since: string | null }
 
 /** The live tab's name: what the person sees Flow's chat driving. */
 export const LIVE_TAB = 'Flow’s browser'

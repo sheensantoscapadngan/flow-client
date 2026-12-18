@@ -12,8 +12,9 @@ import { app, BrowserWindow, clipboard, ipcMain, session, shell, webContents, ty
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { firstPage, linkTarget, paneMayHave, partitionFor, resolveAddress, toAppState, type AppAction, type AppLine, type AppState, type EngineSlot, type PaneTrust } from '../shared/browser'
-import type { LiveInput, LiveStatus, StreamLine } from '../shared/types'
-import { LiveBrowser } from './cdp'
+import type { LiveFrame, LiveInput, LiveStatus, StreamLine } from '../shared/types'
+import { LiveBrowser, type LiveSource } from './cdp'
+import { StandInBrowser } from './standin-browser'
 import { appSlot } from '../shared/multi'
 import { toStackPages } from '../shared/pane-tabs'
 import { demoApps } from './fixtures-multi'
@@ -269,7 +270,7 @@ td{padding:8px 14px 8px 0;border-bottom:1px solid #eee}a{color:#2b59c3}button{fo
 export class Previews {
   private last = new Map<string, EngineSlot>()
   readonly demo: DemoSlots
-  private live: { browser: LiveBrowser; owner: WebContents } | null = null
+  private live: { browser: LiveSource; owner: WebContents } | null = null
 
   constructor(private ds: () => Promise<DataSource>, private resolver: PreviewResolver = new LocalResolver()) {
     this.demo = new DemoSlots(async () => (await (await ds()).tasks()).map((t) => ({ name: t.name, title: t.title, kind: t.kind })))
@@ -379,19 +380,26 @@ export class Previews {
     await l?.browser.stop()
   }
 
-  async startLive(owner: WebContents, task?: string): Promise<LiveStatus> {
+  /** `page`: one tab of the browser only, a replay's (design.md section 41); the demo data's own made-up ones are its
+   * stand-in page (standin-browser.ts). */
+  async startLive(owner: WebContents, task?: string, page?: string): Promise<LiveStatus> {
     await this.stopLive()
-    const at = await this.liveEndpoint(task)
-    if ('message' in at) return { state: 'none', takenOver: false, message: at.message }
     let last: LiveStatus = { state: 'connecting', takenOver: false }
-    const browser = new LiveBrowser(
-      at.endpoint,
-      (frame) => !owner.isDestroyed() && owner.send('live-frame', frame),
-      (status) => {
-        last = status
-        if (!owner.isDestroyed()) owner.send('live-status', status)
-      }
-    )
+    const onFrame = (frame: LiveFrame) => !owner.isDestroyed() && owner.send('live-frame', frame)
+    const onStatus = (status: LiveStatus) => {
+      last = status
+      if (!owner.isDestroyed()) owner.send('live-status', status)
+    }
+    const s = await this.ds()
+    const standIn = page && task && s.replayStandIn ? await s.replayStandIn(task, page).catch(() => null) : null
+    let browser: LiveSource
+    if (standIn) {
+      browser = new StandInBrowser(() => s.replayStandIn!(task!, page!), onFrame, onStatus)
+    } else {
+      const at = await this.liveEndpoint(task)
+      if ('message' in at) return { state: 'none', takenOver: false, message: at.message }
+      browser = new LiveBrowser(at.endpoint, onFrame, onStatus, page ? { pin: page } : {})
+    }
     this.live = { browser, owner }
     owner.once('destroyed', () => this.live?.owner === owner && void this.stopLive())
     await browser.start()
@@ -621,7 +629,7 @@ export function registerPreviewIpc(previews: Previews, streamed: Streamed) {
     if (/^https?:\/\//.test(String(url))) void shell.openExternal(String(url))
   })
   // Claude's browser, live.
-  ipcMain.handle('live-start', (e, task?: string) => previews.startLive(e.sender, given(task)))
+  ipcMain.handle('live-start', (e, task?: string, page?: string) => previews.startLive(e.sender, given(task), given(page)))
   ipcMain.handle('live-stop', (e) => (previews.liveOf(e.sender) ? previews.stopLive() : undefined))
   ipcMain.handle('live-takeover', (e, on: boolean) => {
     const b = previews.liveOf(e.sender)

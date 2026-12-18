@@ -468,7 +468,7 @@ def valid_state(data):
     for k in ("step", "of"):
         if k in data and not (isinstance(data[k], int) and not isinstance(data[k], bool) and data[k] >= 0):
             return False
-    for k in ("ended", "name", "reason", "message", "set_up"):
+    for k in ("ended", "name", "reason", "message", "set_up", "tab", "run"):
         if k in data and data[k] is not None and not isinstance(data[k], str):
             return False
     return True
@@ -497,11 +497,25 @@ def load_states(task_dir):
     return out
 
 
+def last_ended(task_dir, sid=None):
+    """(scenario id, state) of the card's replay that ended last (test `sid`'s, when given) and left its page in a tab
+    of Flow's browser (`tab`): what the person takes over once a replay has ended. None when there is none."""
+    states = load_states(task_dir)
+    if sid is not None:
+        states = {sid: states[sid]} if sid in states else {}
+    ended = [(s.get("ended") or "", k, s) for k, s in states.items() if s["state"] in ENDINGS and s.get("tab")]
+    if not ended:
+        return None
+    _, k, s = max(ended, key=lambda x: (x[0], x[1]))
+    return k, s
+
+
 def view(task_dir, recordings, folder, task, offered=True, why_not=None):
     """What the app shows of a card's replays (GET /api/tasks/<t>/replay, `flow replay --status --json`):
     {offered, why_not, now, tests}. `tests`: each recorded test, {name, replayable, why?, steps, last?} (`last`, its
     last replay's state). `now`: the replay in Flow's browser when it is this card's ({state: playing | yours,
-    scenario, name, step?, of?}), else null. `recordings` is lib/flowreplay.py."""
+    scenario, name, step?, of?, tab?}; `tab`, the browser tab it plays in, once it has one, so the app shows that
+    tab), else null. `recordings` is lib/flowreplay.py."""
     tests = {}
     for f in sorted((Path(task_dir) / recordings.FOLDER).glob("*.json")):
         rec = recordings.load(f)
@@ -522,7 +536,8 @@ def view(task_dir, recordings, folder, task, offered=True, why_not=None):
     if now and now.get("task") == task:
         state = load_state(task_dir, now["scenario"]) or {}
         now = {"state": now["state"], "scenario": now["scenario"], "name": now.get("name"),
-               **{k: state[k] for k in ("step", "of") if k in state and now["state"] == "playing"}}
+               **{k: state[k] for k in ("step", "of") if k in state and now["state"] == "playing"},
+               **({"tab": now["tab"]} if now.get("tab") else {})}
     else:
         now = None
     return {"offered": bool(offered), "why_not": None if offered else why_not, "now": now, "tests": tests}

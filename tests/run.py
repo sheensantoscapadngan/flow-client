@@ -12692,8 +12692,10 @@ def replay_play_test():
               "the steps type and look for the new name everywhere, at the app's address now, and the player gets "
               "the login password to type (%s)" % json.dumps(plan)[:300])
         check(state("T1")["state"] == "done" and state("T1")["recording"] == "2026-12-18T10:00:00"
-              and state("T1")["set_up"] == "requests" and "pid" not in state("T1"),
-              "the outcome is kept per test, with the recording it played (%s)" % state("T1"))
+              and state("T1")["set_up"] == "requests" and "pid" not in state("T1")
+              and re.match(r"^[0-9a-f]{12}$", state("T1").get("run") or ""),
+              "the outcome is kept per test, with the recording it played and which replay it was (%s)" % state("T1"))
+        first_run = state("T1")["run"]
         leftovers = [f for f in os.listdir(os.path.join(folder, "replays")) if f.startswith(".play-")]
         kept = open(events).read() + json.dumps(state("T1")) + "".join(
             open(os.path.join(folder, "logs", f)).read() for f in os.listdir(os.path.join(folder, "logs"))
@@ -12711,8 +12713,9 @@ def replay_play_test():
         prompt = open(os.path.join(e.count, "replay-setup-prompt.txt")).read()
         made = [s for s in stand.seen if s["path"] == "/api/teams"][-1]["body"]["name"]
         check([x.get("how") for x in seen if x["state"] == "setting_up"] == ["requests", "agent"]
-              and seen[-1]["why"] == "done" and state("T1")["set_up"] == "agent",
-              "its setup failing, an agent sets it up instead and the replay plays (%s)"
+              and seen[-1]["why"] == "done" and state("T1")["set_up"] == "agent"
+              and state("T1")["run"] != first_run,
+              "its setup failing, an agent sets it up instead and the replay plays, a replay of its own (%s)"
               % [(x["state"], x.get("how"), x.get("why")) for x in seen])
         check("“the team” of its setup didn't work: the app answered 422" in prompt and "Team name: %s" % made in prompt
               and "acme-dev-pass" not in prompt and "Mode: replay setup" in prompt,
@@ -12791,7 +12794,7 @@ def replay_play_test():
         status = json.loads(e.flow("replay", task, "--status", "--json"))
         check(seen[-1]["why"] == "taken_over" and seen[-1]["message"] == "You took over at step 2 of 2."
               and not pid_alive(player) and mine and mine["state"] == "yours" and mine["tab"] == "TAB-1"
-              and status["now"] == {"state": "yours", "scenario": "T1", "name": "Create a team"},
+              and status["now"] == {"state": "yours", "scenario": "T1", "name": "Create a team", "tab": "TAB-1"},
               "Pause and take over ends it at once and the browser is the person's, in the replay's tab (%s, %s)"
               % (seen[-1].get("message"), status.get("now")))
         stand.tab_open = False
@@ -12860,6 +12863,27 @@ def replay_play_test():
               "GET /api/tasks/<t>/replay: the card's recordings and their replays")
         code, got = api.route("POST", "/api/tasks/%s/replay/stop" % task, {}, {})
         check(code == 200 and got == {"result": "not running"}, "POST …/replay/stop with nothing playing (%s)" % got)
+        # A replay that played every step leaves its page: the person takes it over there (the app's Take over).
+        e.flow("replay", task, "T1")
+        kept = state("T1")
+        code, got = api.route("POST", "/api/tasks/%s/replay/stop" % task, {}, {"take_over": True, "scenario": "T1"})
+        mine = flowplay.held(browser_dir)
+        view = json.loads(e.flow("replay", task, "--status", "--json"))
+        check(kept["state"] == "done" and kept["tab"] == "TAB-1" and got == {"result": "taken_over"} and mine
+              and mine["state"] == "yours" and mine["tab"] == "TAB-1" and mine["name"] == "Create a team"
+              and view["now"] == {"state": "yours", "scenario": "T1", "name": "Create a team", "tab": "TAB-1"}
+              and view["tests"]["T1"]["last"]["state"] == "done",
+              "a replay that ended is taken over where it left its page, and Flow's own test runs wait (%s, %s)"
+              % (got, mine))
+        code, got = api.route("POST", "/api/tasks/%s/replay/stop" % task, {}, {})
+        check(got == {"result": "closed"} and flowplay.held(browser_dir) is None,
+              "closing that replay ends the person's turn (%s)" % got)
+        stand.tab_open = False
+        e.flow("replay", task, "T1")
+        code, got = api.route("POST", "/api/tasks/%s/replay/stop" % task, {}, {"take_over": True, "scenario": "T1"})
+        stand.tab_open = True
+        check(got == {"result": "not running"} and flowplay.held(browser_dir) is None,
+              "a replay whose page was closed since has nothing to take over (%s)" % got)
     finally:
         os.unlink(login)
         stand.close()

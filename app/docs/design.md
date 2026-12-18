@@ -5212,8 +5212,8 @@ Tests: `tests/replay_test.py`, `tests/run.py test_replay_record_test`, `tests/un
 
 `flow replay [<task>] <ID>` plays one recorded browser test (section 40) again in Flow's own browser, live, in a tab of
 its own, so the person can watch it and take over where it is. It is not testing: a replay that plays to the end
-changes no result and proves nothing. No other command changes. The app's controls come in step 3; this step is the
-engine, the routes the app will call, and the outcome step 4 will read.
+changes no result and proves nothing. No other command changes. Step 2 built the engine, the routes and the outcome
+step 4 will read; step 3 the app's part ("In the app", at the end of this section).
 
 **Order.** It plays the recording as this replay needs it (`lib/flowplay.py` prepare): every value the report marked
 `fresh` gets a new one in the same shape (`flow-test-acme-7k2` becomes `flow-test-acme-q4x`, an email keeps its
@@ -5284,7 +5284,7 @@ the pane shows that browser through the card's proxy.
 |---|---|
 | `GET /api/tasks/<t>/replay` | `{offered, why_not, now, tests}`: each recorded test with its last replay, and the card's replay in Flow's browser now |
 | `POST /api/tasks/<t>/replay` `{scenario}` | starts `flow replay <t> <ID>` detached (opening Flow's browser first); 202, or 409 in plain words |
-| `POST /api/tasks/<t>/replay/stop` `{take_over?}` | `flow replay <t> --stop [--take-over]`: `{result: taken_over \| stopped \| closed \| not running}` |
+| `POST /api/tasks/<t>/replay/stop` `{take_over?, scenario?}` | `flow replay <t> [<ID>] --stop [--take-over]`: `{result: taken_over \| stopped \| closed \| not running}` |
 
 **The test log hides passwords** (found in step 1): the log rendered from the pass's stream showed tool inputs and
 the first lines of each result, where a typed password could be. `Capture.mask` now hides the login file's password,
@@ -5299,3 +5299,64 @@ changed, a stop mid-replay; skipped where there is no Chrome), `tests/run.py rep
 stand-in player and agent: the whole replay, fresh values, setup failing to the agent, the agent failing, a step that
 can't be done, Stop, take over, busy, Claude in Chrome, the routes), `tests/autoprove_test.py replay_hold_test`,
 `tests/replay_test.py mask_test`, `tests/run.py test_replay_record_test` (the pass's claim, the log).
+
+### In the app (0.4.2, step 3 of 4)
+
+**Replay, beside the video.** Every browser test with a recording that can be replayed gets Replay beside its video,
+wherever the card shows that test: a behaviour's proof (its test, and the journeys of a behaviour row), the list of
+tests a pass ran ("What it showed"), and Your step. A test the pass recorded but can't replay shows "Can't replay this
+test", with why on hover ("it answers a dialog the page opened"), never the code; a test with no recording shows
+nothing. Where this machine's Flow has no browser to play in (`offered: false`, Claude in Chrome in a terminal), Replay
+isn't offered and one line says why. Proof shown from another card (History, Followed) has no Replay: the replay is
+the card's own. While the card's replay of that test plays, the same button says "Show the replay".
+
+**Its own tab.** Replay opens the pane's replay tab ("Replay" in the tab strip; one per card, a second Replay replaces
+what it shows): the step list (each step by name, the current one marked, the done ones ticked) beside the page, and
+the toolbar's words: "Starting the replay…" (said at once, as every start in the app), "Setting up: <test>" while
+the setup and the lead-in run, then "Replaying: <test> · step 4 of 9". The page is Flow's browser's tab the replay
+plays in, shown as Try it shows it (section 4's screencast), pinned to that tab: the pane never follows another tab of
+the browser, and a pinned tab that goes away says "The replay's page was closed in Flow's browser." The view comes
+from `GET …/replay` every second while the tab is open (`shared/poll.ts`, as a card's progress is followed), and
+every 15 seconds while a test is on screen; events.jsonl's `replay` events are the engine's record and the terminal's,
+not what the pane reads, since the view already holds the step, the tab and how it ended.
+
+**Pause and take over** is the one control while it sets up or plays. It sends `{take_over: true}`; from then the
+toolbar says "Yours now" with Back, Forward, Reload and the address, the page takes the person's mouse and keys
+through the same path as Try it's take-over, and there is no Hand back or Continue: it is theirs for good (Shift+Esc,
+Try it's hand-back key, goes to the page). The step list stays, the step it was on marked as where they took over.
+Closing the replay tab ends their hold (`POST …/replay/stop`, `closed`), so Flow's own test runs can start again.
+
+**How it ends.** Played to the end: the page stays, every step ticked, "Replay finished. Take over to use it."
+Stopped elsewhere: the engine's sentence, then "Take over to use it." A step it couldn't do: "Replay broke at step 2
+of 5", the engine's sentence under it ("Couldn't do step 2, Click Export CSV: no Export CSV button on the page"), the
+step marked, the page left where it broke. A setup that didn't work: "Couldn't set up this test", the reason, and that
+it doesn't mark the test, with the command that starts the app's data afresh. Take over is still there after each
+(final, as above): `{take_over: true, scenario}` takes over the tab the ended replay left (its `tab` is kept in the
+test's state), unless Flow is testing. Step 4's call-out on the card reads the same state; the toolbar's words for an
+ending are where it starts.
+
+**Refused** in plain words under the button, without opening a tab: "Flow is testing; replay when it's done.", "A
+chat is using Flow's browser; replay when its reply is done." (the engine's sentences). A Flow too old for replays
+says so: "This copy of Flow is too old to replay a test. Update Flow, then try again."
+
+**Another machine.** The replay routes are per card (main/homes.ts), so a card on another machine replays there, in
+that machine's browser, and the pane shows that browser's tab through the card's proxy, as Try it does.
+
+**The demo** (`FLOW_APP_DEMO`) has a recorded test with a scripted replay on the Export members card and one that
+can't be replayed. Nothing real plays: a stand-in page (an offscreen window of the app's own, invented pages) stands
+in for Flow's browser, and the replay advances on a timer, or one step at a time for the e2e tests.
+
+Found by the real check: two replays of one test started in the same second looked alike (`started` is to the
+second), so the second one's end read as the first's and the tab kept saying it was starting; each replay's state now
+carries a `run` of its own, which the tab follows.
+
+Decided here: Take over after a replay ended holds the browser as Pause and take over does (the engine's `stop
+--take-over` with the test's id); a refusal is said under the button rather than in an opened tab; the setup hint
+names `flow stack reset` because the app has no button for it yet.
+
+Code: `app/src/shared/replay.ts` (what each state says and which control it has), `renderer/src/replay.ts` (the view,
+per card), `components/Replay.tsx` (the button and the tab), BrowserPane (the replay tab, closing it), `main/cdp.ts`
+(`pin`), `main/standin-browser.ts` and `main/fixtures-replay.ts` (the demo), `main/service.ts`; engine: bin/flow
+`replay_stop`, `flowplay.last_ended`. Tests: `app/tests/unit/replay.test.ts`, `app/tests/unit/cdp.test.ts` (a pinned
+tab), `app/tests/e2e/replay.spec.mts` (screens: docs/ux/replay-playing, -yours, -finished, -broke), `tests/run.py
+replay_play_test` (take over after the end).

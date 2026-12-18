@@ -38,7 +38,23 @@ export function pickTarget(targets: Target[]): Target | null {
 
 const BUTTON_MASK = { left: 1, right: 2, middle: 4 } as const
 
-export class LiveBrowser {
+/** What the pane's live view drives: Flow's browser over CDP (LiveBrowser), or the demo's stand-in page
+ * (standin-browser.ts). Input counts only while the person has taken over. */
+export interface LiveSource {
+  start(): Promise<void>
+  setTakeOver(on: boolean): void
+  readonly isTakenOver: boolean
+  input(e: LiveInput): Promise<boolean>
+  capture(): Promise<string>
+  history(dir: 'back' | 'forward' | 'reload'): Promise<boolean>
+  navigate(url: string): Promise<boolean>
+  stop(): Promise<void>
+}
+
+/** The words for a pinned tab that is not there (a replay's page closed). */
+export const PAGE_GONE = 'The replay’s page was closed in Flow’s browser.'
+
+export class LiveBrowser implements LiveSource {
   private ws: WebSocket | null = null
   private nextId = 1
   private pending = new Map<number, Pending>()
@@ -56,7 +72,8 @@ export class LiveBrowser {
     private endpoint: string,
     private onFrame: (f: LiveFrame) => void,
     private onStatus: (s: LiveStatus) => void,
-    private opts: { maxWidth?: number; maxHeight?: number; quality?: number } = {}
+    /** `pin`: one tab only (a replay's, by its target id): never another, and said when it is gone. */
+    private opts: { maxWidth?: number; maxHeight?: number; quality?: number; pin?: string } = {}
   ) {}
 
   private setStatus(patch: Partial<LiveStatus>) {
@@ -75,11 +92,13 @@ export class LiveBrowser {
       this.setStatus({ state: 'error', message: 'Flow’s browser didn’t answer. Try again in a moment.' })
       return
     }
-    const target = pickTarget(targets)
+    const target = this.opts.pin ? (pickTarget(targets.filter((t) => t.id === this.opts.pin)) ?? null) : pickTarget(targets)
     if (!target) {
-      this.setStatus({ state: 'none', message: 'The agent’s browser has no page open.' })
+      this.setStatus({ state: 'none', message: this.opts.pin ? PAGE_GONE : 'The agent’s browser has no page open.' })
       return
     }
+    // A pinned tab stays: nothing to follow.
+    if (this.opts.pin) return this.open(target)
     await this.open(target)
     this.watch ??= setInterval(() => void this.follow(), 1500)
   }
@@ -103,6 +122,7 @@ export class LiveBrowser {
   }
 
   private async move(gone: boolean) {
+    if (this.opts.pin) return this.setStatus({ state: 'closed', message: PAGE_GONE })
     // A closed tab can stay listed for a moment: never go back to it.
     const shown = this.current
     const next = pickTarget((await this.targets().catch(() => [])).filter((t) => !gone || t.id !== shown))

@@ -17047,25 +17047,27 @@ def cmd_replay(argv):
     true), its lead-in quickly, its start page, then its steps about a second apart, as `replay` events. It never
     counts as testing. `--stop` ends the card's replay where it is, the page left as it is, or ends the person's turn
     in a replay they took over; `--take-over` with it: the browser is the person's from there, and the test runs Flow
-    starts by itself wait until they close it (`--stop` again). `--status` (`--json`): the card's recordings, their
-    last replays, and the replay in Flow's browser now."""
+    starts by itself wait until they close it (`--stop` again); a replay that already ended is taken over where it left
+    its page (`<ID>`'s, else the card's last). `--status` (`--json`): the card's recordings, their last replays, and
+    the replay in Flow's browser now."""
     p = argparse.ArgumentParser(prog="flow replay", description="play a browser test again in Flow's browser, step by "
                                 "step, from its recording")
     p.add_argument("names", nargs="*", metavar="[TASK] ID", help="the card's task folder (default: this worktree's) "
                                                                  "and the test to replay, such as T2")
     p.add_argument("--stop", action="store_true", help="stop the card's replay where it is (the page stays as it is), "
                                                        "or end your turn in a replay you took over")
-    p.add_argument("--take-over", action="store_true", help="with --stop: the browser is yours from there")
+    p.add_argument("--take-over", action="store_true", help="with --stop: the browser is yours from there (a replay "
+                                                            "that already ended: where it left its page)")
     p.add_argument("--status", action="store_true", help="the card's recordings and their replays")
     p.add_argument("--json", action="store_true", help="--status as JSON")
     args = p.parse_args(argv)
     names = list(args.names)
     sid = names.pop().upper() if names and re.match(r"^[THX]\d+$", names[-1], re.I) else None
     if len(names) > 1 or (args.take_over and not args.stop):
-        p.error("usage: flow replay [<task>] <ID> | [<task>] --stop [--take-over] | [<task>] --status [--json]")
+        p.error("usage: flow replay [<task>] <ID> | [<task>] [<ID>] --stop [--take-over] | [<task>] --status [--json]")
     t = replay_task(names[0] if names else None)
     if args.stop:
-        got = replay_stop(t, args.take_over)
+        got = replay_stop(t, args.take_over, sid)
         if args.json:
             json_line({"result": got})
         else:
@@ -17135,14 +17137,25 @@ def replay_view(t):
     return fp.view(t.dir, fr, agent_browser_dir(), t.dir.name, offered, None if offered else REPLAY_NO_BROWSER)
 
 
-def replay_stop(t, take_over=False):
+def replay_stop(t, take_over=False, sid=None):
     """Ends the card's replay at once where it is: the player and any setup agent stopped, the page left as it is.
-    `take_over`: the browser is the person's from there, until they stop again. Returns taken_over, stopped, closed
-    (the person's turn in a replay they took over ended) or "not running"."""
+    `take_over`: the browser is the person's from there, until they stop again; a replay that already ended (it played
+    every step, or couldn't do one) is taken over where it left its page (test `sid`'s, else the card's last), while
+    nothing else uses the browser. Returns taken_over, stopped, closed (the person's turn in a replay they took over
+    ended) or "not running"."""
     fp = play_lib()
     folder = agent_browser_dir()
     with fp.locked(folder):
         cur = fp.current(folder)
+        if not cur and take_over and not fp.busy(folder):
+            ended = fp.last_ended(t.dir, sid)
+            endpoint = replay_browser()[0] if ended else None
+            if ended and endpoint and fp.tab_open(endpoint, ended[1]["tab"]):
+                rec = replay_lib().load(t.p(replay_lib().FOLDER) / ("%s.json" % ended[0])) or {}
+                fp.set_current(folder, {"state": "yours", "task": t.dir.name, "scenario": ended[0],
+                                        "name": rec.get("name") or "", "endpoint": endpoint,
+                                        "tab": ended[1]["tab"], "since": time.time()})
+                return "taken_over"
         if not cur or cur.get("task") != t.dir.name:
             return "not running"
         if cur["state"] == "yours":
@@ -17236,8 +17249,9 @@ def replay_play(t, sid):
         fp.set_current(folder, {"state": "playing", "task": t.dir.name, "scenario": sid, "name": rec["name"],
                                 "pid": os.getpid(), "endpoint": endpoint, "since": time.time()})
     names = [s["name"] for s in rec["steps"]]
-    state = {"recording": rec["recorded"], "started": now(), "state": "playing", "pid": os.getpid(), "step": 0,
-             "of": len(names)}
+    # `run` tells this replay from an earlier one of the test started in the same second (`started` is to the second).
+    state = {"recording": rec["recorded"], "started": now(), "run": uuid.uuid4().hex[:12], "state": "playing",
+             "pid": os.getpid(), "step": 0, "of": len(names)}
     tab = {}
     try:
         try:
@@ -17268,7 +17282,8 @@ def replay_ended(t, sid, name, state, ending, folder, endpoint, tab, pid=None):
     step = ending.get("step", state.get("step") or 0)
     of = state.get("of") or 0
     message = fp.ended_message(why, name=ending.get("name"), step=step, of=of, reason=ending.get("reason"))
-    kept = {k: v for k, v in dict(state, state=why, ended=now(), step=step, message=message,
+    # `tab`: the page it left, which the person may still take over (replay_stop).
+    kept = {k: v for k, v in dict(state, state=why, ended=now(), step=step, message=message, tab=tab,
                                   **{k: ending[k] for k in ("name", "reason") if ending.get(k)}).items()
             if k not in ("pid", "step_name") and v is not None}
     fp.save_state(t.dir, sid, kept)

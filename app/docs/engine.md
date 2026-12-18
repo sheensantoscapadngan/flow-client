@@ -54,7 +54,8 @@ flow finish -> refuses while a high finding is undecided; headless verify (imple
 flow replay [task] <ID> -> one browser test played again in Flow's browser from test-replays/<ID>.json (design.md
            section 41): its setup (requests, else the replay-setup agent) -> lead-in -> start page -> steps, a
            second apart, by lib/flowplay.js under Node (npx, the pinned Playwright MCP's Playwright) -> `replay`
-           events, replays/<ID>.json; --stop [--take-over] ends it at once, the page left as it is
+           events, replays/<ID>.json; --stop [--take-over] ends it at once, the page left as it is;
+           [<ID>] --stop --take-over after it ended takes over the page it left
 ```
 
 `flow status` prints every stage and the next step (`next_action(t)` returns `(action, why)`, the single

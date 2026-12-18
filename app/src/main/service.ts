@@ -24,6 +24,7 @@ import { toDraft, type Draft, type DraftAsk } from '../shared/draft'
 import type { CaseOp, CaseResult } from '../shared/tests'
 import type { StepMark, StepUnblock } from '../shared/step'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
+import type { ReplayStart } from '../shared/replay'
 import type { CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
 import { toRepliesPosted, type RoundReply } from '../shared/rounds'
@@ -785,6 +786,49 @@ export class ServiceSource implements DataSource {
     const r = await this.request(`${this.t(name)}/retest/cancel`, { method: 'POST', body: JSON.stringify(scenarios ? { scenarios } : {}) })
     if (!r.ok) throw new Error(apiError(r.status, await r.text()))
     return ((await r.json()) as { queued: RetestQueue }).queued
+  }
+
+  /** GET /api/tasks/<id>/replay (design.md section 41); null from an engine older than the route. */
+  async replay(name: string): Promise<unknown | null> {
+    const r = await this.request(`${this.t(name)}/replay`)
+    if (r.ok) return r.json()
+    const why = await r.text()
+    if (r.status === 404 && /no such endpoint/.test(why)) return null
+    throw new Error(apiError(r.status, why))
+  }
+
+  /** POST /api/tasks/<id>/replay: started (202), or refused with the engine's own plain words and its `reason`. */
+  async replayStart(name: string, scenario: string): Promise<ReplayStart> {
+    const r = await this.request(`${this.t(name)}/replay`, { method: 'POST', body: JSON.stringify({ scenario }) })
+    if (r.ok) {
+      drop(r)
+      return { started: true }
+    }
+    const text = await r.text()
+    if (r.status === 404 && /no such endpoint/.test(text))
+      return { started: false, reason: 'old', message: 'This copy of Flow is too old to replay a test. Update Flow, then try again.' }
+    let body: { error?: unknown; reason?: unknown } = {}
+    try {
+      body = JSON.parse(text)
+    } catch {
+      // plain text
+    }
+    // The engine's sentence is already the person's ("Flow is testing; replay when it's done."): its `reason` is for
+    // the app, never added to it (shared/errors.ts apiError would).
+    if (r.status === 409 || r.status === 404) {
+      const message = typeof body.error === 'string' ? body.error : text.trim()
+      return { started: false, reason: typeof body.reason === 'string' ? body.reason : r.status === 404 ? 'no_recording' : 'other', message }
+    }
+    throw new Error(apiError(r.status, text))
+  }
+
+  /** POST /api/tasks/<id>/replay/stop: Stop, or with `takeOver` Pause and take over. */
+  async replayStop(name: string, takeOver: boolean, scenario?: string): Promise<{ result: string }> {
+    const body = { ...(takeOver ? { take_over: true } : {}), ...(scenario ? { scenario } : {}) }
+    const r = await this.request(`${this.t(name)}/replay/stop`, { method: 'POST', body: JSON.stringify(body) })
+    if (!r.ok) throw new Error(apiError(r.status, await r.text()))
+    const j = (await r.json()) as { result?: unknown }
+    return { result: typeof j.result === 'string' ? j.result : 'not running' }
   }
 
   async draftRecord(name: string, ask: DraftAsk): Promise<Draft | null> {

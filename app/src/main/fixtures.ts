@@ -86,6 +86,7 @@ import { toChat } from '../shared/chat'
 import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
 import { acceptedDemo, DemoRetest, keptDemo, retestDemo } from './fixtures-retest'
+import { DemoReplay } from './fixtures-replay'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
 import { DemoChats, demoChatBranches, demoChatRepo } from './fixtures-chats'
 import { browserTurn, HOLD } from './fixtures-chat-browser'
@@ -338,7 +339,11 @@ export class FixtureSource implements DataSource {
   /** What the stand-in agent was sent for each turn with attachments, as Claude's stream-json user message. */
   readonly sent: { session: string; message: unknown }[] = []
 
+  /** Replaying a test in Flow's browser (design.md section 41, fixtures-replay.ts). */
+  private replayDemo: DemoReplay
+
   constructor(private dir: string, private speed = 1) {
+    this.replayDemo = new DemoReplay(speed)
     // The findings in today's words (fixtures-words.ts): what a confirmation writes for a reviewer with no context.
     this.snapshots = SNAPSHOTS.map((s) => withReaderWords(JSON.parse(readFileSync(join(dir, 'status', `${s}.json`), 'utf8'))))
     this.reviewSnapshots = REVIEW_SNAPSHOTS.map((s) => withReaderWords(JSON.parse(readFileSync(join(dir, 'review', 'status', `${s}.json`), 'utf8'))))
@@ -1877,6 +1882,23 @@ export class FixtureSource implements DataSource {
   /** As POST /api/tasks/<id>/retest/cancel. */
   async retestCancel(name: string, scenarios: string[] | null): Promise<RetestQueue> {
     return this.retests.cancel(name, scenarios)
+  }
+
+  /** As GET /api/tasks/<id>/replay and its POSTs: the demo's replay (fixtures-replay.ts). */
+  async replay(name: string) {
+    return this.replayDemo.view(name)
+  }
+
+  async replayStart(name: string, scenario: string) {
+    return this.replayDemo.start(name, scenario)
+  }
+
+  async replayStop(name: string, takeOver: boolean) {
+    return this.replayDemo.stop(name, takeOver)
+  }
+
+  async replayStandIn(name: string, page: string) {
+    return this.replayDemo.standIn(name, page)
   }
 
   /** A test run of just these scenarios, started by Flow itself; false while something else holds the card. */
