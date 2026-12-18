@@ -48,6 +48,7 @@ import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { EmptyState } from '../../ui/feedback'
+import { DecisionContext } from './DecisionContext'
 import { RecordDecision } from './RecordDecision'
 import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
 import { FollowedChip, FollowedDetail, ShowIt, followedSays } from './Followed'
@@ -465,6 +466,8 @@ function OpenDecision({ e, about, onChoose, onBehaviour, answerOpen, ask }: {
         <p className="m-0 pl-4 text-[13px] text-muted [overflow-wrap:anywhere]" data-testid="decision-recommends">Flow recommends <span className="font-medium text-text">{displayText(d.recommended)}</span>{d.why ? `. ${displayText(d.why)}` : ''}</p>
       )}
       {d.from?.quote && <div className="pl-4"><Why d={{ ...d, why: d.recommended ? '' : d.why }} /></div>}
+      {/* When it matters and what each answer means, so it is answered from here without asking first. */}
+      <div className="pl-4 empty:hidden"><DecisionContext when={d.when} outcomes={d.outcomes} testid="decision" /></div>
       {(choices.length > 0 || onChoose) && (() => {
         // A long answer wraps inside the card, its button growing taller, never running past the card's edge.
         const answers = (

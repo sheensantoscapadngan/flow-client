@@ -4610,8 +4610,14 @@ def plan_match_test():
                                  + text[blocks[-1].end():])
     # The plan gains an open question that asks what PLAN-3 asks.
     edit_plan(lambda d: d["open_decisions"].append({"id": "Q2", "question": "How are half values rounded?",
-                                                    "kind": "behaviour", "answer": None}))
+                                                    "kind": "behaviour", "answer": None, "options": ["Up", "Down"],
+                                                    "when": "The first average that ends in .5.",
+                                                    "outcomes": [{"option": "Down", "then": "2.5 shows as 2."}]}))
     d = json.loads(e.flow("status", "--json"))
+    q2 = next(q for q in d["plan"]["open_decisions"] if q["id"] == "Q2")
+    check(q2.get("when") == "The first average that ends in .5." and q2.get("outcomes") == [
+        {"option": "Down", "then": "2.5 shows as 2."}] and "when" not in d["plan"]["open_decisions"][0],
+          "an open question carries when it matters and what an answer means, as the plan says them (%r)" % q2)
     review = d["plan"]["review"]
     check(review["folded"] == {"PLAN-2": "PLAN-1"} and review["asks"] == {"PLAN-3": "Q2"}
           and review["needed"] == ["PLAN-1"],
@@ -7609,8 +7615,14 @@ def thread_decide_test():
           and flow_events(ndjson(r.stdout), "result")[-1]["agreed_fix"] == "guard the empty list first",
           "the way to fix it the reply settled is kept on the thread, from its Say how line, and said in the result")
     prompts = [json.loads(l) for l in open(e.count + "/thread-turn-prompts")]
-    check(prompts[-1]["resume"] and prompts[-1]["prompt"] == "what would the fix take?",
-          "a later turn resumes the same thread with only the user's message")
+    check(prompts[-1]["resume"] and prompts[-1]["prompt"].startswith("what would the fix take?\n\nAs always: name no "
+                                                                       "internal id"),
+          "a later turn resumes the same thread with the user's message and a line to name no id")
+    check("Choose: <button> · <reason>" in prompts[0]["prompt"] and "never ask the user to click a button and copy a "
+          "reason" in prompts[0]["prompt"] and "a point in the discussion notes (D3)" in prompts[0]["prompt"],
+          "the first turn says a recommended answer ends the reply as a Choose line, and that no id is named")
+    check(info.get("suggested") == [] and flow_events(ndjson(r.stdout), "result")[-1]["suggested"] == [],
+          "a reply that recommends nothing suggests nothing")
     check(flow_events(ndjson(r.stdout), "warning"), "an edit made during a thread turn is called out")
     open(e.repo + "/calc.js", "w").write(saved)
     out = e.flow("decide", "NOPE-1@abc", "fix", expect=1)
@@ -7687,6 +7699,42 @@ def thread_decide_test():
     check("## %s (decided in the app)" % point["id"] in notes and notes.rstrip().endswith("```")
           and notes.index("(decided in the app)") < notes.rindex("```json"),
           "the notes keep a section for the decision above the JSON block")
+
+    # A reply that recommends an answer ends with Choose lines: kept on the thread, said in the result, and the app's
+    # button records it as the person's, with that reason, replacing what was decided before.
+    reason = "an empty list never reaches the totals page"
+    r = subprocess.run([FLOW, "thread", key, "--turn", "--message", "should I fix it?"], cwd=e.repo,
+                       env=dict(e.env, FAKE_THREAD_REPLY="I would not fix it.\n\n**Choose:** Drop · %s\n"
+                                                         "Choose: Note · worth a look later" % reason),
+                       capture_output=True, text=True)
+    info = json.load(open(os.path.join(folder, "threads", re.sub(r"[^A-Za-z0-9._-]", "_", key) + ".json")))
+    want = [{"option": "Drop", "reason": reason, "about": None},
+            {"option": "Note", "reason": "worth a look later", "about": None}]
+    check(r.returncode == 0 and info.get("suggested") == want and info.get("suggested_at")
+          and flow_events(ndjson(r.stdout), "result")[-1]["suggested"] == want,
+          "the answers a reply recommends are kept on its thread and said in the result (%s)" % info.get("suggested"))
+    # The button: the same decision the row's Drop records, with the suggested reason.
+    e.flow("decide", key, info["suggested"][0]["option"].lower(), "--reason", info["suggested"][0]["reason"])
+    mine = [p for p in notes_points(folder) if p.get("finding") == key]
+    check(len(mine) == 1 and mine[0]["decision"] == "drop" and reason in (mine[0].get("note") or ""),
+          "clicking it records it as the person's answer, with that reason (%s)" % mine)
+
+
+def choose_line_test():
+    print("== a reply's suggested answers: the Choose lines the app shows as buttons")
+    flow = flow_module("flow_choose_line_test")
+    reply = ("It only happens on an empty list.\n\nChoose for “The total shows NaN”: **Drop** · an empty list never "
+             "gets here\n```\nChoose: Fix it · inside code\n```\nChoose: Note · worth a look\nChoose: Later · third")
+    check(flow.choose_lines(reply) == [{"option": "Note", "reason": "worth a look", "about": None},
+                                       {"option": "Later", "reason": "third", "about": None}],
+          "the last two lines outside code (%s)" % flow.choose_lines(reply))
+    check(flow.choose_lines(reply.split("```")[0]) == [{"option": "Drop", "reason": "an empty list never gets here",
+                                                        "about": "The total shows NaN"}],
+          "a line in a chat about several items names its item")
+    check(flow.choose_lines("You could choose Drop · or not.\nChoose: Drop") == [], "other words, or no reason, are none")
+    check("Choose for “<the item's title" in flow.choose_rule("Fix it or Drop", titled=True)
+          and flow.choose_rule("x", titled=True).count("Choose:") == 1,
+          "a chat about several items asks for the item's title on each line")
 
 
 def change_after_build_test():
@@ -8891,6 +8939,8 @@ def chat_test():
             check(code == 200 and flow_events(lines, "exit")[-1]["code"] == 0 and flow_events(lines, "exit")[-1]["stopped"]
                   is False and last["resume"] and last["prompt"].startswith("Go on") and e.n("plan-turn") == turns + 1,
                   "the next turn resumes the same session")
+            check(last["prompt"].rstrip().endswith("name each thing by its title or a short quote."),
+                  "every later turn reminds the agent to name no id (%r)" % last["prompt"][-120:])
             code, out = api_call(base, token, "/api/tasks/%s/threads/BUG-1/stop" % task, "POST", {})
             check(code == 200 and out == {"stopped": False}, "a thread has its own Stop")
         finally:
@@ -10755,6 +10805,57 @@ def same_item_test():
                                     "subject": "risk:RK1", "at": "2026-12-10T10:00:00", "superseded_by": None}])
     check(st["cards"]["risk:RK1"].get("by") == "key" and st["cards"]["risk:RK1"]["carried"]["chosen"] == "Accept it",
           "a risk answered under its key carries, reworded (%s)" % st)
+    choice_meaning_lib_test(fc)
+
+
+def choice_meaning_lib_test(fc):
+    """Answered once, by meaning (design.md "Answered once"): a walkthrough choice answered before in other words goes
+    to the meaning check, and its verdict says whether the answer carries, is asked again with what changed, or belongs
+    to another item."""
+    import flowmeaning as fm
+    at = "2026-12-10T10:00:00"
+    risk = lambda i, title, detail=None: {"id": "risk:RK%d" % i, "kind": "risk", "key": "risk:RK%d" % i,  # noqa: E731
+                                          "title": title, "detail": detail, "since": "2026-12-11T09:00:00"}
+    said = lambda i, title, quote=None: {"id": "rec:%d" % i, "question": "Risk: " + title, "chosen": "Accept it",  # noqa: E731
+                                         "subject": "rec:%d" % i, "at": at, "from": {"quote": quote}}
+    cards = [risk(4, "Big imports of a shop slow down its other jobs", "Other jobs wait until it is done.")]
+    answers = [said(1, "Big imports slow down a shop's other jobs", "Other jobs wait.")]
+    st = fc.choice_standing(cards, answers)
+    ask = st["cards"]["risk:RK4"].get("meaning")
+    check(st["cards"]["risk:RK4"].get("earlier", {}).get("id") == "rec:1" and ask and ask["kind"] == "choice"
+          and ask["was"] == {"words": "Big imports slow down a shop's other jobs", "answer": "Accept it",
+                             "why": "Other jobs wait."}
+          and ask["now"] == {"words": "Big imports of a shop slow down its other jobs",
+                             "why": "Other jobs wait until it is done."}
+          and ask["key"] == fm.pair_key(ask["was"], ask["now"]) and fc.meaning_asks(st) == [ask],
+          "a choice answered in other words waits on the meaning check, with the answer and the words then and now (%s)"
+          % st)
+    verdict = lambda v: fc.choice_standing(cards, answers, {ask["key"]: dict(v, at=1)})["cards"]["risk:RK4"]  # noqa: E731
+    check(verdict({"same": True}) == {"carried": fc.choice_answers(answers)[0], "by": "meaning"},
+          "the same meaning: the earlier answer carries, silently")
+    check(verdict({"same": False, "change": "Now also slows the checkout"}) == {
+        "earlier": fc.choice_answers(answers)[0], "change": "Now also slows the checkout"},
+        "a changed meaning: asked again, with what changed")
+    failed = {ask["key"]: {"failed": True, "at": __import__("time").time()}}
+    check(fc.choice_standing(cards, answers, failed)["cards"]["risk:RK4"] == {"earlier": fc.choice_answers(answers)[0]},
+          "a check that failed lately: asked again as before, the earlier answer beside it")
+    other = fc.choice_standing(cards, answers, {ask["key"]: {"same": False, "other": True, "at": 1}})
+    check(other["cards"]["risk:RK4"] == {"isNew": True} and [a["id"] for a in other["orphans"]] == ["rec:1"],
+          "another item: no pair, the choice is new and the answer an orphan (%s)" % other)
+    # Ruled out, a pair gives way to the next best one: the answer goes to the choice it is about.
+    two = cards + [risk(5, "Big imports slow down the shop's other jobs at night")]
+    first = fc.choice_standing(two, answers)
+    k4 = first["cards"]["risk:RK4"].get("meaning", {}).get("key")
+    k5 = fc.meaning_ask(fc.choice_answers(answers)[0], two[1])["key"]
+    then = fc.choice_standing(two, answers, {k4: {"same": False, "other": True, "at": 1}, k5: {"same": True, "at": 1}})
+    check(k4 and "earlier" in first["cards"]["risk:RK4"] and first["cards"]["risk:RK5"] == {"isNew": True}
+          and then["cards"]["risk:RK5"].get("by") == "meaning" and then["cards"]["risk:RK4"] == {"isNew": True}
+          and then["orphans"] == [],
+          "a pair the check rules out gives the answer to the next best choice (%s / %s)" % (first, then))
+    # Carried by key or by the same words, nothing is asked.
+    keyed = fc.choice_standing([risk(1, "Big imports slow down a shop's other jobs")], answers)
+    check(fc.meaning_asks(keyed) == [] and keyed["cards"]["risk:RK1"].get("by") == "words",
+          "an answer that carries by the same words asks no check")
 
 
 def flow_module(name):
@@ -11374,6 +11475,9 @@ def raise_keys_test():
     from pathlib import Path
     told = flow.earlier_raises(Path(path))
     check('RP1 "The link lasts a day"' in told and "next number never used" in told, "the writer keeps keys (%s)" % told)
+    told = flow.earlier_raises(Path(path), fc.choice_answers(recorded))
+    check('RP1 "The link lasts a day" (answered: Raise it)' in told and "a new key only for a point about something "
+          "else" in told, "the writer is told which points the person answered (%s)" % told)
     sections = [{"id": "raise", "data": {"points": [{"id": "RP1", "point": "The link lasts a day"},
                                                     {"id": "RP3", "point": "Coupons apply twice"}]}}]
     flow.raise_since(Path(path), sections)
@@ -11382,6 +11486,76 @@ def raise_keys_test():
           "a kept point keeps when it was first raised; a new one is stamped now (%s)" % rows)
     check(flow.DOC_DATA_PARTS.get("raise") == "points" and flow.part_data("raise", md + "\n```json\n%s\n```\n" % json.dumps(
         {"part": "raise", "points": []}))[1] == {"part": "raise", "points": []}, "the part's block is read off its text")
+    # A new page that words an answered point differently asks the meaning check ahead, in the background, once.
+    import types
+    import flowmeaning as fm
+    t = stand_in_task("raise-keys-meaning")
+    open(t.p("walkthrough.json"), "w").write(json.dumps(walk))
+    fr.add_decision(t.dir, {"question": "Raise: The link lasts only a day", "chosen": "Drop it",
+                            "options": ["Raise it", "Drop it"]})
+    started = []
+
+    def popen(cmd, **kw):
+        started.append((cmd, kw.get("cwd")))
+        return types.SimpleNamespace(pid=os.getpid())
+    flow.subprocess = types.SimpleNamespace(Popen=popen, DEVNULL=None, STDOUT=None)
+    flow.ask_choice_meaning(t)
+    waiting = fm.waiting(t.dir / "marks")
+    check(len(started) == 1 and started[0][0][-3:] == ["record", "--meaning", "--json"]
+          and started[0][1] == str(t.worktree) and [w["kind"] for w in waiting] == ["choice"]
+          and waiting[0]["was"]["words"] == "The link lasts only a day",
+          "the page's rewording of an answered point is asked ahead in the background (%s, %s)" % (started, waiting))
+    flow.ask_choice_meaning(t)
+    check(len(started) == 1, "while that check runs, writing the page again starts no other")
+    fm.finished(t.dir / "marks", os.getpid())
+    fm.keep(t.dir / "marks", {waiting[0]["key"]: {"same": True, "at": 1}})
+    flow.ask_choice_meaning(t)
+    st = fr.choice_standing(walk, fr.own(t.dir)["decisions"], fm.cache(t.dir / "marks"))
+    check(len(started) == 1 and st["cards"]["raise:RP1"].get("by") == "meaning",
+          "once judged, nothing is asked again and the answer carries by meaning (%s)" % st)
+
+
+def choice_repair_test():
+    print("== answered once, by meaning: an answer the check says is about another risk pairs anew in the same "
+          "command, so the risk it is about still carries it")
+    import types
+    from pathlib import Path
+    flow = flow_module("flow_choice_repair_test")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowmeaning as fm
+    import flowrecord as fr
+    # Words where pairing by likeness goes wrong first: the timeout answer is paired with the background-jobs risk.
+    rows = [{"id": "RK1", "risk": "A big shop's export can run past the request timeout before its file is ready"},
+            {"id": "RK3", "risk": "A large export slows down the shop's other background jobs"}]
+    walk = {"sections": [{"id": "risk", "md": "", "data": {"part": "risk", "decide": rows}}]}
+    t = stand_in_task("choice-repair")
+    open(t.p("walkthrough.json"), "w").write(json.dumps(walk))
+    for q, a in (("Risk: Exporting a large shop can time out before the file is written", "Accept it"),
+                 ("Risk: A large export fills up the shop's disk", "Fix it first")):
+        fr.add_decision(t.dir, {"question": q, "chosen": a, "options": ["Fix it first", "Accept it"]})
+    first = fr.choice_standing(walk, fr.own(t.dir)["decisions"], fm.cache(t.dir / "marks"))
+    asked = (first["cards"].get("risk:RK3") or {}).get("meaning") or {}
+    check(asked.get("was", {}).get("words", "").startswith("Exporting a large shop"),
+          "the likeness pairing goes wrong first, as the case needs (%s)" % first["cards"])
+    # The stand-in check: the timeout answer means the same as RK1's words; any other pair is about another risk.
+    passes = []
+
+    def judge(t_, label, prompt, out, **kw):
+        given = json.load(open(t.p("record-checks") / "meaning.json"))["pairs"]
+        passes.append([p["now"]["words"][:12] for p in given])
+        same = lambda p: p["then"]["words"].startswith("Exporting") and p["now"]["words"].startswith("A big shop")  # noqa: E731
+        Path(out).write_text("```json\n%s\n```\n" % json.dumps({"verdicts": [
+            {"id": p["id"], "same": True} if same(p) else {"id": p["id"], "same": False, "other": True} for p in given]}))
+        return types.SimpleNamespace(returncode=0), "log"
+    flow.claude_exec, flow.wait_all = judge, lambda procs, **kw: None
+    flow.unattended_prompt = lambda t_, skill, body: body
+    check(len(flow.queue_choice_meaning(t)) == 1, "the page's one rewording waits for the check")
+    flow.record_meaning(t)
+    then = fr.choice_standing(walk, fr.own(t.dir)["decisions"], fm.cache(t.dir / "marks"))
+    check(len(passes) == 2 and then["cards"].get("risk:RK1", {}).get("by") == "meaning"
+          and then["cards"].get("risk:RK3") == {} and len(then["orphans"]) == 1,
+          "one command: the wrong pair is said to be another risk, the right one is asked next and carries; the risk "
+          "nobody answered stands on no answer and the disk answer is listed (%s, %s)" % (passes, then))
 
 
 def restated_match_test():
@@ -13181,7 +13355,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_auto_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_auto_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, auto_show_test)
 selected = set(sys.argv[1:])

@@ -18,6 +18,8 @@ interface Entry {
   auto?: AutoProve | null
   /** A test run going on (shared/autoprove.ts proofRun): a row whose proof is out of date says it is retested now. */
   run?: ProofRun | null
+  /** The card's status, for what its threads name (shared/chatrefs.ts). */
+  s?: TaskStatus | null
 }
 
 const cards = new Map<string, Entry>()
@@ -32,9 +34,9 @@ export function useCardRecord(task: string, s: TaskStatus | undefined, open: Ope
   const run = useMemo(() => (s ? proofRun(s.test?.running, null, auto, s.working) : null), [s, auto])
   useEffect(() => {
     if (!record) return
-    cards.set(task, { record, open, auto, run })
+    cards.set(task, { record, open, auto, run, s })
     changed()
-  }, [task, record, open, auto, run])
+  }, [task, record, open, auto, run, s])
   useEffect(() => () => {
     cards.delete(task)
     changed()

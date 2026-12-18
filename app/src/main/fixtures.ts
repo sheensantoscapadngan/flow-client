@@ -1053,14 +1053,18 @@ export class FixtureSource implements DataSource {
     return 'I could not find that in this change’s record.'
   }
 
-  /** A finding thread's reply, streamed the way Claude streams: what the finding rests on, from the review. */
-  private threadReply(c: Card, key: string, _message: string): StreamLine[] {
-    const f = (this.reviewSnapshots[c.at].findings?.open ?? []).find((x) => x.key === key)
+  /** A finding thread's reply, streamed the way Claude streams: what the finding rests on, from the review. Asked what
+   * to do about it, it suggests an answer on a line of its own, as the thread prompt asks (bin/flow choose_rule). */
+  private threadReply(c: Card, key: string, message: string): StreamLine[] {
+    // A review's finding, or one on the card's own change.
+    const f = [...(this.reviewSnapshots[c.at]?.findings?.open ?? []), ...(c.kind === 'build' ? this.status(c).findings?.open ?? [] : [])]
+      .find((x) => x.key === key)
     const text = f
       ? `Looking at \`${f.file}${f.line ? `:${f.line}` : ''}\`: ${f.problem ?? f.title}\n\n` +
         (f.likelihood_why ? `**How likely:** ${f.likelihood_why}.\n\n` : '') +
         (f.impact_why ? `**If it happens:** ${f.impact_why}.\n\n` : '') +
-        (f.fix ? `If you raise it, a concrete ask helps: ${f.fix}` : '')
+        (f.fix ? `If you raise it, a concrete ask helps: ${f.fix}` : '') +
+        (/\b(should|which|what do)\b/i.test(message) ? '\n\nChoose: Drop · The page checks for an empty list before it calls this, so it never happens.' : '')
       : key.startsWith(`${c.name}/`) ? this.recordReply(c, key.slice(c.name.length + 1))
       : key.startsWith('ask:') ? 'That passage says what the change does at that point; the code behind it is where the plan said it would be. (Demo data: the stand-in answers every highlighted passage the same way.)'
       : /^(raise:\d+|disputed:[\w-]+:\d+|[a-z]+:[A-Z]{1,3}\d+)$/.test(key)
@@ -1604,6 +1608,9 @@ export class FixtureSource implements DataSource {
 
   async decide(name: string, subject: string, choice: DecisionChoice, reason: string) {
     const c = this.card(name)
+    // Held while an e2e test sets `globalThis.__flowDemoDecideHold`, so it can see what a click shows before the engine
+    // answers.
+    while ((globalThis as { __flowDemoDecideHold?: boolean }).__flowDemoDecideHold) await sleep(50)
     if (c.kind === 'review') {
       if (this.laterDecide(c, subject, choice, reason)) return
       return this.triage(c, [{ key: subject, decision: choice as TriageChoice, note: reason }])

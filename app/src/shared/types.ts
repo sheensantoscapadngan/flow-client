@@ -95,6 +95,16 @@ export interface OpenDecision {
   answered_by?: QuestionAnswer | null
   /** Open, but alike something the person answered on this card: offered in one click ("Use this answer"). */
   earlier?: QuestionAnswer | null
+  /** When the answer starts to matter and to whom (the plan-task skill); absent on a plan written before. */
+  when?: string | null
+  /** What each answer means, in the options' order (the plan-task skill); absent on a plan written before. */
+  outcomes?: DecisionOutcome[]
+}
+
+/** What one answer to an open decision means for the people it touches: "Only a link" → "Large exports arrive …". */
+export interface DecisionOutcome {
+  option: string
+  then: string
 }
 
 /** An answer on the card that answers a plan question (lib/flowcarry.py question_answer). */

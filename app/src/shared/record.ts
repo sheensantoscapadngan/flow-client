@@ -7,7 +7,7 @@ import { outcomeOf, rowReason } from './decided'
 import { displayText, isInternalName, nameOf, plainText } from './display'
 import { toCardRepos, type CardRepo } from './multi'
 import { labelled, type Labelled } from './rowlabel'
-import type { Decision, Exchange, Finding, OpenDecision, QuestionAnswer, Scenario, TaskStatus } from './types'
+import type { Decision, DecisionOutcome, Exchange, Finding, OpenDecision, QuestionAnswer, Scenario, TaskStatus } from './types'
 import type { KeptResult } from './tests'
 import { toReplayBroke, type ReplayBroke } from './replay'
 
@@ -119,6 +119,10 @@ export interface RecDecision {
   chosen: string | null
   /** Flow's recommendation, for an open decision. */
   recommended: string | null
+  /** For an open decision, when its answer starts to matter and to whom, and what each answer means (the plan-task
+   * skill); absent where the plan gave none. */
+  when?: string | null
+  outcomes?: DecisionOutcome[]
   why: string
   who: Who
   at: string | null
@@ -455,6 +459,16 @@ function toLinks(v: unknown): LineageLink[] {
   }))
 }
 
+/** An open decision's `when` and `outcomes` as the engine sends them (lib/flowrecord.py decision_context): only what
+ * is there, so a decision from before them has neither. */
+export function decisionContext(o: Record<string, unknown>): Pick<RecDecision, 'when' | 'outcomes'> {
+  const when = typeof o.when === 'string' && o.when.trim() ? o.when.trim() : null
+  const outcomes = (Array.isArray(o.outcomes) ? o.outcomes : []).map((x) => (x && typeof x === 'object' ? (x as Record<string, unknown>) : {}))
+    .filter((x) => typeof x.option === 'string' && typeof x.then === 'string' && x.then.trim())
+    .map((x) => ({ option: x.option as string, then: (x.then as string).trim() }))
+  return { ...(when ? { when } : {}), ...(outcomes.length ? { outcomes } : {}) }
+}
+
 export function toDecision(v: unknown, cards = new Map<string, CardLink>()): RecDecision | null {
   const o = obj(v)
   const id = str(o.id ?? o.subject)
@@ -476,6 +490,7 @@ export function toDecision(v: unknown, cards = new Map<string, CardLink>()): Rec
     options: strs(o.options),
     chosen,
     recommended: strOrNull(o.recommended ?? o.recommendation),
+    ...decisionContext(o),
     why: str(o.why ?? o.reason),
     who: toWho(o.who, source),
     at: strOrNull(o.at),
@@ -783,7 +798,7 @@ function deriveDecisions(s: TaskStatus, behaviours: RecBehaviour[]): RecDecision
   for (const q of s.plan?.open_decisions ?? []) {
     if (q.answer) continue
     out.push({ ...base, id: `plan:${q.id}`, title: q.question, question: toQuestion((q as unknown as O).settles), chosen: null, recommended: q.recommended,
-      options: planOptions(strs(q.options), q.recommended), why: '', who: 'claude-recommended', at: null, about: about(q), source: 'plan' })
+      options: planOptions(strs(q.options), q.recommended), ...decisionContext(q as unknown as O), why: '', who: 'claude-recommended', at: null, about: about(q), source: 'plan' })
   }
   // A review's findings not triaged yet: each is a decision to make (triage is deciding).
   const findings = new Map((s.findings?.open ?? []).map((f) => [f.key, f]))

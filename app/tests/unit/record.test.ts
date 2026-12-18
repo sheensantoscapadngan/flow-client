@@ -78,6 +78,7 @@ import {
   timeline,
   toHistory,
   toRecord,
+  toDecision,
   toBehaviour,
   existingTitle,
   behaviourParts,
@@ -1151,5 +1152,20 @@ describe("an open decision's answers", () => {
     const open = deriveRecord(s).decisions.find((d) => d.id === 'plan:Q1')!
     expect(open.options).toEqual(['round half up'])
     expect(answerChoices(open)).toEqual([{ answer: 'round half up', recommended: true, short: true }])
+  })
+
+  // Issue: an open decision did not say enough to answer it without asking first.
+  it('carries when a question matters and what each answer means, from the engine and from the status', () => {
+    const context = { when: ' The first average of an empty list. ', outcomes: [{ option: 'truncate', then: 'An average of 2.5 shows as 2.' }, { option: 'round half up', then: '' }, { then: 'no option' }] }
+    expect(toDecision({ id: 'plan:Q1', question: 'Round?', chosen: null, status: 'open', options: ['truncate', 'round half up'], ...context })).toMatchObject({
+      when: 'The first average of an empty list.', outcomes: [{ option: 'truncate', then: 'An average of 2.5 shows as 2.' }]
+    })
+    // A decision from before them has neither.
+    const before = toDecision({ id: 'plan:Q1', question: 'Round?', chosen: null, status: 'open' })!
+    expect('when' in before || 'outcomes' in before).toBe(false)
+    const s = read('status/1-planning-open-decision.json') as TaskStatus
+    const q = s.plan!.open_decisions![0]
+    const derived = deriveRecord({ ...s, plan: { ...s.plan!, open_decisions: [{ ...q, ...context }] } } as TaskStatus).decisions.find((d) => d.id === 'plan:Q1')
+    expect(derived).toMatchObject({ when: 'The first average of an empty list.', outcomes: [{ option: 'truncate', then: 'An average of 2.5 shows as 2.' }] })
   })
 })

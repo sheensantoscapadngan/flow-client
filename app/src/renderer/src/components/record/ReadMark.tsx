@@ -182,7 +182,10 @@ export function useMeaningCheck(task: string, items: ReadItem[], on: boolean) {
   }, [task, asks])
 }
 
-async function askMeaning(task: string, asks: MeaningAsk[]) {
+/** Asks the meaning check about these pairs (once per pair this session), and reads its verdicts as they come: they
+ * land in the card's read marks (`meaning`). Also how a walkthrough choice answered in other words is checked
+ * (behaviour/ToDecide.tsx useChoiceMatches). */
+export async function askMeaning(task: string, asks: MeaningAsk[]) {
   const done = askedMeaning.get(task) ?? new Set<string>()
   askedMeaning.set(task, done)
   const fresh = asks.filter((a) => !done.has(a.key))

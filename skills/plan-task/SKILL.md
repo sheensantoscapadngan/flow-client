@@ -137,6 +137,13 @@ The test pass shows each one, and that is how flow knows the decision is followe
 - When the user's answer differs from your recommendation, rewrite `expect` for the answer they chose.
 - `process` questions have no `expect`.
 
+The user answers each question from its card alone, without asking you first, so each also has, in
+plain words someone who has not read the code follows, one sentence each, under 160 characters:
+- `when`: when the answer starts to matter and to whom ("The first time an admin exports a list of
+  more than 10,000 members").
+- `outcomes`: one `{"option", "then"}` per option, `option` word for word as in `options`, and `then`
+  what that answer means for the people it touches ("Large exports arrive by email a minute later").
+
 flow may list what related changes decided before ("Decided on TEST-30 (2026-11-02): <question> → <answer>
 because <why> [TEST-30/rec:2]"). A question one of them already answers is not open: follow that answer
 and cite it where the plan relies on it ("as decided on TEST-30 [TEST-30/rec:2]"). When this change
@@ -199,7 +206,7 @@ tell them to exit: flow then has Fable review the plan (see "Plan review" below)
 - ...
 
 ```json
-{"plan": "plan", "intended": {"behaves": "...", "looks": "Unchanged", "feels": "...", "rules": "..."}, "acceptance_criteria": [{"id": "A1", "text": "...", "short": "...", "question": "behaves"}, {"id": "A2", "text": "A name is 1 to 64 characters", "short": "Name length", "question": "rules", "copy": [{"when": "empty", "text": "Enter a name"}, {"when": "over 64 characters", "text": "Use 64 characters or fewer"}]}], "open_decisions": [{"id": "Q1", "question": "...", "recommended": "Only a link", "options": ["Only a link", "Attach files under 5 MB"], "kind": "behaviour", "expect": [{"what": "...", "via": "test"}], "answer": null}], "test_scenarios": [{"id": "T1", "name": "...", "how": "...", "expected": "...", "question": "behaves", "proves": ["A1"]}], "plan_review_responses": []}
+{"plan": "plan", "intended": {"behaves": "...", "looks": "Unchanged", "feels": "...", "rules": "..."}, "acceptance_criteria": [{"id": "A1", "text": "...", "short": "...", "question": "behaves"}, {"id": "A2", "text": "A name is 1 to 64 characters", "short": "Name length", "question": "rules", "copy": [{"when": "empty", "text": "Enter a name"}, {"when": "over 64 characters", "text": "Use 64 characters or fewer"}]}], "open_decisions": [{"id": "Q1", "question": "...", "recommended": "Only a link", "options": ["Only a link", "Attach files under 5 MB"], "kind": "behaviour", "expect": [{"what": "...", "via": "test"}], "when": "...", "outcomes": [{"option": "Only a link", "then": "..."}, {"option": "Attach files under 5 MB", "then": "..."}], "answer": null}], "test_scenarios": [{"id": "T1", "name": "...", "how": "...", "expected": "...", "question": "behaves", "proves": ["A1"]}], "plan_review_responses": []}
 ```
 ~~~
 
@@ -208,7 +215,7 @@ The JSON block comes last and is read by a script. `acceptance_criteria` and eac
 built. `intended` holds the four **Intended:** lines, keyed `behaves`, `looks`, `feels`, and `rules`, and each
 criterion's and scenario's `question` is the heading it sits under, by the same keys. A scenario's
 `proves` lists the ids of the criteria it proves, as its **Proves:** line says. A criterion's `short` and
-`copy` and a decision's `options`, `kind`, `expect` (and `supersedes`, when it has one) are in the JSON only. `recommended` is your recommended answer, as in the Markdown, and appears in `options` exactly as written there. `answer` stays `null` until the user decides; `flow approve` refuses while any answer is
+`copy` and a decision's `options`, `kind`, `expect`, `when`, `outcomes` (and `supersedes`, when it has one) are in the JSON only. `recommended` is your recommended answer, as in the Markdown, and appears in `options` exactly as written there. `answer` stays `null` until the user decides; `flow approve` refuses while any answer is
 `null`. `plan_review_responses` mirrors the `## Plan review responses` lines (see "Plan review"), empty
 until there are any. The desktop app shows decisions from this block, so keep it in step with the
 Markdown. Never use em dashes.

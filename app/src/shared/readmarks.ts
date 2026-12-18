@@ -175,6 +175,8 @@ export interface Meaning {
   same?: boolean
   change?: string | null
   failed?: boolean
+  /** A walkthrough choice paired with an earlier answer is another item altogether (kind `choice` only). */
+  other?: boolean
 }
 
 /** The verdicts kept on a card, by pair key (GET /api/tasks/<id>/read's `meaning`). */
@@ -219,6 +221,7 @@ export function toMeaning(raw: unknown): MeaningMap {
     const m = objOf(v)
     if (m.failed === true) return [[k, { failed: true }]]
     if (m.same === true) return [[k, { same: true }]]
+    if (m.same === false && m.other === true) return [[k, { same: false, other: true }]]
     if (m.same === false && typeof m.change === 'string' && m.change.trim()) return [[k, { same: false, change: m.change.trim() }]]
     return []
   }))
@@ -295,7 +298,8 @@ function meaningWords(s: ReadSeen, rules: boolean): MeaningWords {
  * sides), where it is, and its words then and now. */
 export interface MeaningAsk {
   key: string
-  kind: ReadTab
+  /** Where the row is; `choice`: a walkthrough risk or point against the answer the person gave it in other words. */
+  kind: ReadTab | 'choice'
   was: MeaningWords
   now: MeaningWords
 }

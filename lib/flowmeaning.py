@@ -10,8 +10,14 @@ verdict yet wait in the task folder's marks/meaning-todo.json; `flow record --me
 pass failed, which the app reads as no verdict (it then says what changed word by word, as before). The same pair is
 never asked twice: a verdict is kept for good, a failure for RETRY seconds.
 
+The same cache answers a second question (design.md "Answered once"): whether a walkthrough choice the person answered
+in other words (a risk or a point worth raising, kind `choice`) is still the one they answered. The engine pairs them
+(lib/flowcarry.py choice_standing) and keys each pair itself (`pair_key`); a verdict may then also say the two are
+different items, not a rewording ({same: false, other: true}).
+
 Nothing here starts a pass: the API starts the command (lib/flowapi.py read_meaning), never a status read. Stdlib only.
 """
+import hashlib
 import json
 import os
 import re
@@ -40,7 +46,7 @@ KEY = re.compile(r"^[0-9a-f]{8,32}$")
 # code's places, a diagram's hash) is compared by the app as it is, never by meaning.
 TEXT = ("words", "before", "after", "answer", "why", "does", "instead")
 LISTS = ("rules", "folded")
-KINDS = ("behaviour", "decisions", "evidence", "built")
+KINDS = ("behaviour", "decisions", "evidence", "built", "choice")
 CHANGE_MAX = 140
 
 
@@ -101,6 +107,12 @@ def pairs_of(body):
     return out
 
 
+def pair_key(was, now):
+    """The key of a pair the engine asks about itself (a walkthrough choice against its earlier answer): the same words
+    always give the same key, so a verdict is found again on every read and the app passes the key on as it is."""
+    return hashlib.sha256(json.dumps([was, now], sort_keys=True).encode()).hexdigest()[:32]
+
+
 def cache(folder):
     """Every verdict kept on the card: {key: {same, change?, failed?, at}}."""
     data = _read(Path(folder) / CACHE, {})
@@ -145,11 +157,13 @@ def given(pairs):
 
 
 def parse(data, pairs):
-    """The pass's answer, {verdicts: [{id, same, change?}]}, as {key: verdict} for the pairs it was given. A pair it
-    left out, or said differs without saying how, is a failure."""
+    """The pass's answer, {verdicts: [{id, same, change?, other?}]}, as {key: verdict} for the pairs it was given. A pair
+    it left out, or said differs without saying how, is a failure; one it says is a different item altogether (`other`,
+    kind choice only) needs no phrase."""
     if not isinstance(data, dict) or not isinstance(data.get("verdicts"), list):
         raise MeaningError("the pass gave no verdicts")
     ids = {"P%d" % (i + 1): p["key"] for i, p in enumerate(pairs)}
+    kinds = {p["key"]: p.get("kind") for p in pairs}
     at = time.time()
     out = {}
     for v in data["verdicts"]:
@@ -161,7 +175,9 @@ def parse(data, pairs):
             continue
         change = v.get("change")
         change = re.sub(r"\s+", " ", change).strip().rstrip(".") if isinstance(change, str) else ""
-        if change:
+        if v.get("other") is True and kinds.get(key) == "choice":
+            out[key] = {"same": False, "other": True, "at": at}
+        elif change:
             if len(change) > CHANGE_MAX:
                 change = change[:CHANGE_MAX - 1].rstrip() + "…"
             out[key] = {"same": False, "change": change[0].upper() + change[1:], "at": at}

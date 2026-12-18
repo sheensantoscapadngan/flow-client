@@ -1041,7 +1041,20 @@ def fake_claude():
             sys.exit(1)
         given = json.load(open(re.search(r"The pairs: (\S+?)\. ", prompt).group(1)))
         flat = lambda w: re.sub(r"\bcode\b|[^a-z0-9]+", "", json.dumps(w, sort_keys=True).lower())
+        # A walkthrough choice against its earlier answer (kind choice): titles under half alike (lib/flowcarry.py
+        # similarity) are another item; a title whose numbers moved changed; else the same meaning.
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+        import flowcarry
+
+        def choice(p):
+            was, now = p["then"].get("words") or "", p["now"].get("words") or ""
+            if flowcarry.similarity(was, now) < 0.5:
+                return {"id": p["id"], "same": False, "other": True}
+            if re.findall(r"\d+", was) != re.findall(r"\d+", now):
+                return {"id": p["id"], "same": False, "change": "Says something new: " + now[:40]}
+            return {"id": p["id"], "same": True}
         print("Checked.\n\n```json\n%s\n```" % json.dumps({"verdicts": [
+            choice(p) if p.get("kind") == "choice" else
             {"id": p["id"], "same": True} if flat(p["then"]) == flat(p["now"]) else
             {"id": p["id"], "same": False, "change": "Says something new: " + (p["now"].get("words") or "")[:40]}
             for p in given["pairs"]]}))

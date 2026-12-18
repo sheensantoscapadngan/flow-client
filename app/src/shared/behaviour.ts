@@ -14,7 +14,8 @@ import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { toString } from 'mdast-util-to-string'
 import { gfm } from 'micromark-extension-gfm'
-import type { Decision, Scenario, StageInfo, TaskStatus } from './types'
+import type { Decision, DecisionOutcome, Scenario, StageInfo, TaskStatus } from './types'
+import { contentHash, type MeaningAsk, type MeaningMap, type MeaningWords } from './readmarks'
 
 // ------------------------------------------------------------------------------------------------ the walkthrough
 
@@ -1350,6 +1351,11 @@ export interface RiskRow {
   tone: 'needs' | 'neutral'
   /** When the walkthrough first asked it (bin/flow risk_since), as the record's times read; null when not known. */
   since: string | null
+  /** When it starts happening and to whom, and what fixing it first or accepting it means (the walkthrough-doc
+   * skill's `when`, `if_fix`, `if_accept`); null on a page written before them. */
+  when?: string | null
+  ifFix?: string | null
+  ifAccept?: string | null
 }
 
 export interface Risks {
@@ -1360,10 +1366,15 @@ export interface Risks {
   rest: string
 }
 
-/** The Risks part's JSON block (`{"part": "risk", "decide": [{id, risk, since}]}`): each risk's key, by its words. */
-function riskKeys(data: unknown): { id: string; words: string; since: string | null }[] {
+/** A line of a walkthrough block that gives a choice its context, in plain text: null when it is not there. */
+const contextLine = (v: unknown): string | null => (typeof v === 'string' && plain(v) ? plain(v) : null)
+
+/** The Risks part's JSON block (`{"part": "risk", "decide": [{id, risk, since, when, if_fix, if_accept}]}`): each
+ * risk's key, by its words, and what the row says beyond the table. */
+function riskKeys(data: unknown): { id: string; words: string; since: string | null; when: string | null; ifFix: string | null; ifAccept: string | null }[] {
   const seen = new Set<string>()
-  return arr(obj(data).decide).map(obj).map((x) => ({ id: str(x.id).trim(), words: sameWords(plain(str(x.risk))), since: strOrNull(x.since) }))
+  return arr(obj(data).decide).map(obj).map((x) => ({ id: str(x.id).trim(), words: sameWords(plain(str(x.risk))), since: strOrNull(x.since),
+    when: contextLine(x.when), ifFix: contextLine(x.if_fix), ifAccept: contextLine(x.if_accept) }))
     // A key given twice names the first risk only.
     .filter((x) => /^[A-Z]{1,3}\d+$/.test(x.id) && !seen.has(x.id) && Boolean(seen.add(x.id)))
 }
@@ -1385,7 +1396,9 @@ export function parseRisks(md: string, data: unknown = null): Risks {
   const decide = t
     ? t.rows.map((r, i) => {
         const level = r[col(t.head, /level|answer/i, 1)] ?? ''
-        return { id: keyed[i]?.id ?? null, risk: risks[i], level, what: r[col(t.head, /what happens|if it goes wrong|why/i, 2)] ?? '', tone: (/attention|high|medium/i.test(level) ? 'needs' : 'neutral') as RiskRow['tone'], since: keyed[i]?.since ?? null }
+        const k = keyed[i]
+        return { id: k?.id ?? null, risk: risks[i], level, what: r[col(t.head, /what happens|if it goes wrong|why/i, 2)] ?? '', tone: (/attention|high|medium/i.test(level) ? 'needs' : 'neutral') as RiskRow['tone'], since: k?.since ?? null,
+          when: k?.when ?? null, ifFix: k?.ifFix ?? null, ifAccept: k?.ifAccept ?? null }
       })
     : null
   const decMd = dec?.md ?? ''
@@ -1414,6 +1427,11 @@ export interface RaisePoint {
   key?: string | null
   /** When the walkthrough first raised it (its block's `since`); absent when not known. */
   since?: string | null
+  /** When it happens and to whom, and what raising or dropping it means (its block's `when`, `if_raise`, `if_drop`);
+   * absent on a page written before them. */
+  when?: string | null
+  ifRaise?: string | null
+  ifDrop?: string | null
 }
 
 /**
@@ -1429,8 +1447,15 @@ export interface ChangeChoice {
   question: string
   /** What it is, in a line. */
   title: string
-  /** What follows from it, or what to ask (plain text); null when there is nothing more. */
+  /** What follows from it (plain text): a risk's "what happens", a point's first sentence; null when there is nothing
+   * more. */
   detail: string | null
+  /** The question a point worth raising puts (its "Ask:" line, plain text); absent for a risk, or a point with none. */
+  askLine?: string | null
+  /** When it matters and to whom (plain text); absent where the walkthrough did not say (a page from before 0.4.3). */
+  when?: string | null
+  /** What each answer means, in the options' order: only those the walkthrough says. */
+  outcomes?: DecisionOutcome[]
   options: [string, string]
   /** As written, for its conversation. */
   md: string
@@ -1451,22 +1476,32 @@ export interface ChangeChoice {
 /** The choice a risk to decide is asked as: its key, else its place on the page. */
 export const riskChoiceId = (r: Pick<RiskRow, 'id'>, i: number): string => (r.id ? `risk:${r.id}` : `risk:${i + 1}`)
 
+/** Each answer with what it means, where the walkthrough says. */
+const outcomesOf = (options: [string, string], then: [string | null | undefined, string | null | undefined]): DecisionOutcome[] =>
+  options.flatMap((option, i) => (then[i] ? [{ option, then: then[i]! }] : []))
+
 export function changeChoices(m: Pick<BehaviourModel, 'risks' | 'raise'>, kind: 'build' | 'review'): ChangeChoice[] {
-  const risks = (m.risks?.decide ?? []).map((r, i): ChangeChoice => ({
-    id: riskChoiceId(r, i), kind: 'risk', ask: 'Accept this risk?', question: `Risk: ${plain(r.risk)}`, title: plain(r.risk),
-    detail: plain(r.what) || null, options: kind === 'review' ? ['Comment on it', 'Drop it'] : ['Fix it first', 'Accept it'],
-    md: `Risk: ${r.risk} (${r.level}). ${r.what}`, stake: r.tone === 'needs', subject: r.id ? `risk:${r.id}` : null, since: r.since
-  }))
+  const risks = (m.risks?.decide ?? []).map((r, i): ChangeChoice => {
+    const options: [string, string] = kind === 'review' ? ['Comment on it', 'Drop it'] : ['Fix it first', 'Accept it']
+    return {
+      id: riskChoiceId(r, i), kind: 'risk', ask: 'Accept this risk?', question: `Risk: ${plain(r.risk)}`, title: plain(r.risk),
+      detail: plain(r.what) || null, when: r.when ?? null, outcomes: outcomesOf(options, [r.ifFix, r.ifAccept]), options,
+      md: `Risk: ${r.risk} (${r.level}). ${r.what}`, stake: r.tone === 'needs', subject: r.id ? `risk:${r.id}` : null, since: r.since
+    }
+  })
   const raise = m.raise.map((p, i): ChangeChoice => {
     const rest = p.stake ? p.claim.slice(p.stake.length).replace(/^[:\s]+/, '') : ''
     const title = plain(rest || p.claim).replace(/^./, (x) => x.toUpperCase())
+    const options: [string, string] = kind === 'review' ? ['Comment on it', 'Drop it'] : ['Raise it', 'Drop it']
     return {
       // Its key (raise:RP1, durable) when flow gave one, else its place; only a durable key is what its answer is
       // recorded under (`subject`).
       id: p.key || `raise:${i + 1}`, subject: p.key && /^raise:[A-Z]/.test(p.key) ? p.key : null, since: p.since ?? null, kind: 'raise', ask: kind === 'review' ? 'Comment on this?' : 'Raise this?', question: `Raise: ${title}`, title,
-      detail: p.ask ? plain(p.ask) : p.body ? plain(p.body).split(/(?<=[.!?])\s/)[0] : null,
-      options: kind === 'review' ? ['Comment on it', 'Drop it'] : ['Raise it', 'Drop it'], md: p.md, stake: Boolean(p.stake),
-      ref: p.ref, body: plain(p.body)
+      // What happens and to whom: its body (one or two sentences, the skill says), never only the question it asks,
+      // which goes on a line of its own.
+      detail: plain(p.body).replace(/^./, (x) => x.toUpperCase()) || null, askLine: p.ask ? plain(p.ask) : null,
+      when: p.when ?? null, outcomes: outcomesOf(options, [p.ifRaise, p.ifDrop]),
+      options, md: p.md, stake: Boolean(p.stake), ref: p.ref, body: plain(p.body)
     }
   })
   return [...risks, ...raise]
@@ -1484,22 +1519,30 @@ export interface ChoiceAnswer {
   /** The risk's key it was recorded under (`risk:RK2`); null for an answer from before keys. */
   subject: string | null
   at: string | null
+  /** What the choice said beyond its title when it was answered (a risk's detail, kept as the decision's quote). */
+  then?: string | null
 }
 
 /**
  * How one of the walkthrough's choices stands against the answers the record already holds (design.md, "Earlier
  * answers to the walkthrough's choices"):
- * - `answered`: its answer is recorded, under its key (the same risk, reworded, its words still close) or in its words;
- * - `earlier`: answered before in other words: the closest earlier answer, to keep in one click or change;
+ * - `answered`: its answer is recorded, under its key (the same risk, reworded, its words still close), in its words,
+ *   or in other words that the meaning check found to mean the same (`meaning`);
+ * - `earlier`: answered before in other words: the closest earlier answer, to keep in one click or change. `change`:
+ *   what the meaning check found changed. `meaning`: the check is still to say whether it means the same (`ifOther`:
+ *   what it is if the check finds it another item);
  * - `new`: the walkthrough first asked it after the person first answered its choices, and no answer is about it;
  * - `open`: not answered, and not new (nothing answered yet, it was there when the others were answered, or when it
  *   was first asked is not known).
  */
 export type ChoiceStanding =
-  | { state: 'answered'; by: 'key' | 'words'; earlier: ChoiceAnswer }
-  | { state: 'earlier'; earlier: ChoiceAnswer }
+  | { state: 'answered'; by: 'key' | 'words' | 'meaning'; earlier: ChoiceAnswer }
+  | { state: 'earlier'; earlier: ChoiceAnswer; change?: string; meaning?: MeaningAsk; ifOther?: 'new' | 'open' }
   | { state: 'new' }
   | { state: 'open' }
+
+/** Whether a choice waits on the meaning check: shown quietly, and not counted as needing the person. */
+export const choiceChecking = (s: ChoiceStanding | undefined): boolean => s?.state === 'earlier' && Boolean(s.meaning)
 
 /** Where a choice that restates something already asked goes (the engine's `under`, bin/flow fold_choices): under a
  * finding (its key), which the person decides once, or a point worth raising under the risk it restates (its id). */
@@ -1517,7 +1560,7 @@ export interface ChoiceMatches {
   orphans: ChoiceAnswer[]
 }
 
-type AnswerDecision = Pick<RecDecision, 'id' | 'title' | 'chosen' | 'superseded_by'> & { supersedes?: string | null; subject?: string | null; at?: string | null }
+type AnswerDecision = Pick<RecDecision, 'id' | 'title' | 'chosen' | 'superseded_by'> & { supersedes?: string | null; subject?: string | null; at?: string | null; from?: { quote: string | null } | null }
 
 const CHOICE_ANSWER = /^(Risk|Raise): /
 // The engine matches the choices (lib/flowcarry.py, design.md "Answered once") and the record carries the result
@@ -1570,7 +1613,7 @@ export function choiceAnswers(decisions: AnswerDecision[]): ChoiceAnswer[] {
   for (const d of decisions) {
     const m = CHOICE_ANSWER.exec(d.title)
     if (!m || d.chosen === null || d.superseded_by || replaced.has(d.id)) continue
-    const a: ChoiceAnswer = { id: d.id, kind: m[1] === 'Risk' ? 'risk' : 'raise', title: d.title.slice(m[0].length), chosen: d.chosen, subject: d.subject ?? null, at: d.at ?? null }
+    const a: ChoiceAnswer = { id: d.id, kind: m[1] === 'Risk' ? 'risk' : 'raise', title: d.title.slice(m[0].length), chosen: d.chosen, subject: d.subject ?? null, at: d.at ?? null, then: d.from?.quote || null }
     // Answered again where the engine did not mark the earlier one: the newer answer stands.
     const again = out.findIndex((x) => x.kind === a.kind && ((a.subject && x.subject === a.subject) || sameWords(x.title) === sameWords(a.title)))
     if (again >= 0) out.splice(again, 1)
@@ -1583,7 +1626,14 @@ export function choiceAnswers(decisions: AnswerDecision[]): ChoiceAnswer[] {
 function engineAnswer(v: unknown): ChoiceAnswer | null {
   const a = v && typeof v === 'object' ? (v as Record<string, unknown>) : null
   if (!a || typeof a.id !== 'string' || typeof a.chosen !== 'string' || (a.kind !== 'risk' && a.kind !== 'raise')) return null
-  return { id: a.id, kind: a.kind, title: typeof a.title === 'string' ? a.title : '', chosen: a.chosen, subject: typeof a.subject === 'string' ? a.subject : null, at: typeof a.at === 'string' ? a.at : null }
+  return { id: a.id, kind: a.kind, title: typeof a.title === 'string' ? a.title : '', chosen: a.chosen, subject: typeof a.subject === 'string' ? a.subject : null, at: typeof a.at === 'string' ? a.at : null, then: typeof a.then === 'string' ? a.then : null }
+}
+
+/** The meaning check the engine waits on for a choice (`{key, kind: choice, was, now}`), or null when it is not one. */
+function engineAsk(v: unknown): MeaningAsk | null {
+  const a = v && typeof v === 'object' ? (v as Record<string, unknown>) : null
+  if (!a || typeof a.key !== 'string' || !a.was || typeof a.was !== 'object' || !a.now || typeof a.now !== 'object') return null
+  return { key: a.key, kind: 'choice', was: a.was as MeaningWords, now: a.now as MeaningWords }
 }
 
 /**
@@ -1600,7 +1650,10 @@ export function engineChoices(given: unknown, choices: Pick<ChangeChoice, 'id'>[
     const s = cards[c.id]!
     const carried = engineAnswer(s.carried)
     const earlier = engineAnswer(s.earlier)
-    of.set(c.id, carried ? { state: 'answered', by: s.by === 'key' ? 'key' : 'words', earlier: carried } : earlier ? { state: 'earlier', earlier } : s.isNew ? { state: 'new' } : { state: 'open' })
+    const ask = engineAsk(s.meaning)
+    of.set(c.id, carried ? { state: 'answered', by: s.by === 'key' || s.by === 'meaning' ? s.by : 'words', earlier: carried }
+      : earlier ? { state: 'earlier', earlier, ...(typeof s.change === 'string' && s.change ? { change: s.change } : {}), ...(ask ? { meaning: ask, ifOther: s.isNew ? 'new' : 'open' } : {}) }
+        : s.isNew ? { state: 'new' } : { state: 'open' })
   }
   const under = new Map<string, ChoiceUnder>()
   for (const c of choices) {
@@ -1620,17 +1673,25 @@ export function engineChoices(given: unknown, choices: Pick<ChangeChoice, 'id'>[
  * the same words, then by the closest earlier answer in other words; a choice never takes an answer another one took.
  * Pure and deterministic: it runs on every read and asks no model.
  */
-export function matchChoices(choices: Pick<ChangeChoice, 'id' | 'kind' | 'title' | 'subject' | 'since'>[], decisions: AnswerDecision[], given?: unknown): ChoiceMatches {
+export function matchChoices(choices: (Pick<ChangeChoice, 'id' | 'kind' | 'title' | 'subject' | 'since'> & { detail?: string | null })[], decisions: AnswerDecision[], given?: unknown): ChoiceMatches {
   const engine = given === undefined ? null : engineChoices(given, choices)
   if (engine) return engine
   const answers = choiceAnswers(decisions)
   const of = new Map<string, ChoiceStanding>()
   const used = new Set<string>()
   const take = (id: string, s: ChoiceStanding) => (of.set(id, s), 'earlier' in s && used.add(s.earlier.id))
+  // New: the walkthrough first asked it after the person first answered its choices (any answer, kept or replaced
+  // since, so answering others now leaves it new).
+  const times = decisions.filter((d) => CHOICE_ANSWER.test(d.title) && d.chosen !== null && d.at).map((d) => Date.parse(d.at!)).filter((t) => !Number.isNaN(t))
+  const first = times.length ? Math.min(...times) : null
+  const after = (since: string | null | undefined) => Boolean(since) && first !== null && Date.parse(since!) > first
+  // Answered in other words: the meaning check says whether the answer still fits it (withMeaning).
+  const checked = (c: (typeof choices)[number], a: ChoiceAnswer): ChoiceStanding =>
+    ({ state: 'earlier', earlier: a, meaning: choiceAsk(a, c), ifOther: after(c.since) ? 'new' : 'open' })
   // Its key: the same risk, however it is worded now.
   for (const c of choices) {
     const a = c.subject ? answers.find((x) => x.subject === c.subject && !used.has(x.id)) : undefined
-    if (a) take(c.id, choiceLikeness(a.title, c.title) >= KEY_LIKENESS ? { state: 'answered', by: 'key', earlier: a } : { state: 'earlier', earlier: a })
+    if (a) take(c.id, choiceLikeness(a.title, c.title) >= KEY_LIKENESS ? { state: 'answered', by: 'key', earlier: a } : checked(c, a))
   }
   // Its words, as an answer from before keys is found.
   for (const c of choices) {
@@ -1644,15 +1705,41 @@ export function matchChoices(choices: Pick<ChangeChoice, 'id' | 'kind' | 'title'
     const score = choiceLikeness(a.title, c.title)
     return score >= EARLIER_LIKENESS ? [{ c, a, score, i, j }] : []
   }))).sort((x, y) => y.score - x.score || x.i - y.i || x.j - y.j)
-  for (const p of pairs) if (!of.has(p.c.id) && !used.has(p.a.id)) take(p.c.id, { state: 'earlier', earlier: p.a })
-  // The rest: new when the walkthrough first asked it after the person first answered its choices (any answer, kept or
-  // replaced since, so answering others now leaves it new), else open: it was there when they went through them, or
-  // when it was first asked is not known (a point worth raising, a page from before keys).
-  const times = decisions.filter((d) => CHOICE_ANSWER.test(d.title) && d.chosen !== null && d.at).map((d) => Date.parse(d.at!)).filter((t) => !Number.isNaN(t))
-  const first = times.length ? Math.min(...times) : null
-  const after = (since: string | null | undefined) => Boolean(since) && first !== null && Date.parse(since!) > first
+  for (const p of pairs) if (!of.has(p.c.id) && !used.has(p.a.id)) take(p.c.id, checked(p.c, p.a))
+  // The rest: new, else open: it was there when they went through them, or when it was first asked is not known (a
+  // point worth raising, a page from before keys).
   for (const c of choices) if (!of.has(c.id)) of.set(c.id, after(c.since) ? { state: 'new' } : { state: 'open' })
   return { of, orphans: answers.filter((a) => !used.has(a.id)) }
+}
+
+/** What the meaning check (skills/same-meaning, kind `choice`) is asked about a choice paired in other words with an
+ * earlier answer, as the engine asks it (lib/flowcarry.py meaning_ask), under a key of the app's own. */
+export function choiceAsk(a: ChoiceAnswer, c: { title: string; detail?: string | null }): MeaningAsk {
+  const was: MeaningWords = { words: a.title, answer: a.chosen, ...(a.then ? { why: a.then } : {}) }
+  const now: MeaningWords = { words: c.title, ...(c.detail ? { why: c.detail } : {}) }
+  const json = JSON.stringify([was, now])
+  return { key: contentHash(['choice', json]) + contentHash([json, 'choice']), kind: 'choice', was, now }
+}
+
+/**
+ * The choices' standing with the meaning check's verdicts the app holds (the card's read marks' `meaning`), for a
+ * choice still waiting on one: the same meaning carries the earlier answer silently; another item drops the pair (the
+ * choice is new or open, the answer an orphan); a change asks again with what changed; a failed check asks again as
+ * before. The engine does the same once it reads the verdict (lib/flowcarry.py choice_standing).
+ */
+export function withMeaning(m: ChoiceMatches, verdicts: MeaningMap | null | undefined): ChoiceMatches {
+  if (!verdicts) return m
+  let of: Map<string, ChoiceStanding> | null = null
+  const orphans = [...m.orphans]
+  for (const [id, s] of m.of) {
+    const v = s.state === 'earlier' && s.meaning ? verdicts[s.meaning.key] : undefined
+    if (!v || s.state !== 'earlier') continue
+    of ??= new Map(m.of)
+    if (v.same) of.set(id, { state: 'answered', by: 'meaning', earlier: s.earlier })
+    else if (v.other) (of.set(id, { state: s.ifOther ?? 'open' }), orphans.push(s.earlier))
+    else of.set(id, { state: 'earlier', earlier: s.earlier, ...(v.change ? { change: v.change } : {}) })
+  }
+  return of ? { ...m, of, orphans } : m
 }
 
 /** "2 earlier answers no longer match a risk on the page": the answers matchChoices found nothing for, in a line. */
@@ -2409,11 +2496,11 @@ export function behaviourModel(w: Walkthrough, want?: number | null): BehaviourM
   // Each point by flow's key for it (walkthrough.json `items`), so its answer, thread and comment draft stay on it when
   // a later pass rewords or reorders the points.
   const raiseKeys = itemKeys(w)
-  const raiseRows = ((part('raise')?.json as { points?: unknown } | null | undefined)?.points ?? []) as { id?: unknown; since?: unknown }[]
+  const raiseRows = ((part('raise')?.json as { points?: unknown } | null | undefined)?.points ?? []) as Record<string, unknown>[]
   const raise = parseRaise(part('raise')?.md ?? '').map((p) => {
     const key = raiseKeys.raise(p)
     const row = key && /^raise:[A-Z]/.test(key) ? (Array.isArray(raiseRows) ? raiseRows : []).find((r) => r && `raise:${String(r.id)}` === key) : undefined
-    return { ...p, key, since: typeof row?.since === 'string' ? row.since : null }
+    return { ...p, key, since: typeof row?.since === 'string' ? row.since : null, when: contextLine(row?.when), ifRaise: contextLine(row?.if_raise), ifDrop: contextLine(row?.if_drop) }
   })
   const disputed = ['overview', ...w.sections.map((s) => s.id)].flatMap((id) =>
     disputedClaims(id === 'overview' ? version.text('overview', w.overview) : part(id)?.md ?? '').map((claim) => ({ part: id, claim })))

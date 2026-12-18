@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { answerMessage, cardTitle, codeSpans, displayText, displayTitle, engineWords, engineLine, isInternalName, nameOf, noTicks, plainReason, plainText, sentenceCase } from '../../src/shared/display'
+import { answerMessage, cardTitle, codeSpans, displayText, displayTitle, engineWords, engineLine, isInternalName, nameIds, nameOf, noTicks, plainReason, plainText, sentenceCase } from '../../src/shared/display'
 
 describe('display text without engine IDs', () => {
   it('finds every kind of engine ID, and nothing in plain words', () => {
@@ -143,5 +143,24 @@ describe('a plain reason', () => {
     expect(plainReason(null)).toBeNull()
     // Engine IDs go as everywhere else; words that only look technical stay.
     expect(plainReason('T3 needs 500 members in the organisation, which this data does not have.')).toBe('Needs 500 members in the organisation, which this data does not have.')
+  })
+})
+
+// The last guard: an id the chat could not name reads as what it is, never as the id.
+describe('ids a chat reply still names', () => {
+  it('reads each as a plain noun by its kind', () => {
+    expect(nameIds('| Saving a rule | drop | same finding as D12 |')).toBe('| Saving a rule | drop | same finding as an earlier point |')
+    expect(nameIds('See BUG-1@ab12cd and CDX-3, then T4 and X2.')).toBe('See another finding and another finding, then a test and a test.')
+    expect(nameIds('As decided in plan:Q2 and rec:4 (Q3), RK1 and raise:RP2 stay.')).toBe('As decided in a decision and a decision (a question), a risk and a point worth raising stay.')
+    // What the e2e guard's demo reply says (engine-words.spec.mts): every id in it is one the guard catches, and none is left.
+    const reply = '| The file skips members who left | same problem as D2 |\n| No header row | fixed by D1, checked by T1 |\n| The link | see BUG-1 and RK1 |\n\nI would keep plan:Q2; the answer to Q1: still holds.'
+    expect(engineWords(reply).length).toBeGreaterThan(5)
+    expect(engineWords(nameIds(reply))).toEqual([])
+  })
+
+  it('leaves code, code blocks and link targets alone', () => {
+    expect(nameIds('`T4` and ```\nD2\n``` stay')).toBe('`T4` and ```\nD2\n``` stay')
+    expect(nameIds('[the empty cart](#flow/decisions/D2 "x")')).toBe('[the empty cart](#flow/decisions/D2 "x")')
+    expect(nameIds('[D2](#flow/decisions/D2)')).toBe('[an earlier point](#flow/decisions/D2)')
   })
 })

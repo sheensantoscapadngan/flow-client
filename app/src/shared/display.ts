@@ -3,7 +3,8 @@
 // behaviour and point IDs (Q1:, T1, A1, RP1, DC2), decision subjects (plan:Q4, rec:1, review_fix_loop:F2), stage keys
 // (plan_review), Flow's own files (plan.md, autofix/round-2/report.md), skill and model names, `flow` commands,
 // environment variables and commit hashes. Every surface that shows engine text passes it through displayText(), and
-// names a thing with nameOf() (never its ID); the e2e check (tests/e2e/engine-words.spec.mts) walks the demo's views
+// names a thing with nameOf() (never its ID); a chat reply, which the agent writes, goes through nameIds() after the
+// chat names the ids the card knows; the e2e check (tests/e2e/engine-words.spec.mts) walks the demo's views
 // and fails on any of ENGINE_PATTERNS in visible text.
 
 // The reviews' ID prefixes (each skill's "ID prefix is …", BUG for the bug review, CDX for Codex, PLAN for the plan
@@ -45,6 +46,30 @@ export const ENGINE_PATTERNS: { name: string; re: RegExp }[] = [
   { name: 'flow command', re: new RegExp(String.raw`\b${COMMAND}\b`, 'g') },
   { name: 'environment variable', re: /\bFLOW_[A-Z0-9_]+\b/g }
 ]
+
+// What an id a chat reply still names is, in a plain noun, by its kind (nameIds): the first that fits.
+const ID_NOUNS: [RegExp, string][] = [
+  [new RegExp(String.raw`\bplan:Q\d+\b|\brec:\d+\b|\bDC\d+\b`, 'g'), 'a decision'],
+  [new RegExp(String.raw`\brisk:RK\d+\b|\bRK\d+\b`, 'g'), 'a risk'],
+  [new RegExp(String.raw`\braise:RP\d+\b|\bRP\d+\b`, 'g'), 'a point worth raising'],
+  [new RegExp(String.raw`\b${FINDING}\b`, 'g'), 'another finding'],
+  [/\bQ\d+\b:?/g, 'a question'],
+  [/\b[TX]\d+\b/g, 'a test'],
+  [/\bD\d+\b/g, 'an earlier point']
+]
+
+/**
+ * A chat reply with every id Flow keeps for itself that is still in it made a plain noun by its kind, after the chat
+ * named the ids the card knows (shared/chat.ts linkIds): "same problem as D2" reads "same problem as an earlier point",
+ * "see BUG-1" "see another finding", "T3" "a test". The agent is told to name things by their titles (bin/flow
+ * NO_IDS); this only makes sure no id shows when it does not. Code spans, code blocks and link targets are left alone.
+ */
+export function nameIds(text: string): string {
+  return text
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`|\]\([^)]*\))/)
+    .map((part, i) => (i % 2 ? part : ID_NOUNS.reduce((t, [re, noun]) => t.replace(re, noun), part)))
+    .join('')
+}
 
 /** The engine names in a text, for tests: `[{name, match}]`, empty when it is clean. */
 export function engineWords(text: string): { name: string; match: string }[] {

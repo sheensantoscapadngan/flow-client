@@ -738,8 +738,16 @@ End the part with its JSON block, one row per row of the Needs a decision table,
 and the same words, with `decide` empty when the table has no rows:
 
 ```json
-{"part": "risk", "decide": [{"id": "RK1", "risk": "An order id the importer won't accept stops it at start", "level": "Needs attention", "what": "The import stops at the first order whose id has a space, and imports nothing."}]}
+{"part": "risk", "decide": [{"id": "RK1", "risk": "An order id the importer won't accept stops it at start", "level": "Needs attention", "what": "The import stops at the first order whose id has a space, and imports nothing.", "when": "The first import after release, for shops whose order ids have spaces.", "if_fix": "Ids with spaces import; a day more work on the parser.", "if_accept": "Those shops see a failed import until they rename their orders."}]}
 ```
+
+The person decides each risk from its card alone, without asking, so each row also says, in plain
+words a person who has not read the code follows, one sentence each, under 160 characters:
+- `when`: when it starts happening and to whom ("The first import after release, for shops whose
+  order ids have spaces"), not "in production" or "at runtime".
+- `if_fix`: what fixing it first means for them: what the fix changes, and what it costs (time, a
+  limit, another behaviour).
+- `if_accept`: what accepting it means: who sees what, how often, and how they get out of it.
 
 Each risk's `id` (`RK1`, `RK2`) is its key: the person answers each risk ("Fix it first", "Accept
 it") and Flow records the answer under that key, so the answer must follow the risk, not its words or
@@ -747,7 +755,8 @@ its place. When your prompt lists the risks an earlier walkthrough asked the per
 with its key, a risk that is still the same risk keeps its key even when you reword it, move it, or
 change its level; a risk that is new takes the next number never used; a key whose risk is gone is
 never given to another risk. Never give a risk an earlier key only because it sits in that place or
-reads alike: if you are not sure it is the same risk, give it a new key, and Flow asks the person.
+reads alike: if you are not sure it is the same risk, give it a new key. Flow then checks whether the
+person's earlier answer still fits it, and asks them only when it does not.
 
 ## Worth raising
 
@@ -773,8 +782,13 @@ End the part with its JSON block, one row per point, in the same order, `point` 
 written:
 
 ```json
-{"part": "raise", "points": [{"id": "RP1", "point": "Changes what people rely on: both exports now differ"}]}
+{"part": "raise", "points": [{"id": "RP1", "point": "Changes what people rely on: both exports now differ", "when": "When an integrator calls both exports while one is running.", "if_raise": "The PR asks the author which way both should go; it may wait on that answer.", "if_drop": "The two exports keep behaving differently, and nobody is asked."}]}
 ```
+
+Each row also says, one plain sentence each, under 160 characters, so the person can decide from the
+card without asking: `when` (when it happens and to whom), `if_raise` (what raising it leads to: on a
+build, a change to this one or a question on its PR; on someone else's PR, a comment), and `if_drop`
+(what stays as it is, and who lives with it).
 
 Each point's `id` (`RP1`, `RP2`) is its key, as a risk's is: the person answers each point ("Raise
 it", "Comment on it"), and its thread and comment draft are kept under that key, so the key must

@@ -67,8 +67,13 @@ Status, checked in this order:
  replaces:[ids] (what its conflict check found it answers again), settled?:[{decision, with}],
  status: open|current|superseded, pending, kind: behaviour|build|process,
  expect:[{id: "E1", what, via: test|screen|timing|mock|output, from?: behaviour id, state?, refs?}],
- followed:{state: followed|not_followed|unchecked|stale|null, why, refs:[evidence ids], checked_at, instead?}|null}
+ followed:{state: followed|not_followed|unchecked|stale|null, why, refs:[evidence ids], checked_at, instead?}|null,
+ when?, outcomes?:[{option, then}]}
 ```
+
+An open plan question may carry `when` (when its answer starts to matter, and to whom) and `outcomes` (what each
+answer means, one per option it says something about), each at most 240 characters, from the plan-task skill
+(lib/flowrecord.py `decision_context`; also on the status's plan questions). A decision from before them has neither.
 
 Whether a decision is followed (`expect`, `followed`) comes from what was seen running, never from reading
 the code:
@@ -409,13 +414,19 @@ open: {items: [{kind, key, title, tab, source, needs, blocks, severity?, verifie
   the Risks part's block, each point worth raising): `{cards: {<card id>: standing}, orphans: [answer]}`
   (lib/flowrecord.py `choice_standing`, lib/flowcarry.py, design.md "Answered once").
 - A card id is the app's (`risk:RK2`, else `risk:<n>`; `raise:<n>`). Its standing is one of
-  `{carried: answer, by: key|words}` (answered: tier a or b), `{earlier: answer}` (tier c: offered, still open),
-  `{isNew: true}` (asked after the person first answered the page's choices), or `{}` (open). A point worth raising
+  `{carried: answer, by: key|words|meaning}` (answered: tier a or b, or tier c that the meaning check said means the
+  same), `{earlier: answer, change}` (tier c whose meaning changed: asked again, `change` saying what changed in a
+  phrase), `{earlier: answer, meaning: ask}` (tier c waiting on the meaning check: `ask` is the pair it is asked,
+  `{key, kind: "choice", was: {words, answer, why?}, now: {words, why?}}`, also POSTed by the app to
+  /api/tasks/<task>/read/meaning for a page from before), `{earlier: answer}` (tier c the check could not judge:
+  offered, still open), `{isNew: true}` (asked after the person first answered the page's choices), or `{}` (open). A
+  pair the check said is about another item is never paired again. A point worth raising
   with a durable key has the card id `raise:RP1`.
 - A standing may also carry `under` (2026-12-18, bin/flow `fold_choices`): `{finding: <key>}` when the choice restates
   an open finding, `{choice: <card id>}` when a point worth raising restates a risk. The card is then not asked or
   counted on its own; the finding (its `choices`) or the risk says it once.
-- An answer is `{id, kind: risk|raise, title (its words then, without "Risk: "), chosen, subject, at}`. `orphans` are
+- An answer is `{id, kind: risk|raise, title (its words then, without "Risk: "), chosen, subject, at, then (the
+  decision's quote, or null)}`. `orphans` are
   the current answers no card took, oldest first.
 - Absent for a page whose risks are a table with no keys, and from an older engine: the app matches those itself
   (shared/behaviour.ts `matchChoices`), and also when `cards` does not name every card it shows.

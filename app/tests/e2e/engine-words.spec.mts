@@ -4,7 +4,7 @@
 // (BUG-1, CDX-1@…), question, scenario and item IDs (Q1:, T1, RP1, F2), decision subjects (plan:Q4, rec:1), stage
 // keys, Flow's own files, skill and model names, `flow` commands, environment variables and commit hashes. Code
 // (code, pre, kbd) is left out: a file:line or a snippet may carry anything. Every card on both boards, every tab,
-// with the Next panel, the progress steps and Behaviour's rows open.
+// with the Next panel, the progress steps and Behaviour's rows open, and a conversation whose reply names ids.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -29,7 +29,34 @@ test.beforeAll(async () => {
   })
   page = await app.firstWindow()
   await page.setViewportSize({ width: 1360, height: 900 })
+  await discussionWithIds()
 })
+
+/**
+ * A reply in the demo build card's conversation that names Flow's ids the way an agent may, against the prompts'
+ * rule (design.md section 12, "No ids in chat"): earlier points (D1, D2), a test (T1), a finding's key, a risk, a
+ * decision, in a table and in a sentence. The chat names each by its title, or by what it is, so none shows.
+ */
+async function discussionWithIds() {
+  await expect(page.getByTestId('nav-build')).toBeVisible()
+  await app.evaluate(() => {
+    type F = { cards: Map<string, { transcript: Record<string, unknown[]> }> }
+    const f = (globalThis as unknown as { __flowFixtures: F }).__flowFixtures
+    const at = '2026-12-14T09:30:00'
+    const text = 'Here is where each of your points stands:\n\n| Point | Where it stands |\n|---|---|\n' +
+      '| The file skips members who left | same problem as D2 |\n| An empty export has no header row | already fixed by D1, checked by T1 |\n' +
+      '| The link lasts a day | see BUG-1 and RK1 |\n\nI would keep plan:Q2 as it is; the answer to Q1: still holds.'
+    const turn = [
+      { type: 'flow', event: 'turn_start', at, text: 'Where does each of my points stand?' },
+      { type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_ids_1' } } },
+      { type: 'assistant', message: { id: 'msg_ids_1', content: [{ type: 'text', text }] } },
+      { type: 'result', subtype: 'success', duration_ms: 5200 },
+      { type: 'flow', event: 'turn_end', code: 0, at }
+    ]
+    const c = f.cards.get('members-csv')!
+    for (const session of ['discuss', 'plan']) c.transcript[session] = [...turn]
+  })
+}
 
 test.afterAll(async () => {
   await closeApp(app)
@@ -113,6 +140,14 @@ test('the boards, the Chat list, Machines and Settings', async () => {
   await page.getByTestId('nav-settings').click()
   await clean('Settings')
   report('the boards and pages')
+})
+
+test('a reply that names ids shows none of them', async () => {
+  await openCard('build', 'Export members as CSV')
+  await tab('conversation')
+  await expect(page.getByTestId('answer').filter({ hasText: 'Here is where each of your points stands' }).first()).toBeVisible()
+  await clean('the conversation whose reply names ids')
+  report('a reply that names ids')
 })
 
 for (const [board, tabs] of [['build', BUILD_TABS], ['review', REVIEW_TABS]] as const) {
