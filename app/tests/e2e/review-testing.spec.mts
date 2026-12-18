@@ -77,6 +77,7 @@ test('every finding decided while the tests run: the comments are drafted at onc
   const confirm = page.getByTestId('post-confirm')
   await expect(confirm).toContainText('Post 3 comments to #7?')
   await confirm.getByTestId('post-confirm-ok').click()
-  await expect(page.getByTestId('tab-followup')).toBeVisible({ timeout: 5000 })
+  await expect(page.getByTestId('post-bar')).toHaveCount(0, { timeout: 5000 })
+  await expect(page.getByTestId('threads-part')).toBeVisible()
   await expect(page.getByTestId('next-says')).toHaveText('Testing. Nothing needed from you.')
 })

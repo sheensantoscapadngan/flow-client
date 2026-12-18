@@ -1477,7 +1477,7 @@ Everything the page does today carries over:
 - what a follow-up round changed, on the rows themselves: there is no version switcher and no "vN". The list is
   always the latest, and a row a round changed says "Changed since your last round" with what changed (its words,
   its proof, and the rules and contracts folded under it: "Now: …", "No longer: …"), to mark read again
-  (section 28). The rounds themselves are on Follow-up (2026-12-15);
+  (section 28). The rounds themselves are on Comments (section 31);
 - "The page against the code": Claude wrote each part and Codex checked it. Show claims checked,
   corrected, disputed and not confirmed, plus the inline "(not confirmed in the code)" marks. These tell
   the reader what to take on trust.
@@ -2055,7 +2055,8 @@ screen. Where it conflicts with an earlier section, it wins.
   - Over the chat the Next panel is compact (no notes; the tabs carry the counts), so the chat keeps the room. The plan
     document stays one click away ("Read the plan" in `⋯`). Its content already lives in Behaviour (intended) and Decisions (open).
   - Review cards: **Chat**, then **Behaviour, Decisions** (triage is deciding on findings, so it lives here, alongside discuss
-    decisions), **Evidence**, Comments, Follow-up and Pull request; the one Chat is the review's
+    decisions), **Evidence**, **Comments** (everything between you and the PR's author: what goes to GitHub, then the
+    threads; Conversation was merged into it on 2026-12-18, section 31) and Pull request; the one Chat is the review's
     discussion. A tab that means the same thing has the same name on both (QA fresh P13). How many judgment calls are
     left is the Next panel's to say; Apply's bar says only what Apply does.
 - **Evidence view:** one list by behaviour, the code checks its first line. It shows what proves each one, how fresh
@@ -3557,11 +3558,21 @@ has it. The panel then has up to three buttons, which wrap under the sentence in
 Planning, and the Next panel saying what is happening (the clone with its bar, waiting for room with **Back to
 Build**, or why it wasn't made), until Claude's first turn opens the change itself.
 
-**Tabs** are Chat, Behaviour, Decisions and Evidence (PR when it has one; section 19 has the order, and why there is
-no Activity tab); on a review, Overview, Decisions,
-Evidence, then Comments while something is still to post (what is posted is on GitHub, and its threads are on
-Conversation), Conversation and PR once they have something. A tab carries a count only when
-something there needs the person.
+**Tabs** (section 19 has the order, and why there is no Activity tab), each shown once it has something:
+
+| Build card | Review card | Its one job |
+|---|---|---|
+| Chat | Chat | Talk to Flow. |
+| Behaviour | Behaviour | What it does, with the proof on each row. |
+| Decisions | Findings | What was chosen and why, and what is left to choose. |
+| Evidence | Evidence | What proves each behaviour. |
+| How it's built | How it's built | The code, for when you need it. |
+| Pull request | Pull request | The PR as GitHub has it. |
+| | Comments | Everything between you and the PR's author: what goes to GitHub, then the threads, round by round (section 31). |
+
+A review's Conversation tab is part of Comments since 2026-12-18; a stored tab or a link that still names it
+(`followup`) opens Comments (`reviewTabNow`, shared/review.ts). A tab carries a count only when something there needs
+the person.
 
 **Boards.** No Done column on either board. A quiet **Done · N** in the board's header opens a plain list of what
 is finished; each row opens its kept record read-only. Merging from a change's page goes back to the board with a
@@ -4051,8 +4062,23 @@ A review has a lot of back and forth: the reviewer sends a review, the author fi
 answers in turn. A review is rounds, not one pass. Your first review is round 1; each time you read
 what the author did, the next round starts.
 
-**One conversation per comment.** On the review card's Conversation tab (Follow-up until 0.3.4; it holds only the
-threads with the author), each comment you posted is one thread across rounds: what you said, what the author said back, "priya changed the code" with the commits that touched it, and what
+**One Comments tab (2026-12-18).** Everything between you and the PR's author is one tab, Comments, in two parts.
+Comments and Conversation were one exchange split only by whether it had been posted, so they are one tab now
+(Conversation was Follow-up until 0.3.4; a link to it opens Comments).
+- **At the top, what is waiting to go to GitHub**, under one bar that stays at the top while you scroll, with the one
+  Post: what is chosen so far ("2 comments and 1 reply to post · 1 held back · 1 without a reply · 2 still to look
+  at") and **Post 2 comments and 1 reply**. It holds the new comments Flow drafted from the findings you comment on,
+  each with Edit and Hold back (Hold back on a round's new comment too), and counts the replies Flow drafted on your
+  threads after a round, chosen on each thread below. Drafting shows here ("Drafting 3 comments…"), and Post waits for
+  it. Nothing goes up without that Post; the Next panel's **Post review** and **Post your replies** open the same
+  question.
+- **Below, the threads with the author, round by round**, under the rounds line, each with its state. This part is
+  empty before the first review is posted.
+
+The replies stay on their threads, never lifted out of them: a reply is judged against what the author said and did.
+Views: docs/ux/rounds-threads-*.png and rounds-confirm-*.png (a round), docs/ux/later-post-*.png (a later comment).
+
+**One conversation per comment.** In the threads part of Comments, each comment you posted is one thread across rounds: what you said, what the author said back, "priya changed the code" with the commits that touched it, and what
 you replied, each turn marked with its round. Turns from earlier rounds fold behind "N more from earlier rounds". A plain state sits on
 each thread: Fixed, Answered (the author gave a reason), Still open, or New since your last round (the author wrote, or
 the code under it moved, and no round has read it yet). A line above says where things stand: "Round 2 · you: 3
@@ -4067,13 +4093,12 @@ lib/flowgithub.py `review_rounds`, read only), so the card says this before anyt
 
 **Flow drafts, you choose, then post.** After the round, the tab says what it is for before anything else: "Reply to
 priya's changes", then "Flow drafted your replies. Choose the ones to post, edit any, then post them together. Nothing
-goes to GitHub until you post." Under that, a bar that stays at the top while you scroll the threads: what is chosen so
-far ("1 reply and 1 new comment to post · 1 without a reply · 2 still to look at") and Post ("Post 1 reply and 1
-comment"; "Post your replies", greyed, until something is chosen). It is the one Post on the tab, and the Next panel's
-Post your replies opens the same question. Each thread carries Flow's "Draft reply": Post this reply, Edit, or Don't
+goes to GitHub until you post." Under that, the tab's one bar: what is chosen so far ("1 comment and 1 reply to post ·
+1 without a reply · 2 still to look at") and Post ("Post 1 comment and 1 reply"; "Post your replies", greyed, until
+something is chosen). The round's new comment, drafted from its finding, is listed under the bar, above the threads. Each thread carries Flow's "Draft reply": Post this reply, Edit, or Don't
 reply (nothing posted, the thread counts as handled). Choosing only marks it ("Will be posted", or "No reply, nothing
 posted", each with Undo); the label turns to "Your reply". While the round found something not decided yet, the top
-says "1 new finding to decide first, on Findings" with Go through it. Post shows every reply and new comment once,
+says "1 new finding to decide first, on Findings" with Go through it. Post shows every new comment and reply once,
 then sends the replies (`flow followup --post-replies`, a reply per thread and Resolve where the comment is fixed) and
 the new comments through the review's own Post. Nothing goes up without that confirm. The threads keep their order
 (fixed, answered, open, new): a thread does not jump away from the button just pressed.
@@ -4116,7 +4141,7 @@ you, the reviewer again), numbered by the reviewer's rounds, with "Round 2 · ne
 
 Code: `shared/rounds.ts` (conversations, states, the lines, the replies to post), `shared/review.ts` (`afterPosted`,
 `newToDecide`, `repliesDue`), `shared/findings.ts` (`laterFindings`, `byRound`, `openRound`),
-`components/Conversation.tsx`, `components/review.tsx` FollowupPanel, `components/Changes.tsx`,
+`components/Conversation.tsx`, `components/review.tsx` CommentsPanel, `components/Changes.tsx`,
 `address/ReviewersSaid.tsx`; engine `bin/flow` (`followup` history `replies`/`commits`/`reply`, `--post-replies`,
 `--raise`, `status` `followup.since`/`findings`/`undecided`/`replies_due`, `round_findings`, `round_decide`,
 `open_round`, `mark_rounds_seen`, `review_phase`, `diff --since`), lib/flowgithub.py, lib/flowapi.py
@@ -4280,7 +4305,7 @@ comment. It counts as decided, never as left to go.
 
 **The pull request first.** The Pull request tab is permanent and first, and a review opens on it the first time (later
 visits remember the last tab; Flow's reviews finishing leaves the page where it is): the description, the author, a
-size line that opens View changes, and a line to the Conversation tab once there are rounds. The #7 chip selects it;
+size line that opens View changes, and a line to the Comments tab once there are rounds. The #7 chip selects it;
 GitHub is "On GitHub".
 
 Code: `shared/findings.ts`, `components/record/Findings.tsx`, `views/ReviewCard.tsx`, `shared/stages.ts`

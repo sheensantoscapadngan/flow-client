@@ -70,7 +70,7 @@ export function pointState(p: FollowupPoint, pushed: boolean): ThreadState {
   return 'open'
 }
 
-/** A review card's comments, each one conversation across rounds (the Conversation tab). */
+/** A review card's comments, each one conversation across rounds (the Comments tab). */
 export function reviewConversations(v: Pick<ReviewView, 'followup' | 'pr'>): Conversation[] {
   const author = v.pr?.author ?? 'the author'
   const latest = v.followup.rounds.length

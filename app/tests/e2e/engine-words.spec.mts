@@ -91,12 +91,12 @@ test('every build card: its head, stop cards and Chat', async () => {
   }
 })
 
-test('every review card: its head, Comments and Follow-up', async () => {
+test('every review card: its head and Comments', async () => {
   for (const title of REVIEW) {
     await openCard('review', title)
     await expect(page.locator('.tabs [aria-current=page]')).toHaveCount(1)
     await clean(`${title}: the head`, '.card-head')
-    for (const id of ['comments', 'followup']) if (await tab(id)) await clean(`${title}: ${id}`)
+    for (const id of ['comments']) if (await tab(id)) await clean(`${title}: ${id}`)
   }
 })
 

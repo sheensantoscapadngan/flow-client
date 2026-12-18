@@ -1,4 +1,5 @@
-// The review card's panels (design.md sections 6 and 8): reading the change, the comment drafts and the follow-up.
+// The review card's panels (design.md sections 6 and 8): reading the change, and Comments (what goes to GitHub, and
+// the threads with the author).
 // Everything comes from reviewView(); the panels only show it and send the person's choices back.
 // The findings themselves are on the Findings tab (record/Findings.tsx).
 import { unreadAsk } from '../../../shared/readmarks'
@@ -48,7 +49,45 @@ export function OverviewPanel({ s }: { s: TaskStatus; v?: ReviewView }) {
 
 // ------------------------------------------------------------------------------------------------ comments
 
-export function CommentsPanel({ s, v, toast, onChanged, onPost, onDraft, acting, canHold, postAsked, held, onHeld, unread = 0 }: { s: TaskStatus; v: ReviewView; toast: Toast; onChanged: () => void; onPost: (hold: number[]) => Promise<void>; /** Draft again. */ onDraft?: () => void; acting: boolean; canHold: boolean; /** Bumped by the top bar's Post review: ask first. */ postAsked: number; held: number[]; onHeld: (held: number[]) => void; /** Behaviours and decisions not read yet (design.md section 28): the Post question says so. */ unread?: number }) {
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/**
+ * The Comments tab (design.md section 31): everything between you and the PR's author, in two parts.
+ *
+ * At the top, what is waiting to go to GitHub, under one bar that stays at the top while you scroll: what is chosen so
+ * far and the one Post ("Post 2 comments and 1 reply"). It holds the new comments Flow drafted from the findings you
+ * comment on (Edit, Hold back), and counts the replies Flow drafted on your threads after a round, which you choose on
+ * each thread (Post this reply, Edit, Don't reply, Undo). Nothing goes up without that Post, and the Next panel's Post
+ * review and Post your replies open the same question.
+ *
+ * Below, once your review is up, the threads with the author, round by round: a line says where the rounds stand, and
+ * each comment you posted is one conversation with its state (Fixed, Answered, Still open, New since your last round).
+ * After a round, the top says what the tab is for, and how many of the round's new findings are left to decide on
+ * Findings.
+ */
+export function CommentsPanel({ s, v, toast, onChanged, onPost, onDraft, acting, canHold, postAsked, held, onHeld, unread = 0, onViewChanges, newFindings = 0, onFindings }: {
+  s: TaskStatus
+  v: ReviewView
+  toast: Toast
+  onChanged: () => void
+  /** Posts the new comments, leaving out the ones held back (the review's own Post). */
+  onPost: (hold: number[]) => Promise<void>
+  /** Draft again. */
+  onDraft?: () => void
+  acting: boolean
+  canHold: boolean
+  /** Bumped by the Next panel's Post review or Post your replies: ask first. */
+  postAsked: number
+  held: number[]
+  onHeld: (held: number[]) => void
+  /** Behaviours and decisions not read yet (design.md section 28): the Post question says so. */
+  unread?: number
+  /** Opens View changes on what changed since your last review. */
+  onViewChanges?: () => void
+  /** Findings new to decide (on the Findings tab), and the way there. */
+  newFindings?: number
+  onFindings?: () => void
+}) {
   const setHeld = onHeld
   const task = s.task!.name
   // What Save sent, shown until flow's status has caught up: `base` is the body flow had before, so once flow says
@@ -58,11 +97,10 @@ export function CommentsPanel({ s, v, toast, onChanged, onPost, onDraft, acting,
   // The confirmation lists the drafts as flow has them when Post is pressed, never an older poll.
   const [confirm, setConfirm] = useState<Draft[] | null>(null)
   const [checking, setChecking] = useState(false)
+  const [posting, setPosting] = useState(false)
   const drafts = withSaved(v.drafts)
-  const ask = useRef<() => void>(undefined)
-  useEffect(() => {
-    if (postAsked) ask.current?.()
-  }, [postAsked])
+  const author = v.pr?.author ?? 'the author'
+
   // Claude drafts by itself once triage is applied, and again for the drafts a change to triage, or a new turn in their
   // finding's thread, touched (only those, never one the person edited).
   // While a test pass runs too: drafting is text only (design.md section 6). Starting it counts as drafting, so the
@@ -72,25 +110,43 @@ export function CommentsPanel({ s, v, toast, onChanged, onPost, onDraft, acting,
   const writing = drafting(s, v) || (acting && owed)
   const note = writing ? <DraftingNote s={s} count={due.ids.length + due.stale.length} again={due.stale.length > 0 ? redraftWhy(v) : null} />
     : owed ? <DraftFailed s={s} onDraft={onDraft} /> : null
-  if (!drafts.length)
-    return v.toDraft.length && v.stage === 'comments' ? (
-      <div className="flex flex-col gap-3" data-testid="comments">
-        {writing ? note : <DraftFailed s={s} onDraft={onDraft} always />}
-        {!writing && (
-          <EmptyState title={`You raised ${v.toDraft.length} finding${v.toDraft.length === 1 ? '' : 's'}`}
-            line="Flow writes a comment for each; you edit them before anything goes up." />
-        )}
-      </div>
-    ) : (
-      <EmptyState title="No comments" line={v.triage.complete ? 'You dropped every finding.' : 'Comments are drafted for the findings you comment on.'} />
-    )
+
+  // The threads with the author, and Flow's replies on them after a round.
+  const list = useMemo(() => reviewConversations(v), [v])
+  const line = roundLine(v, list)
+  const [choices, choose] = useRoundChoices(task, currentRound(v))
+  const checkingRound = Boolean(s.running?.some((r) => r.command === 'followup'))
+  const up = v.posted.length > 0 || v.drafts.some((d) => d.posted) || list.length > 0 || v.followup.rounds.length > 0
+
+  // What can go up now: the new comments while the review is yours to post, and the replies after a round.
+  const open = (v.stage === 'comments' || v.stage === 'round') && !v.followup.author_pushed
   const unposted = drafts.filter((d) => !d.posted)
   const going = unposted.filter((d) => !held.includes(d.n))
-  const posting = v.stage === 'comments'
+  const heldBack = unposted.length - going.length
+  const replies = repliesToPost(list, choices)
+  const writingReplies = replies.filter((r) => r.text)
+  const undecided = repliesUndecided(list, choices).length
+  const drafted = list.some((c) => c.draft)
+  // The round is read and something waits on the person: the tab says what it is for at its top.
+  const replying = v.stage === 'round' && open && !checkingRound && (drafted || newFindings > 0 || unposted.length > 0)
+  const bar = open && !checkingRound && (replying || unposted.length > 0)
+  // Posting waits for the drafts Flow is still writing.
+  const canPost = open && !writing && !owed && (replies.length > 0 || going.length > 0)
+  // "2 comments and 1 reply": the bar, its Post and the question it opens say the same.
+  const goingWords = [going.length && count(going.length, 'comment'), writingReplies.length && count(writingReplies.length, 'reply', 'replies')].filter(Boolean).join(' and ')
+  const postLabel = goingWords ? `Post ${goingWords}` : drafted ? 'Post your replies' : 'Post your comments'
+  const progress = [
+    goingWords && `${goingWords} to post`,
+    heldBack > 0 && `${heldBack} held back`,
+    replies.length > writingReplies.length && `${replies.length - writingReplies.length} without a reply`,
+    undecided > 0 && `${undecided} still to look at`
+  ].filter(Boolean).join(' · ') || 'Nothing chosen yet'
+
   // Opens at once with what the card shows, then lists the drafts again as flow has them now; Post waits for that.
   const askPost = async () => {
-    const pick = (list: Draft[]) => withSaved(list).filter((d) => !d.posted && !held.includes(d.n))
+    const pick = (l: Draft[]) => withSaved(l).filter((d) => !d.posted && !held.includes(d.n))
     setConfirm(pick(v.drafts))
+    if (!going.length) return
     setChecking(true)
     try {
       const fresh = await flow().task(task)
@@ -101,43 +157,137 @@ export function CommentsPanel({ s, v, toast, onChanged, onPost, onDraft, acting,
       setChecking(false)
     }
   }
+  const ask = useRef<() => void>(undefined)
+  ask.current = () => void (canPost && askPost())
+  useEffect(() => {
+    if (postAsked) ask.current?.()
+  }, [postAsked])
 
-  ask.current = () => void (going.length && askPost())
+  // The replies first, on their threads, then the new comments as one review.
+  const post = async (comments: Draft[]) => {
+    setPosting(true)
+    try {
+      if (replies.length) {
+        const r = await flow().postReplies(task, replies)
+        if (!r.ok) return toast(couldnt('post your replies', r.error))
+        if (r.value?.failed) return toast(`Not every reply went up: ${r.value.failed.error}`)
+      }
+      if (comments.length) await onPost(unposted.filter((d) => held.includes(d.n)).map((d) => d.n))
+      setConfirm(null)
+      onChanged()
+    } finally {
+      setPosting(false)
+    }
+  }
 
+  const nothing = !unposted.length && !up
+  const raisedOnly = !unposted.length && v.toDraft.length > 0 && v.stage === 'comments'
   return (
-    <div className="flex flex-col gap-3" data-testid="comments">
-      {note}
-      {v.moved && posting && <Banner tone="needs">The PR moved since you went through the findings. Check the drafts still match the code.</Banner>}
-      {/* The count is the Next panel's and Post review's; the tab says it only once something is held back. */}
-      {posting && unposted.length > 0 && held.length > 0 && (
-        <p className="m-0 text-[12px] text-muted" data-testid="post-count">
-          {going.length} comment{going.length === 1 ? '' : 's'} will go up, {held.length} held back.
-        </p>
+    <div className="flex flex-col gap-4" data-testid="comments">
+      {replying && (
+        <div className="flex min-w-0 flex-col gap-1" data-testid="round-head">
+          <h2 className="m-0 text-[15px] font-semibold">Reply to {author}'s changes</h2>
+          <p className="m-0 text-[13px] text-muted" data-testid="round-intro">
+            {drafted ? 'Flow drafted your replies. Choose the ones to post, edit any, then post them together.'
+              : newFindings ? 'Flow found something new in what changed.'
+              : 'Your new comments are ready.'}
+            {' '}Nothing goes to GitHub until you post.
+          </p>
+          {newFindings > 0 && (
+            <p className="m-0 text-[13px] text-muted" data-testid="round-findings">
+              {newFindings === 1 ? '1 new finding' : `${newFindings} new findings`} to decide first, on Findings.{' '}
+              {onFindings && <Button variant="link" size="sm" className="text-[13px]" onClick={onFindings} data-testid="round-findings-go">Go through {newFindings === 1 ? 'it' : 'them'}</Button>}
+            </p>
+          )}
+        </div>
       )}
-      {/* What is posted is on GitHub, and its thread on Follow-up: only what is still to post is listed here. */}
-      {unposted.map((d) => (
-        <DraftCard key={d.n} task={task} d={d} v={v} editable={posting && !d.posted && !d.stale} canHold={canHold} held={held.includes(d.n)} redrafting={writing}
-          onHold={(h) => setHeld(h ? [...held, d.n] : held.filter((x) => x !== d.n))}
-          onSave={async (body) => {
-            const base = v.drafts.find((x) => x.n === d.n)?.body ?? d.body
-            const r = await flow().editDraft(task, d.n, body)
-            if (!r.ok) toast(couldnt('save the draft', r.error))
-            else setSaved((m) => ({ ...m, [d.n]: { body, base } }))
-            onChanged()
-            return r.ok
-          }} />
-      ))}
+      {/* The one Post: stays at the top of the page while you scroll the drafts and threads under it. */}
+      {bar && (
+        <div className="sticky top-0 z-10 -my-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-bg py-2" data-testid="post-bar">
+          <span className="min-w-0 flex-1 text-[12px] text-muted" data-testid="post-progress">{progress}</span>
+          <Button size="sm" disabled={!canPost || acting} onClick={() => void askPost()} data-testid="post-button">{postLabel}</Button>
+        </div>
+      )}
+
+      {/* What is waiting to go up: the new comments. What is posted is on GitHub, and its thread is below. */}
+      {(note || unposted.length > 0 || nothing) && (
+        <div className="flex flex-col gap-3" data-testid="to-post">
+          {/* Raised findings with no draft yet: drafting, or why it stopped (the tab has nothing else to show). */}
+          {raisedOnly && !writing ? <DraftFailed s={s} onDraft={onDraft} always /> : note}
+          {raisedOnly ? (!writing && (
+            <EmptyState title={`You raised ${v.toDraft.length} finding${v.toDraft.length === 1 ? '' : 's'}`}
+              line="Flow writes a comment for each; you edit them before anything goes up." />
+          )) : nothing && !writing ? (
+            <EmptyState title="No comments" line={v.triage.complete ? 'You dropped every finding.' : 'Comments are drafted for the findings you comment on.'} />
+          ) : null}
+          {v.moved && v.stage === 'comments' && unposted.length > 0 && <Banner tone="needs">The PR moved since you went through the findings. Check the drafts still match the code.</Banner>}
+          {unposted.map((d) => (
+            <DraftCard key={d.n} task={task} d={d} v={v} editable={open && !d.stale} canHold={canHold} held={held.includes(d.n)} redrafting={writing}
+              onHold={(h) => setHeld(h ? [...held, d.n] : held.filter((x) => x !== d.n))}
+              onSave={async (body) => {
+                const base = v.drafts.find((x) => x.n === d.n)?.body ?? d.body
+                const r = await flow().editDraft(task, d.n, body)
+                if (!r.ok) toast(couldnt('save the draft', r.error))
+                else setSaved((m) => ({ ...m, [d.n]: { body, base } }))
+                onChanged()
+                return r.ok
+              }} />
+          ))}
+        </div>
+      )}
+
+      {/* The threads with the author, round by round: empty before the first review is up. */}
+      {up && (
+        <div className={cn('flex flex-col gap-3', unposted.length > 0 && 'border-t border-border pt-4')} data-testid="threads-part">
+          {line && (
+            <div className="flex min-h-6 min-w-0 items-center gap-2 text-[12px] text-muted" data-testid="round-line">
+              <span className="min-w-0 truncate">{line}</span>
+              {onViewChanges && reviewSince(v) && (
+                <Button variant="ghost" size="sm" className="ml-auto" onClick={onViewChanges} data-testid="round-changes">What changed</Button>
+              )}
+            </div>
+          )}
+          {checkingRound && <p role="status" className="m-0 inline-flex items-center gap-1.5 text-[12px] text-muted" data-testid="round-checking"><LoaderCircle className="size-3 animate-spin" aria-hidden />Checking each of your comments against what changed…</p>}
+          {!list.length && !checkingRound && (
+            <EmptyState title="Waiting on the author" line={`When ${author} pushes or replies, your comments show what they did.`} />
+          )}
+          {list.length > 0 && (
+            <div className="flex flex-col gap-3" data-testid="threads">
+              {list.map((c) => (
+                <ConversationCard key={c.id} c={c} v={v} choice={choices[c.id] ?? null} onChoose={(x) => choose(c.id, x)} />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {confirm && (
-        <Confirm testid="post-confirm" busy={acting || checking} className="w-[520px]"
-          title={`Post ${confirm.length} comment${confirm.length === 1 ? '' : 's'} to #${v.pr?.number ?? ''}?`}
-          action={`Post ${confirm.length} comment${confirm.length === 1 ? '' : 's'}`}
+        <Confirm testid="post-confirm" busy={posting || acting || checking} className="w-[520px]"
+          title={`Post ${goingWords || 'your replies'} to #${v.pr?.number ?? ''}?`}
+          action={postLabel}
           onCancel={() => setConfirm(null)}
-          onConfirm={() => void onPost(unposted.filter((d) => held.includes(d.n)).map((d) => d.n)).then(() => setConfirm(null))}>
-          <p className="m-0">They go up as one review from you{v.pr?.author ? `; ${v.pr.author} is notified` : ''}.</p>
+          onConfirm={() => void post(confirm)}>
+          <p className="m-0">
+            {confirm.length && writingReplies.length
+              ? `${confirm.length === 1 ? 'The comment goes up as a review' : 'The comments go up as one review'}, ${writingReplies.length === 1 ? 'the reply on its thread' : 'the replies on their threads'}, from you`
+              : confirm.length ? 'They go up as one review from you' : 'They go up from you'}
+            {v.pr?.author ? `; ${v.pr.author} is notified` : ''}.
+          </p>
           <div className="mt-3 flex max-h-[50vh] min-w-0 flex-col gap-2 overflow-y-auto overflow-x-hidden">
             {confirm.map((d) => <ConfirmItem key={d.n} d={d} />)}
+            {writingReplies.map((r) => {
+              const c = list.find((x) => x.id === r.id)
+              return (
+                <div key={r.id} className="rounded-md border border-border bg-surface px-3 py-2 text-text" data-testid="confirm-reply">
+                  <div className="mb-1 font-mono text-[11px] text-muted">Reply on {c?.file ? `${c.file}${c.line ? `:${c.line}` : ''}` : 'your comment'}{r.resolve ? ', then resolve it' : ''}</div>
+                  <div className="text-[13px] [&_p]:m-0"><Markdown text={r.text} /></div>
+                </div>
+              )
+            })}
           </div>
-          {held.length > 0 && <p className="m-0 mt-2 text-[12px]">Held back, not posted: {unposted.filter((d) => held.includes(d.n)).map((d) => `#${d.n}`).join(', ')}</p>}
+          {heldBack > 0 && <p className="m-0 mt-2 text-[12px]">Held back, not posted: {unposted.filter((d) => held.includes(d.n)).map((d) => `#${d.n}`).join(', ')}</p>}
+          {replies.length > writingReplies.length && <p className="m-0 mt-2 text-[12px]">{replies.length - writingReplies.length} left as {replies.length - writingReplies.length === 1 ? 'it is' : 'they are'}, nothing posted.</p>}
+          {undecided > 0 && <p className="m-0 mt-2 text-[12px]">{count(undecided, 'reply', 'replies')} you haven't chosen yet stay for later.</p>}
           {/* The soft gate: what is not read yet is said here, in the one question Post asks. */}
           {unread > 0 && <p className="m-0 mt-2 text-[12px] text-needs" data-testid="post-unread">{unreadAsk(unread, 'post')!.title}. You can post now, or first go through them with Next unread on Behaviour and Findings.</p>}
         </Confirm>
@@ -308,7 +458,7 @@ function DraftShot({ task, shot, page, posted, link }: { task: string; shot: { i
   )
 }
 
-// ------------------------------------------------------------------------------------------------ follow-up
+// ------------------------------------------------------------------------------------------------ threads
 
 /** What the person said about each of Claude's replies this round, kept in this app until they post (per card and
  * round), so a reload does not lose their clicks. */
@@ -334,152 +484,6 @@ function useRoundChoices(task: string, round: number): [Record<string, ReplyChoi
       return next
     })
   return [choices, change]
-}
-
-const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
-
-/**
- * The Conversation tab (design.md section 31): your threads with the author, as rounds of back-and-forth. Once a round
- * is read, the tab opens on what it is for: a heading and one line (Flow drafted your replies; choose, edit, post
- * together; nothing goes to GitHub until you post), then a bar that stays at the top while you scroll, with what is
- * chosen so far and Post. A line says where the rounds stand; then each comment you posted is one conversation (what
- * you said, what the author did, what you replied) with its state in plain words, and Flow's draft reply on each: Post
- * this reply, Edit, or Don't reply. The round's new findings are on Findings, in their round; the line says how many
- * are left there. One Post sends the replies and the new comments together, after one confirmation.
- */
-export function FollowupPanel({ s, v, toast, onChanged, onPostComments, postAsked, unread = 0, onViewChanges, newFindings = 0, onFindings }: {
-  s: TaskStatus
-  v: ReviewView
-  toast: Toast
-  onChanged: () => void
-  /** Posts the new comments (the review's own Post), after the replies. */
-  onPostComments: () => Promise<void>
-  /** Bumped by the Next panel's Post your replies: ask first. */
-  postAsked: number
-  unread?: number
-  /** Opens View changes on what changed since your last review. */
-  onViewChanges?: () => void
-  /** Findings new to decide (on the Findings tab), and the way there. */
-  newFindings?: number
-  onFindings?: () => void
-}) {
-  const task = s.task!.name
-  const list = useMemo(() => reviewConversations(v), [v])
-  const line = roundLine(v, list)
-  const round = currentRound(v)
-  const [choices, choose] = useRoundChoices(task, round)
-  const [confirm, setConfirm] = useState(false)
-  const [posting, setPosting] = useState(false)
-  const author = v.pr?.author ?? 'the author'
-  const running = s.running?.some((r) => r.command === 'followup')
-  const replies = repliesToPost(list, choices)
-  const comments = v.drafts.filter((d) => !d.posted)
-  const writing = replies.filter((r) => r.text)
-  const undecided = repliesUndecided(list, choices).length
-  const drafted = list.some((c) => c.draft)
-  // The round is read and something waits on the person: the tab says what it is for, and Post sits at its top.
-  const replying = v.stage === 'round' && !v.followup.author_pushed && !running && (drafted || newFindings > 0 || comments.length > 0)
-  const canPost = v.stage === 'round' && !v.followup.author_pushed && (replies.length > 0 || comments.length > 0)
-  // "2 replies and 1 comment": the top bar's Post and the question it opens say the same.
-  const going = [writing.length && count(writing.length, 'reply', 'replies'), comments.length && count(comments.length, 'comment')].filter(Boolean).join(' and ')
-  const postLabel = going ? `Post ${going}` : 'Post your replies'
-  const progress = [
-    going && `${going.replace(/comments?$/, (w) => `new ${w}`)} to post`,
-    replies.length > writing.length && `${replies.length - writing.length} without a reply`,
-    undecided > 0 && `${undecided} still to look at`
-  ].filter(Boolean).join(' · ') || 'Nothing chosen yet'
-  const ask = useRef<() => void>(undefined)
-  ask.current = () => canPost && setConfirm(true)
-  useEffect(() => {
-    if (postAsked) ask.current?.()
-  }, [postAsked])
-
-  const post = async () => {
-    setPosting(true)
-    try {
-      if (replies.length) {
-        const r = await flow().postReplies(task, replies)
-        if (!r.ok) return toast(couldnt('post your replies', r.error))
-        if (r.value?.failed) return toast(`Not every reply went up: ${r.value.failed.error}`)
-      }
-      if (comments.length) await onPostComments()
-      setConfirm(false)
-      onChanged()
-    } finally {
-      setPosting(false)
-    }
-  }
-
-  return (
-    <div className="flex flex-col gap-4" data-testid="followup">
-      {replying && (
-        <div className="flex min-w-0 flex-col gap-1" data-testid="round-head">
-          <h2 className="m-0 text-[15px] font-semibold">Reply to {author}'s changes</h2>
-          <p className="m-0 text-[13px] text-muted" data-testid="round-intro">
-            {drafted ? 'Flow drafted your replies. Choose the ones to post, edit any, then post them together.'
-              : newFindings ? 'Flow found something new in what changed.'
-              : 'Your new comments are ready.'}
-            {' '}Nothing goes to GitHub until you post.
-          </p>
-          {newFindings > 0 && (
-            <p className="m-0 text-[13px] text-muted" data-testid="round-findings">
-              {newFindings === 1 ? '1 new finding' : `${newFindings} new findings`} to decide first, on Findings.{' '}
-              {onFindings && <Button variant="link" size="sm" className="text-[13px]" onClick={onFindings} data-testid="round-findings-go">Go through {newFindings === 1 ? 'it' : 'them'}</Button>}
-            </p>
-          )}
-        </div>
-      )}
-      {/* Stays at the top of the page while you scroll the threads, so Post is always one click away. */}
-      {replying && (
-        <div className="sticky top-0 z-10 -my-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-bg py-2" data-testid="round-post">
-          <span className="min-w-0 flex-1 text-[12px] text-muted" data-testid="round-progress">{progress}</span>
-          <Button size="sm" disabled={!canPost} onClick={() => setConfirm(true)} data-testid="round-post-button">{postLabel}</Button>
-        </div>
-      )}
-      {line && (
-        <div className="flex min-h-6 min-w-0 items-center gap-2 text-[12px] text-muted" data-testid="round-line">
-          <span className="min-w-0 truncate">{line}</span>
-          {onViewChanges && reviewSince(v) && (
-            <Button variant="ghost" size="sm" className="ml-auto" onClick={onViewChanges} data-testid="round-changes">What changed</Button>
-          )}
-        </div>
-      )}
-      {running && <p role="status" className="m-0 inline-flex items-center gap-1.5 text-[12px] text-muted" data-testid="round-checking"><LoaderCircle className="size-3 animate-spin" aria-hidden />Checking each of your comments against what changed…</p>}
-      {!list.length && !running && (
-        <EmptyState title="Waiting on the author" line={`When ${author} pushes or replies, your comments show what they did.`} />
-      )}
-      {list.length > 0 && (
-        <div className="flex flex-col gap-3" data-testid="threads">
-          {list.map((c) => (
-            <ConversationCard key={c.id} c={c} v={v} choice={choices[c.id] ?? null} onChoose={(x) => choose(c.id, x)} />
-          ))}
-        </div>
-      )}
-      {confirm && (
-        <Confirm testid="round-confirm" busy={posting} className="w-[520px]"
-          title={`Post your replies to #${v.pr?.number ?? ''}?`}
-          action={postLabel}
-          onCancel={() => setConfirm(false)} onConfirm={() => void post()}>
-          <p className="m-0">They go up from you{v.pr?.author ? `; ${v.pr.author} is notified` : ''}.</p>
-          <div className="mt-3 flex max-h-[50vh] min-w-0 flex-col gap-2 overflow-y-auto overflow-x-hidden">
-            {writing.map((r) => {
-              const c = list.find((x) => x.id === r.id)
-              return (
-                <div key={r.id} className="rounded-md border border-border bg-surface px-3 py-2 text-text" data-testid="confirm-reply">
-                  <div className="mb-1 font-mono text-[11px] text-muted">Reply on {c?.file ? `${c.file}${c.line ? `:${c.line}` : ''}` : 'your comment'}{r.resolve ? ', then resolve it' : ''}</div>
-                  <div className="text-[13px] [&_p]:m-0"><Markdown text={r.text} /></div>
-                </div>
-              )
-            })}
-            {comments.map((d) => <ConfirmItem key={d.n} d={d} />)}
-          </div>
-          {replies.length > writing.length && <p className="m-0 mt-2 text-[12px]">{replies.length - writing.length} left as {replies.length - writing.length === 1 ? 'it is' : 'they are'}, nothing posted.</p>}
-          {undecided > 0 && <p className="m-0 mt-2 text-[12px]">{count(undecided, 'reply', 'replies')} you haven't chosen yet stay for later.</p>}
-          {unread > 0 && <p className="m-0 mt-2 text-[12px] text-needs" data-testid="post-unread">{unreadAsk(unread, 'post')!.title}. You can post now, or first go through them with Next unread on Behaviour and Findings.</p>}
-        </Confirm>
-      )}
-    </div>
-  )
 }
 
 /** One thread: its state, where it is, the turns, and after a round Claude's reply. */

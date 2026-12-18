@@ -2,7 +2,7 @@
 // (PR, repo, author), the labelled stepper and the Next panel, then the tabs that have something in them.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { codeNotRun, runs, summarize, untestedNoStack } from '../../../shared/logic'
-import { commentsFree, defaultReviewTab, draftsDueKey, prRef, reviewSecondary, reviewView, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
+import { commentsFree, defaultReviewTab, draftsDueKey, prRef, reviewSecondary, reviewTabNow, reviewView, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
 import { REVIEW_STAGES, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
 import { endOffer } from '../../../shared/done'
 import type { ActionName, ActionOptions } from '../../../shared/types'
@@ -13,7 +13,7 @@ import { PrChip } from '../components/PrChip'
 import { PrHeaderLine, PrPanel } from '../components/PrDetails'
 import { Avatar } from '../components/TicketCard'
 import { toPrDetails } from '../../../shared/github'
-import { CommentsPanel, FollowupPanel, OverviewPanel } from '../components/review'
+import { CommentsPanel, OverviewPanel } from '../components/review'
 import { Findings, firstOpen, useFindings } from '../components/record/Findings'
 import { Button } from '../ui/button'
 import { Confirm } from '../ui/confirm'
@@ -63,7 +63,8 @@ import { failedReviews } from '../../../shared/failed'
 // The pull request itself first, always: on a PR review it is always there and always the first thing
 // (2026-12-14); then the one Chat, as on a change; Behaviour (design.md
 // section 17); Findings (section 32), what Flow and you found, each your comment or dropped; Evidence; How it's built;
-// then the review's own tabs. There is no Activity tab (2026-12-18): what needs the person is the Next panel's.
+// then Comments, everything between you and the PR's author (section 31). There is no Activity tab (2026-12-18): what
+// needs the person is the Next panel's.
 const TABS: { id: ReviewTab; label: string }[] = [
   { id: 'pr', label: 'Pull request' },
   { id: 'conversation', label: 'Chat' },
@@ -71,23 +72,25 @@ const TABS: { id: ReviewTab; label: string }[] = [
   { id: 'decisions', label: 'Findings' },
   { id: 'evidence', label: 'Evidence' },
   { id: 'built', label: 'How it’s built' },
-  { id: 'comments', label: 'Comments' },
-  // Your threads with the author, round by round (design.md section 31); what is new to decide is on Findings.
-  { id: 'followup', label: 'Conversation' }
+  // What goes to GitHub, then your threads with the author, round by round (design.md section 31); what is new to
+  // decide is on Findings.
+  { id: 'comments', label: 'Comments' }
 ]
 
 /** What the Findings rows show, so it is not listed again with the decided ones (Decisions' hideCurrent): a finding's
  * own decision, and the answer to a walkthrough risk or point worth raising (shared/findings.ts). */
 const onFindings = (d: RecDecision) => d.source === 'triage' || /^(Risk|Raise): /.test(d.title)
 
-/** `triage` is the Findings tab now. */
-const tabOf = (t: ReviewTab): ReviewTab => (t === 'triage' ? 'decisions' : t)
+/** Tabs that moved, as a stored tab or a link may still name them: `triage` is the Findings tab now, and Conversation
+ * (`followup`) is part of Comments (2026-12-18). As TAB_NOW on a change (views/Card.tsx). */
+const tabOf = reviewTabNow
 
 /** The tab a review was last on, per card: the Pull request the first time (2026-12-14). */
 const tabKey = (name: string) => `flow.reviewTab.${name}`
 function storedTab(name: string): ReviewTab | null {
   try {
-    return (localStorage.getItem(tabKey(name)) as ReviewTab | null) || null
+    const t = localStorage.getItem(tabKey(name)) as ReviewTab | null
+    return t ? tabOf(t) : null
   } catch {
     return null
   }
@@ -100,17 +103,16 @@ function storeTab(name: string, t: ReviewTab) {
   }
 }
 
-/** The tabs with something in them; Conversation only once comments are up. The pull request always. */
+/** The tabs with something in them; Comments once there is something to post or your review is up. The pull request
+ * always. */
 function visibleTabs(v: ReviewView, record: { decisions: number; evidence: number; built: boolean; findings: number; notRun?: boolean }): Set<ReviewTab> {
   const tabs = new Set<ReviewTab>(['pr', 'read', 'conversation'])
   if (triageCounts(v).total || v.followup.findings?.length || v.stage === 'triage' || record.decisions || record.findings || ['ready_to_read', 'comments'].includes(v.stage)) tabs.add('decisions')
   // Evidence holds Run their code while Flow has not run the PR's code.
   if (record.evidence || record.notRun) tabs.add('evidence')
   if (record.built) tabs.add('built')
-  // Comments holds what is still to post. Once it is up, it is on GitHub, and Conversation has each thread and where it
-  // stands: the posted ones are not listed again here (2026-12-15).
-  if (v.drafts.some((d) => !d.posted) || v.toDraft.length || v.stage === 'comments') tabs.add('comments')
-  if (v.posted.length || v.drafts.some((d) => d.posted) || v.followup.points.length || v.stage === 'round') tabs.add('followup')
+  // Comments holds what is still to post and, once your review is up, each thread with the author and where it stands.
+  if (v.drafts.length || v.toDraft.length || v.posted.length || v.followup.points.length || ['comments', 'round'].includes(v.stage)) tabs.add('comments')
   return tabs
 }
 
@@ -126,8 +128,6 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const [postAsked, setPostAsked] = useState(0)
   // Show details on a review that did not finish: each failed review's log, under the panel.
   const [failLog, setFailLog] = useState(false)
-  // Post your replies, from the Next panel: the Follow-up tab holds that question (design.md section 31).
-  const [repliesAsked, setRepliesAsked] = useState(0)
   // Drafts held back from posting: kept here so the top bar's count leaves them out.
   const [held, setHeld] = useState<number[]>([])
   const [confirmStop, setConfirmStop] = useState(false)
@@ -219,13 +219,10 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
 
   const go = (p: ReviewPrimary) => {
     if (p.kind === 'tab') setTab(p.tab)
-    else if (p.kind === 'action' && p.action === 'post') {
-      // Post asks first, listing what goes up; the Comments tab holds that question.
+    else if (p.kind === 'action' && (p.action === 'post' || p.action === 'replies')) {
+      // Post review and Post your replies ask first, listing what goes up: the Comments tab holds that one question.
       setTab('comments')
       setPostAsked((n) => n + 1)
-    } else if (p.kind === 'action' && p.action === 'replies') {
-      setTab('followup')
-      setRepliesAsked((n) => n + 1)
     } else if (p.kind === 'action') {
       const action = p.action as Exclude<typeof p.action, 'replies'>
       void act(action).then(() => action === 'draft' && v.stage === 'comments' && setTab('comments'))
@@ -451,7 +448,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
         <RunGate s={s} kind="review" tab="behaviour" below={<ReviewAuthorWords s={s} />}><OverviewPanel s={s} v={v} /></RunGate>
       )}
       {current === 'pr' && (details ? (multi ? <RepoPrStrip repos={repos} own={details} />
-        : <PrPanel d={details} onChanges={ended ? undefined : () => setChanges('all')} below={<RoundsLine v={v} onOpen={() => setTab('followup')} />} />)
+        : <PrPanel d={details} onChanges={ended ? undefined : () => setChanges('all')} below={<RoundsLine v={v} onOpen={() => setTab('comments')} />} />)
         : <p className="m-0 text-[13px] text-muted" data-testid="pr-loading">{v.pr?.url ? 'Getting the pull request from GitHub…' : 'No pull request yet.'}</p>)}
       {current === 'decisions' && record && (
         <RunGate s={s} kind="review" tab="decisions">
@@ -484,12 +481,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       {current === 'built' && <RunGate s={s} kind="review" tab="built"><HowBuilt task={name} kind="review" s={s} session="discuss" record={record} /></RunGate>}
       {current === 'comments' && (
         <CommentsPanel s={s} v={v} toast={toast} onChanged={refresh} acting={acting} canHold={canHold} postAsked={postAsked} unread={reading?.unread ?? 0} held={held} onHeld={setHeld}
-          onPost={(hold) => act('post', { hold }).then(() => {})} onDraft={() => void act('draft')} />
-      )}
-      {current === 'followup' && (
-        <FollowupPanel s={s} v={v} toast={toast} onChanged={refresh} postAsked={repliesAsked} unread={reading?.unread ?? 0}
-          onPostComments={() => act('post').then(() => {})} onViewChanges={() => setChanges('since')}
-          newFindings={findings?.tally.left ?? 0} onFindings={goFindings} />
+          onPost={(hold) => act('post', { hold }).then(() => {})} onDraft={() => void act('draft')}
+          onViewChanges={() => setChanges('since')} newFindings={findings?.tally.left ?? 0} onFindings={goFindings} />
       )}
       </InlineAsk>
       )}
@@ -511,7 +504,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   )
 }
 
-/** Your review's threads so far, in a line under the description, to the Conversation tab where the rounds are. */
+/** Your review's threads so far, in a line under the description, to the Comments tab where the rounds are. */
 function RoundsLine({ v, onOpen }: { v: ReviewView; onOpen: () => void }) {
   if (!v.followup.rounds.length && !v.posted.length) return null
   const c = stateCounts(reviewConversations(v))
@@ -520,7 +513,7 @@ function RoundsLine({ v, onOpen }: { v: ReviewView; onOpen: () => void }) {
     <button type="button" onClick={onOpen} data-testid="pr-rounds"
       className="mt-2 flex w-fit cursor-pointer items-center gap-1 rounded-sm text-left text-[12px] text-muted underline-offset-2 outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
       Your review threads{v.followup.rounds.length ? ` after round ${v.followup.rounds.length}` : ''}{parts.length ? `: ${parts.join(', ')}` : ''}
-      <span aria-hidden className="text-faint">·</span>Conversation<ChevronRight className="size-3" aria-hidden />
+      <span aria-hidden className="text-faint">·</span>Comments<ChevronRight className="size-3" aria-hidden />
     </button>
   )
 }

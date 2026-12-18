@@ -121,7 +121,7 @@ describe('a review in its second round', () => {
     // With replies drafted and a finding to decide, the finding comes first; the replies are a click away.
     expect(nextReview(demo(true, rounds), v, { findings: m.tally })).toMatchObject({
       says: 'Round 2 is read: 1 fixed, 1 answered, 1 still open. Flow drafted your replies, and found 1 new finding. Go through it, then post.',
-      primary: { label: 'Go through them', tab: 'decisions' }, secondary: { label: 'Read them', tab: 'followup' } })
+      primary: { label: 'Go through them', tab: 'decisions' }, secondary: { label: 'Read them', tab: 'comments' } })
     rounds.decide(ROUND_FINDING_KEY, 'comment', 'Could the hovered item use the theme’s text colour?')
     const after = reviewView(demo(true, rounds))
     const kept = findingsModel({ v: after }).rows.find((r) => r.key === ROUND_FINDING_KEY)!

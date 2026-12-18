@@ -891,7 +891,7 @@ function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: strin
       const found = news ? (news === 1 ? '1 new finding' : `${news} new findings`) : ''
       const then = found ? `${drafted ? `Flow drafted your replies, and found ${found}` : `It found ${found}`}. Go through ${news === 1 ? 'it' : 'them'}, then post.`
         : drafted ? 'Flow drafted your replies. Choose the ones to post, then post them.' : 'Your new comments are ready to post.'
-      const conversation: ReviewAct = { kind: 'tab', label: 'Read them', tab: 'followup' }
+      const conversation: ReviewAct = { kind: 'tab', label: 'Read them', tab: 'comments' }
       return { state: 'needs_you', says: `Round ${currentRound(v)} is read${read ? `: ${read}` : ''}. ${then}`,
         primary: found ? them : primary, secondary: found ? (drafted ? conversation : primary) : conversation }
     }

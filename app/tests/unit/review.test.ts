@@ -21,6 +21,7 @@ import {
   reviewStrip,
   reviewStripDetail,
   reviewSecondary,
+  reviewTabNow,
   reviewView,
   triageCounts,
   triageLeft,
@@ -170,6 +171,15 @@ describe('review board and card', () => {
       const [was, now] = [reviewView(s), reviewView(chatting)]
       expect([n, now.stage, defaultReviewTab(now)]).toEqual([n, was.stage, defaultReviewTab(was)])
     }
+  })
+  it('opens on Comments once something is to post or up: what goes to GitHub and the threads are one tab', () => {
+    for (const n of ['5-comments', '6-waiting', '7-author-pushed', '8-followup']) expect([n, defaultReviewTab(reviewView(snap(n)))]).toEqual([n, 'comments'])
+    expect(defaultReviewTab(reviewView(snap('3-triage')))).toBe('decisions')
+  })
+  it('sends a tab that moved to where it is now: Conversation is part of Comments, triage is Findings', () => {
+    expect(reviewTabNow('followup')).toBe('comments')
+    expect(reviewTabNow('triage')).toBe('decisions')
+    for (const t of ['pr', 'read', 'decisions', 'comments', 'conversation'] as const) expect(reviewTabNow(t)).toBe(t)
   })
   it('offers to review again when the reviews went stale before anything was posted', () => {
     const s = snap('2-ready-to-read')

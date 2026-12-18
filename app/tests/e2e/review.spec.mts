@@ -390,8 +390,12 @@ test('comments: edit a draft, hold one back, confirm, post', async () => {
   await expect(drafts.nth(1)).toHaveAttribute('data-stale', 'false')
   expect(await drafts.first().textContent()).toContain('Could it return 0 when')
   await expect(page.getByTestId('next-secondary')).toHaveText('Post review (3)')
-  // The count is said once, on Post review, until something is held back.
-  await expect(page.getByTestId('post-count')).toHaveCount(0)
+  // The tab's one bar says what goes up, with its one Post: the same question as the Next panel's Post review.
+  await expect(page.getByTestId('post-progress')).toHaveText('3 comments to post')
+  await expect(page.getByTestId('post-button')).toHaveText('Post 3 comments')
+  await expect(page.getByTestId('post-button')).toBeEnabled()
+  // Before the review is up there are no threads with the author yet.
+  await expect(page.getByTestId('threads-part')).toHaveCount(0)
 
   // The person says more in two findings' threads after drafting: the draft Flow wrote is drafted again by itself, with
   // what they said; the one they edited stays as they wrote it.
@@ -414,7 +418,8 @@ test('comments: edit a draft, hold one back, confirm, post', async () => {
   await expect(drafts.nth(2)).toHaveAttribute('data-held', 'true')
   // The panel counts only what goes up.
   await expect(page.getByTestId('next-secondary')).toHaveText('Post review (2)')
-  await expect(page.getByTestId('comments')).toContainText('2 comments will go up, 1 held back')
+  await expect(page.getByTestId('post-progress')).toHaveText('2 comments to post · 1 held back')
+  await expect(page.getByTestId('post-button')).toHaveText('Post 2 comments')
   await page.screenshot({ path: join(shots, 'r7-comments.png') })
 
   await page.getByTestId('next-secondary').click()
@@ -431,12 +436,13 @@ test('comments: edit a draft, hold one back, confirm, post', async () => {
   await expect(page.getByTestId('next-says')).toHaveText('Waiting on teammate. Flow says when they push or reply.', { timeout: 5000 })
   await expect(page.getByTestId('stepper').locator('[data-step=waiting_on_author]')).toHaveAttribute('data-status', 'now')
   await expect(page.getByTestId('primary')).toHaveText('Open the pull request')
-  // What is posted is on GitHub, and each thread is on Conversation: Comments lists only what is left to post, here the
-  // one held back, and goes once nothing is.
-  await expect(page.getByTestId('tab-followup')).toContainText('Conversation')
+  // What is posted is on GitHub, and its thread is below on the same tab: the drafts listed are only what is left to
+  // post, here the one held back. There is no Conversation tab (2026-12-18).
+  await expect(page.getByTestId('tab-followup')).toHaveCount(0)
   await page.getByTestId('tab-comments').click()
   await expect(page.getByTestId('comments').getByTestId('draft')).toHaveCount(1)
   await expect(page.getByTestId('comments').locator('[data-testid=draft][data-posted=true]')).toHaveCount(0)
+  await expect(page.getByTestId('threads-part')).toBeVisible()
 })
 
 test('follow-up: Review what changed once the author pushed; each comment says where it stands', async () => {
@@ -448,7 +454,7 @@ test('follow-up: Review what changed once the author pushed; each comment says w
   await page.getByTestId('primary').click()
   // The round's own finding is on Findings, decided first; the threads are the conversation with priya.
   await expect(page.getByTestId('primary')).toHaveText('Go through them', { timeout: 5000 })
-  await page.getByTestId('tab-followup').click()
+  await page.getByTestId('tab-comments').click()
   const threads = page.getByTestId('thread')
   await expect(threads).toHaveCount(3)
   await expect(threads.getByTestId('thread-state')).toHaveText(['Fixed', 'Answered', 'Still open'])
@@ -456,7 +462,7 @@ test('follow-up: Review what changed once the author pushed; each comment says w
   // The tab says what it is for at its top, and Post is there.
   await expect(page.getByTestId('round-head')).toContainText('Reply to priya')
   await expect(page.getByTestId('round-intro')).toContainText('Nothing goes to GitHub until you post.')
-  await expect(page.getByTestId('round-post-button')).toBeVisible()
+  await expect(page.getByTestId('post-button')).toBeVisible()
   await page.screenshot({ path: join(shots, 'r9-followup.png'), fullPage: true })
   await threads.first().getByTestId('thread-where').click()
   // A comment opens its thread on GitHub.

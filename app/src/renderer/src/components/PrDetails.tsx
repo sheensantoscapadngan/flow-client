@@ -114,7 +114,7 @@ function OnGithub({ url, label = 'On GitHub' }: { url: string; label?: string })
 
 /** The PR tab: what the PR says, its checks, who reviews it, and what others said lately. */
 /** `onChanges`: the size line opens View changes (a review's Pull request tab). `below`: what the card adds under the
- * description (a review's rounds so far, as a line to the Follow-up tab). */
+ * description (a review's rounds so far, as a line to the Comments tab). */
 export function PrPanel({ d, lead, onChanges, below }: { d: PrDetails; lead?: boolean; onChanges?: () => void; below?: ReactNode }) {
   const [allChecks, setAllChecks] = useState(false)
   const items = d.checks?.items ?? []
