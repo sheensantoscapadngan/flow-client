@@ -134,3 +134,22 @@ export function retestDemo(name: string, s: TaskStatus, proved: Set<string> | un
     ...(rec ? { record: { ...base, evidence } } : {})
   } as TaskStatus
 }
+
+// FLOW_APP_DEMO_STALE_TESTS names demo cards whose test "An owner exports the members" (T1) ran on older code, so the
+// four behaviours it shows are out of date and share it: each says Out of date, with Test again, until a run proves it
+// again (`proved`). Nothing reruns it by itself.
+const STALE = 'T1'
+
+/** FLOW_APP_DEMO_STALE_TESTS: T1 out of date until it runs again (`proved`). */
+export function staleDemo(name: string, s: TaskStatus, proved: Set<string> | undefined): TaskStatus {
+  if (!cards(process.env.FLOW_APP_DEMO_STALE_TESTS).has(name) || !s.test || proved?.has(STALE)) return s
+  const rec = (s as { record?: { evidence?: Ev[]; summary?: unknown } }).record
+  if (!rec?.evidence) return s
+  // The file's counts no longer hold: left out, the app counts for itself.
+  const { summary: _summary, ...base } = rec
+  return {
+    ...s,
+    record: { ...base, evidence: rec.evidence.map((e) => (e.scenario === STALE ? { ...e, fresh: false } : e)) },
+    test: { ...s.test, scenarios: s.test.scenarios.map((sc) => (sc.id === STALE ? { ...sc, fresh: false } : sc)) }
+  } as TaskStatus
+}

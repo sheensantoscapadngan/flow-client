@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { active, commandWords, duration, fraction, furthest, insideList, insideWords, progressLine, retestWords, stepList, timeLeft, timing, toWorking, whenWords } from '../../src/shared/progress'
+import { active, commandWords, duration, fraction, furthest, insideList, insideWords, lateLine, progressLine, retestWords, stepList, timeLeft, timing, toWorking, whenWords } from '../../src/shared/progress'
 import { primaryAction } from '../../src/shared/logic'
 import { toGlance, toInboxPr } from '../../src/shared/inbox'
 import { toAppLine } from '../../src/main/preview'
@@ -69,6 +69,22 @@ describe('time left', () => {
     expect(whenWords(w({ started: ago(400) }), NOW)).toBe('longer than usual')
     expect(whenWords(w({ estimate_s: null }), NOW)).toBe('')
   })
+  it('far past its usual time (the engine\'s late, never guessed): much longer than usual, with a line to stop it', () => {
+    const late = w({ started: ago(4 * 3600 + 35 * 60), late: true, usual_s: 300, estimate_known: true })
+    expect(whenWords(late, NOW)).toBe('much longer than usual')
+    expect(lateLine(late)).toBe('Still running, much longer than usual (usually about 5 min). You can let it finish or stop it.')
+    // Three times over, but the engine did not call it late: only longer than usual, and no line.
+    expect(whenWords(w({ started: ago(1200) }), NOW)).toBe('longer than usual')
+    expect(lateLine(w({ started: ago(1200) }))).toBeNull()
+    // Nothing to go by yet (Flow's own default): than expected, not than usual.
+    const guessed = w({ started: ago(4 * 3600), late: true, usual_s: 300, estimate_known: false })
+    expect(whenWords(guessed, NOW)).toBe('much longer than expected')
+    expect(lateLine(guessed)).toBe('Still running, much longer than expected (expected about 5 min). You can let it finish or stop it.')
+    expect(whenWords(w({ started: ago(400), estimate_known: false }), NOW)).toBe('longer than expected')
+    // Stalled says so itself; an older engine without the field reads as before.
+    expect(lateLine(w({ state: 'stalled', late: true, usual_s: 300 }))).toBeNull()
+    expect(w({ late: 'yes' }).late).toBeUndefined()
+  })
   it('rounds to plain words', () => {
     expect(timeLeft(30)).toBe('less than a minute left')
     expect(timeLeft(4 * 60 + 10)).toBe('about 4 min left')
@@ -129,6 +145,8 @@ describe('inside a step', () => {
     expect(insideWords(r)).toBe('1 of 4 reviews done · security and impact still running')
     expect(progressLine(r, NOW, false)).toBe('1 of 3: review it · 1 of 4 reviews done · security and impact still running · about 7 min left')
     expect(insideList(r, NOW).map((i) => `${i.name}: ${i.words}`)).toEqual(['Bugs: done in 4 min', 'Security: running, 3 min so far', 'Impact: running, 30 s so far', 'Writing: waiting'])
+    const slow = reviews([lane('Bugs', 'done', { took: 240 }), lane('Security', 'running', { started: ago(4 * 3600 + 35 * 60), late: true })])
+    expect(insideList(slow, NOW)[1].words).toBe('running, 4 h 35 min so far · usually about 5 min')
     const many = reviews(['Security', 'Impact', 'Usability', 'Robustness', 'Conventions'].map((n) => lane(n, 'running')))
     expect(insideWords(many)).toBe('0 of 5 reviews done · security, impact and 3 more still running')
     expect(insideWords(reviews([lane('GDPR checks', 'running'), lane('Security', 'running')]))).toBe('0 of 2 reviews done · GDPR checks and security still running')

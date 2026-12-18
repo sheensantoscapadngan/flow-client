@@ -64,7 +64,6 @@ import { DemoFailed } from './fixtures-failed'
 import { DemoPlanReview } from './fixtures-planreview'
 import { CHANGE_CARD, changeCardOn, DemoChange } from './fixtures-change'
 import { DemoPrNow, PR_NOW_CARD, prNowCardOn } from './fixtures-prnow'
-import { autoProveDemo } from './fixtures-autoprove'
 import { DemoSteps } from './fixtures-step'
 import { goAhead } from '../shared/unblock'
 import type { StepMark, StepUnblock } from '../shared/step'
@@ -85,7 +84,7 @@ import { toDeleteCheck, toMerge, type MergeMethod } from '../shared/done'
 import { toChat } from '../shared/chat'
 import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
-import { acceptedDemo, DemoRetest, keptDemo, retestDemo } from './fixtures-retest'
+import { acceptedDemo, DemoRetest, keptDemo, retestDemo, staleDemo } from './fixtures-retest'
 import { DemoReplay } from './fixtures-replay'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
 import { DemoChats, demoChatBranches, demoChatRepo } from './fixtures-chats'
@@ -455,18 +454,17 @@ export class FixtureSource implements DataSource {
       const first = lines.find((l) => l.type === 'flow' && (l as { event?: string }).event === 'turn_start') as { text?: string } | undefined
       return first?.text ? [[k.slice('thread:'.length), first.text] as const] : []
     }))
-    // Tests out of date from the start, and Flow proving what is not proven by itself (src/main/fixtures-autoprove.ts).
-    const proving = c.kind === 'build' ? autoProveDemo(c.name, s, c.proved, Boolean(c.busy) || this.tests.running(c.name),
-      (only) => void this.action(c.name, 'test', { only }).catch(() => {})) : s
+    // A test out of date from the start, until Test again runs it (FLOW_APP_DEMO_STALE_TESTS, fixtures-retest.ts).
+    const proving = c.kind === 'build' ? staleDemo(c.name, s, c.proved) : s
     // A test that failed on its last run and passes when it runs again (FLOW_APP_DEMO_RETEST, fixtures-retest.ts).
     // And a result kept from an earlier commit by a pass that reran only what the changes could affect (FLOW_APP_DEMO_KEPT).
     // And a failure the person accepted (FLOW_APP_DEMO_ACCEPTED).
     const flaky = c.kind === 'build' ? acceptedDemo(c.name, keptDemo(c.name, retestDemo(c.name, proving, c.proved), c.proved)) : proving
-    // A step Flow can do itself, Flow does at once (fixtures-step.ts): a test run of just that scenario.
+    // The steps a test pass left for the person (fixtures-step.ts), and Flow setting one up by itself after its pass.
     const stepped = this.steps.over(c.name, withDemoChecks(c.name, { ...flaky, threads, passages }), (id) => this.tests.ran(c.name, id),
-      (only) => this.startTest(c, only), () => this.tests.running(c.name), (id) => void this.autoSetup(c, id))
+      (id) => void this.autoSetup(c, id))
     // What waited for the card goes once it is free (lib/flowapi.py queue_next): Show it working, then Test again.
-    const out = this.retests.over(c.name, this.show.over(c.name, this.multi.status(c.name, this.tests.status(c.name, c.kind, stepped)), !c.busy && !this.tests.running(c.name)),
+    const out = this.retests.over(c.name, this.show.over(c.name, this.multi.status(c.name, this.tests.status(c.name, c.kind, stepped))),
       () => !this.busy(c), (ids) => void this.action(c.name, 'test', ids ? { only: ids } : {}).catch(() => {}))
     // A running command's progress (FLOW_APP_DEMO_PROGRESS, src/main/fixtures-progress.ts).
     const working = this.demoProgress.working(c.name)
@@ -693,16 +691,14 @@ export class FixtureSource implements DataSource {
     return (this.demoModels ??= new DemoModels(this.dir)).set(machine, patch)
   }
 
-  // How the demo tests (Settings, Testing): Flow sets up a blocked test by itself and shows rows only found in the code
-  // working by itself, the same on every demo machine.
-  private demoTesting = { auto_setup: true, auto_show: true }
+  // How the demo tests (Settings, Testing): Flow sets up a blocked test by itself, the same on every demo machine.
+  private demoTesting = { auto_setup: true }
   async testing(_machine: string | null) {
     return { ...this.demoTesting }
   }
 
-  async setTesting(_machine: string | null, patch: { auto_setup?: boolean; auto_show?: boolean }) {
+  async setTesting(_machine: string | null, patch: { auto_setup?: boolean }) {
     this.demoTesting = { ...this.demoTesting, ...patch }
-    this.show.autoOn = this.demoTesting.auto_show
     return { ...this.demoTesting }
   }
 
@@ -972,8 +968,9 @@ export class FixtureSource implements DataSource {
 
   /**
    * Flow setting a blocked test up by itself after its pass (FLOW_APP_DEMO_AUTOSETUP, as bin/flow step_auto): its plan
-   * in the test's chat as Flow's own turn, then, since the plan needs nothing from the person, the setup and the rerun
-   * with no go ahead, status's `self_setup` following along. The chat's Stop ends it, and the step stays the person's.
+   * in the test's chat as Flow's own turn, then, since the plan needs nothing from the person, the setup with no go
+   * ahead, status's `self_setup` following along. It stops once set up: Flow never tests it again by itself, so the step
+   * stays the person's, with Test again. The chat's Stop ends it.
    */
   private async autoSetup(c: Card, id: string) {
     const session = `thread:step:${id}` as const
@@ -1014,27 +1011,11 @@ export class FixtureSource implements DataSource {
     push({ type: 'flow', event: 'turn_start', text: '' })
     note('setting-up', 'Setting it up by itself, for this change only…')
     if (!(await hold(25_000))) return stopped()
-    say(setup.did, `msg_auto_${id}_did`)
+    say(setup.did.replace(/\s*Testing it again now\./, ''), `msg_auto_${id}_did`)
     push({ type: 'flow', event: 'turn_end', code: 0 })
-    // The rerun waits for the card, as a go ahead does.
-    let started = false
-    for (let waited = 0; waited < 30_000 && !(started = !c.busy && this.startTest(c, [id])); waited += 200) {
-      if (!(await hold(200))) return stopped()
-    }
-    if (!started) {
-      const why = 'Flow was busy with this change'
-      note('failed', `Flow couldn’t set it up: ${why}. You can still give Flow what it asks for, or check it yourself.`)
-      push({ type: 'flow', event: 'result', thread: key, step: { phase: 'failed', scenario: id, why, auto: true } })
-      return self('failed', { why })
-    }
-    self('testing')
-    note('testing', `Set up by itself: ${setup.summary}. Testing it again…`, { summary: setup.summary })
-    for (let waited = 0; waited < 30_000 && (this.tests.running(c.name) || !this.tests.ran(c.name, id)); waited += 100) await sleep(100)
-    const sc = (await this.task(c.name)).test?.scenarios?.find((x) => x.id === id)
-    const said = sc?.result === 'pass' ? 'it passed' : sc?.result === 'fail' ? 'it failed; Evidence has what it saw' : 'see Evidence'
-    note('tested', `Tested it again: ${said}.`, sc?.result ? { result: sc.result } : {})
-    push({ type: 'flow', event: 'result', thread: key, step: { phase: 'tested', scenario: id, result: sc?.result ?? null, summary: setup.summary, auto: true } })
-    self('done')
+    note('set-up', `Set up: ${setup.summary.replace(/[.\s]+$/, '')}. Test again to check it.`, { summary: setup.summary })
+    push({ type: 'flow', event: 'result', thread: key, step: { phase: 'set-up', scenario: id, summary: setup.summary, auto: true } })
+    self('set-up')
   }
 
   /** As POST /api/tasks/<id>/scenarios/<id>/remember: the demo's setups propose nothing to keep. */

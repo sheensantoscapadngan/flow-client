@@ -92,10 +92,10 @@ const self = (state: SelfSetup['state'], more: Partial<SelfSetup> = {}): SelfSet
 describe('Flow sets it up by itself', () => {
   it('says what was missing when it was a client Flow lacked, never a device only the person has', () => {
     expect(blockerOf(CLIENT).kind).toBe('device')
-    const b = blockerOf(CLIENT, false, true)
+    const b = blockerOf(CLIENT, true)
     expect(b.kind).toBe('other')
     expect(b.why).toMatch(/^Flow has no client that checks the server’s signed replies/)
-    expect(blockerOf('This needs a code from your phone.', false, false).kind).toBe('code')
+    expect(blockerOf('This needs a code from your phone.', false).kind).toBe('code')
   })
 
   it('carries status’s self_setup onto the step', () => {
@@ -111,13 +111,17 @@ describe('Flow sets it up by itself', () => {
     expect(selfSetupLine(self('planning'))).toBe('Flow is working out how to set this up by itself…')
     expect(selfSetupLine(self('setting-up', { summary: 'A small client of its own that checks the signature.' })))
       .toBe('Flow is setting this up by itself: a small client of its own that checks the signature…')
-    expect(selfSetupLine(self('done', { went_ahead: true, summary: 'A stand-in inbox' }))).toBe('Flow set this up by itself (a stand-in inbox) and tested it again. It still needs you.')
+    // Set up, and stopped there: Flow never tests it again by itself; Test again is the person's.
+    expect(selfSetupLine(self('set-up', { went_ahead: true, summary: 'A stand-in inbox.' }))).toBe('Flow set up a stand-in inbox. Test again to check it.')
+    expect(selfSetupLine(self('set-up', { went_ahead: true, summary: null }))).toBe('Flow set it up. Test again to check it.')
+    // An older Flow's: it tested it again once set up.
+    expect(selfSetupLine(self('done', { went_ahead: true, summary: 'A stand-in inbox' }))).toBe('Flow set this up (a stand-in inbox) and tested it again. It still needs you.')
     expect(selfSetupLine(self('waiting', { why: 'it needs a test key for the shop provider from you' })))
       .toBe('Flow worked out a plan to set this up, but it needs a test key for the shop provider from you. Open its chat to go ahead.')
     expect(selfSetupLine(self('failed', { why: 'it took longer than 45 minutes' }))).toBe('Flow tried to set this up by itself and couldn’t: it took longer than 45 minutes.')
     expect(selfSetupLine(self('stopped'))).toMatch(/^You stopped Flow setting this up/)
     expect(['queued', 'planning', 'setting-up', 'testing'].every((x) => selfSetupWorking(self(x as SelfSetup['state'])))).toBe(true)
-    expect(['waiting', 'done', 'failed', 'stopped'].some((x) => selfSetupWorking(self(x as SelfSetup['state'])))).toBe(false)
+    expect(['set-up', 'waiting', 'done', 'failed', 'stopped'].some((x) => selfSetupWorking(self(x as SelfSetup['state'])))).toBe(false)
   })
 
   it('reads Flow’s own turns in the chat as its own, until the person says something', () => {
@@ -128,8 +132,11 @@ describe('Flow sets it up by itself', () => {
     const going = setupState(lines)
     expect(going).toMatchObject({ phase: 'setting-up', byItself: true, summary: 'A stand-in inbox' })
     expect(setupLine(going)).toBe('Setting it up by itself: A stand-in inbox…')
-    const tested = setupState([...lines, flow('result', { step: { phase: 'tested', result: 'pass', summary: 'A stand-in inbox', auto: true } })])
-    expect(setupLine(tested)).toBe('Set up by itself and tested again: it passed.')
+    // Set up by itself, it stops there: the person's Test again checks it.
+    const setUp = setupState([...lines, flow('step_setup', { state: 'set-up', auto: true, summary: 'A stand-in inbox', message: 'Set up: A stand-in inbox. Test again to check it.' }),
+      flow('result', { step: { phase: 'set-up', summary: 'A stand-in inbox', auto: true } })])
+    expect(setUp).toMatchObject({ phase: 'set-up', byItself: true, summary: 'A stand-in inbox' })
+    expect(setupLine(setUp)).toBe('Set up. Test again to check it.')
     const theirs = setupState([...lines, flow('result', { step: { phase: 'failed', auto: true } }), flow('turn_start', { text: 'Go ahead.' }),
       flow('step_setup', { state: 'setting-up' })])
     expect(theirs.byItself).toBe(false)

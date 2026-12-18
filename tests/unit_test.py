@@ -1026,7 +1026,7 @@ def doc_part_failure_test():
     print("== walkthrough: one part flow cannot save never stops the others, and nothing is left as .tmp")
     flow = load_flow()
     groups = [{"id": "G1", "title": "Checkout"}, {"id": "G2", "title": "Orders"}]
-    real = flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig
+    real = flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig, flow.test_code
 
     def builder(name):
         folder, outline = TMP / name / "parts", TMP / name / "outline.md"
@@ -1035,6 +1035,8 @@ def doc_part_failure_test():
         b = flow.DocBuilder.__new__(flow.DocBuilder)
         b.t, b.verbose, b.error, b.warning, b.stopped, b.failed, b.edit_dir = None, False, None, None, None, {}, None
         b.check_scope, b.outline, b.dir, b.sessions, b.started, b.steps = {}, outline, folder, {}, {}, []
+        # The person's own run on code with no version before it: nothing to give way to, nothing carried.
+        b.force, b.auto, b.yielded, b.code, b.carried = False, False, None, None, False
         b.prompt = lambda body: body
 
         class Done:
@@ -1059,6 +1061,7 @@ def doc_part_failure_test():
         return "sig-" + key
     try:
         flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig = (lambda p: groups), (lambda t, key=None: ""), sig
+        flow.test_code = lambda t: None
         b = builder("doc-collect")
         b.build()
         written = sorted(p.stem for p in b.dir.glob("*.md"))
@@ -1112,7 +1115,7 @@ def doc_part_failure_test():
         b.build()
         check(b.error is None and flow.doc_outcome(b.dir) is None, "a later build that writes everything clears it")
     finally:
-        flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig = real
+        flow.walk_outline_groups, flow.earlier_ids, flow.doc_skill_sig, flow.test_code = real
 
 
 def python_version_test():

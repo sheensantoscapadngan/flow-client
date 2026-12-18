@@ -44,7 +44,8 @@ ACTIONS = {"approve": ["approve"], "run": ["run"], "test": ["test"], "finish": [
            "review": ["review", "--yes", "--no-triage"], "draft-comments": ["comments", "--draft-only"],
            "post-comments": ["comments", "--yes"], "followup": ["followup"],
            # Run their code: the person allows Flow to run a PR whose author it does not trust (lib/flowtrust.py),
-           # then the review goes on with the test pass; later pushes are tested by themselves.
+           # then the review goes on with the test pass. Later pushes are checked by themselves, never tested: a test
+           # pass runs only when the person asks (design.md section 18).
            "run-code": ["review", "--run-code", "--yes", "--no-triage"],
            # The walkthrough, written again for the code as it is now (the Behaviour view's Update).
            "doc": ["doc"],
@@ -276,6 +277,29 @@ def gone_within(holders, wait):
         time.sleep(0.1)
 
 
+def interrupt(holders, wait):
+    """Stops each holder's process as Ctrl+C would (SIGINT), then SIGTERM, to its process group when it leads one,
+    for one that is still there after `wait` seconds (a command under nohup ignores SIGINT). An ApiError when one
+    outlives both."""
+    for h in holders:
+        try:
+            os.kill(h["pid"], signal.SIGINT)
+        except OSError:
+            pass
+    left = gone_within(holders, wait)
+    for h in left:
+        try:
+            os.killpg(h["pid"], signal.SIGTERM)
+        except OSError:
+            try:
+                os.kill(h["pid"], signal.SIGTERM)
+            except OSError:
+                pass
+    left = gone_within(left, wait)
+    if left:
+        raise ApiError(500, "flow %s (pid %d) did not stop" % (left[0]["command"], left[0]["pid"]))
+
+
 # Google Chrome and Chromium on Linux, by the names their packages put on PATH.
 LINUX_CHROMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
 
@@ -480,8 +504,6 @@ class Api:
         # The walkthrough written again by itself (doc_later): one card at a time on this machine.
         self._doc_lock = threading.Lock()
         self._doc_pid = None
-        # The behaviours proven by Flow itself (prove_later): one card's test pass at a time on this machine.
-        self._prove_pid = None
         # A PR under review checked again by Flow itself after its author pushed (review_later): one card at a time.
         self._review_pid = None
         # Show it working asked while the card was busy (show_queue.json): kept per card, started once it is free.
@@ -722,31 +744,20 @@ class Api:
             raise ApiError(500, "flow models answered in an unexpected form")
 
     def testing(self, patch=None):
-        """GET /api/machine/testing: how Flow tests here, {auto_setup, auto_show}: whether it sets up a blocked test by
-        itself after a test pass (lib/flowunblock.py, machine.json `auto_setup`), and whether it shows the rows only
-        found in the code working by itself (lib/flowautoshow.py, `auto_show`); each on unless set false. POST either or
-        both as bools changes them for this machine, and answers both."""
-        import flowautoshow
+        """GET /api/machine/testing: how Flow tests here, {auto_setup}: whether it sets up a blocked test by itself after
+        a test pass (lib/flowunblock.py, machine.json `auto_setup`), on unless set false; it stops once set up, and the
+        person's Test again checks it. POST {auto_setup: bool} changes it for this machine, and answers it."""
         import flowunblock
-        keys = ("auto_setup", "auto_show")
         if patch is not None:
-            if not isinstance(patch, dict) or not any(k in patch for k in keys) \
-                    or not all(isinstance(patch[k], bool) for k in keys if k in patch):
-                raise ApiError(400, "send {\"auto_setup\": true or false} and/or {\"auto_show\": true or false}")
+            if not isinstance(patch, dict) or not isinstance(patch.get("auto_setup"), bool):
+                raise ApiError(400, "send {\"auto_setup\": true or false}")
             if not self.config_dir:
                 raise ApiError(500, "this Flow has no settings folder to keep it in")
             try:
-                saved = {}
-                for k in keys:
-                    if k in patch:
-                        saved.update(flowunblock.set_setting(self.config_dir, patch[k], key=k))
+                return flowunblock.set_setting(self.config_dir, patch["auto_setup"])
             except (flowunblock.UnblockError, OSError) as e:
                 raise ApiError(500, str(e))
-            current = self.settings() or {}
-            return dict({"auto_setup": current.get("auto_setup", True) is not False,
-                         "auto_show": flowautoshow.setting(current)}, **saved)
-        current = self.settings() or {}
-        return {"auto_setup": current.get("auto_setup", True) is not False, "auto_show": flowautoshow.setting(current)}
+        return {"auto_setup": (self.settings() or {}).get("auto_setup", True) is not False}
 
     # ---------------------------------------------------------------------------------------- repair with Claude
 
@@ -1571,31 +1582,15 @@ class Api:
             if any(i.get("state") == "saved" for i in live["intents"]):
                 # What the person asked goes before anything Flow would start by itself.
                 return s
-            # What is not proven yet, tested by Flow itself once the code has settled (lib/flowautoprove.py); the
-            # walkthrough, which reads the tests, waits for it.
-            prove = self.prove_later(name, d, s)
-            if prove:
-                s = dict(s, test=dict(s.get("test") or {}, auto=prove))
-                # A step left for the person that Flow does itself is not asked of them (the card, the board).
-                if prove.get("doing"):
-                    import flowautoprove
-                    s = dict(s, needs_you=flowautoprove.without_doing(s.get("needs_you"), prove["doing"]))
-            # A review card's PR its author pushed to, checked again by Flow itself once it has been quiet
-            # (lib/flowautoreview.py); the walkthrough waits for it too, as the review or follow-up rewrites it.
+            # A test pass never starts here: tests run only when the person asks, or as `flow finish`'s final pass
+            # (design.md section 18). A review card's PR its author pushed to is checked again by Flow itself once it
+            # has been quiet (lib/flowautoreview.py), with no test pass; the walkthrough waits for it, as the review or
+            # follow-up rewrites it.
             again = self.review_later(name, d, s)
             if again:
                 s = dict(s, followup=dict(s.get("followup") or {}, auto=again))
             import flowautoreview
-            # The rows only read in the code, shown working in the app by Flow itself (lib/flowautoshow.py), after
-            # Flow's own test pass and a check of the author's new commits.
-            ahead = bool(prove and prove["state"] in ("due", "testing", "held")) or \
-                bool(again and again["state"] in flowautoreview.PENDING)
-            show = self.show_later(name, d, s, ahead)
-            if show:
-                s = dict(s, test=dict(s.get("test") or {}, auto_show=show))
-            hold = bool(prove and prove["state"] in ("due", "testing")) or \
-                bool(again and again["state"] in flowautoreview.PENDING) or \
-                bool(show and show["state"] in ("due", "capturing"))
+            hold = bool(again and again["state"] in flowautoreview.PENDING)
             # The walkthrough written again by itself once the code has settled (lib/flowautodoc.py).
             auto = self.doc_later(name, d, s, hold=hold)
             if auto:
@@ -1606,23 +1601,19 @@ class Api:
         """Starts `flow doc` for a card whose walkthrough is stale once its code has been quiet for the settle window
         and nothing else runs for it (lib/flowautodoc.py decide), one card at a time on this machine and once per
         change. Returns what the card shows of it (decide's view), or None when Flow does not keep it up by itself.
-        `hold`: Flow's own test pass starts or runs now (prove_later), and the walkthrough comes after it. A test pass
-        Flow started by itself is not a change the walkthrough waits another window for."""
+        `hold`: Flow checks a review card's new commits now (review_later), and the walkthrough comes after it. The run
+        is marked as Flow's own (flowautodoc.AUTO_ENV), so it gives way to the person: it stops when they start
+        something on the card, and tries again after the next quiet window (DocBuilder.check_yield)."""
         import flowautodoc
-        import flowautoprove
         try:
             if not flowautodoc.eligible(s):
                 return None
             state = self.task_state(d)
             trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or []
                                                if isinstance(l, dict)]
-            import flowautoshow
-            home = self.test_home(name, d)
-            skip = ("test",) if flowautoprove.was_auto(s, flowautoprove.load_tried(d)) or \
-                flowautoprove.was_auto(s, flowautoshow.load_tried(home[1] if home else d)) else ()
             # Reading the worktrees takes a few git calls: kept a little while, as the board asks every few seconds.
-            last = self.cached(("doc-last", name), json.dumps([s.get("stages") or [], skip], sort_keys=True),
-                               lambda: flowautodoc.last_change(s, trees, skip=skip), DOC_LAST_MAX_AGE)
+            last = self.cached(("doc-last", name), json.dumps(s.get("stages") or [], sort_keys=True),
+                               lambda: flowautodoc.last_change(s, trees), DOC_LAST_MAX_AGE)
             settle = flowautodoc.settle_seconds(self.settings())
             with self._doc_lock:
                 view = flowautodoc.decide(s, self.lock_holders(d), last, settle, time.time(),
@@ -1633,7 +1624,7 @@ class Api:
                     return view
                 if self._doc_pid and pid_alive(self._doc_pid):
                     return dict(view, state="held")
-                started = self.start(name, "doc")
+                started = self.start(name, "doc", env={flowautodoc.AUTO_ENV: "1"})
                 self._doc_pid = started["pid"]
                 flowautodoc.save_tried(d, last, started["pid"])
             self.forget_status(name)
@@ -1645,107 +1636,15 @@ class Api:
                   flush=True)
             return None
 
-    def prove_later(self, name, d, s):
-        """Starts `flow test` for a card whose behaviours are not proven on the code as it is, once its code has been
-        quiet for the settle window and nothing else runs for it (lib/flowautoprove.py decide): --only their scenarios,
-        or a plain pass when one has no scenario yet. One card at a time on this machine, once per change. Returns what
-        the card shows of it (decide's view), or None when Flow does not prove this card by itself."""
-        import flowautodoc
-        import flowautoprove
-        try:
-            if not flowautoprove.eligible(s):
-                return None
-            state = self.task_state(d)
-            trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or []
-                                               if isinstance(l, dict)]
-            last = self.cached(("prove-last", name), json.dumps(s.get("stages") or [], sort_keys=True),
-                               lambda: flowautoprove.last_change(s, trees), DOC_LAST_MAX_AGE)
-            settle = flowautodoc.settle_seconds(self.settings())
-            with self._doc_lock:
-                tried = flowautoprove.load_tried(d)
-                view = flowautoprove.decide(s, self.lock_holders(d), last, settle, time.time(), tried, alive=pid_alive)
-                if not view or view["state"] != "due":
-                    return view
-                # One user of Flow's browser at a time: a replay playing, or one the person took over, goes first.
-                if (self._prove_pid and pid_alive(self._prove_pid)) or self.replay_holds():
-                    return dict(view, state="held")
-                # Marked as Flow's own, so the pass leaves out every test whose replay broke (bin/flow run_test).
-                started = self.start(name, "test", flowautoprove.command_args(view), env={flowautoprove.AUTO_ENV: "1"})
-                self._prove_pid = started["pid"]
-                # A step Flow does itself on code it already tried is part of that try: the same change, and the
-                # steps it did before kept, so none is done twice.
-                same = tried if tried and last <= flowautoprove.tried_upto(s, tried) else None
-                flowautoprove.save_tried(d, max(last, same.get("change") or 0) if same else last, started["pid"],
-                                         view["behaviours"], doing=view.get("doing") or [], tried=same)
-            self.forget_status(name)
-            print("flow home: %s has %d behaviour%s not proven and its code has been quiet for %d s; testing %s (pid %d)"
-                  % (name, len(view["behaviours"]), "" if len(view["behaviours"]) == 1 else "s", settle,
-                     ", ".join(view["scenarios"]) if view["scenarios"] is not None else "with a full pass",
-                     started["pid"]), file=sys.stderr, flush=True)
-            return dict(view, state="testing")
-        except (ApiError, OSError, ValueError, subprocess.SubprocessError) as e:
-            print("flow home: %s's behaviours were not tested by themselves: %s" % (name, e), file=sys.stderr,
-                  flush=True)
-            return None
-
-    def show_later(self, name, d, s, ahead=False):
-        """Starts `flow test --show` for the rows of a card only read in the code, once its code has been quiet for the
-        settle window and nothing else runs or goes first for it (lib/flowautoshow.py decide; `ahead`: Flow's own test
-        pass or a check of the author's new commits is due or running). It shares Flow's own test pass's turn: one such
-        pass at a time on this machine, and what the person asked for (the card's queue) always first. Once per
-        change. Returns what the card shows of it (decide's view), or None when Flow does not do it on this card."""
-        import flowautodoc
-        import flowautoprove
-        import flowautoshow
-        try:
-            if not flowautoshow.setting(self.settings()) or not flowautoshow.eligible(s) \
-                    or not self.may_run_code(name, d):
-                return None
-            # One try per PR: kept where the run works, which a follow-up card shares with its PR's card.
-            home = self.test_home(name, d)
-            if home is None:
-                return None
-            hname, hd = home
-            state = self.task_state(d)
-            trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or []
-                                               if isinstance(l, dict)]
-            last = self.cached(("prove-last", name), json.dumps(s.get("stages") or [], sort_keys=True),
-                               lambda: flowautoprove.last_change(s, trees), DOC_LAST_MAX_AGE)
-            settle = flowautodoc.settle_seconds(self.settings())
-            with self._doc_lock:
-                waiting = [self.queue_load(x) for x in {d, hd}]
-                ahead = ahead or any(q["show"] or q["retest"] or q["all"] for q in waiting)
-                locks = self.lock_holders(d) + (self.lock_holders(hd) if hd != d else [])
-                tried = flowautoshow.mark_ended(hd, flowautoshow.load_tried(hd), alive=pid_alive)
-                view = flowautoshow.decide(s, locks, last, settle, time.time(), tried, alive=pid_alive, ahead=ahead,
-                                           skipped=flowautoshow.not_in_app(hd, s))
-                if view and view["state"] == "offer" and not (tried and tried.get("offered")
-                                                              and last <= flowautoshow.covers(s, tried)):
-                    # Too many to start unasked: offered on the card, and for this code not started by itself.
-                    flowautoshow.save_tried(hd, last, None, view["behaviours"], offered=True)
-                if not view or view["state"] != "due":
-                    return view
-                if (self._prove_pid and pid_alive(self._prove_pid)) or self.show_busy(name, d) \
-                        or (hd != d and self.show_busy(hname, hd)) or self.replay_holds():
-                    return dict(view, state="held")
-                with self._show_lock:
-                    started = self.start(hname, "test", flowautoshow.command_args(view),
-                                         env={flowautoshow.AUTO_ENV: "1"})
-                    self.started_test(hname, started, set())
-                self._prove_pid = started["pid"]
-                flowautoshow.save_tried(hd, last, started["pid"], view["behaviours"], log=started.get("log"))
-            self.forget_status(name)
-            if hname != name:
-                self.forget_status(hname)
-            print("flow home: %s has %d behaviour%s only read in the code and its code has been quiet for %d s; "
-                  "showing them in the app (pid %d)" % (name, len(view["behaviours"]),
-                                                        "" if len(view["behaviours"]) == 1 else "s", settle,
-                                                        started["pid"]), file=sys.stderr, flush=True)
-            return dict(view, state="capturing")
-        except (ApiError, OSError, ValueError, subprocess.SubprocessError) as e:
-            print("flow home: %s's rows read only in the code were not shown by themselves: %s" % (name, e),
-                  file=sys.stderr, flush=True)
-            return None
+    def doc_now(self, name, extra):
+        """The Behaviour view's Update (`flow doc`, Update now with --force): the person's run. Flow's own run writing
+        the walkthrough (doc_later) is stopped first, so the person's starts at once in its place."""
+        d = self.task_dir(name)
+        mine = [h for h in self.lock_holders(d) if h["lock"] == ".lock-doc" and self._doc_pid
+                and h["pid"] == self._doc_pid]
+        if mine:
+            interrupt(mine, 5.0)
+        return self.start(name, "doc", extra)
 
     def review_later(self, name, d, s):
         """Starts `flow followup` (your posted comments checked against the author's new commits) or `flow review` (a
@@ -1775,7 +1674,8 @@ class Api:
                     return view
                 if self._review_pid and pid_alive(self._review_pid):
                     return dict(view, state="held")
-                started = self.start(name, view["command"])
+                # Read only, and never a test pass: the person's Test again runs that (design.md section 18).
+                started = self.start(name, view["command"], ["--no-test"])
                 self._review_pid = started["pid"]
                 flowautoreview.save_tried(d, record, view["head"], view["command"], started["pid"])
             self.forget_status(name)
@@ -2285,14 +2185,7 @@ class Api:
                         and h["pid"] not in [x["pid"] for x in holders]]
         if not holders:
             return {"stopped": [], "result": "not running"}
-        # Flow's own Show it working stopped is its try for this code: it does not start again until the code changes.
-        import flowautoshow
-        for h in holders:
-            if h["command"] == "test":
-                flowautoshow.mark_stopped(home[1] if home is not None else d, h["pid"])
-        left = self.stop_pids(holders, wait)
-        if left:
-            raise ApiError(500, "flow %s (pid %d) did not stop" % (left[0]["command"], left[0]["pid"]))
+        interrupt(holders, wait)
         return {"stopped": [h["command"] for h in holders], "result": "stopped"}
 
     def stoppable(self, d):
@@ -2304,28 +2197,10 @@ class Api:
             if h.get("reserve") or (h.get("stop") or {}).get("confirm") or not h.get("pid") \
                     or h["pid"] in [x["pid"] for x in out]:
                 continue
+            name = flowres.name_of(h)
             out.append({"pid": int(h["pid"]), "command": h.get("command") or flowres.what_command(h),
-                        "lock": flowres.lock_file_name(h["legacy"]) if h.get("legacy") else None, "entry": h.get("id")})
+                        "lock": flowres.lock_file_name(name) if name else None, "entry": h.get("id")})
         return out
-
-    def stop_pids(self, holders, wait=5.0):
-        """Interrupts each holder's process as Ctrl+C would, then gives its process group SIGTERM when it outlives
-        `wait`; returns those still there after both."""
-        for h in holders:
-            try:
-                os.kill(int(h["pid"]), signal.SIGINT)
-            except (OSError, TypeError, ValueError):
-                pass
-        left = gone_within([dict(h, pid=int(h["pid"])) for h in holders if h.get("pid")], wait)
-        for h in left:
-            try:
-                os.killpg(h["pid"], signal.SIGTERM)
-            except OSError:
-                try:
-                    os.kill(h["pid"], signal.SIGTERM)
-                except OSError:
-                    pass
-        return gone_within(left, wait)
 
     # ---------------------------------------------------------------------------------------- conversations
 
@@ -2465,7 +2340,8 @@ class Api:
     def fix(self, name, body):
         """"Fix it" in one action, as the terminal does it in three: record a finding's fix (when the body names a
         `key`), let the discussion make every fix decided, run the check of its edits (`discuss --done`), then resume
-        the run (`flow next`). One stream: each command's lines in turn, a `step` line as each starts, a `step_end`
+        the run (`flow next --resume`: an unfinished build goes on; it never starts a test pass on a change already
+        tested, nor finishes the change). One stream: each command's lines in turn, a `step` line as each starts, a `step_end`
         line as each but the last ends well, and one `exit` line (with its `step`) when the last ends or one fails
         or is stopped. The steps go on if the app goes away. The app starts it with no key once every finding that
         needs the person is decided and one is a fix (`fixes_due`), or on Make the fixes now; decisions made while it
@@ -2486,7 +2362,7 @@ class Api:
             if body.get("key") else None
         msg = self.message_file(message)
         steps = [("discuss", ["discuss", "--turn", "--message-file", msg], [msg]),
-                 ("check", ["discuss", "--done"], []), ("next", ["next"], [])]
+                 ("check", ["discuss", "--done"], []), ("next", ["next", "--resume"], [])]
         if body.get("no_next"):
             # Reviewers said: the fixes are made and checked, and the person pushes them with their replies.
             steps = steps[:2]
@@ -4335,8 +4211,7 @@ class Api:
 
     # ---------------------------------------------------------------------------------------- replay
     # A browser test played again in Flow's browser, from its recording (design.md section 41, bin/flow cmd_replay,
-    # lib/flowplay.py). One user of the browser at a time: no replay while a test pass or a chat turn uses it, and the
-    # test runs Flow starts by itself wait while a replay plays or the person has taken one over (replay_holds).
+    # lib/flowplay.py). One user of the browser at a time: no replay while a test pass or a chat turn uses it.
 
     def replay_view(self, name):
         """GET /api/tasks/<task>/replay: whether replays are offered here, each recorded test with its last replay,
@@ -4397,14 +4272,6 @@ class Api:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
             raise ApiError(500, "the replay did not stop: %s" % (r.stderr or r.stdout).strip()[-300:])
-
-    def replay_holds(self):
-        """Whether Flow's browser is held for a replay now (one plays, or the person took one over and has not closed
-        it): the test runs Flow starts by itself wait for it."""
-        if not self.browser_dir:
-            return False
-        import flowplay
-        return flowplay.held(self.browser_dir) is not None
 
     # ---------------------------------------------------------------------------------------- routing
 
@@ -5156,7 +5023,7 @@ class Api:
             if rest == ["logins"] and method in ("GET", "POST"):
                 return 200, self.saved_logins(name, body if method == "POST" else None)
             if rest == ["doc"] and method == "POST":
-                return 202, self.start(name, "doc", [a for a in (body or {}).get("args") or [] if a == "--force"])
+                return 202, self.doc_now(name, [a for a in (body or {}).get("args") or [] if a == "--force"])
             if rest == ["comment-drafts"] and method == "POST":
                 return 201, self.comment_draft(name, body)
             if rest == ["file"] and method == "GET":

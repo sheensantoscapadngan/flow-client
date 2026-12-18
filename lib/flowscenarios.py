@@ -43,8 +43,8 @@ ANSI_CODE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # A step a test pass left for the person (`needs-you`) that is Flow's own to do with its copy of the app: its note
 # names something the change's own stack does (reset its slot, seed data, make an account, start on a fresh instance)
 # and nothing only a person can (a code on their phone, a hardware key, their own account or inbox, a judgement).
-# Flow then does it by itself (lib/flowautoprove.py) instead of asking. Kept in step with app/src/shared/step.ts
-# (flowCanDo), which shows it that way on the card.
+# The card offers Let Flow do it, and the rerun the person starts does it (step_lines) instead of asking again; Flow
+# never reruns it unasked. Kept in step with app/src/shared/step.ts (flowCanDo), which shows it that way on the card.
 SELF_STEP = re.compile(
     r"\bflow stack (?:reset|restart|up)\b|\breset (?:the|its|this|your) (?:slot|stack|data(?:base)?|instance)\b"
     r"|\b(?:without|no|needs?|may not|not allowed to|can't|cannot) (?:a )?(?:slot )?reset\b"

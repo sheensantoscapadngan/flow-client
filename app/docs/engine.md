@@ -46,8 +46,13 @@ flow run   -> implement (headless Claude, implement-plan) -> deviations.md (may 
            -> simplicity gate (Codex) up to 2 retries back to implement, then let through
            -> 10 reviews in parallel (Codex and Claude) -> confirmation (Claude) -> review-fix loop
               (autofix rounds, ledger in state.json, rework alarm) -> delta reviews of fixes
-           -> end-to-end test pass in a slot (headless Claude + Playwright MCP, live stream-json to stdout)
+           -> end-to-end test pass in a slot (headless Claude + Playwright MCP, live stream-json to stdout), the
+              build's own pass only (build_test_due): a later run after new commits or a fix tests nothing and says
+              the tests are out of date; Test again or flow finish reruns them (design.md section 18)
            -> show_findings() printout; notify("ready for you" | "needs you")
+flow doc   -> the walkthrough's parts (DocBuilder): a new version starts from the last one (carry, basis.json) and
+              writes again only the parts whose files changed, with a light refresh of the overview and risks;
+              --force writes every part; Flow's own run (FLOW_AUTO_DOC, from flow home) gives way to the person
 flow discuss -> interactive Claude session (discuss-change); open findings shown first
            -> on exit: the fixes check (gate + reviews of what the session changed, confirm, loop)
 flow finish -> refuses while a high finding is undecided; headless verify (implement-plan, verify mode)
@@ -62,7 +67,8 @@ flow replay [task] <ID> -> one browser test played again in Flow's browser from 
 ```
 
 `flow status` prints every stage and the next step (`next_action(t)` returns `(action, why)`, the single
-best source for "what now"). `flow next` runs that step.
+best source for "what now"). `flow next` runs that step; `flow next --resume` (Fix it's) runs it only when it is
+`run`, an unfinished build, and otherwise prints it and stops, so it never finishes the change.
 
 ### Where state lives (one task folder)
 

@@ -11,9 +11,8 @@
 //            judgement);
 //   manual   the last resort: what to do in plain words, the page to start at, what to check, and It worked / It
 //            didn't (`flow test --mark`), with Walk me through it for help in the card's chat.
-// A step Flow can do itself is not shown at all while Flow does it on a build card (lib/flowautoprove.py `doing`): the
-// engine leaves it out of the card's stop, and the box leaves it out too.
-import type { AutoProve } from './autoprove'
+// A step Flow can do itself (a slot reset) is the person's to hand over (Let Flow do it): Flow never reruns a test by
+// itself (design.md section 18).
 import { plainReason } from './display'
 import { testRows, type TestRow } from './tests'
 import type { Scenario, SelfSetup, StepGroupView, TaskStatus } from './types'
@@ -74,27 +73,22 @@ type TestView = NonNullable<TaskStatus['test']>
 
 /**
  * Whether a test Flow ran and couldn't (`untestable`) is the person's to try: it shows a behaviour, it ran on this
- * code, the person did not choose to leave it untested (`by: "you"`), and Flow is not about to test it again by itself.
+ * code, and the person did not choose to leave it untested (`by: "you"`).
  */
-export function triedForYou(r: TestRow, auto?: AutoProve | null): boolean {
-  if (r.result !== 'untestable' || r.by === 'you' || !r.fresh || !r.proves.length) return false
-  const again = auto && ['waiting', 'held', 'due'].includes(auto.state) && r.proves.some((id) => auto.behaviours.includes(id))
-  return !again
+export function triedForYou(r: TestRow): boolean {
+  return r.result === 'untestable' && r.by !== 'you' && r.fresh && r.proves.length > 0
 }
 
 /**
  * The scenarios waiting on the person, as steps: the stop's ones (`scenarios`), else every `needs-you` row; and every
  * test Flow couldn't run that is the person's to try (triedForYou), whether or not an older engine's stop lists it.
- * `auto` is Flow's own proving on a build card: a step it does itself now is left out, and one it already tried on
- * this code says so. Null where Flow does not prove the card by itself (a review): Let Flow do it is offered instead.
  */
-export function yourSteps(test: TestView | null | undefined, waiting?: string[] | null, auto?: AutoProve | null): YourStep[] {
+export function yourSteps(test: TestView | null | undefined, waiting?: string[] | null): YourStep[] {
   const raw = new Map((test?.scenarios ?? []).map((s) => [s.id, s]))
-  const doing = new Set(auto?.doing ?? [])
   const listed = (id: string) => !waiting?.length || waiting.includes(id)
   return testRows(test)
-    .filter((r) => !doing.has(r.id) && (r.result === 'needs-you' ? listed(r.id) : r.result === 'untestable' && r.by !== 'you' && (Boolean(waiting?.includes(r.id)) || triedForYou(r, auto))))
-    .map((r) => toStep(r, raw.get(r.id), Boolean(auto)))
+    .filter((r) => (r.result === 'needs-you' ? listed(r.id) : r.result === 'untestable' && r.by !== 'you' && (Boolean(waiting?.includes(r.id)) || triedForYou(r))))
+    .map((r) => toStep(r, raw.get(r.id)))
 }
 
 /**
@@ -120,14 +114,14 @@ export function stepGroups(steps: YourStep[], groups: StepGroupView[] | null | u
   return out
 }
 
-function toStep(r: TestRow, sc: Scenario | undefined, auto: boolean): YourStep {
+function toStep(r: TestRow, sc: Scenario | undefined): YourStep {
   const note = r.why
   const tried = r.result === 'untestable'
   // A test Flow couldn't run says why it couldn't; what to do is what the test does, and where it starts.
   const how = r.steps.length ? r.steps.map((x, i) => (i ? lowerFirst(x.text) : x.text)).join('; ') : r.did
   const start = startPath(sc?.start) ?? (tried ? startPath(how) ?? startPath(note) : startPath(note) ?? startPath(r.did))
   const done = r.checks.filter((c) => c.result === 'pass' || c.result === 'fail').map((c) => ({ what: c.what, result: c.result as 'pass' | 'fail' }))
-  const blocker = tried ? triedBlocker(note, sc?.buildable) : blockerOf(note, auto, sc?.buildable)
+  const blocker = tried ? triedBlocker(note, sc?.buildable) : blockerOf(note, sc?.buildable)
   return {
     id: r.id,
     name: r.name,
@@ -158,7 +152,7 @@ function toStep(r: TestRow, sc: Scenario | undefined, auto: boolean): YourStep {
 // What only a person can do: a real third-party sign-in, a code on their own phone, a physical device, a judgement.
 const PERSON = /\b(phone|sms|text message|authenticator|2fa|two-factor|hardware|security key|yubikey|passkey|device|your own|their own|own (inbox|account|phone|email|login)|real (account|provider|inbox|email)|judge|decide|looks right to you)\b/i
 // What Flow can do with its own stack: reset its slot, seed data, make accounts. Kept in step with
-// lib/flowscenarios.py (SELF_STEP, PERSON_STEP), which decides that Flow does it by itself.
+// lib/flowscenarios.py (SELF_STEP, PERSON_STEP), which decides that a step is one Flow can do.
 const FLOW_CAN = /\bflow stack (reset|restart|up)\b|\breset (the|its|this|your) (slot|stack|data(base)?|instance)\b|\b(without|no|needs?|may not|not allowed to|can't|cannot) (a )?(slot )?reset\b|\bseed(ed)? (the )?(data|database)\b|\bcreate (an? |the |another )?(account|user|organi[sz]ation|org|admin)\b/i
 
 /** Whether the step is one Flow can do itself: it names something Flow's own stack does, and nothing only a person can. */
@@ -172,14 +166,12 @@ const INBOX = /\b(inbox|e-?mail(s|ed)?|mailbox)\b/i
 const LOGIN = /\b(sign(ed)?[ -]?in|log(ged)?[ -]?in|login|account|credentials?|api key|secret key|test key|token|password)\b/i
 const JUDGE = /\b(judge|decide|looks? right|by eye|visual(ly)?|how it (looks|feels))\b/i
 
-/** Why Flow couldn't finish the step, in one plain line. `auto`: Flow proves this card by itself, so a step it could do
- * and still left has been tried by it already. `buildable`: the pass said what was missing is something Flow can build
+/** Why Flow couldn't finish the step, in one plain line. `buildable`: the pass said what was missing is something Flow can build
  * (a client, a stand-in, a script), so the note's own reason is the line, never a phone code, a device or a judgement
  * only the person has (2026-12-17: a client Flow lacked read as "a device only you have"). */
-export function blockerOf(note: string | null | undefined, auto = false, buildable?: boolean): Blocker {
+export function blockerOf(note: string | null | undefined, buildable?: boolean): Blocker {
   const text = note ?? ''
-  if (flowCanDo(text))
-    return { kind: 'flow', why: auto ? 'Flow tried this step itself and couldn’t finish it.' : 'Flow can do this step itself.' }
+  if (flowCanDo(text)) return { kind: 'flow', why: 'Flow can do this step itself.' }
   if (!buildable && CODE.test(text)) return { kind: 'code', why: 'This needs a code from your phone.' }
   if (!buildable && DEVICE.test(text)) return { kind: 'device', why: 'This needs a security key or device only you have.' }
   if (INBOX.test(text)) return { kind: 'inbox', why: 'Flow can’t reach a real inbox to read the email.' }
@@ -195,7 +187,7 @@ export function blockerOf(note: string | null | undefined, auto = false, buildab
 /** Why Flow couldn't run a test (`untestable`), in one plain line: what only the person has (a code, a device, an
  * inbox, a login, a judgement), else the note's own reason without its code and machinery (display.ts plainReason). */
 export function triedBlocker(note: string | null | undefined, buildable?: boolean): Blocker {
-  const b = blockerOf(note, false, buildable)
+  const b = blockerOf(note, buildable)
   if (b.kind !== 'flow' && b.kind !== 'other') return b
   return { kind: 'other', why: plainReason(note) ?? 'Flow had no way to run it here.' }
 }

@@ -2,20 +2,20 @@
 // (2026-12-18; never a panel at the top). See what it needs (the Next panel) opens that row, scrolled to and marked,
 // and the browser pane beside the card when the step is done in the app. Users shouldn't have to do anything, so each step leads with why Flow couldn't, in
 // one plain line, and the one thing that lets Flow take over (Let Flow do it, Give Flow a test inbox, Give Flow a
-// login): Flow then runs the test again by itself. Doing it by hand (It worked / It didn't, `flow test --mark`) is the
+// login): Flow then runs the test again. Doing it by hand (It worked / It didn't, `flow test --mark`) is the
 // last resort, behind "Or check it yourself" when there is a way to unblock Flow; Walk me through it opens the card's
-// chat with the step. What Flow did is one line, its detail behind Details. A step Flow does by itself is never here
-// (shared/step.ts). A test Flow ran and couldn't (`untestable`) is a step too, never a dead end: why in one plain
+// chat with the step. What Flow did is one line, its detail behind Details. A test Flow ran and couldn't
+// (`untestable`) is a step too, never a dead end: why in one plain
 // line, what the test does and where it starts, It worked / It didn't, and Try again for Flow to have another go; its
 // full note behind Details. The box never names the AI underneath: Flow is the one doing it.
 // Let Flow set it up (2026-12-16, shared/unblock.ts) sits beside the other ways on every step but a judgement: it opens
 // the test's own chat, where Flow says what is missing and what it would add or run for this change only, the person
-// talks it through, and Go ahead has Flow set it up and test it again by itself. Since 2026-12-17 Flow starts that by
+// talks it through, and Go ahead has Flow set it up and test it again. Since 2026-12-17 Flow starts that by
 // itself after a pass when what the test lacks is something it can build (SelfSetupRow, status `self_setup`): the step
-// says what Flow is doing or built, with Stop, and its chat opens from Open its chat; checking it by hand stays.
+// says what Flow is doing or built, with Stop, and its chat opens from Open its chat; checking it by hand stays. Once
+// set up it stops there (2026-12-19): the step says so and offers Test again, the person's click.
 import{ ArrowUpRight, Check, ChevronRight, CircleDashed, CircleX, Hand, Loader2, MessageSquare, Play, Sparkles, Square } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { autoProveOf } from '../../../shared/autoprove'
 import { chatBusy, toChat } from '../../../shared/chat'
 import { couldnt } from '../../../shared/errors'
 import { pathEnds, stepGroups, yourSteps, type Unblock, type YourStep } from '../../../shared/step'
@@ -50,8 +50,8 @@ export function useYourStep(task: string, s: TaskStatus | null | undefined, pane
   const run = s?.test?.running ?? null
   const steps = useMemo(() => {
     if (!s) return []
-    const listed = stop ? yourSteps(s.test, stop.scenarios, autoProveOf(s)) : []
-    const tried = yourSteps(s.test, null, autoProveOf(s)).filter((x) => x.tried && !listed.some((l) => l.id === x.id))
+    const listed = stop ? yourSteps(s.test, stop.scenarios) : []
+    const tried = yourSteps(s.test, null).filter((x) => x.tried && !listed.some((l) => l.id === x.id))
     return [...listed, ...tried].filter((x) => !run || (run.only !== null && !run.only.includes(x.id)))
   }, [s, stop, run])
   // One ask per blocker: the steps the same login or inbox holds up, together (status `test.steps`).
@@ -254,7 +254,7 @@ function Step({ task, st, grouped, onZoom, onWalk, onRerun, onMarked }: {
           <p className="m-0 leading-5" data-testid="your-step-why">{st.blocker.why}</p>
         </Part>
       )}
-      {st.selfSetup && <SelfSetupRow task={task} st={st} onStopped={onMarked} />}
+      {st.selfSetup && <SelfSetupRow task={task} st={st} onStopped={onMarked} onRerun={onRerun} />}
 
       {ask && <UnblockRow u={ask} busy={busy} onGo={(v) => void doUnblock(v)} onWalk={onWalk}
         setUp={canSetUp(st) ? <SetupButton task={task} st={st} disabled={Boolean(busy)} onDone={onMarked} /> : null} />}
@@ -457,11 +457,12 @@ function SetupButton({ task, st, disabled, onDone, primary }: { task: string; st
 
 /**
  * Flow setting the test up by itself, after its pass (status `self_setup`, shared/unblock.ts selfSetupLine): what it is
- * doing or what it built, in a line, and Stop while it works. Its chat opens from the button beside the other ways,
- * and checking it by hand stays below.
+ * doing or what it built, in a line, and Stop while it works. Once set up, Test again: Flow never runs it again by
+ * itself. Its chat opens from the button beside the other ways, and checking it by hand stays below.
  */
-function SelfSetupRow({ task, st, onStopped }: { task: string; st: YourStep; onStopped: () => void }) {
+function SelfSetupRow({ task, st, onStopped, onRerun }: { task: string; st: YourStep; onStopped: () => void; onRerun: ((ids: string[]) => Promise<void>) | null }) {
   const [stopping, setStopping] = useState(false)
+  const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const self = st.selfSetup!
   const working = selfSetupWorking(self)
@@ -486,6 +487,12 @@ function SelfSetupRow({ task, st, onStopped }: { task: string; st: YourStep; onS
           <Button variant="outline" size="sm" loading={stopping} disabled={stopping} onClick={() => void stop()} data-testid="your-step-self-setup-stop"
             title="Flow stops setting it up; the test stays yours to do, or to hand to Flow again">
             <Square />Stop
+          </Button>
+        )}
+        {self.state === 'set-up' && onRerun && (
+          <Button variant="outline" size="sm" loading={starting} disabled={starting} data-testid="your-step-self-setup-retest" title="Flow runs this test again"
+            onClick={() => (setStarting(true), void onRerun([st.id]).finally(() => setStarting(false)))}>
+            <Play />Test again
           </Button>
         )}
       </div>

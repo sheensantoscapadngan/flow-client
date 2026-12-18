@@ -365,7 +365,7 @@ class Owner:
             entry = {"pid": work.pid, "stop": {"confirm": False}}
         if (entry.get("stop") or {}).get("confirm") and not confirm:
             raise flowreasons.Refusal("failed.bad_request")
-        threading.Thread(target=self.api.stop_pids, args=([entry],), daemon=True).start()
+        threading.Thread(target=interrupt, args=([entry],), daemon=True).start()
         return {"stopping": True}
 
     def _stop_all(self, c, intent):
@@ -510,6 +510,16 @@ WHAT = {"test.again": "running.test", "test.show": "running.test", "go_ahead": "
         "check.edits": "running.fixes.check", "chat.card_done": "running.fixes.check", "chat.send": "running.chat",
         "chat.card_send": "running.chat", "case.draft": "running.other", "replay.start": "running.replay",
         "repair.send": "running.repair", "done.mark": "running.other", "done.merge": "running.other"}
+
+
+def interrupt(entries, wait=5.0):
+    """Stops the processes behind entries as the card's Stop does (flowapi.interrupt), in the background."""
+    import flowapi
+    try:
+        flowapi.interrupt([{"pid": int(e["pid"]), "command": e.get("command") or "flow"} for e in entries
+                           if e.get("pid")], wait)
+    except Exception:  # noqa: BLE001 - one that outlives both signals is still on the card, and says so there
+        pass
 
 
 def what_of(kind_name):

@@ -3,7 +3,7 @@
 // waiting for from the browser pane.
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { cardRecord, type CardRecord } from '../../../../shared/record'
-import { autoProveOf, proofRun, type AutoProve, type ProofRun } from '../../../../shared/autoprove'
+import { proofRun, type ProofRun } from '../../../../shared/autoprove'
 import type { TaskStatus } from '../../../../shared/types'
 
 /** The views a card opens at one entity. A behaviour's proof is on its row in Behaviour (there is no Evidence view). */
@@ -14,8 +14,6 @@ export type OpenView = (view: RecordView, id?: string | null) => void
 interface Entry {
   record: CardRecord
   open: OpenView | null
-  /** What Flow tests by itself on the card (shared/autoprove.ts): the chips say a behaviour is being tested. */
-  auto?: AutoProve | null
   /** A test run going on (shared/autoprove.ts proofRun): a row whose proof is out of date says it is retested now. */
   run?: ProofRun | null
 }
@@ -28,13 +26,12 @@ const subscribe = (l: () => void) => (listeners.add(l), () => void listeners.del
 /** The card's record, made once per status, and published for the chips while the card is open. */
 export function useCardRecord(task: string, s: TaskStatus | undefined, open: OpenView): CardRecord | null {
   const record = useMemo(() => (s ? cardRecord(s) : null), [s])
-  const auto = useMemo(() => (s ? autoProveOf(s) : null), [s])
-  const run = useMemo(() => (s ? proofRun(s.test?.running, null, auto, s.working) : null), [s, auto])
+  const run = useMemo(() => (s ? proofRun(s.test?.running, null, s.working) : null), [s])
   useEffect(() => {
     if (!record) return
-    cards.set(task, { record, open, auto, run })
+    cards.set(task, { record, open, run })
     changed()
-  }, [task, record, open, auto, run])
+  }, [task, record, open, run])
   useEffect(() => () => {
     cards.delete(task)
     changed()

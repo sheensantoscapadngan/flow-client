@@ -17,6 +17,13 @@ export interface Working {
   commandStarted: string | null
   /** The step's usual length, and the later steps', in seconds (null: unknown). */
   estimate: number | null
+  /** Whether the step's estimate is a median of earlier runs (false: Flow's own default, nothing to go by yet), so
+   * "than usual" is true; absent from an older engine, which is read as true, as before. */
+  estimateKnown?: boolean
+  /** Far past its usual time (lib/flowprogress.py judge: 3 times the estimate and at least 15 min past it), and the
+   * estimate that is against (the round's, in a round). Only from status's judged progress; never a reason to stop it. */
+  late?: boolean
+  usual?: number | null
   later: number
   lastOutput: string | null
   pid: number | null
@@ -66,6 +73,8 @@ export interface Round {
   count: number | null
   started: string | null
   estimate: number | null
+  /** Whether the round's estimate is a median of earlier rounds like it. */
+  estimateKnown?: boolean
 }
 
 /** One review or one scenario inside a step. A review is running, done, failed or waiting; a scenario has its result
@@ -77,6 +86,8 @@ export interface DetailItem {
   /** A running review's start, and a finished one's length in seconds. */
   started: string | null
   took: number | null
+  /** A running review far past the step's estimate (lib/flowprogress.py judge). */
+  late?: boolean
   /** This review's or scenario's own latest action (since 0.4.1). */
   activity?: Activity | null
 }
@@ -119,6 +130,8 @@ export function toWorking(v: unknown): Working | null {
     count: c && num(c.of) ? { done: num(c.done) ?? 0, of: num(c.of)!, unit: String(c.unit ?? '') } : null,
     detail: toDetail(x.detail),
     started: str(x.started), commandStarted: str(x.command_started), estimate: num(x.estimate_s), later: num(x.later_s) ?? 0,
+    ...(typeof x.estimate_known === 'boolean' ? { estimateKnown: x.estimate_known } : {}),
+    ...(x.late === true ? { late: true, usual: num(x.usual_s) } : {}),
     lastOutput: str(x.last_output), pid: num(x.pid),
     state: (STATES as readonly string[]).includes(String(x.state)) ? (x.state as Working['state']) : 'running',
     output: Array.isArray(x.output) ? x.output.map(String).slice(-40) : [],
@@ -171,7 +184,8 @@ function toRound(v: unknown): Round | null {
   const r = v as Raw
   const n = num(r.n)
   if ((r.kind !== 'build' && r.kind !== 'fix') || !n) return null
-  return { kind: r.kind, n, of: num(r.of), why: str(r.why), doing: str(r.doing), count: num(r.count), started: str(r.started), estimate: num(r.estimate_s) }
+  return { kind: r.kind, n, of: num(r.of), why: str(r.why), doing: str(r.doing), count: num(r.count), started: str(r.started), estimate: num(r.estimate_s),
+    ...(typeof r.estimate_known === 'boolean' ? { estimateKnown: r.estimate_known } : {}) }
 }
 
 const NOW = ['setup', 'trying', 'report', 'done'] as const
@@ -182,6 +196,7 @@ function toDetail(v: unknown): Detail | null {
   if (x.unit !== 'reviews' && x.unit !== 'scenarios') return null
   const items = (Array.isArray(x.items) ? x.items : []).filter((i): i is Raw => Boolean(i && typeof i === 'object') && Boolean(str((i as Raw).id)))
     .slice(0, 60).map((i) => ({ id: String(i.id), name: str(i.name) ? noPaths(String(i.name)) || null : null, state: String(i.state ?? 'waiting'), started: str(i.started), took: num(i.took),
+      ...(i.late === true ? { late: true } : {}),
       ...(toActivity(i.activity) ? { activity: toActivity(i.activity) } : {}) }))
   const r = x.retest && typeof x.retest === 'object' ? (x.retest as Raw) : null
   const retest = r && num(r.of) ? { of: num(r.of)!, rerun: num(r.rerun), because: str(r.because) } : null
@@ -367,15 +382,32 @@ const STEP_LABELS: Record<string, string> = { 'Write the walkthrough': 'Write it
 /** A step's label in the card's words. */
 export const stepLabel = (label: string) => STEP_LABELS[label] ?? label
 
-/** The time part: "about 4 min left", "longer than usual", or, stalled or stopped, what happened. */
+/** Whether the estimate the step is timed against (its round's, in a round) is a median of earlier runs: "than
+ * usual", else Flow's own default, "than expected". An older engine does not say, and is read as known. */
+const knownEstimate = (w: Working) => (w.round && w.round.estimate != null ? w.round.estimateKnown : w.estimateKnown) !== false
+
+/** The time part: "about 4 min left", "longer than usual", far past it (the engine's `late`) "much longer than
+ * usual", or, stalled or stopped, what happened. */
 export function whenWords(w: Working, now = Date.now()): string {
   const t = timing(w, now)
   if (w.state === 'stopped') return 'Stopped before it finished'
   // An engine that says what its agents do names the last one on the line under this one (stallLine).
   if (w.state === 'stalled') return tellsActivity(w) ? '' : `No output for ${duration(t.idle)}, still running`
+  const than = knownEstimate(w) ? 'than usual' : 'than expected'
+  if (w.late) return `much longer ${than}`
   if (t.left == null) return ''
-  if (t.over) return 'longer than usual'
+  if (t.over) return `longer ${than}`
   return timeLeft(t.left)
+}
+
+/** A step far past its usual time (the engine's `late`, never guessed here), in a sentence under it: "Still running,
+ * much longer than usual (usually about 5 min). You can let it finish or stop it." Flow never stops it for being late:
+ * the person decides. Null for any other step. */
+export function lateLine(w: Working): string | null {
+  if (!w.late || w.state !== 'running') return null
+  const known = knownEstimate(w)
+  const usual = w.usual != null ? ` (${known ? 'usually' : 'expected'} about ${duration(w.usual)})` : ''
+  return `Still running, much longer ${known ? 'than usual' : 'than expected'}${usual}. You can let it finish or stop it.`
 }
 
 /** A step's inner count: "6 of 10 reviews", or a clone's "42%". */
@@ -500,7 +532,8 @@ export function progressLine(w: Working, now = Date.now(), named = true): string
 }
 
 /** The reviews or scenarios inside the current step, each with how it stands in words: "done in 4 min", "running,
- * 2 min so far", "waiting"; "passed", "trying now". */
+ * 2 min so far" (far past the step's usual time: "running, 4 h 35 min so far · usually about 5 min"), "waiting";
+ * "passed", "trying now". */
 export function insideList(w: Working, now = Date.now()): { id: string; name: string; state: string; words: string; doing: string | null; doingAt: string | null }[] {
   const d = w.detail
   if (!d) return []
@@ -513,7 +546,9 @@ export function insideList(w: Working, now = Date.now()): { id: string; name: st
       return { id: i.id, name: itemName(i, 'scenarios'), state: i.state, words: words === 'need you' ? 'needs you' : words, ...own }
     }
     const began = at(i.started)
-    const words = i.state === 'running' ? (Number.isFinite(began) ? `running, ${duration(Math.max(0, (now - began) / 1000))} so far` : 'running')
+    // A review far past the step's usual time (the engine's per-review `late`) says what it is usually.
+    const usual = i.late && w.estimate != null ? ` · ${w.estimateKnown === false ? 'expected' : 'usually'} about ${duration(w.estimate)}` : ''
+    const words = i.state === 'running' ? (Number.isFinite(began) ? `running, ${duration(Math.max(0, (now - began) / 1000))} so far${usual}` : 'running')
       : i.state === 'done' ? (i.took != null ? `done in ${duration(i.took)}` : 'done')
         : i.state === 'failed' ? 'did not finish' : 'waiting'
     return { id: i.id, name: itemName(i, 'reviews'), state: i.state, words, ...own }

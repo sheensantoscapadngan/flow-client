@@ -2467,8 +2467,13 @@ def show_test():
 
 def show_plan_test():
     print("== show it working: one pass plans a run's tests, reusing what ran, reading what is text, never repeating")
-    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
-    import flowautoshow
+    def read_only(d):
+        # The behaviours whose only proof is a reading of the code (the app's shared/showit.ts proofKind 'code').
+        ev = {x["id"]: x for x in d["record"]["evidence"]}
+        return [b["id"] for b in d["record"]["behaviours"] if b.get("status") == "proven" and not b.get("shows")
+                and not b.get("context") and b.get("origin") != "threatened" and b.get("evidence")
+                and not any(ev[i]["kind"] in ("test", "observation", "read") and ev[i].get("fresh") is not False
+                            and ev[i].get("result") == "holds" for i in b["evidence"] if i in ev)]
 
     def reviewed(name):
         # A review card whose app runs: J1, C1 and FC1 ("Average: 0") are only read in the code; T1 ran in the app.
@@ -2498,7 +2503,7 @@ def show_plan_test():
     e = reviewed("showplan")
     task = e.work + "/review-feature"
     d = json.loads(e.flow("status", "--json"))
-    check(flowautoshow.targets(d) == ["J1", "C1", "FC1"], "J1, C1 and the words on the page are only read in the code")
+    check(read_only(d) == ["J1", "C1", "FC1"], "J1, C1 and the words on the page are only read in the code")
     tests = e.n("test")
     out = e.flow("test", "--show", "J1,FC1,C1", env=plan(
         {"how": "use", "rows": ["J1"], "scenario": "T1"},
@@ -2520,7 +2525,7 @@ def show_plan_test():
           and read[0]["file"] == "docs/average.md" and "docs/average.md says" in read[0]["observed"]
           and "read in docs/average.md" in out,
           "the words of a docs page are proven by Flow reading them there, not by an app test")
-    check(flowautoshow.targets(d) == ["C1"] and "C1: not about the running app" in out,
+    check(read_only(d) == ["C1"] and "C1: not about the running app" in out,
           "neither is shown again by itself; a row not about the running app gets no app test")
     plans = e.n("show-plan")
     e.flow("test", "--show", "J1,FC1,C1")
@@ -2558,9 +2563,9 @@ def show_plan_test():
           "words that are not in the file, and a test that never ran in the app, get a test written instead")
 
 
-def auto_show_test():
-    print("== Flow showing rows by itself: started for a follow-up card, it runs as the PR's; Stop ends it, the agent too,"
-          " with its exit event; its containers go; its tests are Flow's")
+def show_stop_test():
+    print("== Show it working, started for a follow-up card, runs as the PR's; Stop ends it, the agent too, with its exit"
+          " event; its containers go; its tests are Flow's")
     e = Env("autoshow")
     e.env["FAKE_PR_BRANCH"] = "feature"
     e.git("init", "-q", "-b", "main")
@@ -2589,13 +2594,11 @@ def auto_show_test():
     held = os.path.join(TMP, "autoshow-never")
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
     import flowapi
-    import flowautoshow
     api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test",
                       env=dict(e.env, PATH=docker_dir + ":" + e.env["PATH"], FAKE_SLOW="test", FAKE_SLOW_UNTIL=held,
                                FAKE_SLOW_SECS="120"))
     tests = e.n("test")
-    started = api.start(since, "test", flowautoshow.command_args({"behaviours": ["J1"]}),
-                        env={flowautoshow.AUTO_ENV: "1"})
+    started = api.start(since, "test", ["--show", "J1"])
     deadline = time.time() + 120
     while time.time() < deadline and e.n("test") == tests:
         time.sleep(0.2)
@@ -2621,10 +2624,10 @@ def auto_show_test():
           "the containers the pass started itself are removed as it stops, and only those")
     # Flow's own test of a row is Flow's, not the person's; theirs stay theirs.
     open(held, "w").write("")
-    e.flow("test", "--show", "J1", env={flowautoshow.AUTO_ENV: "1"})
+    e.flow("test", "--show", "J1")
     prompt = open(e.count + "/test-last-prompt").read()
-    check("named flow-test-review-feature-<what it is>" in prompt and "Flow started this run by itself" in prompt,
-          "the pass names what it starts, and, started by Flow itself, leaves the person's slot as it runs")
+    check("named flow-test-review-feature-<what it is>" in prompt and "Flow started this run by itself" not in prompt,
+          "the pass names what it starts; only the person starts it, so it may use their slot")
     e.flow("test", "--add", "a name with an emoji should be accepted")
     d = json.loads(e.flow("status", "--json"))
     by = {x["id"]: x.get("added_by") for x in d["test"]["added"]["scenarios"]}
@@ -3905,11 +3908,13 @@ def doc_test():
     check([x for x in events(e, "review-feature") if x["type"] == "progress"][-1]["state"] == "failed",
           "a walkthrough that could not be written ends its progress failed")
     e.flow("doc")
-    check(e.n("doc-outline") == 2 and "Chapter G1" in open(page).read(), "the next flow doc writes only what is missing")
+    check(e.n("doc-outline") == 1 and "Chapter G1" in open(page).read(),
+          "the next flow doc writes only what is missing (the outline is the last version's, carried)")
     check(e.n("doc-on-claude") >= 7, "the walkthrough page's parts are written by Claude, not Codex")
     e.commit("more")
+    chapters = e.n("doc-chapter")
     e.flow("review", "--no-triage", "--no-test", "--no-doc")
-    check(e.n("doc-outline") == 2, "--no-doc skips the page")
+    check(e.n("doc-outline") == 1 and e.n("doc-chapter") == chapters, "--no-doc skips the page")
 
     out = e.flow("discuss", "the", "name", "is", "unclear")
     prompt = open(e.count + "/discuss-prompt").read()
@@ -6732,7 +6737,7 @@ def run_code_test():
     push(e, "three")
     e.flow("review", "--yes", "--no-triage")
     check(e.n("test") == 0 and stops(json.loads(e.flow("status", "--json"))),
-          "the review Flow runs by itself after the author pushes still reads the code without running it")
+          "a review of the author's next push still reads the code without running it")
     out = e.flow("review", "--run-code", "--yes", "--no-triage")
     d = json.loads(e.flow("status", "--json"))
     check(e.n("test") == 1 and "as you allowed" in out and d["run_code"]["allowed"] and d["run_code"]["by"] == "you"
@@ -6741,7 +6746,7 @@ def run_code_test():
     check(e.n("review-bugs") == 2, "the reviews already current are not run again")
     push(e, "four")
     e.flow("review", "--yes", "--no-triage")
-    check(e.n("test") == 2, "after that, the review Flow runs by itself on the author's next push tests it too")
+    check(e.n("test") == 2, "after that, a review of the author's next push tests it too")
     check(all("--dangerously-skip-permissions" in h and "dontAsk" not in h for h in head("review-bugs")[-1:])
           and all("--ignore-user-config" not in h for h in head("review-security")[-1:]),
           "and its reviews keep every tool they use, as on a member's PR (%r)" % head("review-bugs")[-1:])
@@ -12943,8 +12948,6 @@ def replay_broke_test():
                  FLOW_REPLAY_PLAYER=json.dumps(["/usr/bin/python3", os.path.join(HERE, "fake_agent.py"), "player"]))
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
     import flowapi
-    import flowautoprove
-    import flowautoshow
     import flowplay
     go = lambda name: [{"do": "goto", "url": "http://localhost:8101/%s" % name}]  # noqa: E731
     rec = {"replay": 1, "id": "T1", "name": "average", "recorded": "2026-12-18T10:00:00", "replayable": True,
@@ -13016,32 +13019,30 @@ def replay_broke_test():
         check(json.load(open(os.path.join(folder, "replays", "T1.json")))["state"] == "stopped"
               and scenario(s, "T1").get("replay_broke", {}).get("step") == 2,
               "replayed again and stopped: the last replay says stopped, the call-out stays")
-        # Every automatic test on, and the code moved on since the tests ran: Flow's own test pass leaves T1 alone.
+        # The code moved on since the tests ran: the home service's reads start no test pass (design.md section 18).
         open(e.repo + "/calc.js", "a").write("more\n")
         e.commit("more")
         s = status()
         check(not scenario(s, "T1").get("fresh") and scenario(s, "T1").get("replay_broke"),
               "(T1 is out of date on the code too, and still called out)")
-        check("T1" not in (flowautoprove.targets(s)[1]) and not [x for x in flowautoshow.targets(s) if x == "A2"],
-              "Flow's own test pass and showing rows working never pick it (%s)" % (flowautoprove.targets(s),))
         api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=e.env, browser_dir=browser_dir)
+        tests = counters().get("test")
         os.environ["FLOW_DOC_SETTLE_SECONDS"] = "0"
         try:
-            v = api.prove_later(task, flowapi.Path(folder), s)
-            if v and v["state"] == "testing":
-                deadline = time.time() + 120
-                while time.time() < deadline and (pid_alive(api._prove_pid) or api.lock_holders(flowapi.Path(folder))):
-                    time.sleep(0.2)
+            for _ in range(2):
+                api._cache.clear()
+                api.status(task, max_age=0)
+            deadline = time.time() + 30
+            while time.time() < deadline and api.lock_holders(flowapi.Path(folder)):
+                time.sleep(0.2)
         finally:
             os.environ.pop("FLOW_DOC_SETTLE_SECONDS", None)
-        only = open(os.path.join(e.count, "test-only")).read() if os.path.exists(os.path.join(e.count, "test-only")) \
-            else None
         ran_before = scenario(before, "T1").get("ran_at")
         s = status()
-        check(v and "T1" not in (v.get("scenarios") or []) and (only is None or "T1" not in only)
+        check(counters().get("test") == tests and not os.path.exists(os.path.join(e.count, "test-only"))
               and scenario(s, "T1").get("ran_at") == ran_before and scenario(s, "T1").get("replay_broke"),
-              "with automatic tests on, Flow tests what else is out of date by itself, never T1: it stays called out "
-              "(%s, ran --only %s)" % (v and (v["state"], v.get("scenarios")), only))
+              "with its tests out of date, the home service tests nothing by itself: T1 stays called out (%s -> %s "
+              "passes)" % (tests, counters().get("test")))
         # The person's Test again: a finished pass of that test clears it.
         e.flow("test", "--only", "T1")
         s = status()
@@ -13072,10 +13073,10 @@ def replay_broke_test():
         stand.close()
 
 
-def replay_broke_auto_test():
-    print("== a pass Flow starts by itself leaves out a test whose replay broke, a plain pass for a behaviour nothing "
-          "tests too: the test keeps its result, recording, video and call-out; the person's own runs include it")
-    e = Env("replay-broke-auto")
+def replay_broke_narrow_test():
+    print("== a pass inside a run the person started leaves out a test whose replay broke: the test keeps its result, "
+          "recording, video and call-out; the person's own Test again includes it; a run after new commits tests nothing")
+    e = Env("replay-broke-narrow")
     e.env["FAKE_AUTOFIX"] = "none"
     e.git("init", "-q", "-b", "main")
     open(e.repo + "/calc.js", "w").write("orig\n")
@@ -13096,8 +13097,6 @@ def replay_broke_auto_test():
     e.env.update(FLOW_CACHE_DIR=cache, FLOW_CDP_ENDPOINT=stand.url, FAKE_SLOT_API=stand.url, FLOW_REPLAY_PACE="0",
                  FLOW_REPLAY_PLAYER=json.dumps(["/usr/bin/python3", os.path.join(HERE, "fake_agent.py"), "player"]))
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
-    import flowapi
-    import flowautoprove
     go = lambda name: [{"do": "goto", "url": "http://localhost:8101/%s" % name}]  # noqa: E731
     rec = {"replay": 1, "id": "T1", "name": "average", "recorded": "2026-12-18T10:00:00", "replayable": True,
            "app": "http://localhost:8101", "start": "http://localhost:8101/average", "lead_in": [],
@@ -13121,6 +13120,12 @@ def replay_broke_auto_test():
         p = os.path.join(e.count, name)
         return open(p).read().strip() if os.path.exists(p) else None
 
+    def stopped_partway():
+        # The run's test stage stopped before it finished: the next `flow run` runs the build's own pass again.
+        state = json.load(open(os.path.join(folder, "state.json")))
+        state["stages"]["test"]["status"] = "failed"
+        json.dump(state, open(os.path.join(folder, "state.json"), "w"))
+
     try:
         e.flow("replay", task, "T1", env={"FAKE_PLAYER": "break:2"}, expect=1)
         s = status()
@@ -13129,31 +13134,17 @@ def replay_broke_auto_test():
                 "ran": ran().get("T1"), "ran_t2": ran().get("T2"), "ran_at": t1(s).get("ran_at"),
                 "callout": t1(s)["replay_broke"],
                 "tests": int(count("test") or 0)}
-        # A behaviour nothing tests yet, with every automatic test on: Flow's own pass is a plain one, to add its test.
-        s = dict(s, record=dict(s["record"], behaviours=s["record"]["behaviours"] + [
-            {"id": "A9", "origin": "built", "status": "built", "evidence": [], "criteria": [],
-             "statement": "An export of an empty list says there is nothing to export."}]))
-        _, scenarios, plain = flowautoprove.targets(s)
-        check(plain and "T1" not in scenarios, "(Flow's own pass is a plain one: %s, %s)" % (plain, scenarios))
-        api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=e.env,
-                          browser_dir=os.path.join(cache, "agent-browser"))
-        os.environ["FLOW_DOC_SETTLE_SECONDS"] = "0"
-        try:
-            v = api.prove_later(task, flowapi.Path(folder), s)
-            # Its own process, to the end: the pass, then what it starts after.
-            deadline = time.time() + 120
-            while time.time() < deadline and (pid_alive(api._prove_pid) or api.lock_holders(flowapi.Path(folder))):
-                time.sleep(0.2)
-        finally:
-            os.environ.pop("FLOW_DOC_SETTLE_SECONDS", None)
+        stopped_partway()
+        with machine_settings({"autopilot": False}):
+            e.flow("run", expect=None)
         prompt = count("test-last-prompt") or ""
         report = [str(x.get("id")) for x in
                   json.loads(re.findall(r"```json\n(.*?)\n```", open(os.path.join(folder, "test-report.md")).read(),
                                         re.S)[-1])["scenarios"]]
-        check(v and v["state"] == "testing" and v["scenarios"] is None and int(count("test")) == kept["tests"] + 1
-              and count("test-left-out") == "T1" and "- Leave out these scenarios: T1." in prompt,
-              "Flow started its own plain pass, told to leave out T1 (%s; ran %s passes; left out %s)"
-              % (v and (v["state"], v["scenarios"]), int(count("test") or 0) - kept["tests"], count("test-left-out")))
+        check(int(count("test")) == kept["tests"] + 1 and count("test-left-out") == "T1"
+              and "- Leave out these scenarios: T1." in prompt,
+              "the run's pass is told to leave out T1 (ran %s passes; left out %s)"
+              % (int(count("test") or 0) - kept["tests"], count("test-left-out")))
         s = status()
         check(ran().get("T2") != kept["ran_t2"] and ran().get("T1") == kept["ran"]
               and "T1" in report and t1(s).get("ran_at") == kept["ran_at"] and t1(s).get("result") == "pass",
@@ -13165,16 +13156,13 @@ def replay_broke_auto_test():
         check(t1(s).get("replay_broke") == kept["callout"],
               "T1 is still called out, waiting on the person (%s)" % t1(s).get("replay_broke"))
         # A tester that runs it anyway: Flow keeps none of it.
-        e.flow("test", env={"FLOW_AUTO_TEST": "1", "FAKE_IGNORE_LEAVE": "1"})
+        stopped_partway()
+        with machine_settings({"autopilot": False}):
+            e.flow("run", expect=None, env={"FAKE_IGNORE_LEAVE": "1"})
         s = status()
         check(ran().get("T1") == kept["ran"] and t1(s).get("replay_broke") == kept["callout"]
               and open(recording).read() == kept["recording"],
               "a tester that runs the left-out test anyway: Flow drops its result, and the call-out stays")
-        # Left with nothing to run, Flow's own pass starts nothing.
-        before = int(count("test"))
-        out = e.flow("test", "--only", "T1", env={"FLOW_AUTO_TEST": "1"})
-        check("Nothing to run" in out and int(count("test")) == before and ran().get("T1") == kept["ran"],
-              "Flow's own pass of only T1 starts nothing: %s" % out.strip().splitlines()[-1])
         # The person's own runs include it: Test again on it clears the call-out; so does a full pass by hand.
         e.flow("test", "--only", "T1")
         check(not t1(status()).get("replay_broke") and ran().get("T1") != kept["ran"],
@@ -13184,7 +13172,7 @@ def replay_broke_auto_test():
         check(t1(status()).get("replay_broke", {}).get("step") == 1, "(broke again, at step 1)")
         e.flow("test")
         check(not t1(status()).get("replay_broke"), "a full test pass the person starts by hand includes it too")
-        # A pass Flow starts inside a run, after the code changed, leaves it out as well.
+        # A run after the code changed tests nothing: the out-of-date tests wait for Test again or `flow finish`.
         json.dump(rec, open(recording, "w"))
         e.flow("replay", task, "T1", env={"FAKE_PLAYER": "break:2"}, expect=1)
         was, tests = ran().get("T1"), int(count("test"))
@@ -13192,13 +13180,231 @@ def replay_broke_auto_test():
         e.commit("more")
         with machine_settings({"autopilot": False}):
             e.flow("run", expect=None)
-        check(int(count("test")) > tests and ran().get("T1") == was and t1(status()).get("replay_broke")
+        check(int(count("test")) == tests and ran().get("T1") == was and t1(status()).get("replay_broke")
               and os.path.exists(recording),
-              "a pass inside a run after the code changed leaves T1 out: it stays called out, its recording kept "
+              "a run after the code changed starts no test pass: T1 stays called out, its recording kept "
               "(%d passes, T1 %s -> %s)" % (int(count("test")) - tests, was, ran().get("T1")))
     finally:
         os.unlink(login)
         stand.close()
+
+
+def no_auto_test_test():
+    print("== nothing tests by itself: the home service, a run after new commits and Fix it's resume start no pass; "
+          "the build's own pass and the person's Test again do (design.md section 18)")
+    e = Env("no-auto-test")
+    e.env["FAKE_AUTOFIX"] = "none"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-95")
+    e.flow("plan", "TEST-95", env={"FAKE_PLAN_ANSWER": "yes"})
+    task = "TEST-95"
+    folder = os.path.join(e.work, task)
+    with machine_settings({"autopilot": False}):
+        e.flow("approve")
+        e.flow("run")
+    check(e.n("test") == 1, "the build's own pass runs in its run")
+
+    def status():
+        return json.loads(e.flow("status", "--json"))
+    open(e.repo + "/calc.js", "a").write("more\n")
+    e.commit("more")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=e.env)
+    os.environ["FLOW_DOC_SETTLE_SECONDS"] = "0"
+    try:
+        for _ in range(2):
+            api._cache.clear()
+            s = api.status(task, max_age=0)
+        deadline = time.time() + 60
+        while time.time() < deadline and api.lock_holders(flowapi.Path(folder)):
+            time.sleep(0.2)
+    finally:
+        os.environ.pop("FLOW_DOC_SETTLE_SECONDS", None)
+    check(e.n("test") == 1 and s["test"]["full"] and not s["test"]["full"]["fresh"] and "auto" not in s["test"],
+          "the code moved on: its tests are out of date, and the home service's reads start no pass")
+    with machine_settings({"autopilot": False}):
+        out = e.flow("run", expect=None)
+    s = status()
+    check(e.n("test") == 1 and "Test again reruns them" in out and s["next"]["action"] == "finish"
+          and s["phase"] == "ready_to_test",
+          "flow run after new commits reviews them and tests nothing: it says the tests are out of date, and the card "
+          "waits to be finished, not building (%s, %s)" % (s["next"], s["phase"]))
+    out = e.flow("next", "--resume", expect=None)
+    check(e.n("test") == 1 and out.startswith("finish:"), "Fix it's resume carries on only an unfinished build: "
+          "nothing starts (%s)" % out.strip().splitlines()[0])
+    e.flow("test", "--only", "T1")
+    check(e.n("test") == 2, "the person's Test again runs one")
+    e2 = Env("no-auto-test-new")
+    e2.env["FAKE_AUTOFIX"] = "none"
+    e2.git("init", "-q", "-b", "main")
+    open(e2.repo + "/calc.js", "w").write("orig\n")
+    open(e2.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e2.git("add", ".")
+    e2.commit("init")
+    e2.git("checkout", "-qb", "TEST-96")
+    e2.flow("plan", "TEST-96", env={"FAKE_PLAN_ANSWER": "yes"})
+    with machine_settings({"autopilot": False}):
+        e2.flow("approve")
+        e2.flow("run", env={"FAKE_TEST_STOP": "1"}, expect=None)
+        stopped = e2.n("test")
+        out = e2.flow("next", "--resume", expect=None)
+    check(stopped == 1 and e2.n("test") == 2 and out.startswith("run:"),
+          "a build whose own pass stopped partway: Fix it's resume runs it again")
+
+
+def doc_incremental_test():
+    print("== a walkthrough update rewrites only the parts whose files changed, refreshes the overview and risks, and "
+          "Update now writes everything")
+    e = Env("doc-incremental")
+    e.env.update(FAKE_PR_BRANCH="feature", FAKE_DOC_GROUPS="file")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/cart.js", "w").write("a\nb\n")
+    open(e.repo + "/orders.js", "w").write("a\nb\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/cart.js", "w").write("a\nB\n")
+    open(e.repo + "/orders.js", "w").write("a\nB\n")
+    e.commit("change")
+    task = e.work + "/review-feature"
+    e.flow("review", "--no-triage", "--no-test")
+    chapters = lambda: {g["title"]: g["files"] for g in json.loads(re.findall(  # noqa: E731
+        r"```json\n(.*?)\n```", open(latest(task + "/walk-outline", ".md")).read(), re.S)[-1])["groups"]}
+    first = latest(task + "/doc-chapters")
+    by_file = {files[0]: gid for gid, files in
+               ((g["id"], g["files"]) for g in json.loads(re.findall(r"```json\n(.*?)\n```", open(
+                   latest(task + "/walk-outline", ".md")).read(), re.S)[-1])["groups"])}
+    check(sorted(chapters()) == ["About cart.js", "About orders.js"] and os.path.exists(first + "/basis.json"),
+          "(two chapters, one per file; the version keeps what each part was written on)")
+    n = {k: e.n(k) for k in ("doc-outline", "doc-chapter", "doc-overview", "doc-risk", "doc-surface", "doc-refresh",
+                             "doc-check")}
+    checks = len(open(e.count + "/doc-check-keys").read().splitlines())
+    time.sleep(1.1)
+    open(e.repo + "/orders.js", "w").write("a\nB\nc\n")
+    e.commit("orders only")
+    out = e.flow("doc")
+    second = latest(task + "/doc-chapters")
+    keys = open(e.count + "/doc-check-keys").read().splitlines()[checks:]
+    check(second != first and e.n("doc-outline") == n["doc-outline"] and e.n("doc-chapter") == n["doc-chapter"] + 1
+          and e.n("doc-overview") == n["doc-overview"] and e.n("doc-risk") == n["doc-risk"]
+          and e.n("doc-surface") == n["doc-surface"],
+          "one file changed: only its chapter is written again; the outline and every other part are kept (%s)"
+          % {k: e.n(k) - v for k, v in n.items()})
+    cart = by_file["cart.js"]
+    check(open("%s/%s.md" % (second, cart)).read() == open("%s/%s.md" % (first, cart)).read()
+          and open(second + "/surface.md").read() == open(first + "/surface.md").read(),
+          "the other chapter and the sections read word for word as before")
+    check(e.n("doc-refresh") == n["doc-refresh"] + 2
+          and open(e.count + "/doc-refresh-keys").read().split() == ["overview", "risk"]
+          and "Refreshed for the new commit." in open(second + "/overview.md").read()
+          and "Refreshed for the new commit." in open(second + "/risk.md").read(),
+          "the overview and risks get a light refresh for what changed")
+    check(sorted(keys) == sorted([by_file["orders.js"], "overview scoped", "risk scoped"]),
+          "Codex checks only what was written or refreshed, the refreshed parts only where they changed (%s)" % keys)
+    page = json.load(open(task + "/walkthrough.json"))
+    check(len(page["chapters"]) == 2 and json.loads(e.flow("status", "--json"))["walkthrough"]["fresh"]
+          and "Walkthrough:" in out, "the page is whole and describes the code as it is")
+    time.sleep(1.1)
+    open(e.repo + "/payments.js", "w").write("new\n")
+    e.git("add", ".")
+    e.commit("a new file")
+    e.flow("doc")
+    check(sorted(chapters()) == ["About cart.js", "About orders.js", "Also changed"]
+          and chapters()["Also changed"] == ["payments.js"] and e.n("doc-outline") == n["doc-outline"]
+          and e.n("doc-chapter") == n["doc-chapter"] + 2,
+          "a new file no chapter covers gets a chapter of its own, Also changed, and only it is written")
+    time.sleep(1.1)
+    open(e.repo + "/cart.js", "w").write("a\nB\nd\n")
+    e.commit("cart again")
+    chap = e.n("doc-chapter")
+    e.flow("doc", "--force")
+    check(e.n("doc-outline") == n["doc-outline"] + 1 and e.n("doc-chapter") == chap + 3
+          and e.n("doc-overview") == n["doc-overview"] + 1,
+          "Update now (--force) plans the chapters again and writes every part")
+    # A build card, whose new files stay untracked until the PR: a file that is still the same is not a change (git
+    # diff against the last version's tree lists it as deleted; bin/flow files_changed_since).
+    b = Env("doc-incremental-build")
+    b.env.update(FAKE_DOC_GROUPS="file", FAKE_AUTOFIX="none")
+    b.git("init", "-q", "-b", "main")
+    open(b.repo + "/cart.js", "w").write("a\nb\n")
+    open(b.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    b.git("add", ".")
+    b.commit("init")
+    b.git("checkout", "-qb", "ABC-123")
+    b.flow("plan", "ABC-123", env={"FAKE_PLAN_ANSWER": "yes"})
+    with machine_settings({"autopilot": False}):
+        b.flow("approve")
+        b.flow("run")
+    open(b.repo + "/cart.js", "w").write("a\nB\n")
+    b.flow("doc")
+    untracked = b.git("status", "--porcelain")
+    chapters = b.n("doc-chapter")
+    time.sleep(1.1)
+    open(b.repo + "/cart.js", "w").write("a\nB\nc\n")
+    b.flow("doc")
+    check("??" in untracked and b.n("doc-chapter") == chapters + 1,
+          "on a build card with untracked new files, one file's edit rewrites only its chapter (%d written)"
+          % (b.n("doc-chapter") - chapters))
+
+
+def doc_yield_test():
+    print("== Flow's own walkthrough run gives way within seconds once the person starts a discussion; the person's "
+          "own keeps going")
+    e = Env("doc-yield")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("a\nb\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("a\nB\n")
+    e.commit("change")
+    task = e.work + "/review-feature"
+    e.flow("review", "--no-triage", "--no-test")
+    open(e.repo + "/calc.js", "w").write("a\nB\nc\n")
+    e.commit("more")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowautodoc
+    slow = os.path.join(e.count, "doc-slow-started")
+    holder = subprocess.Popen(["sleep", "120"])
+    try:
+        proc = subprocess.Popen([FLOW, "doc"], cwd=e.repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                env=dict(e.env, FAKE_DOC_SLOW="chapter", FAKE_SLOW_SECS="120",
+                                         **{flowautodoc.AUTO_ENV: "1"}))
+        deadline = time.time() + 120
+        while time.time() < deadline and not os.path.exists(slow):
+            time.sleep(0.1)
+        writer = int(open(slow).read())
+        open(task + "/.lock-discuss", "w").write("%d discuss" % holder.pid)
+        held = time.time()
+        out = proc.communicate(timeout=60)[0]
+        took = time.time() - held
+        tried = flowautodoc.load_tried(task) or {}
+        outcome = latest(task + "/doc-chapters") + "/build.json"
+        check(proc.returncode == 0 and took < 10 and "doesn't run beside your work" in out,
+              "it stops a few seconds after the discussion starts (%.1f s), and says why" % took)
+        check(not pid_alive(writer), "its writer is stopped too")
+        check(tried.get("by") == ".lock-discuss" and isinstance(tried.get("yielded_at"), (int, float))
+              and not (os.path.exists(outcome) and json.load(open(outcome)).get("stopped")),
+              "the card keeps that it gave way, and the page never says it stopped")
+        os.remove(slow)
+        out = e.flow("doc", env={"FAKE_DOC_SLOW": "chapter", "FAKE_SLOW_SECS": "3"})
+        check("Walkthrough:" in out and os.path.exists(slow) and json.loads(e.flow("status", "--json"))["walkthrough"]
+              ["fresh"], "the person's own `flow doc` keeps going beside the discussion")
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def latest(folder, suffix=""):
+    """The newest entry of a folder (ending in `suffix`), by when it was written."""
+    found = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(suffix)]
+    return max(found, key=os.path.getmtime)
 
 
 def pid_alive(pid):
@@ -13209,9 +13415,9 @@ def pid_alive(pid):
         return False
 
 
-suites = (day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_auto_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_yield_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, auto_show_test)
+          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, show_stop_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

@@ -161,11 +161,6 @@ def unit_test():
           and "limited to this task's slot" in guard("docker rm -f agent-x", **passing)
           and "limited to this task's slot" in guard("docker rm -f flow-test-review-shop-search-mail"),
           "a test pass may remove its own, and only those")
-    auto = dict(passing, FLOW_AUTO_SHOW="1")
-    check(all("Flow started this run by itself" in (guard(c, **auto) or "") for c in (
-        "flow stack restart backend", "flow stack env set FEATURE_X=1", "flow stack reset", "flow stack up"))
-          and guard("flow stack env set FEATURE_X=1", **passing) is None and guard("flow stack logs backend", **auto) is None,
-          "the run Flow starts by itself leaves the person's slot as it runs (other test passes are as they were)")
     ran = []
 
     def docker(args):
@@ -373,8 +368,8 @@ def auto_unit_test():
             {"id": "T1", "self_setup": a and {"state": a}}, {"id": "T2", "self_setup": b and {"state": b}}]}}
         return fu.setting_up(st), [n["code"] for n in fu.board_stops(st)]
     check(board("setting-up", "queued") == (["T1", "T2"], [])
-          and board("testing", None) == (["T1"], ["test_needs_you"])
-          and board("done", "stopped") == ([], ["test_needs_you"])
+          and board("setting-up", None) == (["T1"], ["test_needs_you"])
+          and board("set-up", "stopped") == ([], ["test_needs_you"])
           and board("planning", "planning", [step, other]) == (["T1", "T2"], ["fixes_pending"]),
           "the board leaves out a step stop only while Flow is setting up every test it lists, never another stop")
     conf = os.path.join(rt.TMP, "unblock-auto-conf")
@@ -394,9 +389,8 @@ def auto_unit_test():
     api = flowapi.Api([sys.executable, rt.FLOW], rt.TMP, "t", "test", config_dir=conf,
                       settings=lambda: {"auto_setup": False})
     open(os.path.join(conf, "machine.json"), "w").write("{}\n")
-    check(api.route("GET", "/api/machine/testing", {}, None) == (200, {"auto_setup": False, "auto_show": True})
-          and api.route("POST", "/api/machine/testing", {}, {"auto_setup": True}) == (200, {"auto_setup": True,
-                                                                                            "auto_show": True})
+    check(api.route("GET", "/api/machine/testing", {}, None) == (200, {"auto_setup": False})
+          and api.route("POST", "/api/machine/testing", {}, {"auto_setup": True}) == (200, {"auto_setup": True})
           and json.load(open(os.path.join(conf, "machine.json"))) == {"auto_setup": True},
           "the app reads and changes it (GET/POST /api/machine/testing)")
     try:
@@ -435,9 +429,9 @@ def auto_cli_test():
         before = e.n("test")
         e.run("test", env={"FAKE_T2": "needs-you", "FAKE_T2_NOTE": CLIENT_NOTE, "FAKE_T2_FIELDS": fields})
         rec = wait_auto(task, "T2")
-        check(rec and rec["state"] == "done" and rec["went_ahead"] and rec["pass"]
+        check(rec and rec["state"] == "set-up" and rec["went_ahead"] and rec["pass"]
               and rec["summary"] == "payments-worker runs beside the app",
-              "a test whose blocker Flow can build is set up by Flow itself, with no go ahead, and kept as done")
+              "a test whose blocker Flow can build is set up by Flow itself, with no go ahead, and kept as set up")
         auto = open(os.path.join(e.count, "auto-plan-prompt")).read()
         go = json.loads(open(os.path.join(e.count, "thread-turn-prompts")).read().splitlines()[-1])["prompt"]
         env = json.load(open(os.path.join(e.count, "setup-turn-env")))
@@ -452,15 +446,18 @@ def auto_cli_test():
         lines = transcript(task)
         states = [(x.get("state"), x.get("auto")) for x in lines if x.get("event") == "step_setup"]
         starts = [x.get("text") for x in lines if x.get("event") == "turn_start"]
-        check(states[:4] == [("planning", True), ("going-ahead", True), ("setting-up", True), ("testing", True)]
-              and states[-1] == ("tested", True) and all(not t for t in starts),
-              "the test's chat shows each step as Flow's own, never as words the person said")
-        check(e.n("test") == before + 2 and open(os.path.join(e.count, "test-only")).read() == "T2"
+        said = [x.get("message") for x in lines if x.get("event") == "step_setup"]
+        last = [x for x in lines if x.get("event") == "result"][-1].get("step") or {}
+        check(states == [("planning", True), ("going-ahead", True), ("setting-up", True), ("set-up", True)]
+              and said[-1] == "Set up: payments-worker runs beside the app. Test again to check it."
+              and last.get("phase") == "set-up" and last.get("auto") and all(not t for t in starts),
+              "the test's chat shows each step as Flow's own, never as words the person said, and ends set up")
+        check(e.n("test") == before + 1 and not os.path.exists(os.path.join(e.count, "test-only"))
               and len([x for x in os.listdir(os.path.join(task, "logs")) if x.startswith("set-up-blocked")]) == 1
               and e.n("thread-turn") == 2,
-              "it tests that one test again, and its rerun, still blocked, starts no second attempt")
+              "it stops once set up: no test runs again until the person asks (design.md section 18)")
         sc = next(s for s in e.json("status", "--json")["test"]["scenarios"] if s["id"] == "T2")
-        check(sc.get("buildable") is True and sc.get("self_setup", {}).get("state") == "done"
+        check(sc.get("buildable") is True and sc.get("self_setup", {}).get("state") == "set-up"
               and sc["self_setup"]["went_ahead"] and sc["self_setup"]["summary"] == "payments-worker runs beside the app",
               "status says Flow set it up by itself, and what it built")
 

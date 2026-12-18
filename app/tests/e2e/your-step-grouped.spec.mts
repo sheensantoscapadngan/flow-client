@@ -48,6 +48,7 @@ async function shot(name: string) {
 }
 
 const row = (id: string) => page.getByTestId('test-row').and(page.locator(`[data-id="${id}"]`))
+const item = (id: string) => page.getByTestId('your-step-item').and(page.locator(`[data-id="${id}"]`))
 
 /** "All N tests Flow ran", at the end of Behaviour, opened (it opens by itself when a test failed). */
 async function openTests() {
@@ -67,6 +68,12 @@ test('two tests the same inbox holds up are one ask: why once, both named, one G
   await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
   await expect(page.getByTestId('head-row')).toBeVisible()
   await page.getByTestId('tab-behaviour').click()
+  // T2 waits on a slot reset Flow can do: Let Flow do it runs it again (never unasked). A card runs one test pass at a
+  // time (the engine answers 409 while one runs), so that run ends before the inbox is given.
+  await item('T2').getByTestId('your-step-unblock').click()
+  await openTests()
+  await expect(row('T2')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
+  await closeTests()
   const group = page.getByTestId('your-step-group')
   await expect(group).toHaveCount(1)
   await expect(group).toHaveAttribute('data-count', '2')
@@ -91,11 +98,6 @@ test('two tests the same inbox holds up are one ask: why once, both named, one G
   expect(fits, 'the group fits a narrow window').toBe(true)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900))
   await page.setViewportSize({ width: 1440, height: 900 })
-  // T2 waited on a slot reset, which Flow does itself: it started that run as the card opened (your-step.spec). A card
-  // runs one test pass at a time (the engine answers 409 while one runs), so the inbox is given once that run is over.
-  await openTests()
-  await expect(row('T2')).toHaveAttribute('data-result', 'pass', { timeout: 15_000 })
-  await closeTests()
   // One click: both run again, and the step is gone.
   await group.getByTestId('your-step-unblock').click()
   await expect(page.getByTestId('your-step')).toHaveCount(0, { timeout: 15_000 })

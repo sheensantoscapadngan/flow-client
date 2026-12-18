@@ -1900,10 +1900,25 @@ case, and no choice on Decisions. Everything it did stays readable and askable (
 **The walkthrough keeps itself up to date,** so nobody clicks Update again and again. Once a build card's walkthrough is out of date, `flow home` writes it again by itself (`flow doc`) after
 the code has been quiet for 30 minutes (`walkthrough_settle_minutes`; FLOW_DOC_SETTLE_SECONDS for tests). Quiet
 means no code-changing stage or test pass has finished, no commit was made, and no file in the card's worktrees was
-edited. It waits while anything else runs for the card, a chat turn included, and never runs in Planning or on a
-merged or done card. It runs one card at a time per machine. A try that leaves it stale is shown once and is not
-repeated until something new lands (lib/flowautodoc.py, Api.doc_later, `walkthrough.auto` in the card's status,
-tests/autodoc_test.py). A stale walkthrough is not a banner (section 30): a quiet mark on the headline's line,
+edited. It waits while anything else runs for the card, a chat turn included, and stops if you start something while
+it runs (2026-12-19): the run Flow starts is marked (FLOW_AUTO_DOC) and looks every couple of seconds for a build, a
+test, a discussion, a chat turn or a walk on the card (lib/flowautodoc.py `yield_to`); when it finds one it stops its
+writers and ends, the mark goes back to "Updating soon", and it tries again a whole quiet window later
+(`yielded_at`; never shown as a failed try). Update now, `flow run` and `flow review` never give way. It never runs in
+Planning or on a merged or done card. It runs one card at a time per machine. A try that leaves it stale is shown once
+and is not repeated until something new lands (lib/flowautodoc.py, Api.doc_later, `walkthrough.auto` in the card's
+status, tests/autodoc_test.py).
+
+**An update rewrites only what changed** (2026-12-19). A new version of the walkthrough starts from the last one
+(bin/flow `DocBuilder.carry`): the outline keeps its chapters, a file no longer in the change leaves its chapter (a
+chapter left with none goes), and the changed files no chapter covers get a chapter of their own, **Also changed**. A
+part is copied word for word, its check included, when none of the files it describes changed since it was written
+(each version keeps that in `basis.json`: a chapter's files, the files a section names, the whole change for the
+overview, risks and Feel); the others are written again. The overview and risks, which sum up the whole change, get a
+light refresh: their writer is given what changed and edits only what that makes wrong (the skill's Refresh section),
+and Codex checks only the passages it changed. A one-file commit costs one chapter and two small edits, not the whole
+page. **Update now** (`flow doc --force`) plans the chapters again and writes every part; a card spanning several
+repositories, or a version written before `basis.json`, is written whole (tests/run.py doc_incremental_test). A stale walkthrough is not a banner (section 30): a quiet mark on the headline's line,
 "Updating soon" while Flow waits to write it again, "Out of date" when its own try did not finish, with when it was
 written ("Written before the latest test pass (2h ago).") in its tooltip and **Update now** a quiet icon button beside
 it. While it is written, the mark is a muted "Updating…" with a spinner (StaleMark.tsx, shared/autodoc.ts
@@ -1931,8 +1946,8 @@ doc-stopped.spec; the demo's FLOW_APP_DEMO_DOC_STOPPED).
 
 **A review keeps up with its PR by itself.** The person opens Flow and gets to work straight away, without
 triggering jobs by hand. When the author of a PR you are
-reviewing pushes, `flow home` checks the new commits by itself once the push has been quiet for the same settle
-window: `flow followup` when you already posted comments on the PR (each is checked against the new commits), else
+reviewing pushes, `flow home` reads the new commits by itself, with no test pass (`--no-test`: the PR's code runs only
+when you ask, Test again), once the push has been quiet for the same settle window: `flow followup` when you already posted comments on the PR (each is checked against the new commits), else
 `flow review` (a fresh review of the new code), and `flow review` too after a force-push past what you went through.
 When the author last pushed is the newest new commit's date (the PR lookup reads the commits once the head moved),
 never later than when Flow first saw the new head, so a push made overnight is reviewed as soon as Flow opens. It only
@@ -1946,32 +1961,27 @@ person's step: the Next panel says what the author pushed with no amber and no w
 runs, the panel says "Checking the new commits." or "Reviewing." as for any run. PRs in the inbox you have not started
 a review on are not cards, so nothing runs for them.
 
-**Flow proves behaviours by itself.** The person is not asked to test what Flow can test. After the same settle window, a built build card whose behaviours are not proven,
-out of date, or never tested gets one test pass started by `flow home`: `flow test --only` their scenarios, or a plain
-pass when one has no scenario yet (the pass adds one). It needs a way to run tests (a stack or the project's suites),
-waits while anything runs for the card, and never runs in Planning, with the plan open to change, or on a merged or
-done card. Quiet here means the code only (no test pass or walkthrough time). One try per change: a try is kept with
-the change it was for, and what its own pass leaves in the worktree belongs to it, so nothing loops. A scenario that
-ran on this code and could not be tested, or waits on the person, is not retried by itself. Tests go first: the
-walkthrough waits for Flow's own pass, and does not wait another window after it (lib/flowautoprove.py,
-Api.prove_later, `test.auto` in the status, tests/autoprove_test.py). Rows only found in the code are then shown
-working by Flow the same way (section 19, "Flow shows it by itself").
+**Tests run when you ask** (2026-12-19). Nothing runs a test pass unless the person asked for it: their click (Test
+again, Test everything again, Prove it, Show it working, Let Flow set it up's go ahead) or `flow finish`, which tests
+the change again before the pull request. A build's own run tests it once, as part of the build the person started
+(bin/flow `build_test_due`): a later `flow run`, a fix, or Fix it's `flow next --resume` reviews what changed and
+tests nothing, and says so ("The code changed since the last test pass, so its tests are out of date. Test again
+reruns them, and `flow finish` reruns them before the pull request."). A build whose own pass stopped partway runs it
+again on Resume. A card whose tests are out of date is in Discussion, not Building, and its Next panel says "The code
+changed after the last test pass. Opening the pull request tests it again first." `flow home` starts no test pass and
+shows nothing working by itself; a review of the author's push reads their code without running it (above). Flow
+never retests, re-records or sets up and reruns by itself (tests/run.py no_auto_test_test).
 
-On a Behaviour row, proof no longer asks for a click. Where Flow will test it, the row offers nothing and its state chip is
-quiet (no amber), with "Flow tests it by itself." in the chip's tooltip alone; it never says when. Where Flow could
-not, the row says what the person can do, never a dead end: a test Flow ran and couldn't (`untestable`) reads "Needs you
-to try it: <why, in one plain line>" with a quiet **Try again** beside it for Flow's other go, and a step only the
-person can do reads "Needs you: <why Flow couldn't>"; either line opens Your step, and the state chip says **Needs you**.
-**Try again** shows only where
-Flow already tried; **Prove it** stays as a button only where Flow does not prove the card by itself (a review card,
-an older engine). A click spins on that row alone. Other rows the same test proves say "Also rechecked by this run"
-quietly. A run nobody clicked a row for (a whole pass, Flow's own) is one line in the tab's header: "Testing all
-behaviours again (3 of 7 done)." or "Flow is testing 6 behaviours that aren't proven yet (1 of 6 done)." (the bug
-was every row sharing "Empty name, v1" spinning; the engine had only rerun the clicked behaviour's scenarios). The
-Next panel offers no Prove it then. While Flow tests, it says "Flow is testing 6 behaviours that aren't proven yet.
-Nothing needed from you."; before that it has no note at all. The row says "Testing…" and a behaviour's chip says
-"Testing" during Flow's run
-(shared/autoprove.ts, autoprove.spec; the demo's FLOW_APP_DEMO_STALE_TESTS and FLOW_APP_DEMO_AUTOPROVE).
+On a Behaviour row, a behaviour whose test ran on older code says **Out of date**, with **Test again**; nothing on the
+tab says Flow will test it. Where Flow could not prove it, the row says what the person can do, never a dead end: a
+test Flow ran and couldn't (`untestable`) reads "Needs you to try it: <why, in one plain line>" with a quiet **Try
+again** beside it for Flow's other go, and a step only the person can do reads "Needs you: <why Flow couldn't>";
+either line opens Your step, and the state chip says **Needs you**. A behaviour no test proves offers **Prove it**. A
+click spins on that row alone. Other rows the same test proves say "Also rechecked by this run" quietly. A run nobody
+clicked a row for (a whole pass) is one line in the tab's header: "Testing all behaviours again (3 of 7 done)." (the
+bug was every row sharing "Empty name, v1" spinning; the engine had only rerun the clicked behaviour's scenarios). The
+row says "Testing…" and a behaviour's chip says "Testing" during the run (shared/autoprove.ts, stale-proof.spec; the
+demo's FLOW_APP_DEMO_STALE_TESTS).
 
 **One copy of each fact.** The overview's "What each input gets" is the one before/after table, under "As written".
 An older walkthrough that also wrote it in its system diagrams loses that second table and keeps its words. walkthrough-doc
@@ -2406,10 +2416,9 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   own slot because its prompt said "Never run `flow stack reset`" while the skill and guard allowed it: the test pass's
   prompt now tells it to reset its own slot when a scenario needs a fresh one (bin/flow `slot_lines(may_reset)`; verify
   and other agents keep the ban). A step left `needs-you` that Flow can do itself (lib/flowscenarios.py `self_doable`:
-  a slot reset, seeding data, a throwaway account, and nothing only a person can) is Flow's: auto-prove reruns that
-  scenario by itself, once per code change (`.prove-auto.json` `selfdo`; no second settle wait when the code was
-  already tried), its prompt says to do the step this time (`waiting_step_lines`), `test.auto.doing` names it, and the
-  stop and the box leave it out (lib/flowautoprove.py `without_doing`), so the row says "Testing" and then its result.
+  a slot reset, seeding data, a throwaway account, and nothing only a person can) is Flow's to do on the person's
+  rerun: **Let Flow do it** reruns that scenario and its prompt says to do the step this time
+  (`waiting_step_lines`), so the row says "Testing" and then its result. Flow never reruns it by itself (section 18).
   Every other step is `{blocker, unblock, manual}` (shared/step.ts): **why** in one plain line ("Flow can't reach a real
   inbox to read the email.", "This needs a code from your phone.", "Flow has no login for staging.", "Flow tried this
   step itself and couldn't finish it."); the **unblock** that hands it back to Flow, primary: **Let Flow do it**
@@ -2457,7 +2466,7 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
 - **A test Flow couldn't run is your step, never a dead end** (2026-12-14, after a row read "Not proven · Flow
   couldn't test this" with only the technical reason under it). A scenario Flow ran and couldn't (`untestable`) that shows a behaviour is in Your step like a `needs-you`
   one (`yourSteps`, `triedForYou` in shared/step.ts), unless the person chose to leave it untested (`by: "you"`), it ran
-  on older code, or Flow is about to test that behaviour again by itself. The engine lists it in the `test_needs_you`
+  on older code. The engine lists it in the `test_needs_you`
   stop and `flow test --mark` takes it; an older engine's stop leaves it out, and the app still shows it. Its why is one
   plain line: what only the person has (an inbox, a login, a phone code), else the note's first plain sentence with
   its code, file paths, asides and dev-server talk taken out (`plainReason` in shared/display.ts), else "Flow had no
@@ -2510,25 +2519,25 @@ cases or checks in plain words, runs end-to-end tests, and sees each outcome.
   `step_auto`), for each one that is `buildable` (an older pass's note that names only what the person has is not):
   its plan as any planning turn makes it, told that Flow goes ahead alone only when it can be done here and needs
   nothing from the person; when the plan says feasible `yes` with nothing under `needs` (lib/flowunblock.py `auto_go`),
-  Flow waits for the card to be free and sets it up and tests it again with no go ahead, under every limit of a go
-  ahead (this card only, `flow-unblock-<card>` names and the `flow.unblock` label, so Done still removes what it
+  Flow waits for the card to be free and sets it up with no go ahead, then stops (2026-12-19): it never tests by
+  itself, so the person's **Test again** checks it. It works under every limit of a go ahead (this card only, `flow-unblock-<card>` names and the `flow.unblock` label, so Done still removes what it
   started). Partly, no, or anything it needs from the person (their account, device or key, a secret, money, a call
   only they should make) stays a plan that waits for their go ahead. Bounded: one attempt per test per pass (counted
-  against the last full pass, so neither its own rerun nor Try again starts another), at most four tests a pass, one at
+  against the last full pass, so Try again does not start another), at most four tests a pass, one at
   a time, 45 minutes each; never on someone else's PR whose code Flow does not run, never from a status read, and not
   when the person is at the terminal (`flow test` asks them at once). The attempt is kept in `unblock/<id>/auto.json`
-  and shown on the scenario in status as `self_setup` {state: queued | planning | setting-up | testing | waiting | done
+  and shown on the scenario in status as `self_setup` {state: queued | planning | setting-up | set-up | waiting | done
   | failed | stopped, summary, why, went_ahead, at} (one whose process is gone reads failed); the scenario carries
   `buildable` too. Its turns in the test's chat are Flow's own (no words of the person's), their `step_setup` lines and
   results marked `auto` ("Flow couldn't finish this test in its pass, so it is working out how to set it up by
   itself…", "Flow's plan needs nothing from you, so it is going ahead by itself: …"). Your step shows it in one line
   above the other ways (`SelfSetupRow`, shared/unblock.ts `selfSetupLine`): "Flow is setting this up by itself: a
-  stand-in inbox…", with **Stop** while it works (the thread's stop: the setup and its rerun stop, the step stays the
-  person's, and Flow won't try again until its next pass); "Flow set this up by itself (…) and tested it again. It
-  still needs you."; "Flow worked out a plan to set this up, but it needs … from you. Open its chat to go ahead.";
+  stand-in inbox…", with **Stop** while it works (the thread's stop: the setup stops, the step stays the person's, and
+  Flow won't try again until its next pass); "Flow set up a stand-in inbox. Test again to check it.", with **Test
+  again**; "Flow worked out a plan to set this up, but it needs … from you. Open its chat to go ahead.";
   "Flow tried to set this up by itself and couldn't: …". Let Flow set it up reads **Open its chat** once the chat has
-  anything in it, and Or check it yourself stays. A setup that passes leaves Your step, its result on its Behaviour row
-  as any rerun's. Off with `"auto_setup": false` (config.defaults.json, on by default), in Settings under **Testing** ("Set up
+  anything in it, and Or check it yourself stays. A Test again that passes leaves Your step, its result on its
+  Behaviour row as any rerun's. Off with `"auto_setup": false` (config.defaults.json, on by default), in Settings under **Testing** ("Set up
   a blocked test by itself"), kept in each machine's machine.json (GET/POST `/api/machine/testing` {auto_setup}).
   Demo: `FLOW_APP_DEMO_AUTOSETUP` with `FLOW_APP_DEMO_STEP` (fixtures.ts `autoSetup`). Views:
   docs/ux/your-step-auto-{working,stopped,stopped-narrow,settings}-*.png (your-step-auto.spec.mts).
@@ -2831,7 +2840,7 @@ The person can always ask for evidence that a behaviour works.
   another row, or Gather evidence, while the card is held (another row's run, Prove it, a chat turn) waits its turn.
   - The row says "Up next"; the top line says "2 behaviours waiting to be shown". Flow's home service keeps them in the
     card's `show-queue.json` (flowapi `show`), and the first status after the card is free starts everything waiting
-    as one `flow test --show` run (`show_next`), before anything Flow would start by itself. Stop clears the queue too.
+    as one `flow test --show` run (`show_next`). Stop clears the queue too.
   - A test run is not the review again: on a review whose reviews are in, a `test` run leaves its phase where it was
     (engine `review_phase`, app `stageOf`). It used to put the strip back on "Reviewing", and the page followed that
     stage to the Behaviour tab, so clicking Show it working moved the person away from the row.
@@ -2856,15 +2865,10 @@ The person can always ask for evidence that a behaviour works.
     and `screen` (a screen row's own id, else the item's `on`); walkthrough-doc now writes `ref` and `on` on copy rows.
   - Views: docs/ux/evidence-code-row-*.png (the words marked), docs/ux/evidence-code-screen-*.png (with the screen's
     screenshot).
-- **Flow shows it by itself** (lib/flowautoshow.py, Api.show_later). On a build card that is built, or a review whose
-  code Flow may run (`run_code`, `may_run_code`), with a stack slot, every row found only in the code (no fresh test
-  or observation holds it) is shown working without a click: one `flow test --show` run over all of them, once per
-  code change. It follows auto-prove's rules: the same settle window, held while anything runs for the card, while
-  the person's own Show it working or Test again waits in the queue, and while Flow's own test pass or new-commits
-  check is due; one of Flow's own test runs per machine at a time (`_prove_pid`); and a try is kept with the change it
-  was for (`.show-auto.json`), so nothing loops. Status says `test.auto_show {state, behaviours, minutes}` (waiting,
-  held, capturing, tried, stopped, offer). A card with no stack skips it; its rows still show their code and any
-  screenshot. Bounded (below): one try per PR, Stop remembered, at most eight rows unasked, and a switch in Settings.
+- **Shown working only when the person asks** (2026-12-19). Show it working on a row, or Gather evidence for all of
+  them, runs `flow test --show <ids>`; Flow never starts it by itself (section 18: it used to, after the settle window,
+  and a review and its follow-up card each started the same 36-row run nobody asked for). A card with no stack has
+  neither; its rows still show their code and any screenshot.
   - **Fewer, better tests: one pass plans the run** (lib/flowshowplan.py, 2026-12-17, after a review's automatic run
     took 36 rows and drafted 36 new tests: the 23 tests Flow's own pass had run counted for none of them, the drafts
     repeated those tests and each other, and a docs page's words got a UI test and a CLI test each). For the rows
@@ -2880,7 +2884,7 @@ The person can always ask for evidence that a behaviour works.
       quoted words in that file in the worktree (whitespace and quote marks aside, never outside the worktrees) and,
       when they are there, records its reading as the row's evidence (`read:N`, kind `read`: "docs/orders.md says
       “…”"). It stays current while the file still says those words, whatever else changes. The app shows it as a
-      reading of the code ("Found in the code"); the automatic run never takes such a row again. Words not found
+      reading of the code ("Found in the code"); Gather evidence never takes such a row again. Words not found
       there get a test instead.
     - `skip` a row that is not about the running app (a helper, a pattern, a refactor): no app test; its code
       reading stands.
@@ -2900,56 +2904,28 @@ The person can always ask for evidence that a behaviour works.
   - **When the pass gives no answer** (it fails, or leaves a row out), `show_drafts` does what it did before, for those
     rows: one test per screen (the record's `screen`), "Show in the running app, on one screen (…), that each of these
     holds, with a screenshot of that screen: (1) …; (2) …", and the rows on no screen grouped by the file their words
-    come from (`by_screen`, their first `code` ref), so a docs page is one test, not one per sentence.
+    come from (lib/flowshowplan.py `by_screen`, their first `code` ref), so a docs page is one test, not one per
+    sentence.
   - A run where every row is already shown, read or not about the app runs nothing: "Nothing to run".
-  - **On the page.** While it is due or running, each row it takes says "Flow is capturing this" with a spinner, in
-    place of Show it working, and one line above the list counts them off: "Flow is capturing 9 behaviours in the
-    app…", then "… in the app (3 of 9 done)". No Gather evidence button meanwhile. Once it ends, each row shows its screenshot and recording
-    as any row shown working; rows on the same screen name that test under "Also shown by".
-  - **Bounded, as anything Flow starts unasked** (2026-12-17, after a review and its follow-up card each started the
-    same 36-row run, about 40 minutes of drafting and testing nobody asked for, Stop on one did not stop the other
-    starting it again five minutes later, and the drafts showed as "Added by you"):
-    - **One try per PR.** A follow-up card for the author's new commits (`review-<branch>-since-<sha>`) shares the PR's
-      worktree, slot and tests: `flow test` run for it works in the PR's review folder (bin/flow cmd_test takes the
-      branch's review task; `flow status` for it reads that card too, since FLOW_APP_TASK names only a branch's own
-      build or review folder). The follow-up card's try note used to go in its own folder while the run, its lock and
-      its events went in the PR's, so neither card saw the other's try. Now the service keeps the try where the run
-      works (flowapi `test_home`), every card of the PR reads it, a test run for a follow-up card starts as the PR's
-      review's (`start`: its lock, log and events there, so Stop and status find it), and the follow-up card's Stop
-      stops a test run in that folder too. A follow-up whose PR has no review card here is not shown by itself.
-    - **Stop sticks.** Stop of Flow's own run (`Api.stop`, SIGINT, then SIGTERM to its group; bin/flow treats SIGTERM as
-      Ctrl+C) is kept as its try for the code as it is (`stopped`, then `ended`): the card says "You stopped Flow showing
-      these. It won't start again until the code changes." and offers Gather evidence. What the run left in the
-      worktrees up to when it ended (`ended`: the stop, else its log's last write) is part of the try, not a change.
-      The run's exit event (`command exit`, code 130) lands in the PR's review's events.jsonl. The agent stops with it:
-      a stopped wait keeps the agent among the command's children, so main's stop reaches it (bin/flow `wait_live`).
-    - **At most eight rows by itself** (`CAP`): each is a drafted test or check and a capture, about a minute and a
-      half each, so eight keep an unasked run to about ten minutes, on the scale of Flow's other unasked work (four
-      blocked tests a pass). More is offered, never started: "36 behaviours are only found in the code. Showing them
-      working in the app takes about 55 minutes, so Flow didn't start it without you." with **Show 36 behaviours
-      working** (`offer`, `minutes`; shared/showit.ts `offerLine`). The offer is kept as the try for that code, so
-      what is left after the person's run is not started by itself either.
-    - **A switch.** Settings, Testing: "Show behaviours working by itself" (`"auto_show": false` in machine.json, on by
-      default in config.defaults.json; GET/POST `/api/machine/testing` {auto_setup, auto_show}). Off, nothing starts and
-      the card has Gather evidence as before. Stop is the per-card control: it holds until the code changes.
-    - **Leaves the slot as it is.** The run is started with FLOW_AUTO_SHOW: its prompt says the person may be using
-      the slot, and the guard refuses `flow stack restart`, `reset`, `down`, `up` and `env set/unset` in it, so it
-      never recreates the shared slot's services; a row that needs the app changed is `untestable`, with why.
-    - **Cleans up what it starts.** Every test pass names a container it starts itself `flow-test-<card>-…`
-      (FLOW_TEST_CONTAINERS; the guard refuses another name, except a one-off `docker run --rm` in the foreground) and
-      may stop and remove exactly those; the pass removes them when it ends or is stopped (bin/flow
-      `remove_test_containers`), and Done removes any a pass cut short left (lib/flowdone.py).
-    - **Flow's tests are Flow's.** A test or check `flow test --show` writes and keeps is `added_by: "flow"` in
-      scenarios.added.json (flowscenarios `keep(by=)`; an older one is Flow's when its words are the ones Flow writes,
-      "Show in the running app…"), status says so, and All N tests Flow ran marks it "Written by Flow" (a check, "added by Flow"),
-      without the "You asked" line; the person's stay "Added by you". The failure explainer no longer counts Flow's as
-      the person's.
-  - Demo: `FLOW_APP_DEMO_AUTOSHOW=1` with `FLOW_APP_DEMO_SEARCH=1` (main/fixtures-showit.ts); `=offer` makes its cap
-    small, so its rows are offered. Views: docs/ux/evidence-capturing-*.png, docs/ux/evidence-auto-captured-*.png
-    (evidence-autoshow.spec.mts); docs/ux/evidence-auto-offer-*.png, docs/ux/evidence-auto-offer-narrow-*.png,
-    docs/ux/evidence-auto-stopped-*.png, docs/ux/settings-auto-show-*.png (evidence-autoshow-bounds.spec.mts).
-- **Gather evidence for N behaviours.** One quiet button above the list, for when Flow does not capture by itself
-  (no slot yet, a review whose code it may not run, or what is left after its try). It runs one pass over every row
+  - **A follow-up card runs as the PR's.** A follow-up card for the author's new commits
+    (`review-<branch>-since-<sha>`) shares the PR's worktree, slot and tests: `flow test` run for it works in the PR's
+    review folder (bin/flow cmd_test takes the branch's review task; `flow status` for it reads that card too, since
+    FLOW_APP_TASK names only a branch's own build or review folder), and a test run for it starts as the PR's review's
+    (flowapi `start`: its lock, log and events there, so Stop and status find it). The follow-up card's Stop stops a
+    test run in that folder too (`Api.stop`, SIGINT, then SIGTERM to its group; bin/flow treats SIGTERM as Ctrl+C); the
+    run's exit event (`command exit`, code 130) lands in the PR's review's events.jsonl, and the agent stops with it: a
+    stopped wait keeps the agent among the command's children, so main's stop reaches it (bin/flow `wait_live`;
+    tests/run.py show_stop_test).
+  - **Cleans up what it starts.** Every test pass names a container it starts itself `flow-test-<card>-…`
+    (FLOW_TEST_CONTAINERS; the guard refuses another name, except a one-off `docker run --rm` in the foreground) and
+    may stop and remove exactly those; the pass removes them when it ends or is stopped (bin/flow
+    `remove_test_containers`), and Done removes any a pass cut short left (lib/flowdone.py).
+  - **Flow's tests are Flow's.** A test or check `flow test --show` writes and keeps is `added_by: "flow"` in
+    scenarios.added.json (flowscenarios `keep(by=)`; an older one is Flow's when its words are the ones Flow writes,
+    "Show in the running app…"), status says so, and All N tests Flow ran marks it "Written by Flow" (a check, "added by Flow"),
+    without the "You asked" line; the person's stay "Added by you". The failure explainer no longer counts Flow's as
+    the person's.
+- **Gather evidence for N behaviours.** One quiet button above the list. It runs one pass over every row
   found in the code (and, on a review, not proven), with one line: "Writing a test for each of N behaviours…", then
   "Showing 4 of 12…". Other rows say "In this run".
 - **The project's own checks** is the first line: only lint, formatting, types, the build, CI and the project's own
@@ -3065,11 +3041,11 @@ reruns any test whenever they like, on the code as it is, and is never told to w
 
 ### Only what the changes could reach
 
-A small change after a finished pass does not need every test again. A pass Flow starts by itself after the code
-changed reruns only the tests the changes could affect, the rule verify mode already had. It keeps the other results
-and says honestly that they ran on an earlier commit. Such passes are the build's pass after the reviews or a fix
-round (`flow run`), a review run again after the author's new commits (`flow review`), and a follow-up round's pass
-(`flow followup`).
+A small change after a finished pass does not need every test again. A pass inside a command the person started,
+after the code changed, reruns only the tests the changes could affect, the rule verify mode already had. It keeps the
+other results and says honestly that they ran on an earlier commit. Such passes are the build's own pass resumed after
+it stopped partway (`flow run`), a review run again after the author's new commits (`flow review`), and a follow-up
+round's pass (`flow followup`), when the person starts them; Flow's own check of the author's push runs no pass.
 
 - **Flow decides what it can, from git** (bin/flow `retest_scope`). Each pass records the commit and the tree each
   test ran on (`test.scenario_code {id: {tree, head}}`, and `test.code` for the last pass). The next pass diffs those
@@ -3499,8 +3475,9 @@ the PR now, below) show as skipped, a dashed circle with a dash.
   when a behaviour isn't proven); **Merge** when GitHub says the person can, else why the PR waits and a link to
   it; **Clean up** once the PR was merged or closed elsewhere. A behaviour not proven is one short note, never the
   tests' names or Flow's reasons (those are the row's): "1 behaviour needs you to try it" (a test Flow couldn't run,
-  Your step), opening Behaviour at that row, where the step is, unless the step stop already says it; "1 behaviour isn't proven yet" where
-  Flow is not testing it by itself.
+  Your step), opening Behaviour at that row, where the step is, unless the step stop already says it; else "1
+  behaviour isn't proven yet". Tests the code moved past since are said instead: "The code changed after the last
+  test pass. Opening the pull request tests it again first." (section 18).
 - **stopped:** a command that ended before finishing (`next.stopped`: `interrupted` when its process is gone,
   `failed` when final checks ended on an error) says what stopped and why, with **Try again** and, when it failed,
   **Ask Claude**. Final checks that found problems are a needs-you stop instead, with **See what failed**. Never
@@ -4157,6 +4134,16 @@ page does not say how or when.
   tense is made up), with the panel's one Stop; the line above stops repeating the time. An older engine, which says
   nothing of its agents, shows what it showed before ("No output for 6 min, still running"; opened, "Last output 20 s
   ago", never the output itself) and no live line.
+- **Far past its usual time is said, never acted on** (2026-12-19, after reviewers ran for hours with the card saying
+  only "longer than usual"). The engine calls a step `late` once it has run 3 times its estimate and at least 15
+  minutes past it (lib/flowprogress.py `judge`, `LATE_FACTOR`, `LATE_MIN_S`; a round's estimate inside a round), with
+  `usual_s`, the estimate it is against, and `late` on each review still running past the step's estimate;
+  `estimate_known` says whether that estimate is a median of earlier runs or Flow's own default. The line says "much
+  longer than usual" ("than expected" with nothing to go by), a running review "running, 4 h 35 min so far · usually
+  about 5 min", and one amber line under the step: "Still running, much longer than usual (usually about 5 min). You
+  can let it finish or stop it.", beside the Next panel's one Stop. Nothing is ever stopped for being late: a Mac
+  that slept looks late on waking, which is true in elapsed time (shared/progress.ts `lateLine`, progress.spec; the
+  demo's FLOW_APP_DEMO_PROGRESS=late; docs/ux/progress-late-*.png).
 - **Faster.** While a card has a run going (a run holding its lock, or progress or drafting under way;
   `runGoing`), it asks `GET /api/tasks/<name>/progress` (status's `working` and `drafting` alone, cheap) every
   second, through the same path as its status (this Mac's Flow, or another machine's over its connection), and lays
@@ -5270,10 +5257,9 @@ or an hour passes (`HOLD_MAX_S`, so a forgotten one never holds Flow's own tests
 shared browser and a chat turn given it say so while they run (a claim per process in the browser's folder,
 `users/<pid>-<kind>.json`, dead with the process), and a replay doesn't start meanwhile: "Flow is testing; replay
 when it's done.", "A chat is using Flow's browser; replay when its reply is done." (409 from the route, a refusal in
-the terminal). A new replay stops one already playing, on this card or another: the person's last click wins. The test
-runs Flow starts by itself (proving what isn't proven, showing rows working, `prove_later` and `show_later` in
-lib/flowapi.py) are held while a replay plays or the person has one taken over, and start once it ends. What the
-person starts themselves (Test again, Show it working, a run's own test pass) is not held.
+the terminal). A new replay stops one already playing, on this card or another: the person's last click wins. Flow
+starts no test run by itself (section 18), so nothing else waits on a replay; what the person starts themselves (Test
+again, Show it working, a run's own test pass) is not held.
 
 **Claude in Chrome.** A terminal whose machine uses Claude in Chrome and has no Flow browser open has nothing to play
 in: `flow replay` says "Replay plays a test in Flow's own browser, and this machine uses Claude in Chrome, which Flow
@@ -5301,7 +5287,7 @@ lib/flowrunners.py (replay-setup under Write-ups). Tests: `tests/play_test.py` (
 users, states, and the player in a real headless Chrome on a stand-in page: a full replay, a step whose button
 changed, a stop mid-replay; skipped where there is no Chrome), `tests/run.py replay_play_test` (`flow replay` with a
 stand-in player and agent: the whole replay, fresh values, setup failing to the agent, the agent failing, a step that
-can't be done, Stop, take over, busy, Claude in Chrome, the routes), `tests/autoprove_test.py replay_hold_test`,
+can't be done, Stop, take over, busy, Claude in Chrome, the routes),
 `tests/replay_test.py mask_test`, `tests/run.py test_replay_record_test` (the pass's claim, the log).
 
 ### In the app (0.4.2, step 3 of 4)
@@ -5402,16 +5388,13 @@ the call-out. The row's chip says "Replay broke" (not "Out of date", which would
 says it in the engine's words: "The replay of the test “<test>” broke at step 2: no Export CSV button on the page.",
 after what else holds and before what ran on older code.
 
-**Nothing retries by itself.** Every test pass Flow starts on its own leaves out each test whose replay broke, so
-nothing reruns or re-records it and its call-out stays, whatever the automatic-test settings say:
-- Flow's own test pass (`lib/flowautoprove.py targets`) never picks it, even when the code moved since and the test is
-  out of date anyway.
-- A plain pass Flow starts to add a test for a behaviour nothing tests yet, the run that shows rows working, a pass
-  inside a run after a fix round or new commits (`narrow`), and setting a blocked test up by itself all leave it out
-  too: bin/flow `run_test` takes the call-outs and tells the tester to leave those scenarios out, drops a result for
-  one if the tester ran it anyway, and merges the rest as a rerun of them, so the left-out test's result, recording,
-  video and `scenario_ran` stay as they were. The service marks its own passes (`FLOW_AUTO_TEST`, `FLOW_AUTO_SHOW`).
-- A Flow-started pass left with nothing to run starts nothing ("Nothing to run: … its replay broke").
+**Nothing retries by itself.** Flow starts no test pass on its own (section 18), and a pass that is part of a larger
+command leaves out each test whose replay broke, so nothing reruns or re-records it and its call-out stays:
+- A pass inside a run whose own pass stopped partway, or inside a review of new commits (`narrow`), and setting a
+  blocked test up by itself leave it out: bin/flow `run_test` takes the call-outs and tells the tester to leave those
+  scenarios out, drops a result for one if the tester ran it anyway, and merges the rest as a rerun of them, so the
+  left-out test's result, recording, video and `scenario_ran` stay as they were.
+- Such a pass left with nothing to run starts nothing ("Nothing to run: … its replay broke").
 - The person's own runs include it: Test again on it, `flow test --only`, and a full `flow test` they start by hand.
   Each of those, once finished, clears the call-out.
 
@@ -5422,21 +5405,21 @@ has no action that resets an app's data, so it names none, and no command, port,
 **Review cards** carry the call-out on the test and its evidence too, but have no open list (their status is built
 apart), so the Next panel's note is a build card's.
 
-Found by the real check: none of its own; the service's other automatic work (showing a row working with a new case,
-the walkthrough) ran the same with and without a broken replay, and left the broken test alone.
+Found by the real check: none of its own; the service's other automatic work (the walkthrough) ran the same with and
+without a broken replay, and left the broken test alone.
 
 Code: `lib/flowplay.py` (`save_state` writes and removes the call-out; `callout`, `callouts`), bin/flow
 `replay_callouts`, `test_view`, `open_items` (`replay`), `needs_you_view` (`replay_broke`), `replay_ended` (keeps
-`ran`); `lib/flowrecord.py` (`replay_broke`, `evidence_state`, `why_not`, `seen_state`); `lib/flowautoprove.py
-targets`, `AUTO_ENV`; bin/flow `run_test` (`leave`), `cmd_test`, `auto_setup_cmd`; lib/flowapi.py `prove_later`; app
+`ran`); `lib/flowrecord.py` (`replay_broke`, `evidence_state`, `why_not`, `seen_state`); bin/flow `run_test`
+(`leave`), `cmd_test`, `auto_setup_cmd`; app
 `shared/replay.ts` (`toReplayBroke`, `brokeWords`), `shared/record.ts` (`replayBroke`, `evidenceState`,
 the chip), `shared/tests.ts`, `shared/open.ts`, `shared/stages.ts` (the note), `components/record/ReplayBroke.tsx`
 (the call-out), Tests.tsx and Evidence.tsx (where it shows), Chips.tsx; demo `main/fixtures-replay.ts` (`over`,
 `FLOW_APP_DEMO_REPLAY_BROKE=<step>` to start with one) and `main/fixtures-open.ts`. Tests: `tests/play_test.py
-callout_test`, `tests/record_test.py replay_broke_unit_test`, `tests/autoprove_test.py replay_broke_test` (no test
-run, no agent, every automatic test on), `tests/run.py replay_broke_test` (the whole path with `flow replay`, `flow
-test --only`, a newer recording, a setup that failed), `tests/run.py replay_broke_auto_test` (Flow's own plain pass
-for an untested behaviour, a tester that runs it anyway, a pass left empty, a pass inside a run, the person's runs),
+callout_test`, `tests/record_test.py replay_broke_unit_test`, `tests/run.py replay_broke_test` (no test run and no
+agent from the replay or the home service, the whole path with `flow replay`, `flow test --only`, a newer recording, a
+setup that failed), `tests/run.py replay_broke_narrow_test` (a run's resumed pass, a tester that runs it anyway, the
+person's runs, a run after new commits that tests nothing),
 `app/tests/unit/replay.test.ts`, `record.test.ts`,
 `stages.test.ts`, `app/tests/e2e/replay-broke.spec.mts` (screens: docs/ux/replay-broke-test, -behaviour).
 

@@ -13,9 +13,9 @@ its end. A streamed route (`flow machine add|update --json`) sends the same obje
 
 ```
 {type: "progress", command, phase, step, of, label, steps: [label], count: {done, of, unit}|null,
- detail: {unit, now?, listed?, items}|null, started (this step), command_started, estimate_s|null, later_s,
- eta_s|null, took: [seconds per step done], last_output, pid, state: running|done|failed|stopped,
- round: {kind, n, of, why, doing, count, started, estimate_s}|null, rework: "edits"|"plan"|null}
+ detail: {unit, now?, listed?, items}|null, started (this step), command_started, estimate_s|null, estimate_known,
+ later_s, eta_s|null, took: [seconds per step done], last_output, pid, state: running|done|failed|stopped,
+ round: {kind, n, of, why, doing, count, started, estimate_s, estimate_known}|null, rework: "edits"|"plan"|null}
 ```
 
 - `round` is a round of rework inside the current step (`flow run` only, lib/flowprogress.py `set_round`), or null:
@@ -62,7 +62,9 @@ its end. A streamed route (`flow machine add|update --json`) sends the same obje
     `- Rerunning:` line in the progress file: lib/flowscenarios.py `retest_progress`). With `because`, the changes are too broad, and it
     reruns every one (`rerun` = `of`).
 - `estimate_s` is the step's usual length and `later_s` the steps after it, so `eta_s` is what is left of the whole
-  command when the event was written.
+  command when the event was written. `estimate_known` (the step's, and the round's) is true when it is a median of
+  earlier runs, false when it is Flow's own default with nothing to go by: the app then says "than expected", not
+  "than usual". An engine before 0.4.3 leaves it out, read as true.
 - `took` is how long each step took. A step whose work is a set of stages (the reviews, with the gate in a review;
   the simplicity check) took as long as the latest run of those stages, from the first starting to the last
   finishing, even when this command found them already done and passed the step in seconds. Only stages this
@@ -132,6 +134,12 @@ plus `output` (the last lines its agents wrote, after their prompt) and as judge
 - `idle_s`: seconds since the last output or action, whichever is later.
 - `eta_s`: counted down to now.
 - `over`: the step has run past its estimate. The app then says "longer than usual" instead of a time.
+- `late`: the step has run far past it, 3 times its estimate and at least 15 minutes past it (`LATE_FACTOR`,
+  `LATE_MIN_S`; a round's estimate inside a round). The app says "much longer than usual" and, under the step, "Still
+  running, much longer than usual (usually about 5 min). You can let it finish or stop it." Nothing stops it.
+- `usual_s`: the estimate `over` and `late` are against (the round's, in a round).
+- `detail.items[].late`: a review still running that far past the step's estimate ("running, 4 h 35 min so far ·
+  usually about 5 min").
 
 What the agents are doing (progress.json only; the progress events do not carry it, and an engine before 0.4.1, or
 a run whose tool does not stream its actions, leaves these out):
