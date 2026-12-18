@@ -122,7 +122,7 @@ export function chatOfHost(host: string): string | null {
   }
 }
 
-/** A chat's folder id from its session key: a card's chat `<task>/chat:<id>` (its main chat `<task>/chat:main`), a
+/** A chat's folder id from its session key: a card's chat `<task>/chat:<id>` (the plan's and the discussion's `<task>/chat:main`), a
  * repository chat `repo-chat:<id>`. */
 export function fileUrl(chat: string, path: string): string {
   const clean = path.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/')

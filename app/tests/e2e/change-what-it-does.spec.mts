@@ -80,6 +80,41 @@ test('built: Change what it does is offered, never Change the plan', async () =>
   await page.getByTestId('tab-conversation').click()
 })
 
+test('every chat, the Decisions tab and ⌘K on the Chat tab offer it; a chat that says so offers it under the reply', async () => {
+  // A new chat of its own has it in its tools too (79.14: it was only in the Main chat).
+  await page.getByTestId('chat-new').click()
+  await expect(page.getByTestId('chat-chip').last()).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('change-what-open')).toHaveText('Change what it does')
+  // Said in that chat, it is offered under the reply, in one click.
+  await page.getByTestId('composer-input').fill('Leave out archived orders, they only clutter the file')
+  await page.getByTestId('composer-input').press('Enter')
+  await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'done', { timeout: 20_000 })
+  const offer = page.locator('[data-testid=chat-proposal][data-kind=behaviour_change]')
+  await expect(offer).toContainText('This changes what it does', { timeout: 10_000 })
+  await expect(offer.getByTestId('change-what-proposal')).toHaveText('Change what it does')
+  await offer.getByTestId('just-discuss').click()
+  await expect(offer).toHaveCount(0)
+  // ⌘K on the Chat tab, not only on the others.
+  await page.keyboard.press('ControlOrMeta+k')
+  await page.getByTestId('palette-input').fill('change what')
+  await expect(page.getByTestId('palette-item').filter({ hasText: 'Change what it does' })).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  // The Decisions tab's foot: Change what it does and Record a decision, both in sight; the first opens there.
+  await page.getByTestId('tab-decisions').click()
+  const foot = page.getByTestId('decisions-foot')
+  await expect(foot.getByTestId('decisions-change-what')).toBeVisible()
+  await expect(foot.getByTestId('record-decision-open')).toBeVisible()
+  await expect(foot.getByTestId('record-decision-open')).toHaveText('Record a decision')
+  await foot.getByTestId('decisions-change-what').click()
+  await expect(foot.getByTestId('change-what')).toHaveAttribute('data-state', 'asking')
+  await expect(page.getByTestId('tab-decisions')).toHaveAttribute('aria-current', 'page')
+  await foot.getByTestId('change-what').scrollIntoViewIfNeeded()
+  await shoot('decisions')
+  await foot.getByTestId('change-what-cancel').click()
+  await expect(foot.getByTestId('change-what')).toHaveCount(0)
+  await page.getByTestId('tab-conversation').click()
+})
+
 test('Leave out archived orders: recorded as a decision, its fix waits, then is made; the stage stays', async () => {
   const before = await step('discussion').getAttribute('data-status')
   await page.getByTestId('change-what-open').click()

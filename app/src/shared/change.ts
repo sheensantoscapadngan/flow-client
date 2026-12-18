@@ -5,7 +5,7 @@
 // ⋯ and ⌘K, and Claude's "This changes what it does" in the chat), what it sends (POST /api/decisions with
 // `after_build`), and what the card says while its fix waits and once it is made. Before the build the plan is
 // changed and approved as ever (shared/replan.ts). No I/O: unit tested.
-import type { DecisionRequest } from './record'
+import { conversationName, type DecisionRequest } from './record'
 import type { NeedsYou, TaskStatus } from './types'
 
 /** The question every change after the build is recorded under (bin/flow CHANGE_QUESTION). */
@@ -34,7 +34,8 @@ export function changeRequest(task: string, text: string, from: { conversation?:
   if (!chosen) return null
   return {
     task, question: CHANGE_QUESTION, settles: null, options: [], chosen, why: '', who: 'user', about: [], kind: 'behaviour',
-    from: { conversation: from.conversation ?? 'discuss', turn: from.turn ?? null, quote: from.quote ?? chosen },
+    // The conversation it was said in, by its transcript's name (a chat's `chat:c2` is `chat-c2`).
+    from: { conversation: conversationName(from.conversation ?? 'discuss'), turn: from.turn ?? null, quote: from.quote ?? chosen },
     after_build: 'asked'
   }
 }

@@ -1,14 +1,14 @@
 // The proof on the Behaviour tab (design.md sections 18 and 19), where the Evidence tab's list now lives (2026-12-18):
-// the project's own checks in one line at its top, each behaviour with what proves it in its row, and, only when there
-// is any, the proof tied to no behaviour in a fold of its own. The project's own checks are its lint, formatting,
-// types, build and test suite as the test pass ran them (the engine's `check`) and CI's checks; they show once, there.
-// Each is read (shared/readmarks.ts): a row's mark keeps a fingerprint of its proof's results, so a new round of a
-// review clears only the rows whose results changed, and the code checks' line says which check's result changed since
-// the person last read it.
+// each behaviour with what proves it in its row, and, only when there is any, the proof tied to no behaviour in a fold
+// of its own. Behaviour shows behaviours only (0.4.3): the project's own checks (its lint, formatting, types, build and
+// test suite as the test pass ran them, the engine's `check`) and an older record's CI checks are left out of it, its
+// out-of-date line and its read counts. GitHub's checks are in the pull request sheet. Each row is read
+// (shared/readmarks.ts): its mark keeps a fingerprint of its proof's results, so a new round of a review clears only
+// the rows whose results changed.
 import { behaviourReadItem, contentHash, criterionRow, proofSeen, type ReadItem } from './readmarks'
 import { foldPrint, foldWords, rowKey, type Folded } from './fold'
 import type { Criterion } from './behaviour'
-import { behaviourFor, behaviourTitle, countsAsBehaviour, facetEvidence, looseEvidence, proofFor, type CardRecord, type EvidenceResult, type RecBehaviour, type RecEvidence, type RowRef } from './record'
+import { behaviourFor, behaviourTitle, countsAsBehaviour, facetEvidence, looseEvidence, proofFor, type CardRecord, type RecBehaviour, type RecEvidence, type RowRef } from './record'
 import { plainText } from './display'
 
 /** How a test pass ran a scenario: the repository's own checks run as `suite` (or a bare `command`). */
@@ -39,117 +39,19 @@ export function isCodeCheck(e: RecEvidence, scenarios: Via[] | null | undefined)
   return CHECK_VIA.has(scenarios?.find((s) => s.id === e.scenario)?.via ?? '') && PROJECT_CHECK.test(plainText(e.title))
 }
 
-/** The proof no behaviour claims, split: the project's own checks, and the rest (a test of the change that fits no
- * behaviour, a note about the whole change). */
-export function looseProof(r: Pick<CardRecord, 'behaviours' | 'decisions' | 'evidence'>, scenarios: Via[] | null | undefined): { checks: RecEvidence[]; other: RecEvidence[] } {
-  const loose = looseEvidence(r)
-  return { checks: loose.filter((e) => isCodeCheck(e, scenarios)), other: loose.filter((e) => !isCodeCheck(e, scenarios)) }
+/** The proof no behaviour claims that Behaviour shows: a test of the change that fits no behaviour, a note about the
+ * whole change. The project's own checks are left out (isCodeCheck): Behaviour shows behaviours only. */
+export function looseProof(r: Pick<CardRecord, 'behaviours' | 'decisions' | 'evidence'>, scenarios: Via[] | null | undefined): RecEvidence[] {
+  return looseEvidence(r).filter((e) => !isCodeCheck(e, scenarios))
 }
 
-// What each check is, in a word or two: "oxlint on changed pages" is lint, "frontend type check" types.
-const CHECK_WORDS: [RegExp, string][] = [
-  [/\btype[ -]?check|\btsc\b|\bmypy\b|\bpyright\b|\btypes\b/i, 'types'],
-  [/lint\b|\bruff\b|\bflake8\b|\bclippy\b|\bvet\b/i, 'lint'],
-  [/\bformat|fmt\b|\bprettier\b|\bblack\b/i, 'formatting'],
-  [/\be2e\b|end[ -]to[ -]end|\bintegration\b/i, 'end-to-end tests'],
-  [/\bunit\b|\btests?\b|\btest suite\b|\bpytest\b|\brspec\b/i, 'tests'],
-  [/\bbuild\b|\bcompile/i, 'build']
-]
-
-/** A check's name in plain words: what kind of check it is, else its own name. */
-export function checkName(e: Pick<RecEvidence, 'title'>): string {
-  const title = plainText(e.title).trim()
-  const known = CHECK_WORDS.find(([re]) => re.test(title))
-  if (known) return known[1]
-  return title ? title[0].toLowerCase() + title.slice(1) : 'a check'
-}
-
-/** "lint", "lint and types", "lint, formatting and types". */
-function list(names: string[]): string {
-  const u = [...new Set(names)]
-  return u.length <= 1 ? u.join('') : `${u.slice(0, -1).join(', ')} and ${u.at(-1)}`
-}
-
-/** "lint passes", "types pass", "lint and types pass": several checks, or one named in the plural, take the plural. */
-function verb(names: string[], one: string, many: string): string {
-  const u = [...new Set(names)]
-  return `${list(u)} ${u.length > 1 || /s$/.test(u[0] ?? '') ? many : one}`
-}
-
-export type ChecksState = 'passed' | 'failed' | 'unsure' | 'stale'
-
-/**
- * The project's own checks in one line: "tests, lint and types all pass"; a failure leads, in plain words ("types
- * fail · tests and lint pass"), with what did not finish and what is out of date after it.
- */
-export function checksLine(checks: RecEvidence[]): { text: string; state: ChecksState } {
-  const failed = checks.filter((e) => e.fresh && e.result === 'fails').map(checkName)
-  const unsure = checks.filter((e) => e.fresh && e.result === 'unsure').map(checkName)
-  const stale = checks.filter((e) => !e.fresh).map(checkName)
-  const passed = checks.filter((e) => e.fresh && e.result === 'holds').map(checkName)
-  const state: ChecksState = failed.length ? 'failed' : unsure.length ? 'unsure' : stale.length ? 'stale' : 'passed'
-  if (state === 'passed') return { text: new Set(passed).size > 1 ? `${list(passed)} all pass` : verb(passed, 'passes', 'pass'), state }
-  const parts = [
-    failed.length && verb(failed, 'fails', 'fail'),
-    unsure.length && `${list(unsure)} didn’t finish`,
-    stale.length && `${list(stale)} out of date`,
-    passed.length && verb(passed, 'passes', 'pass')
-  ].filter(Boolean)
-  return { text: parts.join(' · '), state }
+/** A row of "All N tests Flow ran" that is one of the project's own checks, by what the engine reads it as
+ * (lib/flowrecord.py project_check): run as a suite or a command, and named or run as one. Left out of the list. */
+export function isCheckRow(r: { via: string | null; name: string; did?: string | null }): boolean {
+  return CHECK_VIA.has(r.via ?? '') && PROJECT_CHECK.test(plainText([r.name, r.did ?? ''].join(' ')))
 }
 
 // ------------------------------------------------------------------------------------------------ reading the list
-
-const RESULT_DIGIT: Record<EvidenceResult, string> = { holds: '1', fails: '2', unsure: '3' }
-const DIGIT_RESULT: Record<string, EvidenceResult> = { 1: 'holds', 2: 'fails', 3: 'unsure' }
-/** A mark's hash is 32 hex digits at most: 8 for which checks, one for each check's result. */
-const MAX_CHECKS = 24
-
-const byId = (a: RecEvidence, b: RecEvidence) => a.id.localeCompare(b.id)
-
-/** The code checks as read: which checks they are, and each one's result in a digit, so a later look can say which
- * changed. What a check printed, and when it ran, are not in it: a rerun with the same results stays read. */
-export function checksHash(checks: RecEvidence[]): string {
-  const sorted = [...checks].sort(byId).slice(0, MAX_CHECKS)
-  return contentHash(sorted.map((e) => e.id)) + sorted.map((e) => RESULT_DIGIT[e.result]).join('')
-}
-
-export interface CheckChange {
-  name: string
-  was: EvidenceResult
-  now: EvidenceResult
-}
-
-/** Which checks' results changed since the line was read (`read`: the hash it was read at). The same checks only: when
- * the checks themselves changed, the mark says so and nothing more. */
-export function checksChanged(read: string | null | undefined, checks: RecEvidence[]): CheckChange[] {
-  const sorted = [...checks].sort(byId).slice(0, MAX_CHECKS)
-  if (!read || read.slice(0, 8) !== contentHash(sorted.map((e) => e.id)) || read.length !== 8 + sorted.length) return []
-  return sorted.flatMap((e, i) => {
-    const was = DIGIT_RESULT[read[8 + i]]
-    return was && was !== e.result ? [{ name: checkName(e), was, now: e.result }] : []
-  })
-}
-
-const NOW: Record<EvidenceResult, [string, string]> = { holds: ['passes', 'pass'], fails: ['fails', 'fail'], unsure: ['doesn’t finish', 'don’t finish'] }
-const WAS: Record<EvidenceResult, string> = { holds: 'passed', fails: 'failed', unsure: 'didn’t finish' }
-
-/** "Changed since your last round: lint now fails (it passed then)." On a change, since the person read it. When the
- * checks themselves changed (one added or gone), it says so, so a row unread again always says why. */
-export function changedLine(changes: CheckChange[], kind: 'build' | 'review'): string {
-  const since = kind === 'review' ? 'Changed since your last round' : 'Changed since you read it'
-  if (!changes.length) return `${since}: the checks that ran are not the same ones.`
-  const what = changes.map((c) => {
-    const many = /s$/.test(c.name)
-    return `${c.name} now ${NOW[c.now][many ? 1 : 0]} (${many ? 'they' : 'it'} ${WAS[c.was]} then)`
-  }).join('; ')
-  return `${since}: ${what}.`
-}
-
-/** The project's own checks' line as read (`e:checks`): which checks, and each one's result. */
-export function checksReadItem(checks: RecEvidence[]): ReadItem | null {
-  return checks.length ? { key: 'e:checks', tab: 'behaviour', id: 'code-checks', title: 'Code checks', hash: checksHash(checks) } : null
-}
 
 /** A behaviour's proof as the Evidence tab showed it on its row: its own, its screen's parts' and its facets'. */
 function evidenceRowProof(r: CardRecord, b: RecBehaviour, facets: ReturnType<typeof facetEvidence>): RecEvidence[] {
@@ -200,11 +102,10 @@ export function behaviourReadItems(items: Criterion[], folded: Folded, r: CardRe
  * The proof tied to no behaviour, as read (design.md section 28): each test or note of the change that fits no
  * behaviour (`u:<evidence id>`), and each facet's proof whose facet belongs to no behaviour (`u:<facet id>`). It had no
  * marks on the Evidence tab; now it is the one part of Behaviour outside a row, so a failure there is read, not missed.
- * The project's own checks are `e:checks` (checksReadItem), never here.
+ * The project's own checks are not read at all: Behaviour leaves them out.
  */
 export function untiedReadItems(r: CardRecord, scenarios: Via[] | null | undefined): ReadItem[] {
-  const { other } = looseProof(r, scenarios)
-  const loose = [...other].sort((a, b) => Number(b.result === 'fails') - Number(a.result === 'fails'))
+  const loose = [...looseProof(r, scenarios)].sort((a, b) => Number(b.result === 'fails') - Number(a.result === 'fails'))
   const item = (key: string, id: string, title: string, proof: RecEvidence[]): ReadItem => ({
     key, tab: 'behaviour', id, title,
     hash: contentHash([title, ...proof.map((e) => `${e.id}:${e.result}`).sort()]),
@@ -216,15 +117,13 @@ export function untiedReadItems(r: CardRecord, scenarios: Via[] | null | undefin
   ]
 }
 
-/** Everything read on the Behaviour tab: the project's own checks' line, each behaviour's row, then each piece of proof
- * tied to no behaviour. */
+/** Everything read on the Behaviour tab: each behaviour's row, then each piece of proof tied to no behaviour. */
 export function behaviourTabReads(items: Criterion[], folded: Folded, r: CardRecord, scenarios: Via[] | null | undefined): ReadItem[] {
-  const checks = checksReadItem(looseProof(r, scenarios).checks)
-  return [...(checks ? [checks] : []), ...behaviourReadItems(items, folded, r), ...untiedReadItems(r, scenarios)]
+  return [...behaviourReadItems(items, folded, r), ...untiedReadItems(r, scenarios)]
 }
 
-/** The items a review leaves out of what stands before posting (design.md sections 28 and 32): the project's own checks
- * and the proof tied to no behaviour, as the Evidence tab's were. A review's failed tests are its findings. */
+/** The items a review leaves out of what stands before posting (design.md sections 28 and 32): the proof tied to no
+ * behaviour, as the Evidence tab's was. A review's failed tests are its findings. */
 export const gatesReview = (i: Pick<ReadItem, 'key'>): boolean => i.key.startsWith('b:')
 
 // ------------------------------------------------------------------------------------------------ a screen's parts

@@ -11532,10 +11532,14 @@ def chats_edited(t):
     return any(c.get("edits") for c in chats_lib().card_load(t.dir))
 
 
-CHAT_HEAD = ("Another chat on this change: the user opened it in the Flow desktop app beside the change's main "
-             "chat, to talk through something on its own. They can have several chats on this change, each with its own "
-             "history; this one sees only what is said here. Each of your replies ends the turn; they answer in the "
-             "app.")
+CHAT_HEAD = ("A chat on this change: the user opened it in the Flow desktop app to talk the change through. They can "
+             "have several chats on this change, each with its own history; this one sees only what is said here. "
+             "Each of your replies ends the turn; they answer in the app.")
+# What a chat says when the user asks for a change in what the change does, so the app offers it under the reply
+# (lib/flowdraft.py build_kinds: plan_change from every chat once the plan is approved).
+CHAT_CHANGE_LINE = ("When what the user asks for changes what the change does (dropping part of it, another approach, "
+                    "a new behaviour), say it in one line as \"This changes what it does: ...\" (before it is built: "
+                    "\"This changes the plan: ...\"): the app offers to record it under your reply.")
 
 
 def chat_rules(t, powers):
@@ -11547,23 +11551,22 @@ def chat_rules(t, powers):
                 "the card itself. " + PLAIN_BY_DEFAULT)
     if powers == "busy":
         return ("Something else is changing this code right now (Flow building the change or fixing what its reviews "
-                "found, the main discussion, another chat, or Flow checking and testing fixes), so for now this chat "
+                "found, another chat, or Flow checking and testing fixes), so for now this chat "
                 "only reads. Answer the user's questions about the change, its plan (%s), its record and the code: "
                 "read them before you answer, and answer plainly; the code and the findings may still change while "
                 "that work runs, so say so when your answer could change once it finishes. Do not edit any file. "
                 "When the user asks for a change, say in a line that it can be made here once that work finishes, "
-                "and what you would change." % t.p("plan.md"))
+                "and what you would change. %s" % (t.p("plan.md"), CHAT_CHANGE_LINE))
     if powers == "read":
         return ("Answer the user's questions about the plan (%s) and the code: read them before you answer, and answer "
-                "plainly. Do not edit any file, the plan included. Changing the plan is the main chat's job: when the "
-                "user asks to change it, say so in a line, and that they change it in the main chat (with Change the "
-                "plan, once the plan is approved)." % t.p("plan.md"))
-    return ("This chat may change the code on the change's branch, as the main discussion does, following the "
-            "discuss-change skill below. Record its points in the same notes file the main discussion keeps, "
-            "continuing its numbering (read it first: the main chat or another chat may have added points since). "
-            "Flow checks every edit made here with the discussion's when the user clicks Done discussing, so nothing "
-            "edited here escapes review. Do not change plan.md: changing the plan is the main chat's (Change the "
-            "plan).")
+                "plainly. Do not edit any file, the plan included. The plan changes in the chat named Plan: when the "
+                "user asks to change it, say so in a line, and that they say it in the Plan chat." % t.p("plan.md"))
+    return ("This chat may change the code on the change's branch, following the discuss-change skill below. Record "
+            "its points in the change's discussion notes file, continuing its numbering (read it first: another chat, "
+            "or Flow making fixes, may have added points since). Flow checks every edit made here with the rest when "
+            "the user clicks Done discussing, just above this chat's message box, so nothing edited here escapes "
+            "review. Do not change plan.md: once it is built, a change in what it does is recorded with Change what "
+            "it does, and Flow brings the plan in line.")
 
 
 def chat_context(t, powers, found=None):

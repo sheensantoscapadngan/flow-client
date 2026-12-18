@@ -12,9 +12,10 @@ import { passedOver, PR_NOW_LABEL, prNowLine } from '../../../shared/prnow'
 import { endOffer } from '../../../shared/done'
 import { flow, useLastKnown, usePoll, usePrRefresh } from '../api'
 import { Banner } from '../ui/feedback'
-import { Chat, sendTurn, type Pending } from '../components/Chat'
+import { Chat, sendTurn, useChatSession, type Pending } from '../components/Chat'
 import { ChatStrip, useCardChats } from '../components/CardChats'
-import { cardChatEmpty, chatSession as chatSessionOf, MAIN_CHAT } from '../../../shared/chats'
+import { cardChatEmpty, DRAFT_CHAT, DRAFT_EMPTY, DRAFT_SESSION, EARLIER_CHAT, flowRoundLine, flowsOwnTurn, personsTurn, PLAN_CHAT, type StripChat } from '../../../shared/chats'
+import { toChat } from '../../../shared/chat'
 import { Changes, Findings, hasTests, PlanPanel } from '../components/panels'
 import { PlanReviewRows } from '../components/PlanReviewRows'
 import { planReviewSection } from '../../../shared/planreview'
@@ -59,6 +60,7 @@ import { hasDetails, toPrDetails } from '../../../shared/github'
 import { ticketRef, toTicket } from '../../../shared/tickets'
 import { isGithubUrl, prRef } from '../../../shared/review'
 import { Confirm } from '../ui/confirm'
+import { Button } from '../ui/button'
 import { MoreMenu } from '../ui/menu'
 import { CardSkeleton, RepoBranch, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
@@ -176,6 +178,9 @@ const holds = (picked: string, now: string) => picked === now || picked === 'rep
 
 const sessionFor = (s: TaskStatus) => chatSession(s)
 
+/** Flow's own work on the change, read apart from the chats (design.md section 37). */
+const FLOW_LOG = 'What Flow did'
+
 let nonce = 1
 
 export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
@@ -252,11 +257,23 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // What Flow did bringing in the base branch (design.md section 36), and its Push or Undo under way.
   const [baseOpen, setBaseOpen] = useState(false)
   const [baseBusy, setBaseBusy] = useState<'push' | 'undo' | null>(null)
-  // More than one chat (design.md section 37): Main is the change's own; the others are side conversations.
-  const chats = useCardChats(name, s, toast)
-  // Something sent to the change's chat from elsewhere (Walk me through it, a step) goes to Main, so it is seen.
+  // The discussion (design.md section 37): Flow's own turns (the fixes it makes, their check) are What Flow did; on a
+  // card from before 0.4.3, the turns the person typed there, when it was the Main chat, are its Earlier discussion.
+  const discussLines = useChatSession(name, 'discuss').lines
+  const discussTurns = useMemo(() => toChat(discussLines), [discussLines])
+  const flowTurns = discussTurns.filter(flowsOwnTurn).length
+  const [flowLog, setFlowLog] = useState(false)
+  // The chats (design.md section 37): the plan's conversation is the chat Plan while the plan is open, then the
+  // person's own chats; there is no Main chat.
+  const planOpen = Boolean(s && (s.replan?.open || (s.phase ?? 'planning') === 'planning' || s.plan?.approved === false))
+  const chats = useCardChats(name, s, { kind: 'build', planning: planOpen, planned: Boolean(s?.plan?.exists), earlier: discussTurns.some(personsTurn) }, toast)
+  // Something sent to the chat from elsewhere (Walk me through it, a step, the Next panel's question) goes to the Plan
+  // chat while the plan is open, else to a new chat, so it is seen.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => void (pending && chats.pick(MAIN_CHAT)), [pending])
+  useEffect(() => void (pending && chats.pick(planOpen ? PLAN_CHAT : DRAFT_CHAT)), [pending])
+  // The plan reopened to change it: the Plan chat, where it changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => void (s?.replan?.open && chats.pick(PLAN_CHAT)), [Boolean(s?.replan?.open)])
 
   useEffect(() => {
     // The tab the card opened on counts as picked in the phase it opened in.
@@ -371,6 +388,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const answer = (id: string, a: string) => {
     const q = s.plan?.open_decisions?.find((d) => d.id === id)
     pick('conversation')
+    chats.pick(PLAN_CHAT)
     void sendTurn(name, 'plan', `${id}: ${a}${q ? ` (for “${q.question}”)` : ''}`)
   }
 
@@ -399,8 +417,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     if (!record) return
     const scenarios = scenariosFor(record, b)
     if (!scenarios.length) {
+      // Asked in a new chat, sent at once: it is the person's click, so it is their conversation, not Flow's.
       pick('conversation')
-      void sendTurn(name, 'discuss', `Nothing proves this yet: "${b.statement}". Add a test scenario that shows it, then test it.`)
+      setPending({ message: `Nothing proves this yet: "${b.statement}". Add a test scenario that shows it, then test it.`, nonce: nonce++, send: true })
       return
     }
     // The spinner goes on this row alone: the others its tests prove say quietly that the run rechecks them.
@@ -519,9 +538,17 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // Flow too old for it would record a plain decision and make nothing: there, only planning it again is offered.
   const changeable = !ended && canChangeWhatItDoes(s)
   const changing = changeable && engine.has('changeWhatItDoes')
-  const openChange = (text = '') => (pick('conversation'), setChangeWhat({ text }))
+  // On Decisions it opens at the tab's foot, where its button is; anywhere else over the box of a chat that can take it.
+  const openChange = (text = '') => {
+    if (tab !== 'decisions') {
+      pick('conversation')
+      if (chats.entry?.readOnly) chats.pick(chats.open[0]?.id ?? DRAFT_CHAT)
+    }
+    setChangeWhat({ text })
+  }
   const replanFromScratch = () => {
     pick('conversation')
+    chats.pick(PLAN_CHAT)
     void reopenPlan(name).then((e) => (e && toast(e), refresh()))
   }
   const onAct = (a: NextAct) => {
@@ -559,6 +586,62 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     goToNextUnread(name, first.tab)
   }
   const onNote = (n: NextNote) => (n.act ? onAct(n.act) : n.focus ? (openView(viewOf(n.tab), n.focus), cursorTo(n.focus)) : n.tab && pick(n.tab))
+  // How Flow's latest round of its own went, a quiet line in the Next panel that opens What Flow did.
+  const roundLine = ended ? null : flowRoundLine(discussTurns)
+
+  // Change what it does (design.md section 25), open over a chat's box or at the Decisions tab's foot.
+  const changeBox = changeWhat && changing ? (
+    <ChangeWhatItDoes task={name} s={s} initial={changeWhat.text} onClose={() => setChangeWhat(null)}
+      done={changeWhat.done ?? null} onRecorded={(c) => void afterChange(c)} onNewCard={newCard}
+      onHere={() => {
+        setChangeWhat((w) => (w?.done ? { ...w, done: { ...w.done, fix: 'pending' } } : w))
+        void run('change-here', () => flow().action(name, 'change-here'))
+      }} />
+  ) : null
+  // Over every chat's box (design.md section 37): what the chat proposed (a decision, a note for the pull request, a
+  // change in what it does), Change what it does, and its tools (Done discussing on a chat that may edit).
+  const above = (session: string, edits?: boolean | null) => (
+    <>
+      {session !== DRAFT_SESSION && (
+        <RecordDecision task={name} session={session} onRecorded={refresh} className="mb-2"
+          chatProposal={(p, done) => <ChatProposalCard task={name} session={session} p={p} done={done} onChanged={refresh} base={baseName(base)}
+            built={isBuilt(s) && engine.has('changeWhatItDoes')} onChangeRecorded={(c) => void afterChange(c)} />} />
+      )}
+      {changeBox}
+      <ChatTools task={name} s={s} session={session} edits={edits} onChanged={refresh} onChangeWhat={changeWhat || !changing ? null : () => openChange()} />
+    </>
+  )
+  const finishedLine = ended ? 'This change is finished.' : undefined
+  // The Chat tab (design.md section 37): the chat picked in the row over it. No Main chat: the Plan chat while the plan
+  // is open (then to read), the person's own chats, an old card's Earlier discussion to read, and with none open the
+  // box alone, where sending starts a chat. An engine without chats has the plan's conversation, then the discussion.
+  const cardChat = () => {
+    const e: StripChat | null = chats.supported ? chats.entry : { id: sess, title: '', session: sess, own: false, running: false, readOnly: false }
+    if (!e)
+      return (
+        <Chat key="draft" task={name} session={DRAFT_SESSION} pending={pending} bare closed={finishedLine} links={refs} onLink={chatLink}
+          onSend={(text, files) => void chats.start(text, files)} aboveComposer={ended ? null : above(DRAFT_SESSION)} empty={DRAFT_EMPTY} autoFocus />
+      )
+    if (e.id === EARLIER_CHAT)
+      return (
+        <Chat key="earlier" task={name} session="discuss" bare only={personsTurn} links={refs} onLink={chatLink}
+          closed="What you said in this change’s chat before it had chats of its own, kept to read. Start a new chat to carry on." />
+      )
+    if (e.session === 'plan')
+      return (
+        <Chat key="plan" task={name} session="plan" pending={planOpen ? pending : null} bare links={refs} onLink={chatLink}
+          closed={finishedLine ?? (e.readOnly ? 'The plan is approved, so this chat is closed. To change what it does, use Change what it does in any chat.' : undefined)}
+          marks={{ approved: Boolean(s.plan?.approved) && !s.replan?.open, approvedAt: timeOf(s.stages?.find((x) => x.name === 'approve')?.finished),
+            replanOpen: Boolean(s.replan?.open), replanAt: timeOf(s.replan?.at) }}
+          aboveComposer={<>{above('plan')}<ReplanStarts s={s} onPick={(message) => setPending({ message, nonce: nonce++, send: false })} /></>}
+          placeholder={replanning ? REPLAN_PLACEHOLDER : undefined}
+          empty={s.replan?.open ? 'Say what to change in the plan.' : 'Ask about the change, or say how you want it built.'} />
+      )
+    return (
+      <Chat key={e.id} task={name} session={e.session} pending={chats.supported ? null : pending} bare closed={finishedLine} links={refs} onLink={chatLink}
+        aboveComposer={above(e.session, e.edits)} empty={cardChatEmpty('build', planOpen)} autoFocus={chats.supported} />
+    )
+  }
 
   return (
     <BrowserSplit layout={pane.layout} ratio={pane.ratio} onLayout={pane.set}
@@ -586,6 +669,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           // line saying what isn't done.
           ...(prNow && !ended ? [{ label: PR_NOW_LABEL, hint: prNow, onSelect: () => act('pr-now'), testid: 'menu-pr-now' }] : []),
           ...(ended ? [] : [{ label: 'View changes', onSelect: () => setChanges(true), testid: 'view-changes' }]),
+          // Flow's own work on the change, apart from the chats (design.md section 37).
+          ...(flowTurns > 0 ? [{ label: FLOW_LOG, onSelect: () => setFlowLog(true), testid: 'menu-flow-log' }] : []),
           // The PR as GitHub has it, which Flow wrote from the card (there is no Pull request tab, 2026-12-18).
           ...(prToRead ? [{ label: multi ? 'Read the PR descriptions' : 'Read the PR description', onSelect: () => setReadPr(true), testid: 'read-pr' }] : []),
           ...(markDone.item ? [markDone.item] : []),
@@ -647,6 +732,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         <FixHost kind="build">
         <NextPanel view={shown} onAct={onAct} onNote={onNote} disabled={stale || acting || chatting} compact={chat}
           busy={starting} start={start} onRetryStart={retryStart} onDismissStart={dismissStart}
+          flowLine={roundLine ? { text: roundLine, onOpen: () => setFlowLog(true) } : null}
           fix={next.fix ? <FixWithFlowButton task={name} fix={next.fix} says={next.says} onTryAgain={onAct} disabled={stale || acting} /> : null}
           extra={failed && details ? <FailedReviews task={name} reviews={failed} /> : signingIn && next.state === 'stopped' ? (
             // Signed in: the step that was refused runs again by itself.
@@ -671,64 +757,15 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       {chat && <ChatStrip chats={chats} ended={ended} />}
       </div>
 
-      {chat && chats.current !== MAIN_CHAT && (
-        // A side conversation: its own session, the same box and proposals; the plan and Done discussing stay Main's.
-        <Chat
-          key={chats.current}
-          task={name}
-          session={chatSessionOf(chats.current)}
-          bare
-          closed={ended ? 'This change is finished.' : undefined}
-          links={refs}
-          onLink={chatLink}
-          aboveComposer={<RecordDecision task={name} session={chatSessionOf(chats.current)} onRecorded={refresh} className="mb-2" />}
-          empty={cardChatEmpty('build', s.phase === 'planning' || Boolean(s.replan?.open))}
-          autoFocus
-        />
-      )}
-      {chat && chats.current === MAIN_CHAT && (
-        <Chat
-          key={sess}
-          task={name}
-          session={sess}
-          pending={pending}
-          bare
-          closed={s.phase === 'finished' ? 'This change is finished.' : undefined}
-          links={refs}
-          onLink={chatLink}
-          // The plan's conversation and the discussion as one, with where the plan was approved and reopened.
-          alongside={{ session: sess === 'plan' ? 'discuss' : 'plan', marks: {
-            approved: Boolean(s.plan?.approved) && !s.replan?.open,
-            approvedAt: timeOf(s.stages?.find((x) => x.name === 'approve')?.finished),
-            replanOpen: Boolean(s.replan?.open), replanAt: timeOf(s.replan?.at) } }}
-          aboveComposer={
-            <>
-              <RecordDecision task={name} session={sess} onRecorded={refresh} className="mb-2"
-                chatProposal={(p, done) => <ChatProposalCard task={name} p={p} done={done} onChanged={refresh} base={baseName(base)}
-                  built={isBuilt(s) && engine.has('changeWhatItDoes')} onChangeRecorded={(c) => void afterChange(c)} />} />
-              {/* Change what it does, once it is built (design.md section 25): over the box, until closed. */}
-              {changeWhat && changing && (
-                <ChangeWhatItDoes task={name} s={s} initial={changeWhat.text} onClose={() => setChangeWhat(null)}
-                  done={changeWhat.done ?? null} onRecorded={(c) => void afterChange(c)} onNewCard={newCard}
-                  onHere={() => {
-                    setChangeWhat((w) => (w?.done ? { ...w, done: { ...w.done, fix: 'pending' } } : w))
-                    void run('change-here', () => flow().action(name, 'change-here'))
-                  }} />
-              )}
-              <ChatTools task={name} s={s} session={sess} onChanged={refresh} onChangeWhat={changeWhat || !changing ? null : () => openChange()} />
-              <ReplanStarts s={s} onPick={(message) => setPending({ message, nonce: nonce++, send: false })} />
-            </>
-          }
-          placeholder={replanning ? REPLAN_PLACEHOLDER : undefined}
-          empty={s.replan?.open ? 'Say what to change in the plan.' : 'Ask about the change, or say how you want it built.'}
-        />
-      )}
+      {chat && cardChat()}
       {/* ⌘K's Change the plan from any tab: the chat is where the plan changes. */}
       {!chat && !ended && canChangePlan(s) && (
         <button type="button" hidden data-palette="Change the plan" onClick={() => (pick('conversation'), void reopenPlan(name).then(refresh))} />
       )}
-      {/* ⌘K's Change what it does from any tab, once it is built: the chat is where it is said. */}
-      {!chat && changing && <button type="button" hidden data-palette={CHANGE_LABEL} onClick={() => openChange()} />}
+      {/* ⌘K's Change what it does from every tab, the Chat's included, once it is built. */}
+      {changing && <button type="button" hidden data-palette={CHANGE_LABEL} onClick={() => openChange()} />}
+      {/* ⌘K's What Flow did, once Flow has done anything of its own here (the Next panel's line and ⋯ open it too). */}
+      {flowTurns > 0 && <button type="button" hidden data-palette={FLOW_LOG} onClick={() => setFlowLog(true)} />}
       {/* ⌘K's Open the PR now from any tab, the chat's included, while it is offered. */}
       {prNow && !ended && <button type="button" hidden data-palette={PR_NOW_LABEL} onClick={() => act('pr-now')} />}
       {!chat && (
@@ -775,7 +812,20 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
               // only when the notice above offers no way to make them, so it shows once (shared/deciding.ts).
               onFixNow={!(s.running ?? []).length && !s.findings?.fixes_due && fixNowOnList(ended ? null : next)
                 ? () => void fix(null) : undefined} /></RunGate> : undefined}
-          footer={<RecordDecision task={name} session={sess} onRecorded={refresh} />}
+          // Change what it does and Record a decision, visible at the tab's foot (design.md section 25); Change what it
+          // does opens here, over them.
+          footer={
+            <div className="flex flex-col gap-2" data-testid="decisions-foot">
+              {changeWhat && changing && changeBox}
+              <div className="flex flex-wrap items-start gap-1">
+                {changing && !changeWhat && (
+                  <Button variant="ghost" size="sm" className="text-muted" onClick={() => openChange()} data-testid="decisions-change-what"
+                    title="Say what it should do differently: Flow makes the code do it and brings the plan in line">{CHANGE_LABEL}</Button>
+                )}
+                <RecordDecision task={name} session={sess} onRecorded={refresh} visible />
+              </div>
+            </div>
+          }
           session={sess} onRecorded={refresh} />
       )}
       {/* Earlier thinking where new thinking happens: what earlier changes decided about this, while it plans. Below
@@ -804,6 +854,17 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     )}
     {readPr && <PrSheet d={pr} repos={repos} multi={multi} sub={title} onClose={() => setReadPr(false)} />}
     {changes && <Changes task={name} own={repos.find((r) => r.primary)?.name} onClose={() => setChanges(false)} round={reviewerSince(pr?.reviews ?? [], s.pr?.head_sha)} />}
+    {flowLog && (
+      // What Flow did (design.md section 37): Flow's own turns in the discussion, the fixes it made and their check, to
+      // read. Not a chat: no box.
+      <Sheet title={FLOW_LOG} sub={title} onClose={() => setFlowLog(false)} testid="flow-log" wide>
+        <div className="flex min-h-0 flex-1 flex-col">
+          <Chat task={name} session="discuss" bare only={flowsOwnTurn} links={refs} onLink={chatLink}
+            closed="Flow’s own work on this change: the fixes it made and how their check went. To talk about them, use a chat."
+            empty="Flow hasn’t made any changes of its own here yet." />
+        </div>
+      </Sheet>
+    )}
     {readPlan && (
       <Sheet title="The plan" sub={title} onClose={() => setReadPlan(false)} testid="plan-sheet" wide>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere]">

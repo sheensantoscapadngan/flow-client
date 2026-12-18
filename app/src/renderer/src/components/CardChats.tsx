@@ -1,18 +1,22 @@
-// More than one chat on a card (design.md section 37). The Chat tab keeps its main chat (the plan's conversation,
-// then the discussion, exactly as before) and a quiet row over it: Main, each open extra chat by its title, and
-// + New chat. An extra chat is its own session `chat:<id>`, with the same box, attachments, streaming and proposals
-// as Main; only Main changes the plan or ends the discussion. A chat can be renamed in place (double-click, or ⋯)
-// and closed (×); closed ones wait under "Closed (n)" and can be reopened. The chat you were on is remembered per
-// card. An engine without chats gives the status no `chats`, and the row is not shown.
+// A card's chats (design.md section 37). There is no Main chat (0.4.3): the Chat tab's quiet row lists the chats, each
+// by its title, and + New chat. While the plan is open its conversation is the chat named Plan; once approved, Plan waits
+// under "Closed (n)" to read, beside an old card's "Earlier discussion" (what the person typed in its Main chat). A
+// review's own chat is its first chat, titled by its first message. A chat of the card's own is its session
+// `chat:<id>`, with the box, attachments, streaming and proposals; it can be renamed in place (double-click, or ⋯) and
+// closed (×); closed ones wait under Closed and can be reopened. With no chat open, the tab is the box alone, and
+// sending starts a chat. The chat you were on is remembered per card. An engine without chats gives the status no
+// `chats`, and the row is not shown.
 import { ChevronDown, MessageSquarePlus, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { chatStrip, currentChat, MAIN_CHAT, pickedKey, stillPending, toCardChats, type CardChat } from '../../../shared/chats'
+import { cardStrip, chatSession, chatStrip, currentChat, DRAFT_CHAT, pickedKey, stillPending, toCardChats, type CardChat, type StripChat, type StripPlace } from '../../../shared/chats'
 import { couldnt } from '../../../shared/errors'
 import type { TaskStatus } from '../../../shared/types'
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { MoreMenu, useMenu } from '../ui/menu'
+import { sendFromDraft } from './Chat'
+import type { Attachment } from '../../../shared/chat'
 
 function readPicked(task: string): string | null {
   try {
@@ -24,29 +28,32 @@ function readPicked(task: string): string | null {
 
 function writePicked(task: string, id: string) {
   try {
-    if (id === MAIN_CHAT) localStorage.removeItem(pickedKey(task))
-    else localStorage.setItem(pickedKey(task), id)
+    localStorage.setItem(pickedKey(task), id)
   } catch {
-    // Not kept: the card opens on Main next time.
+    // Not kept: the card opens on its first chat next time.
   }
 }
 
 export interface CardChats {
-  /** The engine keeps chats on a card; without it there is only Main and no row. */
+  /** The engine keeps chats on a card; without it there is no row, and the card's own conversation is the chat. */
   supported: boolean
-  open: CardChat[]
-  closed: CardChat[]
-  /** Main, or an open chat's id. */
+  open: StripChat[]
+  closed: StripChat[]
+  /** An entry's id (a chat's, Plan, Earlier discussion, a review's own chat), or DRAFT_CHAT: the box with no chat. */
   current: string
+  /** The entry shown; null for the box with no chat. */
+  entry: StripChat | null
   pick: (id: string) => void
   create: () => Promise<void>
+  /** Sends from the box with no chat: a chat is made with this as its first message, and shown. */
+  start: (text: string, files: Attachment[]) => Promise<void>
   close: (id: string) => Promise<void>
   reopen: (id: string) => Promise<void>
   rename: (id: string, title: string) => Promise<boolean>
 }
 
 /** A card's chats from its status, with what was just done here standing in until the status agrees. */
-export function useCardChats(task: string, s: TaskStatus | undefined, toast: (t: string) => void): CardChats {
+export function useCardChats(task: string, s: TaskStatus | undefined, place: StripPlace, toast: (t: string) => void): CardChats {
   const raw = JSON.stringify(s?.chats ?? null)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const known = useMemo(() => toCardChats(s?.chats), [raw])
@@ -54,31 +61,53 @@ export function useCardChats(task: string, s: TaskStatus | undefined, toast: (t:
   useEffect(() => {
     if (known) setPending((p) => (p.length ? stillPending(known, p) : p))
   }, [known])
-  const strip = useMemo(() => (known ? chatStrip(known, pending) : { open: [], closed: [] }), [known, pending])
+  const placeKey = JSON.stringify(place)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const strip = useMemo(() => (known ? cardStrip(place, chatStrip(known, pending)) : { open: [], closed: [] }), [known, pending, placeKey])
   const [picked, setPicked] = useState<string | null>(() => readPicked(task))
-  const current = currentChat(picked, strip.open)
-  const pick = (id: string) => {
+  // Something opened from Closed to read (Plan, Earlier discussion, a finished card's closed chat): shown until
+  // something else is picked, never remembered.
+  const [reading, setReading] = useState<string | null>(null)
+  const current = currentChat(picked, strip, reading)
+  const entry = [...strip.open, ...strip.closed].find((c) => c.id === current) ?? null
+  // `choose` keeps a chat (or the box) as the one to show; `pick`, the row's and the card's, reads what is closed.
+  const choose = (id: string) => {
+    setReading(null)
     setPicked(id)
     writePicked(task, id)
   }
+  const pick = (id: string) => (strip.closed.some((c) => c.id === id) ? setReading(id) : choose(id))
   const land = (c: CardChat) => setPending((p) => [...p.filter((x) => x.id !== c.id), c])
-  const create = async () => {
+  const made = async (): Promise<CardChat | null> => {
     const r = await flow().chats.create(task)
-    if (!r.ok || !r.value) return toast(couldnt('start a new chat', r.error))
+    if (!r.ok || !r.value) return (toast(couldnt('start a new chat', r.error)), null)
     land(r.value)
-    pick(r.value.id)
+    return r.value
+  }
+  const create = async () => {
+    const c = await made()
+    if (c) choose(c.id)
+  }
+  const start = async (text: string, files: Attachment[]) => {
+    let id: string | null = null
+    await sendFromDraft(task, text, files, async () => {
+      const c = await made()
+      id = c?.id ?? null
+      return c ? chatSession(c.id) : null
+    })
+    if (id) choose(id)
   }
   const close = async (id: string) => {
     const r = await flow().chats.close(task, id)
     if (!r.ok || !r.value) return toast(couldnt('close the chat', r.error))
     land(r.value)
-    if (current === id) pick(MAIN_CHAT)
+    if (current === id) choose(strip.open.find((c) => c.id !== id)?.id ?? DRAFT_CHAT)
   }
   const reopen = async (id: string) => {
     const r = await flow().chats.reopen(task, id)
     if (!r.ok || !r.value) return toast(couldnt('reopen the chat', r.error))
     land(r.value)
-    pick(id)
+    choose(id)
   }
   const rename = async (id: string, title: string) => {
     const r = await flow().chats.rename(task, id, title)
@@ -86,25 +115,26 @@ export function useCardChats(task: string, s: TaskStatus | undefined, toast: (t:
     land(r.value)
     return true
   }
-  return { supported: Boolean(known), ...strip, current, pick, create, close, reopen, rename }
+  return { supported: Boolean(known), ...strip, current, entry, pick, create, start, close, reopen, rename }
 }
 
-/** The row over the card's chat. `ended`: a finished card's open chats can be read, not added to or closed. */
+/** The row over the card's chat. `ended`: a finished card's chats can be read, not added to or closed. */
 export function ChatStrip({ chats, ended, className }: { chats: CardChats; ended?: boolean; className?: string }) {
   const [renaming, setRenaming] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   if (!chats.supported) return null
-  // Nothing more than Main on a finished card: no row at all.
-  if (ended && !chats.open.length) return null
-  const extra = chats.open.find((c) => c.id === chats.current)
+  // Nothing to pick between on a finished card: no row at all.
+  if (ended && !chats.open.length && !chats.closed.length) return null
+  // A conversation read from Closed (Plan, Earlier discussion) shows as a chip while it is the one shown.
+  const reading = chats.entry && !chats.open.includes(chats.entry) ? chats.entry : null
+  const mine = chats.entry?.own && !ended ? chats.entry : null
   return (
     <div className={cn('flex min-w-0 flex-wrap items-center gap-1 py-2', className)} role="tablist" aria-label="Chats" data-testid="chat-strip">
-      <Chip label="Main" active={chats.current === MAIN_CHAT} onPick={() => chats.pick(MAIN_CHAT)} testid="chat-chip-main"
-        title="The change’s own chat: its plan, then the discussion" />
-      {chats.open.map((c) => (
+      {[...chats.open, ...(reading ? [reading] : [])].map((c) => (
         <Chip key={c.id} id={c.id} label={c.title} active={chats.current === c.id} running={c.running} onPick={() => chats.pick(c.id)}
-          renaming={renaming === c.id} onRenaming={(on) => setRenaming(on ? c.id : null)} onRename={ended ? undefined : (t) => chats.rename(c.id, t)}
-          onClose={ended ? undefined : () => void chats.close(c.id)} testid="chat-chip" />
+          title={c.readOnly ? `${c.title} · to read` : undefined}
+          renaming={renaming === c.id} onRenaming={(on) => setRenaming(on ? c.id : null)} onRename={c.own && !ended ? (t) => chats.rename(c.id, t) : undefined}
+          onClose={c.own && !ended && !c.readOnly ? () => void chats.close(c.id) : undefined} testid="chat-chip" />
       ))}
       {!ended && (
         <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-[12px] font-normal" loading={creating} data-testid="chat-new"
@@ -116,11 +146,11 @@ export function ChatStrip({ chats, ended, className }: { chats: CardChats; ended
         </Button>
       )}
       <span className="flex-1" />
-      {chats.closed.length > 0 && !ended && <ClosedMenu closed={chats.closed} onOpen={(id) => void chats.reopen(id)} />}
-      {extra && !ended && (
-        <MoreMenu label="This chat" items={[
-          { label: 'Rename', onSelect: () => setRenaming(extra.id), testid: 'chat-rename' },
-          { label: 'Close', onSelect: () => void chats.close(extra.id), testid: 'chat-close-menu' }
+      {chats.closed.length > 0 && <ClosedMenu closed={chats.closed} ended={ended} onOpen={(c) => (c.own && !ended ? void chats.reopen(c.id) : chats.pick(c.id))} />}
+      {mine && (
+        <MoreMenu label="This chat" testid="chat-more" items={[
+          { label: 'Rename', onSelect: () => setRenaming(mine.id), testid: 'chat-rename' },
+          { label: 'Close', onSelect: () => void chats.close(mine.id), testid: 'chat-close-menu' }
         ]} />
       )}
     </div>
@@ -173,7 +203,7 @@ function Chip({ id, label, active, running, onPick, onClose, onRename, renaming,
     )
   }
   return (
-    <div role="tab" aria-selected={active} data-testid={testid} data-id={id ?? MAIN_CHAT} data-active={active}
+    <div role="tab" aria-selected={active} data-testid={testid} data-id={id} data-active={active}
       className={cn('group/chip flex h-7 max-w-[220px] min-w-0 items-center rounded-md transition-colors duration-150',
         active ? 'bg-hover text-text' : 'text-muted hover:bg-hover hover:text-text')}>
       <button type="button" onClick={onPick} onDoubleClick={onRename ? () => onRenaming?.(true) : undefined} title={title ?? (onRename ? `${label} · double-click to rename` : label)}
@@ -192,21 +222,22 @@ function Chip({ id, label, active, running, onPick, onClose, onRename, renaming,
   )
 }
 
-/** "Closed (n)": the chats set aside, each opened again with a click. */
-function ClosedMenu({ closed, onOpen }: { closed: CardChat[]; onOpen: (id: string) => void }) {
+/** "Closed (n)": the chats set aside, each opened again with a click, and the conversations kept to read (Plan once
+ * approved, an old card's Earlier discussion). */
+function ClosedMenu({ closed, ended, onOpen }: { closed: StripChat[]; ended?: boolean; onOpen: (c: StripChat) => void }) {
   const { open, setOpen, toggle, menu } = useMenu()
   return (
     <div {...menu} className="relative">
-      <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-[12px] font-normal" aria-haspopup="menu" aria-expanded={open} onClick={toggle} data-testid="chat-closed">
+      <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-[12px] font-normal" aria-haspopup="menu" aria-expanded={open} onClick={toggle} data-testid="chat-closed-menu">
         Closed ({closed.length})<ChevronDown aria-hidden />
       </Button>
       {open && (
         <div role="menu" className="absolute top-[calc(100%+4px)] right-0 z-30 w-64 max-w-[calc(100vw-32px)] rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]">
           {closed.map((c) => (
-            <button key={c.id} role="menuitem" type="button" data-testid="chat-closed-item" onClick={() => (setOpen(false), onOpen(c.id))}
+            <button key={c.id} role="menuitem" type="button" data-testid="chat-closed-item" data-id={c.id} onClick={() => (setOpen(false), onOpen(c))}
               className="flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] text-text outline-none hover:bg-hover focus-visible:bg-hover">
               <span className="min-w-0 flex-1 truncate">{c.title}</span>
-              <span className="flex-none text-[11px] text-muted">Reopen</span>
+              <span className="flex-none text-[11px] text-muted">{c.own && !ended ? 'Reopen' : 'Read'}</span>
             </button>
           ))}
         </div>

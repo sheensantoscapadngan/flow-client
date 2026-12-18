@@ -1,6 +1,6 @@
 // The PR and the ticket everywhere (design.md section 15), on demo data: the tile's compact PR status, the card
-// header's line (reviewers, labels, a size that opens View changes), the PR's description in ⋯, its checks on
-// Behaviour and others' comments on Decisions (there is no Pull request tab, 2026-12-18), a review card opening on
+// header's line (reviewers, labels, a size that opens View changes), the PR's description and checks in ⋯ (never on
+// Behaviour, 0.4.3) and others' comments on Decisions (there is no Pull request tab, 2026-12-18), a review card opening on
 // Behaviour with the author's words above Flow's wait, and the ticket on a card. Nothing opens for real: shell.openExternal is replaced.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -69,7 +69,7 @@ test('a tile shows the PR compactly: state, CI and the review decision, in words
   await shot('1-board')
 })
 
-test('a build card with a PR: the head row, the description in ⋯, the checks on Behaviour, the comments on Decisions', async () => {
+test('a build card with a PR: the head row, the description and checks in ⋯, none on Behaviour, the comments on Decisions', async () => {
   await page.getByText('Show reports in the viewer’s timezone').click()
   // The chip carries state and CI; the line after it the reviewers, with the decision in their tooltip and in the
   // strip's words, the labels, and the size.
@@ -112,17 +112,20 @@ test('a build card with a PR: the head row, the description in ⋯, the checks o
   const sheet = page.getByTestId('pr-sheet')
   await expect(sheet.getByTestId('pr-description')).toContainText('Lets people archive projects')
   await expect(sheet.getByTestId('pr-label')).toHaveText(['feature', 'web'])
-  await shot('2-build-card-pr-description')
-  await docShot('build-description')
-  await page.keyboard.press('Escape')
-  await expect(sheet).toHaveCount(0)
-  // The checks, beside the project's own on Behaviour: all passing, one line, the checks behind a click.
-  await page.getByTestId('tab-behaviour').click()
-  const ci = page.getByTestId('ci-checks')
+  // GitHub's checks are here, and only here (0.4.3): all passing, one line, the checks behind a click.
+  const ci = sheet.getByTestId('ci-checks')
   await expect(ci.getByTestId('ci-checks-line')).toHaveText(' · 3 checks passed')
   await expect(ci.getByTestId('pr-check')).toHaveCount(0)
   await ci.getByTestId('ci-checks-toggle').click()
   await expect(ci.getByTestId('pr-check')).toHaveCount(3)
+  await shot('2-build-card-pr-description')
+  await docShot('build-description')
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  // Behaviour shows behaviours only: no checks there.
+  await page.getByTestId('tab-behaviour').click()
+  await expect(page.getByTestId('behaviour')).toBeVisible()
+  await expect(page.getByTestId('ci-checks')).toHaveCount(0)
   // What others said on the PR, on Decisions beside Reviewers said.
   await page.getByTestId('tab-decisions').click()
   await expect(page.getByTestId('pr-comments').getByTestId('pr-comment')).toContainText('Can archived projects be restored from search?')
@@ -130,7 +133,7 @@ test('a build card with a PR: the head row, the description in ⋯, the checks o
   await page.getByTestId('back').click()
 })
 
-test('a review card: Behaviour first, the author\'s words above Flow\'s wait, failing checks listed', async () => {
+test('a review card: Behaviour first, the author\'s words above Flow\'s wait, no checks list', async () => {
   await page.getByTestId('nav-review').click()
   await page.getByText('Add filters to search').click()
   // Behaviour first (design.md section 32, 2026-12-18): the author's words, the size and View changes above the wait
@@ -148,15 +151,8 @@ test('a review card: Behaviour first, the author\'s words above Flow\'s wait, fa
   // The PR chip opens the PR on GitHub.
   await page.getByTestId('head-row').getByTestId('pr-chip').click()
   await expect.poll(opened).toHaveLength(1)
-  // A failing check lists the checks, failing and running first, each with its log; the passing ones behind a click.
-  const ci = page.getByTestId('ci-checks')
-  await expect(ci).toHaveAttribute('data-state', 'failing')
-  const checks = ci.getByTestId('pr-check')
-  await expect(checks).toHaveCount(2)
-  await expect(checks.first()).toHaveAttribute('data-state', 'failing')
-  await expect(checks.first()).toContainText('Log')
-  await ci.getByTestId('pr-checks-more').click()
-  await expect(checks).toHaveCount(4)
+  // GitHub's checks are not listed on Behaviour (0.4.3): the PR chip's mark says they fail, and the PR has them.
+  await expect(page.getByTestId('ci-checks')).toHaveCount(0)
   await shot('3-review-card-behaviour-top')
   await docShot('review-behaviour-top')
   await page.getByTestId('back').click()

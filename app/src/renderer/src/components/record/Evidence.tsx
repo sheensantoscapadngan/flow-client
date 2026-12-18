@@ -7,8 +7,8 @@
 // states and waits, and Your step for a test of it Flow couldn't finish, opened. A failing test says, in plain words,
 // what should have happened, what did and why, with the finding that covers it; the raw lines are under Details.
 // The tab's header line (ProofHeader) holds Test everything again, Add what you saw (your own observation, with a
-// screenshot from the browser pane), what is out of date, the project's own checks (read on their own), the test run
-// going on and Gather evidence; its closing folds are "All N tests Flow ran" (Tests.tsx, the By test view that was),
+// screenshot from the browser pane), what is out of date, the test run going on and Gather evidence (never the
+// project's own checks or GitHub's: Behaviour shows behaviours only, 0.4.3); its closing folds are "All N tests Flow ran" (Tests.tsx, the By test view that was),
 // "Not tied to a behaviour" (each item read on its own) and "Everything the tests captured" (behaviour/Captured.tsx),
 // then "+ a behaviour to check".
 import { Camera, Check, ChevronRight, CircleDashed, CircleX, Clock, ExternalLink, Eye, FileCheck, FlaskConical, Hand, ImagePlus, Loader2, Plus, ShieldCheck, UserRound, Workflow, X } from 'lucide-react'
@@ -35,7 +35,7 @@ import {
   type RecBehaviour,
   type RecEvidence
 } from '../../../../shared/record'
-import { changedLine, checksChanged, checksLine, checksReadItem, looseProof, partWords, screenParts } from '../../../../shared/evidence'
+import { isCheckRow, isCodeCheck, looseProof, partWords, screenParts } from '../../../../shared/evidence'
 import { readState, type ReadItem } from '../../../../shared/readmarks'
 import { couldnt } from '../../../../shared/errors'
 import { plainText } from '../../../../shared/display'
@@ -46,8 +46,6 @@ import { RowText } from '../../ui/row-text'
 import { Shot } from '../../ui/shot'
 import { sendTurn } from '../Chat'
 import { RanAgainst } from '../RepoChips'
-import { CiChecks } from '../PrDetails'
-import { toPrDetails } from '../../../../shared/github'
 import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
 import { useInlineAsk } from '../InlineAsk'
 import { peekFocus, takeFocus, usePublished, useWaitingForShot, waitForShot, watchFocus } from './store'
@@ -70,7 +68,7 @@ import type { YourStep } from '../../../../shared/step'
 import { GatherLine, ScenariosCtx, Seen, ShowItSlot, useScenarioChecks, useShowIt, WhyLine, type ShowIt } from './ShowIt'
 import { CodeProof } from './CodeProof'
 import { CodeSheet } from '../behaviour/Side'
-import { hasWalkthrough, type CodeRef } from '../../../../shared/behaviour'
+import type { CodeRef } from '../../../../shared/behaviour'
 import { FullRetest, Queued, RetestLink, type Retest } from './Retest'
 import { YourStepPanel } from '../YourStep'
 import type { EvidenceProposal } from '../../../../shared/draft'
@@ -190,8 +188,6 @@ export interface ProofModel {
   /** Where each piece of proof shows in full: under the first behaviour it proves, then under a screen's part. */
   home: Map<string, string>
   facetProof: ReturnType<typeof facetEvidence>
-  /** The project's own checks (the header's line), and the rest of the proof no behaviour claims. */
-  checks: RecEvidence[]
   /** A test of the change that fits no behaviour, failures first; then the rest tied to no behaviour. */
   alsoTested: RecEvidence[]
   untied: RecEvidence[]
@@ -256,10 +252,11 @@ export function ProofProvider({ task, setup, children }: { task: string; setup: 
     return h
   }, [all])
   const scenarios = change.s.test?.scenarios ?? tests?.test?.scenarios
-  const { checks, other: loose } = useMemo(() => looseProof(record, scenarios), [record, scenarios])
+  const loose = useMemo(() => looseProof(record, scenarios), [record, scenarios])
   const saidChanged = Boolean(retest?.line)
-  const staleProof = useMemo(() => staleLine(record.evidence.filter((e) => e.kind !== 'codex' && e.kind !== 'contract')
-    .map((e) => ({ fresh: e.fresh, older: e.older, title: e.title })), 'result', saidChanged) || null, [record, saidChanged])
+  // The project's own checks are not behaviour: they are not counted as out of date either.
+  const staleProof = useMemo(() => staleLine(record.evidence.filter((e) => e.kind !== 'codex' && e.kind !== 'contract' && !isCodeCheck(e, scenarios))
+    .map((e) => ({ fresh: e.fresh, older: e.older, title: e.title })), 'result', saidChanged) || null, [record, scenarios, saidChanged])
   const facetProof = useMemo(() => facetEvidence(record), [record])
   const asking = useAskThread(task, session === 'plan' ? 'plan' : 'discuss', record)
   const inline = useInlineAsk()
@@ -277,7 +274,7 @@ export function ProofProvider({ task, setup, children }: { task: string; setup: 
   const [code, setCode] = useState<CodeRef | null>(null)
   const auto = autoProveOf(change.s)
   const testView = tests?.test ?? change.s.test
-  const rowsByTest = useMemo(() => testRows(testView), [testView])
+  const rowsByTest = useMemo(() => testRows(testView).filter((r) => !isCheckRow(r)), [testView])
   const scenariosOf = useMemo(() => new Map(every.map((x) => [x.b.id, scenariosFor(record, x.b)])), [every, record])
   const kind = change.kind
   const kept = testView?.added?.scenarios ?? []
@@ -344,7 +341,7 @@ export function ProofProvider({ task, setup, children }: { task: string; setup: 
   const groups = useMemo(() => new Map(all.map((g) => [g.b.id, g])), [all])
   const runRows = useMemo(() => new Map(rowsByTest.map((r) => [r.id, r])), [rowsByTest])
   const model: ProofModel = {
-    task, setup, record, kind, groups, home, facetProof, checks, alsoTested, untied, orphans, scenariosOf, rowsByTest, auto, run, line, show,
+    task, setup, record, kind, groups, home, facetProof, alsoTested, untied, orphans, scenariosOf, rowsByTest, auto, run, line, show,
     proofOf, gatherIds, staleProof, zoom: setZoom, openCode: setCode, steps, stepsOf, looseSteps,
     testsFold: { ...fold, set: (open, at = null) => setFold({ open, at }) }, testView, label, askTest,
     asking: (id) => asking.asking === askKey(task, `test:${id}`)
@@ -375,9 +372,9 @@ export function ProofProvider({ task, setup, children }: { task: string; setup: 
 
 /**
  * The Behaviour tab's header line (design.md section 18): Test everything again, Add what you saw, then, each only when
- * there is something to say: that the code changed since the last full test, what is out of date, the project's own
- * checks (read on their own, `e:checks`) and the PR's checks on GitHub (PrDetails.tsx CiChecks), the test run going on (a click opens "All N tests Flow ran") and Show it
- * working for what is only read in the code.
+ * there is something to say: that the code changed since the last full test, what is out of date, the test run going
+ * on (a click opens "All N tests Flow ran") and Show it working for what is only read in the code. No checks: the
+ * project's own are not behaviour, and GitHub's are in the pull request sheet (PrSheet.tsx).
  */
 export function ProofHeader({ actions, className }: { actions?: ReactNode; className?: string }) {
   const p = useProof()
@@ -407,11 +404,6 @@ export function ProofHeader({ actions, className }: { actions?: ReactNode; class
       {fullLine}
       {/* Out of date, said once for the tab: only what rests on code that changed (staleLine), never a chip per row. */}
       {p.staleProof && record.evidence.length > 0 && <p className="m-0 px-1 text-[12px] text-muted" data-testid="evidence-stale">{p.staleProof}.</p>}
-      {p.checks.length > 0 && <CodeChecks task={task} checks={p.checks} kind={p.kind} read={checksReadItem(p.checks)} onZoom={p.zoom} />}
-      {/* The PR's checks on GitHub beside them (the Pull request tab's until 2026-12-18): a failing one lists them, each
-          with its log. A review without Flow's summary has them under the author's words (behaviour/Behaviour.tsx
-          AuthorSays). */}
-      {(p.kind === 'build' || hasWalkthrough(setup.change.s) === true) && <CiChecks d={toPrDetails(setup.change.s.pr)} />}
       {/* A run nobody clicked a row for (a whole pass, Flow's own): one line here, never a spinner on every row. It
           opens "All N tests Flow ran", where each test says how far it got. */}
       {p.line && (
@@ -791,43 +783,6 @@ export function AddBehaviour() {
 const RESULT: Record<EvidenceResult, string> = { holds: 'holds', fails: 'fails', unsure: 'not confirmed' }
 
 /**
- * The code checks, one line at the list's top: "Code checks · lint, format and type check, all passed". A failure says
- * which in plain words and opens it at first; each check's row has what it printed and Ask. Read like a behaviour, its
- * mark holds each check's result, so when one changes it says which ("Changed since your last round: lint now fails").
- */
-function CodeChecks({ task, checks, kind, read, onZoom }: { task: string; checks: RecEvidence[]; kind: 'build' | 'review'; read: ReadItem | null; onZoom: (z: Zoomed) => void }) {
-  const r = useReadRow(task, read)
-  const { marks } = useReadMarks(task)
-  const line = checksLine(checks)
-  const [opened, setOpen] = useState(line.state === 'failed')
-  const open = opened && !r.collapsed
-  const changed = r.state === 'changed' && read ? changedLine(checksChanged(marks?.[read.key], checks), kind) : null
-  return (
-    <div className={cn('rounded-[10px] border border-border bg-surface transition-shadow duration-150 data-[focused=true]:ring-2 data-[focused=true]:ring-ring/60', r.collapsed && 'cursor-pointer')}
-      data-testid="code-checks" data-entity="code-checks" data-state={line.state} data-open={open ? '' : undefined} {...r.props}>
-      <div className="flex min-w-0 items-center gap-2 px-4 py-1.5">
-        <button type="button" aria-expanded={open} data-testid="code-checks-toggle"
-          onClick={() => (r.collapsed ? (r.expand(), setOpen(true)) : setOpen((v) => !v))}
-          className="flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
-          <ChevronRight className={cn('size-3 flex-none text-muted transition-transform duration-150', open && 'rotate-90')} aria-hidden />
-          <span className={cn('min-w-0 flex-1 truncate', r.collapsed ? 'text-muted' : 'font-medium')}>
-            The project’s own checks
-            <span className={cn('font-normal', line.state === 'failed' ? 'text-failed' : line.state === 'passed' ? 'text-muted' : 'text-needs')} data-testid="code-checks-line"> · {line.text}</span>
-          </span>
-        </button>
-        {r.mark}
-      </div>
-      {changed && <div className="-mt-1 px-4 pb-2 pl-9 text-[12px] text-needs" data-testid="code-checks-changed">{changed}</div>}
-      {open && (
-        <div className="divide-y divide-border border-t border-border">
-          {checks.map((e) => <ProofItem key={e.id} task={task} e={e} onZoom={onZoom} printed />)}
-        </div>
-      )}
-    </div>
-  )
-}
-
-/**
  * Proof shown in full under another behaviour that this one rests on too: one line naming each, "Also shown by: Empty
  * name, v1 · Disallowed character". A name opens that proof right here, the same as under its own row (what it did,
  * what it saw, its video and screenshots), and closes again; nothing jumps, and no read mark changes.
@@ -866,12 +821,11 @@ function AlsoShownBy({ task, items, onZoom }: { task: string; items: RecEvidence
 export { MediaViewer as Zoom, VideoTile, posterOf, type Zoomed } from '../Media'
 
 /** `soon`: Flow tests its behaviour again by itself, so out of date is quiet here, not amber (design.md section 30).
- * `printed`: one of the project's own checks, opened from their line: what it printed is the point, shown as is.
  * `result`: it says its result even when it holds, with what it checked under what it saw (`below`).
  * `line`: one line until opened (design.md section 18), its name and when, and its result where that is news; a
  * failing or needs-you one opens by itself. Opened, a test shows its full run: its steps and timings, its checks, its requests to mocks, its video
  * and screenshots (Tests.tsx RunDetail). Each piece has its own Ask, where the card's proof does (ProofProvider). */
-export function ProofItem({ task, e, onZoom, soon = false, printed, result = false, below, line = false }: { task: string; e: RecEvidence; onZoom: (z: Zoomed) => void; soon?: boolean; printed?: boolean; result?: boolean; below?: ReactNode; line?: boolean }) {
+export function ProofItem({ task, e, onZoom, soon = false, result = false, below, line = false }: { task: string; e: RecEvidence; onZoom: (z: Zoomed) => void; soon?: boolean; result?: boolean; below?: ReactNode; line?: boolean }) {
   const images = e.media.filter((m) => m.kind === 'image')
   const video = e.media.find((m) => m.kind === 'video')
   // ←/→ in the viewer go through this piece of proof's own media: its recording, then its screenshots.
@@ -882,14 +836,14 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
   const retest = useContext(RetestCtx)
   const runs = useContext(RunCtx)
   const run = line && e.kind === 'scenario' && e.scenario ? runs?.rows.get(e.scenario) ?? null : null
-  const failed = !printed && e.kind === 'scenario' && e.result === 'fails' && e.fresh
+  const failed = e.kind === 'scenario' && e.result === 'fails' && e.fresh
   // Only failing or needs-you proof is open by itself (design.md section 18).
   const needs = failed || (e.fresh && e.result !== 'holds') || run?.result === 'needs-you' || run?.result === 'fail'
   const [opened, setOpened] = useState(needs)
   const shown = !line || opened
   const media = (video || images.length > 0) && !run
   // Its replay couldn't do a step (design.md section 41): called out under its title, open or not, with Test again.
-  const broke = !printed && e.kind === 'scenario' && e.scenario && e.replayBroke && run?.result !== 'running' ? e.replayBroke : null
+  const broke = e.kind === 'scenario' && e.scenario && e.replayBroke && run?.result !== 'running' ? e.replayBroke : null
   return (
     <div className="group/ask flex min-w-0 gap-2.5 px-4 py-2.5 outline-none transition-colors duration-150 focus-visible:bg-hover data-[focused=true]:bg-hover" data-testid="evidence-item" data-kind={e.kind} data-fresh={e.fresh}
       data-open={line ? String(opened) : undefined} tabIndex={0} data-ask-row={ask ? e.id : undefined} data-entity={e.id}>
@@ -916,7 +870,7 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
         {broke && <ReplayBrokeNote task={task} scenario={e.scenario!} c={broke} retest={retest} className="mt-1.5" />}
         {shown && (
           <div data-testid="evidence-item-body">
-            {failed ? <Failed e={e} /> : <Seen e={e} printed={printed} />}
+            {failed ? <Failed e={e} /> : <Seen e={e} />}
             {below}
             {media && (
               <div className="mt-2 flex flex-wrap gap-2">
@@ -939,7 +893,7 @@ export function ProofItem({ task, e, onZoom, soon = false, printed, result = fal
       <div className="flex flex-none flex-col items-end gap-1 text-[12px]">
         <div className="flex items-center gap-1">
           {/* A test, run again on the code as it is: this one alone. */}
-          {retest && e.kind === 'scenario' && e.scenario && !printed && !broke && <RetestLink retest={retest} ids={[e.scenario]} className="h-6" />}
+          {retest && e.kind === 'scenario' && e.scenario && !broke && <RetestLink retest={retest} ids={[e.scenario]} className="h-6" />}
           {ask && <Replies n={ask.replies} onClick={ask.onAsk} />}
           {ask && <AskButton onClick={ask.onAsk} open={ask.open} />}
         </div>

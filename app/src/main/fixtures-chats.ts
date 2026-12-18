@@ -55,6 +55,34 @@ function exchange(question: string, answer: string, at: string, read?: string): 
   ]
 }
 
+/** What Flow's Fix it says to the change's discussion (lib/flowapi.py FIX_MESSAGE). */
+export const FIX_MESSAGE = 'Make the fixes I decided now, then tell me in a few lines what you changed.'
+
+/**
+ * A round of Flow's own in a change's discussion, as the engine's Fix it leaves it (design.md section 37, What Flow
+ * did): the fix turn, then the check of its edits. `message` is what it was asked (Fix it's, or a fix of its own).
+ */
+export function flowRound(message: string, answer: string, at: string, read = 'src/reports/range.ts'): StreamLine[] {
+  return [
+    ...exchange(message, answer, at, read),
+    { type: 'flow', event: 'check_started', at },
+    { type: 'flow', event: 'done', outcome: 'checked', code: 0, at }
+  ]
+}
+
+/**
+ * A demo card from before 0.4.3 (FLOW_APP_DEMO's report-timezones): its discussion was the Main chat, so it holds a
+ * turn the person typed there (its Earlier discussion) and a round of Flow's fixes (What Flow did).
+ */
+export function oldDiscussion(): StreamLine[] {
+  return [
+    ...exchange('Does the weekly report still start on Monday for people in Auckland?',
+      'Yes. The week starts from the viewer’s own Monday at midnight, so in Auckland it begins about a day before it does in London. The test with a +13:00 zone covers it.',
+      ago(60 * 26), 'src/reports/week.ts'),
+    ...flowRound(FIX_MESSAGE, 'I made the two fixes you decided:\n\n- The date range now ends at the viewer’s midnight, not the server’s.\n- A report opened across a daylight-saving change keeps its hours.\n\nBoth have a test; nothing else changed.', ago(60 * 20))
+  ]
+}
+
 /** A file read, as Claude's stream-json gives the call and its result. */
 function readFile(id: string, path: string): StreamLine[] {
   const tool = `toolu_${id}_read`
@@ -106,11 +134,11 @@ export class DemoChats {
   constructor(private speed = 1) {
     // A build card being tried out, with a side question and a closed one; a review with one.
     this.cards.set('members-csv', [
-      { id: 'c1', title: 'Will a large export time out?', created: ago(140), updated: ago(132), turns: 1, closed: false, running: false },
-      { id: 'c2', title: 'Column order in the file', created: ago(300), updated: ago(290), turns: 1, closed: true, running: false }
+      { id: 'c1', title: 'Will a large export time out?', created: ago(140), updated: ago(132), turns: 1, closed: false, running: false, edits: false },
+      { id: 'c2', title: 'Column order in the file', created: ago(300), updated: ago(290), turns: 1, closed: true, running: false, edits: false }
     ])
     this.cards.set('review-fix-average', [
-      { id: 'c1', title: 'What does an empty list average to now?', created: ago(90), updated: ago(85), turns: 1, closed: false, running: false }
+      { id: 'c1', title: 'What does an empty list average to now?', created: ago(90), updated: ago(85), turns: 1, closed: false, running: false, edits: false }
     ])
     const pdf = 'Download invoices as PDF'
     this.repos.set('rc-7f3a2c', {
@@ -170,7 +198,7 @@ export class DemoChats {
   create(task: string, title?: string): CardChat {
     const list = this.cards.get(task) ?? []
     const n = list.reduce((m, c) => Math.max(m, Number(c.id.slice(1)) || 0), 0) + 1
-    const chat: CardChat = { id: `c${n}`, title: title?.trim() || NEW_CHAT_TITLE, created: now(), updated: null, turns: 0, closed: false, running: false }
+    const chat: CardChat = { id: `c${n}`, title: title?.trim() || NEW_CHAT_TITLE, created: now(), updated: null, turns: 0, closed: false, running: false, edits: false }
     this.cards.set(task, [...list, chat])
     return chat
   }
@@ -209,6 +237,8 @@ export class DemoChats {
     if (edits) this.editing.set(task, session)
     if (!c.turns && c.title === NEW_CHAT_TITLE) c.title = titleFrom(message)
     c.running = true
+    // A turn that may edit gives the chat Done discussing (bin/flow chat_turn `edits`).
+    if (edits) c.edits = true
     return () => {
       c.running = false
       c.turns++
@@ -217,7 +247,7 @@ export class DemoChats {
     }
   }
 
-  /** A discussion turn on the card holds the same lock (the main chat after approval). */
+  /** A discussion turn on the card holds the same lock (Flow's own fixes after approval). */
   holds(task: string, session: string): boolean {
     const other = this.editing.get(task)
     return Boolean(other && other !== session)
@@ -228,8 +258,8 @@ export class DemoChats {
     const text = kind === 'review'
       ? `Looking at the pull request: ${answerFor(message)} Nothing is changed or recorded from here; raise it from the review when you want it said.`
       : planning
-        ? `${answerFor(message)} This chat leaves the plan as it is; to change the plan, say so in Main and use **Change the plan** there.`
-        : `${answerFor(message)} If you want that changed, say so and I will edit it here; **Done discussing** in Main reviews these edits with the rest.`
+        ? `${answerFor(message)} This chat leaves the plan as it is; to change the plan, say so in the **Plan** chat.`
+        : `${answerFor(message)} If you want that changed, say so and I will edit it here; **Done discussing**, above the box, checks these edits with the rest.`
     return streamText(text, kind === 'review' ? 'src/stats/average.ts' : 'src/members/export.ts')
   }
 

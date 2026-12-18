@@ -28,7 +28,7 @@ import { useUpdate } from './components/Update'
 import { InboxPreviewPage, useInbox } from './components/Inbox'
 import { mineFor, waitingTiles, type InboxPr } from '../../shared/inbox'
 import { publishInbox } from './components/address/mine'
-import { Check, CircleAlert, GitPullRequest, Hammer, MessagesSquare, RefreshCw, Server, Settings as SettingsIcon, X } from 'lucide-react'
+import { Check, CircleAlert, GitPullRequest, Hammer, MessagesSquare, PanelLeft, RefreshCw, Server, Settings as SettingsIcon, X } from 'lucide-react'
 import { plainError } from '../../shared/errors'
 import { appName, onlyStopped } from '../../shared/setup'
 import { active, furthest } from '../../shared/progress'
@@ -36,7 +36,17 @@ import type { ReactNode } from 'react'
 import { Button } from './ui/button'
 import { cn } from './ui/cn'
 import { Page, PageHeader, TopBarSlot } from './ui/page'
-import { mod, OS, otherMod, THIS_MACHINE, thisMachine } from './os'
+import { keys as keyLabel, mod, OS, otherMod, THIS_MACHINE, thisMachine } from './os'
+
+/** The sidebar is hidden (⌘\, its toggle or ⌘K), kept here across restarts as the terminal panel's height is. */
+const SIDEBAR_KEY = 'flow.sidebar.hidden'
+const sidebarHiddenAtLaunch = () => {
+  try {
+    return localStorage.getItem(SIDEBAR_KEY) === '1'
+  } catch {
+    return false
+  }
+}
 
 type Nav =
   | { view: 'board'; kind: BoardKind }
@@ -226,6 +236,18 @@ export function App() {
     ...(machines ?? []).filter((m) => !m.this).map(remoteStatus)
   ])
 
+  // The sidebar can be hidden for more room (⌘\, as in other Mac apps that have one); a card that needs the person
+  // still shows, as an amber dot on the button that brings it back.
+  const [sidebarHidden, setSidebarHidden] = useState(sidebarHiddenAtLaunch)
+  const toggleSidebar = useCallback(() => setSidebarHidden((h) => {
+    try {
+      if (h) localStorage.removeItem(SIDEBAR_KEY)
+      else localStorage.setItem(SIDEBAR_KEY, '1')
+    } catch { /* not kept: it still hides for now */ }
+    return !h
+  }), [])
+  const sidebarNeeds = needs('build') + needs('review')
+
   // ⌘K go to anything, ⌘N a new change (or review), ⌘1 / ⌘2 the boards, ⌘, Settings (as in any Mac app).
   const [palette, setPalette] = useState(false)
   const closePalette = useCallback(() => setPalette(false), [])
@@ -235,8 +257,11 @@ export function App() {
     const key = (e: KeyboardEvent) => {
       if (!mod(e) || e.altKey || otherMod(e) || keys.current.creating) return
       const n = keys.current.nav
-      if (['n', '1', '2', '3', ','].includes(e.key)) setPalette(false)
-      if (e.key === 'k') {
+      if (['n', '1', '2', '3', ',', '\\'].includes(e.key)) setPalette(false)
+      if (e.key === '\\') {
+        e.preventDefault()
+        toggleSidebar()
+      } else if (e.key === 'k') {
         e.preventDefault()
         setPalette((p) => !p)
       } else if (e.key === 'n') {
@@ -256,7 +281,7 @@ export function App() {
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [])
+  }, [toggleSidebar])
   // The same shortcuts, and the pane's ⌘T and ⌘B, while the page in the pane has the keyboard: main hands them over
   // (shared/shortcuts.ts) and they are pressed here, so every listener above and in the cards gets them as usual.
   useEffect(() => flow().app.onShortcut?.((k) =>
@@ -278,9 +303,12 @@ export function App() {
 
   return (
     <div className="shell flex h-full">
-      <aside className="sidebar flex w-[220px] flex-none flex-col border-r border-border bg-sidebar px-2 pb-2 [-webkit-app-region:drag]">
-        {/* The traffic lights sit in this strip (hiddenInset). */}
-        <div className="h-10 flex-none" />
+      {!sidebarHidden && (
+      <aside className="sidebar flex w-[220px] flex-none flex-col border-r border-border bg-sidebar px-2 pb-2 [-webkit-app-region:drag]" data-testid="sidebar">
+        {/* The traffic lights sit in this strip (hiddenInset); the toggle that hides the sidebar at its end. */}
+        <div className="flex h-10 flex-none items-center justify-end">
+          <SidebarToggle hidden={false} onClick={toggleSidebar} />
+        </div>
         <nav className="flex flex-col gap-px pt-2 [-webkit-app-region:no-drag]">
           <NavRow icon={<Hammer />} label="Build" active={section === 'build'} count={needs('build')} onClick={() => setNav({ view: 'board', kind: 'build' })} testid="nav-build"
             trail={<WorkingMark n={working('build')} />} />
@@ -314,8 +342,13 @@ export function App() {
           <NavRow icon={<SettingsIcon />} label="Settings" active={section === 'settings'} onClick={() => setNav({ view: 'settings' })} testid="nav-settings" />
         </div>
       </aside>
+      )}
       <main className="main relative flex min-w-0 flex-1 flex-col overflow-hidden bg-bg">
-        <div className="flex h-10 flex-none items-center gap-2 border-b border-border px-4 [-webkit-app-region:drag]" ref={setTopBar} data-testid="top-bar" />
+        <div className={cn('flex h-10 flex-none items-center border-b border-border [-webkit-app-region:drag]', sidebarHidden && (OS === 'mac' ? 'pl-[78px]' : 'pl-2'))}>
+          {/* Hidden, the sidebar comes back from the top bar's start, past the traffic lights on a Mac. */}
+          {sidebarHidden && <SidebarToggle hidden needs={sidebarNeeds} onClick={toggleSidebar} />}
+          <div className="flex h-full min-w-0 flex-1 items-center gap-2 px-4" ref={setTopBar} data-testid="top-bar" />
+        </div>
         {(updated || update?.phase === 'ready') && (
           <div className="flex flex-none items-center gap-3 border-b border-border px-4 py-1.5 text-[12px]" role="status" data-testid="update-bar">
             <RefreshCw className="size-3.5 text-muted" />
@@ -425,6 +458,7 @@ export function App() {
       </main>
       {palette && (
         <Palette tasks={tasks} chats={repoChats} onClose={closePalette} onOpen={open} onOpenChat={(id) => setNav({ view: 'chats', id })}
+          sidebar={{ hidden: sidebarHidden, toggle: toggleSidebar }}
           terminals={[
             ...(cardHere ? [{ key: 'terminal-card', label: `New terminal in this ${nav.view === 'review' ? 'review' : 'change'}’s folder`, run: () => openInPane(cardHere, { kind: 'terminal' }) }] : []),
             { key: 'terminal-panel', label: terminals ? 'Hide the terminals' : 'Terminals', detail: 'Your home folder or a repository', run: () => setTerminals((v) => !v) }
@@ -473,6 +507,22 @@ export function App() {
         />
       )}
     </div>
+  )
+}
+
+/**
+ * Hides the sidebar (in its top strip) or shows it again (at the top bar's start). Hidden, an amber dot says a card or
+ * review needs the person, so nothing waiting is hidden with it.
+ */
+function SidebarToggle({ hidden, needs = 0, onClick }: { hidden: boolean; needs?: number; onClick: () => void }) {
+  const label = hidden ? 'Show the sidebar' : 'Hide the sidebar'
+  return (
+    <button type="button" onClick={onClick} aria-label={label} title={`${label} (${keyLabel('⌘\\')})${hidden && needs ? ` · ${needs} need${needs === 1 ? 's' : ''} you` : ''}`}
+      data-testid={hidden ? 'sidebar-show' : 'sidebar-hide'}
+      className="relative inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-md text-muted outline-none transition-colors duration-150 ease-out hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [-webkit-app-region:no-drag] [&_svg]:size-4">
+      <PanelLeft />
+      {hidden && needs > 0 && <span className="absolute top-1 right-1 size-1.5 rounded-full bg-needs" data-testid="sidebar-needs" aria-hidden />}
+    </button>
   )
 }
 

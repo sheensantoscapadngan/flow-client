@@ -23,7 +23,7 @@ import { KindBadge, Outputs, PermissionTable, Proof, ScreenStrip, TestMedia } fr
 import { Exchanges } from '../Exchange'
 import { jumpTo, peekFocus, peekJump, takeFocus, useJumpReturn, usePublished, watchFocus } from '../record/store'
 import { InlineEvidence, inlineProof } from '../record/InlineEvidence'
-import { behaviourReadItems, checksReadItem, rowEvidence, untiedReadItems } from '../../../../shared/evidence'
+import { behaviourReadItems, rowEvidence, untiedReadItems } from '../../../../shared/evidence'
 import { VideoTile } from '../Media'
 import { Replay } from '../Replay'
 import { fileUrl } from '../../api'
@@ -78,10 +78,9 @@ export function WhatItDoes({ items, folded, record, m, around }: { items: Criter
   const { task } = useBehaviour()
   const proof = useProof()
   const scenarios = proof?.setup.change.s.test?.scenarios
-  // Each row as it is read (design.md section 28): one mark covering what is folded into it and all its proof; the
-  // project's own checks and each piece of proof tied to no behaviour have their own.
+  // Each row as it is read (design.md section 28): one mark covering what is folded into it and all its proof; each
+  // piece of proof tied to no behaviour has its own. The project's own checks are not read here: Behaviour leaves them out.
   const rows = useMemo(() => behaviourReadItems(items, folded, record), [items, record, folded])
-  const checks = useMemo(() => (proof ? checksReadItem(proof.checks) : null), [proof?.checks])
   const untied = useMemo(() => (proof ? untiedReadItems(record, scenarios) : []), [proof, record, scenarios])
   // A row read on the Evidence tab before it joined this one is read here: kept as the row's own mark.
   useCarryMarks(task, rows)
@@ -121,7 +120,7 @@ export function WhatItDoes({ items, folded, record, m, around }: { items: Criter
   const shown = all ? first : first.filter((i) => !capped.includes(i))
   const [aroundOpen, setAroundOpen] = useState(false)
   const order = [...first, ...proven]
-  const reads = useMemo(() => [...(checks ? [checks] : []), ...order.map((i) => rows[i]), ...untied], [checks, rows, untied, order.join(',')])
+  const reads = useMemo(() => [...order.map((i) => rows[i]), ...untied], [rows, untied, order.join(',')])
   const aroundCount = around.length + folded.around.length
   const row = (i: number) => <BehaviourItem key={items[i].id ?? i} c={items[i]} fold={folded.rows.get(rowKey(items[i]))} record={record} m={m} read={rows[i]} />
   const heading = <h3 className="m-0 text-[12px] font-medium text-muted">What it does</h3>

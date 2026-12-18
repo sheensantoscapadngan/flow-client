@@ -197,11 +197,8 @@ export function useScenarioChecks(s: TaskStatus | null | undefined) {
 }
 
 /** What a piece of proof saw: plain words, with anything technical (markup, URLs, test accounts) under Details. */
-export function Seen({ e, printed }: { e: RecEvidence; printed?: boolean }) {
+export function Seen({ e }: { e: RecEvidence }) {
   const checks = useContext(ScenariosCtx).get(e.scenario ?? '')
-  // What one of the project's own checks printed (a compiler's error) is the point of opening it: shown as is.
-  if (printed && e.observed.trim())
-    return <pre className="m-0 mt-0.5 whitespace-pre-wrap break-words font-mono text-[11px] text-muted" data-testid="evidence-printed">{e.observed.trim()}</pre>
   const [open, setOpen] = useState(false)
   // What a person saw is their own words: shown as they wrote them, never tucked under Details.
   // A test's own plain words (the pass's `seen`) lead, and its shorthand stays under Details (seenWords).

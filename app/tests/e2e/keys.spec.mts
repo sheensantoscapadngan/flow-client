@@ -117,7 +117,8 @@ test('⌘K lists every keyboard shortcut, from one row or by typing "keys"', asy
   const keys = palette().getByTestId('palette-item')
   for (const [words, key] of [['Open this list', '⌘K'], ['New change', '⌘N'], ['Go to Build, Review or Chat', '⌘1 ⌘2 ⌘3'],
     ['Approve the plan', '⌘↵'], ['Try it beside the change or review, or close it', '⌘T'], ['Ask about the highlight', 'A'],
-    ['Next or previous decision', 'J'], ['Minimize the thread', 'Esc'], ['Open the last minimized thread', '⌘.']])
+    ['Next or previous decision', 'J'], ['Minimize the thread', 'Esc'], ['Open the last minimized thread', '⌘.'],
+    ['Hide or show the sidebar', '⌘\\']])
     await expect(keys.filter({ hasText: words })).toContainText(K(key))
   await page.keyboard.press('Escape')
   await expect(palette()).toHaveCount(0)

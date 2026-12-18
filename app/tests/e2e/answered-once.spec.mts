@@ -50,7 +50,7 @@ test.beforeAll(async () => {
     }
     const draft = f.draftRecord.bind(f)
     f.draftRecord = async (n, a) => {
-      if (n !== 'members-csv' || a.session !== 'discuss') return draft(n, a)
+      if (n !== 'members-csv' || !String(a.session).startsWith('chat:')) return draft(n, a)
       // After the turn: a proposal that adds to what the person decided before (lib/flowcarry.py draft_standing).
       if (a.pending || a.answered || !g.__k.drafted) return { proposals: [], fromTurn: 0, conversation: null }
       return { fromTurn: 99, conversation: 'discuss-demo', proposals: [{ id: '99-p1', kind: 'decision', question: 'Who may download a members export?',

@@ -1,7 +1,8 @@
 // The demo's stand-in for a test pass that also ran the repository's own checks (`via: suite` scenarios with no
 // behaviour: lint, type check), as a pass with no app to run does. FLOW_APP_DEMO_CHECKS names the cards
-// (comma-separated); on each, lint passes and the type check fails, so the Evidence tab's code checks line has a
-// failure to say. The proof card (FLOW_APP_DEMO_PROOF) has its own, all passing, from the real run.
+// (comma-separated); on each, lint passes and the type check fails. Behaviour shows behaviours only (0.4.3): neither
+// shows anywhere, not even the failure, nor counts as out of date or unread. The proof card (FLOW_APP_DEMO_PROOF) has
+// its own, all passing, from the real run.
 import type { Scenario, TaskStatus } from '../shared/types'
 
 const CHECKS: Scenario[] = [

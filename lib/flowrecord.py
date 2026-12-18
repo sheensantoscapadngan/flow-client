@@ -758,7 +758,7 @@ PROCESS_WORDS = re.compile(r"\b(?:proof run|test run|demo run|milestone \d+|this
                            r"(?:change|ticket|card|task|repo(?:sitory)?)\b.*\b(?:build|run|pick|use|take))", re.I)
 # What a decision's expectation is seen through, and the evidence that counts as seen running.
 VIA = ("test", "screen", "timing", "mock", "output")
-SEEN = ("test", "observation", "ci")
+SEEN = ("test", "observation")
 
 
 # The app's choices on what the walkthrough leaves the person (app/src/shared/behaviour.ts changeChoices): whether to
@@ -1155,19 +1155,7 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
                     "sibling": sib, "media": None, "at": walk.get("generated") or wt.get("generated"),
                     **part_fresh("surface")})
 
-    pr = status.get("pr") or {}
-    details = pr.get("details") if isinstance(pr.get("details"), dict) else {}
-    checks = details.get("checks") if isinstance(details.get("checks"), dict) else {}
-    ci_head = details.get("head_sha") or pr.get("head_sha")
-    for item in checks.get("items") or []:
-        if not isinstance(item, dict) or not item.get("name"):
-            continue
-        state = item.get("state")
-        out.append({"id": "ci:%s" % "/".join(x for x in (item.get("workflow"), item["name"]) if x), "kind": "ci",
-                    "name": item["name"], "proves": [], "result": {"passing": "holds", "failing": "fails"}.get(
-                        state, "unsure"), "observed": "%s: %s" % (item["name"], item.get("conclusion") or state),
-                    "url": item.get("url"), "media": None, "at": item.get("completed") or item.get("started"),
-                    "fresh": bool(ci_head and head and ci_head == head)})
+    # GitHub's checks are not evidence (0.4.3): they prove no behaviour, and the pull request sheet shows them.
 
     for e in own(task_dir)["evidence"]:
         item = {k: v for k, v in e.items() if k not in ("diff", "root")}
@@ -1562,8 +1550,6 @@ def evidence_words(e):
         return "the test \u201c%s\u201d" % name if name else "a test"
     if kind == "codex":
         return "the code check of \u201c%s\u201d" % name if name else "a code check"
-    if kind == "ci":
-        return "CI\u2019s %s" % name if name else "CI"
     if kind == "observation":
         return "what you saw"
     if kind == "contract":
@@ -1668,7 +1654,7 @@ def decision_ref(ref, task):
 
 
 def seen_state(pieces):
-    """One expectation's state from its evidence: only what was seen running (a test, an observation, CI) can show
+    """One expectation's state from its evidence: only what was seen running (a test, an observation) can show
     it followed. (state, why, refs, checked_at); a code check alone leaves it unchecked."""
     seen = [e for e in pieces if e.get("kind") in SEEN]
     if not seen:

@@ -1,6 +1,7 @@
 // The PR's details (design.md section 15). There is no Pull request tab (2026-12-18): each part lives where it is
 // used. The card's head row has the PR's line (who reviewed it and how, its labels, its size opening View changes);
-// Behaviour's header has its checks on GitHub (CiChecks), listed with their logs when one fails; the description is
+// the pull request sheet (PrSheet.tsx) has its checks on GitHub (CiChecks), listed with their logs when one fails, and
+// nothing else does: Behaviour shows behaviours only (0.4.3); the description is
 // "The author says" on a review's Behaviour and "Read the PR description" in a change's ⋯ (PrDescription); the latest
 // comments by others are on a change's Decisions and a review's Comments (PrComments). Details only show when flow
 // has them.

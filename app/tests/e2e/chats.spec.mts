@@ -230,74 +230,118 @@ async function openCard(title: string) {
 }
 
 const chips = () => page.getByTestId('chat-chip')
+const chip = (id: string) => page.locator(`[data-testid=chat-chip][data-id="${id}"]`)
 
-test("a card's chats: + New chat, a turn in it, back to Main, and a reload keeps them", async () => {
+test("a card's chats: Plan while it plans, + New chat, a turn in it, back to Plan, and a reload keeps them", async () => {
   await openCard('Add retries to webhook delivery')
-  await expect(page.getByTestId('chat-chip-main')).toHaveAttribute('data-active', 'true')
-  await expect(chips()).toHaveCount(0)
-  await page.getByTestId('chat-new').click()
+  // No Main chat: the plan's conversation is the chat named Plan, and it is the one shown.
+  await expect(page.getByTestId('chat-strip')).not.toContainText('Main')
   await expect(chips()).toHaveCount(1)
-  await expect(chips().first()).toHaveAttribute('data-active', 'true')
-  // While the plan is open, an extra chat answers questions and leaves the plan to Main; there is no Done here.
-  await expect(page.getByTestId('chat')).toContainText('changing the plan happens in Main')
+  await expect(chip('plan')).toHaveText('Plan')
+  await expect(chip('plan')).toHaveAttribute('data-active', 'true')
+  await page.getByTestId('chat-new').click()
+  await expect(chips()).toHaveCount(2)
+  await expect(chips().last()).toHaveAttribute('data-active', 'true')
+  // While the plan is open, a chat answers questions and leaves the plan to the Plan chat; there is no Done here.
+  await expect(page.getByTestId('chat')).toContainText('the plan itself changes in the Plan chat')
   await expect(page.getByTestId('chat-done')).toHaveCount(0)
   await expect(box()).toBeFocused()
   await page.keyboard.type('How are failed deliveries logged today?')
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'done', { timeout: 20_000 })
-  await expect(page.getByTestId('answer').last()).toContainText('Change the plan')
-  await expect(chips().first().getByTestId('chat-chip-title')).toHaveText('How are failed deliveries logged today?', { timeout: 5_000 })
+  await expect(page.getByTestId('answer').last()).toContainText('Plan')
+  await expect(chips().last().getByTestId('chat-chip-title')).toHaveText('How are failed deliveries logged today?', { timeout: 5_000 })
   await noSideways()
   await shot('card')
   await narrow(noSideways)
 
-  // Main is the plan's conversation as it was.
-  await page.getByTestId('chat-chip-main').click()
+  // Plan is the plan's conversation as it was.
+  await chip('plan').getByRole('button').first().click()
   await expect(page.getByTestId('chat')).not.toContainText('How are failed deliveries logged today?')
 
   // Renamed in place: a double-click on its chip.
-  await chips().first().getByRole('button').first().dblclick()
+  await chips().last().getByRole('button').first().dblclick()
   await page.getByTestId('chat-title-input').fill('Failed deliveries')
   await page.getByTestId('chat-title-input').press('Enter')
-  await expect(chips().first().getByTestId('chat-chip-title')).toHaveText('Failed deliveries')
-  await chips().first().getByRole('button').first().click()
+  await expect(chips().last().getByTestId('chat-chip-title')).toHaveText('Failed deliveries')
+  await chips().last().getByRole('button').first().click()
 
   // A reload keeps the chats and the one that was open.
   await page.reload()
   await page.getByTestId('tile').filter({ hasText: 'Add retries to webhook delivery' }).locator('.tile-title').click()
   await page.getByTestId('tab-conversation').click()
-  await expect(chips().first().getByTestId('chat-chip-title')).toHaveText('Failed deliveries')
-  await expect(chips().first()).toHaveAttribute('data-active', 'true')
+  await expect(chips().last().getByTestId('chat-chip-title')).toHaveText('Failed deliveries')
+  await expect(chips().last()).toHaveAttribute('data-active', 'true')
   await expect(page.getByTestId('user-message')).toContainText('How are failed deliveries logged today?')
 })
 
-test("closing a card's chat puts it under Closed, and it can be reopened", async () => {
+test("once approved, Plan is closed to read; closing the last chat leaves the box, and sending starts a chat with Done discussing", async () => {
   await openCard('Export members as CSV')
-  // Its own chats: one open, one closed.
+  // Its own chats: one open, one closed, and Plan to read.
   await expect(chips()).toHaveCount(1)
-  await expect(page.getByTestId('chat-closed')).toHaveText('Closed (1)')
+  await expect(page.getByTestId('chat-strip')).not.toContainText('Main')
+  await expect(page.getByTestId('chat-closed-menu')).toHaveText('Closed (2)')
   await chips().first().getByRole('button').first().click()
   await expect(page.getByTestId('chat')).toContainText('streams rows as it reads them')
   await shot('card-after-approval')
+
+  // Plan, from Closed: read, with no box.
+  await page.getByTestId('chat-closed-menu').click()
+  await expect(page.locator('[data-testid=chat-closed-item][data-id=plan]')).toContainText('Read')
+  await page.locator('[data-testid=chat-closed-item][data-id=plan]').click()
+  await expect(chip('plan')).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('chat-closed')).toContainText('The plan is approved')
+  await expect(box()).toHaveCount(0)
+
+  // Closing the last open chat leaves the box alone, and it says sending starts a chat.
+  await chips().first().getByRole('button').first().click()
   await chips().first().getByTestId('chat-close').click()
   await expect(chips()).toHaveCount(0)
-  await expect(page.getByTestId('chat-chip-main')).toHaveAttribute('data-active', 'true')
-  await expect(page.getByTestId('chat-closed')).toHaveText('Closed (2)')
-  await page.getByTestId('chat-closed').click()
-  await page.getByTestId('chat-closed-item').filter({ hasText: 'Column order in the file' }).click()
-  await expect(chips()).toHaveCount(1)
+  await expect(page.getByTestId('chat')).toContainText('Sending starts a chat')
+  await expect(page.getByTestId('chat-closed-menu')).toHaveText('Closed (3)')
+  // Sending starts one: the message shows at once, and the new chat takes it.
+  await box().fill('Can the export include the member’s role?')
+  await box().press('Enter')
+  await expect(page.getByTestId('user-message').last()).toContainText('Can the export include the member’s role?')
+  await expect(chips()).toHaveCount(1, { timeout: 10_000 })
   await expect(chips().first()).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'done', { timeout: 20_000 })
+  await expect(chips().first().getByTestId('chat-chip-title')).toHaveText('Can the export include the member’s role?', { timeout: 5_000 })
+  // A chat that may edit has its own Done discussing (79.9: there is no Main that alone had it).
+  await expect(page.getByTestId('chat-done')).toHaveText('Done discussing', { timeout: 15_000 })
+  await page.getByTestId('chat-done').click()
+  await expect(page.getByTestId('chat')).toContainText('The fixes check out', { timeout: 10_000 })
+
+  // A closed chat of its own is reopened from Closed.
+  await page.getByTestId('chat-closed-menu').click()
+  await page.getByTestId('chat-closed-item').filter({ hasText: 'Column order in the file' }).click()
+  await expect(chips()).toHaveCount(2)
+  await expect(chips().filter({ hasText: 'Column order in the file' })).toHaveAttribute('data-active', 'true')
   await expect(page.getByTestId('chat')).toContainText('Name, email, then joined')
 })
 
-test('a review card has its chats too', async () => {
+test("an old card's Main turns are its Earlier discussion, to read", async () => {
+  await openCard('Show reports in the viewer’s timezone')
+  await page.getByTestId('chat-closed-menu').click()
+  await page.locator('[data-testid=chat-closed-item][data-id=earlier]').click()
+  await expect(chip('earlier')).toHaveText('Earlier discussion')
+  // What the person typed there, and not Flow's own fixes (those are What Flow did).
+  await expect(page.getByTestId('user-message')).toHaveCount(1)
+  await expect(page.getByTestId('user-message')).toContainText('Does the weekly report still start on Monday')
+  await expect(page.getByTestId('chat')).not.toContainText('Make the fixes I decided now')
+  await expect(box()).toHaveCount(0)
+})
+
+test("a review card's own chat is its first chat, titled by its first message", async () => {
   await page.getByTestId('nav-review').click()
   await page.getByTestId('tile').filter({ hasText: 'Fix average' }).locator('.tile-title').click()
   await page.getByTestId('tab-conversation').click()
-  await expect(chips()).toHaveCount(1)
-  await chips().first().getByRole('button').first().click()
+  await expect(chips()).toHaveCount(2)
+  await expect(page.getByTestId('chat-strip')).not.toContainText('Main')
+  await expect(chips().first()).toHaveAttribute('data-id', 'review')
+  await chips().last().getByRole('button').first().click()
   await expect(page.getByTestId('chat')).toContainText('It answers 0')
   await page.getByTestId('chat-new').click()
   await expect(page.getByTestId('chat')).toContainText('it changes nothing')
-  await expect(chips()).toHaveCount(2)
+  await expect(chips()).toHaveCount(3)
 })

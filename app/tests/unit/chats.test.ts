@@ -1,19 +1,27 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cardChatEmpty, chatRepoRequest, chatSession, chatStrip, currentChat, isChatSession, MAIN_CHAT, NEW_CHAT_TITLE, sameBrief,
-  stillPending, titleFrom, toCardChats, toRepoChat, toRepoChats, turnProposal, type CardChat
+  cardChatEmpty, cardStrip, chatRepoRequest, chatSession, chatStrip, currentChat, DRAFT_CHAT, EARLIER_CHAT, flowRoundLine, flowsOwnTurn,
+  isChatSession, NEW_CHAT_TITLE, PLAN_CHAT, REVIEW_CHAT, sameBrief, stillPending, titleFrom, toCardChats, toRepoChat, toRepoChats,
+  turnProposal, type CardChat, type StripPlace
 } from '../../src/shared/chats'
+import type { ChatTurn } from '../../src/shared/chat'
 import type { StreamLine } from '../../src/shared/types'
 
 const chat = (id: string, more: Partial<CardChat> = {}): CardChat =>
-  ({ id, title: `Chat ${id}`, created: null, updated: null, turns: 1, closed: false, running: false, ...more })
+  ({ id, title: `Chat ${id}`, created: null, updated: null, turns: 1, closed: false, running: false, edits: null, ...more })
+const build = (more: Partial<StripPlace> = {}): StripPlace => ({ kind: 'build', planning: false, planned: true, earlier: false, ...more })
+const ids = (l: { id: string }[]) => l.map((c) => c.id)
+const turn = (text: string | null, more: Partial<ChatTurn> = {}): ChatTurn =>
+  ({ id: text ?? 'flow', user: text == null ? null : { text, attachments: [] }, steps: [], notes: [], state: 'done', startedAt: null, endedAt: null, durationMs: null, ...more })
 
 describe("a card's chats", () => {
   it('reads the status list, and null from an engine without chats', () => {
     expect(toCardChats(undefined)).toBeNull()
     expect(toCardChats({ chats: [{ id: 'c1', title: '', turns: '2', closed: true }, { title: 'no id' }] })).toEqual([
-      { id: 'c1', title: NEW_CHAT_TITLE, created: null, updated: null, turns: 2, closed: true, running: false }
+      { id: 'c1', title: NEW_CHAT_TITLE, created: null, updated: null, turns: 2, closed: true, running: false, edits: null }
     ])
+    // Whether a chat has edited, from an engine that says.
+    expect(toCardChats([{ id: 'c1', edits: true }, { id: 'c2', edits: false }])?.map((c) => c.edits)).toEqual([true, false])
     expect(toCardChats([])).toEqual([])
   })
 
@@ -40,18 +48,76 @@ describe("a card's chats", () => {
     expect(stillPending(later, [...pending, chat('c1', { title: 'Renamed' })])).toEqual([])
   })
 
-  it('shows the chat picked while it is open, Main otherwise', () => {
-    const open = [chat('c1')]
-    expect(currentChat('c1', open)).toBe('c1')
-    expect(currentChat('c2', open)).toBe(MAIN_CHAT)
-    expect(currentChat(null, open)).toBe(MAIN_CHAT)
+  it('has no Main chat: Plan while the plan is open, then the person\'s own chats, with Plan and Earlier discussion to read', () => {
+    const chats = chatStrip([chat('c1'), chat('c2', { closed: true })])
+    const planning = cardStrip(build({ planning: true, planned: false }), chats)
+    expect(ids(planning.open)).toEqual([PLAN_CHAT, 'c1'])
+    expect(planning.open[0]).toMatchObject({ title: 'Plan', session: 'plan', own: false, readOnly: false })
+    expect(ids(planning.closed)).toEqual(['c2'])
+    // Approved: Plan is closed, to read; an old card's discussion the person typed in is Earlier discussion, beside it.
+    const built = cardStrip(build({ earlier: true }), chats)
+    expect(ids(built.open)).toEqual(['c1'])
+    expect(built.closed.map((c) => [c.id, c.title, c.readOnly])).toEqual([[PLAN_CHAT, 'Plan', true], [EARLIER_CHAT, 'Earlier discussion', true], ['c2', 'Chat c2', false]])
+    expect(built.closed[1].session).toBe('discuss')
+    // Nothing planned yet in the app (a card made from the terminal): no Plan to read.
+    expect(ids(cardStrip(build({ planned: false }), chats).closed)).toEqual(['c2'])
+    expect(JSON.stringify(cardStrip(build({ planning: true }), chats))).not.toMatch(/Main/)
   })
 
-  it('says what an extra chat may do where the card is', () => {
-    expect(cardChatEmpty('build', true)).toMatch(/changing the plan happens in Main/)
+  it("puts a review's own chat first, titled by its first message", () => {
+    const strip = cardStrip({ kind: 'review', planning: false, planned: false, earlier: false, reviewFirst: 'Why is the average rounded down?\nmore' }, chatStrip([chat('c1')]))
+    expect(strip.open.map((c) => [c.id, c.title, c.session])).toEqual([[REVIEW_CHAT, 'Why is the average rounded down?', 'discuss'], ['c1', 'Chat c1', 'chat:c1']])
+    expect(cardStrip({ kind: 'review', planning: false, planned: false, earlier: false }, chatStrip([])).open[0].title).toBe(NEW_CHAT_TITLE)
+  })
+
+  it('shows a conversation opened to read, else the chat picked while it is open, else the first open chat, else the box alone', () => {
+    const strip = cardStrip(build({ earlier: true }), chatStrip([chat('c1'), chat('c2', { closed: true })]))
+    expect(currentChat('c1', strip)).toBe('c1')
+    // Plan and Earlier discussion are read when opened from Closed just now; a Plan picked while planning gives way
+    // once the plan is approved.
+    expect(currentChat('c1', strip, PLAN_CHAT)).toBe(PLAN_CHAT)
+    expect(currentChat('c1', strip, EARLIER_CHAT)).toBe(EARLIER_CHAT)
+    expect(currentChat(PLAN_CHAT, strip)).toBe('c1')
+    expect(currentChat(EARLIER_CHAT, strip)).toBe('c1')
+    // A closed chat of the person's own, read on a finished card (elsewhere it is reopened instead).
+    expect(currentChat('c1', strip, 'c2')).toBe('c2')
+    // A closed chat of the person's own is reopened, not read: the first open chat shows meanwhile.
+    expect(currentChat('c2', strip)).toBe('c1')
+    // An old card remembered Main: the first open chat.
+    expect(currentChat('main', strip)).toBe('c1')
+    expect(currentChat(null, strip)).toBe('c1')
+    expect(currentChat(DRAFT_CHAT, strip)).toBe(DRAFT_CHAT)
+    // No chat open after approval: the box alone, where sending starts one.
+    expect(currentChat('main', cardStrip(build(), chatStrip([])))).toBe(DRAFT_CHAT)
+    // While the plan is open, Plan.
+    expect(currentChat(null, cardStrip(build({ planning: true }), chatStrip([])))).toBe(PLAN_CHAT)
+  })
+
+  it("tells Flow's own turns in the discussion from what the person typed there", () => {
+    expect(flowsOwnTurn(turn('Make the fixes I decided now, then tell me in a few lines what you changed.'))).toBe(true)
+    expect(flowsOwnTurn(turn('Make these fixes for the review comments on my PR, together, then tell me…'))).toBe(true)
+    expect(flowsOwnTurn(turn('Make the code follow this decision: archived orders stay out.'))).toBe(true)
+    expect(flowsOwnTurn(turn(null))).toBe(true)
+    expect(flowsOwnTurn(turn('Why does the export skip archived orders?'))).toBe(false)
+  })
+
+  it("says how Flow's latest round went, in a line", () => {
+    const note = (text: string, tone: 'info' | 'good' | 'bad') => ({ id: text, kind: 'status' as const, text, tone })
+    const fix = 'Make the fixes I decided now, then tell me in a few lines what you changed.'
+    expect(flowRoundLine([])).toBeNull()
+    expect(flowRoundLine([turn('Why?')])).toBeNull()
+    expect(flowRoundLine([turn(fix, { notes: [note('Checking the fixes…', 'info'), note('The fixes check out', 'good')] })])).toBe('Flow made the fixes · they check out')
+    expect(flowRoundLine([turn(fix, { notes: [note('Checking the fixes…', 'info'), note('The fixes still need work', 'info')] })])).toBe('Flow made the fixes · they still need work')
+    expect(flowRoundLine([turn(fix, { notes: [note('Checking the fixes…', 'info')] })])).toBe('Flow made the fixes · checking them')
+    expect(flowRoundLine([turn(fix, { state: 'running' })])).toBeNull()
+    expect(flowRoundLine([turn(fix, { state: 'failed' })])).toBe('Flow’s fixes stopped before they were made')
+  })
+
+  it('says what a chat may do where the card is', () => {
+    expect(cardChatEmpty('build', true)).toMatch(/the plan itself changes in the Plan chat/)
     expect(cardChatEmpty('build', false)).toMatch(/can change the code.*Done discussing/)
     expect(cardChatEmpty('review', false)).toMatch(/changes nothing/)
-    for (const t of [cardChatEmpty('build', true), cardChatEmpty('build', false), cardChatEmpty('review', false)]) expect(t).not.toMatch(/Claude|Codex/)
+    for (const t of [cardChatEmpty('build', true), cardChatEmpty('build', false), cardChatEmpty('review', false)]) expect(t).not.toMatch(/Claude|Codex|Main/)
   })
 })
 

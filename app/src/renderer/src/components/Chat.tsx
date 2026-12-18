@@ -11,7 +11,8 @@ import { MediaViewer, type Zoomed } from './Media'
 import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, turnShots, workSummary, type Attachment, type ChatRef, type ChatTurn, type Note, type Step } from '../../../shared/chat'
 import { chatRefs } from '../../../shared/chatrefs'
 import { usePublished, type RecordView } from './record/store'
-import { chatTimeline, dividerText, type ChatSessionName, type TimelineEntry, type TimelineMarks } from '../../../shared/timeline'
+import { dividerText, planTimeline, type TimelineEntry, type TimelineMarks } from '../../../shared/timeline'
+import { DRAFT_SESSION } from '../../../shared/chats'
 import type { StreamLine } from '../../../shared/types'
 import { answerMessage } from '../../../shared/display'
 import { signedOutText, type SignInTool } from '../../../shared/signins'
@@ -85,6 +86,12 @@ function sessionOf(task: string, session: string): Session {
     s = { task, session, lines: [], running: false, finishing: false, stopping: false, error: null, queue: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
     sessions.set(key, s)
     const ss = s
+    // The box with no chat yet (shared/chats.ts DRAFT_SESSION) has nothing to read: sending starts a chat.
+    if (session === DRAFT_SESSION) {
+      s.loaded = true
+      s.snapshot = { ...snapshot, loaded: true }
+      return s
+    }
     flow()
       .transcript(task, session)
       .then((lines) => {
@@ -165,6 +172,26 @@ export function sendTurn(task: string, session: string, text: string, files: Att
   return runTurn(s, q)
 }
 
+/**
+ * Sends from the box with no chat yet (shared/chats.ts DRAFT_SESSION): the message shows at once as sent, with the
+ * chat working, while `create` makes the chat (an engine round trip); then it goes to that chat as its first message.
+ * Answers the new chat's session, or null when none was made: the message is back in the box to send again.
+ */
+export async function sendFromDraft(task: string, text: string, files: Attachment[], create: () => Promise<string | null>): Promise<string | null> {
+  const d = sessionOf(task, DRAFT_SESSION)
+  const q = { key: `q${keys++}`, text, files }
+  d.lines = [...d.lines, { type: 'user_message', text, at: new Date().toISOString(), attachments: files }]
+  d.running = true
+  emit(d)
+  const session = await create()
+  d.running = false
+  d.lines = []
+  if (!session) d.returned = [...d.returned, q]
+  else void sendTurn(task, session, text, files)
+  emit(d)
+  return session
+}
+
 /** The queued messages Stop sent back, taken once by the box. */
 function takeReturned(task: string, session: string): Queued[] {
   const s = sessionOf(task, session)
@@ -210,7 +237,7 @@ export function resetSession(task: string, session: string) {
   emit(s)
 }
 
-export async function finishSession(task: string, session: 'plan' | 'discuss' | 'stack-init' | 'repair') {
+export async function finishSession(task: string, session: 'plan' | 'discuss' | 'stack-init' | 'repair' | `chat:${string}`) {
   const s = sessionOf(task, session)
   s.finishing = true
   const r = await stream(s, (onLine) => flow().done(task, session, onLine))
@@ -219,8 +246,9 @@ export async function finishSession(task: string, session: 'plan' | 'discuss' | 
   return r
 }
 
-/** Ends the session (validates the plan and reviews it, or checks the fixes); it always reads "Done". */
-export function ChatDone({ task, session, onDone }: { task: string; session: 'plan' | 'discuss'; onDone?: () => void }) {
+/** Ends the session (validates the plan and reviews it, or checks the fixes: the discussion's, or a chat's that may
+ * edit, `chat:<id>`); it always reads "Done". */
+export function ChatDone({ task, session, onDone }: { task: string; session: 'plan' | 'discuss' | `chat:${string}`; onDone?: () => void }) {
   const snap = useSession(task, session)
   const busy = useMemo(() => snap.running || snap.finishing || chatBusy(toChat(snap.lines)), [snap])
   // Nothing said yet, nothing to end: no standing button.
@@ -238,7 +266,7 @@ export function ChatDone({ task, session, onDone }: { task: string; session: 'pl
  * button starts, a turn from the terminal) show without a restart. Only a longer transcript replaces what is shown.
  */
 function reload(s: Session) {
-  if (s.running || s.reloading) return
+  if (s.running || s.reloading || s.session === DRAFT_SESSION) return
   s.reloading = true
   flow()
     .transcript(s.task, s.session)
@@ -308,9 +336,8 @@ export interface Pending {
 }
 
 const sentNonces = new Set<number>()
-const NO_LINES: StreamLine[] = []
 
-/** Where the change's chat moved between planning and discussing: a quiet rule with "Plan approved · 18h ago". */
+/** Where the plan was approved, or reopened: a quiet rule with "Plan approved · 18h ago" (shared/timeline.ts). */
 function Divider({ label, at }: { label: string; at: number | null }) {
   return (
     <div className="flex items-center gap-3 py-1 text-[12px] text-muted" role="separator" data-testid="chat-divider" data-label={label}>
@@ -343,7 +370,9 @@ export function Chat({
   chipsFirst,
   autoFocus,
   preface,
-  alongside,
+  marks,
+  only,
+  onSend,
   placeholder,
   className
 }: {
@@ -372,21 +401,23 @@ export function Chat({
   autoFocus?: boolean
   /** Put before the first message only, unseen in the box: a highlighted passage, quoted, for its own thread. */
   preface?: string
-  /** A change's one chat (design.md section 25): the other of its two conversations, shown with this one in the order
-   * they happened, with "Plan approved" and "Changing the plan" between them. Messages still go to `session`. */
-  alongside?: { session: ChatSessionName; marks: TimelineMarks }
+  /** The Plan chat (design.md section 37): where its plan was approved and reopened, as quiet dividers. */
+  marks?: TimelineMarks
+  /** Only these turns of the session (What Flow did: Flow's own; Earlier discussion: what the person typed). */
+  only?: (t: ChatTurn) => boolean
+  /** Sending goes here instead of to `session`: the box with no chat yet, which starts one with the message. */
+  onSend?: (text: string, files: Attachment[]) => void
   /** The box's hint instead of "Message Claude" ("What should change in the plan?" while it is being changed). */
   placeholder?: string
   className?: string
 }) {
   const snap = useSession(task, session)
-  const turns = useTurns(snap.lines)
-  const other = useSession(task, alongside?.session ?? session)
-  const otherTurns = useTurns(alongside ? other.lines : NO_LINES)
-  const marksKey = JSON.stringify(alongside?.marks ?? null)
-  const timeline = useMemo(() => (alongside
-    ? chatTimeline(session === 'plan' ? turns : otherTurns, session === 'plan' ? otherTurns : turns, alongside.marks)
-    : null), [turns, otherTurns, session, marksKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const all = useTurns(snap.lines)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const turns = useMemo(() => (only ? all.filter(only) : all), [all])
+  const marksKey = JSON.stringify(marks ?? null)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const timeline = useMemo(() => (marks ? planTimeline(turns, marks) : null), [turns, marksKey])
   // The card redraws on every status poll; keep these the same so the turns do not.
   // A thread on a card: the ids its record knows, shown by name, and opened in the card's views.
   const published = usePublished(task)
@@ -423,7 +454,7 @@ export function Chat({
   useEffect(() => {
     if (!pending || sentNonces.has(pending.nonce)) return
     sentNonces.add(pending.nonce)
-    if (pending.send) void sendTurn(task, session, pending.message)
+    if (pending.send) void (onSend ? onSend(pending.message, []) : sendTurn(task, session, pending.message))
     else {
       setDraft(pending.message)
       box.current?.focus()
@@ -483,6 +514,7 @@ export function Chat({
     const sent: Attachment[] = files.map((f) => ({ id: f.id!, name: f.name, kind: f.kind, size: f.size, preview: f.preview }))
     setDraft('')
     setFiles([])
+    if (onSend) return onSend(t, sent)
     void sendTurn(task, session, preface && !snap.lines.length ? preface + t : t, sent)
   }
   const stop = () => void stopTurn(task, session)
@@ -548,12 +580,8 @@ export function Chat({
         {/* In a card the chat is the page's reading column, edge to edge with the tabs. */}
         <ConversationContent className={bare ? COLUMN : 'mx-auto w-full max-w-[760px]'}>
           {!turns.length && !timeline?.length && <ConversationEmptyState className="py-16" description={empty ?? 'Nothing said yet.'} />}
-          {(timeline ?? turns.map((turn): TimelineEntry => ({ kind: 'turn', turn, session: session as ChatSessionName }))).map((e) => {
+          {(timeline ?? turns.map((turn): TimelineEntry => ({ kind: 'turn', turn }))).map((e) => {
             if (e.kind === 'divider') return <Divider key={e.id} label={e.label} at={e.at} />
-            // The other conversation's turns are history here: read, never answered again.
-            if (e.session !== session)
-              return <Turn key={`${e.session}-${e.turn.id}`} t={e.turn} task={fileTask} links={refs} onLink={link} last={false} onView={setViewing}
-                failure={e.turn.state === 'failed' ? 'shown' : undefined} />
             const t = e.turn
             const i = turns.indexOf(t)
             return (

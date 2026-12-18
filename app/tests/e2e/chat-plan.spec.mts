@@ -1,5 +1,5 @@
-// One chat per change (design.md section 25), on the demo data's stand-in engine: no Planning | Discussion switch;
-// on a built change, a message that changes what it does is proposed as such (Change what it does / Just discuss) and
+// A change's chats (design.md sections 25 and 37), on the demo data's stand-in engine: no Planning | Discussion switch
+// and no Main; in a chat on a built change, a message that changes what it does is proposed as such (Change what it does / Just discuss) and
 // the proposal waits through leaving the change; taking it records a decision whose fix is made, with no plan session
 // and the stage where it was; something for the pull request is drafted, edited and added, and waits for Flow to post
 // it. Re-planning from scratch: replan.spec.mts. Shots in dark and light at 1100 and 1440.
@@ -58,10 +58,12 @@ const openChange = async (title: string) => {
   await expect(page.getByTestId('chat')).toBeVisible()
 }
 
-test('one chat: no switch, and it says what it is for', async () => {
+test('no switch and no Main: a new chat on a built change says what it is for', async () => {
   await openChange('Export members as CSV')
   await expect(page.getByTestId('chat-session')).toHaveCount(0)
-  await expect(page.getByTestId('chat')).toContainText('Ask about the change, or say how you want it built.')
+  await expect(page.getByTestId('chat-strip')).not.toContainText('Main')
+  await page.getByTestId('chat-new').click()
+  await expect(page.getByTestId('chat')).toContainText('A chat about this change. Flow can change the code here')
   await expect(page.getByText('Notes you make here go into the PR.')).toHaveCount(0)
 })
 

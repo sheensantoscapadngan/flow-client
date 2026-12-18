@@ -94,10 +94,20 @@ def unit_test():
           == ["decision", "evidence", "pull_request", "update_base", "plan_change"]
           and fd.draft_input(d, dict(approved, replan={"open": True}), record, "discuss", approved=True)["kinds"]
           == ["decision", "evidence", "pull_request", "update_base"]
-          and fd.draft_input(d, state, record, "thread:rules:R1", approved=True)["kinds"] == ["decision", "evidence"]
+          and fd.draft_input(d, state, record, "thread:rules:R1", approved=True)["kinds"]
+          == ["decision", "evidence", "plan_change"]
+          and fd.draft_input(d, state, record, "thread:rules:R1")["kinds"] == ["decision", "evidence"]
           and "pull_request" not in fd.draft_input(d, dict(state, kind="review"), record, "discuss")["kinds"],
           "the change's own chat may propose pull request text, and a plan change once the plan is approved and "
-          "not already open; a thread or a review proposes neither")
+          "not already open; a thread only the plan change; a review neither")
+    check(fd.build_kinds(state, "chat:c1", approved=True)
+          == ["decision", "evidence", "pull_request", "update_base", "plan_change"]
+          and fd.build_kinds(state, "chat:c1") == ["decision", "evidence", "pull_request", "update_base"]
+          and fd.build_kinds(dict(state, replan={"open": True}), "chat:c1", approved=True)
+          == ["decision", "evidence", "pull_request", "update_base"]
+          and fd.build_kinds(state, "plan", approved=True) == ["decision", "evidence", "pull_request", "update_base"],
+          "every chat on the change is the change's own: pull request text, the base branch, and once approved a "
+          "change in what it does (the plan's own chat never: it is the plan)")
     given = fd.draft_input(d, state, record, "thread:rules:R1")
     given["kinds"] = ["pull_request", "plan_change"]
     out = fd.parse({"proposals": [
