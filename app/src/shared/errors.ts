@@ -1,5 +1,6 @@
 // What flow's app API says when it refuses, as one sentence a person can read: never its JSON, a pid or a stack.
 import { sshProblem } from './machines'
+import { engineLine } from './display'
 
 /** One sentence from an error answer: the engine's `{error, reason}` (or plain text), or the status when it said nothing. */
 export function apiError(status: number, body: string): string {
@@ -25,9 +26,9 @@ export function apiError(status: number, body: string): string {
 const clause = (s: string) =>
   s.split('\n')[0].replace(/\s*\(pid \d+\)/g, '').replace(/\s+/g, ' ').trim().replace(/[.:;,]+$/, '')
 
-/** Capitalised, ended, and short. */
+/** Capitalised, ended, and short; no internal names (an ID, a decision's subject) and no code marks. */
 export function sentence(s: string): string {
-  let t = clause(s)
+  let t = clause(engineLine(s.split('\n')[0]))
   if (!t) return ''
   if (t.length > 200) t = `${t.slice(0, 197).trimEnd()}…`
   t = t[0].toUpperCase() + t.slice(1)
@@ -67,11 +68,17 @@ const VERBS: Record<string, string> = {
   'update-base': 'bring in the base branch',
   'update-base-push': 'push the update',
   'update-base-undo': 'undo the update',
-  'pr-now': 'open the pull request'
+  'pr-now': 'open the pull request',
+  pr: 'open the pull request',
+  'merge-check': 'check the merge',
+  'revise-plan': 'revise the plan',
+  'change-here': 'make the change here',
+  'change-match': 'make the code match the plan',
+  'change-undo': 'undo your edit'
 }
 
 /** The words for an action in "Couldn't …". */
-export const actionVerb = (action: string) => VERBS[action] ?? action
+export const actionVerb = (action: string) => VERBS[action] ?? 'do that'
 
 /** What the main process says when flow home runs but is too busy to answer in time (a Mac under load): the service
  * is there and the app is waiting on it, which is not the same as "Can't reach Flow". */

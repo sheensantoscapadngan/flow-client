@@ -246,10 +246,10 @@ export class Homes {
 
 /** The calls that name a card first: each goes to the card's own home, with its name there. */
 const PER_CARD = new Set<keyof DataSource>([
-  'task', 'transcript', 'turn', 'upload', 'stopTurn', 'done', 'action', 'fix', 'decide', 'decideBatch', 'rename', 'dismissStop', 'readMarks', 'markRead', 'readMeaning', 'editDraft', 'refreshPr',
+  'task', 'progress', 'transcript', 'turn', 'upload', 'stopTurn', 'done', 'action', 'fix', 'decide', 'decideBatch', 'rename', 'dismissStop', 'readMarks', 'markRead', 'readMeaning', 'editDraft', 'refreshPr',
   'mergeCheck', 'merge', 'markDone', 'reopen', 'doneBrowser', 'deleteCheck', 'deleteCard',
   'relatedPr', 'file', 'chatFile', 'diff', 'appAction', 'appLog', 'appMocks', 'doc', 'commentDraft', 'ownFinding', 'keepPoint', 'fileAt', 'repairUndo',
-  'address', 'addressDecide', 'addressRedraft', 'addressUndo', 'logins', 'saveLogins', 'addressPost', 'tryRun', 'tryStop', 'prAdd', 'prDrop', 'postReplies', 'raiseFinding',
+  'address', 'addressDecide', 'addressRedraft', 'addressUndo', 'logins', 'saveLogins', 'addressPost', 'tryRun', 'tryStop', 'prAdd', 'prDrop', 'postReplies', 'postComments', 'raiseFinding',
   // A card's extra chats (design.md section 37) live with the card. A repository chat is this Mac's: its id has no
   // machine in it, so its transcript and turns reach this Mac's home by the same routing.
   'chats', 'chatNew', 'chatSet'

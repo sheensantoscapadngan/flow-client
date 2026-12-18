@@ -109,10 +109,10 @@ test('a review opens on Behaviour under the author\'s words; the size opens the 
 // what your review holds so far where you look. Nothing is decided by default; there is no Apply.
 test('Findings: Go through findings opens the first one; Comment on it and Drop it take effect at once, with Undo', async () => {
   const says = page.getByTestId('next-says')
-  // One action, one path: the findings, with the reading as a quiet line that goes nowhere.
+  // One action, one path: the findings, with the reading as a quiet line whose only way is Next unread.
   await expect(says).toHaveText(/^Your review so far: 1 comment · \d+ to go\.$/)
   await expect(page.getByTestId('primary')).toHaveText('Go through findings')
-  await expect(page.getByTestId('next').getByRole('button', { name: /read/i })).toHaveCount(0)
+  await expect(page.getByTestId('next').getByRole('button', { name: /read/i })).toHaveText([/^\d+ of \d+ read · Next unread$/])
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
     await page.screenshot({ path: join(shots, `r3-findings-before-${t}.png`) })
@@ -157,10 +157,13 @@ test('Findings: Go through findings opens the first one; Comment on it and Drop 
   await expect(sec.getByTestId('finding-raw')).toContainText('TEST-3: opened /report?name=')
   await sec.getByTestId('finding-open').click()
 
-  // Comment on it: the row moves to Your comments at once, with the comment and Edit and Undo; the next one that needs
-  // you opens in its place and takes the keyboard; the tally moves where you look.
+  // Comment on it asks, in the row, what the comment should say (optional); Comment then moves the row to Your
+  // comments, with the comment and Edit and Undo; the next one that needs you opens in its place and takes the
+  // keyboard; the tally moves where you look.
   const cdx = rows.filter({ hasText: 'Rounding moved from half up to half even' })
   await cdx.getByTestId('finding-comment').click()
+  await expect(cdx).toHaveAttribute('data-state', 'open')
+  await cdx.getByTestId('finding-choose-go').click()
   await expect(cdx).toHaveAttribute('data-state', 'comment')
   await expect(page.getByTestId('findings-comments').getByTestId('finding-row').filter({ hasText: 'Rounding moved from half up to half even' })).toHaveCount(1)
   await expect(page.getByTestId('findings-needs-label')).toHaveText(`Needs you · ${left - 1}`)
@@ -182,6 +185,7 @@ test('Findings: Go through findings opens the first one; Comment on it and Drop 
   // Drop it: folded away under Dropped, with Undo; Undo puts it back in Needs you to decide.
   const imp = rows.filter({ hasText: 'Two callers still pass the old precision argument' })
   await imp.getByTestId('finding-drop').click()
+  await imp.getByTestId('finding-choose-go').click()
   await expect(page.getByTestId('findings-dropped-toggle')).toHaveText('Dropped · 1')
   await expect(imp).toHaveCount(0)
   await page.getByTestId('findings-dropped-toggle').click()
@@ -198,12 +202,12 @@ test('Findings: Go through findings opens the first one; Comment on it and Drop 
   await expect(page.getByTestId('findings-dropped')).toHaveCount(0)
   await expect(page.getByTestId('findings-tally')).toHaveText(/^Your review so far: 2 comments · \d+ to go$/)
 
-  // Comment on all the clear defects is one explicit click, with Undo.
+  // Comment on all the clear defects is one explicit click, with Undo until they go up together.
   const all = page.getByTestId('comment-all')
   await expect(all).toHaveText(/^Comment on all \d+ clear defects$/)
   const n = Number((await all.innerText()).match(/\d+/)![0])
   await all.click()
-  await expect(page.getByTestId('comment-all-done')).toContainText(`Commented on ${n}`)
+  await expect(page.getByTestId('comment-all-done')).toContainText(`Commented on ${n}. They go up together once Flow has drafted them.`)
   await expect(imp).toHaveAttribute('data-state', 'comment')
   await page.getByTestId('comment-all-undo').click()
   await expect(imp).toHaveAttribute('data-state', 'open')
@@ -282,6 +286,7 @@ test('every finding decided: Flow drafts the comments by itself, where they will
     const open = rows.filter({ has: page.locator('[data-testid=finding-act]') }).first()
     const title = await open.getByTestId('finding-title').innerText()
     await open.getByTestId(/Long|Unlikely|Not confirmed/.test(await open.innerText()) ? 'finding-drop' : 'finding-comment').click()
+    await open.getByTestId('finding-choose-go').click()
     await expect(page.getByTestId('findings-needs').getByTestId('finding-row').filter({ hasText: title })).toHaveCount(0)
   }
   // Nothing left that needs you: one quiet line, the tidy-ups still to go.
@@ -291,15 +296,17 @@ test('every finding decided: Flow drafts the comments by itself, where they will
   const tidy = page.getByTestId('tidy').getByTestId('finding-row').filter({ has: page.locator('[data-testid=finding-act]') })
   await expect(tidy).toHaveCount(2)
   await tidy.first().getByTestId('finding-drop').click()
+  await tidy.first().getByTestId('finding-choose-go').click()
   await expect(tidy).toHaveCount(1)
   await tidy.first().getByTestId('finding-drop').click()
+  await tidy.first().getByTestId('finding-choose-go').click()
 
   // Every finding decided: Claude drafts the comments by itself, where they will appear, with how long is left.
-  // Nothing is posted from here.
+  // Nothing is posted from here: each goes up when the person posts it.
   await expect(page.getByTestId('drafting-line')).toHaveText(/^Drafting \d+ comments…$/, { timeout: 5000 })
   await expect(page.getByTestId('drafting-bar')).toHaveAttribute('role', 'progressbar')
   await expect(page.getByTestId('drafting-left')).toHaveText(/left|longer than usual/)
-  await expect(page.getByTestId('comments')).toContainText('Nothing goes to GitHub until you post them.')
+  await expect(page.getByTestId('comments')).toContainText('Each goes to GitHub only when you post it.')
   await expect(page.getByTestId('primary')).toHaveCount(0)
   await expect(page.getByTestId('next-says')).toHaveText('Drafting your comments. Nothing needed from you.')
   await expect(page.getByTestId('next').getByTestId('progress-line')).toHaveCount(0)
@@ -333,17 +340,16 @@ test("a review's tabs are named as a change's, and it has the one Chat", async (
   await page.getByTestId('tab-read').click()
 })
 
-test('comments: edit a draft, hold one back, confirm, post', async () => {
+test('comments: edit a draft, then post each one by itself, at once', async () => {
   // Nothing needs you on Findings now: one quiet line, and a link to where your comments are.
   await page.getByTestId('tab-decisions').click()
-  await expect(page.getByTestId('findings-needs-none')).toHaveText(/^All decided\. Your \d+ comments are on the Comments tab$/)
+  await expect(page.getByTestId('findings-needs-none')).toHaveText(/^All decided\. \d+ comments still to post, each from the Comments tab$/)
   await expect(page.getByTestId('findings-needs-label')).toHaveCount(0)
   await page.getByTestId('findings-to-comments').click()
   await expect(page.locator('.tabs .tab.active')).toHaveText(/^Comments/)
   await page.getByTestId('tab-comments').click()
-  // Nothing read yet: Read the rest is the next action, and Post review sits beside it (design.md section 32).
-  await expect(page.getByTestId('primary')).toHaveText('Read the rest', { timeout: 10_000 })
-  await expect(page.getByTestId('next-secondary')).toHaveText('Post review (3)')
+  // The next thing is to look at the drafts: each has its own Post, and nothing goes up together (design.md section 31).
+  await expect(page.getByTestId('next-says')).toHaveText('3 drafted comments to look at.', { timeout: 10_000 })
   await expect(page.getByTestId('drafting')).toHaveCount(0)
   const drafts = page.getByTestId('comments').getByTestId('draft')
   await expect(drafts).toHaveCount(3)
@@ -398,11 +404,12 @@ test('comments: edit a draft, hold one back, confirm, post', async () => {
   await expect(page.getByTestId('drafting')).toHaveCount(0, { timeout: 10_000 })
   await expect(drafts.nth(1)).toHaveAttribute('data-stale', 'false')
   expect(await drafts.first().textContent()).toContain('Could it return 0 when')
-  await expect(page.getByTestId('next-secondary')).toHaveText('Post review (3)')
-  // The tab's one bar says what goes up, with its one Post: the same question as the Next panel's Post review.
-  await expect(page.getByTestId('post-progress')).toHaveText('3 comments to post')
-  await expect(page.getByTestId('post-button')).toHaveText('Post 3 comments')
-  await expect(page.getByTestId('post-button')).toBeEnabled()
+  // No batch, no queue: every draft has its own Post, and nothing says what goes up together.
+  await expect(drafts.getByTestId('draft-post')).toHaveCount(3)
+  for (const i of [0, 1, 2]) await expect(drafts.nth(i).getByTestId('draft-post')).toBeEnabled()
+  await expect(page.getByTestId('post-button')).toHaveCount(0)
+  await expect(page.getByTestId('post-progress')).toHaveCount(0)
+  await expect(page.getByTestId('next-secondary')).toHaveCount(0)
   // Before the review is up there are no threads with the author yet.
   await expect(page.getByTestId('threads-part')).toHaveCount(0)
 
@@ -422,35 +429,55 @@ test('comments: edit a draft, hold one back, confirm, post', async () => {
   await expect(drafts.nth(2)).toHaveAttribute('data-stale', 'false')
   expect(await drafts.first().textContent()).toContain('Could it return 0 when')
 
-  await drafts.nth(2).hover()
-  await drafts.nth(2).getByTestId('hold').click()
-  await expect(drafts.nth(2)).toHaveAttribute('data-held', 'true')
-  // The panel counts only what goes up.
-  await expect(page.getByTestId('next-secondary')).toHaveText('Post review (2)')
-  await expect(page.getByTestId('post-progress')).toHaveText('2 comments to post · 1 held back')
-  await expect(page.getByTestId('post-button')).toHaveText('Post 2 comments')
+  // Post sends that one comment at once: a spinner on it while it goes up, the others wait for it.
+  type G = { __flowPostGate?: Promise<void>; __flowPostOpen?: () => void; __flowPostFail?: string; __flowCommentPosts?: string[][][] }
+  await app.evaluate(() => {
+    const g = globalThis as unknown as G
+    g.__flowPostGate = new Promise<void>((done) => (g.__flowPostOpen = done))
+  })
+  await drafts.first().getByTestId('draft-post').click()
+  await expect(drafts.first().getByTestId('draft-post')).toHaveAttribute('aria-busy', 'true')
+  await expect(drafts.nth(1).getByTestId('draft-post')).toBeDisabled()
   await page.screenshot({ path: join(shots, 'r7-comments.png') })
+  await app.evaluate(() => {
+    const g = globalThis as unknown as G
+    g.__flowPostGate = undefined
+    g.__flowPostOpen?.()
+  })
+  // Once up it says Posted, with its link on GitHub, where it was.
+  await expect(drafts.first().getByTestId('draft-posted')).toContainText('Posted')
+  await expect(drafts.first()).toHaveAttribute('data-posted', 'true')
+  expect(await drafts.first().textContent()).toContain('Could it return 0 when')
+  await drafts.first().getByTestId('draft-posted-link').click()
+  expect((await opened()).at(-1)).toBe('https://github.com/acme/app/pull/7#pullrequestreview-1')
+  await expect(page.getByTestId('next-says')).toHaveText('2 more drafted comments to look at.')
+  await expect(page.getByTestId('stepper').locator('[data-step=your_turn]')).toHaveAttribute('data-status', 'needs')
 
-  await page.getByTestId('next-secondary').click()
-  const confirm = page.getByTestId('post-confirm')
-  await expect(confirm).toContainText('Post 2 comments to #7?')
-  await expect(confirm.getByTestId('confirm-item')).toHaveCount(2)
-  expect(await confirm.getByTestId('confirm-item').first().textContent()).toContain('Could it return 0 when')
-  await expect(confirm).toContainText('Held back, not posted: #3')
-  // Nothing on this review was marked read: the one question says so, and still posts (design.md section 28).
-  await expect(confirm.getByTestId('post-unread')).toContainText('not read yet')
-  await page.screenshot({ path: join(shots, 'r8-post-confirm.png') })
-  await app.evaluate(() => (globalThis as unknown as { __flowFixtures: { caughtUp: () => void } }).__flowFixtures.caughtUp())
-  await page.getByTestId('post-confirm-ok').click()
+  // GitHub refusing it: why, in plain words, on that comment; nothing else moves, and Post tries again.
+  await app.evaluate(() => {
+    ;(globalThis as unknown as G).__flowPostFail = 'GitHub did not accept the review: the pull request is locked.'
+  })
+  await drafts.nth(1).getByTestId('draft-post').click()
+  await expect(drafts.nth(1).getByTestId('draft-post-error')).toHaveText("Couldn't post it: GitHub did not accept the review: the pull request is locked.")
+  await expect(drafts.nth(1)).toHaveAttribute('data-posted', 'false')
+  await page.screenshot({ path: join(shots, 'r8-post-failed.png') })
+  await drafts.nth(1).getByTestId('draft-post').click()
+  await expect(drafts.nth(1)).toHaveAttribute('data-posted', 'true')
+  await expect(drafts.nth(1).getByTestId('draft-post-error')).toHaveCount(0)
+  await drafts.nth(2).getByTestId('draft-post').click()
+  await expect(drafts.nth(2)).toHaveAttribute('data-posted', 'true')
+  // Each went up by itself, as its own review.
+  const posts = await app.evaluate(() => (globalThis as unknown as G).__flowCommentPosts ?? [])
+  expect(posts.map((p) => p.length)).toEqual([1, 1, 1])
+
+  // The last one up: the review waits on the author.
   await expect(page.getByTestId('next-says')).toHaveText('Waiting on teammate. Flow says when they push or reply.', { timeout: 5000 })
   await expect(page.getByTestId('stepper').locator('[data-step=waiting_on_author]')).toHaveAttribute('data-status', 'now')
   await expect(page.getByTestId('primary')).toHaveText('Open the pull request')
-  // What is posted is on GitHub, and its thread is below on the same tab: the drafts listed are only what is left to
-  // post, here the one held back. There is no Conversation tab (2026-12-18).
+  // What is posted is on GitHub, and its thread is below on the same tab. There is no Conversation tab (2026-12-18).
   await expect(page.getByTestId('tab-followup')).toHaveCount(0)
   await page.getByTestId('tab-comments').click()
-  await expect(page.getByTestId('comments').getByTestId('draft')).toHaveCount(1)
-  await expect(page.getByTestId('comments').locator('[data-testid=draft][data-posted=true]')).toHaveCount(0)
+  await expect(page.getByTestId('comments').locator('[data-testid=draft][data-posted=false]')).toHaveCount(0)
   await expect(page.getByTestId('threads-part')).toBeVisible()
 })
 
@@ -468,10 +495,10 @@ test('follow-up: Review what changed once the author pushed; each comment says w
   await expect(threads).toHaveCount(3)
   await expect(threads.getByTestId('thread-state')).toHaveText(['Fixed', 'Answered', 'Still open'])
   await expect(page.getByTestId('round-line')).toContainText('Round 2')
-  // The tab says what it is for at its top, and Post is there.
+  // The tab says what it is for at its top; each reply has its own Post.
   await expect(page.getByTestId('round-head')).toContainText('Reply to priya')
-  await expect(page.getByTestId('round-intro')).toContainText('Nothing goes to GitHub until you post.')
-  await expect(page.getByTestId('post-button')).toBeVisible()
+  await expect(page.getByTestId('round-intro')).toContainText('Each goes to GitHub when you post it.')
+  await expect(page.getByTestId('post-button')).toHaveCount(0)
   await page.screenshot({ path: join(shots, 'r9-followup.png'), fullPage: true })
   await threads.first().getByTestId('thread-where').click()
   // A comment opens its thread on GitHub.

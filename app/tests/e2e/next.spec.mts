@@ -238,10 +238,10 @@ test('a review page is the PR\'s full title, its own steps and the Next panel; t
   await expect(page.getByTestId('stepper').getByTestId('step')).toHaveText(['Reviewing', 'Your turn, needs you', 'Waiting on author'])
   await expect(step('reviewing')).toHaveAttribute('data-status', 'done')
   await expect(next()).toHaveAttribute('data-state', 'needs_you')
-  // Reading what is left is the step before posting (design.md section 32); Post stays beside it.
-  await expect(next().getByTestId('next-says')).toHaveText(/^3 comments drafted\. Read the rest before you post: \d+ left\.$/)
-  await expect(next().getByTestId('primary')).toHaveText('Read the rest')
-  await expect(next().getByTestId('next-secondary')).toHaveText('Post review (3)')
+  // The drafts are the next thing to look at; each goes up from its own Post on Comments (design.md section 31).
+  await expect(next().getByTestId('next-says')).toHaveText('3 drafted comments to look at.')
+  await expect(next().getByTestId('primary')).toHaveText('Read them')
+  await expect(next().getByTestId('next-secondary')).toHaveCount(0)
   // Nothing else says where it is: no badge, no strip, no count line, and no second action in the top bar.
   await expect(page.getByTestId('page-header').getByTestId('primary')).toHaveCount(0)
   await expect(page.getByTestId('head-row').locator('.pill')).toHaveCount(0)

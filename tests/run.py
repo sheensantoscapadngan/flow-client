@@ -531,13 +531,15 @@ def review_tests():
           "every Codex review runs the configured model at the configured effort")
     check(not any("--ignore-user-config" in h for h in heads),
           "Codex reviewing a member's PR loads the person's config.toml as before")
-    bugs = [open(os.path.join(logs, f)).readline() for f in os.listdir(logs) if f.split("-2")[0] == "review-bugs"]
+    bugs = [open(os.path.join(logs, f)).readline() for f in os.listdir(logs)
+            if f.endswith(".log") and f.split("-2")[0] == "review-bugs"]
     check(bugs and all("--dangerously-skip-permissions" in h and "dontAsk" not in h and "--allowedTools" not in h
                        and "--strict-mcp-config" in h and "--setting-sources user" in h
                        and "claude-guard-review-settings.json" in h for h in bugs),
           "Claude's review of a member's PR keeps every tool it uses (the repository's tests, git), with no MCP server "
           "and the review guard's credential rules (%r)" % bugs[:1])
-    checks = [open(os.path.join(logs, f)).readline() for f in os.listdir(logs) if f.startswith("confirm-findings")]
+    checks = [open(os.path.join(logs, f)).readline() for f in os.listdir(logs)
+              if f.startswith("confirm-findings") and f.endswith(".log")]
     check(checks and all("--dangerously-skip-permissions" in h and "dontAsk" not in h for h in checks),
           "so does the check of the findings")
     others = {f.split("-2")[0]: open(os.path.join(logs, f)).readline() for f in os.listdir(logs)
@@ -1331,7 +1333,8 @@ def integration_and_blind_test():
     head = [open(os.path.join(logs, f)).read() for f in os.listdir(logs) if f.startswith("review-integration-") and f.endswith(".log")]
     check(e.n("review-integration") == 1 and head and "--search" in head[0].splitlines()[0]
           and "calc.js: const r = await fetch(url);" in head[0], "an outbound call runs the integration review with web search and names the line")
-    check(not any("--search" in open(os.path.join(logs, f)).readline() for f in os.listdir(logs) if f.startswith("review-security-")),
+    check(not any("--search" in open(os.path.join(logs, f)).readline() for f in os.listdir(logs)
+                  if f.startswith("review-security-") and f.endswith(".log")),
           "other reviews run without web search")
     e.flow("review")
     check(e.n("review-security") == 2 and "Can we keep the old export?" in open(e.work + "/review-feature/pr-context.md").read(),
@@ -1888,7 +1891,17 @@ def address_app_test():
     check("Git has no name" in out and 'git config --global user.name' in out and not os.path.exists(posts)
           and "calc.js" in e.git("status", "--porcelain"),
           "without the person's own git identity, nothing is committed, pushed or posted")
+    seen = len(events(e, "feature"))
     out = e.flow("replies", "--only-file", confirmed, "--push", "--json")
+    posting = [x for x in events(e, "feature")[seen:] if x["type"] == "progress"]
+    check([(x["command"], x["step"], x["state"]) for x in posting] == [
+        ("replies-push", 1, "running"), ("replies-push", 2, "running"), ("replies-push", 3, "running"),
+        ("replies-push", 3, "done")] and posting[0]["steps"] == ["Push your fixes", "Check each reply still waits",
+                                                                 "Post the replies"]
+          and json.load(open(e.work + "/feature/progress.json"))["command"] == "replies-push"
+          and not os.path.exists(e.work + "/address-feature/progress.json"),
+          "Post and push shows its steps on the build card whose PR the replies answer (%r)"
+          % [(x["command"], x["step"], x["state"]) for x in posting])
     sent = [json.loads(l) for l in open(posts)]
     remote = subprocess.run(["git", "--git-dir", os.path.join(TMP, "address-app-remote.git"), "log", "-1", "--format=%s",
                              "feature"], capture_output=True, text=True).stdout.strip()
@@ -3057,7 +3070,15 @@ def comments_test():
     out = e.flow("comments", stdin="y\n", env={"FAKE_REVIEW_FAIL": "1"}, expect=1)
     check("did not accept the review" in out and "posted_comments" not in e.state("review-feature")["review"],
           "a rejected review records nothing as posted")
+    seen = len(events(e, "review-feature"))
     out = e.flow("comments", stdin="2\n")
+    posting = [x for x in events(e, "review-feature")[seen:] if x["type"] == "progress"]
+    check([(x["command"], x["step"], x["state"]) for x in posting] == [("comments", 1, "running"), ("comments", 2, "running"),
+                                                                       ("comments", 2, "done")]
+          and posting[0]["steps"] == ["Write a comment for each finding raised", "Post the comments"]
+          and json.load(open(task + "/progress-drafting.json"))["command"] == "comments",
+          "Post shows its steps, in the file beside the card's own (it runs beside a test pass) (%r)"
+          % [(x["command"], x["step"], x["state"]) for x in posting])
     review = json.loads(open(e.count + "/posted-reviews").read().splitlines()[-1])
     head = e.git("rev-parse", "HEAD")
     check(review["commit_id"] == head and review["event"] == "COMMENT" and review["comments"][0]["path"] == "calc.js"
@@ -3503,6 +3524,103 @@ def comments_later_batch_test():
           "then it waits on the author again, and the finding stays in round 2")
 
 
+def comments_one_test():
+    print("== comments: the app posts one drafted comment at once, as it is, beside a drafting run, and says why not")
+    e = Env("comments-one")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 31)))
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    lines = open(e.repo + "/calc.js").read().splitlines()
+    lines[1], lines[24] = "two", "twenty-five"
+    open(e.repo + "/calc.js", "w").write("\n".join(lines) + "\n")
+    e.commit("change")
+    e.flow("review", "--no-triage", "--no-test", "--no-doc")
+    e.flow("triage", env={"FAKE_TRIAGE_RAISE": "2,12,0"})
+    e.flow("comments", "--draft-only")
+    task = e.work + "/review-feature"
+    head = e.git("rev-parse", "HEAD")
+    prompt = open(e.count + "/comment-drafts-prompt").read()
+    pr = e.state("review-feature")["review"]["pr"]
+    check("https://github.com/%s/%s/blob/%s/<path>#L<line>" % (pr["owner"], pr["repo"], head) in prompt,
+          "the drafting is told the permalink form with the reviewed commit, so a code link never lacks it")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test",
+                      env={k: v for k, v in e.env.items() if os.environ.get(k) != v})
+
+    def post(drafts, env=None):
+        if env:
+            api.env.update(env)
+        try:
+            return api.route("POST", "/api/tasks/review-feature/comments/post", {}, {"drafts": drafts})
+        except flowapi.ApiError as x:
+            return x.code, {"error": str(x)}
+        finally:
+            for k in env or {}:
+                api.env.pop(k, None)
+
+    def reviews():
+        p = e.count + "/posted-reviews"
+        return [json.loads(x) for x in open(p).read().splitlines()] if os.path.exists(p) else []
+    drafts = json.loads(e.flow("status", "--json"))["comments"]["drafts"]
+    check(len(drafts) == 3 and not any(d["posted"] for d in drafts), "three comments are drafted, none posted")
+    # A code link the draft wrote without its commit is posted pointing at the reviewed commit.
+    e.flow("comments", "--set", "2", stdin="See [calc.js](https://github.com/%s/%s/blob//calc.js#L2-L3) for the rest."
+           % (pr["owner"], pr["repo"]))
+    # A drafting run holds the comments' lock; a post of one draft does not wait for it.
+    open(task + "/.lock-comments", "w").write("%d comments" % os.getpid())
+    code, out = post([drafts[1]["ids"]])
+    os.unlink(task + "/.lock-comments")
+    st = json.loads(e.flow("status", "--json"))
+    sent = reviews()
+    check(code == 200 and [p["ids"] for p in out["posted"]] == [drafts[1]["ids"]] and out["posted"][0]["url"]
+          and len(sent) == 1 and len(sent[0]["comments"]) + bool(sent[0].get("body")) == 1,
+          "Post on one comment posts that comment alone, as its own review, at once (%r)" % (out,))
+    body = json.dumps(sent[0]) if sent else ""
+    check("/blob/%s/calc.js#L2-L3" % head in body and "blob//" not in body,
+          "a code link without its commit goes up pointing at the reviewed commit")
+    now = {d["n"]: d for d in st["comments"]["drafts"]}
+    posted = (e.state("review-feature")["review"].get("posted") or [])
+    check(now[2]["posted"] and now[2]["url"] == out["posted"][0]["url"] and not now[1]["posted"] and not now[3]["posted"]
+          and len(posted) == 1 and posted[0]["ids"] == drafts[1]["ids"] and posted[0]["round"] == 1
+          and st["phase"] == "comments",
+          "it is recorded as posted as a batch post records it (round 1, its link); the others still wait (%s)" % st["phase"])
+    code, out = post([drafts[1]["ids"]])
+    check(code == 409 and "already on the pull request" in out["error"] and len(reviews()) == 1,
+          "posting it again is refused in words, and nothing goes up twice")
+    code, out = post([["NOPE-1"]])
+    check(code == 409 and "not among the drafts" in out["error"] and len(reviews()) == 1,
+          "a draft that is not there is refused in words")
+    # A draft whose decision changed since it was written waits for its new draft.
+    key = {f["id"]: f["key"] for f in json.loads(e.flow("status", "--json"))["findings"]["open"]}
+    e.flow("decide", key[drafts[2]["ids"][0]], "comment", "--note", "Say it differently.")
+    code, out = post([drafts[2]["ids"]])
+    check(code == 409 and "drafting that comment again" in out["error"] and len(reviews()) == 1,
+          "a draft Flow is to write again is not posted as it was (%r)" % (out,))
+    code, out = post([drafts[0]["ids"]], env={"FAKE_REVIEW_FAIL": "1"})
+    st = json.loads(e.flow("status", "--json"))
+    check(code == 409 and "GitHub did not accept" in out["error"] and not st["comments"]["drafts"][0]["posted"]
+          and len(reviews()) == 1, "when GitHub refuses it, the app hears why, and it stays to post")
+    code, out = post([drafts[0]["ids"]])
+    st = json.loads(e.flow("status", "--json"))
+    check(code == 200 and len(reviews()) == 2 and st["comments"]["drafts"][0]["posted"]
+          and len(e.state("review-feature")["review"]["posted"]) == 2,
+          "then Post again posts it, as a review of its own")
+    open(task + "/.lock-post", "w").write("%d comments" % os.getpid())
+    code, out = post([drafts[2]["ids"]])
+    os.unlink(task + "/.lock-post")
+    check(code == 409 and "going up now" in out["error"] and len(reviews()) == 2, "two posts never go up at once, said in words")
+    try:
+        api.route("POST", "/api/tasks/review-feature/comments/post", {}, {"drafts": [["--yes"]]})
+        check(False, "a draft named by anything but decision IDs is refused")
+    except flowapi.ApiError as x:
+        check(x.code == 400, "a draft named by anything but decision IDs is refused")
+
+
 def rounds_checks(e, task):
     """A review's rounds as one conversation per thread (design.md section 29): what the author said and which commits
     touched each comment, Claude's reply to confirm, posting it, keeping a new finding as a comment, and the diff since
@@ -3582,7 +3700,17 @@ def rounds_checks(e, task):
     replies = e.count + "/replies.json"
     json.dump([{"id": d1["id"], "text": "Thanks, this looks good now.", "resolve": True}], open(replies, "w"))
     before = open(e.count + "/posted-replies").read().count("\n") if os.path.exists(e.count + "/posted-replies") else 0
+    # Another post going up: this reply waits, said in plain words, and nothing goes up.
+    open(task + "/.lock-post", "w").write("%d comments" % os.getpid())
+    out = e.flow("followup", "--post-replies", replies, "--json", expect=1)
+    os.unlink(task + "/.lock-post")
+    went = open(e.count + "/posted-replies").read().count("\n") if os.path.exists(e.count + "/posted-replies") else 0
+    check("another comment or reply is going up now" in out and went == before,
+          "a reply while another post goes up waits for it, in plain words, and posts nothing")
+    # One reply goes up at once, also while Flow drafts the round's new comments (their lock is not a post's).
+    open(task + "/.lock-comments", "w").write("%d comments" % os.getpid())
     out = e.flow("followup", "--post-replies", replies, "--json")
+    os.unlink(task + "/.lock-comments")
     res = json.loads(out.strip().splitlines()[-1])
     posted = open(e.count + "/posted-replies").read().splitlines()[before:]
     d1 = json.load(open(task + "/followup/ledger.json"))["points"][0]
@@ -3728,8 +3856,9 @@ def doc_test():
     other.kill(); other.wait(); os.remove(task + "/.lock-doc")
     check("`flow review` (pid %d) is already writing this walkthrough" % other.pid in out and e.n("doc-outline") == 1,
           "flow doc refuses while another flow is writing the same walkthrough, instead of racing it")
-    # A holder no test process waits on, so it is gone (not a zombie) once it ends.
-    holder = int(subprocess.run(["sh", "-c", "sleep 3 >/dev/null 2>&1 & echo $!"], capture_output=True, text=True).stdout)
+    # A holder no test process waits on, so it is gone (not a zombie) once it ends. It lasts long enough that the review
+    # still finds it at its walkthrough under a full parallel run's load (3 s was not, now and then).
+    holder = int(subprocess.run(["sh", "-c", "sleep 12 >/dev/null 2>&1 & echo $!"], capture_output=True, text=True).stdout)
     open(task + "/.lock-doc", "w").write("%d doc" % holder)
     os.remove(task + "/walkthrough.html")
     out = e.flow("review", "--no-triage", "--no-test")
@@ -4171,9 +4300,15 @@ def cross_build_test():
           "flow pr refuses a change whose commits carry a key the person gave a test pass, before anything is pushed")
     g("commit", "-q", "--amend", "-m", "sdk side")
     shutil.rmtree(task + "/given")
+    seen = len(events(b, "TEST-1"))
     out = b.flow("pr", stdin="n\n", expect=1)
     check("Also sdk: feat(sdk): the client side" in out and "Push and open all 2 PRs?" in out and "Not opened." in out,
           "flow pr offers to open the PR in each repository together")
+    opening = [x for x in events(b, "TEST-1")[seen:] if x["type"] == "progress"]
+    check([(x["command"], x["step"], x["state"]) for x in opening] == [("pr", 1, "running"), ("pr", 1, "failed")]
+          and opening[0]["steps"] == ["Check it is ready to open", "Push and open the PR"],
+          "flow pr shows its steps, and a PR not opened never reaches pushing (%r)"
+          % [(x["command"], x["step"], x["state"]) for x in opening])
 
 
 def cross_delta_test():
@@ -5262,6 +5397,247 @@ def status_json(e):
     return json.loads(e.flow("status", "--json"))
 
 
+def activity_lines(log):
+    """The activity file beside a run's log, as its JSON lines ([] when there is none)."""
+    path = re.sub(r"\.log$", ".activity.jsonl", str(log))
+    return [json.loads(l) for l in open(path)] if os.path.exists(path) else []
+
+
+def activity_sound(lines):
+    """Whether an activity file keeps its contract: times that never go back, kinds Flow knows, plain words (no path,
+    no JSON, no command), and every tool call it opened closed by the end."""
+    kinds = {"read", "edit", "run", "search", "web", "browser", "say", "helper", "plan", "done", "error"}
+    opened, closed, last = set(), set(), 0
+    for x in lines:
+        if not isinstance(x.get("t"), float) or x["t"] < last:
+            return False
+        last = x["t"]
+        if "close" in x:
+            closed.add(x["close"])
+            continue
+        if x.get("kind") not in kinds or not x.get("text") or re.search(r"[{}`]|/\w+/|\.\w+/|\$ |--", x["text"]):
+            return False
+        if x.get("open"):
+            opened.add(x["open"])
+    return opened <= closed
+
+
+def activity_stream_test():
+    print("== activity: every agent run streams, its actions go to an activity file, and its log and final message "
+          "are what text mode wrote")
+    import importlib.machinery
+    import importlib.util
+    import uuid
+    from pathlib import Path
+    e = Env("activity")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    saved = dict(os.environ)
+    os.environ.update(e.env)
+    try:
+        loader = importlib.machinery.SourceFileLoader("flow_activity_test", FLOW)
+        spec = importlib.util.spec_from_loader("flow_activity_test", loader)
+        flow = importlib.util.module_from_spec(spec)
+        loader.exec_module(flow)
+        sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+        import flowfailure
+        import flowsignin
+
+        class Card:
+            kind, test_pass = "build", False
+
+            def __init__(self):
+                self.dir = Path(TMP) / "activity" / "card"
+                self.worktree = Path(e.repo)
+                self.logs = self.dir / "logs"
+                self.logs.mkdir(parents=True, exist_ok=True)
+
+            def env(self):
+                return dict(os.environ, FLOW_WORKTREE=str(self.worktree), FLOW_TASK_DIR=str(self.dir),
+                            CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="0")
+
+        t = Card()
+        prompt = "- Mode: echo\nSay what changed in orders.ts."
+
+        def body(log):
+            return open(str(log)).read().split("--- output ---\n", 1)[1]
+
+        seen = {}
+        real_spawn = flow.spawn
+
+        def spy(t, cmd, label, **kw):
+            seen.update(argv=list(cmd), stdin=kw.get("stdin_prompt"))
+            return real_spawn(t, cmd, label, **kw)
+        flow.spawn = spy
+
+        def old_run(out_file=None, env=None, swap=None):
+            """The run just made, as Flow started it before: Claude in text mode, stdout to out_file or into one file
+            with stderr. `swap`: (an argument, what it is instead)."""
+            argv = list(seen["argv"])
+            if "stream-json" in argv and argv[0] == e.env["FLOW_CLAUDE_BIN"]:
+                argv.remove("--verbose")
+                argv[argv.index("stream-json")] = "text"
+            if swap:
+                argv[argv.index(swap[0])] = swap[1]
+            log = os.path.join(TMP, "activity", "old-%s.log" % uuid.uuid4().hex[:8])
+            stdin = subprocess.DEVNULL
+            if seen["stdin"] is not None:
+                open(log + ".in", "w").write(seen["stdin"])
+                stdin = open(log + ".in")
+            with open(log, "w") as fh:
+                out = open(out_file, "w") if out_file else fh
+                code = subprocess.call(argv, cwd=e.repo, env=dict(t.env(), **(env or {})), stdout=out,
+                                       stderr=fh if out_file else subprocess.STDOUT, stdin=stdin)
+                if out_file:
+                    out.close()
+            return code, open(log).read(), open(out_file).read() if out_file else None
+
+        def new_run(mode, out_file=None, env=None, force=None, builtin="claude"):
+            os.environ.update(env or {})
+            try:
+                seen["n"] = seen.get("n", 0) + 1  # a label of its own: logs are named to the second
+                proc, log = flow.start_agent(t, "echo%d-%s" % (seen["n"], mode), prompt, mode=mode, out_file=out_file,
+                                             session_id=str(uuid.uuid4()) if not force and builtin == "claude" else None,
+                                             force=force, builtin=builtin)
+                if mode == "live":
+                    flow.wait_live((proc, log))
+                else:
+                    proc.wait()
+                return proc, log
+            finally:
+                for k in env or {}:
+                    os.environ.pop(k, None)
+
+        # Claude, log mode (implement, review fixes, the final check, a PR draft): the log after its prompt is what
+        # text mode wrote, stderr and the final message, byte for byte.
+        warn = "Note: a warning on stderr \u2713"
+        proc, log = new_run("log", env={"FAKE_ECHO_ERR": warn})
+        argv = seen["argv"]
+        check("stream-json" in argv and "--verbose" in argv and "text" not in argv,
+              "a Claude run in log mode streams (stream-json), not text (%s)" % " ".join(argv[-6:-1]))
+        code, old, _ = old_run(env={"FAKE_ECHO_ERR": warn})
+        check(proc.returncode == 0 == code and body(log) == old,
+              "its log holds exactly what text mode wrote (%r vs %r)" % (body(log)[-120:], old[-120:]))
+        acts = activity_lines(log)
+        texts = [x["text"] for x in acts if "text" in x]
+        check(texts == ["I'll look at the code first.", "Checking the change", "Reading calc.js", "Editing calc.js",
+                        "Checking what changed", "Done: orders.ts now adds the tax.", "Finished"]
+              and activity_sound(acts),
+              "its activity file says each action in plain words, as it happened: %s" % texts)
+        check([x["kind"] for x in acts if "text" in x] == ["say", "plan", "read", "edit", "run", "say", "done"]
+              and [x.get("open") for x in acts if "text" in x][1:5] == ["toolu_plan", "toolu_read", "toolu_edit",
+                                                                        "toolu_bash"]
+              and [x["close"] for x in acts if "close" in x] == ["toolu_plan", "toolu_read", "toolu_edit", "toolu_bash"],
+              "each action has its kind, and each tool call is open until its result comes")
+
+        # Claude, result mode (reviews, skill passes): out_file is exactly what text mode printed; the log has stderr.
+        out = os.path.join(TMP, "activity", "result.md")
+        proc, log = new_run("result", out_file=out, env={"FAKE_ECHO_ERR": warn})
+        code, old, old_out = old_run(out_file=out + ".old", env={"FAKE_ECHO_ERR": warn})
+        check(proc.returncode == 0 == code and open(out).read() == old_out and body(log) == old,
+              "a result run's final message is exactly what text mode printed, and its log its stderr (%r)"
+              % open(out).read()[:80])
+        check([x["text"] for x in activity_lines(log) if "text" in x][-2:] == ["Done: orders.ts now adds the tax.",
+                                                                              "Finished"],
+              "and its activity file ends on the agent's own words and Finished")
+
+        # A run that fails: the same exit, out_file and log; a failed result's words also reach the log.
+        proc, log = new_run("result", out_file=out, env={"FAKE_ECHO_EXIT": "3"})
+        code, old, old_out = old_run(out_file=out + ".old", env={"FAKE_ECHO_EXIT": "3"})
+        check(proc.returncode == 3 == code and open(out).read() == old_out and body(log) == old + old_out,
+              "a failed result run exits the same, with the same final message, which its log now holds too")
+        check(activity_lines(log)[-1]["kind"] == "error" and activity_lines(log)[-1]["text"] == "Stopped on an error",
+              "its activity ends on an error, in plain words")
+        proc, log = new_run("log", env={"FAKE_ECHO_EXIT": "3"})
+        code, old, _ = old_run(env={"FAKE_ECHO_EXIT": "3"})
+        check(proc.returncode == 3 == code and body(log) == old, "a failed log run exits the same with the same log")
+
+        # A usage limit and an ended sign-in: what Flow reads in the log to say why still finds them.
+        for mode in ("log", "result"):
+            proc, log = new_run(mode, out_file=out if mode == "result" else None, env={"FAKE_AUTH": "claude-limit"})
+            why = flowfailure.explain_log("the step exited with code 1; see %s" % log, str(log), "claude")
+            check(proc.returncode == 1 and why["cause"] == "limit" and "hit your limit" in why["line"]
+                  and activity_lines(log)[-1]["text"] == "Stopped: the usage limit is reached",
+                  "%s mode: a usage limit is still found in the log (%s), and the activity says so" % (mode, why))
+            proc, log = new_run(mode, out_file=out if mode == "result" else None, env={"FAKE_AUTH": "claude-ended"})
+            run = flowsignin.read_run("claude", str(log), proc.returncode)
+            check(proc.returncode == 1 and run["failure"] and "reached its time limit" in run["failure"]
+                  and activity_lines(log)[-1]["text"] == "Stopped: the sign-in has ended",
+                  "%s mode: an ended sign-in is still found in the log, and the activity says so" % mode)
+            if mode == "result":
+                check(open(out).read().startswith("Failed to authenticate"),
+                      "result mode: the sign-in's words are its final message, as text mode printed them")
+        proc, log = new_run("log", env={"FAKE_AUTH": "claude-warn"})
+        check(flowsignin.read_run("claude", str(log), 0)["warning"], "Claude's warning that a sign-in ends soon is still read")
+
+        # Live (the test pass): the log is rendered as before, and the actions go to the activity file too.
+        proc, log = new_run("live")
+        acts = activity_lines(log)
+        check("Claude finished (success)" in body(log) and "* Read: " in body(log)
+              and [x["text"] for x in acts if "text" in x][:3] == ["I'll look at the code first.", "Checking the change",
+                                                                   "Reading calc.js"]
+              and acts[-1]["kind"] == "done" and activity_sound(acts),
+              "a live run's log is rendered as before, and its actions reach its activity file")
+
+        # Codex with --json (a step a person put on Codex): its log is its events as they came; its actions are the
+        # same plain words, through its adapter.
+        uuidish = lambda s: re.sub(r'"(?:m\d+|[0-9a-f]{8}-[0-9a-f-]{27})"', '"x"', s)  # noqa: E731
+        proc, log = new_run("log", force="codex")
+        rc, old, _ = old_run()
+        acts = activity_lines(log)
+        check("--json" in seen["argv"] and proc.returncode == 0 == rc and uuidish(body(log)) == uuidish(old)
+              and '"thread.started"' in body(log),
+              "a Codex --json run's log is its own events, as before")
+        check([x["text"] for x in acts if "text" in x] == ["Done: orders.ts now adds the tax.", "Finished"]
+              and activity_sound(acts), "and its actions are Flow's plain words: %s" % acts)
+
+        # A Codex review (no --json): its final message saved with -o and its words in the log as before; its actions
+        # read from what it says on stderr.
+        out = os.path.join(TMP, "activity", "codex-review.md")
+        proc, log = new_run("result", out_file=out, builtin="codex", env={"FAKE_CODEX_SAYS": "1"})
+        check("--json" not in seen["argv"], "a Codex review is the command it always was (no --json)")
+        rc, old, _ = old_run(env={"FAKE_CODEX_SAYS": "1"}, swap=(out, out + ".old"))
+        acts = activity_lines(log)
+        check(proc.returncode == 0 == rc and open(out).read() == open(out + ".old").read()
+              and sorted(body(log).splitlines()) == sorted(old.splitlines()) and "tokens used" in body(log),
+              "a Codex review's final message and log are what they were (its stderr and stdout, in the log)")
+        check([x["text"] for x in acts if "text" in x] == ["I'll read calc.js first.", "Reading calc.js",
+                                                           "Running the tests", "The review is written.", "Finished"]
+              and activity_sound(acts), "and its actions come from its own words: %s" % [x.get("text") for x in acts])
+
+        # Gemini (its stand-in; the CLI itself is not on this Mac): its stream is kept and read the same way.
+        proc, log = new_run("log", force="gemini")
+        acts = activity_lines(log)
+        check(proc.returncode == 0 and '"type": "init"' in body(log)
+              and [x["text"] for x in acts if "text" in x] == ["Done: orders.ts now adds the tax.", "Finished"],
+              "a Gemini run's log is its own events, and its actions are the same plain words")
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+    # The whole build, end to end: every agent run of `flow run` leaves an activity file that ends on Finished, and
+    # the run ends as it always did.
+    e.git("checkout", "-qb", "TEST-80")
+    e.flow("plan", "TEST-80", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve")
+    out = e.flow("run", env={"FAKE_CODEX_SAYS": "1", "FAKE_AUTOFIX": "none"})
+    logs = os.path.join(e.work, "TEST-80", "logs")
+    runs = sorted(f for f in os.listdir(logs) if f.endswith(".log")
+                  and open(os.path.join(logs, f)).readline().startswith(("$ %s/claude" % BIN, "$ %s/codex" % BIN)))
+    files = {f: activity_lines(os.path.join(logs, f)) for f in runs}
+    labels = {f.rsplit("-", 2)[0] for f in runs}
+    check({"implement", "gate", "review-bugs", "review-security", "doc-overview"} <= labels
+          and all(files[f] and files[f][-1]["kind"] == "done" and activity_sound(files[f]) for f in runs),
+          "every agent run of a build has its activity file, ending on Finished (%s)"
+          % [(f, [x.get("text") for x in files[f]]) for f in runs if not (files[f] and activity_sound(files[f]))])
+    check(any(x.get("text") == "Reading calc.js" for x in files[next(f for f in runs if f.startswith("review-security"))]),
+          "a Codex review's actions are read from its own words")
+    check("ready for you" in out and not [x for x in status_json(e)["needs_you"] if x["code"] == "review_failed"],
+          "the build runs through as before (%s)" % out.strip()[-200:])
+
+
 def signin_test():
     print("== sign-ins: Claude's warning and a refused sign-in reach doctor, and a refused one stops the card until it runs again")
     e = Env("signin")
@@ -5536,6 +5912,25 @@ def autopilot_test():
         check(open(e.count + "/gh-calls").read().count("pr create") == 1 and "pushed to its PR" in out,
               "finishing again on a branch with a PR only pushes")
 
+    print("== build: finish in a repository with no remote stops with one plain sentence, never a traceback")
+    e = Env("autopilot-no-remote")
+    e.env["FAKE_AUTOFIX"] = "none"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-21")
+    e.flow("plan", "TEST-21", env={"FAKE_PLAN_ANSWER": "yes"})
+    with machine_settings({"autopilot": True, "run_doc": False}):
+        e.flow("approve")
+        out = e.flow("finish", expect=1)
+        calls = open(e.count + "/gh-calls").read() if os.path.exists(e.count + "/gh-calls") else ""
+        check("this repository has no remote to push to; add one, then open the pull request again" in out
+              and "Traceback" not in out and "pr create" not in calls,
+              "the push is not tried, no PR is opened, and it says what to do (%s)" % out[-400:])
+        progress = json.load(open(os.path.join(e.work, "TEST-21", "progress.json")))
+        check(progress["state"] == "failed", "and its progress ends failed, not left running (%s)" % progress["state"])
+
     print("== build: with autopilot off, the app's Open the pull request runs flow pr once final checks passed")
     e = Env("manual-pr")
     e.env["FAKE_AUTOFIX"] = "none"
@@ -5673,6 +6068,29 @@ def api_test():
             code, snap = api_call(base, token, "/api/tasks/TEST-50")
             check(code == 200 and snap["task"]["name"] == "TEST-50" and snap["plan"]["unanswered"] == ["Q1"],
                   "one task's status is flow status --json")
+            # The light progress read the app polls every second while a run goes: status's working and drafting.
+            kept = os.path.join(e.work, "TEST-50", "progress.json")
+            was = open(kept).read() if os.path.exists(kept) else None
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+            open(kept, "w").write(json.dumps({
+                "command": "run", "phase": "implement", "step": 1, "of": 5, "label": "Build it", "state": "running",
+                "pid": os.getpid(), "started": stamp, "last_output": stamp, "estimate_s": 1200, "later_s": 0,
+                "activity": {"text": "Editing orders.ts", "at": stamp, "kind": "edit", "open": False, "since": None},
+                "actions": [{"text": "Editing orders.ts", "at": stamp, "kind": "edit"}], "last_activity": stamp}))
+            code, light = api_call(base, token, "/api/tasks/TEST-50/progress")
+            full = api_call(base, token, "/api/tasks/TEST-50")[1]
+            check(code == 200 and set(light) == {"working", "drafting"} and light["drafting"] is None
+                  and light["working"]["activity"]["text"] == "Editing orders.ts"
+                  and light["working"]["actions"] == full["working"]["actions"]
+                  and light["working"]["state"] == full["working"]["state"] == "running",
+                  "GET .../progress answers status's working and drafting, and nothing else (%r)" % light)
+            check(api_call(base, None, "/api/tasks/TEST-50/progress")[0] == 401
+                  and api_call(base, token, "/api/tasks/NOPE-1/progress")[0] == 404,
+                  "the progress read needs the token, and a card that is not there is not found")
+            if was is None:
+                os.remove(kept)
+            else:
+                open(kept, "w").write(was)
             code, _ = api_call(base, token, "/api/tasks/..%2Fetc")
             check(code == 404, "a task name that is not a task folder is not found")
             code, ev = api_call(base, token, "/api/tasks/TEST-50/events?after=0")
@@ -6358,7 +6776,8 @@ def review_slot_test():
     os.remove(lock)
     e.flow("test")
     logs = e.work + "/review-feature/logs"
-    heads = [open(os.path.join(logs, f)).readline() for f in sorted(os.listdir(logs)) if f.startswith("test-")]
+    heads = [open(os.path.join(logs, f)).readline() for f in sorted(os.listdir(logs))
+             if f.startswith("test-") and f.endswith(".log")]
     check(heads and all("--dangerously-skip-permissions" in h and "--mcp-config" in h and "--strict-mcp-config" in h
                         and "--setting-sources user" in h and "claude-guard-review-settings.json" in h for h in heads),
           "the test pass on someone else's PR keeps its commands and its browser, with no MCP server but the browser "
@@ -9419,6 +9838,14 @@ def pr_now_test():
                   "what was there is committed, titled from the PR text, and pushed")
             body = open(os.path.join(task, "pr-body.md")).read()
             check(not skipped_words.search(body), "the PR description never mentions what was skipped (%r)" % body)
+            mine = [x for x in events(e, "ABC-123")[seen:] if x["type"] == "progress" and x["command"] == "pr-now"]
+            beside = json.load(open(os.path.join(task, "progress-drafting.json")))
+            check(mine and mine[0]["steps"] == ["Write the PR description", "Commit the change", "Push and open the PR"]
+                  and [x["step"] for x in mine] == [1, 2, 3, 3] and mine[-1]["state"] == "done"
+                  and beside["command"] == "pr-now"
+                  and json.load(open(os.path.join(task, "progress.json")))["command"] == "run",
+                  "Open the PR now shows its own steps, beside the run, which keeps the card's own line (%r)"
+                  % [(x["step"], x["state"]) for x in mine])
             head = e.git("rev-parse", "HEAD")
             d = status()
             check(d["phase"] == "finished" and d["next"]["action"] == "done" and d["pr_now"]["opened"]
@@ -11953,9 +12380,94 @@ def day_journey_test():
           "the PR now: the checks that ran on after it edit no code (%s)" % run_out.strip()[-200:])
 
 
-suites = (day_journey_test, answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+def test_reporting_test():
+    print("== a test pass the tester reports through Flow's tools: the card follows it, by name, from setup on")
+    e = Env("test-reporting")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("one\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("two\n")
+    e.commit("change")
+    e.flow("review", "--no-triage", "--no-test")
+    e.flow("test")
+    folder = os.path.join(e.work, "review-feature")
+    config = json.load(open(os.path.join(folder, "test-browser-mcp.json")))["mcpServers"]
+    browser, flow = config["browser"], config.get("flow") or {}
+    check(browser["args"][0].endswith("lib/flowmcpwatch.py") and "--limit" in browser["args"]
+          and browser["args"][browser["args"].index("--") + 1:][:2] == ["npx", "-y"]
+          and "--timeout-navigation" in browser["args"] and "--init-page" in browser["args"]
+          and flow.get("args", [""])[0].endswith("lib/flowtestmcp.py"),
+          "the test browser runs under Flow's watchdog, beside Flow's own reporting server (%r)" % sorted(config))
+    prompt = open(e.count + "/test-last-prompt").read()
+    check("call `scenario_started` with the scenario's id and name" in prompt
+          and "`scenario_result` with its id, result" in prompt, "and the tester is told to call them")
+    # The person reruns one scenario of the PR: held running so the card can be read while it sets up. The progress
+    # file it reuses holds the last pass's results.
+    open(os.path.join(folder, "test-progress.md"), "w").write("Set up acme: tester@example.com.\n- T1: pass\n- T2: pass\n")
+    os.utime(os.path.join(folder, "test-progress.md"), (time.time() - 3600,) * 2)
+    release = os.path.join(e.count, "release-test")
+    run = subprocess.Popen([FLOW, "test", "--only", "T2"], cwd=e.repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, env=dict(e.env, FAKE_SLOW="test", FAKE_SLOW_UNTIL=release, FAKE_SLOW_SECS="120"))
+    proc = None
+    try:
+        progress_file = os.path.join(folder, "progress.json")
+        spec = os.path.join(folder, "test-reported.spec.json")
+        detail = lambda: json.load(open(progress_file)).get("detail") or {}  # noqa: E731
+
+        def until(test, secs=60):
+            deadline = time.time() + secs
+            while time.time() < deadline:
+                try:
+                    if test():
+                        return True
+                except (OSError, ValueError, KeyError, IndexError, TypeError):
+                    pass
+                time.sleep(0.2)
+            return False
+        check(until(lambda: e.n("test") == 2 and detail().get("now") == "setup"),
+              "the rerun starts setting up (%r)" % (detail() if os.path.exists(progress_file) else None))
+        d = detail()
+        check(d["items"] == [{"id": "T2", "name": "empty", "state": "waiting"}],
+              "its one scenario shows by the name the last report gave it, on a review card too (%r)" % d["items"])
+        st = json.loads(e.flow("status", "--json"))["test"]["running"]
+        check(st["only"] == ["T2"] and st["progress"] == {},
+              "while it sets up, the card's run has no results yet, though the progress file holds the last pass's "
+              "(%r)" % st)
+        # The tester calls Flow's tools, as an agent does, through the server its config names.
+        proc = subprocess.Popen([flow["command"]] + flow["args"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                text=True)
+
+        def call(n, tool, **a):
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": "tools/call",
+                                         "params": {"name": tool, "arguments": a}}) + "\n")
+            proc.stdin.flush()
+            return json.loads(proc.stdout.readline())
+        call(1, "scenario_started", id="T2", name="Empty list")
+        check(until(lambda: [(i["id"], i["state"], i["name"]) for i in detail()["items"]] == [("T2", "trying", "empty")]
+                    and detail()["now"] == "trying"),
+              "a scenario started shows as the one being tried, within a moment (%r)" % detail())
+        call(2, "scenario_result", id="T2", result="fail", summary="An empty list shows NaN.")
+        check(until(lambda: json.load(open(progress_file)).get("count") == {"done": 1, "of": 1, "unit": "scenarios"}
+                    and detail()["items"][0]["state"] == "fail"),
+              "its result counts as soon as it is reported (%r)" % json.load(open(progress_file)).get("count"))
+        check(json.loads(e.flow("status", "--json"))["test"]["running"]["progress"] == {"T2": "fail"},
+              "and the card's run has this pass's result")
+        check(json.load(open(spec))["scenarios"] == [{"id": "T2", "name": "empty"}], "the server knows the name too")
+    finally:
+        if proc:
+            proc.stdin.close()
+            proc.wait(timeout=10)
+        open(release, "w").close()
+        run.communicate(timeout=300)
+
+
+suites = (day_journey_test, test_reporting_test, answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, auto_show_test)
+          address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, auto_show_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

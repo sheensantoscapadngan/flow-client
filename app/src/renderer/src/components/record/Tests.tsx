@@ -38,7 +38,7 @@ import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { RowText } from '../../ui/row-text'
 import { Shot } from '../../ui/shot'
-import { ButtonProgress } from '../Progress'
+import { ButtonProgress, LiveLine } from '../Progress'
 import { AskButton } from './Ask'
 import { RetestLink, type Retest } from './Retest'
 import { VideoTile, type Media, type Zoomed } from '../Media'
@@ -146,6 +146,8 @@ export function Tests({ task, test, kind, onRun, blocked, onRefresh, onSetup, wo
           {progress ?? testsLine(test)}
           {/* Out of date, said once for the list: only the results whose code changed (staleLine), never per row. */}
           {!progress && stale && <span className="block" data-testid="tests-stale">{stale}.</span>}
+          {/* What the pass is doing right now, in plain words. */}
+          {pass && <LiveLine w={pass} className="mt-0.5" testid="tests-now" />}
         </span>
         {onRun && !running && failed.length > 0 && (
           <Button variant="outline" size="sm" loading={starting === 'failed'} disabled={Boolean(starting)} onClick={() => void run(failed, 'failed')} data-testid="tests-run-failed">
@@ -297,6 +299,11 @@ export function DraftCard({ task, d, label, canRun, onRun, onError, onRefresh }:
 }
 
 /** One scenario: a line that opens to everything about it. */
+/** A test's own media, as ←/→ in the viewer go through it: its recording, then its screenshots. */
+function testMedia(task: string, r: TestRow): Media[] {
+  return [...(r.video ? [{ src: fileUrl(task, r.video), video: true, caption: r.name }] : []), ...r.shots.map((p) => ({ src: fileUrl(task, p), caption: r.name }))]
+}
+
 function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, checkDrafts, onError, onRefresh, onRun, starting, retest }: {
   /** Test again on this one, from its line: the link, or Up next while it waits its turn. */
   retest: Retest | null
@@ -342,7 +349,14 @@ function Row({ task, r, yours, open, onToggle, label, onZoom, onAsk, asking, che
         {/* Test again from its line; open, the button below says it. Running, its mark and line say so. */}
         {retest && r.result !== 'running' && (!open || retest.state([r.id]) === 'queued') && <RetestLink retest={retest} ids={[r.id]} quietWhileTesting />}
         {r.ranAt && r.result !== 'running' && <span className="flex-none text-[12px] text-muted" title={new Date(r.ranAt).toLocaleString()} data-testid="test-ran">{timeAgo(r.ranAt)}</span>}
-        {thumb && <img src={fileUrl(task, thumb)} alt="" crossOrigin="anonymous" className="h-8 w-12 flex-none rounded border border-border object-cover" data-testid="test-thumb" />}
+        {/* Its first screenshot opens full size, with the test's other media a ←/→ away; the row stays as it is. */}
+        {thumb && (
+          <button type="button" onClick={(e) => (e.stopPropagation(), onZoom({ src: fileUrl(task, thumb), caption: r.name, items: testMedia(task, r) }))}
+            aria-label="Open the screenshot" title="Open the screenshot" data-testid="test-thumb"
+            className="flex-none cursor-zoom-in rounded p-0 outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+            <img src={fileUrl(task, thumb)} alt="" crossOrigin="anonymous" className="block h-8 w-12 rounded border border-border object-cover" />
+          </button>
+        )}
         <ChevronRight className={cn('size-3.5 flex-none text-faint transition-transform duration-150', open && 'rotate-90')} aria-hidden onClick={onToggle} />
       </div>
       {open && (
@@ -434,8 +448,7 @@ function Detail({ task, r, note, label, onZoom, checkDrafts, onError, onRefresh,
         <Section title="What it showed" testid="test-media">
           <div className="flex flex-wrap gap-2">
             {(() => {
-              // ←/→ in the viewer go through this test's own media: its recording, then its screenshots.
-              const items: Media[] = [...(r.video ? [{ src: fileUrl(task, r.video), video: true, caption: r.name }] : []), ...r.shots.map((p) => ({ src: fileUrl(task, p), caption: r.name }))]
+              const items = testMedia(task, r)
               return items.map((m) => m.video
                 ? <VideoTile key={m.src} src={m.src} label={r.name} onOpen={() => onZoom({ ...m, items })} />
                 : <Shot key={m.src} src={m.src} onOpen={() => onZoom({ ...m, items })} />)

@@ -1,9 +1,9 @@
 // Read marks (design.md section 28), on demo data: Mark read on each behaviour and each decided decision folds it to
 // its one dimmed line, with its status still in view; the tab's progress and its quiet count follow, Next unread (and
 // `n`) goes through what is left, Show unread only hides what is read. The marks outlast the app starting again, and
-// clear when what was read changes. The Next panel says how many are left before the PR, and Open the pull request
-// asks once while some are. The project's own checks and each row's proof are read on Behaviour too (the Evidence tab
-// joined it, 2026-12-18). A review reads the same way, before posting. Saved in light and dark to
+// clear when what was read changes. The Next panel says how many are not read yet in a quiet line, never a gate: Open
+// the pull request opens it at once. Behaviour's proven fold says how many of its rows are unread. The project's own checks and each row's proof are read on Behaviour too (the Evidence tab
+// joined it, 2026-12-18). A review reads the same way, and posting never waits on it. Saved in light and dark to
 // docs/ux/read-marks-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -108,9 +108,16 @@ test('Behaviour: Mark read folds a row to its line, and the progress, the tab co
   expect(before.read).toBe(0)
   expect(before.total).toBeGreaterThan(3)
   await expect(unreadOn('behaviour')).toHaveText(String(before.total))
-  const note = page.getByTestId('next-note').filter({ hasText: 'Read through' })
-  await expect(note).toContainText(/Read through \d+ more before opening the pull request/)
-  const left = Number(/Read through (\d+)/.exec((await note.textContent()) ?? '')?.[1])
+  // What is not read yet is a quiet line in the Next panel: grey, no needs-you dot, nothing about the pull request.
+  const note = page.getByTestId('next-note').filter({ hasText: 'not read yet' })
+  await expect(note).toHaveText(/^\d+ not read yet · Next unread$/)
+  await expect(note).toHaveClass(/text-muted/)
+  await expect(note.locator('xpath=..').locator('.bg-needs')).toHaveCount(0)
+  const left = Number(/^(\d+)/.exec((await note.textContent()) ?? '')?.[1])
+  // The proven fold says how many of its rows are unread, quietly.
+  const fold = page.getByTestId('proven-fold')
+  await expect(fold).toHaveText(/^(\d+) more, proven · \1 unread$/)
+  const proven = Number(/^(\d+)/.exec((await fold.textContent()) ?? '')?.[1])
 
   // Open, then mark read: it folds to one line, its status chip still there. Opened, it shows its proof in place
   // (issue 29; the Evidence tab's, before it joined Behaviour): each piece with its result, a click opening the rest.
@@ -131,7 +138,8 @@ test('Behaviour: Mark read folds a row to its line, and the progress, the tab co
   await expect(behaviour('A1').locator('[data-slot=trailing]')).toBeVisible()
   expect((await counts('behaviour')).read).toBe(1)
   await expect(unreadOn('behaviour')).toHaveText(String(before.total - 1))
-  await expect(note).toContainText(`Read through ${left - 1} more`)
+  await expect(note).toHaveText(`${left - 1} not read yet · Next unread`)
+  await expect(fold).toHaveText(`${proven} more, proven · ${proven - 1} unread`)
 
   // A click opens it again, still read; the checkbox is reachable by keyboard.
   await behaviour('A1').getByTestId('behaviour-open').click()
@@ -225,23 +233,10 @@ test('The code checks and each row’s proof read on Behaviour too, with the tab
   await shoot('read-marks-proof')
 })
 
-test('The Next panel goes to the next unread, and Open the pull request asks once while some are unread', async () => {
-  await page.getByTestId('next-note').filter({ hasText: 'Read through' }).click()
+test('The Next panel’s quiet line goes to the next unread', async () => {
+  await page.getByTestId('next-note').filter({ hasText: 'not read yet' }).click()
   await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
   await expect(page.locator('[data-testid=behaviour-item][data-focused=true]')).toHaveAttribute('data-read', 'unread')
-
-  await expect(page.getByTestId('primary')).toHaveText('Open the pull request')
-  await page.getByTestId('primary').click()
-  const ask = page.getByTestId('confirm-unread')
-  await expect(ask).toContainText(/\d+ items not read yet/)
-  // Two tabs hold what is left: Behaviour (with the proof the Evidence tab had) and Decisions.
-  await expect(ask).toContainText('Next unread on Behaviour and Decisions')
-  await expect(ask.getByTestId('confirm-unread-ok')).toHaveText('Open it anyway')
-  await shoot('read-marks-gate')
-  await ask.getByRole('button', { name: 'Cancel' }).click()
-  await expect(ask).toHaveCount(0)
-  // Nothing started.
-  await expect(page.getByTestId('next')).not.toHaveAttribute('data-state', 'running')
 })
 
 test('The marks outlast the app starting again, and a mark clears when what was read changes', async () => {
@@ -334,15 +329,29 @@ test('A review reads the same way, and says how far the reading is, quietly', as
   await page.getByTestId('tab-read').click()
   const first = page.locator('[data-testid=behaviour-item][data-read-key]').first()
   await expect(first).toBeVisible()
-  // Going through the findings comes first; how far the reading is stays a quiet line that goes nowhere (design.md
-  // section 32), until every finding is decided and Read the rest is the next thing to do.
-  const progress = page.getByTestId('next-note').filter({ hasText: / read$/ })
-  await expect(progress).toHaveText(/^\d+ of \d+ read$/)
-  await expect(progress).not.toHaveAttribute('data-palette')
+  // Going through the findings comes first; how far the reading is stays a quiet line with the way to the next unread
+  // (design.md section 28), never a step before posting.
+  const progress = page.getByTestId('next-note').filter({ hasText: / read · Next unread$/ })
+  await expect(progress).toHaveText(/^\d+ of \d+ read · Next unread$/)
+  await expect(progress).toHaveClass(/text-muted/)
   const [read, total] = (await progress.innerText()).match(/\d+/g)!.map(Number)
   const n = Number(await unreadOn('read').textContent())
   await first.getByTestId('read-mark').getByRole('checkbox').check()
   await expect(first).toHaveAttribute('data-read', 'read')
   await expect(unreadOn('read')).toHaveText(String(n - 1))
-  await expect(progress).toHaveText(`${read + 1} of ${total} read`)
+  await expect(progress).toHaveText(`${read + 1} of ${total} read · Next unread`)
+})
+
+// Last: it moves the demo card on to its pull request.
+test('Open the pull request opens it at once while some are unread: no question', async () => {
+  await openCard('build', 'Export members as CSV')
+  await expect(page.getByTestId('next-note').filter({ hasText: 'not read yet' })).toBeVisible()
+  const says = page.getByTestId('next').getByTestId('next-says')
+  await expect(says).toHaveText(/^Built and tested by Flow\./)
+  await expect(page.getByTestId('primary')).toHaveText('Open the pull request')
+  await page.getByTestId('primary').click()
+  // The final checks start and the card moves on; nothing asked first.
+  await expect(says).not.toHaveText(/^Built and tested by Flow\./, { timeout: 10_000 })
+  await expect(page.getByTestId('confirm-unread')).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
 })

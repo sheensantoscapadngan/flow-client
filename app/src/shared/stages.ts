@@ -22,6 +22,7 @@ import { planFindingKey, planReviewSection, planReviewWalk } from './planreview'
 import { onlyChangesPending } from './change'
 import { openOf, planFindingsOpen, questionsOpen } from './open'
 import { afterPrLine, openedEarly, PR_NOW_LABEL, prNowLine, prNowWaiting } from './prnow'
+import { engineLine } from './display'
 
 // ------------------------------------------------------------------------------------------------ stages
 
@@ -247,7 +248,8 @@ const stripEnd = (s: string) => s.trim().replace(/[.\s]+$/, '')
 const conflictAt = (focus: string | undefined): NextAct =>
   focus ? { kind: 'tab', label: 'See the conflict', tab: 'decisions', focus } : { kind: 'tab', label: 'See the conflict', tab: 'decisions' }
 /** An error inside a sentence: its first line, starting lower case, without its full stop. */
-const errorLine = (s: string) => lowerFirst(stripEnd(s.trim().split('\n')[0]))
+// The engine's error in the app's words: no IDs, no `flow` commands, no Flow file names (shared/display.ts engineLine).
+const errorLine = (s: string) => lowerFirst(stripEnd(engineLine(s.trim().split('\n')[0])))
 
 /** The engine's state, or for an older engine the same rules from what its status has. */
 export function nextState(s: TaskStatus): NextState {
@@ -448,10 +450,11 @@ function allTried(s: TaskStatus, ids: string[] | undefined): boolean {
   return results.length > 0 && results.every((r) => r === 'untestable')
 }
 
-/** What is left to read before the PR is opened or a review posted, with the way to the next one. */
-function readNote(n: number | undefined, before: 'pr' | 'post'): NextNote[] {
-  const text = unreadNote(n ?? 0, before)
-  return text ? [{ text, needs: true, act: { kind: 'read', label: 'Go to the next unread' } }] : []
+/** What is not read yet, as a quiet line with the way to the next one: the person's own tool, never something that
+ * needs them or stands before the pull request. */
+function readNote(n: number | undefined): NextNote[] {
+  const text = unreadNote(n ?? 0)
+  return text ? [{ text, act: { kind: 'read', label: 'Next unread' } }] : []
 }
 
 /** The notes: what needs the person or would surprise them, never a routine count. */
@@ -497,8 +500,12 @@ export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | n
   if (ended) return v
   if (runs(s).some((r) => r.command === 'pr')) {
     const waiting = prNowWaiting(s)
+    // Its own progress when the engine writes it (0.4.1 on: commit, push, write the description, open it), with what
+    // its agent is doing; an older engine's says only the sentence.
+    // Beside a test pass it reports in `drafting` instead.
+    const own = [toWorking(s.working), toWorking(s.drafting)].find((w) => w && (w.command === 'pr' || w.command === 'pr-now')) ?? null
     return { ...v, state: 'running', says: 'Opening the pull request. Nothing needed from you.', notes: waiting ? [{ text: waiting }] : [],
-      primary: null, secondary: null, working: null, fix: undefined }
+      primary: null, secondary: null, working: own, fix: undefined }
   }
   if (openedEarly(s)) {
     const line = afterPrLine(s)
@@ -569,7 +576,7 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
     if (s.replan?.open) return { ...base, ...changingView(s, says) }
     const retry: NextAct | null = st?.action ? { kind: 'action', label: 'Try again', action: st.action as 'run' } : null
     return { ...base, state, says, primary: retry,
-      secondary: st?.why === 'failed' ? { kind: 'tab', label: 'Ask Flow', tab: 'conversation', message: `${what} stopped: ${st.error ?? ''}. What went wrong, and what should we do?` } : null,
+      secondary: st?.why === 'failed' ? { kind: 'tab', label: 'Ask Flow', tab: 'conversation', message: `${what} stopped: ${errorLine(engineLine(plain(st.error ?? '')))}. What went wrong, and what should we do?` } : null,
       ...fixStopped(st, retry) }
   }
 
@@ -658,8 +665,8 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
     case 'discussion': {
       // Where Flow proves behaviours by itself, the panel never asks the person to: each row says what Flow does.
       const prove: NextAct | null = ctx.canProve && !ctx.autoProve && ctx.unproven?.length ? { kind: 'prove', label: 'Prove it', behaviour: ctx.unproven[0].id } : null
-      // Read through everything before the PR (a soft gate: the button still opens it, after asking once).
-      notes.unshift(...readNote(ctx.unread, 'pr'))
+      // What is not read yet: a quiet line last, never before the PR (design.md section 28).
+      notes.push(...readNote(ctx.unread))
       if (action === 'pr')
         return { ...base, state: 'ready', notes, says: 'Final checks passed. It is ready for its pull request.', primary: { kind: 'action', label: 'Open the pull request', action: 'pr' }, secondary: prove }
       if (action === 'discuss' && !flowsOnly)
@@ -720,18 +727,16 @@ export interface ReviewNextView {
 
 /**
  * A review page's Next panel (design.md section 24), in the same four states as a change's: what Flow is doing, the
- * one thing the person does next on the pull request, or what it waits for. `held` are the drafts held back from
- * posting; `merge` and `closed` are the review's end, when the person can merge it or GitHub merged it.
+ * one thing the person does next on the pull request, or what it waits for. It never posts: each comment and reply
+ * goes up from its own Post on Comments, so the panel says what is left to look at and leads there. `merge` and
+ * `closed` are the review's end, when the person can merge it or GitHub merged it.
  */
 export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
-  held?: number[]
   canStop?: boolean
   plainError?: (t: string) => string
   merge?: { ready: boolean; canMerge?: boolean } | null
   closed?: 'merged' | 'closed' | null
-  /** Behaviours and decisions not read yet (design.md section 28): said until the review is posted. */
-  unread?: number
-  /** How far the reading is, for the quiet progress note ("12 of 30 read"). */
+  /** How far the reading is, for the quiet progress note ("12 of 30 read · Next unread"). */
   read?: { read: number; total: number } | null
   /** The Findings tab's tally (shared/findings.ts): what is left to decide, and what your review holds so far. */
   findings?: Tally | null
@@ -741,7 +746,7 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
   if (ended) return { ...base, state: 'ready', says: ended }
   const state = nextState(s)
   const plain = ctx.plainError ?? ((t: string) => t)
-  const p = reviewPrimary(s, v, ctx.held)
+  const p = reviewPrimary(s, v)
   const primary: ReviewAct | null = p.kind === 'wait' ? null : p
   const author = v.pr?.author ?? 'the author'
 
@@ -755,11 +760,11 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
     const doing = (retest ?? (what === 'followup' ? 'Checking the new commits' : what === 'comments' ? 'Drafting your comments' : commandWords(what))) + besides
     const stop: ReviewAct | null = ctx.canStop && what !== 'followup' ? { kind: 'stop', label: 'Stop' } : null
     const shown = working && working.state !== 'done' && working.state !== 'failed' ? working : null
-    // The comments are text only: drafted and posted while a test pass runs. Their Post review, or Draft again, stays
-    // the next thing to do; the post's one question still says what is not read yet.
-    if (primary?.kind === 'action' && (primary.action === 'post' || primary.action === 'draft')) {
+    // The comments are text only: drafted and posted while a test pass runs. The drafts to look at, or Draft again,
+    // stay the next thing to do.
+    if ((primary?.kind === 'action' && primary.action === 'draft') || (v.stage === 'comments' && primary?.kind === 'tab')) {
       const n = v.drafts.filter((d) => !d.posted).length
-      const then = primary.action === 'post' ? `${plural(n, 'comment')} drafted. Read them, then post your review.` : "Flow didn't finish drafting your comments."
+      const then = primary.kind === 'tab' ? `${plural(n, 'drafted comment')} to look at.` : "Flow didn't finish drafting your comments."
       return { ...base, state, working: shown, says: `${doing}. ${then}`, primary, secondary: stop }
     }
     return { ...base, state, working: shown, says: `${doing}. Nothing needed from you.`, secondary: stop }
@@ -792,12 +797,12 @@ export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: {
     return { ...base, state: x?.working && stops.filter((n) => n.blocks !== false && n.code !== 'decision_not_followed').length === 1 ? 'running' : 'needs_you', notes, says: x?.says ?? 'Flow needs you before it can go on.', primary: x?.act ?? null, secondary: x?.second ?? null,
       ...fixStop(holding, x?.act) }
   }
-  const out = reviewStageView(v, primary, author, ctx.merge, ctx.findings ?? null, ctx.unread ?? 0)
-  // One path through a review (2026-12-14): the findings first, as they are what you post; then what is left to
-  // read, as the step before posting. How far the reading is stays a quiet line, never a second way to go.
+  const out = reviewStageView(v, primary, author, ctx.merge, ctx.findings ?? null)
+  // The findings are what you post; reading is the person's own tool, never a step before posting (design.md section
+  // 28): how far it is stays a quiet line with the way to the next unread.
   const r = ctx.read
-  const reading = ['ready_to_read', 'triage', 'comments'].includes(v.stage) && r && r.total > 0 && r.read < r.total
-    ? [{ text: progressRead(r) }] : []
+  const reading: NextNote[] = ['ready_to_read', 'triage', 'comments'].includes(v.stage) && r && r.total > 0 && r.read < r.total
+    ? [{ text: progressRead(r), act: { kind: 'read', label: 'Next unread' } }] : []
   return { ...base, ...out, notes: [...reading, ...notes] }
 }
 
@@ -838,7 +843,7 @@ function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number], s: Task
 
 /** A review's sentence and buttons at its step, once nothing holds it. */
 function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: string, merge?: { ready: boolean; canMerge?: boolean } | null,
-  found: Tally | null = null, unread = 0): Pick<ReviewNextView, 'state' | 'says' | 'primary'> & { secondary?: ReviewAct | null } {
+  found: Tally | null = null): Pick<ReviewNextView, 'state' | 'says' | 'primary'> & { secondary?: ReviewAct | null } {
   // Go through findings opens the Findings tab at the first one not decided (ReviewCard).
   const through: ReviewAct = { kind: 'tab', label: 'Go through findings', tab: 'decisions' }
   // Once your review is up, what came after it (a case you added that fails, a round's own findings) is new to decide.
@@ -857,20 +862,15 @@ function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: strin
       const left = found ? found.left : counts.total - counts.decided
       if (left > 0) return { state: 'needs_you', says: found ? findingsSays(found) : `${plural(left, 'finding')} to go through.`, primary: through }
       if (!triageLeft(v).findings && !found?.total) return { state: 'needs_you', says: "Flow's review is ready. It found nothing to raise.", primary: null }
-      return { state: 'needs_you', says: found && tallyLine(found) ? `${tallyLine(found)}.` : 'Every finding is decided.', primary: unread ? { kind: 'read', label: 'Read the rest' } : null }
+      return { state: 'needs_you', says: found && tallyLine(found) ? `${tallyLine(found)}.` : 'Every finding is decided.', primary: null }
     }
     case 'comments': {
       if (draftsDueKey(v)) return { state: 'needs_you', says: "Flow didn't finish drafting your comments.", primary }
       const unposted = v.drafts.filter((d) => !d.posted)
-      // A later batch: what you decided since your review went up, as a new review on the PR.
-      if (posted && primary && unposted.length)
-        return { state: 'needs_you', says: `${plural(unposted.length, 'more comment')} drafted. Read ${unposted.length === 1 ? 'it' : 'them'}, then post.`, primary, secondary: { kind: 'tab', label: unposted.length === 1 ? 'Read it' : 'Read them', tab: 'comments' } }
-      // Reading the rest is the step before posting: the next action until it is done. Posting stays beside it, and
-      // its question says what is not read yet.
-      if (primary && unread > 0)
-        return { state: 'needs_you', says: `${plural(unposted.length, 'comment')} drafted. Read the rest before you post: ${unread} left.`, primary: { kind: 'read', label: 'Read the rest' }, secondary: primary }
-      if (primary) return { state: 'needs_you', says: `${plural(unposted.length, 'comment')} drafted. Read them, then post your review.`, primary, secondary: { kind: 'tab', label: 'Read them', tab: 'comments' } }
-      return { state: 'needs_you', says: unposted.length ? 'Every drafted comment is held back.' : 'Nothing to post.', primary: { kind: 'tab', label: 'Open comments', tab: 'comments' } }
+      // What is left to look at: the drafted comments, each posted from its own Post on Comments. Once some are up,
+      // the rest are more of them.
+      if (primary) return { state: 'needs_you', says: `${plural(unposted.length, posted ? 'more drafted comment' : 'drafted comment')} to look at.`, primary }
+      return { state: 'needs_you', says: 'Nothing to post.', primary: { kind: 'tab', label: 'Open comments', tab: 'comments' } }
     }
     case 'waiting_on_author': {
       // Never "waiting" over something new to decide (an older engine's phase).
@@ -887,14 +887,16 @@ function reviewStageView(v: ReviewView, primary: ReviewAct | null, author: strin
       const list = reviewConversations(v)
       const c = stateCounts(list)
       const read = [c.fixed && `${c.fixed} fixed`, c.answered && `${c.answered} answered`, c.open && `${c.open} still open`, c.new && `${c.new} new`].filter(Boolean).join(', ')
-      const drafted = list.some((x) => x.draft)
-      // The round's new findings are on Findings, decided first; then one Post sends the replies and the new comments.
+      // What is left to look at: the round's new findings first (on Findings), then the drafted replies and new
+      // comments on Comments, each posted from its own Post.
+      const replies = list.filter((x) => x.draft).length
+      const comments = v.drafts.filter((d) => !d.posted).length
       const found = news ? (news === 1 ? '1 new finding' : `${news} new findings`) : ''
-      const then = found ? `${drafted ? `Flow drafted your replies, and found ${found}` : `It found ${found}`}. Go through ${news === 1 ? 'it' : 'them'}, then post.`
-        : drafted ? 'Flow drafted your replies. Choose the ones to post, then post them.' : 'Your new comments are ready to post.'
+      const drafts = [replies && plural(replies, 'drafted reply', 'drafted replies'), comments && plural(comments, 'new comment')].filter(Boolean).join(' and ')
+      const then = found ? `${found} to go through${drafts ? `, then ${drafts} to look at` : ''}.` : drafts ? `${drafts} to look at.` : 'Nothing left to look at.'
       const conversation: ReviewAct = { kind: 'tab', label: 'Read them', tab: 'comments' }
       return { state: 'needs_you', says: `Round ${currentRound(v)} is read${read ? `: ${read}` : ''}. ${then}`,
-        primary: found ? them : primary, secondary: found ? (drafted ? conversation : primary) : conversation }
+        primary: found ? them : primary, secondary: found && drafts ? conversation : null }
     }
   }
   return { state: 'needs_you', says: '', primary }

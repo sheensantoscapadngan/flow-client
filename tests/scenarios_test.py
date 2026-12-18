@@ -331,7 +331,8 @@ def self_step_test():
     e.run("test", "--only", "T1,T2", env={"FAKE_TEST_SAYS": "1"})
     check("Record each result in the progress file as you go: First, before any scenario, append the line "
           "`- Rerunning: T1, T2`" in prompt() and "after each scenario and before you start the next" in prompt()
-          and "on this rerun too" in prompt() and "from that file alone" in prompt(),
+          and "on this rerun too" in prompt() and "continues from that file alone" in prompt()
+          and "`scenario_result` with its id, result" in prompt(),
           "a rerun reusing an earlier pass's file is told to mark where its results start, and to write each one")
     w = json.load(open(os.path.join(task, "progress.json")))
     check(w["phase"] == "test" and w["count"] == {"done": 2, "of": 2, "unit": "scenarios"}
@@ -561,6 +562,198 @@ def retest_test():
           "a file from before this pass is no choice yet")
 
 
+def mcp_session(spec):
+    """Flow's reporting server (lib/flowtestmcp.py) started as an agent starts it, and a function that sends it one
+    JSON-RPC request and returns the reply."""
+    import subprocess
+    proc = subprocess.Popen([sys.executable, os.path.join(rt.ROOT, "lib", "flowtestmcp.py"), "--spec", spec],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    n = [0]
+
+    def ask(method, params=None):
+        n[0] += 1
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n[0], "method": method, "params": params or {}}) + "\n")
+        proc.stdin.flush()
+        return json.loads(proc.stdout.readline())
+    return proc, ask
+
+
+def reported_test():
+    print("== the tester reports each scenario through Flow's own tools, and the card follows them exactly")
+    d = os.path.join(rt.TMP, "scenarios-reported")
+    os.makedirs(d, exist_ok=True)
+    progress, file = os.path.join(d, "test-progress.md"), os.path.join(d, fs.REPORTED)
+    plan = [("T1", "Export members as CSV"), ("T2", "Export with no members")]
+    spec = os.path.join(d, fs.REPORTED_SPEC)
+    json.dump({"pass": "pass-1", "file": file, "listed": True, "scoped": False,
+               "scenarios": [{"id": i, "name": n} for i, n in plan]}, open(spec, "w"))
+    proc, ask = mcp_session(spec)
+    try:
+        init = ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+        tools = {t["name"]: t for t in ask("tools/list")["result"]["tools"]}
+        result = tools["scenario_result"]["inputSchema"]["properties"]["result"]
+        check(init["result"]["serverInfo"]["name"] == "flow" and set(tools) == {"scenario_started", "scenario_result"}
+              and result["enum"] == ["pass", "fail", "needs-you", "untestable"]
+              and "T1 Export members as CSV" in tools["scenario_started"]["inputSchema"]["properties"]["id"]["description"]
+              and tools["scenario_result"]["inputSchema"]["required"] == ["id", "result", "summary"],
+              "it offers two tools whose schemas name this pass's scenarios and the four results (%r)" % list(tools))
+        # An earlier pass's results in the progress file the pass reuses: nothing of this pass's yet.
+        open(progress, "w").write("Set up acme: tester@example.com.\n- T1: pass\n- T2: pass\n")
+        os.utime(progress, (time.time() - 3600,) * 2)
+        began = time.time()
+        said = lambda: fs.reported(file, "pass-1")  # noqa: E731
+        r = fs.tried(progress, plan, since=began, said=said())
+        check(said() is None and r["now"] == "setup" and fs.this_pass(progress, began, said()) == {}
+              and fs.counted(progress, [i for i, _ in plan], began, said=said()) == (0, 2, "scenarios"),
+              "while it sets up, nothing is done, though the reused file holds an earlier pass's results (%r)" % r)
+        call = lambda tool, **a: ask("tools/call", {"name": tool, "arguments": a})["result"]  # noqa: E731
+        bad = call("scenario_started", id="the export", name="Export")
+        check(bad.get("isError") and "T1, T2" in bad["content"][0]["text"] and said() is None,
+              "an id that is not a scenario's is refused with the ones it has, and nothing is recorded")
+        ok = call("scenario_started", id="t2", name="Exporting an empty list")
+        r = fs.tried(progress, plan, since=began, said=said())
+        t2 = r["items"][1]
+        check(not ok.get("isError") and r["now"] == "trying" and t2["state"] == "trying"
+              and t2["name"] == "Export with no members" and t2.get("started") and r["items"][0]["state"] == "waiting",
+              "a scenario started is the one being tried at once, under the plan's name (%r)" % r)
+        check(call("scenario_result", id="T2", result="passed", summary="x").get("isError")
+              and fs.tried(progress, plan, since=began, said=said())["items"][1]["state"] == "trying",
+              "a result outside the four is refused")
+        call("scenario_result", id="T2", result="needs-you", summary="The export waits on a code sent to a phone.")
+        r = fs.tried(progress, plan, since=began, said=said())
+        check([(i["id"], i["state"]) for i in r["items"]] == [("T1", "waiting"), ("T2", "needs-you")]
+              and r["now"] == "trying" and fs.this_pass(progress, began, said()) == {"T2": "needs-you"}
+              and fs.counted(progress, ["T1", "T2"], began, said=said()) == (1, 2, "scenarios"),
+              "its result counts at once; between two scenarios none is said to be tried (%r)" % r)
+        call("scenario_started", id="T1", name="Export members as CSV")
+        call("scenario_result", id="T1", result="fail", summary="The file is empty.")
+        r = fs.tried(progress, plan, since=began, said=said())
+        check(r["now"] == "report" and fs.tried(progress, plan, since=began, running=False, said=said())["now"] == "done",
+              "every one reported: it writes its report")
+        state = json.load(open(file))
+        check(state["pass"] == "pass-1" and state["order"] == ["T2", "T1"]
+              and state["scenarios"]["T1"]["summary"] == "The file is empty."
+              and not [f for f in os.listdir(d) if f.startswith(".reported-")],
+              "the file holds what was reported, written whole each time (%r)" % state)
+        check(fs.reported(file, "pass-2") is None, "another pass's file is nothing of this pass's")
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=10)
+    # A restarted server continues this pass's file; a tester that never calls it leaves the fallback as it was.
+    proc, ask = mcp_session(spec)
+    try:
+        ask("initialize", {})
+        ask("tools/call", {"name": "scenario_started", "arguments": {"id": "X1", "name": "Export /Users/tester/x.csv"}})
+        r = fs.tried(progress, plan, since=began, said=fs.reported(file, "pass-1"))
+        check([(i["id"], i["state"], i["name"]) for i in r["items"]] == [
+            ("T1", "fail", "Export members as CSV"), ("T2", "needs-you", "Export with no members"), ("X1", "trying", "Export")],
+            "a restarted server keeps what was reported; a scenario the pass adds shows by its name, no path (%r)" % r)
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=10)
+    open(progress, "w").write("- T1: pass\n## T2 Export with no members\n")
+    check([(i["id"], i["state"]) for i in fs.tried(progress, plan, said=None)["items"]] == [("T1", "pass"), ("T2", "trying")],
+          "with no report through the tools, the progress file still moves the card")
+    # A PR under review whose pass names its own scenarios: the last report's names stand in, never a bare id.
+    open(progress, "w").write("- T2: pass, /orders/42 asked for a sign-in\n")
+    r = fs.tried(progress, [], names={"T2": "The orders page asks a signed-out shopper to sign in"})
+    check(r["items"] == [{"id": "T2", "name": "The orders page asks a signed-out shopper to sign in", "state": "pass"}],
+          "a review's scenario named only by id in the file gets the name Flow knows (%r)" % r["items"])
+    # A scoped retest: its choice through scenarios_chosen.
+    json.dump(dict(json.load(open(spec)), scoped=True, **{"pass": "pass-3"}), open(spec, "w"))
+    proc, ask = mcp_session(spec)
+    try:
+        ask("initialize", {})
+        check("scenarios_chosen" in [t["name"] for t in ask("tools/list")["result"]["tools"]],
+              "a scoped retest also gets scenarios_chosen")
+        ask("tools/call", {"name": "scenarios_chosen", "arguments": {"rerun": ["T2"], "keep": [
+            {"id": "T1", "why": "the change is in the empty state only"}]}})
+        open(progress, "w").write("- T1: pass\n- T2: pass\n")
+        count, detail = fs.retest_progress(progress, plan, 2, said=fs.reported(file, "pass-3"))
+        check(count == (0, 1, "scenarios") and detail["retest"] == {"of": 2, "rerun": 1}
+              and [(i["id"], i["state"]) for i in detail["items"]] == [("T2", "waiting")],
+              "its choice comes from the tool, and the file's earlier lines count for nothing (%r, %r)" % (count, detail))
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=10)
+
+
+def watchdog_test():
+    print("== a browser tool call that never answers ends with an error the tester can retry, and the browser restarts")
+    sys.path.insert(0, os.path.join(rt.ROOT, "lib"))
+    import io
+    import threading
+    import flowmcpwatch as fw
+    d = os.path.join(rt.TMP, "scenarios-watchdog")
+    os.makedirs(os.path.join(d, "logs"), exist_ok=True)
+    activity = os.path.join(d, "logs", "test-20261218-120000.activity.jsonl")
+    open(activity, "w").close()
+    # A stand-in MCP server: browser_navigate to "hang" never answers; every server it starts is written down.
+    server = os.path.join(d, "server.py")
+    open(server, "w").write(
+        "import json, os, sys\n"
+        "open(%r, 'a').write('%%d\\n' %% os.getpid())\n"
+        "for line in sys.stdin:\n"
+        "    m = json.loads(line)\n"
+        "    if 'id' not in m or 'method' not in m: continue\n"
+        "    p = m.get('params') or {}\n"
+        "    if m['method'] == 'tools/call' and (p.get('arguments') or {}).get('url') == 'hang': continue\n"
+        "    r = {'protocolVersion': '1', 'capabilities': {}} if m['method'] == 'initialize' else "
+        "{'content': [{'type': 'text', 'text': 'went to %%s' %% (p.get('arguments') or {}).get('url')}]}\n"
+        "    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)\n"
+        % os.path.join(d, "servers"))
+
+    class Out(io.StringIO):
+        def replies(self):
+            return [json.loads(x) for x in self.getvalue().splitlines() if x.strip()]
+
+        def wait(self, mid):
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                found = [r for r in self.replies() if r.get("id") == mid]
+                if found:
+                    return found[0]
+                time.sleep(0.05)
+            return None
+    out, now = Out(), [1000.0]
+    w = fw.Watch([sys.executable, server], {"browser_navigate": 90}, 120, d, out=out, clock=lambda: now[0])
+    w.start()
+    try:
+        w.from_client({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "1"}})
+        w.from_client({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        check(out.wait(1) is not None, "the agent's initialize goes through")
+        w.from_client({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                       "params": {"name": "browser_navigate", "arguments": {"url": "hang"}}})
+        now[0] += 89
+        check(w.check() == [] and not [r for r in out.replies() if r.get("id") == 2],
+              "under its limit, a call waits")
+        first = w.proc.pid
+        now[0] += 2
+        ended = w.check()
+        reply = out.wait(2)
+        text = reply["result"]["content"][0]["text"] if reply else ""
+        check(ended == [2] and reply["result"].get("isError") and "did not answer browser_navigate for 91 s" in text
+              and "open the page again" in text,
+              "past its limit it ends with an error that says the browser restarted and what to do (%r)" % text)
+        servers = open(os.path.join(d, "servers")).read().split()
+        check(len(servers) == 2 and not fw._alive(first) and w.proc.pid != first,
+              "the hung server is stopped and a new one started (%r)" % servers)
+        w.from_client({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                       "params": {"name": "browser_navigate", "arguments": {"url": "http://shop.example.com/orders/42"}}})
+        again = out.wait(3)
+        check(again and not again["result"].get("isError") and "orders/42" in again["result"]["content"][0]["text"],
+              "the retry goes to the new server, initialized with the agent's own initialize (%r)" % again)
+        said = [json.loads(x) for x in open(activity).read().splitlines()]
+        check(said and said[-1]["text"] == "The test browser didn't answer for 91 s; Flow restarted it"
+              and said[-1]["kind"] == "error" and said[-1]["open"] is None
+              and json.load(open(os.path.join(d, fw.HEALTH)))["restarts"][0]["tool"] == "browser_navigate",
+              "the card says it in plain words, through the pass's activity (%r)" % said)
+        check(fw.waited_words(150) == "2 min" and w.limit("browser_wait_for", {"time": 300}) == 360
+              and w.limit("browser_click", {}) == 120, "a wait the tester asked for gets its own time; others the default")
+    finally:
+        w.close()
+
+
 def main():
     try:
         exchanges_test()
@@ -568,6 +761,8 @@ def main():
         tried_test()
         output_test()
         retest_test()
+        reported_test()
+        watchdog_test()
         rt.setup_home()
         cli_test()
         mark_test()

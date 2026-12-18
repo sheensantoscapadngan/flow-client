@@ -11,7 +11,7 @@ import { cardRecord } from '@shared/record'
 import { decisionReadItems, readState } from '@shared/readmarks'
 import { toAddress } from '@shared/address'
 import {
-  addressConversation, commitLine, currentRound, pointState, repliesToPost, repliesUndecided, reviewConversations, reviewerRound,
+  addressConversation, commitLine, currentRound, pointState, replyToPost, reviewConversations, reviewerRound,
   reviewerSince, reviewSince, roundLine, sinceLine, stateCounts, toRepliesPosted
 } from '@shared/rounds'
 import type { FollowupPoint, TaskStatus } from '@shared/types'
@@ -73,22 +73,20 @@ describe('a review in its second round', () => {
     expect(list[1].draft?.resolve).toBe(false)
     expect(stateCounts(list)).toEqual({ fixed: 1, answered: 1, open: 1, new: 0 })
     expect(roundLine(v, list)).toBe('Round 2 · you: 3 comments · priya: 1 fixed, 1 answered, 1 open')
-    // Replies to post: the stage holds until they go, and its button says so.
+    // Replies to look at: the stage holds until each is posted or let be, and its button leads to them.
     expect(v.stage).toBe('round')
-    expect(reviewPrimary(s, v)).toMatchObject({ label: 'Post your replies' })
+    expect(reviewPrimary(s, v)).toMatchObject({ kind: 'tab', label: 'Read them', tab: 'comments' })
     expect(reviewSince(v)).toEqual({ label: 'Since your last review', since: ROUND_REVIEWED, commits: 2 })
   })
 
-  it('posts what the person kept, changed or let be, and nothing undecided', () => {
+  it('posts one reply at a time: as drafted, as changed, or none (let be); nothing for a thread with no draft', () => {
     const list = reviewConversations(reviewView(demo(true)))
-    expect(repliesUndecided(list, {}).map((c) => c.id)).toEqual(['BUG-1', 'CDX-1', 'IMP-1'])
-    const choices = { 'BUG-1': { keep: true as const }, 'CDX-1': { keep: true as const, text: '  Thanks, makes sense.  ' }, 'IMP-1': { keep: false as const } }
-    expect(repliesToPost(list, choices)).toEqual([
-      { id: 'BUG-1', text: 'Thanks, the dash reads well.', resolve: true },
-      { id: 'CDX-1', text: 'Thanks, makes sense.', resolve: false },
-      { id: 'IMP-1', text: '', resolve: false }
-    ])
-    expect(repliesUndecided(list, choices)).toEqual([])
+    const [bug, cdx, imp] = list
+    expect(replyToPost(bug, bug.draft!.text)).toEqual({ id: 'BUG-1', text: 'Thanks, the dash reads well.', resolve: true })
+    expect(replyToPost(cdx, '  Thanks, makes sense.  ')).toEqual({ id: 'CDX-1', text: 'Thanks, makes sense.', resolve: false })
+    expect(replyToPost(imp, null)).toEqual({ id: 'IMP-1', text: '', resolve: false })
+    expect(replyToPost(cdx, '   ')).toBeNull()
+    expect(replyToPost({ ...bug, draft: null }, 'Hi')).toBeNull()
   })
 
   it('once posted, your replies are turns of round 2 and the round waits on the author', () => {
@@ -101,6 +99,11 @@ describe('a review in its second round', () => {
     const list = reviewConversations(v)
     expect(list[0].turns.at(-1)).toMatchObject({ you: true, round: 2, text: 'Thanks, the dash reads well.' })
     expect(list.every((c) => !c.draft)).toBe(true)
+    // Each thread says what became of its reply: posted with its link, or let be.
+    expect(list.map((c) => c.answered)).toEqual([
+      { text: 'Thanks, the dash reads well.', url: expect.stringContaining('github.com'), resolved: true },
+      { text: 'Thanks.', url: expect.stringContaining('github.com'), resolved: false },
+      { text: '', url: null, resolved: false }])
     // The round's own finding is not decided yet: still the person's turn, never "waiting" over it.
     expect(v.stage).toBe('triage')
     expect(nextReview(s, v, {})).toMatchObject({ says: '1 new finding since you posted.', primary: { label: 'Go through them', tab: 'decisions' } })
@@ -120,14 +123,16 @@ describe('a review in its second round', () => {
     expect(m.tally.left).toBe(1)
     // With replies drafted and a finding to decide, the finding comes first; the replies are a click away.
     expect(nextReview(demo(true, rounds), v, { findings: m.tally })).toMatchObject({
-      says: 'Round 2 is read: 1 fixed, 1 answered, 1 still open. Flow drafted your replies, and found 1 new finding. Go through it, then post.',
+      says: 'Round 2 is read: 1 fixed, 1 answered, 1 still open. 1 new finding to go through, then 3 drafted replies to look at.',
       primary: { label: 'Go through them', tab: 'decisions' }, secondary: { label: 'Read them', tab: 'comments' } })
     rounds.decide(ROUND_FINDING_KEY, 'comment', 'Could the hovered item use the theme’s text colour?')
     const after = reviewView(demo(true, rounds))
     const kept = findingsModel({ v: after }).rows.find((r) => r.key === ROUND_FINDING_KEY)!
     expect(kept).toMatchObject({ state: 'comment', draftId: 'D1', comment: { drafted: true, posted: false } })
     expect(after.stage).toBe('round')
-    expect(reviewPrimary(demo(true, rounds), after)).toMatchObject({ label: 'Post your replies' })
+    expect(reviewPrimary(demo(true, rounds), after)).toMatchObject({ kind: 'tab', label: 'Read them', tab: 'comments' })
+    expect(nextReview(demo(true, rounds), after, {})).toMatchObject({
+      says: 'Round 2 is read: 1 fixed, 1 answered, 1 still open. 3 drafted replies and 1 new comment to look at.', secondary: null })
   })
 
   it('reads what the engine posted', () => {

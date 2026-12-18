@@ -782,7 +782,9 @@ def bundled(root):
 # neither, so the app offers nothing); Change what it does after the build (`after_build` on POST /api/decisions, and
 # the change-* actions taking an optional `decision`); Keep both and This one wins on a decision conflict
 # (`settle_conflict` on POST /api/decisions); and `reached` on /api/tasks items, the furthest stage a card reached.
-API_LEVEL = 19
+# 20: a review's drafted comments posted one at a time (POST /api/tasks/<task>/comments/post, `flow comments
+# --only-draft`); an older flow posts every draft together, so the app's Post on one comment says it posts them all.
+API_LEVEL = 20
 
 
 def version(root):

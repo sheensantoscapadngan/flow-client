@@ -2,7 +2,8 @@
 // FLOW_APP_DEMO_LATER): devon's PR waits on devon, and a case you added afterwards fails. It is a new finding of round
 // 2, decidable at once: the tile is in Your turn, the Next panel says "1 new finding since you posted" with Go through
 // them, which opens Findings at it under "Round 2 · 1 new" (round 1's comments folded below). Comment on it drafts it,
-// and Post 1 more comment sends it as a new review (to the stand-in of GitHub only); then it waits on devon again.
+// and its own Post on Comments sends it at once as a new review (to the stand-in of GitHub only); then it waits on devon
+// again.
 // Saved in light and dark, and at a narrow width, to docs/ux/later-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -94,20 +95,19 @@ test('Go through them: Findings at the new one, in round 2, decided at once', as
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1200, 900))
   await page.setViewportSize({ width: 1200, height: 900 })
   await row.getByTestId('finding-comment').click()
+  await row.getByTestId('finding-choose-go').click()
   // Nothing else is new: the review moves on to its comments, where Flow drafts this one, as it does in round 1.
   await expect(page.getByTestId('tab-comments')).toHaveAttribute('aria-current', 'page')
 })
 
-test('decided as a comment: drafted, then Post 1 more comment sends it as a new review', async () => {
-  await expect(page.getByTestId('primary')).toHaveText('Post 1 more comment', { timeout: 10000 })
-  await expect(says()).toHaveText('1 more comment drafted. Read it, then post.')
+test('decided as a comment: drafted, then its own Post sends it at once as a new review', async () => {
+  const draft = page.getByTestId('to-post').locator('[data-testid=draft][data-posted=false]')
+  await expect(draft).toHaveCount(1, { timeout: 10000 })
+  await expect(draft).toContainText('emoji')
+  await expect(says()).toHaveText('1 more drafted comment to look at.')
   await shoot('post')
   expect(await posts()).toEqual([])
-  await page.getByTestId('primary').click()
-  const confirm = page.getByTestId('post-confirm')
-  await expect(confirm.getByTestId('confirm-item')).toHaveCount(1)
-  await expect(confirm.getByTestId('confirm-item')).toContainText('emoji')
-  await confirm.getByTestId('post-confirm-ok').click()
+  await draft.getByTestId('draft-post').click()
   await expect(says()).toHaveText('Waiting on devon. Flow says when they push or reply.', { timeout: 5000 })
   expect(await posts()).toHaveLength(1)
   await page.getByTestId('back').click()

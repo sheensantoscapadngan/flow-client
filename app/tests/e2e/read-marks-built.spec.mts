@@ -1,8 +1,8 @@
 // Read marks on How it's built (design.md sections 19 and 28), on demo data, for progress only: each row of What it
 // touches (the database, each API route, each other change underneath, everything people and clients touch) and each
 // choice made while building has Mark read, and folds to its line once read. The tab has its own "N of M read", Next
-// unread (`n`), Show unread only and a quiet count, on a build card and on a review card; none of it counts toward what
-// is read before the PR is opened, and a done card shows no marks. A row read before that changed since is unread
+// unread (`n`), Show unread only and a quiet count, on a build card and on a review card; none of it counts in the Next
+// panel's quiet "N not read yet", and a done card shows no marks. A row read before that changed since is unread
 // again and says what changed. Saved in light and dark to docs/ux/read-marks-built-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -75,9 +75,9 @@ const check = (key: string) => row(key).getByTestId('read-mark').first().getByRo
 
 test('a build card: each row of What it touches and each choice is marked read, folds, and counts on the tab alone', async () => {
   await openCard('build', 'Export members as CSV')
-  // What stands before the PR, from Behaviour and Decisions: How it's built adds nothing to it.
-  const note = page.getByTestId('next-note').filter({ hasText: 'Read through' })
-  await expect(note).toContainText(/Read through \d+ more before opening the pull request/)
+  // What is not read yet, from Behaviour and Decisions: How it's built adds nothing to it.
+  const note = page.getByTestId('next-note').filter({ hasText: 'not read yet' })
+  await expect(note).toHaveText(/^\d+ not read yet · Next unread$/)
   const left = (await note.textContent()) ?? ''
 
   await page.getByTestId('tab-built').click()
@@ -172,15 +172,8 @@ test('a build card: each row of What it touches and each choice is marked read, 
   await bar().getByTestId('unread-only').getByRole('checkbox').uncheck()
   await expect(route).toBeVisible()
 
-  // None of it is what stands before the PR.
+  // None of it counts in the Next panel's line.
   await expect(note).toHaveText(left)
-  await expect(page.getByTestId('primary')).toHaveText('Open the pull request')
-  await page.getByTestId('primary').click()
-  const ask = page.getByTestId('confirm-unread')
-  await expect(ask).toContainText(/\d+ items not read yet/)
-  expect(await ask.textContent()).toContain(/Read through (\d+)/.exec(left)![1] + ' items not read yet')
-  await ask.getByRole('button', { name: 'Cancel' }).click()
-  await expect(ask).toHaveCount(0)
 })
 
 test('a review card reads its How it’s built the same way, and Next unread opens What it touches to a row folded in it', async () => {
@@ -209,8 +202,8 @@ test('a review card reads its How it’s built the same way, and Next unread ope
   await choice.getByTestId('read-mark').getByRole('checkbox').check()
   await expect(choice).toHaveAttribute('data-read-collapsed', '')
   await expect(progress()).toHaveText(`2 of ${total} read`)
-  // What stands before posting is Behaviour's and the findings: the reading line in the Next panel did not move.
-  const reading = page.getByTestId('next-note').filter({ hasText: / read$/ })
+  // The Next panel's reading line counts Behaviour's and the findings only: it did not move.
+  const reading = page.getByTestId('next-note').filter({ hasText: / read · Next unread$/ })
   const before = await reading.textContent()
   await page.getByTestId('tab-read').click()
   await expect(reading).toHaveText(before!)

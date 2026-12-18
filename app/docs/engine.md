@@ -155,9 +155,20 @@ notification).
 
 - `spawn()` starts every agent as a subprocess with `t.env()` (FLOW_WORKTREE, FLOW_TASK_DIR, linked
   worktrees, slot project for the guard), logs to `logs/<label>-<time>.log`, and tracks it in `CHILDREN`.
-- Headless Claude: `claude -p --session-id <uuid> --dangerously-skip-permissions --settings <guard> ...`,
-  `--output-format text` (final message saved to a file) or `stream-json --verbose` (the test pass, shown
-  live through `render_stream_line`). Codex: `codex exec ... -o <file> -` with the prompt on stdin.
+- Headless Claude: `claude -p --session-id <uuid> --dangerously-skip-permissions --settings <guard> ...
+  --output-format stream-json --verbose`, every unattended run (since 0.4.1). The test pass is shown live through
+  `render_stream_line`; for the others (`log` and `result` modes) `pump_agent` writes what `--output-format text`
+  printed from the stream (`flowrunners.TextOutput`: each `result` event's `result` and a newline, a line that is not
+  an event as it is), so the final message saved to a file (`result`) and the log (`log`) are what they always were;
+  stderr still goes to the log, and a result that is an error (a sign-in that ended, a usage limit) is also written
+  to the log in `result` mode, where lib/flowsignin.py and lib/flowfailure.py look for why a run stopped. Codex:
+  `codex exec ... -o <file> -` with the prompt on stdin; its reviews without `--json` (its words on stderr, read
+  through `flowactivity.codex_text`), other steps with `--json` (its events, kept in the log as they come).
+- Every run but a chat turn also writes its activity file, `logs/<label>-<time>.activity.jsonl` beside its log: each
+  action in plain words as it happens (lib/flowactivity.py, the one mapping from Claude-shaped events; Codex's and
+  Gemini's events go through their adapters' `events()` first). Shape: app/docs/shapes-progress.md, Status. A run
+  Flow reads as it comes is an `AgentProc`: once it has exited, `poll()` and `wait()` first let the reader write its
+  final message (5 s at most), so a caller that sees the run end finds its out_file complete.
 - Interactive Claude (`interactive()`): `claude --session-id <uuid> <prompt>` or `claude --resume <id>
   [message]`, inheriting the terminal. Used by plan, discuss, triage, walk, ui, address, and the test
   hand-off. The session id is kept in `state.json`, so a later `flow plan` resumes the same conversation.

@@ -1372,6 +1372,13 @@ class Api:
         self.pr_lookup(name, force=True)
         return self.status(name, max_age=0).get("pr")
 
+    def progress(self, name):
+        """GET /api/tasks/<task>/progress: what the card's running command is doing, as status carries it (`working`,
+        `drafting`), read from its progress files alone with no status built, for the app's poll every second while a
+        run goes (app/docs/shapes-progress.md)."""
+        d = self.task_dir(name)
+        return {"working": flowprogress.current(d), "drafting": flowprogress.read(d, name=flowprogress.DRAFTING_FILE)}
+
     def status(self, name, max_age=2):
         d = self.task_dir(name)
         for lookup in (self.pr_lookup, self.ticket_lookup):
@@ -2823,6 +2830,31 @@ class Api:
         if r.returncode != 0:
             raise ApiError(409, flow_error(r))
         return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def post_comments(self, name, body):
+        """POST /api/tasks/<task>/comments/post {drafts: [[decision id, ...], ...]}: posts these drafts at once, as
+        they are, each named by the decision IDs it covers (a draft's `ids` in the status), as one review
+        (`flow comments --only-draft`). Writes to GitHub; the app calls it only from the person's Post on a comment,
+        or Comment on all clear defects. Waits for the post: {posted: [{ids, url}]}; a refusal is a 409 saying why."""
+        drafts = (body or {}).get("drafts")
+        if not isinstance(drafts, list) or not drafts or len(drafts) > 100 or not all(
+                isinstance(ids, list) and ids and all(isinstance(i, str) and DECISION_ID.match(i) for i in ids)
+                for ids in drafts):
+            raise ApiError(400, "drafts is a list of drafts, each the list of decision IDs it covers")
+        d = self.task_dir(name)
+        if self.task_state(d).get("kind") != "review":
+            raise ApiError(400, "comments are posted on a review of someone else's PR")
+        args = ["comments", "--yes", "--json"]
+        for ids in drafts:
+            args += ["--only-draft", ",".join(ids)]
+        r = self.flow(args, self.worktree(d), name, timeout=300)
+        self.forget_status(name)
+        if r.returncode != 0:
+            raise ApiError(409, flow_error(r))
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "flow comments printed no JSON: %s" % r.stdout[-300:])
 
     def known_repos(self, extra=()):
         """The main checkouts of every task's repository, plus any the app names."""
@@ -4601,6 +4633,8 @@ class Api:
                 self.restore_if_reopened(name)
             if method == "GET" and not rest:
                 return 200, self.status(name)
+            if method == "GET" and rest == ["progress"]:
+                return 200, self.progress(name)
             if method == "GET" and rest == ["events"]:
                 try:
                     after = int(query.get("after", ["0"])[0])
@@ -4679,6 +4713,8 @@ class Api:
                 return 200, self.mark_read(name, body)
             if rest == ["read", "meaning"] and method == "POST":
                 return 200, self.read_meaning(name, body)
+            if rest == ["comments", "post"] and method == "POST":
+                return 200, self.post_comments(name, body)
             if len(rest) == 2 and rest[0] == "comments" and method == "PUT":
                 if not rest[1].isdigit():
                     raise ApiError(404, "no such comment")

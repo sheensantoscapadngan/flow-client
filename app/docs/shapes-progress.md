@@ -43,17 +43,23 @@ its end. A streamed route (`flow machine add|update --json`) sends the same obje
     scenario started: setting up the app and its data), trying, report (every scenario it has to report has a
     result) or done; `listed` says it has a list to work through (the plan's and the person's cases; a PR's pass
     picks its own); `items` are `{id, name, state}`, state being the result so far (pass, fail, needs-you,
-    untestable), trying, or waiting. They come from the pass's progress file (lib/flowscenarios.py `tried`): the
-    scenario whose line is written without a result yet is the one being tried, and a name the file gives comes
-    without any local path. Only the lines below the file's last `- Rerunning:` line are this pass's, when it has
-    one. While the file has no result for this pass, the tester's own output (its log) stands in (`heard`: "T3
+    untestable), trying, or waiting, and `name` the scenario's plain name (the plan's, the person's, or the last
+    report's on a rerun or a review card; null only when nothing names it). From 0.4.1 they come first from what
+    the tester reports through Flow's own tools (lib/flowtestmcp.py: `scenario_started`, `scenario_result`, and on a
+    scoped retest `scenarios_chosen`, written to the task's `test-reported.json` for this pass's token): the
+    scenario it started without a result yet is the one being tried, with `started` (ISO) when it started, and
+    none is between two scenarios. What it never reported comes from the pass's progress file
+    (lib/flowscenarios.py `tried`): the scenario whose line is written without a result yet is the one being tried,
+    and a name the file gives comes without any local path. Only the lines below the file's last `- Rerunning:` line
+    are this pass's, when it has one. While neither has a result for this pass, the tester's own output (its log)
+    stands in (`heard`: "T3
     passed", "T2, T7 and T9 passed", "Now testing T5", for the card's scenarios only), for `items` and `count`
     alike. With nothing named at all, a pass still writing output 10 minutes in (`SETUP_S`) is `trying` with no item
     trying; the app says "Trying the scenarios · last output 20 s ago" (`last_output`).
   - A test pass after a finished pass on older code (design.md section 19, "Only what the changes could reach") adds
     `retest: {of, rerun, because?}`: the card has `of` scenarios, and the pass reruns `rerun` of them, null while it
-    is still choosing. Its `items` and `count` are only the ones it chose, read below its `- Rerunning:` line in the
-    progress file (lib/flowscenarios.py `retest_progress`). With `because`, the changes are too broad, and it
+    is still choosing. Its `items` and `count` are only the ones it chose (`scenarios_chosen`, else read below its
+    `- Rerunning:` line in the progress file: lib/flowscenarios.py `retest_progress`). With `because`, the changes are too broad, and it
     reruns every one (`rerun` = `of`).
 - `estimate_s` is the step's usual length and `later_s` the steps after it, so `eta_s` is what is left of the whole
   command when the event was written.
@@ -85,6 +91,16 @@ The steps, by command:
 | app (start, restart, Run this PR) | Get the app image, Restore its data, Start it, Wait for it to answer |
 | glance (a PR's preview) | Read the PR and its diff, Say what it changes |
 | review-start (Start review from the inbox) | Get the code (its percent), Make the review card |
+| pr (`flow pr`, the app's Open the PR) | Check it is ready to open, Push and open the PR |
+| pr-now (Open the PR now, `flow pr --now`) | Write the PR description, Commit the change, Push and open the PR |
+| comments (Post, `flow comments`) | Write a comment for each finding raised (passed at once when the drafts are current), Post the comments |
+| replies (posting replies to reviewers, `flow replies`) | Check each reply still waits, Post the replies |
+| replies-push (Post and push, `flow replies --push`) | Push your fixes, Check each reply still waits, Post the replies |
+
+The last five move their own steps (bin/flow `progress_to`). Post keeps the file beside the card's own
+(`progress-drafting.json`, status's `drafting`), as drafting does: it runs beside a test pass. Open the PR now and
+posting replies take the card's own `progress.json` while no other command keeps it, else the one beside it (they run
+beside a run). Posting replies runs in the branch's address task but writes to the build card whose PR it answers.
 
 A task command's step is read from what it is doing: its stages in state.json, the agents it started, and the
 files they wrote. Another long operation can use `flowprogress.Progress(command, steps, emit=...)` and call
@@ -110,15 +126,70 @@ does: its progress ends `stopped` and its exit event is written.
 `flow status --json` and the board items of GET /api/tasks carry the current one as `working`: the same fields,
 plus `output` (the last lines its agents wrote, after their prompt) and as judged now:
 
-- `state`: running; stalled (nothing written for 5 min while its process lives); stopped (the process is gone and
-  no end was written); done; failed.
-- `idle_s`: seconds since the last output.
+- `state`: running; stalled (nothing written and no action for 5 min while its process lives, and no action still
+  going); stopped (the process is gone and no end was written); done; failed. An action still going (`activity.open`,
+  a tool call whose result has not come: a 10-minute test suite) is running however long it takes.
+- `idle_s`: seconds since the last output or action, whichever is later.
 - `eta_s`: counted down to now.
 - `over`: the step has run past its estimate. The app then says "longer than usual" instead of a time.
 
-The running command keeps `progress.json` in the task folder current, every 5 s and at once on a stage change.
+What the agents are doing (progress.json only; the progress events do not carry it, and an engine before 0.4.1, or
+a run whose tool does not stream its actions, leaves these out):
+
+```
+activity: {text, at, kind, open: bool, since: ISO|null} | null
+actions: [{text, at, kind}]        newest last, at most 12, a repeat right after the same action folded into it
+last_activity: ISO                 the last line any agent of the command wrote
+busy: bool                         a running agent of the step has a tool call whose result has not come
+detail.items[i].activity           a running review's (by its stage's agent) or the scenario being tried's (the test
+                                   pass's agent) own latest action, same shape
+```
+
+- They come from each agent's activity file, `logs/<log name>.activity.jsonl` beside its log (lib/flowactivity.py
+  writes it; one plain-words action per line, `{t, text, kind, open}` and, for an action inside another tool call (a
+  skill's or a helper's), `in`, that call's id; or `{t, close}` when a tool call's result came). `kind` is read, edit, run, search, web, browser, say, helper, plan, done or error.
+- The file, line by line (`t` is epoch seconds; `open` is the tool call's id until its `close` comes, null for an
+  action that is not a tool call; the file starts afresh with its run and every call left open is closed when the
+  run ends):
+
+  ```
+  {"t": 1766052000.512, "text": "I'll look at orders.ts first.", "kind": "say", "open": null}
+  {"t": 1766052001.034, "text": "Reading orders.ts", "kind": "read", "open": "toolu_1"}
+  {"t": 1766052001.210, "close": "toolu_1"}
+  {"t": 1766052002.800, "text": "Running the tests", "kind": "run", "open": "toolu_2"}
+  {"t": 1766052131.402, "close": "toolu_2"}
+  {"t": 1766052133.950, "text": "Finished", "kind": "done", "open": null}
+  ```
+
+  Every agent run but a chat turn writes one (Claude, Codex and Gemini; app/docs/engine.md, How flow runs agents).
+  The words never carry a path (file base names only), a command, a tool's name or JSON: Read is "Reading x.ts",
+  an edit "Editing x.ts", a command its own description when Claude gave one, else what it runs ("Running the tests",
+  "Installing packages", "Building the app", "Committing", "Checking the history", "Running a command"), search
+  "Searching the code", the web "Searching the web" or "Reading a web page", the browser "Using the app in the
+  browser", a helper agent "Handing part of it to a helper", a to-do list its item in progress, the agent's own
+  words their first sentence (at most 100 characters), the end "Finished" or why it stopped ("Stopped: the usage
+  limit is reached", "Stopped: the sign-in has ended", "Stopped on an error").
+- `activity` and `actions` are the current step's agents' (running, or started in this step). Until one of them has
+  done something, `activity` is null and `actions` empty: the app shows the step starting, never the last step's
+  "Finished". `activity` is the newest action; an older tool call still going says itself (`open` true, `since` when
+  it started) only while every action after it is still going too, at the same level: calls made together, whose
+  results come back in order. Once a later action is over, or the calls inside an older one (a skill's, a helper's:
+  the action's `in`, the outer call's id) have begun, the newest action is shown.
+- `busy` is separate from what is shown: any tool call of a running agent still waiting for its result (a test run
+  started beside a read that came back). The run is never stalled while it is true.
+- An agent that ended no longer has an action going, whatever it left open.
+
+The running command keeps `progress.json` in the task folder current: every 5 s and at once on a stage change, and,
+between those, within about 0.5 s of an agent writing an action (flowprogress `ACTIVITY_S`: a look at the activity
+files' sizes, reading only what each gained). It is written again only when something in it changed.
 `last_output` is the newest file in the task's `logs/` and `pending/`. The home server reads that file on every
 status, and leaves it out of the status cache's stamp.
+
+`GET /api/tasks/<task>/progress` answers `{working, drafting}`, exactly as status carries them, read from the two
+files alone (no status built), for the app's poll every second while a card has a run going. A card on another
+machine is reached the same way as its other routes (the SSH forward of its flow home). An engine without the route
+answers 404, and the app then keeps to the task poll; `flowops.API_LEVEL` is unchanged, so a machine is not refused
+new cards for lacking it.
 
 ## Estimates
 

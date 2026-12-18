@@ -26,7 +26,7 @@ import {
   type Screen
 } from '../../../../shared/behaviour'
 import { appsOf } from '../../../../shared/multi'
-import { displayText } from '../../../../shared/display'
+import { displayText, nameOf } from '../../../../shared/display'
 import { fileUrl } from '../../api'
 import { Badge, Dot, type Tone } from '../../ui/badge'
 import { Button } from '../../ui/button'
@@ -207,7 +207,7 @@ export function Proof({ tests }: { tests: ProofScenario[] }) {
       <ShowRows>
         {shown.map((t) => {
           // One result on the row, the test's own (Passed); the chevron and the row open what was done (QA 2026-12-13).
-          const b = { ...behaviourRef('scenario', toQuestion(t.question) ?? 'behaves', t.name ?? t.id, t.id), ownResult: true }
+          const b = { ...behaviourRef('scenario', toQuestion(t.question) ?? 'behaves', nameOf(t.name, 'A test'), t.id), ownResult: true }
           return (
             <ShowRow key={t.id} className="scenario" label={<><span className="font-medium">{displayText(t.name ?? 'A test')}</span><RanAgainst apps={appsOf(t.apps)} className="ml-2" /></>} verb={null} attrs={rowAttrs(b)}
               right={<><Trailing b={b} /><Badge tone={RESULT_TONE[t.result ?? ''] ?? 'neutral'} className="flex-none">{RESULT_LABEL[t.result ?? ''] ?? t.result ?? 'Not run'}</Badge></>}>

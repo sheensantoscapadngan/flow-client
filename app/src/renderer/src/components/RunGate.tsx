@@ -6,7 +6,7 @@ import type { ReactNode } from 'react'
 import { progressLine, whenWords } from '../../../shared/progress'
 import { runGate, type GateTab } from '../../../shared/rungate'
 import type { TaskStatus } from '../../../shared/types'
-import { useNow } from './Progress'
+import { LiveLine, useNow } from './Progress'
 import { cn } from '../ui/cn'
 
 const SAYS = {
@@ -51,6 +51,8 @@ export function RunGate({ s, kind, tab, below, className, children }: {
           {says.title}
         </div>
         {w && <div className="mt-0.5 truncate text-[12px] text-muted tabular-nums" data-testid="run-gate-progress">{progressLine(w, now, false)}</div>}
+        {/* What it is doing right now, so the wait never reads as hung. */}
+        {w && <LiveLine w={w} now={now} testid="run-gate-now" className="mt-0.5" />}
         <p className="m-0 mt-2 text-[12px] text-muted">{says.line}</p>
       </div>
       {below}

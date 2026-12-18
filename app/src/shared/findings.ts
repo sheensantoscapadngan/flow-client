@@ -6,8 +6,8 @@
 // or dropped; nothing is decided by default. A review goes in rounds (design.md section 31): what turns up after your
 // comments are up (a case you added that fails, a follow-up round's own review) is the next round's, decided the same way.
 import type { ChangeChoice, ChoiceUnder } from './behaviour'
-import { displayText } from './display'
-import { LIKELIHOOD_LABEL, type ReviewView } from './review'
+import { displayText, nameOf } from './display'
+import { fillBlobLinks, LIKELIHOOD_LABEL, type ReviewView } from './review'
 import type { CarriedDecision, DiscussPoint, Finding, FindingScenario, OwnFinding, RoundFinding } from './types'
 
 export type RowState = 'open' | 'comment' | 'drop'
@@ -40,8 +40,9 @@ export interface FindingRow {
   /** The person's own point (a finding of their own). */
   point: DiscussPoint | null
   state: RowState
-  /** What goes up as your comment: the draft once Flow has written it, else the point you raise. */
-  comment: { text: string; drafted: boolean; posted: boolean } | null
+  /** What goes up as your comment: the draft once Flow has written it, else the point you raise; once posted, where it
+   * is on GitHub (`url`). */
+  comment: { text: string; drafted: boolean; posted: boolean; url?: string | null } | null
   /** The comment Flow suggests when you click Comment on it. */
   suggested: string
   /** The round it is decided in: 1 is your first review, each round after it the next. */
@@ -129,7 +130,7 @@ export function matchChoice(c: Pick<ChangeChoice, 'title' | 'detail' | 'ref' | '
 /** A failing test as its card shows it: its name, what it expected and what it got, each as a sentence. */
 export function scenarioParts(s: FindingScenario): { name: string; expected: string; got: string } {
   return {
-    name: s.name ? s.name.replace(/^["“]|["”]$/g, '') : `Test ${s.id}`,
+    name: nameOf(s.name?.replace(/^["“]|["”]$/g, ''), 'A test'),
     expected: sentence(upperFirst(stripEnd(s.expected ?? ''))),
     got: sentence(upperFirst(stripEnd(s.actual || s.note || '')))
   }
@@ -152,7 +153,7 @@ export function suggestComment(f: Pick<Finding, 'failure_scenario' | 'consequenc
 }
 
 export interface FindingsInput {
-  v: Pick<ReviewView, 'findings' | 'groups' | 'decisions' | 'drafts' | 'posted'> & Partial<Pick<ReviewView, 'followup'>>
+  v: Pick<ReviewView, 'findings' | 'groups' | 'decisions' | 'drafts' | 'posted'> & Partial<Pick<ReviewView, 'followup' | 'pr'>>
   /** The review's discussion points (status `discuss.points`): the person's own findings among them. */
   points?: DiscussPoint[]
   /** The walkthrough's risks to decide and points worth raising. */
@@ -174,7 +175,9 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
   const postedOf = (id: string) => v.posted.some((p) => p.ids.includes(id))
   const comment = (id: string, note: string | null | undefined, fallback: string) => {
     const d = draftOf(id)
-    return { text: d?.body || note || fallback, drafted: Boolean(d), posted: Boolean(d?.posted) || postedOf(id) }
+    const up = v.posted.find((p) => p.ids.includes(id))
+    return { text: fillBlobLinks(d?.body || up?.body || note || fallback, v.pr), drafted: Boolean(d), posted: Boolean(d?.posted) || postedOf(id),
+      url: (d?.posted ? d.url : null) ?? up?.url ?? null }
   }
   // The walkthrough's choices: under the finding each restates, else rows of their own.
   const under = new Map<string, ChangeChoice[]>()

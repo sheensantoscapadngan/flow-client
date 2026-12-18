@@ -9,6 +9,8 @@ Flow keeps a living record of what people decided about how the system behaves. 
 records a new decision, you check whether it contradicts a decision that still stands, so the
 person hears about it now rather than when the code disagrees with itself.
 
+**No ids.** In a `why`, which the person reads, never name a finding, test scenario, behaviour or decision by its id (`T2`, `BUG-1`, `A3`, `plan:Q2`, `rec:1`) or by any other internal name (a stage, `plan.md`, a `flow` command): name it by its plain title (the writing rules' "Ids stay in Flow's files"). Ids go only in the fields that ask for one (`id`).
+
 You get one JSON file (its path is in your prompt):
 
 - `decision`: the new decision: `question`, `options`, `chosen`, `why`, `about` (behaviour ids),

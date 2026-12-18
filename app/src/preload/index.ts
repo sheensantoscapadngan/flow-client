@@ -3,6 +3,7 @@ import type { MarkSet, MeaningAnswer, MeaningAsk, ReadSeen } from '../shared/rea
 import type { LanesPatch, LanesView } from '../shared/lanes'
 import type { TestingSettings } from '../shared/unblock'
 import type { UpdateView } from '../shared/update'
+import type { LiveProgress } from '../main/datasource'
 import type { ModelsPatch, ModelsView } from '../shared/models'
 import type { Attachment } from '../shared/chat'
 import type { CardChat, ChatBranches, ChatBrief, ChatRepoRequest, RepoChat } from '../shared/chats'
@@ -12,6 +13,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { BehaviourRead, CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
 import type { RepliesPosted, RoundReply } from '../shared/rounds'
+import type { CommentsPosted } from '../shared/review'
 import type { DecisionRequest, EvidenceRequest } from '../shared/record'
 import type { Draft, DraftAsk } from '../shared/draft'
 import type { CaseOp, CaseResult } from '../shared/tests'
@@ -60,7 +62,12 @@ const api = {
   reconnect: (): Promise<MachineInfo> => ipcRenderer.invoke('reconnect'),
   tasks: (): Promise<TaskSummary[]> => polled('tasks'),
   task: (name: string): Promise<TaskStatus> => polled('task', name),
+  /** The card's progress alone (status's `working` and `drafting`), cheap to ask every second while it runs; null
+   * from a Flow without the route. */
+  taskProgress: (name: string): Promise<LiveProgress | null> => polled('task-progress', name),
   /** After the Mac wakes, or a machine comes back: each card's events it missed (by key), and who didn't answer. */
+  /** True while the app catches up after the Mac woke (main/catchup.ts), false once it has. */
+  onCatchingUp: (cb: (on: boolean) => void) => listen('catching-up', cb),
   onCaughtUp: (cb: (c: { cards: { task: string; events: FlowEvent[] }[]; unreachable: { machine: string; error: string }[] }) => void) =>
     listen('caught-up', cb),
   transcript: (name: string, session: string): Promise<StreamLine[]> => polled('transcript', name, session),
@@ -264,6 +271,8 @@ const api = {
   /** Commits and pushes the fixes, then posts exactly these replies: only from the person's click on Post. */
   addressPost: (name: string, replies: { key: string; text: string }[], push: boolean): Promise<Result & { value?: AddressPosted }> => ipcRenderer.invoke('address-post', name, replies, push),
   postReplies: (name: string, replies: RoundReply[]): Promise<Result & { value?: RepliesPosted }> => ipcRenderer.invoke('post-replies', name, replies),
+  /** Posts these drafted comments at once, as one review; `value` null: this Flow posts every draft together only. */
+  postComments: (name: string, drafts: string[][]): Promise<Result & { value?: CommentsPosted | null }> => ipcRenderer.invoke('post-comments', name, drafts),
   raiseFinding: (name: string, id: string): Promise<Result> => ipcRenderer.invoke('raise-finding', name, id),
   settings: (): Promise<{ repos?: string[]; newCard?: { repo?: string; base?: string } }> => ipcRenderer.invoke('settings'),
   setSettings: (patch: Record<string, unknown>) => ipcRenderer.invoke('set-settings', patch),

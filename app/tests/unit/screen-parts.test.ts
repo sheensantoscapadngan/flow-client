@@ -56,7 +56,10 @@ describe('a screen’s parts', () => {
     expect(evidenceRowHash(ok, b(ok))).not.toBe(evidenceRowHash(bad, b(bad)))
     const row = { id: 'S1', text: 'Note list', question: 'looks' as const, status: 'proven' as const, scenarios: [], row: 'screen' as const }
     expect(behaviourReadItem(row, ok).hash).not.toBe(behaviourReadItem(row, bad).hash)
-    expect(behaviourReadItem(row, bad).seen?.proof?.map((p) => p.title)).toContain('H2')
+    // The tests here are named only by their ids, so each reads by what it proves, never "H2" (no internal names).
+    const proof = behaviourReadItem(row, bad).seen?.proof ?? []
+    expect(proof.map((p) => p.title)).not.toContain('H2')
+    expect(proof.find((p) => p.result === 'failed')?.title).toBe('Test of ‘Note list: a search box and a Search button’')
   })
 
   it('says a word by where it is and the words themselves', () => {

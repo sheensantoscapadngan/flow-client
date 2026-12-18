@@ -22,7 +22,10 @@ export class CatchUp {
   private again: (string | null)[] | 'all' | null = null
   private state = new Map<string, MachineStatus['state']>()
 
-  constructor(private homes: Pick<Homes, 'catchUp' | 'keys'>, private ssh: Connections, private send: (c: CaughtUp) => void) {
+  /** `busy`: told true when a catch-up after a sleep starts and false when it ends, so the window can say it is
+   * catching up instead of showing cards that sit still meanwhile. */
+  constructor(private homes: Pick<Homes, 'catchUp' | 'keys'>, private ssh: Connections, private send: (c: CaughtUp) => void,
+    private busy: (on: boolean) => void = () => {}) {
     ssh.on('status', (s) => {
       const was = this.state.get(s.host)
       this.state.set(s.host, s.state)
@@ -33,8 +36,13 @@ export class CatchUp {
 
   /** After the Mac wakes: the connections first, then every card. */
   async resume(): Promise<void> {
-    await this.ssh.wake().catch(() => {})
-    await this.run('all')
+    this.busy(true)
+    try {
+      await this.ssh.wake().catch(() => {})
+      await this.run('all')
+    } finally {
+      this.busy(false)
+    }
   }
 
   /** Every card (`all`), or those of some machines (null: this Mac). One run at a time; asks in between are merged

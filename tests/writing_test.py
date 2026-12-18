@@ -292,6 +292,13 @@ def skills_test():
         text = (ROOT / "skills" / name / "SKILL.md").read_text()
         check("Ids stay in Flow's files" in text and not re.search(r"`k/N +ID|`n\. ID|more on SEC-", text),
               "%s names things in words to the user, never by id, by the rules' Ids stay in Flow's files" % name)
+    # Every skill that writes text the person reads names things by their plain titles, never by id (2026-12-18:
+    # "T2 means nothing to me as a user").
+    for name in ("walkthrough-doc", "raise-pr", "triage-findings", "draft-record", "plain-words", "explain-failure",
+                 "glance-pr", "address-comments", "check-decision"):
+        text = (ROOT / "skills" / name / "SKILL.md").read_text()
+        check(re.search(r"Ids stay in Flow's files|\*\*No ids\.\*\*|No ids\.|internal names", text) is not None,
+              "%s tells its agent to name findings, tests and decisions by their titles, never by id" % name)
     walk = (ROOT / "skills" / "walkthrough-doc" / "SKILL.md").read_text()
     check(re.search(r"\*\*Lines that stand alone:\*\* read every line the app shows", walk) is not None
           and '"background": true' in walk,
@@ -303,6 +310,16 @@ def skills_test():
           "keyed by its skill are still looked up, with the pointer left out as it was then")
     check("writing-rules.md" in (ROOT / "app" / "docs" / "design.md").read_text(),
           "the app's copy rules point at the same rules")
+
+
+def says_plainly_test():
+    print("== says_plainly: a line the app can show as it is")
+    for text in ("Bugs: Claude has reached its usage limit", "keep patching that code, or rethink it",
+                 "The S3 upload failed", "", None):
+        check(fw.says_plainly(text), "plain: %r" % (text,))
+    for text in ("Q1, Q2", "BUG-1, CDX-2", "T1, T3", "see finish-report.md", "run flow approve first", "rec:1",
+                 "UX-4@90c2d1", "review_fix_loop:F2", "raise:RP1", "plan_review", "FLOW_APP_DATA is set"):
+        check(not fw.says_plainly(text), "not plain: %r" % text)
 
 
 def cli_test():
@@ -322,7 +339,7 @@ def cli_test():
 for suite in (rules_test, length_test, passive_test, vague_test, leak_test, own_ids_test, label_test, title_test,
               context_test, two_names_test,
               output_test,
-              clean_text_test, skills_test, cli_test):
+              clean_text_test, skills_test, says_plainly_test, cli_test):
     if len(sys.argv) < 2 or suite.__name__ in sys.argv[1:]:
         suite()
 print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED" % len(failures)))

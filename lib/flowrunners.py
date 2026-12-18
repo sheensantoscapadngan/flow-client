@@ -228,11 +228,17 @@ class Run:
 
 class Command:
     """How to start a run: argv, text for its stdin (or None), environment to add, and whether its stdout is the
-    final message (`stdout_result`: Flow saves stdout as the result) or a stream of events (`events`)."""
+    final message (`stdout_result`: Flow saves stdout as the result) or a stream of events (`events`).
 
-    def __init__(self, argv, stdin=None, env=None, stdout_result=False, events=False):
+    `watch`: how Flow follows an unattended run (log or result mode) as it happens, for its activity file
+    (lib/flowactivity.py): "text" (Claude: stdout is stream-json, and Flow writes what `--output-format text` would
+    have printed where stdout went, with text_output), "events" (stdout is the tool's own events, kept in the log as
+    they are and read through events()), "stderr" (Codex without --json: its own words on stderr, read through
+    flowactivity.codex_text) or None."""
+
+    def __init__(self, argv, stdin=None, env=None, stdout_result=False, events=False, watch=None):
         self.argv, self.stdin, self.env = argv, stdin, env or {}
-        self.stdout_result, self.events = stdout_result, events
+        self.stdout_result, self.events, self.watch = stdout_result, events, watch
 
 
 class Runner:
@@ -299,16 +305,17 @@ class Claude(Runner):
                 "--output-format", "stream-json", "--verbose", "--include-partial-messages"] + (
                 ["--input-format", "stream-json"] if blocks else [run.prompt])
             return Command(argv, stdin=blocks, events=True)
+        # Every unattended run streams (stream-json), so Flow knows what it does as it happens; for log and result
+        # runs Flow writes what `--output-format text` printed from the stream (text_output), as before.
+        fmt = ["--output-format", "stream-json", "--verbose"]
         if run.mode == "result":
             start = ["--resume", run.resume, "--fork-session"] if run.resume and run.fork else \
                 ["--resume", run.resume] if run.resume else ["--session-id", run.session]
-            argv = [self.bin(), "-p"] + self.model_args(run) + start + run.extra + guard + [
-                "--output-format", "text", run.prompt]
-            return Command(argv, stdout_result=True)
-        fmt = ["--output-format", "stream-json", "--verbose"] if run.mode == "live" else ["--output-format", "text"]
+            argv = [self.bin(), "-p"] + self.model_args(run) + start + run.extra + guard + fmt + [run.prompt]
+            return Command(argv, stdout_result=True, watch="text")
         start = ["--resume", run.resume] if run.resume else ["--session-id", run.session]
         argv = [self.bin(), "-p"] + self.model_args(run) + browser + start + run.extra + guard + fmt + [run.prompt]
-        return Command(argv, events=run.mode == "live")
+        return Command(argv, events=run.mode == "live", watch=None if run.mode == "live" else "text")
 
     def session(self, text):
         m = re.search(r'"session_id":\s*"([^"]+)"', text or "")
@@ -419,7 +426,7 @@ class Codex(Runner):
             argv = [self.bin()] + top + ["exec"] + self.model_args(run) + [
                 "-C", str(run.cwd), "-s", "read-only" if run.read_only else "workspace-write", "--ignore-rules"] + \
                 self.untrusted_args(run) + ["-o", str(run.out_file), "-"]
-            return Command(argv, stdin=run.prompt)
+            return Command(argv, stdin=run.prompt, watch="stderr")
         sandbox = "read-only" if run.read_only else "workspace-write"
         conf = ["-c", 'sandbox_mode="%s"' % sandbox]
         if not run.read_only:
@@ -437,7 +444,8 @@ class Codex(Runner):
         else:
             argv = [self.bin()] + top + ["exec", "--json"] + self.model_args(run) + ["-C", str(run.cwd)] + conf + \
                 self.mcp_args(run) + ["--ignore-rules"] + self.untrusted_args(run) + images + out + ["-"]
-        return Command(argv, stdin=run.prompt, events=run.mode in ("live", "turn"))
+        return Command(argv, stdin=run.prompt, events=run.mode in ("live", "turn"),
+                       watch="events" if run.mode in ("log", "result") else None)
 
     def events(self, line, state):
         try:
@@ -554,7 +562,8 @@ class Gemini(Runner):
         if run.mode == "result":
             # Gemini has no flag that saves the final message: Flow's capture keeps it from the stream.
             argv = [sys.executable, os.path.abspath(__file__), "capture", self.name, str(run.out_file), "--"] + argv
-        return Command(argv, stdin=prompt, env=env, events=run.mode in ("live", "turn"))
+        return Command(argv, stdin=prompt, env=env, events=run.mode in ("live", "turn"),
+                       watch="events" if run.mode in ("log", "result") else None)
 
     def events(self, line, state):
         try:
@@ -635,6 +644,36 @@ def final_text(name, lines):
                 text = "".join(c.get("text", "") for c in ev["message"]["content"] if c.get("type") == "text")
                 last = text or last
     return state.get("last") or last
+
+
+class TextOutput:
+    """What `claude -p --output-format text` prints, rebuilt from the same run's `--output-format stream-json` lines:
+    a line that is not an event as it is, and each `result` event's `result` with a newline (an error's too: a
+    refused sign-in or a usage limit is its result). A result without one (a startup failure, whose words are on
+    stderr) prints nothing. line() returns (what text mode prints for this line, the event or None)."""
+
+    def __init__(self):
+        self.printed = []
+
+    def line(self, raw):
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            ev = None
+        if not isinstance(ev, dict) or not isinstance(ev.get("type"), str):
+            # Not an event (every stream-json line has its type): words the tool printed, as text mode had them.
+            ev = None
+            text = raw if raw.endswith("\n") or not raw else raw + "\n"
+            self.printed.append(text)
+            return text, None
+        if ev.get("type") == "result" and isinstance(ev.get("result"), str) and ev["result"]:
+            text = ev["result"] + "\n"
+            self.printed.append(text)
+            return text, ev
+        return "", ev
+
+    def text(self):
+        return "".join(self.printed)
 
 
 def capture(name, out_file, argv):

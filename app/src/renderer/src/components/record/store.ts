@@ -29,7 +29,7 @@ const subscribe = (l: () => void) => (listeners.add(l), () => void listeners.del
 export function useCardRecord(task: string, s: TaskStatus | undefined, open: OpenView): CardRecord | null {
   const record = useMemo(() => (s ? cardRecord(s) : null), [s])
   const auto = useMemo(() => (s ? autoProveOf(s) : null), [s])
-  const run = useMemo(() => (s ? proofRun(s.test?.running, null, auto) : null), [s, auto])
+  const run = useMemo(() => (s ? proofRun(s.test?.running, null, auto, s.working) : null), [s, auto])
   useEffect(() => {
     if (!record) return
     cards.set(task, { record, open, auto, run })

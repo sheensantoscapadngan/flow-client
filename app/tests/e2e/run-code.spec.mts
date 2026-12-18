@@ -59,10 +59,10 @@ const why = "priya isn't a member of this repository, so Flow hasn't run their c
 
 test("a non-member's PR is reviewed without running it, and Run their code allows it for that PR", async () => {
   await openReview('Retry failed card payments')
-  // The Next panel: the review goes on (Post review), with why Flow has not run it as a line that leads to Behaviour.
+  // The Next panel: the review goes on (Read them, the drafts), with why Flow has not run it as a line that leads to Behaviour.
   const note = page.getByTestId('next').getByTestId('next-note').filter({ hasText: "priya isn't a member of this repository" })
   await expect(note).toHaveText(why.replace(/\.$/, ''))
-  await expect(page.getByTestId('next').getByRole('button', { name: /Post review/ })).toBeVisible()
+  await expect(page.getByTestId('next').getByTestId('primary')).toHaveText('Read them')
   // Nothing of theirs runs from here either: no Try it until it is allowed.
   await expect(page.getByTestId('try-it-header')).toHaveCount(0)
   await shot('1-next')

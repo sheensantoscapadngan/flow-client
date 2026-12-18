@@ -1,6 +1,6 @@
 // A review's comments while its test pass runs (design.md section 6): they are text only, so once every finding is
-// decided Flow drafts them at once, beside the tests, and Post review is there before the tests end. Posting is still
-// the person's one click and its one confirmation.
+// decided Flow drafts them at once, beside the tests, and each one's Post is there before the tests end. Each goes up
+// from its own Post, at once.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -38,7 +38,7 @@ test.afterAll(async () => {
   rmSync(userData, { recursive: true, force: true })
 })
 
-test('every finding decided while the tests run: the comments are drafted at once, and Post review is there before the tests end', async () => {
+test('every finding decided while the tests run: the comments are drafted at once, and each can be posted before the tests end', async () => {
   await page.getByTestId('nav-review').click()
   await page.getByText('Fix average').click()
   await expect(page.getByTestId('stepper')).toBeVisible()
@@ -61,23 +61,21 @@ test('every finding decided while the tests run: the comments are drafted at onc
   await expect(page.getByTestId('next-says')).toHaveText('Testing, and drafting your comments. Nothing needed from you.')
   await expect(page.getByTestId('drafting-failed')).toHaveCount(0)
 
-  // Drafted while the tests still run: they are there to read and edit, and Post review is the next thing to do,
-  // with Stop (the test pass's) beside it.
+  // Drafted while the tests still run: they are there to read, edit and post, with Stop (the test pass's) in the
+  // Next panel.
   const drafts = page.getByTestId('comments').getByTestId('draft')
   await expect(drafts).toHaveCount(3, { timeout: 10_000 })
   await expect(page.getByTestId('drafting')).toHaveCount(0)
-  await expect(page.getByTestId('next-says')).toHaveText('Testing. 3 comments drafted. Read them, then post your review.')
-  await expect(page.getByTestId('primary')).toHaveText('Post review (3)')
+  await expect(page.getByTestId('next-says')).toHaveText('Testing. 3 drafted comments to look at.')
   await expect(page.getByTestId('stop-run')).toBeVisible()
   await drafts.first().hover()
   await expect(drafts.first().getByTestId('draft-edit')).toBeVisible()
 
-  // The same one confirmation as ever, then it is posted; the tests go on.
-  await page.getByTestId('primary').click()
-  const confirm = page.getByTestId('post-confirm')
-  await expect(confirm).toContainText('Post 3 comments to #7?')
-  await confirm.getByTestId('post-confirm-ok').click()
-  await expect(page.getByTestId('post-bar')).toHaveCount(0, { timeout: 5000 })
+  // Each goes up from its own Post, at once; the tests go on.
+  for (const i of [0, 1, 2]) {
+    await drafts.nth(i).getByTestId('draft-post').click()
+    await expect(drafts.nth(i)).toHaveAttribute('data-posted', 'true')
+  }
   await expect(page.getByTestId('threads-part')).toBeVisible()
   await expect(page.getByTestId('next-says')).toHaveText('Testing. Nothing needed from you.')
 })

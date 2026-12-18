@@ -78,6 +78,24 @@ export function MediaViewer({ zoom, onClose }: { zoom: Zoomed; onClose: () => vo
   )
 }
 
+/**
+ * A screenshot shown on its own (a finding's, a drafted comment's, one being attached): a click, Enter or Space opens
+ * it full size in the viewer. `testid` stays on the picture.
+ */
+export function OpenableImage({ src, alt, className, testid }: { src: string; alt: string; className?: string; testid?: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" onClick={(e) => (e.stopPropagation(), setOpen(true))} aria-label="Open the screenshot" title="Open the screenshot"
+        className="w-fit max-w-full flex-none cursor-zoom-in self-start rounded-md p-0 outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+        <img src={src} alt={alt} className={className} data-testid={testid} />
+      </button>
+      {/* The viewer is on the body, but its clicks still reach this page's handlers through React: they stop here. */}
+      {open && <span className="contents" onClick={(e) => e.stopPropagation()}><MediaViewer zoom={{ src, caption: alt }} onClose={() => setOpen(false)} /></span>}
+    </>
+  )
+}
+
 /** The poster flow keeps beside a video (`T1.jpg` by `T1.mp4`), also in the record's store: before any query. */
 export const posterOf = (src: string) => src.replace(/\.(mp4|webm|mov)(?=$|[?#])/i, '.jpg')
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { apiError, couldnt, plainError, sentence } from '@shared/errors'
+import { actionVerb, apiError, couldnt, plainError, sentence } from '@shared/errors'
 
 describe('errors as one sentence', () => {
   it("never shows ssh's own words: another machine that couldn't be reached says so plainly", () => {
@@ -42,5 +42,11 @@ describe('couldnt', () => {
     expect(couldnt('finish', "Error invoking remote method 'action': Error: The plan is not approved")).toBe("Couldn't finish: the plan is not approved.")
     expect(couldnt('post the review', 'GitHub said no')).toBe("Couldn't post the review: GitHub said no.")
     expect(couldnt('stop', undefined)).toBe("Couldn't stop.")
+  })
+  it('never passes an internal name or code marks through, nor an action key', () => {
+    expect(couldnt('record the decision', '{"error": "no open decision plan:Q4 (`rec:1` is decided already)"}')).toBe("Couldn't record the decision: no open decision (is decided already).")
+    expect(couldnt('make the fixes', 'Fixes for BUG-1, CDX-2 are already made')).toBe("Couldn't make the fixes: fixes are already made.")
+    expect(actionVerb('merge-check')).toBe('check the merge')
+    expect(actionVerb('some-new-action')).toBe('do that')
   })
 })

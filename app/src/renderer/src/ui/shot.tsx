@@ -40,7 +40,7 @@ export function Shot({ src, alt = '', onOpen, className, before, children }: { s
   const [blank, setBlank] = useState(false)
   if (blank) return null
   return (
-    <button type="button" className="relative cursor-zoom-in overflow-hidden rounded-md border border-border p-0" onClick={onOpen} data-testid="shot" data-before={before ? '' : undefined}>
+    <button type="button" className="relative cursor-zoom-in overflow-hidden rounded-md border border-border p-0" onClick={onOpen} aria-label={alt || 'Open the screenshot'} data-testid="shot" data-before={before ? '' : undefined}>
       <img src={src} alt={alt} loading="lazy" crossOrigin="anonymous" className={className ?? 'block h-16 w-auto max-w-[160px] object-cover'}
         onLoad={(e) => isFlat(e.currentTarget) && setBlank(true)} />
       {children}

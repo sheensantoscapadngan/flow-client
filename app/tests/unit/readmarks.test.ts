@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourReadItem, carryMarks, contentHash, decisionReadItem, decisionReadItems, linkedMarks, markOf, meaningAsks, meaningPair, nextUnread, progressLine, readProgress, readState, slower, timing, toMarkSet, toMeaningAnswer, unreadAsk, unreadNote, whatChanged, type ReadItem, type ReadSeen } from '@shared/readmarks'
+import { behaviourReadItem, carryMarks, contentHash, decisionReadItem, decisionReadItems, linkedMarks, markOf, meaningAsks, meaningPair, nextUnread, progressLine, readProgress, readState, slower, timing, toMarkSet, toMeaningAnswer, provenFoldLabel, unreadNote, whatChanged, type ReadItem, type ReadSeen } from '@shared/readmarks'
 import { cardRecord, type CardRecord, type RecDecision } from '@shared/record'
 import { nextView, reviewNextView } from '@shared/stages'
 import { reviewView } from '@shared/review'
@@ -80,41 +80,49 @@ describe('read marks', () => {
     expect(nextUnread(readProgress(items, { 'b:a': '1', 'b:b': '1', 'b:c': '1', 'b:d': '1' }), items)).toBeNull()
   })
 
-  it('says what is left in plain words, and asks once before the PR or the review', () => {
-    expect(unreadNote(0, 'pr')).toBeNull()
-    expect(unreadNote(5, 'pr')).toBe('Read through 5 more before opening the pull request')
-    expect(unreadNote(1, 'post')).toBe('Read through 1 more before posting your review')
-    expect(unreadAsk(0, 'pr')).toBeNull()
-    expect(unreadAsk(3, 'pr')).toEqual({ title: '3 items not read yet', action: 'Open it anyway' })
-    expect(unreadAsk(1, 'post')).toEqual({ title: '1 item not read yet', action: 'Post anyway' })
+  it('says what is not read yet quietly, never as something to do before the PR', () => {
+    expect(unreadNote(0)).toBeNull()
+    expect(unreadNote(5)).toBe('5 not read yet')
+    expect(unreadNote(1)).toBe('1 not read yet')
   })
 
-  it("puts what is left to read first in a built change's Next panel, with the way to the next one, and nowhere else", () => {
+  it("says how much of the proven fold is read, only once the marks are known", () => {
+    expect(provenFoldLabel(17, true, 14)).toBe('17 more, proven · 14 unread')
+    expect(provenFoldLabel(17, true, 0)).toBe('17 more, proven, all read')
+    expect(provenFoldLabel(20, false, 14)).toBe('All 20 proven · 14 unread')
+    expect(provenFoldLabel(20, false, 0)).toBe('All 20 proven, all read')
+    expect(provenFoldLabel(20, false, null)).toBe('All 20 proven')
+    expect(provenFoldLabel(3, true, null)).toBe('3 more, proven')
+  })
+
+  it("says what is left to read in a built change's Next panel as a quiet last line, with the way to the next one, and nowhere else", () => {
     const ready = nextView(status('6-ready-to-test'), { unread: 4 })
-    expect(ready.notes[0]).toEqual({ text: 'Read through 4 more before opening the pull request', needs: true, act: { kind: 'read', label: 'Go to the next unread' } })
+    const line = ready.notes.find((n) => n.act?.kind === 'read')
+    expect(line).toEqual({ text: '4 not read yet', act: { kind: 'read', label: 'Next unread' } })
+    expect(ready.notes.at(-1)).toBe(line)
+    // Never a needs-you note, and never what the panel's state or its next action is.
+    expect(ready.notes.some((n) => n.needs && /read/.test(n.text))).toBe(false)
+    expect(ready.state).toBe(nextView(status('6-ready-to-test'), { unread: 0 }).state)
     expect(ready.primary).toMatchObject({ label: 'Open the pull request' })
     expect(nextView(status('6-ready-to-test'), { unread: 0 }).notes.some((n) => n.act?.kind === 'read')).toBe(false)
     expect(nextView(status('2-plan-ready'), { unread: 4 }).notes.some((n) => n.act?.kind === 'read')).toBe(false)
   })
 
-  it("on a review, the findings come first; reading the rest is the step before posting, never a second way to go", () => {
+  it("on a review, the findings come first; reading is a quiet line, never a step before posting", () => {
     const review = (n: string) => JSON.parse(readFileSync(join(FIX, 'review', 'status', `${n}.json`), 'utf8')) as TaskStatus
     const at = (n: string, findings: { comments: number; dropped: number; left: number; total: number } | null) => {
       const s = review(n)
-      return reviewNextView(s, reviewView(s), { unread: 2, read: { read: 10, total: 12 }, findings })
+      return reviewNextView(s, reviewView(s), { read: { read: 10, total: 12 }, findings })
     }
-    // Findings to go: one action, and how far the reading is as a quiet line with no way to go from it.
+    // Findings to go: one action, and how far the reading is as a quiet line with the way to the next unread.
     const going = at('2-ready-to-read', { comments: 0, dropped: 0, left: 6, total: 6 })
     expect(going).toMatchObject({ says: '6 findings to go through.', primary: { kind: 'tab', label: 'Go through findings', tab: 'decisions' } })
-    expect(going.notes).toEqual([{ text: '10 of 12 read' }])
+    expect(going.notes).toEqual([{ text: '10 of 12 read', act: { kind: 'read', label: 'Next unread' } }])
     expect(at('3-triage', { comments: 3, dropped: 2, left: 1, total: 6 }).says).toBe('Your review so far: 3 comments · 2 dropped · 1 to go.')
-    // Every finding decided: what is left to read is the next action.
-    expect(at('3-triage', { comments: 3, dropped: 3, left: 0, total: 6 }).primary).toEqual({ kind: 'read', label: 'Read the rest' })
-    // Drafted: Read the rest until it is read, then Post review.
-    expect(at('5-comments', null)).toMatchObject({ says: '3 comments drafted. Read the rest before you post: 2 left.', primary: { kind: 'read', label: 'Read the rest' },
-      secondary: { kind: 'action', label: 'Post review (3)' } })
-    const s = review('5-comments')
-    expect(reviewNextView(s, reviewView(s), { unread: 0 }).primary?.label).toBe('Post review (3)')
+    // Every finding decided: reading is not the next action.
+    expect(at('3-triage', { comments: 3, dropped: 3, left: 0, total: 6 }).primary).toBeNull()
+    // Drafted, with some unread: the drafts to look at are the next action all the same.
+    expect(at('5-comments', null)).toMatchObject({ says: '3 drafted comments to look at.', primary: { kind: 'tab', label: 'Read them', tab: 'comments' } })
     expect(at('1-reviewing', null).notes.some((x) => x.text.endsWith('read'))).toBe(false)
   })
 })

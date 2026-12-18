@@ -54,7 +54,7 @@ import { ChatDemo, DemoPending } from './fixtures-chat'
 import { DemoBase } from './fixtures-base'
 import type { TryAsk } from '../shared/tryit'
 import type { Attachment } from '../shared/chat'
-import type { DataSource, SessionKind, TurnOptions, Upload } from './datasource'
+import type { DataSource, LiveProgress, SessionKind, TurnOptions, Upload } from './datasource'
 import { cardRecord, historyOf, intoRepo, recentOf, toRepoRecord, type DecisionRequest, type EvidenceRequest } from '../shared/record'
 import { toDraft, type DraftAsk } from '../shared/draft'
 import { fixtureDraft } from './fixtures-draft'
@@ -80,6 +80,7 @@ import { DemoRounds } from './fixtures-rounds'
 import { DemoLater } from './fixtures-later'
 import { withReaderWords } from './fixtures-words'
 import type { RoundReply } from '../shared/rounds'
+import type { CommentsPosted } from '../shared/review'
 import { toDeleteCheck, toMerge, type MergeMethod } from '../shared/done'
 import { toChat } from '../shared/chat'
 import { conversationName } from '../shared/record'
@@ -272,6 +273,30 @@ function demoPrDetails(number: number, author: string, review: boolean) {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+declare global {
+  /* eslint-disable no-var */
+  /** The comments posted one at a time on demo data, each post the drafts it sent (their ids). */
+  var __flowCommentPosts: string[][][] | undefined
+  /** Set by an e2e spec: a post (a comment or a reply) waits until it is resolved, so the spinner can be seen. */
+  var __flowPostGate: Promise<void> | undefined
+  /** Set by an e2e spec: the next post is refused with these words, as GitHub refusing it would be. */
+  var __flowPostFail: string | undefined
+  /** Set by an e2e spec: a review drafts a comment for every finding commented on (extraDrafts), not only the
+   * recording's three. */
+  var __flowDraftEach: boolean | undefined
+  /* eslint-enable no-var */
+}
+
+/** A post on demo data, as GitHub answers it: held while a spec holds it, refused once when a spec asks. */
+async function demoPostWait() {
+  if (globalThis.__flowPostGate) await globalThis.__flowPostGate
+  const fail = globalThis.__flowPostFail
+  if (fail) {
+    globalThis.__flowPostFail = undefined
+    throw new Error(fail)
+  }
+}
 
 // What Preview shows for a demo card's slot: a stand-in for the app the change runs in.
 const DEMO_APP = `<!doctype html><meta charset="utf-8"><title>Members</title>
@@ -552,6 +577,7 @@ export class FixtureSource implements DataSource {
       const ids = new Set(own.map((d) => d.subject))
       s.decisions = [...(s.decisions ?? []).filter((d) => !ids.has(d.subject)), ...own]
     }
+    if (globalThis.__flowDraftEach && s.comments && (c.at === RAT['5-comments'] || c.at === RAT['6-waiting'])) extraDrafts(c, s)
     for (const d of s.comments?.drafts ?? []) {
       const body = c.edits?.get(d.n)
       if (body !== undefined) d.body = body
@@ -566,6 +592,8 @@ export class FixtureSource implements DataSource {
       const heldIds = new Set((s.comments?.drafts ?? []).filter((d) => c.held!.includes(d.n)).flatMap((d) => d.ids))
       if (s.comments) s.comments.posted = s.comments.posted.filter((p) => !p.ids.some((id) => heldIds.has(id)))
       if (s.followup) s.followup.points = s.followup.points.filter((p) => !heldIds.has(p.id))
+      // Some drafts posted one at a time, the others still to post: as bin/flow review_phase, it is still your turn.
+      if (s.phase === 'waiting_on_author') s.phase = 'comments'
     }
     if (this.rounds.has(c.name) && c.at >= RAT['7-author-pushed']) return this.rounds.over(s, c.at === RAT['8-followup'], c.number ?? 7)
     if (this.later.has(c.name) && c.at === RAT['6-waiting']) return this.later.over(c.name, s)
@@ -736,6 +764,17 @@ export class FixtureSource implements DataSource {
   async task(name: string) {
     await this.ensureDemoApp()
     return this.status(this.card(name))
+  }
+
+  /** The card's progress alone, as the engine's light route answers (none with FLOW_APP_DEMO_NO_PROGRESS_ROUTE, as an
+   * older engine). */
+  async progress(name: string): Promise<LiveProgress | null> {
+    // How often each card asked (for the tests: every second while it runs, and never while nothing does).
+    const g = globalThis as { flowProgressAsked?: Record<string, number> }
+    g.flowProgressAsked = { ...g.flowProgressAsked, [name]: (g.flowProgressAsked?.[name] ?? 0) + 1 }
+    if (process.env.FLOW_APP_DEMO_NO_PROGRESS_ROUTE) return null
+    const s = await this.task(name)
+    return { working: s.working ?? null, drafting: s.drafting ?? null }
   }
 
   async events(name: string, after: number) {
@@ -1117,6 +1156,8 @@ export class FixtureSource implements DataSource {
 
   async action(name: string, action: ActionName, opts?: ActionOptions) {
     const c = this.card(name)
+    // FLOW_APP_DEMO_SLOW_START=<action>: the engine takes it and never starts it (a click whose run never shows).
+    if (process.env.FLOW_APP_DEMO_SLOW_START === action) return
     if (action === 'test' && opts?.show?.length) {
       // Show it working: while another run holds the card, the behaviours wait in its queue, as the engine's do.
       if (c.busy || this.tests.running(c.name) || this.show.running(c.name)) return this.show.queue(c.name, opts.show)
@@ -1359,7 +1400,7 @@ export class FixtureSource implements DataSource {
   async editDraft(name: string, n: number, body: string) {
     const c = this.card(name)
     const drafts = this.reviewSnapshots[c.at].comments?.drafts
-    if (c.kind !== 'review' || !drafts?.some((d) => d.n === n && !d.posted)) throw new Error(`no draft ${n} to edit`)
+    if (c.kind !== 'review' || !drafts?.some((d) => d.n === n && (!d.posted || c.held?.includes(n)))) throw new Error(`no draft ${n} to edit`)
     c.edits!.set(n, body)
   }
 
@@ -1884,7 +1925,38 @@ export class FixtureSource implements DataSource {
   async postReplies(name: string, replies: RoundReply[]) {
     const c = this.card(name)
     if (!this.rounds.has(name) || c.at !== RAT['8-followup']) throw new Error('This review has no round to reply on.')
+    await demoPostWait()
     return this.rounds.postReplies(replies)
+  }
+
+  /** As `flow comments --only-draft` (POST .../comments/post): these drafts go up at once, as they are, as one review;
+   * the others stay to post. Recorded on `globalThis.__flowCommentPosts`, the stand-in of GitHub. */
+  async postComments(name: string, chosen: string[][]): Promise<CommentsPosted> {
+    const c = this.card(name)
+    if (c.kind !== 'review') throw new Error('comments are posted on a review of someone else’s PR')
+    await demoPostWait()
+    const drafts = this.status(c).comments?.drafts ?? []
+    const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x))
+    const picked = chosen.map((ids) => {
+      const d = drafts.find((x) => same(x.ids, ids))
+      if (!d) throw new Error('that comment is not among the drafts any more; look at it again')
+      if (d.posted) throw new Error('that comment is already on the pull request')
+      if (d.stale) throw new Error('Flow is drafting that comment again; post it once the new draft is in')
+      return d
+    })
+    const url = `https://github.com/acme/app/pull/${c.number ?? 7}#pullrequestreview-${(globalThis.__flowCommentPosts?.length ?? 0) + 1}`
+    if (this.later.has(c.name) && c.at === RAT['6-waiting']) {
+      if (!this.later.post(c.name)) throw new Error('that comment is already on the pull request')
+    } else if (this.rounds.has(c.name) && c.at === RAT['8-followup']) {
+      if (!this.rounds.postComments()) throw new Error('that comment is already on the pull request')
+    } else if (c.at === RAT['5-comments'] || (c.at === RAT['6-waiting'] && c.held?.length)) {
+      // The posted drafts are the "6-waiting" snapshot's; the ones still to post are laid over it as not posted yet.
+      const going = new Set(picked.map((d) => d.n))
+      c.held = drafts.filter((d) => !d.posted && !going.has(d.n)).map((d) => d.n)
+      c.at = RAT['6-waiting']
+    } else throw new Error('there is nothing to post on this review now')
+    ;(globalThis.__flowCommentPosts ??= []).push(picked.map((d) => d.ids))
+    return { posted: picked.map((d) => ({ ids: d.ids, url })) }
   }
 
   /** As `flow followup --raise`: the round's finding becomes a comment to post, and Claude drafts it. */
@@ -1892,6 +1964,32 @@ export class FixtureSource implements DataSource {
     this.card(name)
     if (!this.rounds.has(name)) throw new Error(`round 1 found nothing with id ${id}`)
     this.rounds.raise(id)
+  }
+}
+
+/**
+ * With `__flowDraftEach`, a draft for each finding the person commented on that the snapshot has none for (Comment on
+ * all clear defects comments on some the recording dropped), as `flow comments --draft-only` writes one per decision; posted once the
+ * review is up unless it is still to post. Its link to the code is as an older Flow wrote it, the commit left out
+ * (`blob//`), which the app fills in from the PR's head.
+ */
+function extraDrafts(c: Card, s: TaskStatus) {
+  const comments = s.comments!
+  const have = new Set(comments.drafts.flatMap((d) => d.ids))
+  const found = new Map((s.findings?.open ?? []).map((f) => [f.key, f]))
+  const up = c.at === RAT['6-waiting']
+  for (const d of c.triaged?.values() ?? []) {
+    if (d.decision !== 'comment' || have.has(d.id)) continue
+    const f = found.get(d.key)
+    const file = f?.file ?? null
+    const line = f?.line ?? null
+    const where = file ? ` It is at [${file}${line ? ` line ${line}` : ''}](https://github.com/acme/app/blob//${file}${line ? `#L${line}` : ''}).` : ''
+    const body = `${d.note || f?.title || d.id}.${where}`.replace(/\.\./g, '.')
+    const n = Math.max(0, ...comments.drafts.map((x) => x.n)) + 1
+    const url = up ? `https://github.com/acme/app/pull/${c.number ?? 7}#pullrequestreview-1` : null
+    comments.drafts.push({ n, ids: [d.id], file, line, body, posted: up, url, link: null })
+    if (up) comments.posted.push({ ids: [d.id], file, line, body, url, at: '2026-12-12T15:00:00' })
+    have.add(d.id)
   }
 }
 

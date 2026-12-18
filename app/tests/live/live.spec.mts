@@ -211,15 +211,15 @@ test('a review card from the waiting list to the follow-up', async () => {
   await expect(primary()).toHaveText('Draft the comments', { timeout: 30_000 })
   await shot('r5-to-draft')
   await primary().click()
-  await expect(primary()).toHaveText('Post review', { timeout: 60_000 })
   const drafts = page.getByTestId('comments').getByTestId('draft')
-  await expect(drafts).toHaveCount(2)
-  await expect(page.getByTestId('hold')).toHaveCount(0) // flow posts every draft
+  await expect(drafts).toHaveCount(2, { timeout: 60_000 })
   await shot('r6-drafts')
-  await page.getByTestId('post').click()
-  await expect(page.getByTestId('post-confirm')).toContainText('Post 2 comments to #7?')
-  await shot('r7-post-confirm')
-  await page.getByTestId('post-confirm-go').click()
+  // Each goes up from its own Post, at once (`flow comments --only-draft`).
+  for (const i of [0, 1]) {
+    await drafts.nth(i).getByTestId('draft-post').click()
+    await expect(drafts.nth(i)).toHaveAttribute('data-posted', 'true', { timeout: 60_000 })
+  }
+  await shot('r7-posted')
   await expect(primary()).toHaveText('Waiting on priya', { timeout: 60_000 })
   await shot('r8-waiting')
 

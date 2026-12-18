@@ -17,7 +17,7 @@ import { cn } from '../ui/cn'
 import { plainError } from '../../../shared/errors'
 import { active, progressLine } from '../../../shared/progress'
 import { GLANCE_ASIDE } from '../../../shared/verified'
-import { ButtonProgress, ProgressBar, TileProgress, useNow } from './Progress'
+import { ButtonProgress, LiveLine, ProgressBar, TileProgress, useNow } from './Progress'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 type Answer = { ok: boolean; error?: string; value?: Inbox }
@@ -427,6 +427,7 @@ function GlanceProgress({ w }: { w: NonNullable<Glance['working']> }) {
     <div className="flex flex-col gap-1" data-testid="glance-progress">
       <ProgressBar w={w} now={now} />
       <span className="text-[12px] text-muted">{progressLine(w, now)}</span>
+      <LiveLine w={w} now={now} />
     </div>
   )
 }

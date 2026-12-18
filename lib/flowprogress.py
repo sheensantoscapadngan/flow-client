@@ -20,6 +20,13 @@ shows: still running, stalled (nothing written for STALL_S while the process liv
 Drafting a review's comments (`flow comments --draft-only`) runs beside the card's other commands, a test pass among
 them, so it keeps its own file, DRAFTING_FILE; status reads both (current()).
 
+What the agents are doing comes from their activity files (`<log>.activity.jsonl`, one plain-words action per line,
+written as it happens by the runner side, lib/flowactivity.py): the Ticker looks at their sizes every ACTIVITY_S and
+reads only what is new (Activity), so progress.json carries the latest action (`activity`), the last few (`actions`),
+when any agent last did anything (`last_activity`), and each running review's or tried scenario's own action, within
+about ACTIVITY_S of the action. An action still open (a tool call whose result has not come yet: a long test suite)
+is never stalled. These stay in progress.json; the progress events do not carry them.
+
 Estimates are medians of earlier runs of the same step (durations.jsonl in flow's state folder): this repository's,
 otherwise every repository's, otherwise the step's default."""
 import calendar
@@ -45,6 +52,13 @@ FILE = "progress.json"
 DRAFTING_FILE = "progress-drafting.json"
 STALL_S = 300
 TICK_S = 5
+# How often the Ticker looks at the agents' activity files between its full looks: a new action is in progress.json
+# within about this long, and a look that finds no file grown costs a stat per agent.
+ACTIVITY_S = 0.5
+# The actions progress.json keeps (newest last), and how many of each agent's are held to fold repeats from.
+ACTIONS_KEPT = 12
+AGENT_ACTIONS = 40
+ACTION_KINDS = ("read", "edit", "run", "search", "web", "browser", "say", "helper", "plan", "done", "error")
 # How many of the latest runs of a step its estimate is the median of.
 RECENT = 20
 # A round of rework (Progress.set_round) as an event carries it, and how long one usually takes before any has run.
@@ -148,6 +162,9 @@ class Progress:
         # already reached a later stage (reworking): known from the start, so even the first event says it.
         self.round = None
         self.rework = rework
+        # What the agents are doing (Activity.seen): {activity, actions, last_activity, items}, or None without any
+        # activity file; kept in progress.json only.
+        self.seen = None
         self.step(first)
 
     def event(self):
@@ -180,12 +197,31 @@ class Progress:
     def _write(self, ev=None):
         if not self.path:
             return
+        out = dict(ev or self.event(), written=stamp(self.clock()), output=self.tail)
+        seen = self.seen
+        if seen:
+            out.update(activity=seen["activity"], actions=seen["actions"], last_activity=seen["last_activity"],
+                       busy=seen.get("busy", False))
+            items, d = seen.get("items") or {}, out.get("detail")
+            if items and isinstance(d, dict) and isinstance(d.get("items"), list):
+                out["detail"] = dict(d, items=[dict(i, activity=items[i["id"]])
+                                               if isinstance(i, dict) and i.get("id") in items else i
+                                               for i in d["items"]])
         try:
             tmp = Path(str(self.path) + ".tmp")
-            tmp.write_text(json.dumps(dict(ev or self.event(), written=stamp(self.clock()), output=self.tail)) + "\n")
+            tmp.write_text(json.dumps(out) + "\n")
             os.replace(str(tmp), str(self.path))
         except OSError:
             pass
+
+    def activity(self, seen):
+        """What the agents are doing now (Activity.seen): progress.json is written again only when it changed."""
+        with self.lock:
+            if seen != self.seen and self.state == "running":
+                self.seen = seen
+                self._write()
+                return True
+            return False
 
     def step(self, n, spans=None):
         """Moves to step `n` (1-based); a step already passed is never gone back to. `spans` is {step: (seconds,
@@ -202,7 +238,17 @@ class Progress:
             if self.round and n > self.round["step"]:
                 self._close_round(now)
             self.n, self.counted, self.inside, self.step_began = n, None, None, now
+            if self.seen:
+                # The new step's own actions only: nothing until its agents do something (Activity.seen).
+                self.seen = dict(self.seen, activity=None, actions=[], items={})
             self._changed()
+
+    def reach(self, phase):
+        """Moves to the step whose phase is `phase` (a command that moves its own steps); a phase it does not have,
+        or a step already passed, changes nothing."""
+        n = next((i + 1 for i, s in enumerate(self.steps) if s[0] == phase), None)
+        if n:
+            self.step(n)
 
     def set_round(self, kind, n, phase=None, doing=None, of=None, why=None, count=None):
         """A round of rework inside a step (app/docs/shapes-progress.md): another build attempt after the simplicity
@@ -313,11 +359,18 @@ class Snap:
     """What a task's command is doing now, for STEPS' rules: its stages (state.json), the agents it started
     ([{label, start, end}]), the task folder's pending files, and when the command started."""
 
-    def __init__(self, stages, procs, pending, began, now=None, names=None):
+    def __init__(self, stages, procs, pending, began, now=None, names=None, lanes=None):
         self.stages, self.procs, self.pending, self.began = stages or {}, procs or [], pending, began
         self.now = time.time() if now is None else now
         # Each stage's name in plain words, where it is not a built-in lane (a person's own lanes: bin/flow).
         self.names = names or {}
+        # The review lanes this change runs (state.json `lanes`, or a review's `selected`), or None when it does not
+        # say: a lane that is off never shows, though state.json keeps it pending.
+        self.lanes = set(lanes) if isinstance(lanes, (list, tuple, set)) else None
+
+    def lane_on(self, name):
+        """Whether a review stage ("review-security", "review-bugs@api") is one of this change's lanes."""
+        return self.lanes is None or name.split("@", 1)[0] in self.lanes
 
     def running(self, *names):
         return any(_named(n, names) and (s or {}).get("status") == "running" for n, s in self.stages.items())
@@ -406,14 +459,15 @@ def lane_name(stage, names=None):
 
 
 def review_detail(s, names):
-    """Each review of this run (the stages `names`, a review not needed for the change left out), in the order the
-    lanes run: {unit: "reviews", items: [{id, name, state: running|done|failed|waiting, started, took}]}, or None
-    before any has run. `took` is a finished one's length in seconds; `started`, when a running one began."""
+    """Each review of this run (the stages `names` among the change's lanes, a review not needed for the change left
+    out), in the order the lanes run: {unit: "reviews", items: [{id, name, state: running|done|failed|waiting,
+    started, took}]}, or None before any has run. `took` is a finished one's length in seconds; `started`, when a
+    running one began."""
     items = []
     started_any = False
     for n, x in s.stages.items():
         x = x or {}
-        if not _named(n, names) or x.get("skipped"):
+        if not _named(n, names) or x.get("skipped") or not s.lane_on(n):
             continue
         status, finished, began = x.get("status"), seconds(x.get("finished")), seconds(x.get("started"))
         if status == "pending":
@@ -468,7 +522,11 @@ STEPS = {
                  lambda s: bool(s.agents("plan-review")) or s.reached("plan-review"), None)],
     "run": [("implement", "Build it", 1200, None, None),
             ("simplicity", "Check it is as simple as it can be", 300, lambda s: s.reached("gate"), None, ("gate",)),
-            ("reviews", "Review it", 600, lambda s: s.reached("review-"), _reviews("review-"), ("review-",)),
+            # A run resumed after its reviews (only their findings checked against the code, confirm-findings) is
+            # there too, never still "Build it".
+            ("reviews", "Review it", 600,
+             lambda s: s.reached("review-") or any(p.get("label") == "confirm-findings" for p in s.procs),
+             _reviews("review-"), ("review-",)),
             ("autofix", "Fix what the reviews found", 900, lambda s: s.reached("autofix"), None),
             ("test", "Try it end to end", 900, lambda s: s.reached("test"), None)],
     "test": [("app", "Start the app", 180, None, None),
@@ -500,6 +558,23 @@ STEPS = {
                  ("test", "Try it end to end", 900, lambda s: s.reached("test"), None)],
     # Started by `flow comments --draft-only` itself (not by its name): posting is not drafting.
     "draft-comments": [("draft", "Write a comment for each finding raised", 90, None, None)],
+    # Post (`flow comments`): the drafts written first when they are not yet, then the review posted. Moved by the
+    # command itself (bin/flow progress_to); it runs beside the card's other commands, so it keeps DRAFTING_FILE.
+    "comments": [("draft", "Write a comment for each finding raised", 90, None, None),
+                 ("post", "Post the comments", 20, None, None)],
+    # Opening the PR (`flow pr`), and Open the PR now (`flow pr --now`), moved by the command itself.
+    "pr": [("check", "Check it is ready to open", 20, None, None),
+           ("open", "Push and open the PR", 30, None, None)],
+    "pr-now": [("draft", "Write the PR description", 180, None, None),
+               ("commit", "Commit the change", 15, None, None),
+               ("open", "Push and open the PR", 30, None, None)],
+    # Posting the replies to reviewers' comments on the person's own PR (`flow replies`, the app's Post), with their
+    # fixes pushed first when asked (--push). Kept on the build card, whose comments they answer.
+    "replies": [("check", "Check each reply still waits", 20, None, None),
+                ("post", "Post the replies", 20, None, None)],
+    "replies-push": [("push", "Push your fixes", 60, None, None),
+                     ("check", "Check each reply still waits", 20, None, None),
+                     ("post", "Post the replies", 20, None, None)],
     "stack-init": [("stack-init", "Work out how to run the app", 1800, None, None)],
     # Streamed (flow machine add|update --json): the steps are moved by the command itself.
     "machine-add": [("install", "Install what Flow needs", 300, None, None),
@@ -531,10 +606,14 @@ class Ticker:
     folders, whose newest file is the last output."""
 
     def __init__(self, command, task_dir, logs, pending, stages, procs, emit, repo=None, clock=time.time, name=FILE,
-                 names=None, rework=None):
+                 names=None, rework=None, lanes=None):
         self.rules = steps_for(command)
         self.task_dir, self.logs, self.pending = Path(task_dir), logs, pending
         self.stages, self.procs, self.names = stages, procs, names
+        # lanes() -> the change's review lanes (Snap.lanes), or None.
+        self.lanes = lanes
+        # How many agents the command had started at the last look: a new one is looked at in full at once.
+        self.started = 0
         self.progress = Progress(command, self.rules, emit=emit, repo=repo,
                                  path=self.task_dir / name, clock=clock, rework=rework)
         # A count the command knows itself, by step (flow test: the scenarios its progress file has results for):
@@ -543,13 +622,16 @@ class Ticker:
         # What is going on inside a step the command knows itself (flow test: each scenario and the one being tried):
         # detail_from(phase) -> {unit, now?, items} | None, for a step whose work is not a set of reviews.
         self.detail_from = None
+        # The agents' activity files, read by offset (look()).
+        self.reader = Activity()
+        self.reading = threading.Lock()
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
     def snap(self):
         return Snap(self.stages(), self.procs(), self.pending, self.progress.began, now=self.progress.clock(),
-                    names=self.names)
+                    names=self.names, lanes=self.lanes() if self.lanes else None)
 
     def spans(self, snap):
         """{step: (seconds, ran)} for the steps whose work is a set of stages that have run (STEPS)."""
@@ -578,13 +660,38 @@ class Ticker:
             self.progress.detail(inside, counted)
             newest, path = latest_file([self.logs, self.pending])
             if newest:
-                self.progress.output(newest, tail(path))
+                self.progress.output(newest, tail(path) if path else None)
+            # The step or its detail may have changed which agents and items the activity belongs to.
+            self.look(force=True)
         except Exception:  # noqa: BLE001 - progress never fails the command
             pass
 
+    def look(self, force=False):
+        """The light look, every ACTIVITY_S: reads what the agents' activity files gained since the last look, and
+        writes progress.json when what they are doing changed. Returns whether it wrote."""
+        with self.reading:
+            procs = self.procs()
+            if not self.reader.read(procs) and not force:
+                return False
+            p = self.progress
+            return p.activity(self.reader.seen(procs, since=p.step_began, detail=p.inside))
+
     def _loop(self):
-        while not self.stop_event.wait(TICK_S):
-            self.poke()
+        full = time.monotonic()
+        while not self.stop_event.wait(ACTIVITY_S):
+            try:
+                started = len(self.procs())
+            except Exception:  # noqa: BLE001 - progress never fails the command
+                started = self.started
+            # An agent just started may be a later step's (a resumed run's first agent): its step shows at once.
+            if time.monotonic() - full >= TICK_S or started != self.started:
+                full, self.started = time.monotonic(), started
+                self.poke()
+                continue
+            try:
+                self.look()
+            except Exception:  # noqa: BLE001 - progress never fails the command
+                pass
 
     def end(self, state):
         self.stop_event.set()
@@ -597,14 +704,20 @@ class Ticker:
 
 
 def latest_file(folders):
-    """(mtime, path) of the newest file in these folders, or (None, None)."""
-    newest, path = 0, None
+    """(mtime, path) of the newest file in these folders, or (None, None). An agent's activity file
+    (`.activity.jsonl`) counts toward the time but is never the file whose lines are shown: those are JSON, and the
+    activity is shown in words of its own (`activity`, `actions`)."""
+    newest, path, shown = 0, None, 0
     for folder in folders:
         try:
             for e in os.scandir(str(folder)):
                 try:
-                    if e.is_file() and e.stat().st_mtime > newest:
-                        newest, path = e.stat().st_mtime, e.path
+                    if not e.is_file():
+                        continue
+                    at = e.stat().st_mtime
+                    newest = max(newest, at)
+                    if not e.name.endswith(".activity.jsonl") and at > shown:
+                        shown, path = at, e.path
                 except OSError:
                     pass
         except OSError:
@@ -633,6 +746,169 @@ def tail(path, lines=12):
     return [l for l in out if l.strip()][-lines:]
 
 
+# ------------------------------------------------------------------------------------------------ what the agents do
+
+def activity_path(log):
+    """The activity file beside an agent's log (logs/implement-1.log: logs/implement-1.activity.jsonl)."""
+    return Path(str(log)).with_suffix(".activity.jsonl")
+
+
+# A line longer than this with no end yet is not an action: it is dropped rather than held.
+LINE_MAX = 65536
+
+
+class Activity:
+    """What a command's agents are doing, from their activity files: each line an action {t, text, kind, open} (`open`
+    the id of a tool call whose result has not come yet) or the end of one {t, close}. read() takes only what each
+    file gained since the last look (by offset; a line not finished yet waits for its end); seen() says it for
+    progress.json."""
+
+    def __init__(self):
+        self.files = {}
+
+    def read(self, procs):
+        """Reads what the agents' files gained. `procs` are the command's agents ({label, log, start, end}). Returns
+        whether anything changed: a new line, or an agent that ended (its open actions no longer count)."""
+        changed = False
+        for p in procs:
+            if not p.get("log"):
+                continue
+            path = str(activity_path(p["log"]))
+            st = self.files.get(path)
+            if st is None:
+                st = self.files[path] = {"offset": 0, "rest": b"", "actions": [], "open": {}, "last": None,
+                                         "ended": False}
+            changed = self._grow(st, path) or changed
+            if p.get("end") and not st["ended"]:
+                st["ended"] = True
+                changed = True
+        return changed
+
+    @staticmethod
+    def _grow(st, path):
+        try:
+            size = os.stat(path).st_size
+        except OSError:
+            return False
+        if size == st["offset"]:
+            return False
+        if size < st["offset"]:  # written again from the start
+            st.update(offset=0, rest=b"", actions=[], open={}, last=None)
+        try:
+            with open(path, "rb") as f:
+                f.seek(st["offset"])
+                data = f.read(size - st["offset"])
+        except OSError:
+            return False
+        st["offset"] += len(data)
+        lines = (st["rest"] + data).split(b"\n")
+        st["rest"] = lines.pop()
+        if len(st["rest"]) > LINE_MAX:
+            st["rest"] = b""
+        for raw in lines:
+            try:
+                x = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if not isinstance(x, dict) or not isinstance(x.get("t"), (int, float)) or isinstance(x.get("t"), bool):
+                continue
+            t = float(x["t"])
+            st["last"] = t if st["last"] is None else max(st["last"], t)
+            if x.get("close") is not None:
+                st["open"].pop(str(x["close"]), None)
+                continue
+            text = " ".join(str(x.get("text") or "").split())[:200]
+            if not text:
+                continue
+            a = {"t": t, "text": text, "kind": x.get("kind") if x.get("kind") in ACTION_KINDS else "say",
+                 "open": str(x["open"]) if x.get("open") else None, "in": str(x["in"]) if x.get("in") else None}
+            st["actions"] = (st["actions"] + [a])[-AGENT_ACTIONS:]
+            if a["open"]:
+                st["open"][a["open"]] = a
+        return True
+
+    @staticmethod
+    def _now(st, running):
+        """An agent's action now: its newest. An older one still going counts only while everything after it is
+        still going too, at the same level: tool calls made together (a test run and a read beside it), whose results
+        come back in order, are the first of them until one returns. Once a later action is over, or the calls inside
+        an older one (a helper's, a skill's: `in`) have begun, the older one is no longer what it is doing, even
+        while its result has not come (a skill run for 40 s, the reads made with it held back until it ends).
+        (action, open) or (None, False)."""
+        acts = st["actions"]
+        if not acts:
+            return None, False
+        going = st["open"] if running else {}
+        newest = acts[-1]
+        if newest["open"] not in going:
+            return newest, False
+        first = newest
+        for a in reversed(acts[:-1]):
+            if a["open"] not in going or a.get("in") != first.get("in"):
+                break
+            first = a
+        return first, True
+
+    @staticmethod
+    def shape(action, going):
+        return {"text": action["text"], "at": stamp(action["t"]), "kind": action["kind"], "open": going,
+                "since": stamp(action["t"]) if going else None}
+
+    def seen(self, procs, since=None, detail=None):
+        """{activity, actions, last_activity, items} for progress.json, or None while no agent has written an
+        action. `activity` and `actions` are the step's agents' (running, or started since `since`, the step's
+        start), never an earlier step's: until the step's agents do something, `activity` is None and `actions`
+        empty (the app shows the step starting). `activity` is the newest action, one still going first; `actions`
+        the latest ACTIONS_KEPT, newest last, a repeat right after the same action folded into it. `last_activity`
+        is the last line any agent wrote. `items` is each running review's (by its stage, the agent's label) or
+        tried scenario's (the test pass's agent) own action, for `detail` ({unit, items})."""
+        agents = []
+        for p in procs:
+            st = self.files.get(str(activity_path(p["log"]))) if p.get("log") else None
+            if st and st["last"] is not None:
+                agents.append((p, st))
+        if not any(st["actions"] for _, st in agents):
+            return None
+        step = [(p, st) for p, st in agents if (not p.get("end") or (p.get("start") or 0) >= (since or 0) - 1)
+                and st["actions"]]
+        now = [self._now(st, not p.get("end")) for p, st in step]
+        now = [x for x in now if x[0]]
+        if not now:
+            action, going = None, False
+        else:
+            action, going = max(now, key=lambda x: (x[1], x[0]["t"]))
+        merged = sorted((a for _, st in step for a in st["actions"]), key=lambda a: a["t"])
+        folded = []
+        for a in merged:
+            if folded and folded[-1]["text"] == a["text"]:
+                folded[-1] = a
+            else:
+                folded.append(a)
+        items = {}
+        if isinstance(detail, dict) and isinstance(detail.get("items"), list):
+            newest = {}
+            for p, st in agents:
+                label = str(p.get("label") or "")
+                if label not in newest or (p.get("start") or 0) >= (newest[label][0].get("start") or 0):
+                    newest[label] = (p, st)
+            for i in detail["items"]:
+                if not isinstance(i, dict):
+                    continue
+                label = i.get("id") if detail.get("unit") == "reviews" and i.get("state") == "running" else \
+                    "test" if detail.get("unit") == "scenarios" and i.get("state") == "trying" else None
+                if label in newest:
+                    p, st = newest[label]
+                    a, on = self._now(st, not p.get("end"))
+                    if a:
+                        items[i["id"]] = self.shape(a, on)
+        return {"activity": self.shape(action, going) if action else None,
+                "actions": [{"text": a["text"], "at": stamp(a["t"]), "kind": a["kind"]} for a in folded[-ACTIONS_KEPT:]],
+                "last_activity": stamp(max(st["last"] for _, st in agents)), "items": items,
+                # Any tool call of a running agent whose result has not come, shown or not (a test run started beside a
+                # read that came back): never stalled while one is going, whatever `activity` shows.
+                "busy": any(st["open"] for p, st in step if not p.get("end"))}
+
+
 # ------------------------------------------------------------------------------------------------ reading it
 
 def alive(pid):
@@ -644,22 +920,27 @@ def alive(pid):
 
 
 def judge(working, now=None, is_alive=alive):
-    """progress.json as status shows it: the same fields, with `state` running, stalled (nothing written for STALL_S
-    while the process lives), stopped (the process is gone before it ended), done or failed; `idle_s`; `eta_s`
-    counted down to now; `over` once the step has run past its estimate."""
+    """progress.json as status shows it: the same fields, with `state` running, stalled (nothing written and no action
+    for STALL_S while the process lives, and no action still going), stopped (the process is gone before it ended),
+    done or failed; `idle_s`; `eta_s` counted down to now; `over` once the step has run past its estimate. An action
+    still open (`activity.open`: a tool call whose result has not come, a 10-minute test suite) is running however
+    long it takes; a run with no activity file (an older engine, a tool that does not stream) is judged by its files
+    alone (`last_output`)."""
     if not isinstance(working, dict) or not working.get("command"):
         return None
     out = dict(working)
     out.pop("written", None)
     now = time.time() if now is None else now
-    last = seconds(out.get("last_output")) or seconds(out.get("started")) or now
+    last = max([x for x in (seconds(out.get("last_output")), seconds(out.get("last_activity"))) if x] or
+               [seconds(out.get("started")) or now])
     out["idle_s"] = max(0, int(now - last))
     if out.get("state") != "running":
         out["over"] = False
         return out
+    going = (isinstance(out.get("activity"), dict) and out["activity"].get("open") is True) or out.get("busy") is True
     if not is_alive(out.get("pid")):
         out["state"] = "stopped"
-    elif out["idle_s"] >= STALL_S:
+    elif out["idle_s"] >= STALL_S and not going:
         out["state"] = "stalled"
     began = seconds(out.get("started")) or now
     est = out.get("estimate_s")
@@ -674,9 +955,10 @@ def judge(working, now=None, is_alive=alive):
     return out
 
 
-def free(task_dir, pid=None):
-    """Whether this process may keep the task's progress.json: no other live process's command is running there."""
-    w = read(task_dir)
+def free(task_dir, pid=None, name=FILE):
+    """Whether this process may keep the task's progress.json (`name`: DRAFTING_FILE, the one beside it): no other
+    live process's command is running there."""
+    w = read(task_dir, name=name)
     return not w or w.get("state") not in ("running", "stalled") or w.get("pid") == (pid or os.getpid())
 
 

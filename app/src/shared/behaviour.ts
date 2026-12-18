@@ -7,7 +7,7 @@
 // AST, and any part that does not match falls back to plain Markdown. Pure functions only: unit-tested in
 // tests/unit/behaviour.test.ts.
 import type { Root, RootContent, Table, PhrasingContent } from 'mdast'
-import { displayText, plainText } from './display'
+import { displayText, nameOf, plainText } from './display'
 import { changeFiles, type PatchEntry } from './diff'
 import { behaviourCount, behaviourFor, behaviourTitle, countsAsBehaviour, facetsOf, isBuild, toExchanges, type BehaviourCount, type CardRecord, type EvidenceState, type RecBehaviour, type RecDecision } from './record'
 import { fromMarkdown } from 'mdast-util-from-markdown'
@@ -1182,7 +1182,7 @@ export function feelOf(w: Walkthrough): Feel {
   const journeys = w.tests.filter((t) => t.video || t.steps?.length).map((t) => {
     const steps = (t.steps ?? []).map((x) => obj(x)).map((x) => ({ name: str(x.name ?? x.label), ms: num(x.ms) })).filter((x) => x.name)
     const total = steps.some((x) => x.ms != null) ? steps.reduce((a, x) => a + (x.ms ?? 0), 0) : null
-    return { id: t.id, name: t.name ?? t.id, video: t.video, result: t.result ?? null, steps, total }
+    return { id: t.id, name: nameOf(t.name, 'A test'), video: t.video, result: t.result ?? null, steps, total }
   })
   const seen: StateMet[] = w.tests.flatMap((t) => (t.states_seen ?? []).map((x) => ({ state: stateName(x), where: null, shows: null, scenario: t.id })))
   const states: StateMet[] = Array.isArray(j.states)

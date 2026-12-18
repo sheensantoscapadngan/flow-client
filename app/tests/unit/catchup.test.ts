@@ -114,3 +114,17 @@ describe('catching up after the Mac sleeps', () => {
     expect(caught()).toEqual([2])
   }, 30000)
 })
+
+describe('saying it is catching up', () => {
+  it('after a sleep: busy from the wake until every card was asked, even when a home fails', async () => {
+    const said: boolean[] = []
+    let asked = 0
+    const homes = { keys: () => ['export-csv'], catchUp: async () => (asked++, Promise.reject(new Error('down'))) }
+    const ssh = { wake: async () => void said.push(said.at(-1)!), on: () => undefined }
+    const c = new CatchUp(homes as never, ssh, () => {}, (on) => said.push(on))
+    await c.resume()
+    expect(asked).toBe(1)
+    // On at the wake (pushed again by the wake itself, still on), off at the end.
+    expect(said).toEqual([true, true, false])
+  })
+})

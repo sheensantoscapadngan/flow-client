@@ -1,11 +1,53 @@
 import { describe, expect, it } from 'vitest'
-import { answerMessage, cardTitle, codeSpans, displayText, displayTitle, engineWords, noTicks, plainReason, plainText, sentenceCase } from '../../src/shared/display'
+import { answerMessage, cardTitle, codeSpans, displayText, displayTitle, engineWords, engineLine, isInternalName, nameOf, noTicks, plainReason, plainText, sentenceCase } from '../../src/shared/display'
 
 describe('display text without engine IDs', () => {
   it('finds every kind of engine ID, and nothing in plain words', () => {
     expect(engineWords('BUG-1 and CDX-1@8bcf29, Q1: x, T3, plan:Q2, d7c13f8').map((w) => w.name)).toEqual(
       ['finding key', 'finding key', 'question ID', 'scenario ID', 'plan: prefix', 'commit hash'])
     expect(engineWords('An admin exports 2,400 members in 4.2 s; HTTP-only cookies; a deadbeef value; UTF-8; Closes ENG-131')).toEqual([])
+  })
+
+  it('finds every other internal name: item IDs, subjects, stage keys, Flow files, skills, models, commands, variables', () => {
+    const names = (t: string) => engineWords(t).map((w) => `${w.name}: ${w.match}`)
+    expect(names('RP1, DC1, AC1, F2, R1, B4, C2, P3 and Q4')).toEqual(
+      ['item ID: RP1', 'item ID: DC1', 'item ID: AC1', 'item ID: F2', 'item ID: R1', 'item ID: B4', 'item ID: C2', 'item ID: P3', 'item ID: Q4'])
+    expect(names('rec:1 note:1 review_fix_loop:F2 followup:T1')).toEqual(
+      ['scenario ID: T1', 'decision subject: rec:1', 'decision subject: note:1', 'decision subject: review_fix_loop:F2', 'decision subject: followup:T1', 'stage key: review_fix_loop'])
+    expect(names('plan_review ran; see findings.md and autofix/round-2/report.md')).toEqual(
+      ['stage key: plan_review', "Flow's own file: findings.md", "Flow's own file: autofix/round-2/report.md"])
+    expect(names('walkthrough-doc on claude-fable-5-2; run flow followup with FLOW_APP_DATA set')).toEqual(
+      ['skill name: walkthrough-doc', 'model name: claude-fable-5-2', 'flow command: flow followup', 'environment variable: FLOW_APP_DATA'])
+    // Plain words, and real names that only look like an ID, stay.
+    expect(engineWords('Uploads go to S3; the plan holds; Flow reviews it; the data flow is clear; review the findings; a 4K screen')).toEqual([])
+  })
+
+  it('names a thing by its name, never its ID', () => {
+    expect(nameOf('An admin exports the list', 'A test')).toBe('An admin exports the list')
+    for (const id of ['T2', 'F2', 'RP1', 'plan:Q4', 'review_fix_loop:F2', 'rec:1', 'plan_review', 'plan.md', 'BUG-1@8bcf29', '', null, undefined])
+      expect(nameOf(id, 'A test'), String(id)).toBe('A test')
+    expect(nameOf('`average()` returns 0', 'A test')).toBe('`average()` returns 0')
+    expect(nameOf('(T3, F2)', 'A test')).toBe('A test')
+    expect(isInternalName('S3')).toBe(true)
+    expect(isInternalName('Uploads go to S3')).toBe(false)
+  })
+
+  it("says the engine's terminal lines in the app's words", () => {
+    expect(engineLine('plan.md is not complete yet: answer Q2 first')).toBe('The plan is not complete yet: answer first')
+    expect(engineLine('the plan has open decisions: settle them (`flow plan`)')).toBe('The plan has open decisions: settle them')
+    expect(engineLine('run `flow approve` first, then see finish-report.md')).toBe('Run approve first, then see the final check')
+    expect(engineLine('no open decision `rec:1`; `average()` is unchanged')).toBe('No open decision; average() is unchanged')
+  })
+
+  it('takes subjects, two-letter IDs and labelled one-letter IDs out', () => {
+    expect(displayText('Decided on plan-review:R1: keep it')).toBe('Decided: keep it')
+    expect(displayText('Raised as raise:RP1 in the walkthrough')).toBe('Raised as in the walkthrough')
+    expect(displayText('The export is capped (F2, R1).')).toBe('The export is capped.')
+    expect(displayText('F2: The total is wrong')).toBe('The total is wrong')
+    expect(displayText('T2 · waiting')).toBe('waiting')
+    expect(displayText('DC1 settled how totals round')).toBe('settled how totals round')
+    // A one-letter name that is not a label stays: a P1 incident, an S3 bucket.
+    expect(displayText('A P1 incident on the S3 bucket (S3)')).toBe('A P1 incident on the S3 bucket (S3)')
   })
 
   it('takes the IDs out and mends the sentence', () => {

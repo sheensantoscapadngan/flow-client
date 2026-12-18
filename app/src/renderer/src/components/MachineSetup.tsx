@@ -10,7 +10,8 @@ import type { RemoteLogin, SetupApi, SetupState } from '../../../shared/setup'
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { useEscape } from '../ui/escape'
-import { Banner, Skeleton } from '../ui/feedback'
+import { Banner } from '../ui/feedback'
+import { WaitLine } from './Progress'
 import { SetupChecklist, SetupProgress } from '../views/Setup'
 import { mod, thisMachine } from '../os'
 
@@ -137,7 +138,8 @@ export function MachineSetup({ host: given, onClose }: {
         )}
         {login && !on && <SignInThere login={login} busy={checking} onSignIn={(p) => void signIn(p)} onCheck={() => void connect(login.host)} />}
         {error && <Problem problem={error} />}
-        {checking && !state && !login && <Skeleton className="h-40" />}
+        {/* Reaching it over SSH can take a while (up to its timeout): say what is going on, with a clock. */}
+        {checking && !state && !login && <WaitLine text={`Connecting to ${name || given || 'the machine'} and checking what it has…`} testid="machine-connecting" />}
         {on && state && (
           <div data-testid="machine-setup-steps">
             {!state.done && !state.problem && <SetupProgress state={state} failed={failed} />}

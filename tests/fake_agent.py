@@ -47,6 +47,11 @@ FAKE_UNDERNEATH=1 makes the walkthrough's What changed underneath list a column,
 config variable instead of nothing.
 `gemini`, and `codex exec --json` (any step a person put on Codex, not one of its reviews), do the work through the
 Claude stand-in and print it as that tool's own events (foreign_agent).
+`claude -p --output-format stream-json` (every unattended run: log, result and live) streams as Claude Code does: the
+same few actions first (stream_preamble), then the work as in text mode, its words as the final message
+(fake_claude_stream). FAKE_CODEX_SAYS=1 makes a Codex review (`codex exec` without --json) say what it does on stderr
+as Codex does. A prompt with "- Mode: echo" prints a known message (ECHO; FAKE_ECHO_ERR on stderr first, FAKE_ECHO_EXIT
+its exit), so a test can compare a run's output with what text mode printed.
 """
 import glob
 import json
@@ -100,7 +105,8 @@ if kind == "claude" and args[-2:] == ["--input-format", "stream-json"]:
 # Sign-ins (lib/flowsignin.py): `claude auth status` says signed in, until FAKE_LOGIN_EXPIRES (as Claude Code 2.1 does).
 # FAKE_AUTH=claude-warn makes Claude print its warning that the sign-in ends soon (on stderr, as Claude Code does) and
 # go on; claude-ended or codex-ended makes that agent end at once on the error its CLI gives once a sign-in has ended;
-# claude-signed-out, on the result line a turn ends on when Claude was never signed in on the machine.
+# claude-signed-out, on the result line a turn ends on when Claude was never signed in on the machine; claude-limit makes
+# Claude end at once on its words for a usage limit reached.
 AUTH = os.environ.get("FAKE_AUTH", "")
 if kind == "claude" and args[:2] == ["auth", "status"]:
     print(json.dumps(dict({"loggedIn": True, "authMethod": "claude.ai"},
@@ -116,9 +122,20 @@ if kind == "claude" and "claude-warn" in AUTH:
     sys.stderr.write("Warning: this sign-in ends between %s and %s (in 1 day at the earliest). Renewing it "
                      "does not move those dates. Run claude auth login before then, or use claude setup-token for "
                      "unattended jobs.\n" % (_d(1), _d(4)))
+# An unattended `claude -p --output-format stream-json` run (not a chat turn, which streams partial messages too).
+STREAM = kind == "claude" and "-p" in args and "stream-json" in args and "--include-partial-messages" not in args
 if kind == "claude" and "claude-ended" in AUTH:
-    print("Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to "
-          "sign in again.")
+    ended = ("Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` "
+             "to sign in again.")
+    # As Claude Code says it: text mode prints the words; stream-json ends on a result that carries them.
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "api_error": "authentication_failed",
+                      "result": ended}) if STREAM else ended)
+    sys.exit(1)
+if kind == "claude" and "claude-limit" in AUTH:
+    # The usage limit reached: the run ends at once on Claude Code's own words for it, as claude-ended does.
+    limit = "You've hit your limit \u00b7 resets 3pm (UTC)"
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "api_error": "rate_limit",
+                      "result": limit}, ensure_ascii=False) if STREAM else limit)
     sys.exit(1)
 if kind == "claude" and "claude-signed-out" in AUTH:
     # Never signed in on this machine: a stream-json turn ends on a result that says so, as Claude Code 2.1 does.
@@ -930,10 +947,28 @@ def add_checks(scenarios):
                 sc.setdefault("checks", []).append({"what": what, "result": "pass"})
 
 
+ECHO = ("Done: orders.ts now adds the tax.\n\nCaf\u00e9 \u2713 \u2014 every order on /orders/42 is counted.\n"
+        "```json\n{\"ok\": true}\n```")
+
+
+def fake_echo():
+    """A step whose output is known (tests/run.py activity_stream_test): ECHO on stdout, FAKE_ECHO_ERR's words on
+    stderr first, and FAKE_ECHO_EXIT as its exit."""
+    if os.environ.get("FAKE_ECHO_ERR"):
+        sys.stderr.write(os.environ["FAKE_ECHO_ERR"] + "\n")
+        sys.stderr.flush()
+    print(ECHO)
+    if int(os.environ.get("FAKE_ECHO_EXIT") or 0):
+        sys.exit(int(os.environ["FAKE_ECHO_EXIT"]))
+
+
 def fake_claude():
     task = os.environ.get("FLOW_TASK_DIR")
     if "--include-partial-messages" in args:
         fake_turn()
+        return
+    if "- Mode: echo" in prompt:
+        fake_echo()
         return
     if "Mode: review setup" in prompt:
         bump("setup")
@@ -1425,10 +1460,29 @@ def after_line(label):
     return m.group(1) if m else ""
 
 
+def codex_says(cwd):
+    """With FAKE_CODEX_SAYS=1, what `codex exec` without --json prints on stderr as it works (Codex CLI 0.17x): its
+    banner, the prompt's first line, a message, a command with its result, and its token count."""
+    if os.environ.get("FAKE_CODEX_SAYS") != "1":
+        return
+    sys.stderr.write("OpenAI Codex v0.0.0-stand-in\n--------\nworkdir: %s\nmodel: stand-in\nsandbox: read-only\n"
+                     "--------\nuser\n%s\n\ncodex\nI'll read calc.js first.\nexec\n/bin/zsh -lc 'cat calc.js' in %s\n"
+                     " succeeded in 3ms:\norig\n\nexec\n/bin/zsh -lc 'npm test' in %s\n exited 1 in 40ms:\nfailed\n\n"
+                     "codex\nThe review is written.\ntokens used\n1,234\n"
+                     % (cwd, prompt.strip().split("\n", 1)[0][:80], cwd, cwd))
+    sys.stderr.flush()
+
+
 def fake_codex():
     if args[0] == "exec" and "--json" in args:
         foreign_agent("codex")
     elif args[0] == "exec":
+        codex_says(args[args.index("-C") + 1] if "-C" in args else os.getcwd())
+        if "- Mode: echo" in prompt:
+            # A review whose final message is known: saved with -o, and printed, as Codex does.
+            open(args[args.index("-o") + 1], "w").write(ECHO + "\n")
+            print(ECHO)
+            return
         fake_exec(args[args.index("-o") + 1])
     else:
         fake_session()
@@ -1969,5 +2023,98 @@ def fake_chrome():
     HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
 
-{"gh": fake_gh, "claude": fake_claude, "chrome": fake_chrome, "codex": fake_codex, "gemini": fake_gemini, "flow-stack": fake_flow_stack, "curl": fake_curl,
+def stream_out(ev):
+    print(json.dumps(ev, ensure_ascii=False))
+    sys.stdout.flush()
+
+
+def stream_preamble():
+    """What a real run streams before its work, the same every time: the session, its words, a plan, a file read,
+    an edit, and a command with its description (each tool call followed by its result)."""
+    sid = args[args.index("--session-id") + 1] if "--session-id" in args else "stand-in-session"
+    say = lambda blocks: stream_out({"type": "assistant", "session_id": sid,  # noqa: E731
+                                     "message": {"role": "assistant", "content": blocks}})
+    done = lambda tid, text="ok": stream_out({"type": "user", "session_id": sid, "message": {  # noqa: E731
+        "role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": text}]}})
+    stream_out({"type": "system", "subtype": "init", "session_id": sid, "model": "stand-in", "cwd": os.getcwd()})
+    say([{"type": "text", "text": "I'll look at the code first. Then I'll make the change."}])
+    say([{"type": "tool_use", "id": "toolu_plan", "name": "TodoWrite", "input": {"todos": [
+        {"content": "Read the code", "activeForm": "Reading the code", "status": "completed"},
+        {"content": "Check the change", "activeForm": "Checking the change", "status": "in_progress"}]}}])
+    done("toolu_plan")
+    say([{"type": "tool_use", "id": "toolu_read", "name": "Read",
+          "input": {"file_path": os.path.join(os.getcwd(), "calc.js")}}])
+    done("toolu_read", "function average(xs) {}")
+    say([{"type": "tool_use", "id": "toolu_edit", "name": "Edit",
+          "input": {"file_path": os.path.join(os.getcwd(), "calc.js"), "old_string": "a", "new_string": "a"}}])
+    done("toolu_edit")
+    say([{"type": "tool_use", "id": "toolu_bash", "name": "Bash",
+          "input": {"command": "git status --short", "description": "Check what changed"}}])
+    done("toolu_bash", "")
+    return sid
+
+
+def fake_claude_stream():
+    """`claude -p --output-format stream-json --verbose` (every unattended run, and the test pass): the preamble, then
+    the same work the stand-in does in text mode, its words coming out as the stream's final message. What it printed
+    as events already (a test pass saying its results) goes out as it is; an exit carries over, its words on stderr."""
+    import contextlib
+    import io
+    import traceback
+    real = sys.stdout
+
+    class Split(io.TextIOBase):
+        """The stand-in's stdout: an event line goes out at once (a test pass saying its results while it runs),
+        anything else is its final message."""
+
+        def __init__(self):
+            self.part, self.plain = "", []
+
+        def writable(self):
+            return True
+
+        def write(self, s):
+            self.part += s
+            while "\n" in self.part:
+                line, self.part = self.part.split("\n", 1)
+                self.line(line + "\n")
+            return len(s)
+
+        def line(self, line):
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                ev = None
+            if isinstance(ev, dict) and ev.get("type") in ("system", "assistant", "user", "result", "stream_event"):
+                real.write(line)
+                real.flush()
+            else:
+                self.plain.append(line)
+
+    sid = stream_preamble()
+    split, code, crashed = Split(), 0, None
+    try:
+        with contextlib.redirect_stdout(split):
+            fake_claude()
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            sys.stderr.write(e.code + "\n")
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    except Exception:  # noqa: BLE001 - as a crash in text mode: its traceback on stderr, exit 1
+        crashed, code = traceback.format_exc(), 1
+    if split.part:
+        split.line(split.part)
+    text = "".join(split.plain)
+    final = text[:-1] if text.endswith("\n") else text
+    if final.strip():
+        stream_out({"type": "assistant", "session_id": sid, "message": {"role": "assistant", "content": [
+            {"type": "text", "text": final}]}})
+    stream_out({"type": "result", "subtype": "success", "is_error": bool(code), "session_id": sid, "result": final,
+                "duration_ms": 10, "num_turns": 1})
+    if crashed:
+        sys.stderr.write(crashed)
+    sys.exit(code)
+
+
+{"gh": fake_gh, "claude": fake_claude_stream if STREAM else fake_claude, "chrome": fake_chrome, "codex": fake_codex, "gemini": fake_gemini, "flow-stack": fake_flow_stack, "curl": fake_curl,
  "pbcopy": fake_pbcopy}[kind]()

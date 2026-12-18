@@ -8,7 +8,7 @@ import { runs, settleStops, summarize } from '../shared/logic'
 import { apiError, FLOW_BUSY } from '../shared/errors'
 import { toBranches, toMyTickets, toRepoSearch, type Branches, type MyTickets, type RepoSearch } from '../shared/repos'
 import { toCardRepos } from '../shared/multi'
-import { prRef } from '../shared/review'
+import { prRef, toCommentsPosted } from '../shared/review'
 import { toDeleteCheck, toDone, toMerge, type MergeMethod } from '../shared/done'
 import { asRework, toWorking } from '../shared/progress'
 import { REPAIR_TASK } from '../shared/machines'
@@ -27,7 +27,7 @@ import type { RetestAnswer, RetestQueue } from '../shared/retest'
 import type { CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
 import { toRepliesPosted, type RoundReply } from '../shared/rounds'
-import { ServiceUnavailable, type ChatOp, type DataSource, type SessionKind, type TurnOptions, type Upload } from './datasource'
+import { ServiceUnavailable, type ChatOp, type DataSource, type LiveProgress, type SessionKind, type TurnOptions, type Upload } from './datasource'
 import { toCardChat, toCardChats, toChatBranches, toRepoChat, toRepoChats, type CardChat, type ChatBranches, type ChatBrief, type ChatRepoRequest, type RepoChat } from '../shared/chats'
 import { serviceMachines, type MachinesApi } from './machines'
 import { drop, httpFetch, type HttpInit } from './http'
@@ -216,6 +216,12 @@ export class ServiceSource implements DataSource {
 
   async task(name: string) {
     return settleStops(await this.json<TaskStatus>(this.t(name)))
+  }
+
+  /** The card's progress alone (0.4.1 on); null from an older engine, which has no such route. */
+  async progress(name: string): Promise<LiveProgress | null> {
+    const p = await this.maybe<Record<string, unknown>>(`${this.t(name)}/progress`)
+    return p && typeof p === 'object' ? { working: p.working ?? null, drafting: p.drafting ?? null } : null
   }
 
   async events(name: string, after: number) {
@@ -703,6 +709,15 @@ export class ServiceSource implements DataSource {
 
   async postReplies(name: string, replies: RoundReply[]) {
     return toRepliesPosted(await this.json(`${this.t(name)}/followup/replies`, { method: 'POST', body: JSON.stringify({ replies }) }))
+  }
+
+  async postComments(name: string, drafts: string[][]) {
+    const r = await this.request(`${this.t(name)}/comments/post`, { method: 'POST', body: JSON.stringify({ drafts }) })
+    if (r.ok) return toCommentsPosted(await r.json())
+    const why = await r.text()
+    // An engine older than the route (API level 20) answers "no such endpoint": it posts every draft together only.
+    if (r.status === 404 && /no such endpoint/.test(why)) return null
+    throw new Error(apiError(r.status, why))
   }
 
   async raiseFinding(name: string, id: string) {

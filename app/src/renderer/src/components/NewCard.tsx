@@ -17,6 +17,7 @@ import { BUILD_STAGES, steps, type NextView } from '../../../shared/stages'
 import { NextPanel, Stepper } from './Next'
 import { couldnt } from '../../../shared/errors'
 import { Transcript } from './Chat'
+import { MediaViewer, type Zoomed } from './Media'
 import { Message, MessageContent } from '../ai-elements/message'
 import { ConnectKey } from './Connections'
 import { Picker, type PickerItem, type PickerSection } from './Picker'
@@ -65,6 +66,8 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
   const [ticket, setTicket] = useState<Ticket | null>(saved?.ticket ?? null)
   const [text, setText] = useState(saved?.text ?? '')
   const [files, setFiles] = useState<File_[]>(saved?.files ?? [])
+  // A picture attached opens full size, as everywhere else.
+  const [viewing, setViewing] = useState<Zoomed | null>(null)
   const [branch, setBranch] = useState<string | null>(saved?.branch ?? null)
   const [others, setOthers] = useState<RepoEntry[]>(saved?.others ?? [])
   const [home, setHome] = useState('')
@@ -373,7 +376,9 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
 
         <Field label="Description">
           <PromptInput className="rounded-md">
-            <PromptInputAttachments files={files} onRemove={(k) => setFiles((fs) => fs.filter((f) => f.key !== k))} />
+            <PromptInputAttachments files={files} onRemove={(k) => setFiles((fs) => fs.filter((f) => f.key !== k))}
+              onOpen={(f) => f.preview && setViewing({ src: f.preview, caption: f.name })} />
+            {viewing && <MediaViewer zoom={viewing} onClose={() => setViewing(null)} />}
             <div className="[&_textarea]:min-h-[88px]">
               <PromptInputTextarea inputRef={box} value={text} onChange={setText} onSubmit={() => {}} onPasteFiles={addFiles}
                 onRemoveLast={files.length ? () => setFiles((fs) => fs.slice(0, -1)) : undefined}

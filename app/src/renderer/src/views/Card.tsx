@@ -66,6 +66,8 @@ import { CardEnd, cardEnded, FinishDialog, useMarkDone, useReadiness } from '../
 import { useDeleteCard } from '../components/DeleteCard'
 import { EditableHeading } from '../ui/editable-title'
 import { useAction, type Toast } from '../starting'
+import { useLiveProgress } from '../live'
+import { besideWork } from '../../../shared/review'
 import { MachineLabel, runsOn, useCardEngine } from '../components/Machines'
 import { updateToUse } from '../../../shared/fleet'
 import { SignInAgain } from '../components/SignInAgain'
@@ -79,7 +81,6 @@ import { useCardReading } from '../components/record/reading'
 import { FullRetest, useRetest } from '../components/record/Retest'
 import { fullState, lastStep, retestState, type RetestOutcome } from '../../../shared/retest'
 import { goToNextUnread } from '../components/record/ReadMark'
-import { unreadAsk } from '../../../shared/readmarks'
 import { RunGate } from '../components/RunGate'
 import { runGate } from '../../../shared/rungate'
 import { reviewerSince } from '../../../shared/rounds'
@@ -189,7 +190,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const name = nav.name
   const [live, refresh, error] = usePoll(() => flow().task(name), 1500, [name])
   // Flow unreachable: the card as it last was, its actions waiting.
-  const s = useLastKnown(`task:${name}`, live)
+  // While a run goes, its progress every second over the status (live.ts).
+  const s = useLiveProgress(name, useLastKnown(`task:${name}`, live), refresh)
   const stale = Boolean(error) && Boolean(s)
   const [picked, setPicked] = useState<{ tab: TabId; phase: string | null } | null>(nav.tab ? { tab: nav.tab, phase: null } : null)
   const [pending, setPending] = useState<Pending | null>(nav.pending ?? null)
@@ -202,7 +204,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const app = useAppState(name)
   // Do the step: the tests waiting on the person, each in its behaviour's row, with the pane beside when it is in the app.
   const step = useYourStep(name, s, pane)
-  const { act: run, busy: acting, starting } = useAction(name, s, s ? [s.phase, ...(s.needs_you ?? []).map((n) => n.code)].join('|') : '', refresh, toast)
+  const { act: run, busy: acting, starting, start, retry: retryStart, dismiss: dismissStart } = useAction(name, s, s ? [s.phase, ...(s.needs_you ?? []).map((n) => n.code)].join('|') : '', refresh, toast)
   usePrRefresh(name, Boolean(s?.pr?.url), s?.phase)
   const markDone = useMarkDone(s, refresh, toast)
   // Delete card… at any stage until it has ended (design.md section 23).
@@ -247,8 +249,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // What is left to read (design.md section 28): once it is built, until it is merged.
   const readStage = s ? shownStage(s) : null
   const reading = useCardReading(name, 'build', s, record, Boolean(s && !cardEnded(s) && (readStage === 'discussion' || readStage === 'in_review')))
-  // Opening the PR with something unread asks once first (a soft gate).
-  const [unreadGate, setUnreadGate] = useState<Primary | null>(null)
   // What Flow did bringing in the base branch (design.md section 36), and its Push or Undo under way.
   const [baseOpen, setBaseOpen] = useState(false)
   const [baseBusy, setBaseBusy] = useState<'push' | 'undo' | null>(null)
@@ -502,7 +502,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // Show details on a review that did not finish: each failed review's log, under the panel.
   const failedStop = (s.needs_you ?? []).find((n) => n.code === 'review_failed')
   const failed = failedStop && next.secondary?.kind === 'details' ? failedReviews(failedStop) : null
-  const shown = failed && details ? { ...next, secondary: { kind: 'details' as const, label: 'Hide details' } } : next
+  const shown0 = failed && details ? { ...next, secondary: { kind: 'details' as const, label: 'Hide details' } } : next
+  // Work reported beside a test pass (posting, Open the PR now) shows as its own progress when the panel has none.
+  const shown = shown0.working ? shown0 : { ...shown0, working: besideWork(s) }
   // A change decided after the build that changes what the change is for (design.md section 25): New change, holding
   // its words, and once the new card exists this change leaves that one decision (`flow change --new-card --decision`).
   // New change closed without starting leaves it held here.
@@ -547,7 +549,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       return b ? void prove(b) : undefined
     }
     if (a.kind === 'read') return nextUnread()
-    if (a.kind === 'action' && (a.action === 'finish' || a.action === 'pr') && reading?.unread) return setUnreadGate(a)
     go(a)
   }
   // The first thing not read yet, on its tab: Behaviour's, then Decisions'.
@@ -557,7 +558,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     pick(first.tab)
     goToNextUnread(name, first.tab)
   }
-  const gate = unreadGate ? unreadAsk(reading?.unread ?? 0, 'pr') : null
   const onNote = (n: NextNote) => (n.act ? onAct(n.act) : n.focus ? (openView(viewOf(n.tab), n.focus), cursorTo(n.focus)) : n.tab && pick(n.tab))
 
   return (
@@ -646,7 +646,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         // Fix it with Flow beside a stop of Flow's own running (design.md section 13): its panel opens over the card.
         <FixHost kind="build">
         <NextPanel view={shown} onAct={onAct} onNote={onNote} disabled={stale || acting || chatting} compact={chat}
-          busy={starting === 'stop' ? 'stop' : starting && next.primary && actKey(next.primary) === starting ? starting : null}
+          busy={starting} start={start} onRetryStart={retryStart} onDismissStart={dismissStart}
           fix={next.fix ? <FixWithFlowButton task={name} fix={next.fix} says={next.says} onTryAgain={onAct} disabled={stale || acting} /> : null}
           extra={failed && details ? <FailedReviews task={name} reviews={failed} /> : signingIn && next.state === 'stopped' ? (
             // Signed in: the step that was refused runs again by itself.
@@ -785,17 +785,6 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       </InlineAsk>
       )}
     </Page>
-    {unreadGate && gate && (
-      <Confirm title={gate.title} action={gate.action} testid="confirm-unread"
-        onCancel={() => setUnreadGate(null)}
-        onConfirm={() => {
-          const a = unreadGate
-          setUnreadGate(null)
-          go(a)
-        }}>
-        You can open the pull request now, or first go through what is left with Next unread on Behaviour and Decisions.
-      </Confirm>
-    )}
     {confirmStop && secondary && (
       <Confirm title={secondary.title} action="Stop" testid="confirm-stop"
         onCancel={() => setConfirmStop(false)}

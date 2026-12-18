@@ -6,6 +6,7 @@
 // itself, the row says nothing: its state chip is quiet, with that in its tooltip (design.md section 30).
 import { blockerOf, triedBlocker } from './step'
 import type { TestRow } from './tests'
+import { active, toWorking } from './progress'
 
 export type AutoProveState = 'testing' | 'idle' | 'tried' | 'waiting' | 'held' | 'due'
 
@@ -86,8 +87,9 @@ interface TestRunView { only: string[] | null; progress: Record<string, string> 
  * for and the behaviour clicked, before and while the engine reports it), or one the engine reports from elsewhere
  * (a terminal, By test). Null when nothing tests the card.
  */
-export function proofRun(running: TestRunView | null | undefined, local: { ids: string[] | null; behaviour: string | null } | null, auto: AutoProve | null): ProofRun | null {
-  const progress = running?.progress ?? {}
+export function proofRun(running: TestRunView | null | undefined, local: { ids: string[] | null; behaviour: string | null } | null, auto: AutoProve | null,
+  working?: unknown): ProofRun | null {
+  const progress = thisPass(running?.progress ?? {}, working)
   if (auto?.state === 'testing') return { only: running ? running.only : auto.scenarios, clicked: null, auto: auto.behaviours, progress }
   if (local) return { only: running ? running.only : local.ids, clicked: local.behaviour, auto: null, progress }
   if (running) return { only: running.only, clicked: null, auto: null, progress }
@@ -104,6 +106,22 @@ export function rowRun(run: ProofRun | null, behaviour: string, scenarios: strin
   if (run.auto?.includes(behaviour)) return 'auto'
   if (!run.only) return null
   return scenarios.some((id) => run.only!.includes(id)) ? 'also' : null
+}
+
+const RESULTS = new Set(['pass', 'fail', 'needs-you', 'untestable'])
+
+/**
+ * The results this pass has so far. The test file's progress can still hold an earlier pass's results while a new one
+ * sets up (a retest reuses it), which read as "4 of 4 done" before anything ran; the step's own progress (status
+ * `working`, its scenarios) says what this pass has: nothing while it sets up, then each scenario's result as it comes
+ * in, "running" for the one it tries. Without it (an older engine, a pass not under a command's progress), the file's.
+ */
+export function thisPass(progress: Record<string, string>, working: unknown): Record<string, string> {
+  const w = toWorking(working)
+  const d = w && active(w) ? w.detail : null
+  if (!d || d.unit !== 'scenarios') return progress
+  if (d.now === 'setup') return {}
+  return Object.fromEntries(d.items.flatMap((i) => (RESULTS.has(i.state) ? [[i.id, i.state]] : i.state === 'trying' ? [[i.id, 'running']] : [])))
 }
 
 /** Whether a behaviour's scenarios in the run have all reported. */

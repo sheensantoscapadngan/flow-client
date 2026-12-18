@@ -3,9 +3,9 @@
 // Review what changed; View changes shows only what changed since your review; after the round each comment is one
 // conversation with its state and Flow's draft reply to post, edit or not reply to, on the Comments tab; the round's
 // new finding is on Findings, in round 2, decided as any other. The Comments tab says at its top what it is for, with
-// the new comment drafted from that finding and the one Post there; it asks once, then sends the replies and the new
-// comment (to the stand-in of GitHub only). Read marks keep what
-// did not change and say what did. On your own PR (FLOW_APP_DEMO_REVIEWERS=rounds), a reviewer's second round reads as
+// the new comment drafted from that finding; each reply and the new comment has its own Post, which sends that one at
+// once (to the stand-in of GitHub only), and Don't reply records nothing to post. Read marks keep what did not change
+// and say what did. On your own PR (FLOW_APP_DEMO_REVIEWERS=rounds), a reviewer's second round reads as
 // one conversation, and View changes offers "Since sam's review". Saved in light and dark to docs/ux/rounds-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -120,22 +120,21 @@ test('Review what changed: each comment says where it stands, with what priya di
   await expect(fixed.getByTestId('reply-draft')).toContainText('Thanks, the dash reads well.')
   await expect(fixed.getByTestId('reply-draft')).toContainText('resolves the thread')
   await expect(fixed.getByTestId('reply-label')).toHaveText('Draft reply')
-  await expect(fixed.getByTestId('reply-keep')).toHaveText('Post this reply')
+  await expect(fixed.getByTestId('reply-post')).toHaveText('Post this reply')
   await expect(fixed.getByTestId('reply-skip')).toHaveText("Don't reply")
   await expect(page.getByTestId('new-finding')).toHaveCount(0)
   // The new finding comes first: Go through them, with the replies a click away.
   await expect(page.getByTestId('primary')).toHaveText('Go through them')
   await expect(page.getByTestId('next-secondary')).toHaveText('Read them')
-  await expect(says()).toHaveText('Round 2 is read: 1 fixed, 1 answered, 1 still open. Flow drafted your replies, and found 1 new finding. Go through it, then post.')
-  // The tab says what it is for before the first thread, with Post right there, greyed until something is chosen.
+  await expect(says()).toHaveText('Round 2 is read: 1 fixed, 1 answered, 1 still open. 1 new finding to go through, then 3 drafted replies to look at.')
+  // The tab says what it is for before the first thread; each reply has its own Post, and there is no batch to post.
   const head = page.getByTestId('round-head')
   await expect(head.getByRole('heading')).toHaveText("Reply to priya's changes")
-  await expect(head.getByTestId('round-intro')).toHaveText('Flow drafted your replies. Choose the ones to post, edit any, then post them together. Nothing goes to GitHub until you post.')
+  await expect(head.getByTestId('round-intro')).toHaveText('Flow drafted your replies. Post each as it is, edit it first, or let the thread be. Each goes to GitHub when you post it.')
   await expect(head.getByTestId('round-findings')).toContainText('1 new finding to decide first, on Findings.')
-  await expect(page.getByTestId('post-progress')).toHaveText('3 still to look at')
-  await expect(page.getByTestId('post-button')).toHaveText('Post your replies')
-  await expect(page.getByTestId('post-button')).toBeDisabled()
-  expect(await top('post-bar')).toBeLessThan(await top('thread'))
+  await expect(page.getByTestId('post-bar')).toHaveCount(0)
+  await expect(page.getByTestId('post-button')).toHaveCount(0)
+  expect(await top('round-head')).toBeLessThan(await top('thread'))
   await shoot('threads')
 })
 
@@ -174,69 +173,89 @@ test('the round’s new finding: a whole row of Findings in round 2, Comment on 
   await expect(row.getByTestId('finding-steps')).toHaveText('To reach it: Turn on dark mode and point at a name in the chart legend.')
   await row.getByTestId('finding-details').click()
   await row.getByTestId('finding-comment').click()
+  await row.getByTestId('finding-choose-go').click()
   await expect(page.getByTestId('findings-needs-none')).toBeVisible()
   await page.getByTestId('findings-comments-toggle').click()
   const kept = page.locator(`[data-testid=findings-comments] [data-entity="round1:UX-7@3c9e1a"]`)
   await expect(kept).toHaveAttribute('data-state', 'comment')
   await expect(kept.getByTestId('finding-undo')).toBeVisible()
-  // Nothing new is left: the replies are next, posted with the new comment.
-  await expect(page.getByTestId('primary')).toHaveText('Post your replies')
+  // Nothing new is left: the replies and the new comment are next, each posted by itself.
+  await expect(page.getByTestId('primary')).toHaveText('Read them')
 })
 
-test('replies chosen, edited and not replied to; Post at the top asks once, then sends them with the new comment', async () => {
+test("each reply and the new comment go up from their own Post, at once; Don't reply posts nothing", async () => {
+  type G = { __flowPostGate?: Promise<void>; __flowPostOpen?: () => void; __flowPostFail?: string }
   await page.getByTestId('tab-comments').click()
   await expect(page.getByTestId('round-findings')).toHaveCount(0)
-  // The new comment Flow drafted from the round's finding waits at the top, above the threads, to edit or hold back.
+  // The new comment Flow drafted from the round's finding waits at the top, above the threads, with Edit and Post.
   const draft = page.getByTestId('to-post').getByTestId('draft')
   await expect(draft).toHaveCount(1, { timeout: 10_000 })
   await expect(draft).toContainText('legend')
   await draft.hover()
   await expect(draft.getByTestId('draft-edit')).toBeVisible()
-  await expect(draft.getByTestId('hold')).toBeVisible()
+  await expect(draft.getByTestId('draft-post')).toBeEnabled()
   expect(await top('to-post')).toBeLessThan(await top('threads-part'))
-  await threads().nth(0).getByTestId('reply-keep').click()
-  await expect(threads().nth(0).getByTestId('reply-choice')).toHaveText('Will be posted')
-  await expect(threads().nth(0).getByTestId('reply-label')).toHaveText('Your reply')
-  await expect(page.getByTestId('post-progress')).toHaveText('1 comment and 1 reply to post · 2 still to look at')
-  await expect(page.getByTestId('post-button')).toHaveText('Post 1 comment and 1 reply')
-  await threads().nth(1).getByTestId('reply-edit').click()
-  await threads().nth(1).getByTestId('reply-body').fill('Makes sense, thanks.')
-  await threads().nth(1).getByTestId('reply-save').click()
-  await expect(threads().nth(1).getByTestId('reply-draft')).toContainText('Makes sense, thanks.')
-  await threads().nth(2).getByTestId('reply-skip').click()
-  await expect(threads().nth(2).getByTestId('reply-choice')).toHaveText('No reply, nothing posted')
 
-  await expect(page.getByTestId('post-progress')).toHaveText('1 comment and 2 replies to post · 1 without a reply')
-  await expect(page.getByTestId('post-button')).toHaveText('Post 1 comment and 2 replies')
-  // The bar stays in view while the threads scroll under it.
-  await threads().last().scrollIntoViewIfNeeded()
-  await expect(page.getByTestId('post-button')).toBeInViewport()
-  await page.getByTestId('post-button').click()
-  const confirm = page.getByTestId('post-confirm')
-  await expect(confirm).toBeVisible()
-  await expect(confirm).toContainText('Post 1 comment and 2 replies to #21?')
-  await expect(confirm.getByTestId('confirm-item')).toHaveCount(1)
-  await expect(confirm.getByTestId('confirm-reply')).toHaveCount(2)
-  await expect(confirm.getByTestId('confirm-reply').first()).toContainText('then resolve it')
-  await expect(confirm).toContainText('1 left as it is, nothing posted.')
-  await expect(confirm.getByTestId('post-confirm-ok')).toHaveText('Post 1 comment and 2 replies')
-  await shoot('confirm')
-  // Nothing goes up before the confirm.
-  expect(await posts()).toEqual([])
-  await confirm.getByTestId('post-confirm-ok').click()
-  await expect(confirm).toHaveCount(0)
-  expect(await posts()).toEqual([[
-    { id: 'BUG-1', text: 'Thanks, the dash reads well.', resolve: true },
-    { id: 'CDX-1', text: 'Makes sense, thanks.', resolve: false },
-    { id: 'IMP-1', text: '', resolve: false }
-  ]])
-  // Your replies are turns of round 2 now, and the review waits on priya.
-  await expect(threads().first().getByTestId('turn').last()).toContainText('Thanks, the dash reads well.')
-  await expect(threads().first().getByTestId('turn').last()).toHaveAttribute('data-you', 'true')
+  // Post this reply sends it at once: a spinner on it while it goes up, the other Posts wait for it.
+  await app.evaluate(() => {
+    const g = globalThis as unknown as G
+    g.__flowPostGate = new Promise<void>((done) => (g.__flowPostOpen = done))
+  })
+  await threads().nth(0).getByTestId('reply-post').click()
+  await expect(threads().nth(0).getByTestId('reply-post')).toHaveAttribute('aria-busy', 'true')
+  await expect(threads().nth(1).getByTestId('reply-post')).toBeDisabled()
+  await expect(draft.getByTestId('draft-post')).toBeDisabled()
+  await shoot('posting')
+  await app.evaluate(() => {
+    const g = globalThis as unknown as G
+    g.__flowPostGate = undefined
+    g.__flowPostOpen?.()
+  })
+  // Once up: Posted, resolved as drafted, with its link; the words are the thread's last turn.
+  const first = threads().nth(0)
+  await expect(first.getByTestId('reply-done')).toHaveAttribute('data-done', 'posted')
+  await expect(first.getByTestId('reply-done')).toContainText('Posted')
+  await expect(first.getByTestId('reply-done')).toContainText('and resolved')
+  await expect(first.getByTestId('reply-done-link')).toBeVisible()
+  await expect(first.getByTestId('reply-draft')).toHaveCount(0)
+  await expect(first.getByTestId('turn').last()).toContainText('Thanks, the dash reads well.')
+  await expect(first.getByTestId('turn').last()).toHaveAttribute('data-you', 'true')
+  expect(await posts()).toEqual([[{ id: 'BUG-1', text: 'Thanks, the dash reads well.', resolve: true }]])
+
+  // Edit, then Post this reply: the edited words go up.
+  const second = threads().nth(1)
+  await second.getByTestId('reply-edit').click()
+  await second.getByTestId('reply-body').fill('Makes sense, thanks.')
+  await second.getByTestId('reply-save').click()
+  await expect(second.getByTestId('reply-done')).toHaveAttribute('data-done', 'posted')
+  await expect(second.getByTestId('turn').last()).toContainText('Makes sense, thanks.')
+
+  // GitHub refusing a reply: why, in plain words, on that thread, and its draft stays to try again or let be.
+  const third = threads().nth(2)
+  await app.evaluate(() => {
+    ;(globalThis as unknown as G).__flowPostFail = 'GitHub did not accept the reply: the thread is locked.'
+  })
+  await third.getByTestId('reply-post').click()
+  await expect(third.getByTestId('reply-error')).toHaveText("Couldn't post it: GitHub did not accept the reply: the thread is locked.")
+  await expect(third.getByTestId('reply-draft')).toBeVisible()
+  // Don't reply: nothing goes up, and the thread says so.
+  await third.getByTestId('reply-skip').click()
+  await expect(third.getByTestId('reply-done')).toHaveAttribute('data-done', 'skip')
+  await expect(third.getByTestId('reply-done')).toHaveText('No reply this round, nothing posted.')
+  expect(await posts()).toEqual([
+    [{ id: 'BUG-1', text: 'Thanks, the dash reads well.', resolve: true }],
+    [{ id: 'CDX-1', text: 'Makes sense, thanks.', resolve: false }],
+    [{ id: 'IMP-1', text: '', resolve: false }]
+  ])
+  // The replies are done; the new comment is what is left.
+  await expect(says()).toHaveText('Round 2 is read: 1 fixed, 1 answered, 1 still open. 1 new comment to look at.')
+
+  // The new comment, posted by itself: then the review waits on priya.
+  await draft.getByTestId('draft-post').click()
+  await expect(draft).toHaveAttribute('data-posted', 'true')
+  await expect(draft.getByTestId('draft-posted-link')).toBeVisible()
   await expect(page.getByTestId('reply-draft')).toHaveCount(0)
   await expect(page.getByTestId('round-head')).toHaveCount(0)
-  await expect(page.getByTestId('post-bar')).toHaveCount(0)
-  await expect(page.getByTestId('to-post')).toHaveCount(0)
   await expect(says()).toHaveText(/^Waiting on priya\./)
   await shoot('posted')
 })

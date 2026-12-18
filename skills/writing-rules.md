@@ -139,6 +139,10 @@ reads "A23" or "Q3" cannot tell what it means.
 
 - **Never name an id to a person.** This holds for every reply in a chat or a thread, and for everything else a
   person reads.
+- **Nor any other internal name.** A decision's subject (`rec:1`, `review_fix_loop:F2`), a stage (`plan_review`), a
+  file Flow keeps for itself (`plan.md`, `findings.md`), a skill, a model id, a `flow` command, an environment
+  variable: say what it is instead ("the plan", "the review of the plan", "the fixes"). The app hides none of them
+  for you.
 - **Name the thing instead.** Give its short name in plain words, or a short quote of it.
 - **Say how long ago, not a clock time.** The machine Flow runs on may keep another time zone. Write "about a
   minute ago" or "2 hours ago", not "at 13:52". Give a clock time only when a person asks, with its time zone.

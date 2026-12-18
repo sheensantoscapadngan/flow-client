@@ -10,6 +10,8 @@ reads your output in a chat: it goes straight into the page. End your final mess
 Markdown between a line `<part>` and a line `</part>`; flow keeps only what is between them. Inside,
 write only the part itself: never a note about what you read, checked, or are about to write.
 
+**No ids.** In text a person reads, never name a finding, test scenario, behaviour or decision by its id (`T2`, `BUG-1`, `A3`, `plan:Q2`, `rec:1`) or by any other internal name (a stage, `plan.md`, a `flow` command): name it by its plain title (the writing rules' "Ids stay in Flow's files"). Ids go only in the fields that ask for one (`id`, `criteria`, `scenarios` and the like in a JSON block).
+
 ## Who reads it, and what it is for
 
 A senior engineer who knows the codebase in general but has never worked on this product area or on

@@ -6,6 +6,7 @@
 // a case not run yet says so. The line over the list ("Tested 8 cases: 7 passed, 1 couldn't be tested") comes from
 // here too.
 import type { Scenario, TaskStatus } from './types'
+import { nameOf } from './display'
 
 export interface ScenarioCheck {
   what: string
@@ -199,7 +200,7 @@ function fromScenario(sc: Scenario, by: 'you' | 'flow' | null, own?: AddedCase):
   const checks = (sc.checks ?? []).filter((c) => c && c.what).map((c) => ({ what: c.what, result: asResult(c.result), actual: c.actual ?? null, added: false }))
   return {
     id: sc.id,
-    name: sc.name || sc.id,
+    name: nameOf(sc.name, 'A test'),
     result,
     why: result === 'fail' || result === 'untestable' || result === 'needs-you' ? sc.note || sc.actual || null : null,
     ranAt: sc.ran_at ?? null,
@@ -228,7 +229,7 @@ function fromScenario(sc: Scenario, by: 'you' | 'flow' | null, own?: AddedCase):
 
 function fromAdded(c: AddedCase): TestRow {
   return {
-    id: c.id, name: c.name ?? c.id, result: 'not-run', why: null, ranAt: null, fresh: true, older: false, accepted: null, added: true, addedBy: addedBy(c),
+    id: c.id, name: nameOf(c.name, 'A test'), result: 'not-run', why: null, ranAt: null, fresh: true, older: false, accepted: null, added: true, addedBy: addedBy(c),
     asked: addedBy(c) === 'flow' ? null : c.asked ?? null,
     via: c.via ?? null, did: null, steps: (c.steps ?? []).map((text) => ({ text, ms: null })),
     checks: (c.checks ?? []).map((x) => ({ what: x.what, result: 'not-run' as const, actual: null, added: true })),

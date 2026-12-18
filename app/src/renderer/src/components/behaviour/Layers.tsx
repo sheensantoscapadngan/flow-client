@@ -9,7 +9,7 @@
 import { ArrowUpRight, ChevronRight } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { behaviourRef, type BehaviourModel, type BehaviourRef, type ContractCard, type Criterion, type Facet } from '../../../../shared/behaviour'
-import { displayText, plainText } from '../../../../shared/display'
+import { displayText, nameOf, plainText } from '../../../../shared/display'
 import { rowKey, UNCONFIRMED_NOTE, type Folded, type RowFold } from '../../../../shared/fold'
 import { behaviourFor, evidenceFor, evidenceState, shownBeforeNow, type CardRecord, type EvidenceKind, type RecBehaviour, type RecEvidence } from '../../../../shared/record'
 import { Badge, type Tone } from '../../ui/badge'
@@ -30,7 +30,7 @@ import { Trailing } from './slots'
 import { WhyNot } from './WhyNot'
 import { RowTitle } from './RowTitle'
 import { ReadBar, useCarryMarks, useReadMarks, useReadRow } from '../record/ReadMark'
-import { criterionRow, readState, type ReadItem } from '../../../../shared/readmarks'
+import { criterionRow, provenFoldLabel, readState, type ReadItem } from '../../../../shared/readmarks'
 import { AddBehaviour, CapturedFold, ProofHeader, RowProof, TestsFold, testFocus, UntiedFold, useProof } from '../record/Evidence'
 import { proofKind } from '../../../../shared/showit'
 import { CodeProof } from '../record/CodeProof'
@@ -95,6 +95,8 @@ export function WhatItDoes({ items, folded, record, m, around }: { items: Criter
   })
   const first = items.map((_, i) => i).filter((i) => needs.current.has(rows[i].key))
   const proven = items.map((_, i) => i).filter((i) => !needs.current.has(rows[i].key))
+  // How many of them are not read yet (changed since read counts), said quietly on the fold.
+  const provenUnread = marks ? proven.filter((i) => readState(marks, rows[i], seen, meaning) !== 'read').length : null
   // Every id a proven row holds (its own, its proof's, its parts'), so a link to any of them opens the fold first.
   const inside = (i: number) => [refOf(items[i]).id, ...(recOf[i] ? [recOf[i]!.b.id, ...recOf[i]!.items.map((e) => e.id)] : [])]
   // Past seven, the first six that need the person show, then "+N more".
@@ -144,7 +146,7 @@ export function WhatItDoes({ items, folded, record, m, around }: { items: Criter
               <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid="proven-fold"
                 className="flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-md border-b border-border py-1.5 text-left text-[12px] text-muted outline-none transition-colors duration-150 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
                 <ChevronRight className={cn('size-3 flex-none transition-transform duration-150', open && 'rotate-90')} aria-hidden />
-                {first.length ? `${proven.length} more, proven` : `All ${proven.length} proven`}
+                {provenFoldLabel(proven.length, first.length > 0, provenUnread)}
               </button>
               {open && <div data-testid="proven-rows">{proven.map(row)}</div>}
             </>
@@ -436,12 +438,16 @@ function BehaviourDetail({ c, b, fold, record, m }: { c: Criterion; b: Behaviour
       )}
       {journeys.length > 0 && (
         <div className="flex flex-wrap gap-3" data-testid="behaviour-journeys">
-          {journeys.map((j) => (
-            <div key={j.id} className="flex flex-col gap-1 text-[12px] text-muted" {...rowAttrs(behaviourRef('journey', 'feels', j.name, j.id))}>
-              <VideoTile src={fileUrl(ctx.task, j.video!)} label={j.name} onOpen={() => ctx.zoom(fileUrl(ctx.task, j.video!), j.name, [{ src: fileUrl(ctx.task, j.video!), caption: j.name, video: true }])} />
-              <span className="max-w-[160px] truncate" title={j.name}>{displayText(j.name)}</span>
-            </div>
-          ))}
+          {journeys.map((j) => {
+            // Its plain title wherever it shows (the tile, the viewer, the tooltip): never an internal name.
+            const name = nameOf(j.name, 'The recording')
+            return (
+              <div key={j.id} className="flex flex-col gap-1 text-[12px] text-muted" {...rowAttrs(behaviourRef('journey', 'feels', j.name, j.id))}>
+                <VideoTile src={fileUrl(ctx.task, j.video!)} label={name} onOpen={() => ctx.zoom(fileUrl(ctx.task, j.video!), name, [{ src: fileUrl(ctx.task, j.video!), caption: name, video: true }])} />
+                <span className="max-w-[160px] truncate" title={name}>{displayText(name)}</span>
+              </div>
+            )
+          })}
         </div>
       )}
       {(fold?.states ?? []).filter((st) => st.diagram || st.md).map((st, i) => (

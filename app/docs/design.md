@@ -334,7 +334,7 @@ The common part as for builds, plus:
 | Finding thread | `flow thread <key> --turn` as for builds, with the triage-findings skill's rules |
 | Edit a draft | `PUT /api/tasks/<t>/comments/<n> {body}` rewrites that draft in review-comments.md |
 | Draft comments | `flow comments --draft-only` (new flag: drafts without the confirm-and-post prompt); the app starts it by itself (below) |
-| Post review | `flow comments --yes` (new flag: posts what is drafted, no prompt) |
+| Post review | `flow comments --yes` (new flag: posts what is drafted, no prompt); one comment: `--only-draft IDS` (section 31) |
 | Follow-up | `flow followup` detached; progress as events |
 
 `flow comments` and `flow triage` stay interactive in the terminal; the new flags only skip prompts.
@@ -342,7 +342,7 @@ The common part as for builds, plus:
 **Flow drafts, the person confirms.** Once triage is applied, the card starts drafting by itself:
 the Comments tab says "Drafting 3 comments… about 1 min left" over a progress bar (status `drafting`, the progress of
 `flow comments --draft-only`, kept in its own `progress-drafting.json`), where the drafts then appear to read, edit, or
-hold back. Nothing is posted until Post review's one confirm, which lists exactly what goes to GitHub. When triage
+hold back. Nothing is posted until the person posts it (each draft's own Post since 0.4.1, section 31). When triage
 changes after drafting, status marks the drafts whose decision changed or went (`drafts[].stale`) and the card drafts
 again only those: the drafts file keeps what each decision said when its draft was written (`sources`), so the others
 stay as they are, with the person's edits, and a redrafted one keeps its place. The other reviewers' comments on the PR
@@ -376,7 +376,7 @@ they run beside a test pass or anything else running on the card: `flow comments
 another `flow comments` runs. Each state save merges what the other process wrote, field by field inside `review` too,
 so a test pass or a round saving its part keeps what was posted while it ran. While both run, the card's `working` is
 the test pass's and the Next panel says "Testing, and drafting your comments"; once the drafts are in, it says
-"Testing. 3 comments drafted. Read them, then post your review." with **Post review (3)** and Stop. They wait only for
+"Testing. 3 drafted comments to look at." with **Read them** and Stop (until 0.4.1: Post review (3)). They wait only for
 the review itself or a follow-up round, which change what there is to draft.
 
 **Whose code Flow runs: trusted authors only.** Flow runs a PR's code (the test pass, its app in a
@@ -503,7 +503,8 @@ Read this before trusting the shapes above. The engine track's report, 2026-12-1
   Drop and runs with editing tools disabled.
 - **API additions:** `POST /api/reviews {repo, pr}` → 202 with `worktree` (match the task by worktree in
   `/api/tasks`; the name is known only after checkout); `GET /api/reviews/waiting`; `POST …/decisions`
-  (single or `{batch}`); `PUT …/comments/<n>`; actions `draft-comments`, `post-comments`, `followup`;
+  (single or `{batch}`); `PUT …/comments/<n>`; `POST …/comments/post {drafts}` (one comment, section 31); actions
+  `draft-comments`, `post-comments`, `followup`;
   `GET/POST /api/browser`; `GET …/diff`. Streams end in `exit {code, error, log}`; `POST /api/cards` streams
   `card_created` … `card_ready {task}`.
 - **CLI additions:** `flow decide` (visible); `flow plan|discuss --turn|--done`, `flow thread`,
@@ -744,6 +745,15 @@ normalised message model), so a Codex thread can use it later; no Codex chat in 
   with it. A thread on the card, which is given no ids, takes the card's record's and opens them in the card's views
   (record/store.ts `usePublished`). An id the card does not know, a code span, a code block and the person's own
   messages stay as written.
+- **No internal names anywhere** (2026-12-18: "T2 means nothing to me as a user"). Beyond ids, no surface shows a
+  decision's subject (`rec:1`, `review_fix_loop:F2`), a stage or source key (`plan_review`), Flow's own files
+  (`plan.md`), a skill, model id (outside Settings' model field, where it is the value the person picks), `flow`
+  command or environment variable. Things are named by their titles, never their ids: shared/display.ts `nameOf`
+  (a test with no name is "A test"); engine lines the app shows (Flow's chat notes, a stop's error, a refused action's
+  toast) go through `engineLine`; a stop's `label` from the engine is its items' titles, or its detail only when that
+  says something plainly (lib/flowwriting.py `says_plainly`), else the app shows its title. `ENGINE_PATTERNS` lists
+  every kind; tests/e2e/engine-words.spec.mts walks every card on both boards, every tab, with the progress, the Next
+  panel and Behaviour's rows open, and fails on any of them in visible text, tooltips or labels.
 - **One component** for plan, discuss, finding threads and review threads.
 - **Tests:** adapter unit tests over recorded stream-json (text, thinking, tool use and results, errors,
   stop); e2e: paste an image → chip → sent → thumbnail in the transcript and the engine received an image
@@ -1727,7 +1737,10 @@ Whatever needs deciding belongs in Decisions (2026-12-13).
      chip in the head row already says "checks failing".
   2. **The rows, the ones that need the person first**: one that fails, needs the person, is not proven or out of
      date, or changed since it was read. Past seven of those, the first six show, then "+N more". The proven rows
-     fold behind one line, "5 more, proven" ("All 6 proven" when nothing needs the person). A row that comes to need
+     fold behind one line, "5 more, proven" ("All 6 proven" when nothing needs the person), which also says, quietly, how
+     many of them are not read yet: "5 more, proven · 4 unread" ("All 6 proven · 4 unread"), "5 more, proven, all read"
+     once each is (a row changed since it was read counts as unread; with no marks, as on a done card, it says neither;
+     shared/readmarks.ts `provenFoldLabel`). A row that comes to need
      the person stays among the first while the tab is open, so marking it read never moves it from under the pointer.
      A closed row looks as it always did: its claim, its status chip, Mark read and Ask. What the person can do about
      its proof shows only when it is opened (Layer 2 below).
@@ -2103,8 +2116,9 @@ screen. Where it conflicts with an earlier section, it wins.
   - **No Activity tab** (2026-12-18). A card's history of everything Flow did was more to read than it was worth: what
     needs the person, and what is going on, already has a home, so the tab is gone from both kinds of card, with its
     component and the event-to-row wording behind it. Where its parts live now:
-    - What is running: the Next panel's sentence and its progress line, which opens to the steps with how long each
-      took, the current one's reviews or scenarios, and the agent's latest output (shared/progress.ts).
+    - What is running: the Next panel's sentence and its progress line with the step's clock and one live line of
+      what Flow is doing, which opens to the steps with how long each took, the current one's reviews or scenarios
+      (each with its own latest action), and the last actions in plain words (shared/progress.ts; section 30).
     - A command that stopped: the Next panel's stopped state, "<command> stopped: <error>", with Try again and Ask Flow
       (the error in the chat's box). A review that did not finish: its stop's Show details, each failed review's log.
       A merge check or an update from the base branch that stopped is the command's stop; a merge left unchecked is
@@ -2338,7 +2352,11 @@ evidence, not from code, which is hard to judge from a behaviour point of view.
 cases or checks in plain words, runs end-to-end tests, and sees each outcome.
 - **All N tests Flow ran**, a fold at the end of Behaviour (2026-12-18; it was By test, a switch on the Evidence tab);
   no tab of its own. Each scenario is one line: its plain name,
-  Passed / Failed / Couldn't be tested and why, when it ran, and a thumbnail. Opening it shows its steps as short
+  Passed / Failed / Couldn't be tested and why, when it ran, and a thumbnail of its first screenshot. The thumbnail is
+  a button ("Open the screenshot", Enter or Space too) that opens it full size in the media viewer, with the test's
+  recording and other screenshots a ←/→ away; it never opens or closes the line. Every other screenshot shown on its
+  own opens the same way (a finding's, a drafted comment's, one being added as what you saw, one attached to a new
+  card; components/Media.tsx `OpenableImage`): no picture in the app is a dead click. Opening it shows its steps as short
   lines with their timings, its checks each with its own result (and what was seen instead), its video and
   screenshots, the requests it made to the slot's mocks, and the behaviours and decisions it proves, with Ask, Run
   this, and Remove for a case you added. `openView('behaviour', 'tests' | 'test:T3')` opens it from elsewhere, at that
@@ -3919,8 +3937,9 @@ Tests: `app/tests/unit/diff.test.ts`, `app/tests/e2e/changes.spec.mts` (screensh
 
 ## 28. Read marks: going through a change piece by piece
 
-A "done reading" mark, like marking files as viewed on GitHub, keeps a large change manageable. Before raising the PR (or, on a review, before posting it), the person goes
-through every behaviour and every decision, confirms it, and marks it read.
+A "done reading" mark, like marking files as viewed on GitHub, keeps a large change manageable. The person goes
+through the behaviours and decisions, confirms each, and marks it read: their own tool for where they are, never a step
+that stands before raising the PR or posting a review (2026-12-18: "it shouldn't be a complete blocker").
 
 **On each row.** Every behaviour row (Behaviour, What it does: one mark for the row and all its proof), the project's
 own checks' line and each item of Not tied to a behaviour (both on Behaviour), every decided decision (Decisions, in every group: by who decided, and About the work) and every row of How it's built (below) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
@@ -4019,8 +4038,7 @@ mark under that decision (`d:<id>`). What changed reads "What it does was …", 
 "The diagram changed",
 "Rather than … then", "The code moved: a.js:83-89 → b.js:12-30", or what the database or the list says now and no
 longer. The tab has its own progress, Next unread, Show unread only and quiet count, but none of it is in the card's
-count of what is left, the Next panel's "Read through N more" or the question before opening the PR or posting: it
-never holds anyone up. Decisions about the code (shown only on How it's built) are not Decisions' items either.
+count of what is left or the Next panel's "N not read yet". Decisions about the code (shown only on How it's built) are not Decisions' items either.
 
 **Kept with the card.** The engine keeps the marks in the task folder's `marks/read.json` (GET and POST
 `/api/tasks/<task>/read`, `{key, hash, seen?}`, a null hash to unmark; keys `b:`, `d:`, `e:` (the code checks, and
@@ -4030,11 +4048,13 @@ reads only the task folder's own files, so a mark never rebuilds the status, and
 own: on a review card, the reviewer's machine holds them. An engine older than the route keeps none, and the app then
 shows no marks, counts or gate. The demo keeps them in the user data folder (main/fixtures-read.ts).
 
-**A soft gate.** While anything is unread, the Next panel says "Read through 5 more before opening the pull request"
-(on a review, "before posting your review") with Go to the next unread, which opens the tab at the first one. Open the
-pull request still works, but asks once first: "5 items not read yet", Cancel or Open it anyway, saying where they
-are: "Next unread on Behaviour and Decisions" (two tabs since 2026-12-18; it named Evidence too). On a review, Post
-review already asks before anything goes up; that question says it too ("5 items not read yet. You can post now, ...").
+**No gate (2026-12-18).** While anything is unread, the Next panel's last line says so quietly: "5 not read yet ·
+Next unread" (on a review, "12 of 30 read · Next unread"), grey, with no needs-you dot, and Next unread opens the tab
+at the first one. It is never a needs-you note, never in the sidebar's or the board's counts, the card's state or its
+banner, and says nothing about the pull request. Open the pull request (from the Next panel, Open the PR now, ⌘K or
+the ⋯ menu) opens it at once, and a comment's Post says nothing about what is unread; reading is never the
+Next panel's next action. Until 2026-12-18 it was a soft gate: "Read through 5 more before opening the pull request"
+in amber, and "5 items not read yet" with Open it anyway before the PR or the post.
 
 Code: `shared/readmarks.ts` (items, hashes, progress, the words, timings and the meaning check's pairs),
 `components/record/ReadMark.tsx` (the store, the row hook, the checkbox, the tab's bar, asking the meaning check),
@@ -4108,8 +4128,67 @@ page does not say how or when.
   reviews done · security and impact still running"; during a test pass, "Setting up the app and its data", then
   "Trying “Export members as CSV” (3 of 9) · 1 passed, 1 failed", then "Writing up what it found". The progress
   line carries it in place of the step's bare count, and its steps list the current step's reviews or scenarios,
-  each with how it stands ("done in 4 min", "running, 2 min so far", "trying now"). The agent's latest output stays
-  folded under them, for whoever wants it; the summary never shows a path on this machine (docs/shapes-progress.md).
+  each with how it stands ("done in 4 min", "running, 2 min so far", "trying now"), each by its name, never its id
+  ("T2" means nothing to the person): an item the engine sent without a name takes the card's own title for that
+  scenario (`withItemNames`, shared/running.ts), else a plain word ("A test", "A review"; `itemName`). The summary
+  never shows a path on this machine (docs/shapes-progress.md).
+- **Always alive** (0.4.1, 2026-12-18, after "I don't really know if it's still hanging, if it's working, or what's
+  going on in a certain step"). The engine writes what each step's agents do, as it happens, in plain words
+  (progress.json `activity`, `actions`, `last_activity`, and a review's or scenario's own `activity`; lib/flowactivity.py).
+  The collapsed progress has, besides the step's line and its time left, the step's own clock ticking every second
+  ("1 of 5: build it · about 20 min left  4:12"), and one live line under it with the latest action and its age,
+  counting up every second: "Editing orders.ts · just now", "Running the tests · 12 s ago"; an action still going
+  says how long it has been going, "Running the tests · for 2 min". A small dot beside it sends out one ring per new
+  action (keyed on the action's time; still under reduced motion). Opened, the steps are followed by "What it did
+  last", the last eight actions newest first with their ages, in place of the raw "Latest output" that used to fold
+  there: nothing raw reaches the person, whatever the engine. A running review or a scenario being tried has its own
+  latest action under its row ("Searching the code · 12 s ago"). The same live line is under the review card's
+  waiting tabs (RunGate), the comments being drafted, the inbox glance and the Behaviour tab's test pass; a button
+  that holds a run's progress (Start review, Running in Tests, Try it) shows the step's clock instead of a time left
+  that stands still, with the latest action in its tooltip. Ages: under 5 s "just now", then "12 s ago", "3 min ago",
+  "1 h 5 min ago", floored so they never go back between polls (`ago`, `actionAge`).
+- **Stalled only when really stuck.** The engine marks a step stalled only after real silence with no tool call
+  open (an open one is running however long it takes). Then the live line turns amber and names the last action and
+  how long it has been quiet, "Nothing new for 6 min · last: Running the tests" (the action's own words, so no past
+  tense is made up), with the panel's one Stop; the line above stops repeating the time. An older engine, which says
+  nothing of its agents, shows what it showed before ("No output for 6 min, still running"; opened, "Last output 20 s
+  ago", never the output itself) and no live line.
+- **Faster.** While a card has a run going (a run holding its lock, or progress or drafting under way;
+  `runGoing`), it asks `GET /api/tasks/<name>/progress` (status's `working` and `drafting` alone, cheap) every
+  second, through the same path as its status (this Mac's Flow, or another machine's over its connection), and lays
+  the answer over the status it polls every 1.5 s (renderer/src/live.ts `useLiveProgress`); when the progress says the
+  run ended, the whole status is fetched at once. Paused while the window is hidden; stopped when nothing runs. A
+  Flow without the route (404, an older engine) is asked once and then left to the status poll.
+- **Clicks answer at once.** A card action's button spins from the press, through the POST, until the run shows in
+  the status or the card moves on (renderer/src/starting.ts `useAction`), so it never starts twice. An action that
+  starts a run has its own line on the Next panel at once, in its own words, with a clock: "Starting the build… 0:04",
+  "Opening the pull request…", "Posting your review…", "Starting the plan review…" (shared/starting.ts). Past 15 s
+  with nothing from the engine: "Still starting the build · Flow hasn't picked it up yet" (never a quiet reset, as
+  before 0.4.1). Past a minute: amber, "The build didn't start within a minute." with Try again and Dismiss, and the
+  button is free again. A minute because a healthy start shows within seconds (flow home answers the POST once it has
+  spawned the command, which takes the card's lock at once), and tens of seconds on another machine or a Mac under
+  load where the polls back off; a minute is past any healthy start and still before a person gives up. A POST that
+  fails says why in plain words, as before ("Couldn't start building: …"). Open the PR now, a note on the panel,
+  spins from its press and holds while it starts; once it runs, its own progress shows when the engine writes it.
+  Try it's Start it spins from the press (or while it starts the app by itself) until its first step shows. After the
+  Mac wakes, the sidebar says "Catching up after sleep…" until every machine was asked (main/catchup.ts).
+- **Work beside a test pass has its own line.** The engine reports work that runs beside a test pass in `drafting`
+  (progress-drafting.json): drafting the comments, but also posting them, Open the PR now and posting replies. Only
+  drafting (`draft-comments`, or `comments` at its first step) is "Drafting 3 comments…" on Comments (`draftWork`);
+  any other shows as its own progress line on the Next panel when the card's own has none (`besideWork`,
+  shared/review.ts), in its words ("Posting the comments", "Opening the pull request", "Posting your replies"). Every
+  command Flow runs with progress has words (`commandWords`); one the app does not know is "Working on it", never its
+  key. A drafting that stopped says the last thing it did ("Last: Writing the comments"), never its raw output.
+- **The Behaviour tab's count reads true.** "Testing 4 behaviours again (2 of 4 done)" counts this pass's results only,
+  from the step's own progress: nothing while it sets up, even when the test file still holds the last pass's
+  (`thisPass`, shared/autoprove.ts); an older engine's count is the file's, as before.
+- Code: shared/progress.ts, shared/starting.ts, shared/running.ts (`runGoing`, `withItemNames`),
+  renderer/src/live.ts, renderer/src/starting.ts, components/Progress.tsx (`ProgressLine`, `LiveLine`,
+  `StartingLine`, `ButtonProgress`). Tests: app/tests/unit/activity.test.ts, app/tests/e2e/activity.spec.mts (the
+  demo's `FLOW_APP_DEMO_PROGRESS=activity` counts every time from `FLOW_APP_DEMO_NOW` and the window's clock is fixed
+  there, so ages read exactly; `FLOW_APP_DEMO_OLD_ENGINE`, `FLOW_APP_DEMO_NO_PROGRESS_ROUTE` and
+  `FLOW_APP_DEMO_SLOW_START=<action>` play an older engine and a start that never shows), app/tests/e2e/progress.spec.mts
+  (docs/ux/progress-live-*.png, progress-starting-*.png).
 - A step that goes round says which round it is on, and why (2026-12-18). Another build attempt after the simplicity
   check sent it back: "Building, attempt 3: the simplicity check asked for a simpler change", then "attempt 3:
   checking it is as simple as it can be"; a round of the review-fix loop: "Fixing what the reviews found, round 2:
@@ -4129,6 +4208,23 @@ page does not say how or when.
   past its setup: "Trying the scenarios · last output 20 s ago", never "Setting up the app and its data" for the
   whole pass. A pass that continues one stopped on the same code is told the results its output gave that the file
   lacks, to count only where its screenshots show them.
+- A test pass says exactly where it is, and its browser never hangs it silently (0.4.1, after a retest of one
+  scenario on a review card sat on "Setting up the app and its data · T2 · waiting" for minutes). The tester reports
+  through Flow's own MCP server, `flow` (lib/flowtestmcp.py), beside the browser in the pass's MCP config (Claude's
+  --mcp-config; Codex gets the same servers): `scenario_started(id, name)` before each scenario and
+  `scenario_result(id, result, summary)` as soon as it is known, the id one of this pass's and the result one of
+  four, so it cannot be worded wrong. Each call rewrites `test-reported.json` in the task folder whole, for this
+  pass's token, and the card's list and count follow it at once; the progress file and the tester's own output
+  stay as the fallback for a tester that never calls them. Every scenario shows by its plain name: a rerun and a
+  review card take it from the last report. While a pass sets up, the card's run (status `test.running.progress`)
+  holds only this pass's results, never the earlier pass's lines of the progress file it reuses ("4 of 4 done"
+  before anything ran). The test browser (the Playwright MCP) runs under Flow's watchdog (lib/flowmcpwatch.py): a
+  browser call still open past its limit (90 s for a navigation, 3 min to stop a video, 2 min for anything else; the
+  MCP's own 60 s navigation timeout does not cover opening the browser's first page) ends with an error the tester
+  sees and retries, the browser is stopped with everything under it and started again, and the card says "The test
+  browser didn't answer for 90 s; Flow restarted it" (the pass's activity, and `test-browser.json`). Seen live: a
+  headless Chrome whose main thread sat blocked in macOS RunningBoard at launch, never opening the page the first
+  `browser_navigate` asked for.
 - A step that stops on the person says so at once (2026-12-18, after a card said "Building. Nothing needed from you"
   with "Try it end to end, 30 min so far" while its app had never started). When a build's test pass can't start the
   app, it emits its stop (It didn't start, Retry) and ends the command's progress as failed there and then
@@ -4174,13 +4270,11 @@ what the author did, the next round starts.
 **One Comments tab (2026-12-18).** Everything between you and the PR's author is one tab, Comments, in two parts.
 Comments and Conversation were one exchange split only by whether it had been posted, so they are one tab now
 (Conversation was Follow-up until 0.3.4; a link to it opens Comments).
-- **At the top, what is waiting to go to GitHub**, under one bar that stays at the top while you scroll, with the one
-  Post: what is chosen so far ("2 comments and 1 reply to post · 1 held back · 1 without a reply · 2 still to look
-  at") and **Post 2 comments and 1 reply**. It holds the new comments Flow drafted from the findings you comment on,
-  each with Edit and Hold back (Hold back on a round's new comment too), and counts the replies Flow drafted on your
-  threads after a round, chosen on each thread below. Drafting shows here ("Drafting 3 comments…"), and Post waits for
-  it. Nothing goes up without that Post; the Next panel's **Post review** and **Post your replies** open the same
-  question.
+- **At the top, the new comments Flow drafted** from the findings you comment on, each with its words, **Post** and
+  Edit. Post sends that one comment to GitHub at once; it then says Posted, with its link, where it was (until the card
+  is opened again). There is no queue, no batch and no confirm (until 0.4.1 one bar held what was chosen, with Hold
+  back on each draft and one Post behind a confirm). Drafting shows here ("Drafting 3 comments…"); a draft Flow is
+  drafting again has its Post greyed until the new words are in.
 - **Below, the threads with the author, round by round**, under the rounds line, each with its state. This part is
   empty before the first review is posted. The rounds line is here alone since the Pull request tab went
   (2026-12-18), which had a line leading to it.
@@ -4188,7 +4282,28 @@ Comments and Conversation were one exchange split only by whether it had been po
   N on GitHub" (the Pull request tab's until 2026-12-18, section 15). Nothing there goes through you.
 
 The replies stay on their threads, never lifted out of them: a reply is judged against what the author said and did.
-Views: docs/ux/rounds-threads-*.png and rounds-confirm-*.png (a round), docs/ux/later-post-*.png (a later comment).
+Views: docs/ux/rounds-threads-*.png and rounds-posting-*.png (a round), docs/ux/later-post-*.png (a later comment).
+
+**Posting, one at a time (0.4.1).** Every drafted comment and every drafted reply goes up from its own Post, the
+moment it is clicked: Choose, then Post, then a confirm listing what goes up, had the person do the same decision
+three times. The button shows a spinner at once, and the other Posts on the card wait while one goes up. When GitHub
+refuses it, why, in plain words, shows on that comment or reply ("Couldn't post it: …"), and Post tries again; nothing
+else moves. A comment goes up as a review of its own on the PR (event COMMENT) and is recorded posted as before, with
+its round. The engine: `flow comments --yes --json --only-draft <ids>` posts only the drafts named, by the decision ids
+each covers (a draft's number can shift when another is drafted again), as they are, never drafting first; it refuses
+in plain words a draft that is gone ("that comment is not among the drafts any more"), already up, or being drafted
+again ("Flow is drafting that comment again; post it once the new draft is in"). The service route is `POST
+/api/tasks/<t>/comments/post {drafts: [[ids], …]}` (API_LEVEL 20); a Flow older than that on another machine answers
+404, and the app then asks once, "Post all N drafted comments?", and posts them together as before. Posting holds its
+own lock (`.lock-post`), never drafting's (`.lock-comments`): a comment or reply goes up while Flow drafts the others,
+and two posts never go up at once ("another comment or reply is going up now"). Comment on all N clear defects
+(section 32) posts its comments together, as one review, once Flow has drafted them all, with no other click.
+
+**Links to code are permalinks.** A drafted comment's link to the code names the PR's head commit
+(`https://github.com/o/r/blob/<sha>/<path>#L<line>`): the drafting prompt asks for that form, and bin/flow
+`fill_blob_links` fills any `blob//` left without the commit, when drafted and when posted (a reply's too). The app
+fills one in a comment an older Flow recorded (`fillBlobLinks`, shared/review.ts), and every comment and reply body
+is shown with the Markdown component, on Comments and on a decided finding, never as raw Markdown.
 
 **One conversation per comment.** In the threads part of Comments, each comment you posted is one thread across rounds: what you said, what the author said back, "priya changed the code" with the commits that touched it, and what
 you replied, each turn marked with its round. Turns from earlier rounds fold behind "N more from earlier rounds". A plain state sits on
@@ -4203,17 +4318,17 @@ each (`reply` in the assessment, walkthrough-doc skill) and runs its own review 
 the Findings tab, in round 2 (below). The commits and replies come from the PR cache (`.pr.json` `rounds`,
 lib/flowgithub.py `review_rounds`, read only), so the card says this before anything runs.
 
-**Flow drafts, you choose, then post.** After the round, the tab says what it is for before anything else: "Reply to
-priya's changes", then "Flow drafted your replies. Choose the ones to post, edit any, then post them together. Nothing
-goes to GitHub until you post." Under that, the tab's one bar: what is chosen so far ("1 comment and 1 reply to post ·
-1 without a reply · 2 still to look at") and Post ("Post 1 comment and 1 reply"; "Post your replies", greyed, until
-something is chosen). The round's new comment, drafted from its finding, is listed under the bar, above the threads. Each thread carries Flow's "Draft reply": Post this reply, Edit, or Don't
-reply (nothing posted, the thread counts as handled). Choosing only marks it ("Will be posted", or "No reply, nothing
-posted", each with Undo); the label turns to "Your reply". While the round found something not decided yet, the top
-says "1 new finding to decide first, on Findings" with Go through it. Post shows every new comment and reply once,
-then sends the replies (`flow followup --post-replies`, a reply per thread and Resolve where the comment is fixed) and
-the new comments through the review's own Post. Nothing goes up without that confirm. The threads keep their order
-(fixed, answered, open, new): a thread does not jump away from the button just pressed.
+**Flow drafts, you post each.** After the round, the tab says what it is for before anything else: "Reply to
+priya's changes", then "Flow drafted your replies. Post each as it is, edit it first, or let the thread be. Each goes
+to GitHub when you post it." The round's new comment, drafted from its finding, is above the threads with its own
+Post. Each thread carries Flow's "Draft reply": **Post this reply** (sent at once: `flow followup --post-replies` with
+that one reply, and Resolve where the comment is fixed), Edit (then Post this reply), or **Don't reply** (nothing
+posted, the thread counts as handled for the round). Once up the thread says Posted (and resolved), with its link, the
+reply its last turn; after Don't reply, "No reply this round, nothing posted." While the round found something not
+decided yet, the top says "1 new finding to decide first, on Findings" with Go through it. The Next panel says what is
+left ("Round 2 is read: 1 fixed, 1 answered, 1 still open. 1 new finding to go through, then 3 drafted replies to look
+at.") and leads to the next thing to look at, never to a post. The threads keep their order (fixed, answered, open,
+new): a thread does not jump away from the button just pressed.
 
 **A round's findings are findings (2026-12-17).** What a follow-up round's own review finds, and a failing case the
 reviewer added after posting, are decided where round 1's are: the Findings tab, as whole rows (what goes wrong, who it
@@ -4232,7 +4347,7 @@ waits on you: the round's drafted replies (`followup.replies_due`) are `round`; 
 decided but not posted are `comments`, or `round` after a follow-up round; then `waiting_on_author`. Before, a test
 that failed after posting left the card in Waiting on author with nothing to say it. The Next panel says "1 new
 finding since you posted." with Go through them (Findings, at the first row not decided); once decided and drafted,
-"1 more comment drafted. Read it, then post." with **Post 1 more comment**. That goes up as a new review on the PR
+"1 more drafted comment to look at." with Read it, and the comment's own Post. That goes up as a new review on the PR
 (event COMMENT), recorded with its round (`posted[].round`). A comment's round is the round open when it went up
 (`open_round`: one more than the follow-up rounds read, and one more again once something was posted since the last
 one); each finding's round is the round it was first seen in (`rounds_seen`, written at each post), so a finding that
@@ -4259,9 +4374,12 @@ Code: `shared/rounds.ts` (conversations, states, the lines, the replies to post)
 `open_round`, `mark_rounds_seen`, `review_phase`, `diff --since`), lib/flowgithub.py, lib/flowapi.py
 (`/followup/replies`, `/followup/raise`, `/decisions`, `diff?since=`). Demo: `main/fixtures-rounds.ts`,
 FLOW_APP_DEMO_REVIEWERS=rounds; `main/fixtures-later.ts`, FLOW_APP_DEMO_LATER=<card> (a case that fails after
-posting). Tests: `tests/run.py doc_test` (rounds) and `comments_later_batch_test`, `tests/github_test.py`,
-`app/tests/unit/rounds.test.ts`, `findings.test.ts`, `stages.test.ts`, `app/tests/e2e/rounds.spec.mts`
-(docs/ux/rounds-*.png) and `later.spec.mts` (docs/ux/later-*.png).
+posting). Posting one at a time: bin/flow `cmd_comments` `--only-draft` (`chosen_drafts`), `fill_blob_links`,
+`draft_heads`; lib/flowapi.py `post_comments`; the app's `usePosting` (components/review.tsx), `togetherReady`;
+demo: `__flowPostGate` / `__flowPostFail` in main/fixtures.ts hold a post or refuse one. Tests: `tests/run.py doc_test`
+(rounds) and `comments_later_batch_test`, `comments_one_test`, `tests/github_test.py`,
+`app/tests/unit/rounds.test.ts`, `findings.test.ts`, `stages.test.ts`, `review.test.ts`, `app/tests/e2e/rounds.spec.mts`
+(docs/ux/rounds-*.png), `later.spec.mts` (docs/ux/later-*.png) and `posting.spec.mts` (docs/ux/posting-*.png).
 
 ## 32. Findings: what goes into your review
 
@@ -4341,20 +4459,25 @@ marked; when no finding has it, its test in Behaviour's All N tests Flow ran. Wh
 decisions' own wording ("… is not followed; …") never shows there. Clicking into it always
 does something.
 
-**One way to act, at once.** Comment on it and Drop it take effect the moment they are clicked: the row goes to Your
-comments, with the words that go up (Flow's suggested comment, from the finding and the walkthrough's point), Edit and
-Undo, or to Dropped, with Undo (`flow decide <key> undecided`, `TRIAGE_UNDO`). Nothing is decided by default, and there
-is no Apply. "Comment on all N clear defects" is one explicit click, then "Commented on N · Undo". The tally is where
-the person looks, at the top of the tab and in the Next panel: "Your review so far: 3 comments · 2 dropped · 6 to go".
-A row of the walkthrough's own, or yours, is kept as decided (the Comments tab holds a draft back).
+**One way to act.** Comment on it and Drop it first open a short field in the row (below); Comment or Drop there, or
+Enter, decides: the row goes to Your comments, with the words that go up (Flow's suggested comment, from the finding
+and the walkthrough's point), Edit and Undo, or to Dropped, with Undo (`flow decide <key> undecided`, `TRIAGE_UNDO`).
+Nothing is decided by default, and there is no Apply. "Comment on all N clear defects" is one explicit click, then
+"Commented on N. They go up together once Flow has drafted them." with Undo; once drafted they go up together, as one
+review, by themselves ("Posted N comments together"). The tally is where the person looks, at the top of the tab and
+in the Next panel: "Your review so far: 3 comments · 2 dropped · 6 to go". A row of the walkthrough's own, or yours, is
+kept as decided. A decided comment says where it is: "Flow is drafting it. You post it from Comments once it is
+drafted.", "Drafted, not posted yet." with **Post it on Comments** (the one place its Post is), or Posted with its link
+on GitHub; its words are formatted as on Comments, never raw Markdown.
 
-**A note with the decision (2026-12-17).** A reviewer often knows how the comment should read ("keep it as a
-question", "mention the retry setting too", "only a nit, say so"), or why they drop one ("the author already said
-it's intended"). The click stays one click: Comment on it and Drop it take effect at once, the row moves to its fold
-and the next one opens and takes the keyboard, as before. A line then sits at the top of Needs you: "Commented on
-<title>" (or "Dropped <title>") with a box, "Add a note: how the comment should read (optional)" or "Add a note: why
-you dropped it (optional)". Nothing waits for it: Enter keeps the note, Escape or × closes the line, and the next
-decision replaces it. The note shows on the decided row, under its title, as "Your note: …" with Edit and Clear
+**A note with the decision (2026-12-17, in the row since 0.4.1).** A reviewer often knows how the comment should
+read ("keep it as a question", "mention the retry setting too", "only a nit, say so"), or why they drop one ("the
+author already said it's intended"). Comment on it opens a short field in the row, "Anything the comment should say?
+(optional)", with Comment and Cancel; Drop it opens "Why drop it? (optional)" with Drop. Enter, or the button,
+decides, with the note or without one, and only then does the row move to its fold, the note kept with the decision
+(`flow decide --said`); the next one opens and takes the keyboard. Escape or Cancel leaves the row undecided. (Until
+0.4.1 the click decided at once and a strip at the top of Needs you offered the note afterwards; a note typed after
+the row had moved was easy to miss.) The note shows on the decided row, under its title, as "Your note: …" with Edit and Clear
 (Edit opens the same box in place; Enter keeps, Escape leaves it as it was; an empty one clears it). A decided row
 without one has Add a note when opened. "Comment on all N clear defects" asks for none; each row takes one in its
 fold. A posted comment's note shows but cannot change. Only Flow's findings take a note: yours are your own words
@@ -4387,8 +4510,9 @@ each a fold, closed when the tab opens. A decided row is one line there (Undo be
 opened, it shows the comment that goes up, with Edit. Deciding a row moves it to its fold at once, and the next one
 not decided opens in its place and takes the keyboard (`nextOpen`), so the page stays where it is; Undo puts it back
 in Needs you, opened and marked. A link to a row opens the fold it is in; adding a finding of your own opens Your
-comments, where it lands. With nothing left, Needs you is one quiet line: "All decided. Your 4 comments are on the
-Comments tab", the link opening that tab once the card has it (or "Only the tidy-ups below are left.").
+comments, where it lands. With nothing left, Needs you is one quiet line: "All decided. 4 comments still to post, each
+from the Comments tab" ("Your comments are up; their threads are on the Comments tab" once all are posted), the link
+opening that tab once the card has it (or "Only the tidy-ups below are left.").
 
 **Across rounds (2026-12-17).** Findings is everything to decide in any round: once a follow-up round found something,
 or a test failed after your review went up, each part (Needs you, Your comments, Dropped, Tidy-ups) is grouped by
@@ -4400,9 +4524,9 @@ Dropped with the drop's note or reason (above). Section 31 has the engine side.
 **Next panel: one action, one path.** "6 findings to go through" with Go through findings, which opens the tab at the
 first one not decided (Start triage only ever switched tabs; the one-at-a-time judgment mode it led to is gone, as the
 rows are gone through in place, the next one opening after each). How far the reading is stays a quiet line ("12 of 30
-read") that goes nowhere. Once every finding is decided, Read the rest is the next action; once drafted, "3 comments
-drafted. Read the rest before you post: 4 left." with Post review beside it, whose question still says what is unread.
-The read gate on a review counts Behaviour's rows and the Findings tab's decided rows; the project's checks line and the
+read · Next unread"), never a step: once drafted, "3 drafted comments to look at." with Read them, which opens
+Comments, where each has its own Post (section 31; until 0.4.1 Post review, and until 2026-12-18 Read the rest came
+first). What is read on a review counts Behaviour's rows and the Findings tab's decided rows; the project's checks line and the
 Not tied items are left out (a behaviour's proof is read in its row, and a failed test is a finding), which takes the
 real review's 67 down to what is worth reading (shared/evidence.ts `gatesReview`). They keep their marks and count in
 Behaviour's progress, so one whose result changed in a later round still says so.

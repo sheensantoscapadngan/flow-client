@@ -41,7 +41,7 @@ describe('the Findings list', () => {
     expect(sec.scenarios).toHaveLength(1)
     expect(scenarioParts(sec.scenarios[0])).toEqual({ name: 'A name with markup shows as text in the report title',
       expected: 'The title reads <b>Ann</b>\'s report.', got: 'The title shows Ann\'s report in bold.' })
-    expect(scenarioParts({ id: 'T4', key: 'k', name: '', did: '', expected: '', actual: '', note: 'Timed out.' })).toEqual({ name: 'Test T4', expected: '', got: 'Timed out.' })
+    expect(scenarioParts({ id: 'T4', key: 'k', name: '', did: '', expected: '', actual: '', note: 'Timed out.' })).toEqual({ name: 'A test', expected: '', got: 'Timed out.' })
   })
 
   it('the walkthrough\'s risks and points go under the finding they restate, else stand as rows of their own', () => {

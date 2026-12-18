@@ -554,7 +554,8 @@ first wording, written as your own comment. A draft Flow wrote is drafted again 
 its finding's thread; a draft you edited is kept as you wrote it.
 
 Without a prompt, for scripts and the desktop app: `flow comments --draft-only` writes the drafts and
-stops; `flow comments --yes` posts every draft as it stands; `flow comments --set N --body-file FILE`
+stops; `flow comments --yes` posts every draft as it stands, and `--only-draft IDS` (the decision ids a draft
+covers, comma-separated; repeatable) only that one, at once; `flow comments --set N --body-file FILE`
 replaces draft N's text with the file's (standard input without `--body-file`). Triage decisions can be
 recorded the same way: `flow decide <key> comment|drop|ask [--note "..."]` writes one to
 `triage-notes.md` as a triage session would (the note is the point to raise; for `drop`, the reason),

@@ -154,7 +154,7 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onSetUp }: 
             )}
             {row.recommend && (
               <Button variant="link" className="h-auto p-0 text-[12px] text-muted" disabled={busy} onClick={() => onChange(row.recommend!.spec)}
-                title={`Sets ${row.recommend.words}`} data-testid="models-use-recommended">Use recommended</Button>
+                title={`Sets ${row.recommend.words}`} data-testid="models-use-recommended" data-code>Use recommended</Button>
             )}
           </span>
           <span className="text-[12px] text-muted">{row.hint}</span>
@@ -219,8 +219,10 @@ function ModelField({ id, label, value, placeholder, suggestions, disabled, onCh
     setTyped(false)
     onCommit(m)
   }
+  // A model's own id is what the person types and picks here, as the tool spells it: the one place it shows
+  // (data-code: tests/e2e/engine-words.spec.mts leaves it out, as it does code).
   return (
-    <div className="relative">
+    <div className="relative" data-code>
       <input ref={input} className={cn(FIELD, 'w-44 pr-6')} value={value} placeholder={placeholder} disabled={disabled} spellCheck={false} autoComplete="off"
         role="combobox" aria-expanded={open && shown.length > 0} aria-controls={id} aria-autocomplete="list" aria-label={label}
         onFocus={() => (setOpen(true), setActive(-1))}

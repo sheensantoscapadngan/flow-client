@@ -449,6 +449,11 @@ app.whenReady().then(() => {
     })
   polled('tasks', async () => (await ds()).tasks())
   polled('task', async (name: string) => (await ds()).task(name))
+  // A card's progress alone, every second while it runs; null when its Flow has no such route (an older engine).
+  polled('task-progress', async (name: string) => {
+    const s = await ds()
+    return s.progress ? s.progress(name) : null
+  })
   polled('transcript', async (name: string, session: string) => (await ds()).transcript(name, session as SessionKind))
   ipcMain.handle('turn', (e, id: string, name: string, session: string, message: string, attachments: unknown, at?: unknown) =>
     streamed(e.sender, id, async (onLine) => {
@@ -899,6 +904,11 @@ app.whenReady().then(() => {
       if (!s.postReplies) throw new Error('This Flow cannot post replies on your review yet.')
       return s.postReplies(name, replies)
     }))
+  ipcMain.handle('post-comments', async (_e, name: string, drafts: string[][]) =>
+    result(async () => {
+      const s = await ds()
+      return s.postComments ? s.postComments(name, drafts) : null
+    }))
   ipcMain.handle('raise-finding', async (_e, name: string, id: string) =>
     result(async () => {
       const s = await ds()
@@ -1040,6 +1050,8 @@ app.whenReady().then(() => {
   // to the windows (catchup.ts). The renderer refreshes what shows those cards.
   const catchUp = new CatchUp(homes, ssh, (c) => {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('caught-up', c)
+  }, (on) => {
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('catching-up', on)
   })
   powerMonitor.on('resume', () => void catchUp.resume())
   // Terminals (design.md, "Terminals"): lib/flowpty.py per terminal, run by the Python flow runs on; a card's opens in

@@ -1,7 +1,10 @@
-// No engine IDs in what people read: walks the main screens on the demo data and fails
-// on finding keys (BUG-1, CDX-1@…), question and scenario IDs (Q1:, T1), `plan:` prefixes and commit hashes in
-// visible text. Code (code, pre, kbd) is left out: a file:line or a snippet may carry anything. The surfaces other
-// tracks own (Behaviour with its rows' proof, Decisions and Record) are checked at the end.
+// No internal names in what people read (the person, 2026-12-18: "T2 means nothing to me as a user … we really
+// shouldn't be showing any sort of internal name to the user"): walks the demo's main views and fails on any of
+// ENGINE_PATTERNS (shared/display.ts) in visible text or in the tooltips and labels people hover or hear: finding keys
+// (BUG-1, CDX-1@…), question, scenario and item IDs (Q1:, T1, RP1, F2), decision subjects (plan:Q4, rec:1), stage
+// keys, Flow's own files, skill and model names, `flow` commands, environment variables and commit hashes. Code
+// (code, pre, kbd) is left out: a file:line or a snippet may carry anything. Every card on both boards, every tab,
+// with the Next panel, the progress steps and Behaviour's rows open.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -33,31 +36,43 @@ test.afterAll(async () => {
   rmSync(userData, { recursive: true, force: true })
 })
 
-/** The main area's text, without code; what the person reads. */
+/** What the person reads in a part of the window: its text without code, and its tooltips and labels. */
 async function visibleText(scope = 'main'): Promise<string> {
   await page.waitForTimeout(300)
   return page.evaluate((sel) => {
     const el = document.querySelector(sel)
     if (!el) return ''
     const copy = el.cloneNode(true) as HTMLElement
-    copy.querySelectorAll('code, pre, kbd, script, style, [data-code]').forEach((n) => n.remove())
-    return copy.textContent ?? ''
+    copy.querySelectorAll('code, pre, kbd, script, style, [data-code], .xterm').forEach((n) => n.remove())
+    const said = [...copy.querySelectorAll('[title], [aria-label], img[alt]')].map((n) => ['title', 'aria-label', 'alt'].map((a) => n.getAttribute(a) ?? '').join('\n'))
+    // Block elements apart, so the text of two rows never runs together into something that looks like an ID.
+    copy.querySelectorAll('div, p, li, span, button, td, th, h1, h2, h3, h4, label, summary').forEach((n) => n.append(' '))
+    return [copy.textContent ?? '', ...said].join('\n')
   }, scope)
 }
 
+/** Every internal name seen, with where: the test fails once, with the whole list. */
+const seen: string[] = []
+test.beforeEach(() => void seen.splice(0))
 async function clean(where: string, scope?: string) {
-  const found = engineWords(await visibleText(scope))
-  expect(found.map((f) => `${f.name}: ${f.match}`), `engine IDs on ${where}`).toEqual([])
+  for (const f of engineWords(await visibleText(scope))) seen.push(`${where} · ${f.name}: ${f.match}`)
+}
+function report(what: string) {
+  const all = [...new Set(seen.splice(0))]
+  expect(all, `internal names on ${what}`).toEqual([])
 }
 
-const BUILD = ['Show an empty state on the invoices page', 'Add retries to webhook delivery', 'Rate limit the login endpoint',
-  'Make average handle empty lists', 'Export members as CSV', 'Show reports in the viewer’s timezone']
-const REVIEW = ['Fix average', 'Add filters to search', 'Rewrite the onboarding emails', 'Retry failed card payments',
-  'Import members from CSV', 'Dark mode for the dashboard']
+async function tiles(board: 'build' | 'review'): Promise<string[]> {
+  await page.getByTestId(`nav-${board}`).click()
+  await expect(page.getByTestId('board')).toBeVisible()
+  await page.waitForTimeout(300)
+  const titles = await page.getByTestId('tile').locator('.tile-title').allTextContents()
+  return [...new Set(titles.map((t) => t.trim()).filter(Boolean))]
+}
 
 async function openCard(board: 'build' | 'review', title: string) {
   await page.getByTestId(`nav-${board}`).click()
-  await page.getByTestId('tile').filter({ hasText: title }).first().click()
+  await page.getByTestId('tile').filter({ has: page.locator('.tile-title', { hasText: title }) }).first().click()
   await expect(page.getByTestId('head-row')).toBeVisible()
 }
 
@@ -68,79 +83,50 @@ async function tab(id: string) {
   return true
 }
 
-test('the boards and This Mac', async () => {
-  await page.getByTestId('nav-build').click()
-  await expect(page.getByTestId('board')).toBeVisible()
-  await clean('the Build board')
-  await page.getByTestId('nav-review').click()
-  await clean('the Review board')
+/** Opens what is folded: the progress steps, the Next panel's notes, Behaviour's rows and folds. */
+async function openAll() {
+  await page.waitForTimeout(200)
+  for (let i = 0; i < 80; i++) {
+    const closed = page.locator('main').locator([
+      '[data-testid=progress] [aria-expanded=false]', '[data-testid="proven-fold"][aria-expanded="false"]',
+      '[data-testid="show-more"]', '[data-testid="behaviour-open"][aria-expanded="false"]'
+    ].join(', '))
+    if (!(await closed.count())) break
+    await closed.first().click().catch(() => {})
+  }
+}
+
+const BUILD_TABS = ['conversation', 'behaviour', 'decisions', 'built']
+const REVIEW_TABS = ['conversation', 'read', 'decisions', 'built', 'comments']
+
+test('the boards, the Chat list, Machines and Settings', async () => {
+  for (const board of ['build', 'review'] as const) {
+    await tiles(board)
+    await clean(`the ${board} board`)
+  }
+  await page.getByTestId('nav-chat').click()
+  await clean('the Chat list')
   await page.getByTestId('nav-machine').click()
   await clean('Machines')
   await page.locator('[data-testid=machine-row][data-machine=local]').getByTestId('machine-name').click()
   await clean(THIS_MACHINE)
+  await page.getByTestId('nav-settings').click()
+  await clean('Settings')
+  report('the boards and pages')
 })
 
-test('every build card: its head, stop cards and Chat', async () => {
-  for (const title of BUILD) {
-    await openCard('build', title)
-    // Every card opens on a tab.
-    await expect(page.locator('.tabs [aria-current=page]')).toHaveCount(1)
-    await clean(`${title}: the head and stops`, '.card-head')
-    if (await page.getByTestId('next').count()) await clean(`${title}: the Next panel`, '[data-testid=next]')
-    for (const id of ['conversation']) if (await tab(id)) await clean(`${title}: ${id}`)
-  }
-})
-
-test('every review card: its head and Comments', async () => {
-  for (const title of REVIEW) {
-    await openCard('review', title)
-    await expect(page.locator('.tabs [aria-current=page]')).toHaveCount(1)
-    await clean(`${title}: the head`, '.card-head')
-    for (const id of ['comments']) if (await tab(id)) await clean(`${title}: ${id}`)
-  }
-})
-
-/** Behaviour with every row open, as the Evidence tab showed each behaviour with its proof (it joined Behaviour,
- * 2026-12-18): the proven rows, "+N more", and each row. */
-async function proofOpen() {
-  const view = page.locator('[data-testid=behaviour]').first()
-  await page.waitForTimeout(300)
-  if (!(await view.count())) return
-  for (let i = 0; i < 60; i++) {
-    const closed = view.locator('[data-testid="proven-fold"][aria-expanded="false"], [data-testid="show-more"], [data-testid="behaviour-open"][aria-expanded="false"]')
-    if (!(await closed.count())) break
-    await closed.first().click()
-  }
+for (const [board, tabs] of [['build', BUILD_TABS], ['review', REVIEW_TABS]] as const) {
+  test(`every ${board} card, every tab, with everything open`, async () => {
+    test.setTimeout(600_000)
+    for (const title of await tiles(board)) {
+      await openCard(board, title)
+      await expect(page.locator('.tabs [aria-current=page]')).toHaveCount(1)
+      for (const id of tabs) {
+        if (!(await tab(id))) continue
+        await openAll()
+        await clean(`${title}: ${id}`)
+      }
+    }
+    report(`the ${board} cards`)
+  })
 }
-
-// The surfaces other tracks own. Each owner turns its line on when it passes.
-test.describe('owned elsewhere', () => {
-  test('Behaviour (both kinds of card), and the review Overview', async () => {
-    for (const title of BUILD) {
-      await openCard('build', title)
-      if (await tab('behaviour')) await clean(`${title}: Behaviour`)
-    }
-    for (const title of REVIEW) {
-      await openCard('review', title)
-      if (await tab('read')) await clean(`${title}: Overview`)
-    }
-  })
-  test('Decisions, and the proof on Behaviour (it was the Evidence tab’s)', async () => {
-    for (const title of BUILD) {
-      await openCard('build', title)
-      if (await tab('decisions')) await clean(`${title}: decisions`)
-      if (await tab('behaviour')) {
-        await proofOpen()
-        await clean(`${title}: Behaviour's proof`)
-      }
-    }
-    for (const title of REVIEW) {
-      await openCard('review', title)
-      if (await tab('decisions')) await clean(`${title}: decisions`)
-      if (await tab('read')) {
-        await proofOpen()
-        await clean(`${title}: Behaviour's proof`)
-      }
-    }
-  })
-})

@@ -442,19 +442,63 @@ def view(task_dir):
                   for x in data[key]] for key in ("scenarios", "checks")}
 
 
-def counted(path, expected, since=None, output=None):
-    """How far a running pass is, for its progress line ("3 of 8 scenarios"): the scenarios it has to report that its
-    progress file has a result for. A file last written before `since` (the pass's start) counts none yet; then, or
-    while the file has no result for this pass, the results the tester's own output gives (`output`, its log: heard)."""
+# ------------------------------------------------------------------------------------- what the tester reported
+
+# The test pass's structured channel (lib/flowtestmcp.py): the tester calls scenario_started and scenario_result, and
+# this file, in the task folder, says exactly where the pass is. What the tester writes in the progress file and says
+# in its own output is read only when it never called them this pass (an older engine, another tool).
+REPORTED = "test-reported.json"
+REPORTED_SPEC = "test-reported.spec.json"
+
+
+def reported(path, token):
+    """This pass's reports so far from the structured channel's file (`path`), or None when the tester has reported
+    nothing this pass (no file, an earlier pass's, nothing in it yet). `token` names the pass (bin/flow run_test)."""
+    if not token:
+        return None
+    try:
+        state = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict) or state.get("pass") != token:
+        return None
+    if not isinstance(state.get("scenarios"), dict):
+        state["scenarios"] = {}
+    if not state["scenarios"] and not isinstance(state.get("chosen"), dict):
+        return None
+    return state
+
+
+def results_said(said):
+    """{id: result} that the structured reports give."""
+    return {str(i).upper(): sc["result"] for i, sc in ((said or {}).get("scenarios") or {}).items()
+            if isinstance(sc, dict) and sc.get("result") in RESULT_WORDS}
+
+
+def this_pass(path, since=None, said=None):
+    """{id: result} this pass has so far, for status's `running.progress`: what the tester reported (reported), over
+    what this pass's part of the progress file gives (never an earlier pass's lines: they read as "4 of 4 done" while
+    a retest is still setting up)."""
+    done = progress_of(_this_pass(path, since))
+    done.update(results_said(said))
+    return done
+
+
+def counted(path, expected, since=None, output=None, said=None):
+    """How far a running pass is, for its progress line ("3 of 8 scenarios"): the scenarios it has to report that have
+    a result, from what the tester reported (`said`, reported()) and its progress file. A file last written before
+    `since` (the pass's start) counts none yet; then, or while the file has no result for this pass, the results the
+    tester's own output gives (`output`, its log: heard)."""
     if not expected:
         return None
     done = progress_of(_this_pass(path, since))
-    if not done and output:
+    if not done and output and not said:
         done = progress_of(heard(output, [i for i in expected]))
+    done.update(results_said(said))
     return sum(1 for i in expected if str(i).upper() in done), len(expected), "scenarios"
 
 
-def tried(path, expected, since=None, running=True, output=None, began=None):
+def tried(path, expected, since=None, running=True, output=None, began=None, said=None, names=None):
     """What a running pass is doing, for its progress panel: {unit: "scenarios", now, listed, items: [{id, name,
     state}]}, `listed` when the pass has a list of scenarios to work through (`expected`).
     `expected` is [(id, name)], the scenarios it has to report (the plan's and the person's cases; none on a PR under
@@ -464,16 +508,19 @@ def tried(path, expected, since=None, running=True, output=None, began=None):
     (every scenario it has to report has a result: it writes the report), or done (`running` false: the pass ended).
     A file last written before `since` (the pass's start) counts as none yet. Only what is below the file's last
     `- Rerunning:` line is this pass's, when it has one (a rerun reuses the earlier pass's file).
-    `output` is the tester's log: while the file has no result for this pass, what the tester said in its own output
-    stands in for it (heard). With neither, a pass that has run SETUP_S since `began` and still writes output is past
-    its setup: `now` is trying, with no scenario named."""
+    `said` is what the tester reported through Flow's tools this pass (reported()): exact, so it decides each
+    scenario's state and the one being tried; the file only adds what it never reported.
+    `output` is the tester's log: while neither has a result for this pass, what the tester said in its own output
+    stands in for them (heard). With none, a pass that has run SETUP_S since `began` and still writes output is past
+    its setup: `now` is trying, with no scenario named. `names` ({id: name}) names any other scenario the pass
+    reports (one a review's earlier pass named), so no item is a bare id when Flow knows its name."""
     text = _this_pass(path, since)
     busy = False
-    if output and expected and not progress_of(text):
-        said = heard(output, [i for i, _ in expected])
-        text = "\n".join(x for x in (text, said) if x)
+    if output and expected and not said and not progress_of(text):
+        words = heard(output, [i for i, _ in expected])
+        text = "\n".join(x for x in (text, words) if x)
         busy = writing(output, began)
-    return _tried(text, expected, running, busy)
+    return _tried(text, expected, running, busy, said, names)
 
 
 def _this_pass(path, since=None):
@@ -617,16 +664,48 @@ def _since(path, since=None):
     return ""
 
 
-def _tried(text, expected, running=True, busy=False):
+def _stamp(epoch):
+    """An epoch time as progress.json writes times: local, with its offset ("2026-12-18T18:44:23+08:00")."""
+    z = time.strftime("%z", time.localtime(epoch))
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(epoch)) + (z[:3] + ":" + z[3:] if len(z) == 5 else "")
+
+
+def _tried(text, expected, running=True, busy=False, said=None, known=None):
     results = progress_of(text)
     named, last = _outline(text)
     order = list(dict.fromkeys(str(i).upper() for i, _ in expected))
     names = {str(i).upper(): _plain(n) for i, n in expected if n}
+    started = {}
+    reports = (said or {}).get("scenarios") or {}
+    if reports:
+        # What the tester reported is exact: its results win, and the one it says it is on is the one being tried
+        # (none between two scenarios), never a guess from the file's last line.
+        for sid in list((said or {}).get("order") or []) + [i for i in reports if i not in (said or {}).get("order", [])]:
+            sc = reports.get(sid)
+            if not isinstance(sc, dict):
+                continue
+            sid = str(sid).upper()
+            if sc.get("result") in RESULT_WORDS:
+                results[sid] = sc["result"]
+            if sc.get("name") and not named.get(sid):
+                named[sid] = _plain(sc["name"])
+            elif sid not in named:
+                named[sid] = None
+            if isinstance(sc.get("started"), (int, float)):
+                started[sid] = sc["started"]
+        cur = str((said or {}).get("current") or "").upper() or None
+        if cur and not (reports.get(cur) or {}).get("result"):
+            results.pop(cur, None)  # started again after a result the file has: it is being tried now
+        else:
+            cur = None
     for sid in list(named) + list(results):
         if sid not in order:
             order.append(sid)
         if not names.get(sid) and named.get(sid):
             names[sid] = named[sid]
+    for sid in order:
+        if not names.get(sid) and (known or {}).get(sid):
+            names[sid] = _plain(known[sid])
     left = [i for i in order if i not in results]
     if not running:
         now = "done"
@@ -638,10 +717,16 @@ def _tried(text, expected, running=True, busy=False):
     else:
         now = "trying"
     current = None
-    if now == "trying" and (named or results):
+    if now == "trying" and reports:
+        current = cur
+    elif now == "trying" and (named or results):
         current = last if last and last not in results else (left[0] if expected and left else None)
-    items = [{"id": i, "name": names.get(i), "state": results.get(i) or ("trying" if i == current else "waiting")}
-             for i in order[:60]]
+    items = []
+    for i in order[:60]:
+        item = {"id": i, "name": names.get(i), "state": results.get(i) or ("trying" if i == current else "waiting")}
+        if i == current and i in started:
+            item["started"] = _stamp(started[i])
+        items.append(item)
     return {"unit": "scenarios", "now": now, "listed": bool(expected), "items": items}
 
 
@@ -669,21 +754,26 @@ def chosen(text):
     return list(dict.fromkeys(ids)), kept, "\n".join(lines[at + 1:])
 
 
-def retest_progress(path, named, total, since=None, running=True):
+def retest_progress(path, named, total, since=None, running=True, said=None):
     """How far a pass that reruns only what the changes could affect is: ((done, of, "scenarios") or None, detail).
     `named` is [(id, name)] for every scenario the card has, `total` how many. The detail is tried()'s, over the
     scenarios it chose to rerun, with `retest`: {of: total, rerun: how many it reruns, or None while it is still
-    choosing}."""
+    choosing}. Its choice and results come from what the tester reported (`said`: scenarios_chosen, scenario_result),
+    else from its progress file."""
     ids, _, rest = chosen(_since(path, since))
+    picked = (said or {}).get("chosen")
+    if isinstance(picked, dict) and isinstance(picked.get("rerun"), list):
+        ids = list(dict.fromkeys(str(i).upper() for i in picked["rerun"]))
     if ids is None:
         return None, {"unit": "scenarios", "now": "setup" if running else "done", "listed": False, "items": [],
                       "retest": {"of": total, "rerun": None}}
     names = dict((str(i).upper(), n) for i, n in named)
-    detail = _tried(rest, [(i, names.get(i)) for i in ids], running)
+    detail = _tried(rest, [(i, names.get(i)) for i in ids], running, said=said)
     # Only the chosen ones: a scenario the pass mentions below its choice is not one more to rerun.
     detail["items"] = [x for x in detail["items"] if x["id"] in ids]
     detail["retest"] = {"of": total, "rerun": len(ids)}
     done = progress_of(rest)
+    done.update(results_said(said))
     return (sum(1 for i in ids if i in done), len(ids), "scenarios") if ids else None, detail
 
 

@@ -6,7 +6,7 @@
 // they are on the Findings tab, in their round (shared/findings.ts).
 import type { AddressView, ReviewThread } from './address'
 import type { CommitRef, FollowupPoint } from './types'
-import type { ReviewView } from './review'
+import { fillBlobLinks, type ReviewView } from './review'
 
 export type ThreadState = 'fixed' | 'answered' | 'open' | 'new'
 
@@ -48,6 +48,8 @@ export interface Conversation {
   turns: Turn[]
   /** The reply Claude drafted after the latest round, not posted yet; `resolve` when the comment is done. */
   draft: { text: string; resolve: boolean } | null
+  /** What became of this round's drafted reply: posted (its text, and its link on GitHub), or let be (no text). */
+  answered?: { text: string; url: string | null; resolved: boolean } | null
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
@@ -76,7 +78,8 @@ export function reviewConversations(v: Pick<ReviewView, 'followup' | 'pr'>): Con
   const latest = v.followup.rounds.length
   const out: Conversation[] = v.followup.points.map((p) => {
     const start = (p.raised ?? 0) + 1
-    const turns: Turn[] = [{ you: true, name: 'You', kind: 'said', round: start, text: p.body, url: p.thread_url ?? null }]
+    // Your comment as posted, its code links mended where an older draft left out the commit.
+    const turns: Turn[] = [{ you: true, name: 'You', kind: 'said', round: start, text: fillBlobLinks(p.body ?? '', v.pr), url: p.thread_url ?? null }]
     const heard = new Set<string>()
     for (const h of p.history) {
       // What happened before follow-up round n is what you read in your round n + 1.
@@ -98,9 +101,10 @@ export function reviewConversations(v: Pick<ReviewView, 'followup' | 'pr'>): Con
         turns.push({ you: false, name: c.author ?? author, kind: 'said', round: latest + 2, text: c.body, url: c.url ?? null, fresh: true })
     }
     const last = p.history.at(-1)
-    const replied = (p.replied ?? []).some((x) => x.round === latest + 1)
-    const draft = last && last.round === latest && !replied && last.reply ? { text: last.reply, resolve: last.status === 'addressed' } : null
-    return { id: p.id, file: p.file, line: p.line, url: p.thread_url ?? p.link ?? null, state: pointState(p, v.followup.author_pushed), round: start, turns, draft }
+    const now = latest ? (p.replied ?? []).find((x) => x.round === latest + 1) : undefined
+    const draft = last && last.round === latest && !now && last.reply ? { text: last.reply, resolve: last.status === 'addressed' } : null
+    const answered = now ? { text: now.text ?? '', url: now.url ?? null, resolved: Boolean(now.resolved) } : null
+    return { id: p.id, file: p.file, line: p.line, url: p.thread_url ?? p.link ?? null, state: pointState(p, v.followup.author_pushed), round: start, turns, draft, answered }
   })
   return out
 }
@@ -152,24 +156,15 @@ export function sinceLine(v: Pick<ReviewView, 'followup' | 'pr'>): string {
   return tail ? `${head}: ${tail}.` : `${head}.`
 }
 
-/** What the person said about a drafted reply: keep it (as drafted, or as they changed it), or let the thread be. */
-export type ReplyChoice = { keep: true; text?: string } | { keep: false }
-
-/** The replies the round's Post sends: each kept draft with its text (and resolve when the comment is done), and each
- * one let be as handled with nothing to post. Drafts not decided yet are not sent. */
-export function repliesToPost(list: Conversation[], choices: Readonly<Record<string, ReplyChoice>>): RoundReply[] {
-  return list.flatMap((c) => {
-    const ch = choices[c.id]
-    if (!c.draft || !ch) return []
-    if (!ch.keep) return [{ id: c.id, text: '', resolve: false }]
-    const text = (ch.text ?? c.draft.text).trim()
-    return text ? [{ id: c.id, text, resolve: c.draft.resolve }] : []
-  })
+/** What one thread's Post sends, at once: its drafted reply as written, or as the person changed it (`text`), resolving
+ * the thread when the comment is done; with `text` null, Don't reply: nothing goes to GitHub, and the thread counts as
+ * handled for this round. Null when there is no draft, or the text is empty. */
+export function replyToPost(c: Conversation, text: string | null): RoundReply | null {
+  if (!c.draft) return null
+  if (text === null) return { id: c.id, text: '', resolve: false }
+  const t = text.trim()
+  return t ? { id: c.id, text: t, resolve: c.draft.resolve } : null
 }
-
-/** The drafted replies the person has not kept or let be yet. */
-export const repliesUndecided = (list: Conversation[], choices: Readonly<Record<string, ReplyChoice>>): Conversation[] =>
-  list.filter((c) => c.draft && !choices[c.id])
 
 /** "abc1234 Return 0 for an empty list", for a changed turn. */
 export function commitLine(c: CommitRef): string {

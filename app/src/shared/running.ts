@@ -1,5 +1,6 @@
 // What is running on a task, as the card means it.
 import type { TaskStatus } from './types'
+import { active, toWorking } from './progress'
 
 /**
  * The commands holding the task's locks that are runs, not conversations. A chat turn holds a lock too (`plan`,
@@ -19,4 +20,30 @@ export function arrived(action: string, where: string, s: Pick<TaskStatus, 'runn
   // Drafting and posting the comments run beside a test pass: only their own run (`flow comments`) says they started.
   if (action === 'draft' || action === 'post') return holders.some((r) => r.command === 'comments') || now !== where
   return holders.length > 0 || now !== where
+}
+
+/** Whether the card has a run going that its light progress poll follows every second (renderer/src/live.ts): a run
+ * holding its lock, or progress (or comments being drafted) still under way. */
+export function runGoing(s: Pick<TaskStatus, 'running' | 'working' | 'drafting'>): boolean {
+  return runs(s).length > 0 || active(toWorking(s.working)) || active(toWorking(s.drafting))
+}
+
+/**
+ * The card's status with each scenario in its progress named (status `working` and `drafting`, `detail.items`): an
+ * item the engine sent without a name gets the card's own title for that scenario (its test plan, `test.scenarios`),
+ * so the progress never falls back to the bare id (shared/progress.ts itemName).
+ */
+export function withItemNames(s: TaskStatus): TaskStatus {
+  const titles = new Map((s.test?.scenarios ?? []).filter((x) => x?.id && x.name).map((x) => [x.id, x.name!]))
+  if (!titles.size) return s
+  const named = (v: unknown): unknown => {
+    const d = v && typeof v === 'object' ? (v as { detail?: { items?: unknown } }).detail : null
+    if (!d || !Array.isArray(d.items) || !d.items.some((i) => i && typeof i === 'object' && !(i as { name?: unknown }).name && titles.has((i as { id: string }).id))) return v
+    const items = d.items.map((i) => (i && typeof i === 'object' && !(i as { name?: unknown }).name && titles.has((i as { id: string }).id)
+      ? { ...(i as object), name: titles.get((i as { id: string }).id) } : i))
+    return { ...(v as object), detail: { ...d, items } }
+  }
+  const working = named(s.working)
+  const drafting = named(s.drafting)
+  return working === s.working && drafting === s.drafting ? s : { ...s, working, drafting }
 }

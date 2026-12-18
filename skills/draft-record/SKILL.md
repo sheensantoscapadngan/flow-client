@@ -7,6 +7,8 @@ description: Read one conversation on a change or a review and propose what it s
 
 **Writing:** write everything a person reads by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). It covers short sentences with one fact each, the active voice, one word for one thing, and no code or ids in plain text.
 
+**No ids.** In text a person reads, never name a finding, test scenario, behaviour or decision by its id (`T2`, `BUG-1`, `A3`, `plan:Q2`, `rec:1`) or by any other internal name (a stage, `plan.md`, a `flow` command): name it by its plain title (the writing rules' "Ids stay in Flow's files"). Ids go only in the fields that ask for one (`about`, `supersedes`).
+
 **Lines that stand alone:** the app shows each decision, finding and piece of evidence on its own, to a reviewer who did not see the conversation. Write each line by the rules' "Lines that stand alone": name the subject, say what happens in plain words, explain a setting the first time, give numbers their unit and meaning, and use no formulas, test shorthand or code names.
 
 Flow keeps a living record of what people decided about how the system behaves, what they found

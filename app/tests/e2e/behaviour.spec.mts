@@ -675,6 +675,7 @@ test('Comment on it, on Findings, keeps a walkthrough point as your comment; a p
   await expect(point.getByTestId('finding-drop')).toHaveText('Drop it')
   const title = await point.getByTestId('finding-title').innerText()
   await point.getByTestId('finding-comment').click()
+  await point.getByTestId('finding-choose-go').click()
   // It moves to Your comments, a fold below what still needs you.
   await page.getByTestId('findings-comments-toggle').click()
   const kept = page.getByTestId('findings-comments').getByTestId('finding-row').filter({ hasText: title }).first()
@@ -889,7 +890,7 @@ test('a finished card without a walkthrough says so and reads back what its test
   await expect(view.getByTestId('intended-lead')).toHaveCount(0)
   // Its record's rows with their proof (2026-12-18: the Evidence tab's list is Behaviour's now), all proven, so folded:
   // Proven, not "Passed" (QA fresh P6); and no amber warning to open on.
-  await expect(view.getByTestId('proven-fold')).toHaveText('All 2 proven')
+  await expect(view.getByTestId('proven-fold')).toHaveText('All 2 proven · 2 unread')
   await view.getByTestId('proven-fold').click()
   await expect(view.getByTestId('what-it-does').getByTestId('criterion')).toHaveText([/each day's average in the viewer's own timezone.*Proven/, /nothing to average yet.*Proven/])
   // Each test it ran, in "All 2 tests Flow ran".

@@ -1149,7 +1149,9 @@ function AppEmpty({ task, app, kind, busy, act, onStop, onLog, onOpenCard, selfS
       return (
         <Centered>
           <Empty title="Not running" line={kind === 'review' ? `Starts this pull request on ${thisMachine}.` : `Starts this change on ${thisMachine}.`} testid="app-none">
-            <Button variant="outline" size="sm" onClick={() => void act(startAction)} data-testid="start-app">
+            {/* From the press (or Try it starting it by itself) until its first step shows: a spinner, never a
+                second start. */}
+            <Button variant="outline" size="sm" loading={busy != null || selfStart} onClick={() => void act(startAction)} data-testid="start-app">
               <Play strokeWidth={1.75} />{kind === 'review' ? 'Run this PR' : 'Start it'}
             </Button>
           </Empty>

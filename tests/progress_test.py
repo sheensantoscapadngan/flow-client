@@ -562,8 +562,390 @@ def round_test():
     p2.end("stopped")
 
 
+def card(name):
+    d = TMP / name
+    shutil.rmtree(str(d), ignore_errors=True)
+    for sub in ("logs", "pending"):
+        (d / sub).mkdir(parents=True)
+    return d
+
+
+def agent(d, label, start, end=None):
+    """An agent as bin/flow's PROC_INFO gives it to the Ticker, with its log (its activity file beside it)."""
+    return {"label": label, "start": start, "end": end, "log": d / "logs" / ("%s-20261218-101010.log" % label)}
+
+
+def act(p, *lines, partial=""):
+    """Appends lines to an agent's activity file, as the runner side writes them; `partial`, a line not ended yet."""
+    with open(str(fp.activity_path(p["log"])), "a") as f:
+        f.write("".join(json.dumps(x) + "\n" for x in lines) + partial)
+
+
+def activity_test():
+    print("== what the agents are doing: the latest action, the last few, an open one going, from the activity files")
+    fp.TICK_S = fp.ACTIVITY_S = 3600  # looked at by hand
+    history()
+    d = card("activity")
+    clock, events, procs = Clock(), [], []
+    t0 = clock.t
+    t = fp.Ticker("run", d, d / "logs", d / "pending", lambda: {}, lambda: procs, emit=events.append, clock=clock)
+    imp = agent(d, "implement", t0)
+    procs.append(imp)
+    t.poke()
+    kept = json.loads((d / fp.FILE).read_text())
+    check("activity" not in kept and "actions" not in kept and "last_activity" not in kept,
+          "an agent with no activity file (an older path, a tool that does not stream): none of the new fields")
+    act(imp, {"t": t0 + 1, "text": "Reading orders.ts", "kind": "read", "open": "tu1"}, {"t": t0 + 2, "close": "tu1"},
+        {"t": t0 + 3, "text": "Running the tests", "kind": "run", "open": "tu2"})
+    check(t.look(), "a file that grew is read on the light look, without waiting for the full tick")
+    kept = json.loads((d / fp.FILE).read_text())
+    check(kept["activity"] == {"text": "Running the tests", "at": fp.stamp(t0 + 3), "kind": "run", "open": True,
+                               "since": fp.stamp(t0 + 3)}
+          and [a["text"] for a in kept["actions"]] == ["Reading orders.ts", "Running the tests"]
+          and kept["last_activity"] == fp.stamp(t0 + 3),
+          "the newest action, open while its tool call has no result, and the actions newest last (%r)" % kept)
+    check(not [e for e in events if "activity" in e or "actions" in e],
+          "the progress events do not carry them: progress.json only")
+    before = (d / fp.FILE).read_text()
+    clock.t += 30
+    check(not t.look() and (d / fp.FILE).read_text() == before,
+          "nothing new: progress.json is not written again")
+    act(imp, partial='{"t": %s, "text": "Editing ord' % (t0 + 4))
+    check(not t.look() and (d / fp.FILE).read_text() == before, "a line not finished yet waits for its end")
+    with open(str(fp.activity_path(imp["log"])), "a") as f:
+        f.write('ers.ts", "kind": "edit", "open": null}\n')
+    t.look()
+    kept = json.loads((d / fp.FILE).read_text())
+    check(kept["activity"]["text"] == "Editing orders.ts" and not kept["activity"]["open"]
+          and kept["actions"][-1]["text"] == "Editing orders.ts",
+          "the line read whole once it ends; the newest action is what it is doing, though the test run before it "
+          "has no result yet (%r)" % kept["activity"])
+    act(imp, {"t": t0 + 5, "close": "tu2"}, {"t": t0 + 6, "text": "Editing orders.ts", "kind": "edit", "open": None},
+        {"t": t0 + 7, "text": "Editing orders.ts", "kind": "edit", "open": None}, "not json",
+        {"t": "soon", "text": "no time"}, {"t": t0 + 8, "text": "  ", "kind": "say"})
+    t.look()
+    kept = json.loads((d / fp.FILE).read_text())
+    check([a["text"] for a in kept["actions"]] == ["Reading orders.ts", "Running the tests", "Editing orders.ts"]
+          and kept["actions"][-1]["at"] == fp.stamp(t0 + 7)
+          and kept["activity"] == {"text": "Editing orders.ts", "at": fp.stamp(t0 + 7), "kind": "edit", "open": False,
+                                   "since": None} and kept["last_activity"] == fp.stamp(t0 + 8),
+          "the test run closed: the newest action; a repeat folded into the one before; lines that are not actions "
+          "skipped (%r)" % kept["actions"])
+    act(imp, *[{"t": t0 + 10 + i, "text": "Reading part%d.ts" % i, "kind": "weird", "open": None} for i in range(20)])
+    t.look()
+    kept = json.loads((d / fp.FILE).read_text())
+    check(len(kept["actions"]) == fp.ACTIONS_KEPT and kept["actions"][-1]["text"] == "Reading part19.ts"
+          and kept["actions"][0]["text"] == "Reading part8.ts" and kept["actions"][-1]["kind"] == "say",
+          "at most %d actions, newest last; a kind it does not know is said as words" % fp.ACTIONS_KEPT)
+
+    # A second agent in a later step: the step's agents are what it is doing now.
+    imp["end"] = t0 + 40
+    gate = agent(d, "gate", t0 + 50)
+    procs.append(gate)
+    t.progress.step(2)
+    kept = json.loads((d / fp.FILE).read_text())
+    check(kept["step"] == 2 and kept["activity"] is None and kept["actions"] == [],
+          "the step change itself writes none of the last step's actions, before any look (%r)" % kept["activity"])
+    t.look(force=True)
+    kept = json.loads((d / fp.FILE).read_text())
+    check(kept["activity"] is None and kept["actions"] == [] and kept["last_activity"] == fp.stamp(t0 + 29),
+          "before the next step's agent does anything, nothing of the last step shows: the step starts (%r)"
+          % kept.get("activity"))
+    act(gate, {"t": t0 + 51, "text": "Checking the diff is as simple as it can be", "kind": "say", "open": None})
+    t.look()
+    kept = json.loads((d / fp.FILE).read_text())
+    check(kept["activity"]["text"].startswith("Checking the diff") and [a["text"] for a in kept["actions"]] ==
+          ["Checking the diff is as simple as it can be"],
+          "the next step's agent: its actions, not the build's (%r)" % kept["actions"])
+    t.end("done")
+
+
+def stall_test():
+    print("== stalled only when really stuck: an open action is running however long; silence past STALL_S stalls")
+    fp.TICK_S = fp.ACTIVITY_S = 3600
+    history()
+    d = card("stall")
+    clock, procs = Clock(), []
+    t0 = clock.t
+    t = fp.Ticker("test", d, d / "logs", d / "pending", lambda: {}, lambda: procs, emit=None, clock=clock)
+    tester = agent(d, "test", t0)
+    procs.append(tester)
+    act(tester, {"t": t0 + 1, "text": "Running the tests", "kind": "run", "open": "tu9"})
+    t.look()
+    alive = lambda pid: True  # noqa: E731
+    w = json.loads((d / fp.FILE).read_text())
+    # progress.json's last_output is when it was written (no log file here): an hour of silence later.
+    j = fp.judge(w, now=t0 + 3600, is_alive=alive)
+    check(j["state"] == "running" and j["idle_s"] >= fp.STALL_S,
+          "a tool call still going (a 10-minute test suite) is running, never stalled (%s)" % j["state"])
+    act(tester, {"t": t0 + 700, "close": "tu9"})
+    clock.t = t0 + 700
+    t.look()
+    w = json.loads((d / fp.FILE).read_text())
+    check(w["activity"]["open"] is False and w["last_activity"] == fp.stamp(t0 + 700),
+          "the result came: the action is over, and the agent last did something then")
+    check(fp.judge(w, now=t0 + 700 + fp.STALL_S - 1, is_alive=alive)["state"] == "running",
+          "under STALL_S since the last action: running")
+    j = fp.judge(w, now=t0 + 700 + fp.STALL_S, is_alive=alive)
+    check(j["state"] == "stalled" and j["activity"]["text"] == "Running the tests",
+          "real silence past STALL_S: stalled, saying what it last did and when")
+    # An agent gone with its tool call still open (killed mid-call) no longer counts as going.
+    act(tester, {"t": t0 + 710, "text": "Running the tests", "kind": "run", "open": "tu10"})
+    t.look()
+    check(json.loads((d / fp.FILE).read_text())["activity"]["open"] is True, "open again")
+    tester["end"] = t0 + 720
+    check(t.look(), "an agent that ended is a change, read on the light look")
+    w = json.loads((d / fp.FILE).read_text())
+    check(w["activity"]["open"] is False and fp.judge(w, now=t0 + 720 + fp.STALL_S, is_alive=alive)["state"] == "stalled",
+          "its open action no longer holds off stalled")
+    t.end("done")
+    # Without any activity file the old signal holds: the newest file's time (judge_test covers the thresholds).
+    base = {"command": "run", "step": 1, "of": 5, "started": fp.stamp(t0), "last_output": fp.stamp(t0), "pid": 1,
+            "state": "running", "estimate_s": 600}
+    check(fp.judge(base, now=t0 + fp.STALL_S, is_alive=alive)["state"] == "stalled"
+          and fp.judge(dict(base, last_activity=fp.stamp(t0 + 100)), now=t0 + fp.STALL_S, is_alive=alive)["state"]
+          == "running", "with no activity, files alone; an action later than the files counts as written")
+
+
+def detail_activity_test():
+    print("== each running review and the scenario being tried carry their own agent's latest action")
+    fp.TICK_S = fp.ACTIVITY_S = 3600
+    history()
+    d = card("detail-activity")
+    clock, procs = Clock(), []
+    t0 = clock.t
+    at = lambda s: fp.stamp(t0 + s)  # noqa: E731
+    stages = {"review-security": {"status": "running", "started": at(1)},
+              "review-bugs@api": {"status": "running", "started": at(1)},
+              "review-impact": {"status": "done", "started": at(1), "finished": at(2)}}
+    t = fp.Ticker("review", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=None, clock=clock)
+    sec, bugs, impact = agent(d, "review-security", t0), agent(d, "review-bugs@api", t0), agent(d, "review-impact", t0, t0 + 2)
+    procs.extend([sec, bugs, impact])
+    act(sec, {"t": t0 + 5, "text": "Reading session.ts", "kind": "read", "open": "a"})
+    act(bugs, {"t": t0 + 6, "text": "Searching the code", "kind": "search", "open": None})
+    act(impact, {"t": t0 + 2, "text": "Finished", "kind": "done", "open": None})
+    clock.t += 10
+    t.poke()
+    items = {i["id"]: i.get("activity") for i in json.loads((d / fp.FILE).read_text())["detail"]["items"]}
+    check(items["review-security"] == {"text": "Reading session.ts", "at": at(5), "kind": "read", "open": True,
+                                       "since": at(5)}
+          and items["review-bugs@api"]["text"] == "Searching the code" and items["review-impact"] is None,
+          "each running review by its stage's agent, a linked repository's too; a finished one carries none (%r)" % items)
+    t.end("stopped")
+
+    d = card("detail-scenarios")
+    procs = []
+    t = fp.Ticker("test", d, d / "logs", d / "pending", lambda: {"test": {"status": "running"}}, lambda: procs,
+                  emit=None, clock=clock)
+    t.detail_from = lambda phase: {"unit": "scenarios", "now": "trying", "items": [
+        {"id": "T1", "name": "Export orders", "state": "pass"}, {"id": "T2", "name": "Empty cart", "state": "trying"},
+        {"id": "T3", "name": "Refund", "state": "waiting"}]} if phase == "test" else None
+    tester = agent(d, "test", t0)
+    procs.append(tester)
+    act(tester, {"t": t0 + 20, "text": "Using the app in the browser", "kind": "browser", "open": "b1"})
+    t.poke()
+    items = {i["id"]: i.get("activity") for i in json.loads((d / fp.FILE).read_text())["detail"]["items"]}
+    check(items["T2"]["text"] == "Using the app in the browser" and items["T1"] is None and items["T3"] is None,
+          "the scenario being tried carries the test pass's latest action; the others none (%r)" % items)
+    t.end("done")
+
+
+def newest_action_test():
+    print("== the newest action is what an agent is doing: a call made beside others, or around a skill's, never sticks")
+    fp.TICK_S = fp.ACTIVITY_S = 3600
+    history()
+    d = card("newest-action")
+    clock, procs = Clock(), []
+    t0 = clock.t
+    t = fp.Ticker("review", d, d / "logs", d / "pending", lambda: {}, lambda: procs, emit=None, clock=clock)
+    bugs = agent(d, "review-bugs", t0)
+    procs.append(bugs)
+    now = lambda: json.loads((d / fp.FILE).read_text())["activity"]  # noqa: E731
+
+    def step(*lines):
+        act(bugs, *lines)
+        t.look()
+        a = now()
+        return (a["text"], a["open"]) if a else None
+    # A bug review as a real one ran: a review skill run as a helper, with two reads made beside it whose results come
+    # back only when the skill's run ends, 40 s later; the skill's own commands in between.
+    check(step({"t": t0 + 1, "text": "Following the review steps", "kind": "plan", "open": "sk"})
+          == ("Following the review steps", True), "the skill starting: following the review steps")
+    check(step({"t": t0 + 2, "text": "Reading the list of changed files", "kind": "read", "open": "r1"},
+               {"t": t0 + 2.2, "text": "Reading its review rules", "kind": "read", "open": "r2"})
+          == ("Following the review steps", True),
+          "reads made together with it, none back yet: the first of them, what takes the time")
+    check(step({"t": t0 + 4, "text": "Getting the branch diff", "kind": "run", "open": "b1", "in": "sk"},
+               {"t": t0 + 4.6, "text": "Getting the working-tree diff", "kind": "run", "open": "b2", "in": "sk"})
+          == ("Getting the branch diff", True),
+          "the skill's own commands begin: they are what it is doing, not the skill around them")
+    check(step({"t": t0 + 7, "close": "b1"}) == ("Getting the working-tree diff", True), "one back: the other")
+    check(step({"t": t0 + 7.3, "close": "b2"}) == ("Getting the working-tree diff", False),
+          "both back: the newest, over, while the skill and its reads still have no result")
+    check(step({"t": t0 + 24, "text": "Running tests and probing edge cases", "kind": "run", "open": "b3", "in": "sk"},
+               {"t": t0 + 24.5, "close": "b3"}, {"t": t0 + 27, "text": "Writing the findings", "kind": "edit",
+                                                  "open": "w1", "in": "sk"}, {"t": t0 + 27.1, "close": "w1"})
+          == ("Writing the findings", False), "18 s on: the newest, never a read from the start held open")
+    check(step({"t": t0 + 42, "close": "sk"}, {"t": t0 + 42.1, "close": "r1"}, {"t": t0 + 42.1, "close": "r2"})
+          == ("Writing the findings", False), "the held results coming back change nothing")
+    check(step({"t": t0 + 46, "text": "Finished", "kind": "done", "open": None}) == ("Finished", False), "then done")
+    t.end("done")
+
+    # The same without `in` (an older file, a tool that does not say): the skill until a later call is back.
+    d = card("newest-action-flat")
+    procs[:] = []
+    t = fp.Ticker("review", d, d / "logs", d / "pending", lambda: {}, lambda: procs, emit=None, clock=clock)
+    bugs = agent(d, "review-bugs", t0)
+    procs.append(bugs)
+    check(step({"t": t0 + 1, "text": "Following the review steps", "kind": "plan", "open": "sk"},
+               {"t": t0 + 2, "text": "Reading its review rules", "kind": "read", "open": "r2"},
+               {"t": t0 + 4, "text": "Getting the branch diff", "kind": "run", "open": "b1"})
+          == ("Following the review steps", True), "flat: the first of the calls still going together")
+    check(step({"t": t0 + 7, "close": "b1"}) == ("Getting the branch diff", False),
+          "a later one back: the held calls before it are no longer what it is doing")
+    # A test run with a read beside it, results in order: the test run until the read is back.
+    check(step({"t": t0 + 10, "text": "Running the tests", "kind": "run", "open": "tt"},
+               {"t": t0 + 10.1, "text": "Reading orders.ts", "kind": "read", "open": "rr"})
+          == ("Running the tests", True), "a test run and a read made together: the test run, going")
+    j = fp.judge(json.loads((d / fp.FILE).read_text()), now=t0 + 10 + fp.STALL_S * 2, is_alive=lambda pid: True)
+    check(j["state"] == "running", "and never stalled while it goes")
+    t.end("done")
+
+
+def lanes_detail_test():
+    print("== the reviews listed are this change's lanes only: one that is off never waits")
+    fp.TICK_S = 3600
+    history()
+    d = card("lanes-detail")
+    clock, events = Clock(), []
+    at = lambda s: fp.stamp(clock.t + s)  # noqa: E731
+    lanes = ["gate", "review-bugs", "review-bugs-codex", "review-security", "review-maintainability"]
+    # After a review-fix round state.json holds every lane's stage, the ones that are off too, as pending.
+    stages = {n: {"status": "pending"} for n in ["review-conventions", "review-impact", "review-usability",
+                                                 "review-robustness", "review-integration", "review-writing",
+                                                 "review-cross-repo"] + lanes}
+    t = fp.Ticker("run", d, d / "logs", d / "pending", lambda: stages, lambda: [], emit=events.append, clock=clock,
+                  lanes=lambda: lanes)
+    clock.t += 5
+    stages.update({"implement": {"status": "done", "started": at(-5), "finished": at(0)},
+                   "gate": {"status": "done", "started": at(0), "finished": at(1)},
+                   "review-security": {"status": "running", "started": at(1)},
+                   "review-bugs@api": {"status": "running", "started": at(1)}})
+    t.poke()
+    items = [(i["id"], i["state"]) for i in events[-1]["detail"]["items"]]
+    check(events[-1]["phase"] == "reviews" and items == [
+        ("review-bugs", "waiting"), ("review-bugs@api", "running"), ("review-bugs-codex", "waiting"),
+        ("review-security", "running"), ("review-maintainability", "waiting")],
+        "the lanes this change runs, a linked repository's too; the seven that are off left out (%r)" % items)
+    check(events[-1]["count"] == {"done": 0, "of": 5, "unit": "reviews"}, "and counted the same way")
+    t.end("stopped")
+    s = fp.Snap(stages, [], None, clock.t - 10)
+    check(len(fp.review_detail(s, ("review-",))["items"]) == 12, "without lanes known, every review stage, as before")
+
+
+def resumed_run_test():
+    print("== a resumed run shows the step that runs: checking the review findings is not building it")
+    fp.TICK_S = 3600
+    history()
+    d = card("resumed-run")
+    clock, events, procs = Clock(), [], []
+    long_ago = fp.stamp(clock.t - 3600)
+    stages = {n: {"status": "done", "started": long_ago, "finished": long_ago}
+              for n in ("implement", "gate", "review-bugs", "review-security", "autofix", "test")}
+    t = fp.Ticker("run", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append, clock=clock,
+                  lanes=lambda: ["gate", "review-bugs", "review-security"])
+    clock.t += 2
+    procs.append(agent(d, "confirm-findings", clock.t))
+    t.poke()
+    check(events[-1]["phase"] == "reviews" and events[-1]["label"] == "Review it" and events[-1]["detail"] is None,
+          "only the findings checked again: the reviews step, no review listed as running (%s)" % events[-1]["phase"])
+    t.end("done")
+    events.clear()
+    procs[:] = []
+    t = fp.Ticker("run", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append, clock=clock)
+    procs.append(agent(d, "implement", clock.t))
+    t.poke()
+    check(events[-1]["phase"] == "implement", "a build resumed is still building it")
+    t.end("done")
+
+
+def command_steps_test():
+    print("== Open the PR now, opening the PR, Post and posting replies have steps of their own")
+    history()
+    for command, labels in (("pr-now", ["Write the PR description", "Commit the change", "Push and open the PR"]),
+                            ("pr", ["Check it is ready to open", "Push and open the PR"]),
+                            ("comments", ["Write a comment for each finding raised", "Post the comments"]),
+                            ("replies", ["Check each reply still waits", "Post the replies"]),
+                            ("replies-push", ["Push your fixes", "Check each reply still waits", "Post the replies"])):
+        events = []
+        p = fp.Progress(command, fp.STEPS[command], emit=events.append, clock=Clock())
+        p.reach(fp.STEPS[command][-1][0])
+        p.reach(fp.STEPS[command][0][0])
+        p.reach("nowhere")
+        check(events[0]["steps"] == labels and events[-1]["step"] == len(labels) and len(events) == 2,
+              "%s: %s; moved to its last step by phase, never back (%r)" % (command, ", ".join(labels),
+                                                                           [e["step"] for e in events]))
+
+
+def light_read_test():
+    print("== free(): either file, so a command running beside another takes the one not kept")
+    d = card("light")
+    now = time.time()
+    (d / fp.FILE).write_text(json.dumps({"command": "run", "state": "running", "pid": os.getpid(), "step": 1, "of": 5,
+                                          "started": fp.stamp(now), "last_output": fp.stamp(now)}))
+    check(not fp.free(d, pid=-1) and fp.free(d, pid=-1, name=fp.DRAFTING_FILE),
+          "the card's file kept by a running command; the one beside it free")
+
+
+def latest_shown_test():
+    d = TMP / "latest-shown"
+    d.mkdir(parents=True, exist_ok=True)
+    log, act = d / "implement-1.log", d / "implement-1.activity.jsonl"
+    log.write_text("--- output ---\nworking\n")
+    act.write_text('{"t": 1, "text": "Editing orders.ts"}\n')
+    os.utime(str(log), (1000, 1000))
+    os.utime(str(act), (2000, 2000))
+    newest, path = fp.latest_file([d])
+    check(newest == 2000, "an activity file counts toward when something last happened")
+    check(path == str(log), "but the lines shown come from the log, never the activity file's JSON")
+    for f in (log,):
+        f.unlink()
+    newest, path = fp.latest_file([d])
+    check(newest == 2000 and path is None, "only an activity file: its time, and no lines to show")
+
+
+def busy_beside_test():
+    print("== a test run started beside a read that came back: never stalled while the test run goes")
+    fp.TICK_S = fp.ACTIVITY_S = 3600
+    history()
+    d = card("busy-beside")
+    clock, procs = Clock(), []
+    t0 = clock.t
+    t = fp.Ticker("run", d, d / "logs", d / "pending", lambda: {}, lambda: procs, emit=None, clock=clock)
+    builder = agent(d, "implement", t0)
+    procs.append(builder)
+    act(builder, {"t": t0 + 1, "text": "Running the tests", "kind": "run", "open": "tu1"})
+    act(builder, {"t": t0 + 2, "text": "Reading orders.ts", "kind": "read", "open": "tu2"})
+    act(builder, {"t": t0 + 3, "close": "tu2"})
+    clock.t = t0 + 3
+    t.look()
+    w = json.loads((d / fp.FILE).read_text())
+    alive = lambda pid: True  # noqa: E731
+    check(w.get("busy") is True, "a tool call still going counts as busy, whichever action is shown")
+    j = fp.judge(w, now=t0 + 3 + fp.STALL_S * 3, is_alive=alive)
+    check(j["state"] == "running", "busy past STALL_S is running, never stalled (%s)" % j["state"])
+    act(builder, {"t": t0 + 900, "close": "tu1"})
+    clock.t = t0 + 900
+    t.look()
+    w = json.loads((d / fp.FILE).read_text())
+    check(w.get("busy") is False and fp.judge(w, now=t0 + 900 + fp.STALL_S, is_alive=alive)["state"] == "stalled",
+          "every call back and silence past STALL_S: stalled")
+
+
 try:
-    for suite in (estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test, round_test):
+    for suite in (estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test, round_test,
+                  activity_test, stall_test, detail_activity_test, newest_action_test, lanes_detail_test,
+                  resumed_run_test, command_steps_test, light_read_test, latest_shown_test, busy_beside_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

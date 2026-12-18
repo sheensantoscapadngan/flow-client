@@ -2,7 +2,7 @@
 // (PR, repo, author), the labelled stepper and the Next panel, then the tabs that have something in them.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { codeNotRun, runs, summarize, untestedNoStack } from '../../../shared/logic'
-import { commentsFree, defaultReviewTab, draftsDueKey, prRef, reviewSecondary, reviewTabNow, reviewView, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
+import { commentsFree, defaultReviewTab, drafting, draftsDueKey, prRef, reviewSecondary, reviewTabNow, reviewView, togetherReady, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
 import { REVIEW_STAGES, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
 import { endOffer } from '../../../shared/done'
 import type { ActionName, ActionOptions } from '../../../shared/types'
@@ -13,7 +13,7 @@ import { PrChip } from '../components/PrChip'
 import { PrComments, PrHeaderLine } from '../components/PrDetails'
 import { Avatar } from '../components/TicketCard'
 import { toPrDetails } from '../../../shared/github'
-import { CommentsPanel, OverviewPanel } from '../components/review'
+import { CommentsPanel, OverviewPanel, usePosting, useTogether } from '../components/review'
 import { Findings, firstOpen, useFindings } from '../components/record/Findings'
 import { Button } from '../ui/button'
 import { Confirm } from '../ui/confirm'
@@ -22,9 +22,11 @@ import { CardSkeleton, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
 import { CardEnd, cardEnded, cardEndLine, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
 import { useDeleteCard } from '../components/DeleteCard'
-import { actKey, NextPanel, Stepper } from '../components/Next'
+import { NextPanel, Stepper } from '../components/Next'
 import { FixHost, FixWithFlowButton } from '../components/Repair'
 import { useAction, type Toast } from '../starting'
+import { useLiveProgress } from '../live'
+import { besideWork } from '../../../shared/review'
 import { BrowserPane, BrowserSplit, ScreenNote, useAppState, usePaneLayout } from '../components/BrowserPane'
 import { TryItButton } from '../components/TryIt'
 import { RepoChips } from '../components/RepoChips'
@@ -119,17 +121,13 @@ function visibleTabs(v: ReviewView, record: { decisions: number; built: boolean;
 export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; onBack: () => void; onDeleted?: () => void; toast: Toast }) {
   const [live, refresh, error] = usePoll(() => flow().task(name), 1500, [name])
   // Flow unreachable: the card as it last was, its actions waiting.
-  const s = useLastKnown(`task:${name}`, live)
+  // While a run goes, its progress every second over the status (live.ts).
+  const s = useLiveProgress(name, useLastKnown(`task:${name}`, live), refresh)
   const stale = Boolean(error) && Boolean(s)
   const [tab, pickTab] = useState<ReviewTab | undefined>(() => storedTab(name) ?? undefined)
   const setTab = (t: ReviewTab) => (pickTab(tabOf(t)), storeTab(name, tabOf(t)))
-  // Holding a draft back needs flow to post only some drafts; the service cannot yet (fixtures can).
-  const [canHold, setCanHold] = useState(false)
-  const [postAsked, setPostAsked] = useState(0)
   // Show details on a review that did not finish: each failed review's log, under the panel.
   const [failLog, setFailLog] = useState(false)
-  // Drafts held back from posting: kept here so the top bar's count leaves them out.
-  const [held, setHeld] = useState<number[]>([])
   const [confirmStop, setConfirmStop] = useState(false)
   // View changes; `since`: opened on what changed since your last review.
   const [changes, setChanges] = useState<false | 'all' | 'since'>(false)
@@ -145,11 +143,20 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const summary = useMemo(() => (s ? summarize(s) : null), [s])
   const offer = summary ? endOffer(summary) : ({ kind: 'none' } as const)
   const readiness = useReadiness(name, offer.kind === 'open')
-  const { act: run, busy: acting, starting } = useAction(name, s, v ? [v.stage, v.drafts.length, v.drafts.filter((d) => d.posted).length, v.posted.length].join('|') : '', refresh, toast)
+  const { act: run, busy: acting, starting, start, retry: retryStart, dismiss: dismissStart } = useAction(name, s, v ? [v.stage, v.drafts.length, v.drafts.filter((d) => d.posted).length, v.posted.length].join('|') : '', refresh, toast)
 
+  // Each comment's and reply's own Post (design.md section 31), and Comment on all clear defects, which posts them
+  // together once Flow has drafted them all.
+  const posting = usePosting(name, refresh)
+  const [together, setTogether] = useTogether(name)
   useEffect(() => {
-    flow().machine().then((m) => setCanHold(m.source === 'fixtures'), () => {})
-  }, [name])
+    if (!together || !s || !v || drafting(s, v) || posting.busy) return
+    const ready = togetherReady(v, together)
+    if (!ready) return
+    setTogether(null)
+    if (ready.length) void posting.postDrafts(ready, 'together').then((why) => why && toast(why))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [together, s, v, posting.busy])
   usePrRefresh(name, true, v?.stage)
   // A later round: a read row that changed, changed in the author's new commits (design.md section 31).
   useReadRounds(name, Boolean(v?.followup.rounds.length))
@@ -223,12 +230,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
 
   const go = (p: ReviewPrimary) => {
     if (p.kind === 'tab') setTab(p.tab)
-    else if (p.kind === 'action' && (p.action === 'post' || p.action === 'replies')) {
-      // Post review and Post your replies ask first, listing what goes up: the Comments tab holds that one question.
-      setTab('comments')
-      setPostAsked((n) => n + 1)
-    } else if (p.kind === 'action') {
-      const action = p.action as Exclude<typeof p.action, 'replies'>
+    else if (p.kind === 'action') {
+      const action = p.action
       void act(action).then(() => action === 'draft' && v.stage === 'comments' && setTab('comments'))
     } else if (p.kind === 'link') void flow().openGithub(p.url)
   }
@@ -265,12 +268,10 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
 
   // Where the review is (the same steps as its board column), and the one thing to do next (design.md section 24).
   const next = reviewNextView(s, v, {
-    held,
     canStop: Boolean(secondary),
     plainError: displayText,
     merge: offer.kind === 'open' && readiness.ready ? { ready: readiness.ready.ready, canMerge: readiness.ready.canMerge } : null,
     closed: offer.kind === 'closed' ? offer.state : null,
-    unread: reading?.unread,
     read: reading ? { read: reading.behaviours.read + reading.decisions.read, total: reading.behaviours.total + reading.decisions.total } : null,
     findings: findings?.tally ?? null
   }, cardEndLine(s))
@@ -278,7 +279,9 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const viewed = next.working?.command === 'draft-comments' && current === 'comments' ? { ...next, working: null } : next
   const failedStop = (s.needs_you ?? []).find((n) => n.code === 'review_failed')
   const failed = failedStop && viewed.secondary?.kind === 'details' ? failedReviews(failedStop) : null
-  const shown = failed && failLog ? { ...viewed, secondary: { kind: 'details' as const, label: 'Hide details' } } : viewed
+  const shown0 = failed && failLog ? { ...viewed, secondary: { kind: 'details' as const, label: 'Hide details' } } : viewed
+  // Work reported beside a test pass (posting the comments or replies) shows as its own progress when the panel has none.
+  const shown = shown0.working ? shown0 : { ...shown0, working: besideWork(s) }
   const needsYou = next.state === 'needs_you' || next.state === 'stopped'
   // Go through findings: the Findings tab, at the first one not decided, opened.
   const goFindings = () => (focusEntity(name, firstOpen(findings)), setTab('decisions'))
@@ -388,7 +391,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
         // Fix it with Flow beside a stop of Flow's own running (design.md section 13), as on a change.
         <FixHost kind="review">
         <NextPanel view={shown} onAct={onAct} onNote={onNote} disabled={stale || acting} compact={chat}
-          busy={starting === 'stop' ? 'stop' : starting && next.primary && actKey(next.primary) === starting ? starting : null}
+          busy={starting} start={start} onRetryStart={retryStart} onDismissStart={dismissStart}
           fix={next.fix ? <FixWithFlowButton task={name} fix={next.fix} says={next.says} onTryAgain={onAct} disabled={stale || acting} /> : null}
           onRetry={shown.working?.command === 'review' ? () => void act('review') : undefined}
           extra={failed && failLog ? <FailedReviews task={name} reviews={failed} /> : noStack ? (
@@ -487,7 +490,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
         {/* One row per problem (design.md section 32): the findings' own decisions, and the walkthrough's risks and
             points they restate, show there and nowhere else: decided items show once. */}
         <Decisions task={name} record={record} threads={s.threads} onChoose={choose} hideOpen={onFindings} hideCurrent={onFindings} change={{ s, kind: 'review' }}
-          deciding={findings ? <Findings s={s} v={v} model={findings} record={record} toast={toast} onChanged={refresh} onComments={inTab('comments', '')?.open} /> : undefined}
+          deciding={findings ? <Findings s={s} v={v} model={findings} record={record} toast={toast} onChanged={refresh} onComments={inTab('comments', '')?.open}
+            together={together} onTogether={setTogether} /> : undefined}
           onBehaviour={(id) => openView('behaviour', id)}
           footer={<RecordDecision task={name} session="discuss" onRecorded={refresh} />}
           session="discuss" onRecorded={refresh} />
@@ -495,8 +499,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       )}
       {current === 'built' && <RunGate s={s} kind="review" tab="built"><HowBuilt task={name} kind="review" s={s} session="discuss" record={record} /></RunGate>}
       {current === 'comments' && (
-        <CommentsPanel s={s} v={v} toast={toast} onChanged={refresh} acting={acting} canHold={canHold} postAsked={postAsked} unread={reading?.unread ?? 0} held={held} onHeld={setHeld}
-          onPost={(hold) => act('post', { hold }).then(() => {})} onDraft={() => void act('draft')}
+        <CommentsPanel s={s} v={v} toast={toast} onChanged={refresh} acting={acting} posting={posting} onDraft={() => void act('draft')}
           onViewChanges={() => setChanges('since')} newFindings={findings?.tally.left ?? 0} onFindings={goFindings} />
       )}
       {/* What others said on the PR's conversation, under your threads with the author. */}
@@ -506,6 +509,14 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     </Page>
     {readPr && <PrSheet d={details} repos={repos} multi={multi} sub={title} onClose={() => setReadPr(false)} />}
     {ending && summary && <FinishDialog t={summary} mode={ending} onClose={() => setEnding(null)} onFinished={refresh} toast={toast} />}
+    {/* A Flow too old to post one comment by itself (on another machine) posts every draft together, as before. */}
+    {posting.all && (
+      <Confirm title={`Post all ${v.drafts.filter((d) => !d.posted).length} drafted comments?`} action="Post them all" testid="post-all-confirm"
+        onCancel={() => posting.setAll(null)}
+        onConfirm={() => (posting.setAll(null), void act('post'))}>
+        The Flow this review runs on posts every drafted comment together, as one review. Update Flow there to post them one at a time.
+      </Confirm>
+    )}
     {confirmStop && secondary && (
       <Confirm title="Stop the review?" action="Stop" testid="confirm-stop" onCancel={() => setConfirmStop(false)}
         onConfirm={() => (setConfirmStop(false), void act('stop'))}>

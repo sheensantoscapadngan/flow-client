@@ -7,6 +7,8 @@ description: Say in two to four plain sentences what a pull request changes in b
 
 **Writing:** write everything a person reads by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). It covers short sentences with one fact each, the active voice, one word for one thing, and no code or ids in plain text.
 
+**No ids.** In text a person reads, never name a finding, test scenario, behaviour or decision by its id (`T2`, `BUG-1`, `A3`, `plan:Q2`, `rec:1`) or by any other internal name (a stage, `plan.md`, a `flow` command): name it by its plain title (the writing rules' "Ids stay in Flow's files"). Ids go only in the fields that ask for one.
+
 Someone has been asked to review a pull request. Before they start the review (before anything is
 checked out), they want to know what it changes, so they can decide whether to start now and what to
 look at first. You give them that glance. It is not the review and not the walkthrough: you do not

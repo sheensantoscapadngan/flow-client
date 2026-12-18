@@ -221,7 +221,7 @@ for (const theme of ['light', 'dark'] as const) {
     const view = page.getByTestId('behaviours')
     // The rows that need the person lead (the gaps); the proven ones follow, folded.
     await expect(view.getByTestId('behaviour-item').first().getByTestId('evidence-chip')).not.toHaveText('Proven')
-    await expect(view.getByTestId('proven-fold')).toHaveText('6 more, proven')
+    await expect(view.getByTestId('proven-fold')).toHaveText('6 more, proven · 6 unread')
     await openAllRows()
     // No count line and no headings by question (QA 2026-12-13): each behaviour says where it stands.
     await expect(page.getByTestId('evidence-summary')).toHaveCount(0)
@@ -250,7 +250,8 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(stale.first()).toBeVisible()
     for (const t of await stale.allTextContents()) expect(t).not.toMatch(/holds/i)
     // A video shows its first frame.
-    await expect(view.getByTestId('evidence-video').first()).toHaveAttribute('data-frame', 'true')
+    // Decoding the first frame is the browser's own media work: under a full suite's load it takes longer than a click.
+    await expect(view.getByTestId('evidence-video').first()).toHaveAttribute('data-frame', 'true', { timeout: 15_000 })
     // A screenshot of one colour shows nothing and is left out; "Also shown by" names only what you can watch, a test
     // or what you saw.
     await expect(view.getByTestId('shot').first()).toBeVisible()
@@ -419,7 +420,7 @@ for (const theme of ['light', 'dark'] as const) {
     const sheet = page.getByTestId('history-sheet')
     // The video's first frame, with its length, beside the screenshots.
     const video = sheet.getByTestId('history-media').getByTestId('evidence-video').first()
-    await expect(video).toHaveAttribute('data-frame', 'true')
+    await expect(video).toHaveAttribute('data-frame', 'true', { timeout: 15_000 })
     await expect(sheet.getByTestId('history-shot').first()).toBeVisible()
     await video.scrollIntoViewIfNeeded()
     await page.waitForTimeout(250)
@@ -528,9 +529,10 @@ test('a finding’s thread opens from Ask; Comment on it records its one decisio
   const thread = row.getByTestId('thread')
   await thread.getByRole('button', { name: 'Is this real?' }).click()
   await expect(thread.getByTestId('answer').last()).not.toBeEmpty({ timeout: 10_000 })
-  // Its one decision is the row's: Comment on it, at once; the row moves to Your comments, where it opens with Flow's
-  // suggested words to edit.
+  // Its one decision is the row's: Comment on it, then Comment in the short field it opens (nothing more to say); the
+  // row moves to Your comments, where it opens with Flow's suggested words to edit.
   await row.getByTestId('finding-comment').click()
+  await row.getByTestId('finding-choose-go').click()
   await expect(page.getByTestId('findings-comments-toggle')).toHaveText(/^Your comments · \d+$/)
   await page.getByTestId('findings-comments-toggle').click()
   await expect(row).toHaveAttribute('data-state', 'comment')
@@ -546,6 +548,7 @@ test('a finding’s thread opens from Ask; Comment on it records its one decisio
   await expect(row).toHaveAttribute('data-state', 'open')
   await expect(page.getByTestId('findings-needs').locator(`[data-entity="${key}"]`)).toHaveCount(1)
   await row.getByTestId('finding-drop').click()
+  await row.getByTestId('finding-choose-go').click()
   await expect(page.getByTestId('findings-dropped-toggle')).toHaveText('Dropped · 1')
   await page.getByTestId('findings-dropped-toggle').click()
   await expect(row).toHaveAttribute('data-state', 'drop')

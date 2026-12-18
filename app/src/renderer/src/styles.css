@@ -161,6 +161,13 @@
 .dot.live { animation: pulse 2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.3; } }
 .animate-pulse { animation: pulse 2s ease-in-out infinite; }
+/* The live line's dot (components/Progress.tsx LiveDot): a ring that goes out once on each new action (the ring is
+   remounted per action), never a loop; still under reduced motion. */
+.live-ring { animation: live-ring 900ms ease-out 1 forwards; }
+@keyframes live-ring { from { transform: scale(1); opacity: 0.7; } to { transform: scale(2.8); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .live-ring { animation: none; opacity: 0; }
+}
 
 /* ---------------------------------------------------------------- card (head, strip and tabs are in ui/card-parts) */
 .needs { margin-bottom: 16px; display: grid; gap: 8px; }

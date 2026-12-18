@@ -94,7 +94,8 @@ export class DemoRounds {
     const kept = after && this.state.decision === 'comment'
     if (kept && out.comments) {
       const draft: Draft = { n: out.comments.drafts.length + 1, ids: ['D1'], file: 'src/charts/legend.css', line: 14, posted: this.state.posted,
-        body: 'In dark mode the hovered legend item turns dark grey on the dark background, so it can’t be read. Could it use the theme’s text colour, as the axis labels do?', url: null }
+        body: 'In dark mode the hovered legend item turns dark grey on the dark background, so it can’t be read. Could it use the theme’s text colour, as the axis labels do?',
+        url: this.state.posted ? `https://github.com/acme/app/pull/${number}#pullrequestreview-2` : null }
       out.comments = { ...out.comments, drafts: [...out.comments.drafts, draft],
         posted: [...out.comments.posted, ...(this.state.posted ? [{ ids: ['D1'], file: draft.file, line: draft.line, body: draft.body, url: null, at: '2026-12-13T11:00:00', round: 2 }] : [])] }
     }

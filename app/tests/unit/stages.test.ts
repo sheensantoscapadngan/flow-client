@@ -172,6 +172,11 @@ describe('the Next panel', () => {
     // An error with a traceback, as plainError hands it back: its first line, inside the sentence.
     const traced = { ...base, next: { ...failed.next, stopped: { ...failed.next.stopped, error: 'The finish agent did not write pr.md\nTraceback (most recent call last): …' } } }
     expect(nextView(traced).says).toBe('Final checks stopped: the finish agent did not write pr.md.')
+    // Ask Flow puts the stop in the person's own message: in plain words, never the raw error or its traceback.
+    const asked = (nextView(traced).secondary as { message: string }).message
+    expect(asked).toMatch(/^Final checks stopped: .+\. What went wrong, and what should we do\?$/)
+    expect(asked).not.toContain('Traceback')
+    expect(asked).not.toContain('\n')
     // Only one way on: no Finish beside Try again (QA L8).
     expect([f.primary?.label, f.secondary?.label]).not.toContain('Open the pull request')
   })
@@ -313,7 +318,7 @@ describe('the Next panel on a review', () => {
       ['1-reviewing', 'running', null],
       ['2-ready-to-read', 'needs_you', 'Go through findings'],
       ['3-triage', 'needs_you', 'Go through findings'],
-      ['5-comments', 'needs_you', 'Post review (3)'],
+      ['5-comments', 'needs_you', 'Read them'],
       ['6-waiting', 'ready', 'Open the pull request'],
       ['7-author-pushed', 'needs_you', 'Review what changed']
     ])
@@ -322,7 +327,7 @@ describe('the Next panel on a review', () => {
     expect(next('6-waiting').says).toMatch(/^Waiting on \w+\. Flow says when they push or reply\.$/)
   })
 
-  it('never waits on the author over something new to decide since you posted, then posts it as more comments', () => {
+  it('never waits on the author over something new to decide since you posted, then leads to it as one more comment', () => {
     const d = new DemoLater()
     const at = () => d.over('review-csv-import', review('6-waiting'))
     const now = () => {
@@ -335,7 +340,7 @@ describe('the Next panel on a review', () => {
     expect(columnOf({ kind: 'review', phase: at().phase!, next: null, running: [] } as never)).toBe('your_turn')
     d.decide('review-csv-import', LATER_KEY, 'comment')
     d.draft('review-csv-import')
-    expect(now().next).toMatchObject({ state: 'needs_you', says: '1 more comment drafted. Read it, then post.', primary: { label: 'Post 1 more comment', action: 'post' } })
+    expect(now().next).toMatchObject({ state: 'needs_you', says: '1 more drafted comment to look at.', primary: { kind: 'tab', label: 'Read it', tab: 'comments' } })
     d.post('review-csv-import')
     expect(now().next).toMatchObject({ state: 'ready', primary: { label: 'Open the pull request' } })
     // An older engine says it waits on the author with a finding no one decided: the app does not.
@@ -356,7 +361,7 @@ describe('the Next panel on a review', () => {
       primary: { kind: 'action', label: 'Review them', action: 'review' } })
     const quiet = at([{ code: 'app_not_started', title: "It didn't start", action: 'test', blocks: false },
       { code: 'no_stack', title: "Flow can't run this yet", action: 'stack_init', blocks: false }])
-    expect(quiet.primary?.label).toBe('Post review (3)')
+    expect(quiet.primary?.label).toBe('Read them')
     expect(quiet.notes).toEqual([{ text: "It didn't start for the tests, so only the code was reviewed", tab: 'behaviour', needs: true }])
   })
 
@@ -365,7 +370,7 @@ describe('the Next panel on a review', () => {
     const why = "devon isn't a member of this repository, so Flow hasn't run their code."
     const needs_you = [{ code: 'untrusted_author', title: why, action: 'run-code', action_label: 'Run their code', blocks: false }]
     const v = nextReview({ ...s, needs_you }, reviewView({ ...s, needs_you }))
-    expect(v.primary?.label).toBe('Post review (3)')
+    expect(v.primary?.label).toBe('Read them')
     expect(v.notes).toEqual([{ text: "devon isn't a member of this repository, so Flow hasn't run their code", tab: 'read', needs: true }])
   })
 

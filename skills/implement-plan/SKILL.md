@@ -338,15 +338,24 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   of starting over. After setup, record what you created (names and IDs, each account with its
   password, fakes and their ports, `flow stack env` changes, any other slot setting you changed). After each scenario,
   before you start the next, append one line that starts with its id and result (`- T3: pass, the invite was saved`),
-  and its screenshots. Do this on every pass, a rerun of a few scenarios too. Flow shows the card's list of scenarios
-  and its count from this file alone. A result you give only in your messages leaves the card on "Setting up" for
-  the whole pass. When the file is an earlier pass's, append one line `- Rerunning: T3, T7` (the scenarios this
+  and its screenshots. Do this on every pass, a rerun of a few scenarios too. When the file is an earlier pass's, append one line `- Rerunning: T3, T7` (the scenarios this
   pass runs, or `- Rerunning: every scenario`) before your first scenario, unless your prompt says to write your
   choice there ("Retest after a change"). Only the lines below it count for this pass. When it already exists, read it before anything else: on the same code, reuse its
   setup, keep its finished scenarios and screenshots, and do only what is left; from an earlier
   finished pass or older code (your prompt says which), reuse the setup when it still works. Then run every
   scenario again, unless your prompt says to rerun only what the changes could affect ("Retest after a change"
   under Mode: test). Check that a resource it lists still exists before relying on it.
+- **Tell Flow where you are** (test mode, when your prompt names Flow's tools, `mcp__flow__*`; load them with
+  ToolSearch if they are deferred). The person watches the card, and it follows these calls: call
+  `scenario_started` with the scenario's id and plain name right before you start it, once the app is set up, and
+  `scenario_result` with its id, its result (`pass`, `fail`, `needs-you` or `untestable`) and one line of what you
+  saw as soon as you know it, before the next scenario. A result you give only in your messages or files leaves the
+  card on "Setting up". Call them as well as keeping the progress file, never instead of it. If a call fails, carry
+  on with the scenario.
+- **A browser call that hangs.** Flow ends a browser call that does not answer in time with an error that says the
+  browser was restarted. Then the new browser is signed out, has no page open and is not recording: open the page
+  again, sign in again if the scenario needs it, start its video again, and carry on from the step that hung. If
+  the same step hangs again, mark the scenario `untestable` and say the browser stopped answering.
 - **When the user is in the terminal** (your prompt says so), ask them the moment you are blocked on
   something they can fix quickly, instead of working around it, marking the scenario, and moving on:
   the browser tools not connected, a sign-in that fails, the slot not answering, a step on a real
@@ -643,7 +652,8 @@ prompt says what to do. It gives the commit the last pass ran on and the files c
   2. Write your choice in the progress file before the first scenario. Write one line `- Rerunning: T3, T7, X2`.
      Then write one line `- Keeping T1: <why>` for each scenario you keep. The why says what the changes touch and
      why the path of that scenario does not reach it ("the change is in the refund screen; sign-in does not use
-     it"). Write the results of this pass below these lines. Flow shows the count on the card from them.
+     it"). Write the results of this pass below these lines. Then call Flow's `scenarios_chosen` tool with the
+     same choice: the card shows the count from it.
   3. Set up as the progress file records, and run the scenarios you chose. Take their screenshots and videos
      again.
   4. When the changes bring something that no scenario covers, add a scenario for it with the next X id.

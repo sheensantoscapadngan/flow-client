@@ -192,8 +192,25 @@ def adapters_test():
     cmd = claude.command(fr.Run("p", TMP, model="opus", effort="high", mode="result", session="s", guard="/g.json",
                                 extra=["--disallowedTools", "Edit"]))
     check(cmd.argv[1:] == ["-p", "--model", "opus", "--effort", "high", "--session-id", "s", "--disallowedTools", "Edit",
-                           "--dangerously-skip-permissions", "--settings", "/g.json", "--output-format", "text", "p"]
-          and cmd.stdout_result, "Claude's command is the one Flow always ran, its final message on stdout")
+                           "--dangerously-skip-permissions", "--settings", "/g.json", "--output-format", "stream-json",
+                           "--verbose", "p"]
+          and cmd.stdout_result and cmd.watch == "text",
+          "Claude's command is the one Flow always ran, streaming: Flow saves its final message from the stream")
+    for mode in ("log", "result"):
+        cmd = claude.command(fr.Run("p", TMP, mode=mode, session="s"))
+        check(cmd.argv[-4:] == ["--output-format", "stream-json", "--verbose", "p"] and cmd.watch == "text"
+              and not cmd.events, "Claude in %s mode streams, and Flow writes what text mode printed" % mode)
+    check(claude.command(fr.Run("p", TMP, mode="live", session="s")).watch is None
+          and claude.command(fr.Run("p", TMP, mode="turn", session="s")).watch is None,
+          "a live run and a chat turn are followed as they always were")
+    codex_cmds = {m: fr.runner("codex").command(fr.Run("p", TMP, mode=m, out_file="/o.md", session=None if m == "result" else "x"))
+                  for m in ("log", "result", "live")}
+    check(codex_cmds["log"].watch == "events" and codex_cmds["result"].watch == "stderr"
+          and codex_cmds["live"].watch is None and "--json" not in codex_cmds["result"].argv,
+          "Codex: a --json run is followed through its events, a review (no --json) through what it says on stderr")
+    check([fr.runner("gemini").command(fr.Run("p", TMP, mode=m, out_file="/o.md", scratch=TMP)).watch
+           for m in ("log", "result", "live", "turn")] == ["events", "events", None, None],
+          "Gemini's stream is followed in log and result modes")
     codex = fr.runner("codex")
     cmd = codex.command(fr.Run("p", TMP, mode="result", out_file="/o.md", web=True, effort="high"))
     check(cmd.argv[1:] == ["--search", "exec", "-c", 'model_reasoning_effort="high"', "-C", TMP, "-s", "workspace-write",
@@ -206,7 +223,7 @@ def adapters_test():
                                 add_dirs=["/w", "/t"]))
     check(cmd.argv[1:] == ["-p", "--session-id", "s", "--permission-mode", "dontAsk", "--allowedTools",
                            "Read,Edit(//t/o.md)", "--add-dir", "/w", "--add-dir", "/t", "--settings", "/g.json",
-                           "--output-format", "text", "p"],
+                           "--output-format", "stream-json", "--verbose", "p"],
           "a step given its tools runs under Claude's permission rules (dontAsk), never skipping them (%r)" % cmd.argv)
     home = os.path.join(TMP, "codex-home")
     os.makedirs(home, exist_ok=True)

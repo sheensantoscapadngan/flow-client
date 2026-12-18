@@ -56,6 +56,9 @@ type Nav =
 
 export function App() {
   const [nav, setNav] = useState<Nav>({ view: 'board', kind: 'build' })
+  // Catching up after the Mac woke (main/catchup.ts): a quiet line in the sidebar while it does.
+  const [catchingUp, setCatchingUp] = useState(false)
+  useEffect(() => flow().onCatchingUp(setCatchingUp), [])
   const [creating, setCreating] = useState<BoardKind | 'chat' | null>(null)
   // What Start a new card does once the card New change starts exists (newcard-open.ts).
   const pendingMade = useMemo(() => new PendingMade(), [])
@@ -290,6 +293,12 @@ export function App() {
           )}
         </nav>
         <div className="flex-1" />
+        {/* After the Mac wakes, the cards sit as they were until every machine has been asked: said, quietly. */}
+        {catchingUp && (
+          <div className="flex items-center gap-1.5 px-2 pb-2 text-[11px] text-muted [-webkit-app-region:no-drag]" role="status" data-testid="catching-up">
+            <span aria-hidden className="size-1.5 flex-none animate-pulse rounded-full bg-running" />Catching up after sleep…
+          </div>
+        )}
         {machine?.source === 'fixtures' && (
           <div className="px-2 pb-2 text-[11px] text-muted [-webkit-app-region:no-drag]" data-testid="source-note">Demo data. Nothing here runs.</div>
         )}

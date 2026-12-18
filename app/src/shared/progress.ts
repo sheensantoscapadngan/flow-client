@@ -34,6 +34,25 @@ export interface Working {
   /** Why the whole command redoes work on a change that already reached Discussion: "edits" (the code changed after it
    * was tested), "plan" (an approved change to the plan). */
   rework?: string | null
+  /** What the step's agents are doing, in plain words (lib/flowactivity.py, since 0.4.1): the latest action, the last
+   * several (newest last), and when any of them last did anything. Absent from an older engine: the card then shows
+   * what it showed before. */
+  activity?: Activity | null
+  actions?: Action[]
+  lastActivity?: string | null
+}
+
+/** One thing an agent did, in plain words: "Editing orders.ts", "Running the tests". */
+export interface Action {
+  text: string
+  at: string
+  kind: string
+}
+
+/** The latest action; `open` while it is still going (a tool call whose result has not come), since `since`. */
+export interface Activity extends Action {
+  open: boolean
+  since: string | null
 }
 
 /** Another build attempt after the simplicity check sent it back (`build`), or a round of the review-fix loop
@@ -58,6 +77,8 @@ export interface DetailItem {
   /** A running review's start, and a finished one's length in seconds. */
   started: string | null
   took: number | null
+  /** This review's or scenario's own latest action (since 0.4.1). */
+  activity?: Activity | null
 }
 
 export interface Detail {
@@ -104,8 +125,45 @@ export function toWorking(v: unknown): Working | null {
     at: str(x.at),
     took: Array.isArray(x.took) ? x.took.map((t) => Number(t) || 0) : [],
     round: toRound(x.round),
-    rework: str(x.rework)
+    rework: str(x.rework),
+    activity: toActivity(x.activity),
+    actions: toActions(x.actions),
+    lastActivity: str(x.last_activity)
   }
+}
+
+/** An action's words as the person may see them: one line, no path on this machine, nothing that reads as machinery
+ * (a JSON object, a command line); the engine writes plain words, this only makes sure. */
+function plain(v: unknown): string | null {
+  const t = str(v)
+  if (!t) return null
+  const one = noPaths(t.replace(/\s+/g, ' ')).trim()
+  if (!one || /^[[{<$#>]/.test(one)) return null
+  return one.length > 120 ? `${one.slice(0, 119).trimEnd()}…` : one
+}
+
+function toAction(v: unknown): Action | null {
+  if (!v || typeof v !== 'object') return null
+  const x = v as Raw
+  const text = plain(x.text)
+  const when = str(x.at)
+  if (!text || !when || !Number.isFinite(at(when))) return null
+  return { text, at: when, kind: str(x.kind) ?? 'say' }
+}
+
+/** The engine's `activity` (the latest action), or null for anything else. */
+export function toActivity(v: unknown): Activity | null {
+  const a = toAction(v)
+  if (!a) return null
+  const x = v as Raw
+  const since = str(x.since)
+  return { ...a, open: x.open === true, since: since && Number.isFinite(at(since)) ? since : null }
+}
+
+/** The engine's `actions`, newest last, with a repeat of the one before it folded into it (the later one kept). */
+function toActions(v: unknown): Action[] {
+  const list = (Array.isArray(v) ? v : []).map(toAction).filter((a): a is Action => Boolean(a))
+  return list.filter((a, i) => list[i + 1]?.text !== a.text).slice(-12)
 }
 
 function toRound(v: unknown): Round | null {
@@ -123,7 +181,8 @@ function toDetail(v: unknown): Detail | null {
   const x = v as Raw
   if (x.unit !== 'reviews' && x.unit !== 'scenarios') return null
   const items = (Array.isArray(x.items) ? x.items : []).filter((i): i is Raw => Boolean(i && typeof i === 'object') && Boolean(str((i as Raw).id)))
-    .slice(0, 60).map((i) => ({ id: String(i.id), name: str(i.name) ? noPaths(String(i.name)) || null : null, state: String(i.state ?? 'waiting'), started: str(i.started), took: num(i.took) }))
+    .slice(0, 60).map((i) => ({ id: String(i.id), name: str(i.name) ? noPaths(String(i.name)) || null : null, state: String(i.state ?? 'waiting'), started: str(i.started), took: num(i.took),
+      ...(toActivity(i.activity) ? { activity: toActivity(i.activity) } : {}) }))
   const r = x.retest && typeof x.retest === 'object' ? (x.retest as Raw) : null
   const retest = r && num(r.of) ? { of: num(r.of)!, rerun: num(r.rerun), because: str(r.because) } : null
   return { unit: x.unit, now: (NOW as readonly string[]).includes(String(x.now)) ? (x.now as Detail['now']) : null, listed: x.listed === true, items, ...(retest ? { retest } : {}) }
@@ -150,10 +209,16 @@ export function timing(w: Working, now = Date.now()): { took: number; left: numb
   const began = inRound ? at(r!.started) : at(w.started)
   const estimate = inRound ? r!.estimate : w.estimate
   const took = Number.isFinite(began) ? Math.max(0, (now - began) / 1000) : 0
-  const last = at(w.lastOutput)
+  const last = lastMoved(w)
   const idle = Number.isFinite(last) ? Math.max(0, (now - last) / 1000) : 0
   if (estimate == null) return { took, left: null, over: false, idle }
   return { took, left: Math.max(estimate - took, 0) + w.later, over: took > estimate, idle }
+}
+
+/** When the step last did anything: its agents' last action (since 0.4.1), else the last time it wrote output. */
+function lastMoved(w: Working): number {
+  const acted = Math.max(at(w.lastActivity ?? null), at(w.activity?.at ?? null))
+  return Number.isFinite(acted) ? acted : at(w.lastOutput)
 }
 
 /** How far along the whole command is, 0..1: the steps done, and this one's count or its time against its estimate.
@@ -187,15 +252,86 @@ export function duration(seconds: number): string {
   return `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`
 }
 
-// What each command is, in the card's words.
+/** A running clock: "0:07", "4:12", "1:04:12". */
+export function clock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  const p = (n: number) => String(n).padStart(2, '0')
+  const h = Math.floor(s / 3600)
+  return h ? `${h}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}` : `${Math.floor(s / 60)}:${p(s % 60)}`
+}
+
+/** How long ago, counting up every second while it is short: "just now" (under 5 s), "12 s ago", "3 min ago",
+ * "1 h 5 min ago". Floored, so it never jumps back between polls. */
+export function ago(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  if (s < 5) return 'just now'
+  if (s < 60) return `${s} s ago`
+  return `${span(s)} ago`
+}
+
+/** "12 s", "3 min", "1 h 5 min": floored, for what is still counting. */
+function span(s: number): string {
+  if (s < 60) return `${s} s`
+  const min = Math.floor(s / 60)
+  if (min < 60) return `${min} min`
+  return `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`
+}
+
+/** Whether the engine says what its agents are doing (0.4.1 on): an older one's card shows what it showed before. */
+export const tellsActivity = (w: Working | null | undefined): boolean => Boolean(w && (w.activity || w.actions?.length || w.lastActivity))
+
+/** The latest action to show: the engine's `activity`, else the newest of its `actions`. */
+export function latestAction(w: Working): Activity | null {
+  if (w.activity) return w.activity
+  const last = w.actions?.[w.actions.length - 1]
+  return last ? { ...last, open: false, since: null } : null
+}
+
+/** An action's age: "just now", "12 s ago"; one still going says how long it has been going: "for 2 min". */
+export function actionAge(a: Activity, now = Date.now()): string {
+  if (a.open) {
+    const began = at(a.since ?? a.at)
+    const s = Number.isFinite(began) ? Math.max(0, Math.floor((now - began) / 1000)) : 0
+    return s < 5 ? 'just now' : `for ${span(s)}`
+  }
+  const t = at(a.at)
+  return ago(Number.isFinite(t) ? (now - t) / 1000 : 0)
+}
+
+/** The live line under a running step: "Editing orders.ts · just now", "Running the tests · for 2 min". */
+export const activityLine = (a: Activity, now = Date.now()) => `${a.text} · ${actionAge(a, now)}`
+
+/** A stalled step's line, naming the last thing it did and how long it has been quiet: "Nothing new for 6 min · last:
+ * Running the tests". (The action's own words stay as the engine wrote them, so no past tense is made up.) */
+export function stallLine(w: Working, now = Date.now()): string {
+  const quiet = `Nothing new for ${duration(timing(w, now).idle)}`
+  const last = latestAction(w)
+  return last ? `${quiet} · last: ${last.text}` : quiet
+}
+
+/** The last actions, newest first, each with its age, at most `most`; the latest one says so while it is going. */
+export function recentActions(w: Working, now = Date.now(), most = 8): { text: string; age: string; at: string; open: boolean }[] {
+  const latest = w.activity
+  const list: Activity[] = (w.actions ?? []).map((a) => ({ ...a, open: false, since: null }))
+  const top = list[list.length - 1]
+  if (latest && (!top || top.text !== latest.text)) list.push(latest)
+  else if (latest && top) list[list.length - 1] = latest
+  return list.reverse().slice(0, most).map((a) => ({ text: a.text, age: actionAge(a, now), at: a.at, open: a.open }))
+}
+
+// What each command Flow runs with progress is, in the card's words (lib/flowprogress.py STEPS, and the commands that
+// keep their own: delete, done, stack-teardown).
 const COMMANDS: Record<string, string> = {
   plan: 'Planning', approve: 'Reviewing the plan', 'revise-plan': 'Revising the plan with your answers', run: 'Building', test: 'Testing', finish: 'Final checks', doc: 'Updating Behaviour and How it’s built',
-  review: 'Reviewing', 'stack-init': 'Setting up how it runs', 'stack-up': 'Starting it', app: 'Starting it', 'review-start': 'Starting the review', 'machine-add': 'Adding the machine',
+  review: 'Reviewing', 'stack-init': 'Setting up how it runs', 'stack-up': 'Starting it', 'stack-teardown': 'Stopping the app', app: 'Starting it', 'review-start': 'Starting the review', 'machine-add': 'Adding the machine',
   'machine-update': 'Updating Flow', glance: 'Reading the PR', address: 'Working through the review', tests: 'Writing test scenarios', fix: 'Making the fixes',
   'draft-comments': 'Drafting comments', 'update-base': 'Bringing in the base branch', followup: 'Checking the new commits',
-  pr: 'Opening the pull request'
+  pr: 'Opening the pull request', 'pr-now': 'Opening the pull request', comments: 'Posting the comments', replies: 'Posting your replies',
+  'replies-push': 'Pushing your fixes and posting your replies', done: 'Cleaning up', delete: 'Deleting the card', 'merge-check': 'Checking the merge',
+  change: 'Changing what it does', discuss: 'Working on it'
 }
-export const commandWords = (command: string) => COMMANDS[command] ?? command.replace(/[-_]/g, ' ').replace(/^./, (c) => c.toUpperCase())
+/** A command in the card's words; one it does not know is "Working on it", never its key. */
+export const commandWords = (command: string) => COMMANDS[command] ?? 'Working on it'
 
 // A run on a change already in Discussion is rework inside it, not a build (lib/flowprogress.py reworking).
 const REWORK: Record<string, string> = { edits: 'Re-checking your edits', plan: 'Building what the plan change needs' }
@@ -235,7 +371,8 @@ export const stepLabel = (label: string) => STEP_LABELS[label] ?? label
 export function whenWords(w: Working, now = Date.now()): string {
   const t = timing(w, now)
   if (w.state === 'stopped') return 'Stopped before it finished'
-  if (w.state === 'stalled') return `No output for ${duration(t.idle)}, still running`
+  // An engine that says what its agents do names the last one on the line under this one (stallLine).
+  if (w.state === 'stalled') return tellsActivity(w) ? '' : `No output for ${duration(t.idle)}, still running`
   if (t.left == null) return ''
   if (t.over) return 'longer than usual'
   return timeLeft(t.left)
@@ -267,7 +404,18 @@ function results(items: DetailItem[]): string {
 }
 
 /** A scenario as the summary names it: its name in quotes, or its id. */
-export const scenarioName = (i: DetailItem) => (i.name ? `“${i.name}”` : i.id)
+export const scenarioName = (i: DetailItem) => (i.name ? `“${i.name}”` : 'a test')
+
+/**
+ * A review's or scenario's name as the person may see it, never its id ("T2" means nothing to them): its name (the
+ * engine's, or the card's own title for that scenario, withItemNames in shared/running.ts); else an id that is a plain
+ * word ("security" → "Security"); else "A test" or "A review".
+ */
+export function itemName(i: DetailItem, unit: Detail['unit']): string {
+  if (i.name) return i.name
+  if (/^[a-z][a-z]+(?:[-_ ][a-z]+)*$/.test(i.id)) return i.id.replace(/[-_]/g, ' ').replace(/^./, (c) => c.toUpperCase())
+  return unit === 'reviews' ? 'A review' : 'A test'
+}
 
 /**
  * A test pass after a finished pass on older code, in a line (bin/flow retest_scope): "Retesting 10 of 59 scenarios the
@@ -303,7 +451,7 @@ export function insideWords(w: Working, now = Date.now()): string | null {
   if (d.unit === 'reviews') {
     if (!d.items.length) return null
     const done = d.items.filter((i) => i.state === 'done' || i.state === 'failed').length
-    const running = d.items.filter((i) => i.state === 'running').map((i) => i.name ?? i.id)
+    const running = d.items.filter((i) => i.state === 'running').map((i) => itemName(i, 'reviews'))
     if (done === d.items.length) return `All ${plural(done, 'review')} done`
     const head = `${done} of ${plural(d.items.length, 'review')} done`
     if (running.length) return `${head} · ${names(running)} still running`
@@ -353,19 +501,22 @@ export function progressLine(w: Working, now = Date.now(), named = true): string
 
 /** The reviews or scenarios inside the current step, each with how it stands in words: "done in 4 min", "running,
  * 2 min so far", "waiting"; "passed", "trying now". */
-export function insideList(w: Working, now = Date.now()): { id: string; name: string; state: string; words: string }[] {
+export function insideList(w: Working, now = Date.now()): { id: string; name: string; state: string; words: string; doing: string | null; doingAt: string | null }[] {
   const d = w.detail
   if (!d) return []
   return d.items.map((i) => {
+    // A review or scenario under way says its own latest action (0.4.1 on): "Reading orders.ts · 12 s ago".
+    const going = i.state === 'running' || i.state === 'trying'
+    const own = going && i.activity ? { doing: activityLine(i.activity, now), doingAt: i.activity.at } : { doing: null, doingAt: null }
     if (d.unit === 'scenarios') {
       const words = i.state === 'trying' ? 'trying now' : i.state === 'waiting' ? 'waiting' : SCENARIO_WORDS[i.state] ?? i.state
-      return { id: i.id, name: i.name ? `${i.id} ${i.name}` : i.id, state: i.state, words: words === 'need you' ? 'needs you' : words }
+      return { id: i.id, name: itemName(i, 'scenarios'), state: i.state, words: words === 'need you' ? 'needs you' : words, ...own }
     }
     const began = at(i.started)
     const words = i.state === 'running' ? (Number.isFinite(began) ? `running, ${duration(Math.max(0, (now - began) / 1000))} so far` : 'running')
       : i.state === 'done' ? (i.took != null ? `done in ${duration(i.took)}` : 'done')
         : i.state === 'failed' ? 'did not finish' : 'waiting'
-    return { id: i.id, name: i.name ?? i.id, state: i.state, words }
+    return { id: i.id, name: itemName(i, 'reviews'), state: i.state, words, ...own }
   })
 }
 

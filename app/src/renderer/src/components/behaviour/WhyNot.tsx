@@ -4,7 +4,7 @@
 // tests the row again; the chips, once the row is open, name each piece once.
 import type { BehaviourRef } from '../../../../shared/behaviour'
 import { rowTesting } from '../../../../shared/autoprove'
-import { plainText } from '../../../../shared/display'
+import { nameOf, plainText } from '../../../../shared/display'
 import { rowChips, scenariosFor } from '../../../../shared/record'
 import { cn } from '../../ui/cn'
 import { jumpTo, usePublished } from '../record/store'
@@ -31,7 +31,7 @@ export function WhyNot({ b, className, refs: withRefs = true }: { b: BehaviourRe
   // The same test from two runs is one chip.
   const named = new Set<string>()
   const refs = !withRefs ? [] : pieces.filter((e) => {
-    const name = plainText(e.title) || e.id
+    const name = plainText(nameOf(e.title, 'This evidence'))
     return named.has(name) ? false : (named.add(name), true)
   })
   const retesting = pieces.some((e) => !e.fresh) && rowTesting(pub.run ?? null, chips.b.id, scenariosFor(pub.record, chips.b))
@@ -43,7 +43,7 @@ export function WhyNot({ b, className, refs: withRefs = true }: { b: BehaviourRe
         <button key={e.id} type="button" data-testid="why-not-ref" title="Open this evidence"
           onClick={(ev) => openProof(task, e.id, ev.currentTarget)}
           className="inline-flex h-5 max-w-60 cursor-pointer items-center truncate rounded-full bg-surface-2 px-2 text-[11px] text-muted outline-none transition-colors duration-150 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
-          {plainText(e.title) || e.id}
+          {plainText(nameOf(e.title, 'This evidence'))}
         </button>
       ))}
     </p>

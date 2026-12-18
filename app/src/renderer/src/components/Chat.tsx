@@ -646,12 +646,14 @@ export function Chat({
 /** The chat as it was, without a box: the card being made. */
 export function Transcript({ lines, empty }: { lines: StreamLine[]; empty?: string }) {
   const turns = useTurns(lines)
+  const [viewing, setViewing] = useState<{ src: string; name: string } | null>(null)
   return (
     <div className="convo relative flex flex-col overflow-hidden rounded-[var(--radius)] border border-border bg-surface" data-testid="chat">
+      {viewing && <Lightbox {...viewing} onClose={() => setViewing(null)} />}
       <Conversation>
         <ConversationContent className="mx-auto w-full max-w-[760px]">
           {!turns.length && <ConversationEmptyState className="py-16" description={empty} />}
-          {turns.map((t, i) => <Turn key={t.id} t={t} task="" last={i === turns.length - 1} onView={() => {}} />)}
+          {turns.map((t, i) => <Turn key={t.id} t={t} task="" last={i === turns.length - 1} onView={setViewing} />)}
         </ConversationContent>
         <ConversationScrollButton />
       </Conversation>

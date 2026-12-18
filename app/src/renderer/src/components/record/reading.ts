@@ -1,8 +1,7 @@
 // What a card has left to read (design.md section 28), for the page around its tabs: the Behaviour and Decisions (a
-// review's Findings) tabs' counts, the Next panel's "Read through N more", and the soft gate before the PR is opened or
-// a review posted. The same items, in the same order, as the tabs list them (shared/readmarks.ts): on Behaviour each
+// review's Findings) tabs' counts and the Next panel's quiet "N not read yet", never a gate. The same items, in the same order, as the tabs list them (shared/readmarks.ts): on Behaviour each
 // behaviour's row with its proof, the project's own checks' line and each piece of proof tied to no behaviour. How
-// it's built's count is its own, for progress only (shared/builtread.ts): it is never part of what is left or the gate.
+// it's built's count is its own, for progress only (shared/builtread.ts): it is never part of what is left.
 import { useMemo } from 'react'
 import { behaviourModel, toWalkthrough } from '../../../../shared/behaviour'
 import { buildChoices } from '../../../../shared/built'
@@ -22,9 +21,9 @@ export interface CardReading {
   /** How it's built's rows (what it touches, the choices made while building): progress only, never in `unread` or
    * `first`, so it never holds up opening the PR or posting a review. */
   built: ReadProgress
-  /** Everything unread that stands before the PR or the post, behaviours first. */
+  /** Everything unread on Behaviour and Decisions (Findings), behaviours first: the Next panel's quiet line. */
   unread: number
-  /** Where Go to the next unread goes first. */
+  /** Where the Next panel's Next unread goes first. */
   first: ReadItem | null
 }
 

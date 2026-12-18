@@ -83,7 +83,9 @@ test('a review has one count of what is left, the same in the Next panel, the ta
   await page.getByTestId('next').scrollIntoViewIfNeeded()
   await shot('review-one-count')
   // Deciding one counts it at once, everywhere.
-  await page.getByTestId('finding-row').filter({ has: page.getByTestId('finding-act') }).first().getByTestId('finding-drop').click()
+  const first = page.locator(`[data-testid=finding-row][data-entity="${await page.getByTestId('finding-row').filter({ has: page.getByTestId('finding-act') }).first().getAttribute('data-entity')}"]`)
+  await first.getByTestId('finding-drop').click()
+  await first.getByTestId('finding-choose-go').click()
   await expect(page.getByTestId('next-says')).toHaveText(`Your review so far: 1 comment · 1 dropped · ${left - 1} to go.`)
   await expect(page.getByTestId('tab-decisions')).toContainText(new RegExp(`Findings\\s*${left - 1}$`))
 })

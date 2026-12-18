@@ -4,7 +4,7 @@
 // yet, and turns them into what the views show: the header summary, the Decisions and Evidence views, the chips in
 // Behaviour rows, and the Record page's search and timelines.
 import { outcomeOf, rowReason } from './decided'
-import { displayText, plainText } from './display'
+import { displayText, isInternalName, nameOf, plainText } from './display'
 import { toCardRepos, type CardRepo } from './multi'
 import { labelled, type Labelled } from './rowlabel'
 import type { Decision, Exchange, Finding, OpenDecision, QuestionAnswer, Scenario, TaskStatus } from './types'
@@ -567,6 +567,7 @@ export function toEvidence(v: unknown, cards = new Map<string, CardLink>()): Rec
   return {
     id,
     kind,
+    // Only its id when it has no words of its own: named() calls it by what it shows.
     title: str(o.title ?? o.name ?? o.claim) || str(o.observed) || id,
     proves: strs(o.proves),
     result: r === 'holds' || r === 'pass' || r === 'passed' ? 'holds' : r === 'fails' || r === 'fail' || r === 'failed' ? 'fails' : 'unsure',
@@ -643,17 +644,18 @@ export function toRepoRecord(raw: unknown): RepoRecord {
 }
 
 /**
- * Evidence whose name is only an engine id (a test named "T2") would read as nothing once ids are hidden: it is named
- * by what it shows instead, "Test of ‘An empty name is refused’".
+ * Evidence whose name is only an engine id (a test named "T2", "H2" or "test:T2") would read as nothing once ids are
+ * hidden: it is named by what it shows instead, "Test of ‘An empty name is refused’".
  */
 function named<R extends Entities>(r: R): R {
-  if (!r.evidence.some((e) => !displayText(e.title).trim())) return r
+  const nameless = (e: RecEvidence) => !displayText(e.title).trim() || isInternalName(e.title)
+  if (!r.evidence.some(nameless)) return r
   const byId = new Map(r.behaviours.map((b) => [b.id, b]))
   const own = (e: RecEvidence, id: string) => (id.includes('/') || !e.card ? id : `${e.card.task}/${id}`)
   return {
     ...r,
     evidence: r.evidence.map((e) => {
-      if (displayText(e.title).trim()) return e
+      if (!nameless(e)) return e
       const shown = standaloneIds(r, e.proves.map((id) => (byId.has(id) ? id : own(e, id)))).map((id) => byId.get(id)).find(Boolean)
       // The whole statement: the first words of two behaviours can read the same.
       return { ...e, title: displayText(e.observed).trim() || (shown ? `${KIND_LABEL[e.kind]} of ‘${behaviourTitle(shown)}’` : KIND_LABEL[e.kind]) }
@@ -684,7 +686,7 @@ export function deriveRecord(s: TaskStatus): CardRecord {
   const evidence: RecEvidence[] = tests.filter((t) => t.result && t.result !== 'untestable').map((t: Scenario) => ({
     id: `test:${t.id}`,
     kind: 'scenario',
-    title: t.name ?? t.id,
+    title: nameOf(t.name, 'A test'),
     proves: [],
     result: scenarioResult(t.result),
     observed: t.actual ?? '',

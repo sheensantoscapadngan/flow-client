@@ -53,6 +53,24 @@ ENGINE_ID = re.compile(
     r"|(?:A|R|U|J|T|X|G|FS|FW|FC|DC|XR-|PLAN-|BUG-|SEC-|ROB-|IMP-|UX-|WRT-|INT-|CNV-|CON-|SIM-|QUA-|MNT-|GATE-)\d+"
     r"|Q\d+:)(?![\w-])")
 NOT_IDS = {"S3", "R2"}
+# The rest of what never reaches the person as text (the app's shared/display.ts ENGINE_PATTERNS says the same):
+# decision subjects (rec:1, review_fix_loop:F2), stage keys, Flow's own files, `flow` commands and its environment.
+INTERNAL_NAME = re.compile(
+    r"\b(?:(?:plan-review|review_fix_loop|followup|rec|note|risk|raise|triage|deviation|merge|step):[\w@-]+"
+    r"|(?:plan_review|review_fix_loop|merge-check|pr_now|ready_to_test|needs_you|fixes_pending|code_review)\b"
+    r"|(?:plan|findings|deviations|test-report|walkthrough|finish-report|discuss-notes|ui-feedback|progress|state"
+    r"|implement-report)\.(?:md|json|jsonl)\b|autofix/round-\d+"
+    r"|flow (?:plan|approve|run|review|finish|followup|record|triage|walk|doc|findings|pr|stack|doctor|fix|address"
+    r"|discuss|ui|comments|status|revise-plan|retest)\b|FLOW_[A-Z0-9_]+"
+    r"|(?:RK|RP|DC|AC|FW|Q)\d+\b|[A-Z]{2,5}-\d+@[0-9a-f]{4,})")
+
+
+def says_plainly(text):
+    """Whether a line can go in front of the person as it is: no engine id (ENGINE_ID) and no other internal name
+    (INTERNAL_NAME). A stop's or a note's detail that does not is kept for the log, and the person reads its plain
+    title instead."""
+    s = str(text or "")
+    return not INTERNAL_NAME.search(s) and not any(m.group(0) not in NOT_IDS for m in ENGINE_ID.finditer(s))
 # The lists in a plan's JSON block whose items' ids the plan defines: its behaviours, open decisions, test scenarios and
 # answers to the plan review. Its prose uses them on purpose, to point from one part to another ("T2 proves A1").
 PLAN_ID_LISTS = ("acceptance_criteria", "open_decisions", "test_scenarios", "plan_review_responses")

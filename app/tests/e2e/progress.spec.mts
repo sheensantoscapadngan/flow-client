@@ -89,16 +89,20 @@ test.describe('progress that moves', () => {
     const bar = p.getByTestId('progress-bar')
     expect(Number(await bar.getAttribute('aria-valuenow'))).toBeGreaterThanOrEqual(40)
     await shot(app, page, 'header')
-    // The line opens to the steps, each done one with how long it took, and the latest output folded.
+    // Under it, one live line: the latest thing its agents did and how long ago; the step's clock beside the line.
+    await expect(p.getByTestId('progress-now')).toHaveText(/^.+ · (just now|\d+ s ago)$/)
+    await expect(p.getByTestId('progress-clock')).toHaveText(/^\d+:\d\d$/)
+    // The line opens to the steps, each done one with how long it took, and the last actions in plain words.
     await line.click()
     const steps = p.getByTestId('progress-step')
     await expect(steps).toHaveCount(5)
     await expect(steps.first()).toHaveAttribute('data-state', 'done')
     await expect(steps.first()).toContainText(/Build it\s*\d+ s$/)
     await expect(p.locator('[data-testid="progress-step"][data-state="current"]')).toContainText('so far')
+    await expect(p.getByTestId('progress-action').first()).toHaveText(/^\S.+(just now|\d+ s ago)$/)
+    // Never the raw output.
     await expect(p.getByTestId('progress-output')).toHaveCount(0)
-    await p.getByTestId('progress-output-toggle').click()
-    await expect(p.getByTestId('progress-output')).toContainText('Tests: 14 passed')
+    await expect(p.getByTestId('progress-output-toggle')).toHaveCount(0)
     await shot(app, page, 'steps')
     await page.getByTestId('back').click().catch(() => page.keyboard.press('Escape'))
   })
@@ -109,8 +113,8 @@ test.describe('progress that moves', () => {
     const next = page.getByTestId('next')
     await expect(next.getByTestId('primary')).toHaveText('Open the pull request')
     await next.getByTestId('primary').click()
-    // The demo card has behaviours not read yet: opening the PR asks once first (design.md section 28).
-    await page.getByTestId('confirm-unread-ok').click()
+    // The demo card has behaviours not read yet: the PR opens all the same, with no question (design.md section 28).
+    await expect(page.getByTestId('confirm-unread')).toHaveCount(0)
     // Running: nothing to press but Stop, and the steps on the panel's line (design.md section 24).
     await expect(next).toHaveAttribute('data-state', 'running', { timeout: 5000 })
     await expect(next.getByTestId('primary')).toHaveCount(0)
@@ -152,12 +156,14 @@ test.describe('progress that went quiet', () => {
     rmSync(userData, { recursive: true, force: true })
   })
 
-  test('stalled: nothing written for minutes while it runs says so plainly, with the one Stop', async () => {
+  test('stalled: nothing done for minutes while it runs names the last action and since when, amber, with the one Stop', async () => {
     await expect(tile(page, 'Rate limit the login endpoint').getByTestId('tile-progress')).toHaveAttribute('data-state', 'stalled')
     await tile(page, 'Rate limit the login endpoint').click()
     const p = page.getByTestId('progress')
     await expect(p).toHaveAttribute('data-state', 'stalled')
-    await expect(p.getByTestId('progress-line')).toHaveText('3 of 5: review it · 4 of 10 reviews done · impact and robustness still running · No output for 6 min, still running')
+    await expect(p.getByTestId('progress-line')).toHaveText('3 of 5: review it · 4 of 10 reviews done · impact and robustness still running')
+    await expect(p.getByTestId('progress-now')).toHaveText('Nothing new for 6 min · last: Reading the tests')
+    await expect(p.getByTestId('progress-now')).toHaveAttribute('data-state', 'stalled')
     // One Stop, the Next panel's (QA L7): none on the line beside it.
     const stop = page.getByTestId('next').getByTestId('stop-run')
     await expect(stop).toHaveCount(1)
@@ -168,7 +174,7 @@ test.describe('progress that went quiet', () => {
     const lanes = p.getByTestId('progress-inside-item')
     await expect(lanes).toHaveCount(10)
     await expect(lanes.first()).toHaveText(/^Bugs\s*done in \d+ min$/)
-    await expect(lanes.nth(4)).toHaveText(/^Impact\s*running, \d+ min so far$/)
+    await expect(lanes.nth(4)).toHaveText(/^Impact\s*running, \d+ min so far\s*Searching the code · 6 min ago$/)
     await expect(lanes.nth(9)).toHaveText(/^Integrations\s*waiting$/)
     await shot(app, page, 'stalled')
     await stop.click()
@@ -200,7 +206,7 @@ test.describe('progress inside a test pass', () => {
     rmSync(userData, { recursive: true, force: true })
   })
 
-  test('trying it end to end says which scenario it is trying, by name, and how the others went; the output stays folded', async () => {
+  test('trying it end to end says which scenario it is trying, by name, and how the others went; never the raw output', async () => {
     await tile(page, 'Rate limit the login endpoint').click()
     const p = page.getByTestId('progress')
     const line = p.getByTestId('progress-line')
@@ -209,12 +215,13 @@ test.describe('progress inside a test pass', () => {
     await expect(p.getByTestId('progress-inside')).toHaveText('Trying “Another account is not locked” (3 of 4) · 1 passed, 1 failed')
     const items = p.getByTestId('progress-inside-item')
     await expect(items).toHaveCount(4)
-    await expect(items.nth(0)).toHaveText(/^T1 Five wrong passwords lock the login for a minute\s*passed$/)
+    // Each by its name, never its id.
+    await expect(items.nth(0)).toHaveText(/^Five wrong passwords lock the login for a minute\s*passed$/)
     await expect(items.nth(1)).toHaveAttribute('data-state', 'fail')
-    await expect(items.nth(2)).toHaveText(/trying now$/)
+    await expect(items.nth(2)).toHaveText(/trying now\s*Using the app in the browser · for \d+ s$/)
     await expect(items.nth(3)).toHaveText(/waiting$/)
     await expect(p.getByTestId('progress-output')).toHaveCount(0)
-    await expect(p.getByTestId('progress-output-toggle')).toBeVisible()
+    await expect(p.getByTestId('progress-actions')).toBeVisible()
     await shot(app, page, 'testing')
   })
 })

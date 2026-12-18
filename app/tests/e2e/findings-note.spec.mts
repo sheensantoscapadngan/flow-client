@@ -1,7 +1,8 @@
-// A note with Comment on it or Drop it (design.md section 32): the decision takes effect at once, as before, and a
-// line at the top of Needs you offers a note on it without asking for one; Enter keeps it. The note shows on the
-// decided row, where Edit changes it and Clear takes it off, and it is still there once the page loads again. Saved in
-// light, dark and a narrow window to docs/ux/findings-note-*.png.
+// A note with Comment on it or Drop it (design.md section 32): each opens a line in the row first ("Anything the
+// comment should say?", "Why drop it?"), optional. Enter decides, with or without a note, and only then does the row
+// move on; Escape or Cancel leaves it undecided. The note shows on the decided row, where Edit changes it and Clear
+// takes it off, and it is still there once the page loads again. Saved in light, dark and a narrow window to
+// docs/ux/findings-note-*.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -53,41 +54,58 @@ async function findings(open: ('comments' | 'dropped')[] = []) {
   return page.getByTestId('findings-list').getByTestId('finding-row')
 }
 
-test('a note on Comment on it and Drop it: added in a line, shown on the row, edited, cleared, kept', async () => {
+test('Comment on it and Drop it ask for an optional note in the row first; Enter decides, Escape leaves it', async () => {
   const rows = await findings(['comments'])
-  const strip = page.getByTestId('finding-note-strip')
-  await expect(strip).toHaveCount(0)
+  await expect(page.getByTestId('finding-note-strip')).toHaveCount(0)
 
-  // Comment on it is still one click: the row moves on, the next one opens and takes the keyboard, and the line to
-  // add a note waits at the top without taking it.
+  // Comment on it opens the line in the row; nothing is decided yet, and the row stays where it is.
   const rounding = rows.filter({ hasText: ROUNDING })
   await rounding.getByTestId('finding-comment').click()
-  await expect(rounding).toHaveAttribute('data-state', 'comment')
-  const next = page.getByTestId('findings-needs').getByTestId('finding-row').filter({ has: page.locator('[data-testid=finding-detail]') })
-  await expect(next).toBeFocused()
-  await expect(strip).toHaveAttribute('data-choice', 'comment')
-  await expect(strip).toContainText(`Commented on ${ROUNDING}`)
-  await expect(strip.getByTestId('finding-note-input')).toHaveAttribute('placeholder', 'Add a note: how the comment should read (optional)')
-  await expect(strip.getByTestId('finding-note-save')).toHaveCount(0)
+  const field = rounding.getByTestId('finding-choose')
+  await expect(field).toHaveAttribute('data-choice', 'comment')
+  await expect(field.getByTestId('finding-choose-note')).toBeFocused()
+  await expect(field.getByTestId('finding-choose-note')).toHaveAttribute('placeholder', 'Anything the comment should say? (optional)')
+  await expect(field.getByTestId('finding-choose-go')).toHaveText(/^Comment/)
+  await expect(rounding).toHaveAttribute('data-state', 'open')
   for (const t of ['light', 'dark'] as const) {
     await theme(t)
-    await page.screenshot({ path: join(shots, `findings-note-strip-${t}.png`) })
+    await page.screenshot({ path: join(shots, `findings-note-field-${t}.png`) })
   }
   await theme('light')
-  await strip.getByTestId('finding-note-input').fill('Keep it as a question.')
-  await strip.getByTestId('finding-note-input').press('Enter')
-  await expect(strip).toHaveCount(0)
-  await expect(rounding.getByTestId('finding-note-text')).toHaveText('Keep it as a question.')
 
-  // Drop it the same; closing the line leaves the drop with no note, and Add a note on the opened row adds one.
+  // Escape leaves it as it was: no decision, no field.
+  await field.getByTestId('finding-choose-note').fill('Something')
+  await field.getByTestId('finding-choose-note').press('Escape')
+  await expect(field).toHaveCount(0)
+  await expect(rounding).toHaveAttribute('data-state', 'open')
+
+  // Enter with a note: the row moves on to Your comments with the note kept, and the next one opens and takes the
+  // keyboard.
+  await rounding.getByTestId('finding-comment').click()
+  await rounding.getByTestId('finding-choose-note').fill('Keep it as a question.')
+  await rounding.getByTestId('finding-choose-note').press('Enter')
+  await expect(rounding).toHaveAttribute('data-state', 'comment')
+  await expect(rounding.getByTestId('finding-note-text')).toHaveText('Keep it as a question.')
+  const next = page.getByTestId('findings-needs').getByTestId('finding-row').filter({ has: page.locator('[data-testid=finding-detail]') })
+  await expect(next).toBeFocused()
+
+  // Drop it the same, with its own question; Cancel leaves it undecided, and the fast path is a click and Enter.
   const callers = rows.filter({ hasText: CALLERS })
   await callers.getByTestId('finding-drop').click()
-  await expect(strip).toHaveAttribute('data-choice', 'drop')
-  await expect(strip.getByTestId('finding-note-input')).toHaveAttribute('placeholder', 'Add a note: why you dropped it (optional)')
-  await strip.getByTestId('finding-note-strip-close').click()
-  await expect(strip).toHaveCount(0)
+  await expect(callers.getByTestId('finding-choose')).toHaveAttribute('data-choice', 'drop')
+  await expect(callers.getByTestId('finding-choose-note')).toHaveAttribute('placeholder', 'Why drop it? (optional)')
+  await expect(callers.getByTestId('finding-choose-go')).toHaveText(/^Drop/)
+  await callers.getByTestId('finding-choose-cancel').click()
+  await expect(callers.getByTestId('finding-choose')).toHaveCount(0)
+  await expect(callers).toHaveAttribute('data-state', 'open')
+  await callers.getByTestId('finding-drop').click()
+  await callers.getByTestId('finding-choose-note').press('Enter')
+  // Folded away under Dropped, as any drop.
+  await expect(page.getByTestId('findings-dropped-toggle')).toHaveText('Dropped · 1')
   await page.getByTestId('findings-dropped-toggle').click()
+  await expect(callers).toHaveAttribute('data-state', 'drop')
   await expect(callers.getByTestId('finding-note')).toHaveCount(0)
+  // A note added later on the decided row, as before.
   await callers.getByTestId('finding-open').click()
   await callers.getByTestId('finding-note-add').click()
   await expect(callers.getByTestId('finding-note-input')).toBeFocused()
@@ -110,13 +128,16 @@ test('a note on Comment on it and Drop it: added in a line, shown on the row, ed
     await page.screenshot({ path: join(shots, `findings-note-rows-${t}.png`) })
   }
   await theme('light')
+  // In a narrow window the line goes under the title, inside the row.
   await page.setViewportSize({ width: 720, height: 880 })
-  await rows.filter({ hasText: 'Report title puts the user' }).getByTestId('finding-comment').click()
-  await expect(strip).toBeVisible()
-  const box = await strip.boundingBox()
+  const title = rows.filter({ hasText: 'Report title puts the user' })
+  await title.getByTestId('finding-comment').click()
+  await expect(title.getByTestId('finding-choose')).toBeVisible()
+  const box = await title.getByTestId('finding-choose').boundingBox()
   expect(box!.x + box!.width).toBeLessThanOrEqual(720)
   await page.screenshot({ path: join(shots, 'findings-note-narrow.png') })
-  await strip.getByTestId('finding-note-strip-close').click()
+  await title.getByTestId('finding-choose-note').press('Escape')
+  await expect(title).toHaveAttribute('data-state', 'open')
   await page.setViewportSize({ width: 1360, height: 880 })
 
   // The notes are the engine's: still there when the page loads again.

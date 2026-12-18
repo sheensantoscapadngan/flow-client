@@ -39,6 +39,7 @@ import type { MachinesApi } from './machines'
 import type { CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
 import type { RepliesPosted, RoundReply } from '../shared/rounds'
+import type { CommentsPosted } from '../shared/review'
 import type { Glance, Inbox, InboxPreview } from '../shared/inbox'
 import type { DeleteCheck, MergeMethod, MergeReadiness } from '../shared/done'
 import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '../shared/address'
@@ -59,6 +60,9 @@ export interface DataSource {
   machine(): Promise<Omit<MachineInfo, 'doctor' | 'engine'> & { doctor?: DoctorItem[] }>
   tasks(): Promise<TaskSummary[]>
   task(name: string): Promise<TaskStatus>
+  /** A card's progress alone, cheap enough to ask every second while it runs (`GET /api/tasks/<name>/progress`, 0.4.1
+   * on): status's `working` and `drafting`. Null from an engine without the route; the card then polls its status. */
+  progress?(name: string): Promise<LiveProgress | null>
   events(name: string, after: number): Promise<FlowEvent[]>
   transcript(name: string, session: SessionKind | `thread:${string}`): Promise<StreamLine[]>
   /**
@@ -286,6 +290,11 @@ export interface DataSource {
   /** A review's next round (design.md section 29): posts the replies the person confirmed on their own threads,
    * resolving the ones they marked done. Writes to GitHub, only from the person's click on Post. */
   postReplies?(name: string, replies: RoundReply[]): Promise<RepliesPosted>
+  /** Posts these drafted comments at once, as they are (each named by the decision ids it covers), as one review on
+   * the PR; the others stay to post. Writes to GitHub, only from the person's Post on a comment (or Comment on all
+   * clear defects). Null where the Flow cannot post one comment by itself (flowops.API_LEVEL below 20): the app then
+   * posts every draft together, as before. */
+  postComments?(name: string, drafts: string[][]): Promise<CommentsPosted | null>
   /** Keeps a new finding of the latest round as a comment to post with the others. */
   raiseFinding?(name: string, id: string): Promise<void>
   /** Other machines (design.md section 13, src/main/machines.ts): the registry, adding one, placement, the queue. */
@@ -367,4 +376,10 @@ export function offlineSource(why: string): DataSource {
   }
   // Not a thenable: `await` asks every object for `then`, and a function there would make this a failing promise.
   return new Proxy(known as DataSource, { get: (t, k) => (k in t ? t[k as keyof DataSource] : k === 'then' || typeof k === 'symbol' ? undefined : fail) })
+}
+
+/** What `GET /api/tasks/<name>/progress` answers: status's `working` and `drafting`, as the engine writes them. */
+export interface LiveProgress {
+  working: unknown
+  drafting: unknown
 }

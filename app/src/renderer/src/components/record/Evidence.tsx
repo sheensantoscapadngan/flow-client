@@ -53,7 +53,7 @@ import { useInlineAsk } from '../InlineAsk'
 import { peekFocus, takeFocus, usePublished, useWaitingForShot, waitForShot, watchFocus } from './store'
 import { AddCase, DraftCard, RunDetail, Tests, type TestsProps } from './Tests'
 import { ProposalIcon } from './RecordDecision'
-import { MediaViewer, VideoTile, type Media, type Zoomed } from '../Media'
+import { MediaViewer, OpenableImage, VideoTile, type Media, type Zoomed } from '../Media'
 import { Captured } from '../behaviour/Captured'
 import { BehaviourTitle } from '../behaviour/RowTitle'
 import { labelLine } from '../../../../shared/rowlabel'
@@ -284,7 +284,7 @@ export function ProofProvider({ task, setup, children }: { task: string; setup: 
   const built = setup.built ?? true
   const gatherIds = built ? every.filter((x) => gathers(kind, proofOf.get(x.b.id)!)).map((x) => x.b.id) : []
   const show = useShowIt(task, change.s, showScenarios)
-  const run = show.run ? null : proofRun(testView?.running, proving, auto)
+  const run = show.run ? null : proofRun(testView?.running, proving, auto, change.s.working)
   const line = runLine(run, every.map((x) => ({ id: x.b.id, scenarios: scenariosOf.get(x.b.id) ?? [] })))
   const checksOf = useScenarioChecks(change.s)
   const pub = usePublished(task)
@@ -1111,7 +1111,7 @@ function AddObservation({ task, behaviours, session, onPane, onClose, onRecorded
       <div className="flex flex-wrap items-center gap-2">
         {shot ? (
           <span className="inline-flex items-center gap-2">
-            <img src={shot.url} alt="" className="h-12 w-auto rounded-md border border-border" data-testid="observation-shot" />
+            <OpenableImage src={shot.url} alt="What you saw" className="block h-12 w-auto rounded-md border border-border" testid="observation-shot" />
             {shot.path && <span className="text-[12px] text-muted">{shot.path}</span>}
             <Button type="button" variant="ghost" size="sm" onClick={() => setShot(null)}>Remove</Button>
           </span>

@@ -142,11 +142,11 @@ describe('inside a step', () => {
     const going = testing('trying', plan(['pass', 'fail', 'trying']))
     expect(insideWords(going)).toBe('Trying “Large export for acme” (3 of 3) · 1 passed, 1 failed')
     expect(progressLine(going, NOW, false)).toBe('2 of 3: try it end to end · trying “Large export for acme” (3 of 3) · 1 passed, 1 failed · about 7 min left')
-    expect(insideList(going).map((i) => `${i.name}: ${i.words}`)).toEqual(['T1 Export members as CSV: passed', 'T2 Export with no members: failed', 'T3 Large export for acme: trying now'])
+    expect(insideList(going).map((i) => `${i.name}: ${i.words}`)).toEqual(['Export members as CSV: passed', 'Export with no members: failed', 'Large export for acme: trying now'])
     expect(insideWords(testing('report', plan(['pass', 'needs-you', 'pass'])))).toBe('Writing up what it found · 2 passed, 1 needs you')
     expect(insideWords(testing('done', plan(['pass', 'pass', 'untestable'])))).toBe('Tried 3 scenarios · 2 passed, 1 skipped')
     // A PR's pass picks its scenarios as it goes: no "of", and one with no name goes by its id.
-    expect(insideWords(testing('trying', [scenario('T1', 'Sign in', 'pass'), scenario('X1', null, 'trying')]))).toBe('Trying X1 · 1 passed')
+    expect(insideWords(testing('trying', [scenario('T1', 'Sign in', 'pass'), scenario('X1', null, 'trying')]))).toBe('Trying a test · 1 passed')
     expect(insideWords(testing('trying', [scenario('T1', 'Sign in', 'pass')]))).toBe('1 scenario tried so far · 1 passed')
   })
 

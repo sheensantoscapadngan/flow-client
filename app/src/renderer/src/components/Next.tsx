@@ -2,11 +2,12 @@
 // panel, the first thing on the page. The panel is one sentence, what else needs the person (each opening where it is
 // settled), and at most two buttons (three on a stop of Flow's own running, with Fix it with Flow); while Flow works it
 // shows how far along it is. shared/stages.ts decides all of it.
-import { Check, ChevronRight, Minus } from 'lucide-react'
+import { Check, ChevronRight, LoaderCircle, Minus } from 'lucide-react'
+import { active } from '../../../shared/progress'
 import type { NextAct, NextNote, NextView, ReviewAct, StepView } from '../../../shared/stages'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
-import { ProgressLine } from './Progress'
+import { ProgressLine, StartingLine } from './Progress'
 
 /** Every step named at all times: done ones ticked, the current one highlighted, amber when it needs the person. */
 export function Stepper({ steps, className }: { steps: StepView[]; className?: string }) {
@@ -56,7 +57,7 @@ type Act = NextAct | ReviewAct
  * The Next panel, a change's or a review's. `onAct` does what a button says; `busy` names the action starting (its button shows it); `disabled`
  * holds every button (Flow unreachable, or Claude still answering in the chat).
  */
-export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, extra, onStop, onRetry, compact, fix }: {
+export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, extra, onStop, onRetry, compact, fix, start, onRetryStart, onDismissStart }: {
   view: Omit<NextView, 'primary' | 'secondary' | 'fix'> & { primary: A | null; secondary: A | null }
   onAct: (a: A) => void
   onNote: (n: NextNote) => void
@@ -72,6 +73,10 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, 
   compact?: boolean
   /** Fix it with Flow (components/Repair.tsx), first of the buttons on a stop whose cause is Flow's own running. */
   fix?: React.ReactNode
+  /** A click whose run has not shown yet (renderer/src/starting.ts): its own line until the progress takes over. */
+  start?: { action: string; at: number; late: boolean } | null
+  onRetryStart?: () => void
+  onDismissStart?: () => void
 }) {
   const button = (a: A | null, primary: boolean) =>
     a && (
@@ -99,10 +104,14 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, 
                     {n.needs && <span aria-hidden className="size-1.5 flex-none rounded-full bg-needs" />}
                     {n.tab || n.act ? (
                       <button type="button" onClick={() => onNote(n)} data-testid="next-note" data-palette={n.act?.label}
-                        className={cn('inline-flex min-w-0 cursor-pointer items-center gap-0.5 rounded-sm text-left outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2',
+                        // A note that starts something (Open the PR now) holds while an action starts, and spins from
+                        // the press while it is the one starting.
+                        disabled={Boolean(n.act) && Boolean(busy)} aria-busy={n.act && busy === actKey(n.act as A) ? true : undefined}
+                        className={cn('inline-flex min-w-0 cursor-pointer items-center gap-0.5 rounded-sm text-left outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2 disabled:cursor-default disabled:no-underline',
                           n.needs ? 'text-text' : 'text-muted')}>
                         <span className="min-w-0">{n.text}</span>
-                        {n.act ? <span className="ml-1 flex-none text-muted"> · {n.act.label}</span> : <ChevronRight className="size-3 flex-none text-faint" aria-hidden />}
+                        {n.act ? <span className="ml-1 flex flex-none items-center gap-1 text-muted"> · {busy === actKey(n.act as A) && <LoaderCircle className="size-3 animate-spin" aria-hidden data-testid="next-note-busy" />}{n.act.label}</span>
+                          : <ChevronRight className="size-3 flex-none text-faint" aria-hidden />}
                       </button>
                     ) : <span className="text-muted" data-testid="next-note">{n.text}</span>}
                     {/* A second way to settle it (Undo my edit beside Make the code match), as quiet as the first. */}
@@ -126,7 +135,8 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy, disabled, 
           </div>
         )}
       </div>
-      {view.working && <ProgressLine w={view.working} onStop={onStop} onRetry={onRetry} named={false} />}
+      {start && !(start.action !== 'stop' && active(view.working)) ? <StartingLine start={start} onRetry={onRetryStart} onDismiss={onDismissStart} />
+        : view.working && <ProgressLine w={view.working} onStop={onStop} onRetry={onRetry} named={false} />}
       {extra}
     </section>
   )

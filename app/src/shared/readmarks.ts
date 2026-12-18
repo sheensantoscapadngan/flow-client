@@ -554,14 +554,16 @@ export function nextUnread(p: Pick<ReadProgress, 'unread'>, order: ReadItem[], a
   return p.unread[0]
 }
 
-/** What the Next panel says before the PR is raised, or a review posted: null when everything is read. */
-export function unreadNote(n: number, before: 'pr' | 'post'): string | null {
-  if (n <= 0) return null
-  return `Read through ${n} more before ${before === 'pr' ? 'opening the pull request' : 'posting your review'}`
+/** Behaviour's fold of proven rows (design.md section 18): "17 more, proven · 14 unread", "All 20 proven, all read";
+ * `unread` null while the read marks are not known, when the label says nothing about reading. */
+export function provenFoldLabel(n: number, more: boolean, unread: number | null): string {
+  const base = more ? `${n} more, proven` : `All ${n} proven`
+  if (unread == null) return base
+  return unread > 0 ? `${base} · ${unread} unread` : `${base}, all read`
 }
 
-/** The soft gate's question: null when nothing is left to read. */
-export function unreadAsk(n: number, before: 'pr' | 'post'): { title: string; action: string } | null {
-  if (n <= 0) return null
-  return { title: `${n === 1 ? '1 item' : `${n} items`} not read yet`, action: before === 'pr' ? 'Open it anyway' : 'Post anyway' }
+/** The Next panel's quiet line while something is unread, "5 not read yet": null when everything is read. Never a
+ * gate: nothing waits on it (design.md section 28). */
+export function unreadNote(n: number): string | null {
+  return n > 0 ? `${n} not read yet` : null
 }

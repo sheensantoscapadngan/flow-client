@@ -9,6 +9,13 @@
 //              there until a test moves it on;
 //   "testing"  the building card's `flow run` is trying it end to end (step 5 of 5), one scenario passed, one failed
 //              and the third being tried, and stays there.
+//   "activity" the building card is 4 min 12 s into building it, its last action 12 s ago, and the reviewing card's
+//              reviews are under way, each running one with its own latest action; every time is counted from
+//              FLOW_APP_DEMO_NOW (ms), so a test that fixes the window's clock there reads exact ages. A test adds an action
+//              with globalThis.flowDemoAct(card, { text, kind, open, ago }) in the main process.
+// Every mode carries what the agents are doing (`activity`, `actions`, `last_activity`, and a running review's or a
+// scenario's own `activity`), as lib/flowprogress.py writes it since 0.4.1; FLOW_APP_DEMO_OLD_ENGINE leaves them out,
+// as an older engine does.
 // FLOW_APP_DEMO_STEP_MS: how long each demo step takes (default 4000).
 
 type Step = [phase: string, label: string, estimate: number]
@@ -21,6 +28,19 @@ const REVIEW: Step[] = [['reviews', 'Review it', 600], ['test', 'Try it end to e
 const APPROVE: Step[] = [['writing', "Tidy the plan's wording", 300], ['plan-review', 'Review the plan', 300]]
 const STEPS: Record<DemoCommand, Step[]> = { run: RUN, finish: FINISH, 'draft-comments': DRAFT, review: REVIEW, approve: APPROVE }
 type DemoCommand = 'run' | 'finish' | 'draft-comments' | 'review' | 'approve'
+
+// What the agents do in each demo step, in the engine's plain words (lib/flowactivity.py), in order.
+const ACTS: Record<string, [text: string, kind: string][]> = {
+  implement: [['Reading login.ts', 'read'], ['Searching the code', 'search'], ['Editing login.ts', 'edit'], ['Editing rate-limit.ts', 'edit'], ['Running the tests', 'run']],
+  simplicity: [['Reading login.ts', 'read'], ['Checking it is as simple as it can be', 'say']],
+  reviews: [['Reading the changes', 'read'], ['Searching the code', 'search'], ['Reading the tests', 'read']],
+  autofix: [['Editing login.ts', 'edit'], ['Running the tests', 'run']],
+  test: [['Starting the app', 'run'], ['Using the app in the browser', 'browser']],
+  retest: [['Running the tests', 'run']], verify: [['Reading the changes', 'read']], pr: [['Writing the description', 'say']],
+  doc: [['Writing the walkthrough', 'say']], writing: [['Reading the plan', 'read']], 'plan-review': [['Reading the plan', 'read']],
+  draft: [['Writing the comments', 'say']]
+}
+type Act = { text: string; at: string; kind: string; open?: boolean; since?: string | null }
 
 // The reviews and the scenarios inside the demo's steps (the engine's `detail`).
 const LANES = ['Bugs', 'Second look at bugs', 'Simplicity', 'Security', 'Impact', 'Robustness', 'Conventions', 'Maintainability', 'Usability', 'Integrations']
@@ -39,8 +59,9 @@ function detail(phase: string, within: number, stepBegan: number): Record<string
     const at = within * (SCENARIOS.length + 1) - 1
     if (at < 0) return { unit: 'scenarios', now: 'setup', listed: true, items: SCENARIOS.map(([id, name]) => ({ id, name, state: 'waiting' })) }
     const trying = Math.floor(at)
+    // T2 comes without its name, as an engine sometimes sends it: the card never shows the bare id.
     return { unit: 'scenarios', now: 'trying', listed: true, items: SCENARIOS.map(([id, name], i) => ({
-      id, name, state: i < trying ? (i === 1 ? 'fail' : 'pass') : i === trying ? 'trying' : 'waiting' })) }
+      id, ...(id === 'T2' ? {} : { name }), state: i < trying ? (i === 1 ? 'fail' : 'pass') : i === trying ? 'trying' : 'waiting' })) }
   }
   return null
 }
@@ -55,8 +76,11 @@ interface Run {
   command: string
   steps: Step[]
   began: number
-  /** Stalled: frozen at this step, its last output long ago. Stopped: its process gone. */
-  frozen?: { step: number; idle: number; state: 'running' | 'stopped'; within?: number }
+  /** Stalled: frozen at this step, its last output long ago. Stopped: its process gone. `stepAgo`: how long ago the
+   * step started, in seconds (default 7 min). */
+  frozen?: { step: number; idle: number; state: 'running' | 'stopped'; within?: number; stepAgo?: number }
+  /** Actions a test added (globalThis.flowDemoAct), newest last. */
+  acts?: Act[]
   done?: () => void
   /** How long each step takes, when not FLOW_APP_DEMO_STEP_MS. */
   stepMs?: number
@@ -66,9 +90,24 @@ export class DemoProgress {
   private runs = new Map<string, Run>()
   readonly mode = process.env.FLOW_APP_DEMO_PROGRESS || ''
   private stepMs = Number(process.env.FLOW_APP_DEMO_STEP_MS) || 4000
+  /** "activity": every time counted from here, so a test with the window's clock fixed reads exact ages. */
+  private anchor = this.mode === 'activity' ? Number(process.env.FLOW_APP_DEMO_NOW) || Date.now() : null
+  private old = Boolean(process.env.FLOW_APP_DEMO_OLD_ENGINE)
+  private clock = () => this.anchor ?? Date.now()
 
   constructor() {
-    const now = Date.now()
+    const now = this.clock()
+    if (this.mode === 'activity') {
+      this.runs.set('login-rate-limit', { command: 'run', steps: RUN, began: now - 252_000, frozen: { step: 1, idle: 12, state: 'running', within: 0.6, stepAgo: 252 } })
+      this.runs.set('review-search-filters', { command: 'review', steps: REVIEW, began: now - 7 * 60_000, frozen: { step: 1, idle: 3, state: 'running', within: 0.4 } })
+      // A test adds an action as the engine would write it: `ago` seconds before the anchor (negative: after it).
+      ;(globalThis as { flowDemoAct?: (card: string, a: { text: string; kind?: string; open?: boolean; ago?: number }) => void }).flowDemoAct = (card, a) => {
+        const r = this.runs.get(card)
+        if (!r) return
+        const at = local(now - (a.ago ?? 0) * 1000)
+        r.acts = [...(r.acts ?? []), { text: a.text, kind: a.kind ?? 'say', at, open: Boolean(a.open), since: a.open ? at : null }]
+      }
+    }
     if (this.mode === '1') this.runs.set('login-rate-limit', { command: 'run', steps: RUN, began: now })
     if (this.mode === 'stalled') {
       this.runs.set('login-rate-limit', { command: 'run', steps: RUN, began: now - 20 * 60_000, frozen: { step: 3, idle: 6 * 60, state: 'running' } })
@@ -101,7 +140,7 @@ export class DemoProgress {
   }
 
   /** The card's progress as `flow status` has it (`working`), or null. */
-  working(card: string, now = Date.now()): Record<string, unknown> | null {
+  working(card: string, now = this.clock()): Record<string, unknown> | null {
     const r = this.runs.get(card)
     if (!r) return null
     const of = r.steps.length
@@ -115,15 +154,17 @@ export class DemoProgress {
       done()
     }
     const i = Math.min(Math.floor(at), of - 1)
-    const stepBegan = f ? now - 7 * 60_000 : r.began + i * ms
+    const stepBegan = f ? now - (f.stepAgo ?? 420) * 1000 : r.began + i * ms
     const [phase, label, estimate] = r.steps[i]
     const within = f ? (f.within ?? 0.4) : at - i
     const count = phase === 'reviews' ? { done: Math.min(10, Math.floor(within * 10)), of: 10, unit: 'reviews' }
       : phase === 'doc' ? { done: Math.floor(within * 12), of: 12, unit: 'parts' } : null
     // The estimate scaled so the bar and the time left move as the demo does.
     const est = f ? estimate : Math.round(ms / 1000 * (estimate / 300))
+    const inside = detail(phase, within, stepBegan)
+    const acts = this.old ? null : activity(r, phase, within, stepBegan, now, ms, inside)
     return {
-      command: r.command, phase, step: i + 1, of, label, steps: r.steps.map((s) => s[1]), count, detail: detail(phase, within, stepBegan),
+      command: r.command, phase, step: i + 1, of, label, steps: r.steps.map((s) => s[1]), count, detail: inside, ...acts,
       started: local(stepBegan), command_started: local(r.began), estimate_s: est,
       later_s: r.steps.slice(i + 1).reduce((n, s) => n + (f ? s[2] : Math.round(ms / 1000 * (s[2] / 300))), 0),
       took: r.steps.slice(0, i).map((s) => (f ? Math.round(s[2] * 0.8) : Math.round(ms / 1000))),
@@ -133,6 +174,36 @@ export class DemoProgress {
       at: local(now)
     }
   }
+}
+
+/**
+ * What the step's agents are doing, as lib/flowprogress.py writes it (0.4.1): the actions so far (newest last, at most
+ * 12), the latest (`activity`, open while it is still going), when they last did anything, and each running review's or
+ * trying scenario's own latest action (in `inside`, which it fills). A frozen step's last action is `idle` seconds old;
+ * a moving one's go by as the step does.
+ */
+function activity(r: Run, phase: string, within: number, stepBegan: number, now: number, ms: number, inside: Record<string, unknown> | null) {
+  const list = ACTS[phase] ?? [['Working on it', 'say']]
+  const f = r.frozen
+  const last = f ? now - f.idle * 1000 : now
+  const span = Math.max(1, last - stepBegan)
+  const upto = f ? list.length : Math.max(1, Math.min(list.length, Math.ceil(within * list.length)))
+  const acts: Act[] = list.slice(0, upto).map(([text, kind], i, all) =>
+    ({ text, kind, at: local(f ? last - (all.length - 1 - i) * Math.min(60_000, span / all.length) : stepBegan + (i * ms) / list.length) }))
+  acts.push(...(r.acts ?? []))
+  const latest = acts[acts.length - 1]
+  // Each review under way, or the scenario being tried, says its own latest action.
+  const items = Array.isArray(inside?.items) ? (inside.items as Record<string, unknown>[]) : []
+  const going = items.filter((x) => x.state === 'running' || x.state === 'trying')
+  const OWN = ['Searching the code', 'Reading the tests', 'Reading the changes']
+  going.forEach((x, k) => {
+    const ago = f && f.idle >= 300 ? f.idle : going.length - 1 - k === 0 ? (f?.idle ?? 0) : 12
+    x.activity = x.state === 'trying' ? { text: 'Using the app in the browser', kind: 'browser', at: local(now - 40_000), open: true, since: local(now - 40_000) }
+      : { text: OWN[k % OWN.length], kind: k ? 'read' : 'search', at: local(now - ago * 1000), open: false, since: null }
+  })
+  const own = going.map((x) => x.activity as Act).filter((a) => a.open)
+  const top = own[0] && !r.acts?.length ? own[0] : { ...latest, open: Boolean(latest.open), since: latest.since ?? null }
+  return { activity: top, actions: acts.slice(-12).map(({ text, at, kind }) => ({ text, at, kind })), last_activity: top.open ? local(now) : top.at }
 }
 
 /**

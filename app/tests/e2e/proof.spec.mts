@@ -396,7 +396,7 @@ test('Behaviour: what it is, what it does and whether it can be approved fit the
     // One row per behaviour the count counts, the six criteria, every one in view: the one that needs the person,
     // then the proven ones behind one fold (2026-12-18), with no "+N more".
     const rows = view.getByTestId('behaviour-item')
-    await expect(view.getByTestId('proven-fold')).toHaveText('5 more, proven')
+    await expect(view.getByTestId('proven-fold')).toHaveText('5 more, proven · 5 unread')
     if ((await view.getByTestId('proven-fold').getAttribute('aria-expanded')) === 'false') await view.getByTestId('proven-fold').click()
     await expect(rows).toHaveCount(6)
     await expect(view.getByTestId('what-it-does').getByTestId('show-more')).toHaveCount(0)

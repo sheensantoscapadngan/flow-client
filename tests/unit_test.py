@@ -1601,6 +1601,22 @@ def reader_words_test():
           "chats answer in plain words by default, without being asked to simplify")
 
 
+def stop_labels_test():
+    print("== a stop's label names its items by their titles, never by key (2026-12-18)")
+    flow = load_flow()
+    check(flow.stop_item("T2", "An admin exports the list")["label"] == "An admin exports the list"
+          and flow.stop_item("T2", None, "A test that needs your step")["label"] == "A test that needs your step"
+          and flow.stop_item("BUG-1@8bcf29")["label"] == "one more item",
+          "an item with no title is called what it is, never its key")
+    stops = flow.labelled_stops([
+        {"code": "verify_failed", "title": "Final verification failed", "detail": "see finish-report.md"},
+        {"code": "high_findings", "title": "x", "detail": "BUG-1@8bcf29, CDX-2", "items": [flow.stop_item("BUG-1@8bcf29", "Off by one")]},
+        {"code": "rework_alarm", "title": "x", "detail": "keep patching that code, or rethink it"},
+        {"code": "open_decisions", "title": "x", "detail": "Q1, Q2"}])
+    check([s["label"] for s in stops] == ["", "Off by one", "keep patching that code, or rethink it", ""],
+          "a detail with keys or Flow's own files in it is no label (the app shows the title); a plain one is")
+
+
 def no_ids_test():
     print("== every conversation with the person says to name no internal id (issue 51)")
     import inspect
@@ -1851,7 +1867,7 @@ def run_out(fn):
 
 
 try:
-    for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
+    for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, stop_labels_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test,
               doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test):
         t()
 finally:

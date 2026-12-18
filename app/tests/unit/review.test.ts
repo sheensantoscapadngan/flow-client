@@ -7,6 +7,9 @@ import { summarize } from '../../src/shared/logic'
 import { reviewNextView } from '@shared/stages'
 import {
   defaultReviewTab,
+  fillBlobLinks,
+  toCommentsPosted,
+  togetherReady,
   allKeys,
   autoReviewSoon,
   codeLink,
@@ -76,7 +79,8 @@ describe('review board and card', () => {
       ['triage', '', 'Findings'],
       // Flow drafts by itself (ReviewCard); this is for when that did not finish.
       ['comments', 'Draft again', 'Comments'],
-      ['comments', 'Post review (3)', 'Comments'],
+      // Never a post: each comment goes up from its own Post on Comments, where this leads.
+      ['comments', 'Read them', 'Comments'],
       ['waiting_on_author', '', 'Waiting'],
       // flow says "reviewing" here (its review stages went stale when the head moved); nothing runs, so the app
       // reads the author's push and the finished round instead.
@@ -90,12 +94,14 @@ describe('review board and card', () => {
     expect(reviewStrip(reviewView(snap('8-followup'))).at(-1)).toMatchObject({ label: 'Round 1' })
     expect(reviewStripDetail(reviewStrip(reviewView(snap('3-triage'))))).toBe('Findings · 7 to decide')
   })
-  it('counts only the drafts that go up in Post review', () => {
+  it('leads to the drafts still to post, never posting them all', () => {
     const s = snap('5-comments')
     const v = reviewView(s)
-    const ns = v.drafts.filter((d) => !d.posted).map((d) => d.n)
-    expect(reviewPrimary(s, v, [ns[0]]).label).toBe(`Post review (${ns.length - 1})`)
-    expect(reviewPrimary(s, v, ns).label).toBe('')
+    expect(reviewPrimary(s, v)).toEqual({ kind: 'tab', label: 'Read them', tab: 'comments' })
+    expect(reviewNextView(s, v)).toMatchObject({ says: '3 drafted comments to look at.', primary: { kind: 'tab', tab: 'comments' }, secondary: null })
+    // One left: it says so.
+    const one = { ...s, comments: { ...s.comments!, drafts: s.comments!.drafts.map((d, i) => ({ ...d, posted: i > 0 })) } }
+    expect(reviewPrimary(one, reviewView(one)).label).toBe('Read it')
   })
   it('drafts what triage raised, and later only the drafts whose decision changed; posting waits for them', () => {
     const before = reviewView(snap('4-to-draft'))
@@ -150,13 +156,13 @@ describe('review board and card', () => {
     expect(drafting(writing, reviewView(writing))).toBe(true)
     expect(reviewNextView(writing, reviewView(writing), { canStop: true })).toMatchObject({
       state: 'running', says: 'Testing, and drafting your comments. Nothing needed from you.', primary: null })
-    // Drafted: Post review, the same one confirmation, while the tests still run; Stop stays beside it.
+    // Drafted: the drafts to look at (each posted from its own Post), while the tests still run; Stop stays beside it.
     const drafted = testing(snap('5-comments'))
     const v = reviewView(drafted)
-    expect(reviewPrimary(drafted, v).label).toBe('Post review (3)')
+    expect(reviewPrimary(drafted, v).label).toBe('Read them')
     expect(reviewNextView(drafted, v, { canStop: true })).toMatchObject({
-      state: 'running', says: 'Testing. 3 comments drafted. Read them, then post your review.',
-      primary: { kind: 'action', action: 'post', label: 'Post review (3)' }, secondary: { kind: 'stop' } })
+      state: 'running', says: 'Testing. 3 drafted comments to look at.',
+      primary: { kind: 'tab', tab: 'comments', label: 'Read them' }, secondary: { kind: 'stop' } })
     expect(reviewNextView(drafted, v, { canStop: true }).working).toMatchObject({ command: 'test' })
     // The review itself or a follow-up round running changes what there is to draft: the comments wait for those.
     for (const command of ['review', 'followup']) {
@@ -265,5 +271,28 @@ describe('a follow-up round testing the new commits', () => {
   it('says it checks the new commits before the test pass, and for a pass with no earlier one', () => {
     expect(says(round(null, 'check'))).toMatch(/^Checking the new commits\. /)
     expect(says(round({ unit: 'scenarios', now: 'trying', listed: false, items: items(['pass']) }))).toMatch(/^Checking the new commits\. /)
+  })
+})
+
+describe('posting one comment at a time', () => {
+  const pr = { url: 'https://github.com/acme/app/pull/7', number: 7, head_sha: 'abc123', head: 'feature' } as Parameters<typeof fillBlobLinks>[1]
+  it('fills a link to code written without its commit with the PR’s head', () => {
+    expect(fillBlobLinks('See [calc.js](https://github.com/acme/app/blob//calc.js#L2).', pr)).toBe('See [calc.js](https://github.com/acme/app/blob/abc123/calc.js#L2).')
+    expect(fillBlobLinks('https://github.com/acme/app/blob/def456/calc.js', pr)).toBe('https://github.com/acme/app/blob/def456/calc.js')
+    // No head commit known: the PR's head ref, which GitHub resolves.
+    expect(fillBlobLinks('https://github.com/acme/app/blob//a.js', { url: 'https://github.com/acme/app/pull/7', number: 7 } as typeof pr)).toBe('https://github.com/acme/app/blob/refs/pull/7/head/a.js')
+    expect(fillBlobLinks('https://github.com/acme/app/blob//a.js', null)).toBe('https://github.com/acme/app/blob//a.js')
+  })
+  it('reads what a post answered, keeping only GitHub links', () => {
+    expect(toCommentsPosted({ posted: [{ ids: ['BUG-1'], url: 'https://github.com/acme/app/pull/7#pullrequestreview-1' }, { ids: ['X', 2], url: 'https://example.com/x' }, 'junk'] }))
+      .toEqual({ posted: [{ ids: ['BUG-1'], url: 'https://github.com/acme/app/pull/7#pullrequestreview-1' }, { ids: ['X'], url: null }] })
+    expect(toCommentsPosted(null)).toEqual({ posted: [] })
+  })
+  it('posts Comment on all together only once every one is drafted, and never one already up', () => {
+    const d = (n: number, ids: string[], more: object = {}) => ({ n, ids, file: null, line: null, body: `draft ${n}`, posted: false, ...more })
+    expect(togetherReady({ drafts: [d(1, ['A'])] }, ['A', 'B'])).toBeNull()
+    expect(togetherReady({ drafts: [d(1, ['A']), d(2, ['B'], { stale: true })] }, ['A', 'B'])).toBeNull()
+    expect(togetherReady({ drafts: [d(1, ['A', 'B']), d(2, ['C'], { posted: true })] }, ['A', 'B', 'C'])?.map((x) => x.n)).toEqual([1])
+    expect(togetherReady({ drafts: [d(1, ['A'], { posted: true })] }, ['A'])).toEqual([])
   })
 })

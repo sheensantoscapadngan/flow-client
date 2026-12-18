@@ -54,6 +54,42 @@ export function codeLink(pr: PrInfo | null | undefined, file: string | null | un
   return `https://github.com/${owner}/${repo}/blob/${ref}/${file.split('/').map(encodeURIComponent).join('/')}${line ? `#L${line}` : ''}`
 }
 
+/** A comment's text with each GitHub code link that lacks its commit (`.../blob//src/app.js#L4`, as an older draft
+ * could write it) pointing at the PR's head, so it opens. Flow fills these in itself now (bin/flow fill_blob_links);
+ * this mends a comment posted before. */
+export function fillBlobLinks(text: string, pr: PrInfo | null | undefined): string {
+  if (!text.includes('/blob//')) return text
+  const m = pr?.url ? PR_URL.exec(pr.url) : null
+  const ref = pr?.head_sha || pr?.head || (m ? `refs/pull/${pr?.number ?? m[3]}/head` : null)
+  return ref ? text.replace(/(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/blob)\/\//g, `$1/${ref}/`) : text
+}
+
+/** What POST /api/tasks/<t>/comments/post answers: the drafts that went up (by the decision ids each covers), each
+ * with the review it went up in. */
+export interface CommentsPosted {
+  posted: { ids: string[]; url: string | null }[]
+}
+
+/** Comment on all clear defects (design.md section 32) posts their comments together, as one review, once Flow has
+ * drafted every one: the drafts still to post then (none when they are all up), or null while one is still to draft,
+ * or to draft again. `ids`: the decisions' ids (a row's draftId). */
+export function togetherReady(v: Pick<ReviewView, 'drafts'>, ids: readonly string[]): Draft[] | null {
+  const drafts = ids.map((id) => v.drafts.find((d) => d.ids.includes(id)))
+  if (drafts.some((d) => !d || (d.stale && !d.posted))) return null
+  return [...new Map(drafts.filter((d): d is Draft => Boolean(d) && !d!.posted).map((d) => [d.n, d])).values()]
+}
+
+export function toCommentsPosted(raw: unknown): CommentsPosted {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const list = Array.isArray(r.posted) ? r.posted.filter((p): p is Record<string, unknown> => Boolean(p) && typeof p === 'object') : []
+  return {
+    posted: list.filter((p) => Array.isArray(p.ids)).map((p) => ({
+      ids: (p.ids as unknown[]).filter((i): i is string => typeof i === 'string'),
+      url: typeof p.url === 'string' && isGithubUrl(p.url) ? p.url : null
+    }))
+  }
+}
+
 // ------------------------------------------------------------------------------------------------ board
 
 // flow's order: the reviews run, you read the walkthrough, triage, then the comments go up and the author answers.
@@ -273,7 +309,8 @@ export function reviewStripDetail(steps: ReviewStep[]): string {
  */
 export type ReviewPrimary =
   | { kind: 'tab'; label: string; tab: ReviewTab }
-  | { kind: 'action'; label: string; action: 'draft' | 'post' | 'followup' | 'stop' | 'review' | 'replies'; tone?: 'quiet' }
+  // `post`: Try again on a post of every draft that stopped (an older Flow's); the Next panel never posts.
+  | { kind: 'action'; label: string; action: 'draft' | 'post' | 'followup' | 'stop' | 'review'; tone?: 'quiet' }
   | { kind: 'link'; label: string; url: string }
   | { kind: 'wait'; label: string }
 
@@ -316,9 +353,22 @@ export function redraftWhy(v: ReviewView): 'decision' | 'conversation' | 'both' 
  * or the card's `working` when that is the drafting (an older engine, the demo). */
 export function draftWork(s: TaskStatus): Working | null {
   const own = toWorking(s.drafting)
-  if (own) return own
+  if (own && isDrafting(own)) return own
   const w = toWorking(s.working)
-  return w?.command === 'draft-comments' ? w : null
+  return w && isDrafting(w) ? w : null
+}
+
+/** Whether a progress is the comments being drafted: `flow comments --draft-only`, or `flow comments` at its first
+ * step (writing them, before it posts them). The engine's `drafting` also carries other work that runs beside a test
+ * pass (posting the comments, Open the PR now, posting replies): that is not drafting. */
+const isDrafting = (w: Working) => w.command === 'draft-comments' || (w.command === 'comments' && w.step === 1 && w.of > 1)
+
+/** Work the engine reports beside the card's own progress (`drafting`, while a test pass holds `working`) that is not
+ * the comments being drafted: posting them, Open the PR now, posting replies. The Next panel shows it as its own
+ * progress line when the card's own has none to show. Null otherwise. */
+export function besideWork(s: TaskStatus): Working | null {
+  const w = toWorking(s.drafting)
+  return w && active(w) && !isDrafting(w) ? w : null
 }
 
 /** Whether Claude is drafting the comments now (`flow comments --draft-only`), as against posting them. */
@@ -336,14 +386,15 @@ export function commentsFree(s: TaskStatus): boolean {
   return !runs(s).some((r) => ['comments', 'review', 'followup'].includes(r.command))
 }
 
-/** `held`: drafts the person holds back; they are not counted in Post review (N). */
-export function reviewPrimary(s: TaskStatus, v: ReviewView, held: number[] = []): ReviewPrimary {
+/** The one thing next on a review. It never posts: each comment and reply goes up from its own Post on Comments
+ * (design.md section 31), so after the findings it leads to what is left to look at there. */
+export function reviewPrimary(s: TaskStatus, v: ReviewView): ReviewPrimary {
   const none: ReviewPrimary = { kind: 'wait', label: '' }
   if (v.running) {
     if (runs(s)[0]?.command === 'followup') return { kind: 'wait', label: 'Review what changed' }
     // A test pass running: the comments still go up (commentsFree), only Flow's own next steps wait.
     if (!commentsFree(s)) return none
-    if (v.stage === 'comments') return commentsPrimary(v, held)
+    if (v.stage === 'comments') return commentsPrimary(v)
     if (v.stage === 'round' && !v.followup.author_pushed && draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
     return none
   }
@@ -355,27 +406,23 @@ export function reviewPrimary(s: TaskStatus, v: ReviewView, held: number[] = [])
     case 'triage':
       return none
     case 'comments':
-      return commentsPrimary(v, held)
+      return commentsPrimary(v)
     case 'waiting_on_author':
       return none
     case 'round':
       // The author pushed: the next round reads only what changed. Otherwise the round is read and your replies wait.
       if (v.followup.author_pushed) return { kind: 'action', label: 'Review what changed', action: 'followup' }
       if (draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
-      return { kind: 'action', label: 'Post your replies', action: 'replies' }
+      return { kind: 'tab', label: 'Read them', tab: 'comments' }
   }
 }
 
-/** Post review (N), or Draft again when the drafts did not finish. */
-function commentsPrimary(v: ReviewView, held: number[]): ReviewPrimary {
-  const none: ReviewPrimary = { kind: 'wait', label: '' }
-  // Claude drafts by itself once triage is applied; this is for when that did not finish. Posting waits for it.
+/** Draft again when the drafts did not finish; else the drafted comments still to post, on Comments. */
+function commentsPrimary(v: ReviewView): ReviewPrimary {
+  // Claude drafts by itself once triage is applied; this is for when that did not finish.
   if (draftsDueKey(v)) return { kind: 'action', label: 'Draft again', action: 'draft' }
-  const n = v.drafts.filter((d) => !d.posted && !held.includes(d.n)).length
-  if (!n) return none
-  // A later batch, once your review is up: it goes up as a new review on the PR.
-  const more = v.posted.length > 0 || v.drafts.some((d) => d.posted)
-  return { kind: 'action', label: more ? `Post ${n} more comment${n === 1 ? '' : 's'}` : `Post review (${n})`, action: 'post' }
+  const n = v.drafts.filter((d) => !d.posted).length
+  return n ? { kind: 'tab', label: n === 1 ? 'Read it' : 'Read them', tab: 'comments' } : { kind: 'wait', label: '' }
 }
 
 /** Stop, beside the primary while flow reviews (an outline button that asks first). */
