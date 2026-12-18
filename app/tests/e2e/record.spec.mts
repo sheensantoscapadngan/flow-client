@@ -155,7 +155,8 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(open).toContainText('Flow recommends Only a link')
     await expect(open.getByTestId('decision-options').getByRole('button')).toHaveText([/Only a link\s*Flow recommends/, 'Attach the file under 5 MB', /^Attach the file when it is under 5 MB, and for anything larger/])
     await expect(open.getByTestId('decision-own')).toHaveText('Your own answer')
-    const first = view.getByTestId('decision').first()
+    // Decided ones are grouped by who decided (Flow decided, You decided, ...): the person's newest leads theirs.
+    const first = view.locator('[data-testid=decisions-group][data-by=user] [data-testid=decision]').first()
     await expect(first.getByTestId('decision-chosen')).toHaveText('24 hours')
     await expect(first.getByTestId('decision-quote')).toContainText('Member lists are personal data')
     await expect(first.getByTestId('decision-from')).toHaveText('While planning')

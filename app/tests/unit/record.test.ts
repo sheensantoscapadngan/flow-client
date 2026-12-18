@@ -479,7 +479,8 @@ describe('deriving a record from the status', () => {
     expect(found.map((b) => b.id)).toEqual(keys)
     expect(found.every((b) => b.status === 'threatened' || b.status === 'dropped')).toBe(true)
     const triaged = r.decisions.find((d) => d.id === 'BUG-1@69097f')!
-    expect(triaged).toMatchObject({ title: 'average() returns NaN for an empty list', chosen: 'Comment', who: 'reviewer', about: ['BUG-1@69097f'], why: 'Every new account hits it.' })
+    // The person's own answer on a finding: theirs (lib/flowrecord.py WHO), not a reviewer's.
+    expect(triaged).toMatchObject({ title: 'average() returns NaN for an empty list', chosen: 'Comment', who: 'user', about: ['BUG-1@69097f'], why: 'Every new account hits it.' })
     expect(r.decisions.filter((d) => d.chosen === null).every((d) => d.source === 'triage')).toBe(true)
   })
 })

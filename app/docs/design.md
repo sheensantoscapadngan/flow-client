@@ -1913,7 +1913,7 @@ screen. Where it conflicts with an earlier section, it wins.
   - Shape: `{id, question: behaves|looks|feels|rules, statement, before?, after?, status:
     intended|built|proven|threatened|dropped, decisions: [ids], evidence: [ids]}`.
 - **Decision**: a choice between options that shapes behaviour.
-  - Shape: `{id, question, options, chosen, why, who: user|reviewer|claude-recommended, at, from: {conversation,
+  - Shape: `{id, question, options, chosen, why, who: user|reviewer|claude|claude-recommended, at, from: {conversation,
     turn, quote}, about: [behaviour ids], supersedes?, superseded_by?, conflicts: [ids]}`.
   - Sources are design.md "Decisions as data": plan decisions and review responses, triage, discuss,
     threads, deviations, fix ledger. To those, add the `about` link and the quoted reasoning from the
@@ -1932,6 +1932,26 @@ screen. Where it conflicts with an earlier section, it wins.
 - **Per card: how the thinking moved.**
   - The Decisions view shows current decisions first, each with its why quoted from the conversation and a
     link back to that turn.
+  - **Grouped by who decided** (2026-12-18), in this order: **Open**, then **Flow decided**, **You decided**,
+    **Reviewers**, then **About the work** (folded). Decisions says why the system does what it does, and the choices
+    Flow made on its own, with nobody asking, are where agents make product calls, so they come first and are never
+    mixed in with the person's own.
+    - **Who**, from the record's `who` (shared/record.ts `toWho`): `claude` is Flow's; `user` is the person's;
+      `claude-recommended` on a decided entry means the person picked Flow's recommendation in the plan
+      (lib/flowrecord.py), so it is under You decided, its line saying "You, as Flow recommended"; `reviewer` is
+      Reviewers. The person's own answers on findings (triage) are theirs, not a reviewer's. A decision without a
+      `who` goes by where it came from, as the engine's `WHO` does; when neither says, it is **unknown**, in a last
+      group, "Who decided isn’t recorded", and never shown as "You".
+    - **No Keep button** on each of Flow's decisions: the review-fix loop makes several a round, so Keep would become
+      a rubber stamp. They count as accepted when the person approves. Each group's heading says how many of it are
+      read, from the existing read marks (section 28): "Flow decided · 6, 4 read", "all read" once every one is.
+    - A decision not followed is counted in its own group's heading ("· 1 not followed", amber, jumping to it); one
+      about the code, on the line pointing to How it's built.
+    - **Review cards keep one "Decided" group**: a review's decisions are its triage, all the person's, and its
+      findings are on the Findings rows.
+    - The tab's amber count is unchanged: what needs the person (the engine's `open`, with the walkthrough's choices
+      left), never the decided ones, whoever made them.
+    - View: docs/ux/decisions-by-who-*.png.
   - Superseded decisions fold under the one that replaced them ("was X, changed because Y").
   - A decision on a finding or a review point says what happens to it, as a small chip under its title, never the
     engine's one word ("Drop", "Change"): **Won’t fix**, **Changed in the code** (**Not changed yet** until it is
@@ -2436,8 +2456,10 @@ details are a section of their own, after Evidence, so Behaviour stays light.
 - It holds what is implementation, each thing once: what it touches, the choices made while building, and the
   walkthrough's system diagrams ("How the parts fit together": How the parts touch and each journey's diagram).
   Behaviour keeps what people see: what it does, with the rules, limits, messages, states and cases for existing users
-  folded into its rows. Decisions no longer lists the decisions about code: one line says how many there are and links to the
-  tab (a "not followed" one opens there, at it). The plan's build decisions are no longer folded under the intended
+  folded into its rows. Decisions no longer lists the decisions about code: one line says how many there are and how
+  many of them Flow made, and links to the tab ("Flow made 3 of the 4 choices about the code, which change nothing
+  people see. They are on How it’s built."; `codeChoicesLine` in shared/built.ts; a walkthrough choice the record
+  does not hold is Flow's). A "not followed" one is counted on that line and opens there, at it. The plan's build decisions are no longer folded under the intended
   behaviour.
 - The list is `buildChoices` (shared/built.ts): the walkthrough's choices (D2 `flows.decisions`) and the record's
   decisions about code (`isBuild`, or nothing you could see shows it), matched by id (`walkthrough:DC2`, or a plan
@@ -3802,14 +3824,15 @@ A "done reading" mark, like marking files as viewed on GitHub, keeps a large cha
 through every behaviour and every decision, confirms it, and marks it read.
 
 **On each row.** Every behaviour row (Behaviour, What it does), every row of Evidence's list (each behaviour, and the
-code checks' line), every decided decision (Decisions, in all three groups) and every row of How it's built (below) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
+code checks' line), every decided decision (Decisions, in every group: by who decided, and About the work) and every row of How it's built (below) has a small checkbox, "Mark read", beside its status chip; checked, it says "Read". A read row folds to its one
 line, dimmed, its status chip and mark still in view; a click opens it again (still read), and closing it folds it
 back. Opened at from anywhere else (a chip on Behaviour, a link to a piece of proof inside it), a folded read row
 opens too, still read (`useReadRow`'s `inside`). Evidence never asks for a row to be unmarked to see proof it holds:
 "Also shown by" opens that proof in place (section 19). Open decisions are not read but answered, so they have none: the tab's amber count stays theirs.
 
 **On each tab.** Beside the heading: "4 of 9 read", Next unread (also `n` anywhere on the tab but a text field), which
-opens what +N more or a folded group hides, and Show unread only. The tab itself carries a quiet grey count of what is
+opens what +N more or a folded group hides, and Show unread only. On Decisions, each group by who decided also says
+how many of it are read in its heading ("Flow decided · 6, 4 read"; section 19). The tab itself carries a quiet grey count of what is
 not read yet, only where no amber count is already there (what needs a decision wins). Counts show once there is
 something built to read (Discussion and In review on a change; on a review once Flow has read the PR), never on a done
 card.

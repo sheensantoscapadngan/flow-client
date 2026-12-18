@@ -258,8 +258,9 @@ test('Decisions: the choice about behaviour leads, the code choices are a line p
     // No summary line: the header and the groups already count them (QA 2026-12-13).
     await expect(view.getByTestId('decisions-summary')).toHaveCount(0)
     await expect(view.getByTestId('decisions-current').getByTestId('decision-followed')).toHaveText('Followed')
-    // The choices about code are not listed here again: one line says where they are (2026-12-14).
-    await expect(view.getByTestId('decisions-build')).toHaveText('4 choices about the code, which change nothing people see, are on How it’s built.')
+    // The choices about code are not listed here again: one line says where they are (2026-12-14), and how many of
+    // them Flow made (2026-12-18).
+    await expect(view.getByTestId('decisions-build')).toHaveText('Flow made 3 of the 4 choices about the code, which change nothing people see. They are on How it’s built.')
     await expect(view.getByTestId('decision')).toHaveCount(1)
     // On each decision, every chip names a different behaviour, and none ends on a dangling word.
     for (const d of await view.getByTestId('decision').all()) {

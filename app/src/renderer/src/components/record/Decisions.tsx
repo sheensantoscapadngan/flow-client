@@ -1,8 +1,9 @@
 // The Decisions view (design.md section 19): everything that needs or records a choice, and how the thinking on a card
 // moved. What needs the person on top: the comments on their own pull request, open decisions with their options and
 // Flow's recommendation, and the walkthrough's risks to decide and points worth raising, each worded as the choice
-// (behaviour/ToDecide.tsx). Then what was decided, each with its why quoted from the conversation and a link back to
-// it; decisions about code are the How it's built tab's, and a line here points there. What a decision replaced folds
+// (behaviour/ToDecide.tsx). Then what was decided, grouped by who decided (Flow decided, You decided, Reviewers), each
+// with its why quoted from the conversation and a link back to it; decisions about code are the How it's built tab's,
+// and a line here points there, saying how many Flow made. What a decision replaced folds
 // under it ("was X, changed because Y"); a conflict with another decision (on this card or one before it) is flagged
 // in amber. On a review card, triage sits here too: deciding on findings
 // is deciding.
@@ -20,7 +21,6 @@ import {
   askKey,
   chipNames,
   isProcess,
-  followedCounts,
   followedOf,
   ownQuote,
   quoteAdds,
@@ -28,6 +28,9 @@ import {
   settleConflictRequest,
   settledLine,
   wasLine,
+  followedCounts,
+  decidedBy,
+  decidedGroups,
   WHO_LABEL,
   type CardRecord,
   type DecisionEntry,
@@ -49,10 +52,10 @@ import { RecordDecision } from './RecordDecision'
 import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
 import { FollowedChip, FollowedDetail, ShowIt, followedSays } from './Followed'
 import { peekFocus, takeFocus, usePublished, watchFocus } from './store'
-import { aboutCode } from '../../../../shared/built'
+import { aboutCode, codeChoicesLine } from '../../../../shared/built'
 import { useHowBuilt } from '../behaviour/HowBuilt'
 import { useToDecide, type ToDecide } from '../behaviour/ToDecide'
-import { ReadBar, useReadRow } from './ReadMark'
+import { ReadBar, useReadProgress, useReadRow } from './ReadMark'
 import { useCardEngine } from '../Machines'
 import { decisionReadItem, type ReadItem } from '../../../../shared/readmarks'
 import type { TaskStatus } from '../../../../shared/types'
@@ -103,8 +106,10 @@ function WithChange(props: DecisionsProps & { change: NonNullable<DecisionsProps
   // On a review the walkthrough's risks and points are Findings rows (record/Findings.tsx), under the finding each
   // restates: not choices here as well.
   const extra = kind === 'review' ? { ...all, choices: null, count: 0 } : all
-  // How many choices How it's built lists: its walkthrough's too, not only the record's.
-  const built = useHowBuilt(props.task, kind, s, props.record).choices.length
+  // How many choices How it's built lists, its walkthrough's too, not only the record's; and how many Flow made (a
+  // walkthrough choice the record does not hold is Flow's).
+  const choices = useHowBuilt(props.task, kind, s, props.record).choices
+  const built = { n: choices.length, flow: choices.filter((c) => !c.decision || decidedBy(c.decision.who) === 'claude').length }
   return <DecisionsView {...props} extra={extra} built={built} />
 }
 
@@ -149,7 +154,7 @@ export function useFocus(task: string) {
 
 const panel = 'rounded-[10px] border border-border bg-surface transition-shadow duration-150 data-[focused=true]:ring-2 data-[focused=true]:ring-ring/60'
 
-function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, onRecord, deciding, hideOpen, hideCurrent, footer, session, onRecorded, answerOpen, threads, onShow = null, proving = [], change, extra, built: builtCount }: DecisionsProps & { extra?: ToDecide; built?: number }) {
+function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, onRecord, deciding, hideOpen, hideCurrent, footer, session, onRecorded, answerOpen, threads, onShow = null, proving = [], change, extra, built: builtCount }: DecisionsProps & { extra?: ToDecide; built?: { n: number; flow: number } }) {
   const m = decisionsModel(record)
   const root = useFocus(task)
   // Ask about this on any decision: its own thread, from a click or `a` on the row in focus.
@@ -171,7 +176,12 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   const current = shown.filter((e) => !isProcess(e.d) && !aboutCode(e.d))
   const built = shown.filter((e) => !isProcess(e.d) && aboutCode(e.d))
   const work = shown.filter((e) => isProcess(e.d))
-  const builtN = Math.max(builtCount ?? 0, built.length)
+  // Decided, by who decided: Flow's own first (design.md section 19, 2026-12-18). A review's decisions are its
+  // triage, all the person's: one group there, as before.
+  const review = change?.kind === 'review'
+  const groups = review ? (current.length ? [{ by: 'all', label: 'Decided', entries: current }] : []) : decidedGroups(current)
+  const builtOwn = { n: built.length, flow: built.filter((e) => decidedBy(e.d.who) === 'claude').length }
+  const toCode = builtCount && builtCount.n >= builtOwn.n ? builtCount : builtOwn
   const openView = usePublished(task)?.open ?? null
   const [workOpen, setWorkOpen] = useState(() => work.some((e) => e.d.id === peekFocus(task)))
   // Sent here at a decision about code (the Next panel's "not followed"): it is on How it's built, so it opens there.
@@ -180,7 +190,11 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
     const id = peekFocus(task)
     if (id && openView && builtIds.split('\n').includes(id)) openView('built', id)
   }, [task, openView, builtIds])
-  const counts = followedCounts(record)
+  const notFollowed = (entries: DecisionEntry[]) => entries.filter((e) => followedOf(record, e.d)?.state === 'not_followed')
+  // On a review, the record's whole count in its one heading, as before; on a build, each group's own, and the code's on
+  // the line pointing to How it's built.
+  const counts = review ? followedCounts(record) : null
+  const builtNot = review ? [] : notFollowed(built)
   const jump = (id: string) => {
     // A decision about code is on How it's built: opened there, at it.
     if (built.some((e) => e.d.id === id) && openView) return openView('built', id)
@@ -192,7 +206,7 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
     setTimeout(() => delete el.dataset.focused, 1600)
   }
   // Each decided one as it is read (design.md section 28), in page order; Next unread opens a folded group first.
-  const reads = [...current, ...work].map((e) => decisionReadItem(e.d, record))
+  const reads = [...groups.flatMap((g) => g.entries), ...work].map((e) => decisionReadItem(e.d, record))
   const readOf = new Map(reads.map((r) => [r.id, r]))
   const reveal = (key: string) => {
     if (work.some((e) => `d:${e.d.id}` === key)) setWorkOpen(true)
@@ -211,7 +225,10 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   // The walkthrough's choices on the page: those left, and those answered here, which stay in place saying what was
   // recorded and what follows, also once none is left (the answer itself folds under About the work).
   const choosing = Boolean(extra?.choices)
-  const toBuilt = builtN > 0 ? <BuiltLine n={builtN} onOpen={openView ? () => openView('built') : null} /> : null
+  const toBuilt = toCode.n > 0 ? (
+    <BuiltLine n={toCode.n} flow={toCode.flow} onOpen={openView ? () => openView('built') : null}
+      notFollowed={builtNot.length ? { n: builtNot.length, onOpen: () => jump(builtNot[0].d.id) } : null} />
+  ) : null
   if (!open.length && !current.length && !work.length && !deciding && !choosing)
     return (
       // The comments on the pull request are something to decide: with them, "No decisions yet" would be wrong.
@@ -236,23 +253,27 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
         </section>
       )}
       {reads.length > 0 && <ReadBar task={task} tab="decisions" items={reads} reveal={reveal} className="-mb-3" />}
-      {current.length > 0 && (
-        <section className="flex flex-col gap-2" data-testid="decisions-current">
-          <Label>
-            Decided · {current.length}
-            {/* The one state that needs the person, said once, here (the stop above the tabs settles it). */}
-            {counts?.not_followed ? (
-              <>
-                <span aria-hidden className="text-faint"> · </span>
-                <button type="button" onClick={() => jump(counts.first!)} data-testid="followed-not"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-sm tabular-nums text-needs underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
-                  <span className="size-1.5 rounded-full bg-needs" aria-hidden />{counts.not_followed} not followed
-                </button>
-              </>
-            ) : null}
-          </Label>
-          <div className={cn(panel, 'divide-y divide-border')}>{current.map(row)}</div>
-        </section>
+      {groups.length > 0 && (
+        // No Keep on each of Flow's decisions: they count as accepted when the person approves, and the heading says how
+        // many are read (2026-12-18).
+        <div className="flex flex-col gap-6" data-testid="decisions-current">
+          {groups.map((g) => {
+            const own = notFollowed(g.entries)
+            const not = counts ? (counts.not_followed ? { n: counts.not_followed, first: counts.first! } : null)
+              : own.length ? { n: own.length, first: own[0].d.id } : null
+            return (
+              <section key={g.by} className="flex flex-col gap-2" data-testid="decisions-group" data-by={g.by}>
+                <Label>
+                  {g.label} · {g.entries.length}
+                  {!review && <GroupRead task={task} items={g.entries.map((e) => readOf.get(e.d.id)).filter((x): x is ReadItem => Boolean(x))} />}
+                  {/* The one state that needs the person, said in its group (the stop above the tabs settles it). */}
+                  {not && <NotFollowed n={not.n} onOpen={() => jump(not.first)} />}
+                </Label>
+                <div className={cn(panel, 'divide-y divide-border')}>{g.entries.map(row)}</div>
+              </section>
+            )
+          })}
+        </div>
       )}
       {toBuilt}
       {work.length > 0 && (
@@ -272,16 +293,38 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   )
 }
 
-/** Where the decisions about code went: one line, with the way to the How it's built tab. */
-function BuiltLine({ n, onOpen }: { n: number; onOpen: (() => void) | null }) {
+/** ", 4 read" after a group's count, from the read marks; nothing until one is read, or where the engine keeps none. */
+function GroupRead({ task, items }: { task: string; items: ReadItem[] }) {
+  const p = useReadProgress(task, items)
+  if (!p || !p.read) return null
+  return <span className="tabular-nums" data-testid="decisions-group-read">, {p.read === p.total ? 'all read' : `${p.read} read`}</span>
+}
+
+/** "· 1 not followed", amber, jumping to the first. */
+function NotFollowed({ n, onOpen }: { n: number; onOpen: () => void }) {
+  return (
+    <>
+      <span aria-hidden className="text-faint"> · </span>
+      <button type="button" onClick={onOpen} data-testid="followed-not"
+        className="inline-flex cursor-pointer items-center gap-1 rounded-sm tabular-nums text-needs underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
+        <span className="size-1.5 rounded-full bg-needs" aria-hidden />{n} not followed
+      </button>
+    </>
+  )
+}
+
+/** Where the decisions about code went: one line saying how many of them Flow made, with the way to the How it's built
+ * tab. */
+function BuiltLine({ n, flow, onOpen, notFollowed }: { n: number; flow: number; onOpen: (() => void) | null; notFollowed: { n: number; onOpen: () => void } | null }) {
   const tab = 'How it’s built'
   return (
     <p className="m-0 text-[12px] text-muted" data-testid="decisions-build">
-      {n} {n === 1 ? 'choice' : 'choices'} about the code, which change nothing people see, {n === 1 ? 'is' : 'are'} on{' '}
+      {codeChoicesLine(n, flow)}{' '}
       {onOpen ? (
         <button type="button" onClick={onOpen} data-testid="decisions-build-link"
           className="cursor-pointer rounded-sm font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">{tab}</button>
       ) : tab}.
+      {notFollowed && <NotFollowed n={notFollowed.n} onOpen={notFollowed.onOpen} />}
     </p>
   )
 }

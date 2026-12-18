@@ -14,7 +14,12 @@ export type Question = 'behaves' | 'looks' | 'feels' | 'rules'
 export const QUESTIONS: Question[] = ['behaves', 'looks', 'feels', 'rules']
 
 export type BehaviourStatus = 'intended' | 'built' | 'proven' | 'threatened' | 'dropped'
-export type Who = 'user' | 'reviewer' | 'claude' | 'claude-recommended'
+/**
+ * Who decided (lib/flowrecord.py WHO): the person (`user`), a reviewer, Flow on its own (`claude`), or the person
+ * picking Flow's recommendation (`claude-recommended`; on an open decision, Flow's recommendation is all there is).
+ * `unknown` where the record does not say: never shown as the person's.
+ */
+export type Who = 'user' | 'reviewer' | 'claude' | 'claude-recommended' | 'unknown'
 /** Where a behaviour comes from: the plan (intended), the walkthrough (built), or a finding (threatened). */
 export type Origin = 'intended' | 'built' | 'threatened'
 export type EvidenceKind = 'scenario' | 'codex' | 'contract' | 'observation' | 'ci'
@@ -319,13 +324,23 @@ function toCard(v: unknown, cards: Map<string, CardLink>): CardLink | null {
   }
 }
 
-function toWho(v: unknown, source: string | null): Who {
-  const s = str(v).toLowerCase()
+/** Who decides by where a decision came from, when the record does not say (lib/flowrecord.py WHO, but triage: the
+ * person's own answers on findings, on their review as on their change). */
+const WHO_BY_SOURCE: Record<string, Who> = {
+  plan: 'user', discuss: 'user', triage: 'user', recorded: 'user', thread: 'user',
+  plan_review: 'reviewer', followup: 'reviewer',
+  deviation: 'claude', review_fix_loop: 'claude', walkthrough: 'claude'
+}
+
+/** The record's `who`, else who the source says decides; anything else is `unknown`, never a guess that it was you. */
+export function toWho(v: unknown, source: string | null): Who {
+  const s = str(v).trim().toLowerCase()
+  if (s === 'user' || s === 'you') return 'user'
   if (s === 'reviewer') return 'reviewer'
-  if (/recommend/.test(s)) return 'claude-recommended'
-  if (/claude|agent/.test(s)) return 'claude'
-  if (s) return 'user'
-  return source === 'review_fix_loop' || source === 'deviation' || source === 'walkthrough' ? 'claude' : 'user'
+  if (s === 'claude-recommended') return 'claude-recommended'
+  if (s === 'claude' || s === 'flow' || s === 'agent') return 'claude'
+  if (s) return 'unknown'
+  return WHO_BY_SOURCE[source ?? ''] ?? 'unknown'
 }
 
 function toMedia(v: unknown): Media[] {
@@ -764,7 +779,13 @@ function deriveDecisions(s: TaskStatus, behaviours: RecBehaviour[]): RecDecision
   for (const key of s.task?.kind === 'review' ? s.triage?.undecided ?? [] : []) {
     const f = findings.get(key)
     out.push({ ...base, id: key, title: f?.title ?? key, question: toQuestion((f as { question?: unknown } | undefined)?.question), chosen: null,
-      options: ['Comment', 'Ask the author', 'Drop'], why: '', who: 'reviewer', at: null, about: [key], source: 'triage' })
+      options: ['Comment', 'Ask the author', 'Drop'], why: '', who: 'user', at: null, about: [key], source: 'triage' })
+  }
+  // A plan answer that is Flow's recommendation: the person picked it (lib/flowrecord.py, `claude-recommended`).
+  const planQ = new Map((s.plan?.open_decisions ?? []).map((q) => [q.id, q]))
+  const whoOf = (d: Decision): Who => {
+    const q = d.source === 'plan' ? planQ.get(d.subject.split(':').pop() ?? '') : undefined
+    return q?.recommended && d.answer === q.recommended ? 'claude-recommended' : toWho(null, d.source)
   }
   // Every answer flow keeps, newest wins per subject; the answers it replaced chain under it.
   const by = new Map<string, Decision[]>()
@@ -784,7 +805,7 @@ function deriveDecisions(s: TaskStatus, behaviours: RecBehaviour[]): RecDecision
         question: settles ?? (d.source === 'triage' ? toQuestion((findings.get(d.subject) as { question?: unknown } | undefined)?.question) : null),
         chosen: d.source === 'triage' ? TRIAGE_WORD[d.answer] ?? d.answer : d.answer,
         why: d.source === 'triage' ? [d.reason, d.question].filter((x) => x && x !== d.answer)[0] ?? '' : d.reason && d.reason !== d.answer ? d.reason : '',
-        who: d.source === 'triage' ? 'reviewer' : toWho(null, d.source),
+        who: whoOf(d),
         at: d.at ?? null,
         // A triage decision made in its finding's thread names the thread and the person's words there.
         from: toFrom((d as unknown as O).from) ?? (d.source === 'discuss' || d.source === 'plan' ? { conversation: d.source, turn: null, quote: null } : null),
@@ -1249,7 +1270,25 @@ export function decisionsModel(r: Pick<CardRecord, 'decisions'>, also: RecDecisi
   }
 }
 
-export const WHO_LABEL: Record<Who, string> = { user: 'You', reviewer: 'Reviewer', claude: 'Flow', 'claude-recommended': 'Flow recommended' }
+export const WHO_LABEL: Record<Who, string> = { user: 'You', reviewer: 'Reviewer', claude: 'Flow', 'claude-recommended': 'You, as Flow recommended', unknown: 'Who decided isn’t recorded' }
+
+/** The groups of decided decisions on Decisions (design.md section 19), in page order: Flow's own choices first, made
+ * with nobody asking, where agents make product calls; then the person's, picking Flow's recommendation included; then
+ * reviewers'; then any whose maker the record does not say. */
+export type DecidedBy = 'claude' | 'user' | 'reviewer' | 'unknown'
+export const DECIDED_BY: { by: DecidedBy; label: string }[] = [
+  { by: 'claude', label: 'Flow decided' },
+  { by: 'user', label: 'You decided' },
+  { by: 'reviewer', label: 'Reviewers' },
+  { by: 'unknown', label: 'Who decided isn’t recorded' }
+]
+
+export const decidedBy = (who: Who): DecidedBy => (who === 'claude-recommended' ? 'user' : who)
+
+/** The decided entries by who decided, each group in the order given, empty groups left out. */
+export function decidedGroups<T extends { d: Pick<RecDecision, 'who'> }>(entries: T[]): { by: DecidedBy; label: string; entries: T[] }[] {
+  return DECIDED_BY.map((g) => ({ ...g, entries: entries.filter((e) => decidedBy(e.d.who) === g.by) })).filter((g) => g.entries.length > 0)
+}
 
 const CONVERSATION: Record<string, string> = { plan: 'While planning', discuss: 'In discussion', triage: 'Going through findings', thread: 'In a finding’s thread' }
 
@@ -1604,7 +1643,7 @@ export interface DecisionRequest {
   options: string[]
   chosen: string
   why: string
-  who: Who
+  who: Exclude<Who, 'unknown'>
   from: { conversation: string; turn: number | null; quote: string | null }
   about: string[]
   /** The decision this one replaces: how a conflict is settled. */

@@ -34,6 +34,18 @@ export interface BuildChoice {
   precedentCode: string[]
 }
 
+/**
+ * The Decisions tab's line pointing to How it's built, up to the tab's name: how many choices about the code there are
+ * and how many Flow made on its own. "Flow made 3 of the 4 choices about the code, which change nothing people see.
+ * They are on" (How it’s built).
+ */
+export function codeChoicesLine(n: number, flow: number): string {
+  const lead = flow >= n ? `Flow made ${n === 1 ? 'the one choice' : n === 2 ? 'both choices' : `all ${n} choices`}`
+    : flow > 0 ? `Flow made ${flow} of the ${n} choices`
+    : n === 1 ? 'Flow didn’t make the one choice' : `Flow made none of the ${n} choices`
+  return `${lead} about the code, which change${n === 1 ? 's' : ''} nothing people see. ${n === 1 ? 'It is' : 'They are'} on`
+}
+
 /** A decision about the code, not about what anyone sees: How it's built's, not Decisions'. */
 export const aboutCode = (d: Pick<RecDecision, 'kind' | 'followed' | 'expect'>): boolean => isBuild(d) || unobservable(d)
 
