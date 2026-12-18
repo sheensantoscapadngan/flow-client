@@ -14,6 +14,7 @@ import contextlib
 import copy
 import difflib
 import fcntl
+import functools
 import glob
 import hashlib
 import json
@@ -2832,56 +2833,177 @@ def res_lib():
     return flowres
 
 
-def lock_holder(t, name="run"):
-    """The live process holding the old named lock `name` on the task: {pid, command}, or None. A shim over the
-    card's registry (lib/flowres.py) for the commands not converted to resource phases yet."""
-    return res_lib().legacy_holder(t.dir, name)
+def reasons_lib():
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowreasons
+    return flowreasons
 
 
-def release_lock(t, name="run"):
-    res_lib().legacy_release(t.dir, name)
+# What a step of work holds while it runs (lib/flowres.py; design.md §43, "What each step holds"). A test pass reads
+# the code (it must not change under it), drives the card's app, uses a tab of the shared browser and reads the
+# repository's stack profile; nothing else of the card is its.
+TEST_WANTS = {"code": "read", "app": "drive", "browser": "tab", "profile": "read"}
+READ_CODE = {"code": "read"}
+WRITE_CODE = {"code": "write"}
+WALKTHROUGH = {"walkthrough": "x"}
+POST = {"post": "x"}
 
 
-# How long a command taking the card (Try again included) waits for a turn of Fix it with Flow to end, and how often it looks.
-REPAIR_WAIT_S = 1800
-REPAIR_POLL_S = 2
+def conversation(cid):
+    """One agent conversation, taken for a turn: `plan`, `discuss`, `chat-<id>`, `thread-<key>`, `address` ..."""
+    return {"conversation:" + cid: "turn"}
 
 
-def wait_for_repair(t):
-    """Waits while a turn of the card's Fix it with Flow runs (its `repair/.lock-repair`, CardRepair): that turn may be
-    restarting or rebuilding the card's slot, so a Try again started meanwhile goes on once it ends, saying so once.
-    Not for the commands that turn runs itself (FLOW_REPAIR_SLOT is in their environment)."""
-    folder = getattr(t, "dir", None)
-    if folder is None or os.environ.get("FLOW_REPAIR_SLOT") or not (folder / "repair").is_dir():
-        return
-    said, deadline = False, time.time() + REPAIR_WAIT_S
-    while True:
-        holder = res_lib().legacy_holder(folder / "repair", "repair")
-        if not holder or holder["pid"] == str(os.getpid()):
-            return
-        if not said:
-            print("Fix it with Flow is still working on this card; going on once its turn ends.")
-            emit(t, "notice", code="waiting_for_repair", message="Waiting for Fix it with Flow's turn to end.")
-            said = True
-        if time.time() > deadline:
-            raise FlowError("Fix it with Flow's turn has run for over %d minutes; try again once it ends"
-                            % (REPAIR_WAIT_S // 60))
-        time.sleep(REPAIR_POLL_S)
+def command_name():
+    return sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else "next"
 
 
-def acquire_lock(t, name="run", command=None):
-    """Takes the task's `name` lock for this process, as `command` (this process's own by default). The card's run lock
-    waits for a turn of Fix it with Flow first (wait_for_repair)."""
-    command = command or (sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else "next")
-    holder = lock_holder(t, name)
-    if holder and holder["pid"] == str(os.getpid()):
-        return
-    if name == "run" and not holder:
-        wait_for_repair(t)
-    t.dir.mkdir(parents=True, exist_ok=True)
-    holder = res_lib().legacy(t.dir, name, command)
-    if holder:
-        raise FlowError("another `flow %s` (pid %s) is running for this task" % (holder["command"], holder["pid"]))
+def res_scopes(t):
+    """Where the card's resources outside its folder keep their claims: the machine's shared browser, and the
+    repository's stack profile."""
+    fr, out = res_lib(), {}
+    try:
+        out["browser"] = fr.browser_scope(agent_browser_dir())
+    except Exception:  # noqa: BLE001 - no browser folder on this machine: its claims stay on the card
+        pass
+    repo = getattr(t, "repo", None) or (getattr(t, "state", None) or {}).get("repo")
+    if repo:
+        cache = os.path.expanduser(os.environ.get("FLOW_CACHE_DIR", CONFIG.get("cache_dir", "~/.cache/flow")))
+        out["profile"] = fr.profile_scope(cache, repo)
+    return out
+
+
+def waiting_line(t, stream=None):
+    """What a step that has to wait says, once: one line in the terminal (the reason's own words, with roughly how
+    long and how to cancel), a `waiting` event, and a line in the turn's stream when there is one. Returns
+    (on_wait, done): done() says the wait ended, when there was one."""
+    started = []
+
+    def on_wait(blocker, waits):
+        fw = reasons_lib()
+        code = fw.wait_code((waits or {}).get("res"))
+        fields = {"what": (waits or {}).get("what") or {}, "eta_s": (waits or {}).get("eta_s")}
+        line = fw.terminal(code, fields)
+        started.append(time.time())
+        print(line, file=sys.stderr, flush=True)
+        emit(t, "waiting", what=(fields["what"] or {}).get("code") or "running.other", state="started",
+             reason=fw.public(code, fields))
+        if stream is not None:
+            stream.flow("waiting", reason=fw.public(code, fields), message=line)
+
+    def done():
+        if started:
+            emit(t, "waiting", what="", state="done", waited=int(time.time() - started[0]))
+    return on_wait, done
+
+
+def entry_of(t, folder=None, label=None):
+    """This command's own entry on the card (lib/flowres.py work): what the registry shows while it runs."""
+    fr = res_lib()
+    folder = Path(folder or t.dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    return fr.work(folder, reasons_lib().running_code(command_name()), command=command_name(), label=label,
+                   scopes=res_scopes(t))
+
+
+def hold(t, wants, what=None, label=None, stream=None, folder=None):
+    """Takes `wants` for the rest of this command (or until a step gives them back), waiting its turn behind what
+    holds them and saying why once. Never refuses: Ctrl+C (or the app's Stop) cancels the wait."""
+    entry = entry_of(t, folder, label)
+    on_wait, done = waiting_line(t, stream)
+    entry.take(wants, what or entry.entry.get("what"), on_wait=on_wait)
+    done()
+    return entry
+
+
+@contextlib.contextmanager
+def step(t, wants, what, label=None, stream=None, folder=None, own=False):
+    """Holds `wants` for the block, as `what` (a running code), and gives back only those when it ends (lib/flowres.py
+    step). `own`: an entry of its own, for work running in a thread beside the command's other steps (always so off
+    the main thread)."""
+    fr = res_lib()
+    folder = Path(folder or t.dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    own = own or threading.current_thread() is not threading.main_thread()
+    on_wait, done = waiting_line(t, stream)
+    kw = dict(command=command_name(), label=label, scopes=res_scopes(t))
+    with fr.step(folder, wants, what, on_wait=on_wait, own=own, **kw) as c:
+        done()
+        yield c
+
+
+def step_code(part):
+    """The running code of a part of this command's work ("reviews", "test", "writeup"): `running.review.test` in a
+    review, `running.run.test` in a build, and the command's own code where it has no such part."""
+    fw, command = reasons_lib(), command_name()
+    family = {"review": "review", "followup": "review", "run": "run", "approve": "run", "next": "run",
+              "finish": "run"}.get(command)
+    code = "running.%s.%s" % (family, part) if family else None
+    return code if code and fw.is_known(code) else fw.running_code(command)
+
+
+def holds_while(wants, part):
+    """A function of the work (implementing, reviewing, fixing, testing) as a step of whatever command runs it: it
+    holds `wants` while it runs, as `part` of that command (step_code)."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def inner(t, *a, **kw):
+            with step(t, wants, step_code(part)):
+                return fn(t, *a, **kw)
+        return inner
+    return wrap
+
+
+# The commands that write the card's findings, and check them, themselves while they run: a review, a build.
+FINDINGS_WRITERS = ("run", "approve", "next", "review", "followup", "finish")
+
+
+def others(t, *commands, folder=None):
+    """Other processes' entries on the card running one of `commands` (any command when none is given)."""
+    return res_lib().running(Path(folder or t.dir), commands or None)
+
+
+def holding(t, res, *modes, folder=None):
+    """Other processes' entries on the card holding `res` (in one of `modes`)."""
+    return res_lib().holding(Path(folder or t.dir), res, modes or None)
+
+
+def notes_lib():
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flownotes
+    return flownotes
+
+
+_TURN_SEQ = iter(range(1, 1 << 30))
+
+
+def staged_notes(t, name="discuss-notes.md"):
+    """A turn's own copy of a notes file the turn's agent rewrites (lib/flownotes.py stage): the person's decisions and
+    Flow's own short writes go to the file itself meanwhile, never waiting for the turn, and merge_notes brings the
+    two together when it ends. A copy left by a turn whose process died before it merged is merged first. Returns
+    (the copy's path, the turn's id)."""
+    fn, path = notes_lib(), t.p(name)
+    for turn in fn.pending_turns(path):
+        pid = turn[1:].split("-")[0] if turn.startswith("p") else ""
+        if not pid.isdigit() or not res_lib()._pid_alive(int(pid)):
+            fn.finish(path, turn)
+    turn = "p%d-%d" % (os.getpid(), next(_TURN_SEQ))
+    return fn.stage(path, turn), turn
+
+
+def merge_notes(t, turn, name="discuss-notes.md"):
+    """Merges a turn's copy of a notes file back (staged_notes) and returns the file's own path."""
+    notes_lib().finish(t.p(name), turn)
+    return t.p(name)
+
+
+def holder_line(entry):
+    """An entry as the old readers had it: {pid, command} (pid as text), or None."""
+    if not entry:
+        return None
+    return {"pid": str(entry.get("pid")), "command": entry.get("command") or res_lib().what_command(entry)}
 
 
 # --------------------------------------------------------------------------------------- stages
@@ -2927,6 +3049,7 @@ def format_changed(t):
                   % (fmt["package"], fmt["dir"], e))
 
 
+@holds_while(dict(WRITE_CODE, **conversation("implement")), "implement")
 def run_implement(t, mode, gate_report=None):
     validate_plan(t.p("plan.md"))
     st = t.stage("implement")
@@ -3533,6 +3656,7 @@ def ui_files(t):
             if any(re.search(p, f["path"]) for p in file_settings(t, f["path"]).get("ui_patterns", []))]
 
 
+@holds_while(READ_CODE, "reviews")
 def run_reviews(t, names, delta_ok=True):
     """Runs the stages in parallel. With linked worktrees, each stage runs once per repository (see `split_stage`)
     and its runs are merged into one report. A skill review that leaves files of its scope out of `files_reviewed`
@@ -3730,6 +3854,7 @@ def run_reviews(t, names, delta_ok=True):
         raise FlowError("some reviews failed:\n- " + "\n- ".join(errors))
 
 
+@holds_while(WRITE_CODE, "fixes")
 def run_autofix(t):
     """One round of the review-fix loop: confirms the current findings, then Claude applies the ones that hold and
     defers the ones that need the user. Returns whether the code changed, which makes the gate and reviews stale."""
@@ -3995,7 +4120,7 @@ def replan_open(t, why):
         raise FlowError("only a change's own plan can be reopened")
     if (t.state["stages"].get("pr") or {}).get("status") == "done":
         raise FlowError("the pull request is open; change it with a new change, or discuss it in `flow discuss`")
-    acquire_lock(t)
+    hold(t, conversation("plan"), "running.plan", label="run")
     fp = replan_lib()
     # The card stays at the furthest stage it reached while its plan is changed (a sub-state, `replan`, not a stage):
     # kept now, so a card from before `reached` was kept does not read it from stages the change is about to redo.
@@ -4011,7 +4136,7 @@ def replan_open(t, why):
 def replan_keep(t):
     """`flow plan --keep`: the approved plan comes back as it was, with its review and approval."""
     t.require()
-    acquire_lock(t)
+    hold(t, conversation("plan"), "running.plan", label="run")
     fp = replan_lib()
     try:
         fp.keep_plan(t.dir, t.state)
@@ -4043,7 +4168,6 @@ def cmd_plan(t, args):
             print("The plan is open to change. Approve the new plan with `flow approve`, or keep the old one with "
                   "`flow plan --keep`.")
             return 0
-        release_lock(t)
     if getattr(args, "turn", False) or getattr(args, "done", False):
         return plan_app(t, args)
     words = " ".join(args.request).strip()
@@ -4053,7 +4177,7 @@ def cmd_plan(t, args):
         words = replan_told(t, words)
     else:
         plan_request(t, words)
-    acquire_lock(t)
+    hold(t, conversation("plan"), "running.plan", label="run")
     st = t.stage("plan")
     base = [CLAUDE, "--dangerously-skip-permissions", "--settings", guard_settings()]
     if st.get("session_id") and not args.new:
@@ -4566,7 +4690,7 @@ def plan_app(t, args):
         # the planner sees every one.
         for link in json.loads(args.link_json) if getattr(args, "link_json", None) else []:
             link_worktree(t, link["worktree"], base_ref=link.get("base"))
-        acquire_lock(t)
+        hold(t, conversation("plan"), "running.plan", label="run")
         if t.p("plan.md").exists() and approved(t):
             # Changing an approved plan is never a side effect of a message: it is reopened first, on purpose. Once
             # it is built, a change in what it does is a decision instead (design.md section 25).
@@ -4601,7 +4725,7 @@ def plan_app(t, args):
         stream.flow("result", plan=plan_state_line(t))
         return 0 if code == 0 else 1
     t.require()
-    acquire_lock(t)
+    hold(t, conversation("plan"), "running.plan", label="run")
     st = t.stage("plan")
     if not st.get("session_id"):
         raise FlowError("there is no planning conversation yet; start it with `flow plan --turn`")
@@ -5145,7 +5269,7 @@ def plan_review_answers(t, responses=None):
     serious = [f["id"] for f in findings if f.get("severity") in ("high", "medium") and plan_finding_asks(f)]
     needed = [i for i in serious if i not in answers and i not in now_ and i not in kept]
     rev = data.get("revise") if isinstance(data.get("revise"), dict) and data["revise"].get("round") == rnd else None
-    if rev and rev.get("status") == "running" and (lock_holder(t) or {}).get("command") != "revise-plan":
+    if rev and rev.get("status") == "running" and not res_lib().running(t.dir, ("revise-plan",), others=False):
         rev = dict(rev, status="stopped")
     agreed = {}
     for i in ids:
@@ -5586,7 +5710,7 @@ def cmd_revise_plan(t, args):
     conversation revises plan.md for the ones to change in one pass, unattended; every answer is recorded in plan.md's
     Plan review responses (the ones it left out are added as given); then the plan review checks the plan again."""
     t.require()
-    acquire_lock(t)
+    hold(t, conversation("plan"), "running.revise_plan", label="run")
     with plan_answers_lock(t):
         state = plan_review_answers(t)
         if not state["due"]:
@@ -5921,13 +6045,9 @@ def plan_review_refusal(t):
 
 def cmd_approve(t, args):
     t.require()
-    if (lock_holder(t) or {}).get("command") == "revise-plan":
-        # The open list's `revise` item, running: said in one line, not as another command's lock.
-        raise FlowError("Flow is revising the plan with your answers to its review; approve it once the plan review "
-                        "has checked it again")
-    # One approve at a time: its writing pass and plan review take minutes, and a second one would run them again on
-    # the same plan.md. The run it goes on to holds the same lock (acquiring it again from this process is a no-op).
-    acquire_lock(t)
+    # The plan's conversation, for approve's writing pass and plan review: a revise of the plan with the person's
+    # answers, or a turn of the planning chat, ends first (plan.md is final then). The run it goes on to gives it back.
+    hold(t, conversation("plan"), "running.approve", label="run")
     # A question the person already answered on the card another way is answered in plan.md first (the app shows it
     # answered already: questions_answered).
     if not approved(t):
@@ -6011,7 +6131,12 @@ def cmd_approve(t, args):
 
 def cmd_run(t, args):
     t.require()
-    acquire_lock(t)
+    # The build's own conversation for the whole run: one build of a card at a time. Each step holds only what it
+    # uses (the code for writing while it implements or fixes, for reading while it reviews, the app while it tests),
+    # so a test, a chat or a decision runs beside the steps it shares nothing with. Approve's hold on the plan ends.
+    entry = entry_of(t, label="run")
+    entry.set_holds({}, "running.run")
+    hold(t, conversation("build"), "running.run", label="run")
     start_progress(t, "run")  # also when approve or next goes on to run
     if not approved(t):
         raise FlowError("the current plan.md is not approved; run `flow approve`")
@@ -6036,7 +6161,8 @@ def cmd_run(t, args):
             raise FlowError("the pull request is open (you opened it before Flow's checks finished), so the build is "
                             "not started over; make further changes in the discussion, and they go to the PR")
         print("Restoring the working tree to its state before implementation (%s)..." % imp["snapshot"]["ref"])
-        restore(t, imp["snapshot"])
+        with step(t, WRITE_CODE, "running.run.implement"):
+            restore(t, imp["snapshot"])
         t._diff_hash = None
         for name in RUN_STAGES:
             t.stage(name)["status"] = "pending"
@@ -6145,16 +6271,11 @@ def cmd_run(t, args):
     if not fresh(t, "test"):
         # After a change to code a finished pass ran on: only what the change could affect runs again.
         run_test(t, narrow=True)
-        if app_not_started_now(t) and isinstance(doc, DocBuilder) \
-                and (lock_holder(t, "doc") or {}).get("pid") == str(os.getpid()):
-            # The app didn't start, so the card waits on the person (its Retry stop). The walkthrough still being
-            # written goes on under the walkthrough's own lock alone, so the card shows the stop and Retry (`flow test`)
-            # can take the card meanwhile. It holds that lock as `flow doc` does, so the card reads as writing it, not
-            # building.
-            release_lock(t, "doc")
-            acquire_lock(t, "doc", command="doc")
-            release_lock(t)
-    # Built and tested: the card has reached Discussion now, before the walkthrough ends the command.
+    # Built and tested: the card has reached Discussion now, before the walkthrough ends the command. What is left is
+    # the write-up, which holds the walkthrough alone, so Retry (`flow test`) or a chat runs beside it; older readers
+    # see it as the walkthrough being written, not the build.
+    if doc:
+        entry.update(what={"code": "running.run.writeup"}, label="doc")
     note_reached(t)
     # The review-fix loop has spent its rounds, so whatever the last review raised reaches the user only from here.
     summary = show_findings(t)
@@ -6340,9 +6461,9 @@ def cmd_triage(t, args):
     t.require()
     if t.kind != "review":
         raise FlowError("triage is for reviews; for your own work, `flow walk` decides each finding")
-    acquire_lock(t, "triage")
-    holder = lock_holder(t)
-    in_flight = [n for n in report_stages(t) if not fresh(t, n) and holder
+    hold(t, conversation("triage"), "running.triage", label="triage")
+    reviewing = others(t, "review", "followup")
+    in_flight = [n for n in report_stages(t) if not fresh(t, n) and reviewing
                  and t.state["stages"].get(n, {}).get("status") == "running"]
     done = [n for n in report_stages(t) if fresh(t, n)]
     if not done:
@@ -6786,17 +6907,19 @@ def cmd_comments(t, args):
     if t.kind != "review":
         raise FlowError("comments are for reviews of someone else's PR; run `flow review` first")
     if getattr(args, "set", None):
-        acquire_lock(t, "comments")
+        # The drafts file is the drafting conversation's while it writes it: an edit goes in after it.
+        hold(t, conversation("comments"), "running.comments", label="comments")
         print(json.dumps(set_draft(t, args.set, Path(args.body_file).read_text() if args.body_file else sys.stdin.read())))
         return 0
-    # Posting some drafts as they are (--only-draft) drafts nothing, so it never waits for a drafting run: it takes
-    # only the lock every post takes (`post`), which keeps two posts from going up at once.
+    # Posting some drafts as they are (--only-draft) drafts nothing, so it never waits for a drafting run: it holds
+    # only what every post holds (`post`), which keeps two posts from going up at once.
     only = [frozenset(x.strip() for x in s.split(",") if x.strip()) for s in getattr(args, "only_draft", None) or []]
     if getattr(args, "only_draft", None) is not None and (not only or not all(only)):
         raise FlowError("--only-draft takes a draft's decision IDs, comma-separated")
-    if only and lock_holder(t, "post"):
-        raise FlowError("another comment or reply is going up now; post this one once it is up")
-    acquire_lock(t, "post" if only else "comments")
+    if only:
+        hold(t, POST, "running.post", label="post")
+    else:
+        hold(t, conversation("comments"), "running.comments", label="comments")
     pr = t.state["review"].get("pr")
     if not pr:
         raise FlowError("branch %s has no PR on GitHub, so there is nowhere to post" % t.branch)
@@ -7035,7 +7158,7 @@ def cmd_comments(t, args):
         print("Nothing posted.")
         return 0
     # One post at a time: the app posts one comment, or a reply, while this runs (--only-draft, followup --post-replies).
-    acquire_lock(t, "post")
+    hold(t, POST, "running.post")
     progress_to("comments", "post")
     total, went = 0, []
     # The round these comments go up in, before they count as posted (open_round).
@@ -7136,11 +7259,10 @@ def cmd_walk(t, args):
             raise FlowError("there are no changes after --since commit %s" % t.since[:12])
         t.init_review()
     t.require()
-    acquire_lock(t, "walk")
+    # The walk is a conversation of its own: it reads, so it runs beside anything else on the card.
+    hold(t, conversation("walk"), "running.walk", label="walk")
     review = t.kind == "review"
-    holder = lock_holder(t)
-    if holder and holder["command"] not in ("run", "review", "next"):
-        raise FlowError("`flow %s` is running for this task; walk once it finishes" % holder["command"])
+    holder = others(t, "run", "approve", "next", "review", "followup")
     if not review and not (fresh(t, "implement") and fresh(t, "gate") and not gate_blocks(t.stage("gate"))):
         raise FlowError("the walk starts once implementation is done and the simplicity gate has passed")
     if not review and autofix_due(t):
@@ -7487,12 +7609,14 @@ class DocBuilder:
             pass
 
     def start(self):
-        holder = lock_holder(self.t, "doc")
-        if holder and str(holder.get("pid")) != str(os.getpid()):
-            raise FlowError("`flow %s` (pid %s) is already writing this walkthrough; it builds the page when it "
-                            "finishes" % (holder["command"], holder["pid"]))
-        if not holder:
-            acquire_lock(self.t, "doc")
+        """Takes the walkthrough (its own entry, beside the command's other steps: the page is written while they
+        run), waiting its turn behind another writer of it, then starts writing."""
+        fr = res_lib()
+        on_wait, done = waiting_line(self.t)
+        self.claim = fr.acquire(self.t.dir, WALKTHROUGH, step_code("writeup"), on_wait=on_wait,
+                                command=command_name(), scopes=res_scopes(self.t),
+                                label="doc" if command_name() == "doc" else None)
+        done()
         self.thread.start()
         return self
 
@@ -7756,6 +7880,14 @@ class DocBuilder:
         return True
 
     def finish(self):
+        try:
+            return self.finish_page()
+        finally:
+            claim = getattr(self, "claim", None)
+            if claim is not None:
+                claim.release()
+
+    def finish_page(self):
         self.thread.join()
         try:
             self.feel()
@@ -8326,27 +8458,22 @@ def html_escape(text):
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-# How long a run waits for another flow writing the same walkthrough before it finishes the page itself.
-DOC_WAIT_SECONDS = 45 * 60
-
-
 class DocAfterOther:
-    """Another flow was writing the walkthrough when this one began (the app's refresh of a stale page, say). At the
-    end, waits for it, then writes whatever it left missing and builds the page: it may have stopped, or written for
-    code or an outline that a forced rerun replaced, and the change must never end without its page."""
+    """Another flow was writing the walkthrough when this one began (the app's refresh of a stale page, say): this one
+    joins it. At the end it waits for it (DocBuilder.start waits its turn for the walkthrough), then writes whatever
+    it left missing and builds the page: it may have stopped, or written for code or an outline that a forced rerun
+    replaced, and the change must never end without its page."""
 
-    def __init__(self, t, holder):
-        self.t, self.holder = t, holder
-        print("note: `flow %s` (pid %s) is writing the walkthrough; this finishes it once that one ends"
-              % (holder["command"], holder["pid"]))
+    def __init__(self, t, force=False, verbose=False):
+        self.t, self.force, self.verbose, self.error = t, force, verbose, None
+        print("The walkthrough is already being written; this builds the page once that ends.")
 
     def finish(self):
-        waited, limit = 0, DOC_WAIT_SECONDS
-        while lock_holder(self.t, "doc") and waited < limit:
-            time.sleep(2)
-            waited += 2
         try:
-            return DocBuilder(self.t).start().finish()
+            builder = DocBuilder(self.t, force=self.force, verbose=self.verbose).start()
+            path = builder.finish()
+            self.error = builder.error
+            return path
         except FlowError as e:
             print("note: the walkthrough page was not built: %s" % e)
             return None
@@ -8354,9 +8481,8 @@ class DocAfterOther:
 
 def start_doc(t):
     """The walkthrough for `flow run` and `flow review`, written beside their other work; None when it can't start."""
-    holder = lock_holder(t, "doc")
-    if holder and str(holder.get("pid")) != str(os.getpid()):
-        return DocAfterOther(t, holder)
+    if holding(t, "walkthrough"):
+        return DocAfterOther(t)
     try:
         return DocBuilder(t).start()
     except FlowError as e:
@@ -8366,11 +8492,6 @@ def start_doc(t):
 
 def cmd_doc(t, args):
     t.require()
-    holder = lock_holder(t, "doc")
-    if holder:
-        raise FlowError("`flow %s` (pid %s) is already writing this walkthrough and builds the page when it finishes. "
-                        "Run `flow doc` after it ends if you still want it." % (holder["command"], holder["pid"]))
-    acquire_lock(t, "doc")
     if t.kind == "review" and not t.p("pr-context.md").exists():
         raise FlowError("run `flow review` first so the change is checked out and its context fetched")
     if t.kind != "review" and not fresh(t, "implement"):
@@ -8379,7 +8500,9 @@ def cmd_doc(t, args):
     if not t.manifest():
         raise FlowError("there are no changes to explain")
     ensure_slot(t, reset=False, start=False)
-    builder = DocBuilder(t, force=args.force, verbose=True).start()
+    # A second request while the walkthrough is being written joins that writing instead of starting another.
+    builder = DocAfterOther(t, force=args.force, verbose=True) if holding(t, "walkthrough") else \
+        DocBuilder(t, force=args.force, verbose=True).start()
     path = builder.finish()
     # Rebuilding the walkthrough is when an older card's words are brought up to date: its tests' too (record_plain).
     plain_later(t)
@@ -8681,10 +8804,9 @@ def followup_post_replies(t, args):
     unknown = [str(w["id"]) for w in wanted if w["id"] not in by_id]
     if unknown:
         raise FlowError("no comment of yours with id %s" % ", ".join(unknown))
-    # The lock every post takes, never the drafting's: a reply goes up while Flow drafts the new comments.
-    if lock_holder(t, "post"):
-        raise FlowError("another comment or reply is going up now; post this one once it is up")
-    acquire_lock(t, "post")
+    # What every post holds, never the drafting's: a reply goes up while Flow drafts the new comments, and waits only
+    # for another post going up now.
+    hold(t, POST, "running.post", label="post")
     rnd = ((t.state["review"].get("followup") or {}).get("round") or 0) + 1
     posted, failed = [], None
     heads = draft_heads(t)
@@ -8759,7 +8881,6 @@ def cmd_followup(t, args):
     t.require()
     if t.kind != "review":
         raise FlowError("`flow followup` follows up on someone else's PR after you reviewed and commented on it")
-    acquire_lock(t, "doc")
     review = t.state["review"]
     if not review.get("pr"):
         raise FlowError("branch %s has no PR on GitHub" % t.branch)
@@ -8767,6 +8888,9 @@ def cmd_followup(t, args):
         return followup_post_replies(t, args)
     if getattr(args, "raise_id", None):
         return followup_raise(t, args)
+    # A round is one of the review's (one at a time with it), and writes the walkthrough throughout; the code is
+    # held for writing only while it is brought to the PR's new head.
+    hold(t, dict(WALKTHROUGH, **conversation("review")), "running.followup", label="doc")
     # The card says how far the round is: checking the new commits, then trying them end to end (the scenarios they
     # could affect, with the count).
     start_progress(t, "followup")
@@ -8780,7 +8904,8 @@ def cmd_followup(t, args):
     pr = fetch_pr(t, str(review["pr"]["number"]))
     if not pr:
         raise FlowError("could not read PR #%s from GitHub" % review["pr"]["number"])
-    update_to_pr_head(t, pr)
+    with step(t, WRITE_CODE, "running.followup"):
+        update_to_pr_head(t, pr)
     sh(["git", "fetch", "origin", pr["baseRefName"]], cwd=str(t.worktree), check=False)
     head = sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip()
     page = t.p("walkthrough.html")
@@ -8848,7 +8973,6 @@ def cmd_followup(t, args):
     base, base_note = followup_review_base(t, checkpoint, base_ref, n)
     review_task = Task(kind="review", since=base)
     review_task.init_review()
-    acquire_lock(review_task)
     write_context(review_task, pr)
     review_task.state["selected"] = configured_lanes(t)
     # The round's review covers each linked repository's own new commits too, against its own replayed base.
@@ -8984,18 +9108,15 @@ def cmd_followup(t, args):
 def followup_test(t, args):
     """The end-to-end pass on the PR's new head, run after the round's review so the round's page and the walkthrough
     show the code as it is now. Returns the failing scenarios as findings. A current pass is reused; one that cannot
-    run (no slot, another flow holding the task) leaves a note instead of failing the round."""
+    run (no slot) leaves a note instead of failing the round; one that has to wait for the app waits its turn."""
     if getattr(args, "no_test", False):
         return []
     if not fresh(t, "test"):
         try:
-            acquire_lock(t)
             # Only the scenarios the author's new commits could affect run again (retest_scope).
             run_test(t, narrow=True)
         except FlowError as e:
             print("note: the end-to-end pass did not finish: %s" % str(e).splitlines()[0])
-        finally:
-            release_lock(t)
     return test_findings(t)
 
 
@@ -9405,23 +9526,25 @@ def cmd_discuss(t, args):
         return review_chat_turn(t, args)
     if not getattr(args, "done", False):
         refuse_while_replanning(t, "discussing the change")
-    # Open the PR now committing the code (`.lock-pr`) holds it as the build does: an edit made meanwhile would go up
-    # half made, or miss the PR.
-    busy = (card_busy(t, "run") or card_busy(t, "pr")) if getattr(args, "turn", False) else None
-    if busy:
-        # It only reads, under its own lock (MAIN_CHAT_READ), so decisions made meanwhile are never held up.
-        return discuss_busy_turn(t, args, busy)
-    acquire_lock(t, "discuss")
-    review = t.kind == "review"
-    reading = card_busy(t, MAIN_CHAT_READ)
-    if reading and not getattr(args, "done", False):
-        # The same conversation is still answering a turn that only reads (discuss_busy_turn): one turn at a time.
-        raise FlowError("another `flow %s` (pid %s) is running for this task" % (reading["command"], reading["pid"]))
     turn = getattr(args, "turn", False)
+    review = t.kind == "review"
+    if getattr(args, "done", False):
+        # The check of the discussion's edits (run_fix_check): its own steps hold the code while they review and fix.
+        entry = entry_of(t, label="discuss")
+    else:
+        # One turn of the conversation at a time; a turn may edit only while the code is free (a build, a test pass
+        # or Open the PR now's commit holds it otherwise), else it answers reading only (discuss_busy_turn). A
+        # session in the terminal waits for the code instead.
+        entry = hold(t, conversation("discuss"), "running.discuss", label="main-chat")
+        try:
+            entry.take(WRITE_CODE, wait=not turn)
+        except res_lib().Busy as e:
+            return discuss_busy_turn(t, args, holder_line(e.blockers[0]))
+        entry.update(label="discuss")
     if not review:
-        # Decisions made while Flow was busy go in before this turn reads the notes (decide).
-        with timed("queued_decisions"):
-            apply_queued_decisions(t)
+        # The fixes the person's answers elsewhere call for go in before this turn reads the notes.
+        with timed("sync_notes"):
+            sync_notes(t)
     if review and not t.p("pr-context.md").exists():
         raise FlowError("run `flow review` first so the change is checked out and its context fetched")
     checking, meanwhile = None, []
@@ -9440,7 +9563,11 @@ def cmd_discuss(t, args):
     with timed("findings"):
         left = [] if review else decidable_findings(t)
     fixes = [] if review else walk_fixes(t)
-    notes = t.p("discuss-notes.md")
+    notes, staged = t.p("discuss-notes.md"), None
+    if not getattr(args, "done", False):
+        # The turn (or the terminal session) rewrites its own copy of the notes; the person's decisions meanwhile go
+        # to the file itself, and the two meet when it ends (merge_notes).
+        notes, staged = staged_notes(t)
     words = app_message(args) if getattr(args, "message", None) or getattr(args, "message_file", None) \
         else " ".join(args.thoughts or [])
 
@@ -9449,7 +9576,7 @@ def cmd_discuss(t, args):
             with timed("slot"):
                 ensure_slot(t, reset=False, start=False)
         with timed("opening"):
-            lines = discuss_lines(t, review, left, fixes, notes)
+            lines = discuss_lines(t, review, left, fixes, notes, earlier=t.p("discuss-notes.md").exists())
         return lines + ["The user's thoughts to start with: %s" % words if words else
                         "Ask the user, in one line, what they want to talk through."]
     st = t.stage("discuss")
@@ -9461,7 +9588,12 @@ def cmd_discuss(t, args):
         before = snapshot(t, "before-discuss")
         edits_base = earlier["snapshot"] if earlier else before["commit"]
     if turn or getattr(args, "done", False):
-        return discuss_app(t, args, st, opening, left, fixes, words, notes, checking, meanwhile)
+        try:
+            return discuss_app(t, args, st, opening, left, fixes, words, notes, checking, meanwhile, staged)
+        finally:
+            if staged:
+                # Stopped or failed: what the turn wrote is kept all the same (merging twice does nothing).
+                merge_notes(t, staged)
     lines = opening()
     base = [CLAUDE, "--dangerously-skip-permissions", "--settings", guard_settings()]
     if not review:
@@ -9474,14 +9606,18 @@ def cmd_discuss(t, args):
         st["session_id"] = str(uuid.uuid4())
         t.save()
         interactive(t, base + ["--session-id", st["session_id"], "\n\n".join(lines)])
+    notes = merge_notes(t, staged)
+    # The session's own hold on the code ends with it: the check of its edits takes the code in its own steps.
+    entry.set_holds({}, "running.fixes.check")
     keep_fix_plan_edit(t, plan_before, fixing)
     return discuss_after(t, st, notes, review, start_hash if review else None, before if review else None,
                          edits_base if review else None)
 
 
-def discuss_lines(t, review, left, fixes, notes):
+def discuss_lines(t, review, left, fixes, notes, earlier=None):
     """The discussion's opening: the discuss-change skill, the mode, and the context (the intent, the walkthrough, the
-    findings, what is still open, the notes file). A chat on the change that may edit opens with the same."""
+    findings, what is still open, the notes file: the turn's own copy, staged_notes). A chat on the change that may
+    edit opens with the same. `earlier`: whether the notes file itself exists (the copy may not yet)."""
     _, chapters = doc_paths(t)
     page = t.p("walkthrough.html")
     if review:
@@ -9517,7 +9653,7 @@ def discuss_lines(t, review, left, fixes, notes):
         extra += slot_lines(t, t.slot)
     lines = ["Use the discuss-change skill: %s" % (SKILLS / "discuss-change" / "SKILL.md"), mode, NO_IDS,
              "Context:\n" + context_lines(t, extra)]
-    if notes.exists():
+    if notes.exists() if earlier is None else earlier:
         lines.append("An earlier discussion exists: read the notes file, keep its points, and continue their numbering.")
     return lines
 
@@ -9550,9 +9686,9 @@ def review_running_line(t, holder):
 
 def chat_findings(t):
     """findings.md for a conversation that edits nothing, from the confirmations already made: a chat never starts
-    one (an agent, minutes, while the person waits on their message). Left alone while a command holds the card: a
-    running review writes its own."""
-    if not lock_holder(t, "run"):
+    one (an agent, minutes, while the person waits on their message). Left alone while a review or a build runs: it
+    writes its own."""
+    if not others(t, *FINDINGS_WRITERS):
         write_findings_file(t, cached_findings(t))
 
 
@@ -9771,12 +9907,6 @@ def answers_told(t, st, found=(), first=False):
             "from what they decided:\n" + "\n".join(lines))
 
 
-def card_busy(t, name):
-    """Who holds the card's `name` lock, when it is another process: the build (`flow run`) or any command holding
-    the card's run lock, or the discussion's. None when it is free or this process's own."""
-    holder = lock_holder(t, name)
-    return holder if holder and holder["pid"] != str(os.getpid()) else None
-
 
 def turn_findings(t):
     """What a conversation turn that may edit needs of the findings, at no wait: the line its prompt gets while some of
@@ -9865,7 +9995,7 @@ def confirm_later(t):
     (`flow findings --confirm`), when one is due and nothing runs one already: not another check (confirm_running),
     and not a command holding the card (the build confirms its own). Returns whether it started one. Two turns that
     end at once may both start one; the second ends at once (confirm_in_background)."""
-    if t.kind != "build" or confirm_running(t) or card_busy(t, "run"):
+    if t.kind != "build" or confirm_running(t) or others(t, *FINDINGS_WRITERS):
         return False
     # The turn may have changed the code: candidates of reviews on older code are not checked (stale_findings).
     t.diff_hash(fresh=True)
@@ -9892,12 +10022,13 @@ def confirm_in_background(t):
             print("A check of the findings is already running for this card.")
             return 0
         try:
-            if card_busy(t, "run") or not confirmation_due(t):
-                print("Nothing to check: %s." % ("a command holds the card and checks its own" if card_busy(t, "run")
+            writing = others(t, *FINDINGS_WRITERS)
+            if writing or not confirmation_due(t):
+                print("Nothing to check: %s." % ("a review or a build is running and checks its own" if writing
                                                  else "every finding is checked already"))
                 return 0
             findings = collect_findings(t)
-            if not card_busy(t, "run"):
+            if not others(t, *FINDINGS_WRITERS):
                 write_findings_file(t, findings)
             print("Checked the findings against the code: %d to show." % len(findings))
             return 0
@@ -9908,8 +10039,8 @@ def confirm_in_background(t):
 
 def review_chat_turn(t, args):
     """`flow discuss --turn` on a review of someone else's PR: one turn of the review's main chat. It answers at once
-    and reads only, also while the review runs: it takes its own conversation's lock and never the review's, starts no
-    confirmation of findings, and owes no check of edits, since it makes none. What the person settles is offered for
+    and reads only, also while the review runs: it holds only its own conversation, starts no confirmation of
+    findings, and owes no check of edits, since it makes none. What the person settles is offered for
     the record after the turn (skills/draft-record), as from every conversation on the card. Editing someone else's PR
     is `flow discuss` in a terminal."""
     global HEADLESS_SESSIONS
@@ -9918,8 +10049,8 @@ def review_chat_turn(t, args):
     attached = turn_attachments(t, args)
     if not words and not attached:
         raise FlowError("a discussion turn needs a message (--message)")
-    acquire_lock(t, "discuss")
-    running = lock_holder(t, "run")
+    hold(t, conversation("discuss"), "running.discuss", label="discuss")
+    running = holder_line(next(iter(others(t, "review", "followup")), None))
     if not running and not t.p("pr-context.md").exists():
         raise FlowError("run `flow review` first so the change is checked out and its context fetched")
     st = t.stage("discuss")
@@ -9971,24 +10102,18 @@ MAIN_CHAT_BACK = ("Flow's work on the change has finished since your last reply,
 
 
 def discuss_busy_turn(t, args, holder):
-    """`flow discuss --turn` on the person's own change while another process holds the card's run lock (the build
-    fixing what its reviews found, a test pass, any command holding the card): the turn answers at once and reads only,
-    as another chat on the card does then (chat_turn's "busy"). It starts no confirmation of findings, leaves
-    findings.md to the command holding the card (chat_findings), begins no check of edits, and runs without the editing
-    tools. The first turn after that work ends has the discussion back (discuss_app, MAIN_CHAT_BACK). It takes its own
-    lock (MAIN_CHAT_READ), not the discussion's, so the person's decisions on findings are written at once while it
-    answers (decide)."""
+    """`flow discuss --turn` on the person's own change while the code is not free (`holder` holds it: the build
+    fixing what its reviews found, a test pass, Open the PR now's commit): the turn answers at once and reads only, as
+    another chat on the card does then (chat_turn's "busy"). It holds only its conversation (cmd_discuss), starts no
+    confirmation of findings, leaves findings.md to the command writing it (chat_findings), begins no check of edits,
+    and runs without the editing tools. The first turn once the code is free has the discussion back (discuss_app,
+    MAIN_CHAT_BACK)."""
     global HEADLESS_SESSIONS
     HEADLESS_SESSIONS = True
     words = app_message(args)
     attached = turn_attachments(t, args)
     if not words and not attached:
         raise FlowError("a discussion turn needs a message (--message)")
-    editing = card_busy(t, "discuss")
-    if editing:
-        # The same conversation is in a turn that may edit, or its check runs: one turn at a time, as before.
-        raise FlowError("another `flow %s` (pid %s) is running for this task" % (editing["command"], editing["pid"]))
-    acquire_lock(t, MAIN_CHAT_READ)
     st = t.stage("discuss")
     first = not st.get("session_id") or args.new
     if first:
@@ -10034,12 +10159,13 @@ def discuss_resume_message(t, left, fixes, words):
                                    pending_changes_line(t, t.p("discuss-notes.md")), words) if m)
 
 
-def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, meanwhile=()):
+def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, meanwhile=(), staged=None):
     """`flow discuss --turn` (one turn of the discussion) and `flow discuss --done` (what ending the terminal session
     does: the check of the session's edits, which from the app reports what it leaves instead of opening a session).
     `opening()` gives the discussion's opening lines (discuss_lines, then the user's words), built only for a turn
     that sends them; `checking` is the line for findings still being checked (turn_findings), and `meanwhile` the
-    bookkeeping run_turn does while the agent starts."""
+    bookkeeping run_turn does while the agent starts. `staged`: the turn's own copy of the notes (staged_notes),
+    `notes` its path, merged back when the turn ends."""
     global HEADLESS_SESSIONS
     HEADLESS_SESSIONS = True
     real = sys.stdout
@@ -10100,8 +10226,8 @@ def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, 
             code = run_turn(t, "discuss", st["session_id"], "\n\n".join(first), True, stream, shown=words or None,
                             attachments=attached, files=main_chat_files(t), browser=browser, meanwhile=meanwhile,
                             browser_later=stage_browser_follow(t, st, args))
-        # Decisions made while the turn wrote the notes go in now that it has (decide); one it fixed is dropped.
-        apply_queued_decisions(t)
+        # The turn's notes meet the decisions the person made while it ran (merge_notes: theirs win where both wrote).
+        notes = merge_notes(t, staged) if staged else notes
         keep_fix_plan_edit(t, plan_before, fixing)
         points = notes_json(notes, "points") if notes.exists() else []
         stream.flow("result", points=len(points), open_findings=[f["key"] for f in open_findings(t)])
@@ -10134,8 +10260,6 @@ def discuss_after(t, st, notes, review, start_hash, before, edits_base):
     points = notes_json(notes, "points")
     if not review:
         code = run_fix_check(t, "flow discuss", [notes])
-        # Decisions made while the check ran go in now that it has ended (decide).
-        apply_queued_decisions(t)
         points = notes_json(notes, "points")
     elif code_trees(t) == snapshot_trees(t, before) and not (t.state.get("fix_check") or {}).get("carried"):
         t.state["fix_check"] = None
@@ -10262,36 +10386,17 @@ def write_notes_points(notes, points, section=None):
     notes.write_text(head + "\n\n" + ("%s\n\n" % section.strip() if section else "") + block)
 
 
-# Decisions made while another process holds the discussion's lock (a turn that may edit writes the notes, or the
-# check of fixes runs): kept here, under the notes' file lock, and written into discuss-notes.md when that work ends
-# (apply_queued_decisions). [{finding, choice, decision, reason, source, queued}], one per finding, the newest.
-DECISION_QUEUE = "decisions-queue.json"
-# The lock a main-chat turn that only reads takes (discuss_busy_turn), apart from the discussion's: a decision made
-# while it answers is never held up by it.
-MAIN_CHAT_READ = "main-chat"
 
 
 def decide(t, key, decision, reason="", source="app"):
-    """Records the user's decision on one finding as a discussion point; a later decision replaces an earlier one.
-    It is never refused for Flow being busy: while another process holds the discussion's lock it is queued, and
-    applied once that work ends (apply_queued_decisions); the point returned then says `queued`."""
+    """Records the user's decision on one finding as a discussion point, at once; a later decision replaces an earlier
+    one. Never held for Flow's work: a turn that rewrites the notes meanwhile works on its own copy (staged_notes), and
+    the two meet when it ends (lib/flownotes.py merge, where the person's decision wins)."""
     if decision not in DECISIONS:
         raise FlowError("a decision is one of %s" % ", ".join(sorted(DECISIONS)))
     f = find_finding(t, key)
-    if card_busy(t, "discuss"):
-        return queue_decision(t, key, decision, reason, source, f)
-    apply_queued_decisions(t)
+    sync_notes(t)
     return record_decision(t, f, key, decision, reason, source)
-
-
-def decision_queue(t):
-    """The decisions waiting for the discussion's lock (DECISION_QUEUE), oldest first; [] when there are none."""
-    try:
-        queue = json.loads(t.p(DECISION_QUEUE).read_text())
-    except (OSError, ValueError):
-        return []
-    return [q for q in queue if isinstance(q, dict) and q.get("finding") and q.get("choice") in DECISIONS] \
-        if isinstance(queue, list) else []
 
 
 def fixed_already(t, key):
@@ -10304,42 +10409,28 @@ def fixed_already(t, key):
     return bool(earlier) and earlier[-1].get("decision") == "change" and earlier[-1].get("status") == "applied"
 
 
-def queue_decision(t, key, decision, reason, source, f=None):
-    """Keeps a decision made while another process holds the discussion's lock, replacing one queued earlier on the
-    same finding, for apply_queued_decisions to write once that work ends. It keeps what the finding was (`seen`,
-    finding_mark), so the decision still lands when a check that ends meanwhile gives the finding a new key."""
-    if decision == "fix" and fixed_already(t, key):
-        raise FlowError("%s is already fixed" % key)
-    item = {"finding": key, "choice": decision, "decision": DECISIONS[decision], "reason": reason.strip(),
-            "source": source, "queued": now()}
-    seen = finding_mark(t, f) if f else None
-    if seen:
-        item["seen"] = seen
-    with open(str(t.dir / ".notes.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        queue = [q for q in decision_queue(t) if q.get("finding") != key] + [item]
-        tmp = t.p(DECISION_QUEUE + ".tmp")
-        tmp.write_text(json.dumps(queue, indent=1) + "\n")
-        os.replace(str(tmp), str(t.p(DECISION_QUEUE)))
-    return dict(item, queued=True)
-
-
-def apply_queued_decisions(t):
-    """Writes the decisions queued while another process held the discussion's lock into discuss-notes.md, oldest
-    first, once nothing else holds it: when the turn or the check that held it ends, before the next turn starts,
-    and at the next decision. One whose finding was fixed meanwhile, or is gone, is dropped. Returns the points
-    written. The answers to the walkthrough's risks recorded meanwhile are written then too (sync_risk_fixes)."""
-    if not t.state or t.kind != "build" or card_busy(t, "discuss"):
+def sync_notes(t):
+    """Keeps discuss-notes.md in step with what the person decided elsewhere: the fixes their answers to the risks and
+    their changes after the build call for (sync_risk_fixes, sync_change_fixes), and, once, the decisions an older
+    Flow saved for later in decisions-queue.json (migrated: written now, the file removed). Returns the points the
+    migration wrote."""
+    if not t.state or t.kind != "build":
         return []
     sync_risk_fixes(t)
     sync_change_fixes(t)
-    if not t.p(DECISION_QUEUE).exists():
+    old = t.p("decisions-queue.json")
+    if not old.exists():
         return []
     with open(str(t.dir / ".notes.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        queue = decision_queue(t)
         try:
-            t.p(DECISION_QUEUE).unlink()
+            queue = json.loads(old.read_text())
+        except (OSError, ValueError):
+            queue = []
+        queue = [q for q in queue if isinstance(q, dict) and q.get("finding") and q.get("choice") in DECISIONS] \
+            if isinstance(queue, list) else []
+        try:
+            old.unlink()
         except OSError:
             pass
     points = []
@@ -10369,13 +10460,13 @@ def apply_queued_decisions(t):
 
 
 def fixes_due(t, blocking=None, points=None):
-    """Whether the fixes the person decided should be made now: at least one waits, none of their decisions is still
-    queued, and every finding that needs them (the high-severity ones the stop lists, blocking_findings) is decided."""
+    """Whether the fixes the person decided should be made now: at least one waits, and every finding that needs them
+    (the high-severity ones the stop lists, blocking_findings) is decided."""
     if points is None:
         notes = t.p("discuss-notes.md")
         points = [p for p in notes_json(notes, "points") if isinstance(p, dict)] if notes.exists() else []
     pending = {p.get("finding") for p in points if pending_change(p)}
-    if not pending or decision_queue(t):
+    if not pending:
         return False
     # A fix decided on a repeat decides the finding it is folded under (finding_keys).
     return all(finding_keys(f) & pending for f in (blocking_findings(t) if blocking is None else blocking))
@@ -10388,19 +10479,18 @@ def finding_keys(f):
                               if isinstance(x, dict) and x.get("key")}) - {None}
 
 
-def of_keys(f, pending, queued):
-    """(the fix decided and waiting, the queued choice) on finding `f` or a repeat folded under it (finding_keys), its
-    own first: what the open list counts it decided by, so its row says the same."""
+def of_keys(f, pending):
+    """The fix decided and waiting on finding `f` or a repeat folded under it (finding_keys), its own first: what the
+    open list counts it decided by, so its row says the same."""
     keys = [f["key"]] + sorted(finding_keys(f) - {f["key"]})
-    return (next((pending[k] for k in keys if k in pending), None),
-            next((queued[k] for k in keys if k in queued), None))
+    return next((pending[k] for k in keys if k in pending), None)
 
 
-def open_finding_view(t, f, pending, queued):
+def open_finding_view(t, f, pending):
     """An open finding as the status shows it: whether it has a thread, whether a fix decided on it waits (`pending`,
     its point) and the person's line on how (`fix_note`), the way its thread settled (`agreed_fix`, written at the end
-    of a thread turn), how the fix will be made (`fix_how`: {text, from: you|thread}, the newer of the two), and a
-    decision saved while Flow was busy (`queued`, its choice). Read from local files only."""
+    of a thread turn), and how the fix will be made (`fix_how`: {text, from: you|thread}, the newer of the two). Read
+    from local files only."""
     path = thread_file(t, f["key"])
     info = {}
     if path.exists():
@@ -10417,7 +10507,7 @@ def open_finding_view(t, f, pending, queued):
         how = {"text": agreed, "from": "thread"}
     # `earlier`: the decision made on it under the key an earlier check gave it (with_earlier), which the code there
     # changed since: the app offers to keep it.
-    extra = {"fix_note": said, "agreed_fix": agreed, "fix_how": how, "queued": queued, "earlier": f.get("earlier")}
+    extra = {"fix_note": said, "agreed_fix": agreed, "fix_how": how, "earlier": f.get("earlier")}
     return dict(compact_finding(f), thread=path.exists(), pending_fix=pending is not None,
                 **{k: v for k, v in extra.items() if v})
 
@@ -16675,6 +16765,7 @@ def stopped_said_line(t, progress, only=None):
             "rest again." % ", ".join("%s %s" % (i, r) for i, r in results.items()))
 
 
+@holds_while(TEST_WANTS, "test")
 def run_test(t, hand_off=False, only=None, anew=False, narrow=False, auto=False, adding=False):
     """The end-to-end pass: Claude sets up the slot and exercises the change once the code has settled. Failing
     scenarios become findings. Without a free slot it is skipped, so a review still gives its code-only results.
@@ -16713,7 +16804,8 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False, auto=False,
         t.save()
         emit(t, "needs_you", **untrusted_stop(t))
         return
-    wait_for_stack_setup(t)
+    # The repository's stack profile may have been written by its setup while this step waited for it (profile).
+    _REPO_SETTINGS.clear()
     code, cause = None, None
     try:
         slot = ensure_slot(t, reset=False)
@@ -17636,32 +17728,6 @@ def suite_lines(t, suites):
             "dependencies (a virtualenv, node_modules, a cargo target folder) under %s, never in the worktree. The "
             "base commit is %s. There is no browser and no videos folder in this pass."
             % ("; ".join("`%s` (%s)" % (s["command"], s["from"]) for s in suites), src, env / "tools", t.base())]
-
-
-def wait_for_stack_setup(t):
-    """A test pass that starts while the card's stack setup (`flow stack-init --turn`) is still running waits for it,
-    up to "stack_setup_wait" seconds (default an hour), so it starts the app from the finished profile rather than a
-    half-written one. Its progress is `waiting` events: started, then waiting each minute, then done or gave_up."""
-    if not lock_holder(t, "stack-init"):
-        return
-    limit = float(CONFIG.get("stack_setup_wait", 3600))
-    start = said = time.time()
-    print("The setup of how this repository runs is still going; waiting for it before testing (up to %d min)..."
-          % max(1, limit // 60))
-    emit(t, "waiting", what="stack_setup", state="started", waited=0, limit=int(limit))
-    while lock_holder(t, "stack-init"):
-        waited = time.time() - start
-        if waited >= limit:
-            print("Stopped waiting after %d s; testing with the stack profile as it is." % waited)
-            emit(t, "waiting", what="stack_setup", state="gave_up", waited=int(waited), limit=int(limit))
-            return
-        if time.time() - said >= 60:
-            said = time.time()
-            emit(t, "waiting", what="stack_setup", state="waiting", waited=int(waited), limit=int(limit))
-        time.sleep(1)
-    # The setup may have written the repository's settings and profile while this process waited.
-    _REPO_SETTINGS.clear()
-    emit(t, "waiting", what="stack_setup", state="done", waited=int(time.time() - start), limit=int(limit))
 
 
 def app_not_started_stop(t):
@@ -19944,12 +20010,11 @@ def open_items(t, src=None, kinds=OPEN_KINDS):
         titles = {f.get("key"): f.get("title") for f in findings}
         if "finding" in want:
             early = src["early"] if "early" in src else (findings_early(t, task_locks(t)) if findings else False)
-            queued = src["queued"] if "queued" in src else {q["finding"] for q in decision_queue(t)}
             for f in findings:
-                # Decided already (a fix waiting to be made, a decision saved while Flow was busy), on it or on a repeat
-                # folded under it (finding_keys), or a candidate nothing checked yet: not open.
+                # Decided already (a fix waiting to be made), on it or on a repeat folded under it (finding_keys), or a
+                # candidate nothing checked yet: not open.
                 keys = finding_keys(f)
-                if f.get("confirmation_verdict") == "unconfirmed" or keys & set(pending) or keys & set(queued):
+                if f.get("confirmation_verdict") == "unconfirmed" or keys & set(pending):
                     continue
                 if early:
                     early_keys.append(f["key"])
@@ -20195,7 +20260,10 @@ def cmd_review(_t, args):
     at = checkout_at(top, args.target, args.at) if getattr(args, "at", None) else None
     t = Task(kind="review", since=args.since)
     t.init_review()
-    acquire_lock(t)
+    # The review's own conversation for the whole command (one review of a card at a time), and the code for writing
+    # only while it is brought to the PR's head; the reviews then read it, the test pass drives the app, and the
+    # write-up holds the walkthrough alone, so a test or a go ahead runs beside whatever they don't share.
+    entry = hold(t, dict(WRITE_CODE, **conversation("review")), "running.review.context", label="run")
     pr = fetch_pr(t, args.target)
     if pr and not at:
         update_to_pr_head(t, pr)
@@ -20223,6 +20291,7 @@ def cmd_review(_t, args):
         t.state["review"]["run_code"] = {"at": now()}
         print("Flow runs this PR's code from now on, as you allowed: the test pass, and the slot its app runs in.")
     t.save()
+    entry.set_holds(conversation("review"), "running.review")
     if not getattr(args, "yes", False) and not args.only:
         chosen = setup_chat(t, "review")
         if chosen.get("no_test"):
@@ -20290,6 +20359,8 @@ def cmd_review(_t, args):
     finally:
         summary = show_findings(t)
     if doc:
+        # The write-up: only the walkthrough is held now, so a test pass or a go ahead runs beside it.
+        entry.update(what={"code": "running.review.writeup"}, label="doc")
         doc.finish()
     notify("%s review done: %s." % (t.state["ticket"], summary), t, "ready", code="review_done")
     keep_record(t)
@@ -20305,7 +20376,7 @@ def cmd_review(_t, args):
         except EOFError:
             answer = "n"
         if answer in ("", "y", "yes"):
-            release_lock(t)
+            entry.set_holds({}, "running.triage")
             return cmd_triage(t, args)
     print("Next: `%s` to go through the findings one by one, %sthen `flow comments` to post the ones you raise. "
           "To understand the change first, read %s; `%s` turns your own thoughts into comments. On your own "
@@ -22008,25 +22079,24 @@ def status_snapshot(t):
     early = findings_early(t, locks) if findings else False
     points =[p for p in notes_json(t.p("discuss-notes.md"), "points") if isinstance(p, dict)] \
         if t.p("discuss-notes.md").exists() else []
-    # Decisions saved while Flow was busy, applied when its work ends (decide): each one's choice, by finding.
-    queue = {q["finding"]: q["choice"] for q in decision_queue(t)}
     # What needs the person, once, from what this read already has: the stops, the counts and the chat all read it.
-    opened = open_items(t, {"findings": [] if findings_error else findings, "early": early, "queued": set(queue),
-                            "points": points, "plan": plan})
+    opened = open_items(t, {"findings": [] if findings_error else findings, "early": early, "points": points,
+                            "plan": plan})
     out["open"] = opened
     # The findings that hold the PR are the open list's (blocking_findings): none while early or once Open the PR now
-    # set them aside, and never one already decided (a fix waiting, a decision queued).
+    # set them aside, and never one already decided (a fix waiting).
     held = {i["key"] for i in opened["items"] if i["kind"] == "finding" and set(i["blocks"]) & set(SHIP_GATES)}
     blocking = [f for f in findings if f["key"] in held]
     stops = needs_you_view(t, plan, run, findings, blocking, opened)
     # A fix decided and not made yet, by finding, with the person's note on how to make it.
     pending = {p.get("finding"): p for p in points if pending_change(p)}
     out.update({"phase": task_phase(t, plan, stops, locks), "needs_you": stops, "plan": plan, "run": run,
-                "findings": {"open": [open_finding_view(t, f, *of_keys(f, pending, queue)) for f in findings],
+                "findings": {"open": [open_finding_view(t, f, of_keys(f, pending)) for f in findings],
                              "blocking": [f["key"] for f in blocking],
                              "carried": [carried_view(f) for f in carried], "early": early,
-                             # The fixes wait for every serious finding, early ones too.
-                             "queued": sorted(queue), "fixes_due": bool(pending) and fixes_due(t, serious, points),
+                             # The fixes wait for every serious finding, early ones too. `queued` stays empty for
+                             # older apps: a decision is written at once now, never saved for later.
+                             "queued": [], "fixes_due": bool(pending) and fixes_due(t, serious, points),
                              "error": findings_error},
                 "test": test_view(t), "discuss": {"points": points},
                 "decisions": decisions_view(t, plan, run, points),

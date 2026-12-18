@@ -43,11 +43,17 @@ import json, os, sys
 sys.path.insert(0, %r)
 import flowres
 folder, wants, extra = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
-legacy = extra.pop("legacy", None)
-if legacy:
-    held = flowres.legacy(folder, legacy, extra.get("command") or legacy)
-    print("refused" if held else "held", flush=True)
-    sys.stdin.read()
+steps = extra.pop("steps", None)
+if steps:
+    # A command going through its steps: each line on stdin is the next step's wants (JSON), "-" none.
+    entry = flowres.work(folder, "running.review", command=extra.get("command"), label=extra.get("label"))
+    print("held", flush=True)
+    before = {}
+    for line in sys.stdin:
+        entry.set_holds({})
+        if line.strip() != "-":
+            entry.take(json.loads(line), "running.review.reviews")
+        print("step", flush=True)
     sys.exit(0)
 with flowres.phase(folder, wants, {"code": extra.pop("what", "running.test")}, **extra):
     print("held", flush=True)
@@ -264,36 +270,52 @@ def folders_test():
         let_go(p)
 
 
-def legacy_test():
-    d = card("shop-legacy")
-    a = hold(d, {}, legacy="run", command="review")
+def steps_test():
+    """A command's own entry: its steps take and give back what they need, and it stays on the card between them."""
+    d = card("shop-steps")
+    a = hold(d, {}, steps=True, command="review", label="run")
     try:
-        check(a.said == "held", "an old named lock is taken")
-        h = fr.legacy_holder(d, "run")
-        check(h and h["command"] == "review" and h["pid"] == str(a.pid), "its holder reads as before: {pid, command}")
-        check(fr.lock_holders(d) == [{"lock": ".lock", "pid": a.pid, "command": "review"}],
-              "the old readers' shape: {lock, pid, command}")
-        b = hold(d, {}, legacy="run", command="test")
-        check(b.said == "refused", "the same name is still refused while held (until its command is converted)")
-        let_go(b)
-        c = hold(d, {}, legacy="discuss", command="discuss")
-        check(c.said == "held", "another name runs beside it, as the old files allowed")
-        let_go(c)
-        check(fr.conflicts(d, {"app": "drive"}) and not fr.conflicts(d, {"walkthrough": "x"}),
-              "a phase waits on what the old lock stands for (the app), and nothing else")
+        check(a.said == "held" and [e["command"] for e in fr.holders(d, waiting=False)] == ["review"],
+              "a command shows on the card before its first step, holding nothing")
+        check(fr.named(d, "run") == {"pid": str(a.pid), "command": "review"}
+              and fr.lock_holders(d) == [{"lock": ".lock", "pid": a.pid, "command": "review"}],
+              "older readers still see it by its old lock's name: {lock, pid, command}")
+        check(not fr.conflicts(d, {"code": "write"}), "holding nothing, it is in nobody's way")
+        a.stdin.write(json.dumps({"code": "read"}) + "\n")
+        a.stdin.flush()
+        check(a.stdout.readline().strip() == "step" and fr.conflicts(d, {"code": "write"})
+              and not fr.conflicts(d, {"code": "read"}), "its reviews step holds the code for reading only")
+        check(fr.holding(d, "code", ("read",)) and fr.running(d, ("review",)),
+              "the registry says who holds the code, and that the review runs")
+        a.stdin.write("-\n")
+        a.stdin.flush()
+        check(a.stdout.readline().strip() == "step" and not fr.conflicts(d, {"code": "write"})
+              and fr.running(d, ("review",)), "after the step it holds nothing again, and is still on the card")
     finally:
         let_go(a)
+    check(not fr.holders(d), "once the command ends, it is gone")
     # An old `.lock` file whose process still runs (a Flow from before an update) is a holder.
     sleeper = subprocess.Popen(["sleep", "30"])
     try:
         (d / ".lock-doc").write_text("%d doc" % sleeper.pid)
-        check(fr.legacy_holder(d, "doc") == {"pid": str(sleeper.pid), "command": "doc"},
+        check(fr.named(d, "doc") == {"pid": str(sleeper.pid), "command": "doc"},
               "a live old lock file is read as its holder")
-        check(fr.conflicts(d, {"walkthrough": "x"}), "and a phase waits on what it stood for")
+        check(fr.conflicts(d, {"walkthrough": "x"}) and not fr.conflicts(d, {"app": "drive"}),
+              "and a step waits on what it stood for, and nothing else")
     finally:
         sleeper.kill()
         sleeper.wait()
-    check(fr.legacy_holder(d, "doc") is None, "a dead one is not")
+    check(fr.named(d, "doc") is None, "a dead one is not")
+    # A step inside a step keeps what the outer one holds, and gives back only its own.
+    e = fr.work(d, "running.thread", command="thread")
+    with fr.step(d, {"conversation:thread-a": "turn"}, "running.thread"):
+        with fr.step(d, {"app": "restart"}, "running.setup"):
+            check(e.entry["holds"] == {"conversation:thread-a": "turn", "app": "restart"}
+                  and e.entry["what"]["code"] == "running.setup", "an inner step adds to what the outer one holds")
+        check(e.entry["holds"] == {"conversation:thread-a": "turn"} and e.entry["what"]["code"] == "running.thread",
+              "and gives back only its own")
+    check(e.entry["holds"] == {}, "the outer step gives back the rest")
+    e.release()
 
 
 def yields_test():
@@ -329,7 +351,7 @@ def scope_test():
 
 try:
     for suite in (compat_test, all_or_nothing_test, wait_turn_test, order_test, killed_test, deadlock_test,
-                  child_test, folders_test, legacy_test, yields_test, scope_test):
+                  child_test, folders_test, steps_test, yields_test, scope_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

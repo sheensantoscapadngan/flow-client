@@ -90,6 +90,7 @@ REGISTRY_LOCK = "registry.lock"
 WAIT_POLL_S = 0.1
 _seq = itertools.count(1)
 _mine = {}          # claim id -> Claim held by this process
+_work = {}          # card folder -> this process's own entry on that card (work)
 _mine_lock = threading.RLock()
 
 
@@ -142,6 +143,22 @@ def conflict(res_a, mode_a, res_b, mode_b):
 def conflicting(have, want):
     """The resources two sets of holds clash on, in RES_ORDER."""
     return [r for r in ordered(want) if r in have and conflict(r, have[r], r, want[r])]
+
+
+# Within one resource, the mode that covers the other: writing covers reading, the whole browser covers a tab, and
+# restarting the app covers driving it.
+STRONGER = {"code": "write", "profile": "write", "browser": "whole", "app": "restart"}
+
+
+def _stronger(res, a, b):
+    if a == b:
+        return a
+    return STRONGER.get(kind_of(res), a)
+
+
+def what_of(what):
+    """What an entry does, as {code, ...}: a running code alone is taken as {"code": it}."""
+    return {"code": what} if isinstance(what, str) else dict(what or {})
 
 
 def legacy_set(name):
@@ -352,7 +369,7 @@ def holders(folder, waiting=True):
             if (c["pid"], c["legacy"], c["folder"]) not in seen:
                 out.append(c)
     if not waiting:
-        out = [c for c in out if c.get("holds")]
+        out = [c for c in out if c.get("waits") is None]
     return sorted(out, key=lambda c: (c.get("created") or 0, c.get("id") or ""))
 
 
@@ -381,13 +398,6 @@ def _blocks(other, wants, me):
         return False
     if me.get("pid") is not None and other.get("pid") == me.get("pid") and not other.get("reserve"):
         return False
-    if me.get("legacy"):
-        # An old named lock never waits: only what is held now is in its way.
-        if not other.get("holds"):
-            return False
-        if other.get("legacy"):
-            return other["legacy"] == me["legacy"] and other.get("folder") == me.get("folder")
-        return bool(conflicting(other["holds"], wants))
     if other.get("holds"):
         return bool(conflicting(other["holds"], wants))
     if other.get("waits") is not None and other.get("wants"):
@@ -438,7 +448,7 @@ def blocking_res(blocker, wants):
 class Claim:
     """One entry of a card's registry that this process made: it waits, then holds, then is released."""
 
-    def __init__(self, card, folder, wants, what, by="you", yields=False, flow_why=None, legacy=None,
+    def __init__(self, card, folder, wants, what, by="you", yields=False, flow_why=None, label=None,
                  command=None, scopes=None, intent=None, pid=None, reserve=False, extra=None):
         self.card = Path(card)
         self.folder = Path(folder)
@@ -449,13 +459,13 @@ class Claim:
         self.id = "w-%x%04x" % (self.pid, self.seq) if not reserve else "r-%s" % (intent or self.seq)
         self.lock_path = _holders_dir(self.card) / ("%s.lock" % self._stem())
         self.fd = None
-        self.entry = {"id": self.id, "card": self.card.name, "folder": self.folder.name, "what": what or {},
+        self.entry = {"id": self.id, "card": self.card.name, "folder": self.folder.name, "what": what_of(what),
                       "holds": {}, "wants": self.wants, "waits": None, "by": by, "flow_why": flow_why,
                       "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "created": time.time_ns(),
                       "pid": self.pid, "pgid": _pgid(self.pid), "where": where_now() if not reserve else
                       {"kind": "service"}, "stop": {"how": "signal", "confirm": False}, "yields": bool(yields),
                       "intent": intent if intent is not None else os.environ.get("FLOW_INTENT") or None,
-                      "legacy": legacy, "command": command, "reserve": bool(reserve),
+                      "label": label, "command": command, "reserve": bool(reserve),
                       "progress": {"file": "progress/p%d.json" % self.pid}, "lock": str(self.lock_path)}
         if not reserve and self.entry["intent"] and self.entry["intent"] == os.environ.get("FLOW_INTENT"):
             # Work carried out for an intent keeps the intent's place in line: when it was asked, and by whom.
@@ -465,7 +475,7 @@ class Claim:
                 pass
             if os.environ.get("FLOW_BY") in ("you", "flow"):
                 self.entry["by"] = os.environ["FLOW_BY"]
-        if self.entry["where"].get("kind") == "terminal" and (legacy or command) in INTERACTIVE:
+        if self.entry["where"].get("kind") == "terminal" and (command or label) in INTERACTIVE:
             # Stopping it ends someone's conversation in their terminal: the app asks first.
             self.entry["stop"]["confirm"] = True
         if extra:
@@ -476,9 +486,12 @@ class Claim:
 
     def _paths(self):
         """Where this claim is kept: the card's folder, and the scoped resources' folders it wants."""
+        return self._paths_for(self.wants)
+
+    def _paths_for(self, wants):
         out = [(self.card, None)]
         for kind, scope in sorted(self.scopes.items()):
-            if any(kind_of(r) == kind for r in self.wants):
+            if any(kind_of(r) == kind for r in wants):
                 out.append((scope, kind))
         return out
 
@@ -489,8 +502,8 @@ class Claim:
         self.fd = os.open(str(self.lock_path), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
         fcntl.flock(self.fd, fcntl.LOCK_EX)
 
-    def _write(self):
-        for scope, kind in self._paths():
+    def _write(self, wants=None):
+        for scope, kind in self._paths_for(self.wants if wants is None else wants):
             entry = self.entry
             if kind is not None:
                 pick = lambda d: {r: m for r, m in (d or {}).items() if kind_of(r) == kind}
@@ -538,9 +551,76 @@ class Claim:
         if self._written():
             self._write()
 
+    def take(self, wants, what=None, wait=True, on_wait=None, cancel=None, poll=WAIT_POLL_S):
+        """Adds `wants` to what this entry holds (all or nothing), waiting its turn as acquire does; what it holds
+        already stays held meanwhile. `what` is what the entry says it does from then on."""
+        want = check_wants(wants)
+        what = what_of(what) if what else None
+        held = dict(self.entry["holds"])
+        need = dict(held)
+        for res, mode in want.items():
+            need[res] = mode if res not in held else _stronger(res, held[res], mode)
+        if need == held:
+            if what:
+                self.update(what=what)
+            return
+        self._open()
+        said, stopped = False, set()
+        try:
+            while True:
+                with _registry([s for s, _ in self._paths_for(need)]):
+                    found = blockers_of(self.card, need, self.entry, self.scopes)
+                    if not found:
+                        self.wants = need
+                        self.entry.update(holds=need, wants=need, waits=None, **({"what": what} if what else {}))
+                        self._write(need)
+                        with _mine_lock:
+                            _mine[self.id] = self
+                        if self.entry.get("intent") and not self.entry.get("reserve"):
+                            _drop_reservations(self.card, self.entry["intent"], self.scopes)
+                        return
+                    if not wait:
+                        raise Busy(found)
+                    first = found[0]
+                    waits = {"res": blocking_res(first, need), "behind": first.get("id"),
+                             "what": first.get("what") or {}, "eta_s": eta_of(self.card, first)}
+                    if self.entry.get("waits") != waits or self.entry.get("wants") != need:
+                        self.entry.update(waits=waits, wants=need, **({"what": what} if what else {}))
+                        self._write(need)
+                if not said and on_wait is not None:
+                    on_wait(first, waits)
+                said = True
+                if self.entry.get("by") == "you" and all(f.get("yields") and f.get("holds") for f in found):
+                    for f in found:
+                        if f.get("id") not in stopped:
+                            stopped.add(f.get("id"))
+                            stop_entry(f)
+                if cancel is not None and cancel.wait(poll):
+                    raise Cancelled()
+                if cancel is None:
+                    time.sleep(poll)
+        except BaseException:
+            self.wants = held
+            self.entry.update(waits=None, wants=held)
+            self._write(held)
+            raise
+
+    def set_holds(self, holds, what=None):
+        """Lets go of what this entry holds beyond `holds` (a step ended); never waits."""
+        holds = check_wants(holds)
+        what = what_of(what) if what else None
+        gone = [s for s, _ in self._paths_for(self.entry["holds"]) if s not in [x for x, _ in self._paths_for(holds)]]
+        self.wants = holds
+        self.entry.update(holds=holds, wants=holds, waits=None, **({"what": what} if what else {}))
+        self._write(holds)
+        for scope in gone:
+            _remove(_holders_dir(scope) / ("%s.json" % self._stem()))
+
     def release(self):
         with _mine_lock:
             _mine.pop(self.id, None)
+            if _work.get(str(self.card)) is self:
+                _work.pop(str(self.card), None)
         self._unwrite()
         _remove(self.lock_path)
         if self.fd is not None:
@@ -597,11 +677,11 @@ def eta_of(card, entry):
 
 
 def acquire(folder, wants, what=None, wait=True, on_wait=None, cancel=None, by="you", yields=False, flow_why=None,
-            scopes=None, legacy=None, command=None, extra=None, poll=WAIT_POLL_S):
+            scopes=None, label=None, command=None, extra=None, poll=WAIT_POLL_S):
     """Takes `wants` for this process and registers it under the card; returns the Claim (release() it). With
     `wait`, waits its turn, calling on_wait(blocker, waits) once when it first has to; without, raises Busy."""
     folder = Path(folder)
-    claim = Claim(card_of(folder), folder, wants, what, by=by, yields=yields, flow_why=flow_why, legacy=legacy,
+    claim = Claim(card_of(folder), folder, wants, what, by=by, yields=yields, flow_why=flow_why, label=label,
                   command=command, scopes=scopes, extra=extra)
     said, stopped = False, set()
     try:
@@ -663,23 +743,49 @@ def release_all():
         c.release()
 
 
-# --------------------------------------------------------------------------------------------- old locks
+# --------------------------------------------------------------------------------------------- a command's work
 
-def legacy(folder, name, command, scopes=None):
-    """Takes an old named lock for this process, for the rest of its life (or legacy_release): refused, as it always
-    was, while another process holds the same name in this folder, or a phase holds what the name stands for. Answers
-    None when taken (or already this process's), else the holder in the way {pid, command}."""
-    folder = Path(folder)
-    for c in held_by_me():
-        if c.entry.get("legacy") == name and c.folder == folder:
-            return None
+def work(folder, what=None, command=None, label=None, by="you", yields=False, flow_why=None, scopes=None):
+    """This process's entry on the card `folder` belongs to: one per process and card, made (holding nothing) the
+    first time a step of the command asks for it, and kept until the process ends. Its steps add to and take back
+    what it holds (Claim.take, set_holds), so the card's registry shows the command between its steps too."""
+    card = card_of(folder)
+    with _mine_lock:
+        c = _work.get(str(card))
+        if c is not None and c.fd is not None:
+            if label and not c.entry.get("label"):
+                c.update(label=label)
+            if scopes:
+                c.scopes.update({k: Path(v) for k, v in scopes.items() if v is not None})
+            return c
+        c = Claim(card, folder, {}, what, by=by, yields=yields, flow_why=flow_why, label=label, command=command,
+                  scopes=scopes)
+        c._open()
+        with _registry([card]):
+            c.entry.update(holds={}, waits=None)
+            c._write()
+        _mine[c.id] = c
+        _work[str(card)] = c
+        return c
+
+
+@contextlib.contextmanager
+def step(folder, wants, what=None, on_wait=None, cancel=None, own=False, **kw):
+    """Holds `wants` for the block, on this process's entry (work): what the entry held before stays held, and is
+    all it holds again when the block ends. `own`: as an entry of its own instead (work running beside the command's
+    other steps, in a thread of the same process)."""
+    if own:
+        with phase(folder, wants, what, on_wait=on_wait, cancel=cancel, **kw) as c:
+            yield c
+        return
+    c = work(folder, **kw)
+    before, did = dict(c.entry["holds"]), c.entry.get("what")
+    c.take(wants, what, on_wait=on_wait, cancel=cancel)
     try:
-        acquire(folder, legacy_set(name), {"code": running_code(command or name)}, wait=False, legacy=name,
-                command=command, scopes=scopes)
-    except Busy as e:
-        b = e.blockers[0]
-        return {"pid": str(b.get("pid")), "command": b.get("command") or what_command(b)}
-    return None
+        yield c
+    finally:
+        if c.fd is not None:
+            c.set_holds(before, did)
 
 
 def running_code(command):
@@ -695,21 +801,44 @@ def what_command(entry):
     return code.split(".")[1] if code.startswith("running.") and "." in code else "flow"
 
 
-def legacy_holder(folder, name):
-    """The live process holding the named lock in this folder: {pid, command} (pid as text, as the old reader gave
-    it), or None."""
+def name_of(entry):
+    """The name an entry goes by for older readers (an old lock's name: "run", "doc", "discuss"), or None."""
+    return entry.get("label") or entry.get("legacy")
+
+
+def named(folder, name):
+    """The live entry in this folder going by an old lock's name (name_of): {pid, command} (pid as text, as the old
+    reader gave it), or None."""
     folder = Path(folder)
     for c in holders(folder, waiting=False):
-        if c.get("legacy") == name and c.get("folder") == folder.name:
+        if name_of(c) == name and c.get("folder") == folder.name:
             return {"pid": str(c.get("pid")), "command": c.get("command") or what_command(c)}
     return None
 
 
-def legacy_release(folder, name):
-    folder = Path(folder)
-    for c in held_by_me():
-        if c.entry.get("legacy") == name and c.folder == folder:
-            c.release()
+def holding(folder, res, modes=None, others=True):
+    """The live entries on the card holding `res` (in one of `modes`), other processes' only unless `others` is off."""
+    out = []
+    for c in holders(folder, waiting=False):
+        mode = (c.get("holds") or {}).get(res)
+        if mode is None or modes and mode not in modes:
+            continue
+        if others and c.get("pid") == os.getpid() and not c.get("reserve"):
+            continue
+        out.append(c)
+    return out
+
+
+def running(folder, commands=None, others=True):
+    """The live entries on the card of commands among `commands` (all when None), other processes' only unless
+    `others` is off; waiting ones included."""
+    out = []
+    for c in holders(folder):
+        if c.get("reserve") or others and c.get("pid") == os.getpid():
+            continue
+        if commands is None or (c.get("command") or name_of(c) or what_command(c)) in commands:
+            out.append(c)
+    return out
 
 
 def lock_holders(folder):
@@ -718,8 +847,8 @@ def lock_holders(folder):
     folder = Path(folder)
     out = []
     for c in holders(folder, waiting=False):
-        if c.get("legacy") and c.get("folder") == folder.name:
-            out.append({"lock": lock_file_name(c["legacy"]), "pid": int(c["pid"]),
+        if name_of(c) and c.get("folder") == folder.name and not c.get("reserve"):
+            out.append({"lock": lock_file_name(name_of(c)), "pid": int(c["pid"]),
                         "command": c.get("command") or what_command(c)})
     return sorted(out, key=lambda h: (h["lock"], h["pid"]))
 

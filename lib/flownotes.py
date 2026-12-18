@@ -192,15 +192,16 @@ def base_path(path, turn_id):
 
 
 def stage(path, turn_id):
-    """A turn's own copy of a notes file, to edit for the whole turn: the file as it is now (empty when there is
-    none). The file as it was is kept beside it as the merge's base. Returns the copy's path."""
+    """A turn's own copy of a notes file, to edit for the whole turn: the file as it is now (none when there is none:
+    the turn then writes it new). The file as it was is kept beside it as the merge's base. Returns the copy's path."""
     path = Path(path)
     staged, base = staged_path(path, turn_id), base_path(path, turn_id)
     staged.parent.mkdir(parents=True, exist_ok=True)
     with locked(path):
         text = path.read_text() if path.exists() else ""
         write(base, text)
-        write(staged, text)
+        if path.exists():
+            write(staged, text)
     return staged
 
 
@@ -210,6 +211,11 @@ def finish(path, turn_id, keep=False):
     path = Path(path)
     staged, base = staged_path(path, turn_id), base_path(path, turn_id)
     if not staged.exists():
+        if not keep:
+            try:
+                base.unlink()
+            except OSError:
+                pass
         return None
     try:
         theirs = staged.read_text()
