@@ -202,7 +202,8 @@ class Run:
 
     prompt: the instructions. cwd: where it runs. model, effort: None for the tool's own. mode: "log" (it writes
     its own files; its output is a log), "result" (its final message is saved to out_file), "live" (its output is
-    shown in the terminal as it happens) or "turn" (one turn of a conversation in the app, streamed as events).
+    shown in the terminal as it happens), "turn" (one turn of a conversation in the app, streamed as events) or
+    "kept" (Claude only: a turn whose process `flow home` keeps running for the next one, the message on stdin).
     session: a new session's id that Flow picked (Claude takes it; others name their own). resume: the tool's own id
     of a session to continue; fork: continue a copy of it. read_only: it may read, never edit. web: it may search
     the web. mcp: MCP servers it gets ({name: {command, args}}), chrome: Claude in Chrome. images: image paths sent
@@ -298,6 +299,18 @@ class Claude(Runner):
             guard = ["--dangerously-skip-permissions"]
         guard += ["--settings", run.guard] if run.guard else []
         browser = (["--chrome"] if run.chrome else []) + list(run.legacy.get("browser") or [])
+        if run.mode == "kept":
+            # One turn of a conversation `flow home` keeps running (lib/flowsessions.py): the same flags as a turn, the
+            # message on stdin as stream-json, and the process left up for the next one. A fork continues a copy of
+            # `resume` under the new id `session`.
+            start = ["--session-id", run.session] if not run.resume else ["--resume", run.resume] + (
+                ["--fork-session", "--session-id", run.session] if run.fork and run.session else [])
+            argv = [self.bin(), "-p"] + self.model_args(run) + start + run.extra + guard + [
+                "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                "--input-format", "stream-json", "--replay-user-messages"]
+            message = run.legacy.get("blocks") or (
+                json.dumps({"type": "user", "message": {"role": "user", "content": run.prompt}}) + "\n")
+            return Command(argv, stdin=message, events=True)
         if run.mode == "turn":
             start = ["--session-id", run.session] if not run.resume else ["--resume", run.resume]
             blocks = run.legacy.get("blocks")

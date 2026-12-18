@@ -35,6 +35,15 @@
   "writing_check": true,
   "explain_failures": true,
   "auto_setup": true,
+  "live_sessions": {
+    "enabled": true,
+    "idle_minutes": 20,
+    "max_live": 6,
+    "warm_on_focus": true,
+    "rollover_tokens": 100000,
+    "pass_group_items": 6,
+    "max_prepared": 4
+  },
   "merge_check_hook": true,
   "walk_lookahead": 3,
   "address_auto": true,

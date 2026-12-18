@@ -189,6 +189,14 @@ notification).
   hand-off. The session id is kept in `state.json`, so a later `flow plan` resumes the same conversation.
   What happens after the session (validation, plan review, fixes check) runs when the process exits:
   **exiting the session is the "I'm done" signal.**
+- The app's conversation turns (plan, discuss, a thread, a card's chat), with `flow home` running (since 0.4.3,
+  design.md section 45): `flow home` starts the turn command ahead of the message (`--turn` with `FLOW_TURN_AWAIT=1`,
+  `Api.prepare`), which reads what its turn reads and waits; the message arrives on its stdin. Its Claude turn goes
+  to the conversation's agent, kept running between messages by `flow home` (`lib/flowsessions.py` `Manager`, a
+  Unix socket named by `FLOW_SESSIONS_SOCK`): `claude -p ... --input-format stream-json --replay-user-messages`, one
+  message per turn on its stdin (`flowrunners` mode `kept`). Without `flow home`, or when it can't take the turn, the
+  turn spawns `claude -p --resume` as before. A conversation past `live_sessions.rollover_tokens` (or half its
+  window) goes on in a new session started from a summary (`flow session-rollover`, the `summarise-chat` skill).
 - `setup_chat()` (a short question before a run) only runs on a TTY and is skipped with `FLOW_SETUP=0`.
 - No card locks: each step of a command holds the resources it uses (the code, the app, a conversation, ...) for as
   long as it runs, as a claim in `.res/holders/` kept alive by a flock (`lib/flowres.py`, design.md section 43).

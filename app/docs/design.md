@@ -5739,3 +5739,99 @@ then about 3 ms; 42 cards in the engine test, 120 ms cold and 13 ms warm.
 
 Tests: `app/tests/unit/search.test.ts`, `tests/search_test.py`, `app/tests/e2e/search.spec.mts` (screenshots
 `docs/ux/search-card-*.png`, `docs/ux/search-palette-*.png`).
+
+## 45. Conversations as fast as the terminal (0.4.3)
+
+"Make it as fast, if not faster, and more effective than Terminal." Every message in the app started Python and
+bin/flow, read the card again, and started Claude Code, which loaded the session again: 3–6 s before the model saw a
+word, where a terminal session pays that once. And each finding's thread was a new session that read its own way into
+the change, 2–3 tool calls of 4–6 s each, before its first answer.
+
+The rule: **the person's message reaches an agent that is already running and already has what it needs. Flow's own
+part, from Send to the agent, is under 100 ms.**
+
+### Prepared turns
+
+`flow home` starts a conversation's next turn command before the person writes (`Api.prepare`, `bin/flow <kind> [key]
+--turn` with `FLOW_TURN_AWAIT=1`): when its box takes focus (POST `.../warm`, at most once a minute), and again as each
+turn ends. It loads, makes the reads its turn makes first (`prepared_turn`, `warm_turn`: the card, the findings, the
+thread's target and opening or its pass, the merge hooks), and waits for the message on its stdin as one JSON line,
+`{"args": [...], "env": {...}}` (the message file and attachments; the intent and browser variables as they are now).
+When it comes, the card's files and the code (`turn_stamp`: each file's size and time, `git status`) are compared with
+when it read: the same, and what it read is used; changed, and the turn reads again. At most `max_prepared` wait at
+once, each closed after `idle_minutes`. A turn with nothing prepared starts its command as before.
+
+### The conversation's agent, kept running
+
+The turn's Claude goes to `flow home`'s session manager (`lib/flowsessions.py` `Manager`, a Unix socket in a folder
+only the user can open, named to bin/flow by `FLOW_SESSIONS_SOCK`). It keeps one `claude -p --input-format stream-json
+--replay-user-messages` per conversation and writes each message to its stdin; the turn's events stream back as
+before, so the transcript, the app and the turn's end are unchanged. Stop is Claude's own interrupt: the process
+stays. A process that had ended, or does not start the turn within 20 s, hands the message once to a new one
+that resumes the session (`timing.fallback`): the message never reached an agent, so this is the turn starting as it
+did before live sessions. One that ends after it began answering ends the turn as failed, and nothing sends it again.
+At most `max_live` run; the least recently used idle one closes first, and any closes after `idle_minutes`.
+
+- **The terminal comes first.** A conversation held in a terminal (`flow plan`, `flow discuss`) closes its idle
+  process at once. A message sent from the app meanwhile waits, says so once in the chat with **Take it over**, which
+  asks first and then stops that terminal session (POST `/api/tasks/<id>/work/<entry>/stop` `{confirm: true}`).
+- **A copy for a second question.** A conversation that shares its session with another (a pass's findings) and finds
+  it answering goes to a copy of it (`--fork-session`), so the person never waits for the other answer.
+- **Told when the code moved.** A conversation's first message after the code changed outside it starts with the
+  files that differ (`changed_note`).
+
+### Findings in passes, with briefs
+
+On the person's own change, the findings open to decide are grouped by file into passes of at most
+`pass_group_items` (`passes.json`); each group is one agent session (`agent-sessions.json`: `native`, `started`,
+`pass_id`). The group's first message carries its opening once: the rules, the findings' titles, the card's context
+and the diff of its files (the whole diff when small). The first message about each finding carries its brief
+(`lib/flowbriefs.py`): the finding, its code numbered with what it calls and what calls it, and the decisions that
+touch it. Later messages carry one line per finding decided since ("Decided since: “…” → drop it"). Reaching a group's
+last finding starts the next group's agent while the person reads. The main chat gets a finding's brief, once, when the
+person names it.
+
+### Rollover
+
+Past `rollover_tokens` of context (or half the model's window, whichever is lower, so Claude's own compaction never
+comes first), `flow session-rollover` writes a summary on the model Flow's cheap unattended checks use (the
+`summarise-chat` skill) and the conversation, with every one sharing its session, moves to a new one. Its first message
+starts with how the conversation began, what the card's record says, the summary, the preferences the person stated,
+and the last exchanges word for word. The transcript stays whole; the chat marks the place, "Earlier messages
+summarised for Flow", which opens to the summary. A later message about something from before it brings that exchange
+back (`earlier_note`).
+
+### Settings and versions
+
+`live_sessions` in Flow's settings: `enabled`, `idle_minutes` (20), `max_live` (6), `warm_on_focus`,
+`rollover_tokens` (100000), `pass_group_items` (6), `max_prepared` (4). API level 23 (`shared/fleet.ts`
+`liveSessions`): an older Flow gets no warm calls and no Take it over, and its turns run as before. Without `flow home`
+(a terminal's `flow thread --turn`) a turn spawns Claude as before.
+
+Shapes, in a turn's stream: the timing event says how it ran, `live` (to a running agent), `prepared` (read ahead),
+`fallback`; a wait behind a terminal session is `{"type": "flow", "event": "waiting", "reason": {code, fields},
+"message", "terminal": true, "behind": <the entry's id>}` (`shared/chat.ts` note `waiting`, gone at `turn_start`); a
+rollover appends `{"type": "flow", "event": "summarised", "kind", "kept": {summary, preferences, record_items,
+verbatim_turns}}` to each transcript it moved (note `summary`). Warm: POST `/api/tasks/<id>/sessions/<plan|discuss>/
+warm`, `.../threads/<key>/warm`, `.../chats/<id>/warm`, answering `{"warmed": bool}`.
+
+Timings, with Claude Code on Sonnet 5.5, an invented card with five findings and the same four questions on each path,
+medians from Send (the person reading and typing for 12 s before each, as the box's focus starts the next turn):
+
+| Path | First word | End | Tool calls | Units per question |
+|---|---|---|---|---|
+| A finding's thread, before | 18.5 s | 19.4 s | 2 | 55k |
+| A finding's thread, now | 3.2 s | 7.2 s | 0 | 14k |
+| The main chat, before | 14.4 s | 15.6 s | 1 | 19k |
+| The main chat, now | 0.8 s | 3.9 s | 0 | 14k |
+| One Claude session in a terminal | 8.6 s | 8.6 s | 1 | 20k |
+
+Units are input-token equivalents (cache reads 0.1×, cache writes 2×, output 5×). Flow's own part before the
+agent (the timing event's `before_spawn`) was 21–95 ms on 11 of the 13 turns (prepared, live), and 235 and 647 ms on two whose check of the card's files
+ran while the machine was busy.
+
+Tests: `tests/sessions_test.py` (the manager with the stand-in agent: messages, Stop, a crash before and after the
+first word, a hang, idle and cap closing, the terminal claim, a stale session file, two senders, the copy; briefs; and
+on an invented card through the API: the pass, the briefs, the overhead guard, the code-changed line, Decided since,
+rollover, the main chat's briefs, the terminal wait and Take it over), `tests/runners_test.py`,
+`app/tests/unit/chat.test.ts`.

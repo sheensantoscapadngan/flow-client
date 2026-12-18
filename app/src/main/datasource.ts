@@ -78,6 +78,12 @@ export interface DataSource {
   upload(name: string, file: Upload): Promise<Attachment>
   /** Interrupts the session's running turn; the session survives and the next message resumes it. */
   stopTurn(name: string, session: SessionKind | `thread:${string}`): Promise<void>
+  /** The person is about to write in a conversation (its box took focus): Flow gets its next turn and its agent ready,
+   * with no message and so no tokens (POST .../warm, design.md section 45). Nothing from an engine without it. */
+  warmTurn?(name: string, session: SessionKind | `thread:${string}`): Promise<void>
+  /** Stops one thing working on the card (POST /api/tasks/<name>/work/<entry>/stop): a session in a terminal, which
+   * ends someone's conversation, only once the person confirmed. */
+  stopEntry?(name: string, entry: string): Promise<void>
   /** What leaving a session does in the terminal: validate the plan and run Fable's review, or the fixes check. */
   done(name: string, session: SessionKind, onLine: (l: StreamLine) => void): Promise<void>
   action(name: string, action: ActionName, opts?: ActionOptions): Promise<void>

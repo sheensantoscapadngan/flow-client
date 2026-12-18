@@ -1,0 +1,510 @@
+#!/usr/bin/python3
+"""Tests live sessions (lib/flowsessions.py, lib/flowbriefs.py, app/docs/design.md section 45):
+python3 tests/sessions_test.py [unit|card]
+
+flow home keeps each conversation's agent running between messages, and starts a conversation's next turn command
+before the person sends. The unit part drives the session manager over the stand-in's live mode (tests/fake_agent.py
+fake_live): messages into one process, Stop, the way back when a process fails, its lifecycle, living with a terminal
+and another writer, a copy for a second item asked at once, and starting early. The card part runs flow itself and
+the API's routes on an invented card with five findings: the overhead guard (Send to the agent under 100 ms on a
+thread's prepared path), passes and briefs, the code-changed note, rollover to a summary, the main chat's briefs, and
+a message that waits behind a terminal session with the way to take it over. Never a real agent or the real ~/.claude.
+"""
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import record_test as rt  # noqa: E402
+
+sys.path.insert(0, os.path.join(rt.ROOT, "lib"))
+import flowapi  # noqa: E402
+import flowbriefs as fb  # noqa: E402
+import flowsessions as fs  # noqa: E402
+
+check = rt.check
+FAKE = os.path.join(HERE, "fake_agent.py")
+LIVE = {"enabled": True, "idle_minutes": 20, "max_live": 6, "warm_on_focus": True, "rollover_tokens": 100000,
+        "pass_group_items": 6, "max_prepared": 4}
+
+
+def lines_of(text):
+    out = []
+    for raw in (text or "").splitlines():
+        try:
+            out.append(json.loads(raw))
+        except ValueError:
+            continue
+    return out
+
+
+def flow_events(lines, name):
+    return [x for x in lines if isinstance(x, dict) and x.get("type") == "flow" and x.get("event") == name]
+
+
+def counter(folder, name):
+    p = os.path.join(folder, name)
+    return int(open(p).read()) if os.path.exists(p) else 0
+
+
+def arrivals(folder):
+    p = os.path.join(folder, "live-arrivals")
+    return [float(l.split()[0]) for l in open(p)] if os.path.exists(p) else []
+
+
+def wait_for(test, secs=30):
+    deadline = time.time() + secs
+    while time.time() < deadline:
+        try:
+            if test():
+                return True
+        except (OSError, ValueError, KeyError, IndexError):
+            pass
+        time.sleep(0.05)
+    return False
+
+
+# ---------------------------------------------------------------------------------------------------- unit
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def unit_env(name):
+    folder = Path(rt.TMP) / name
+    count, home = folder / "count", folder / "claude-home"
+    count.mkdir(parents=True)
+    home.mkdir()
+    env = dict(os.environ, FAKE_COUNTER_DIR=str(count), CLAUDE_CONFIG_DIR=str(home), FLOW_TASK_DIR=str(folder))
+    return folder, count, env
+
+
+def live_argv(session, how="new", extra=()):
+    start = ["--session-id", session] if how == "new" else ["--resume", session]
+    return [sys.executable, FAKE, "claude", "-p"] + start + list(extra) + [
+        "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--input-format", "stream-json",
+        "--replay-user-messages"]
+
+
+def message(text):
+    return json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
+
+
+def turn(m, argv, env, cwd, text, **req):
+    """One turn through the manager in this process: (its end, the raw lines it passed on)."""
+    got = []
+    end = m.turn(dict({"argv": argv, "env": env, "cwd": str(cwd), "message": message(text)}, **req),
+                 lambda obj: got.append(obj))
+    return end, got
+
+
+def unit_test():
+    print("== live sessions: one process takes every message of its conversation")
+    folder, count, env = unit_env("live-unit")
+    m = fs.Manager(lambda: {"live_sessions": LIVE}, logs=folder / "logs")
+    sid = "11111111-1111-4111-8111-111111111111"
+    end, got = turn(m, live_argv(sid), env, folder, "first question")
+    evs = [json.loads(x["line"]) for x in got if "line" in x]
+    check(end["code"] == 0 and any(e.get("type") == "assistant" for e in evs) and evs[-1].get("type") == "result",
+          "a message goes into the live process and its turn streams back to its result")
+    check(not any(e.get("type") == "user" and (e.get("message") or {}).get("content") == "first question" for e in evs),
+          "the message's own echo is Flow's signal that the turn began, never passed on")
+    end2, _ = turn(m, live_argv(sid), env, folder, "second question")
+    check(end2["code"] == 0 and counter(count, "live-start") == 1 and m.stats["reused"] == 1,
+          "the next message goes to the same process: no new start")
+    check(len(arrivals(count)) == 2, "each message reached the agent once")
+
+    print("== Stop interrupts the turn and keeps the process")
+    open(count / "turn-sleep", "w").write("20")
+    sock = folder / "s.sock"
+    m.serve(sock)
+    os.environ["FLOW_SESSIONS_SOCK"] = str(sock)
+    try:
+        lt = fs.live_turn(live_argv(sid), env, folder, message("a long one"))
+        wait_for(lambda: os.path.exists(count / "turn-started"), 10)
+        time.sleep(0.2)
+        lt.send_signal(2)
+        code = lt.wait()
+    finally:
+        os.environ.pop("FLOW_SESSIONS_SOCK", None)
+    os.unlink(count / "turn-sleep")
+    check(code == fs.EXIT_STOPPED and lt.end.get("stopped") is True, "Stop ends the turn as stopped (exit 130)")
+    end3, _ = turn(m, live_argv(sid), env, folder, "after the stop")
+    check(end3["code"] == 0 and counter(count, "live-start") == 1, "and the same process takes the next message")
+
+    print("== a process that fails before it answers is replaced, unseen; after it answered, the turn fails")
+    open(count / "live-crash", "w").write("before")
+    end, got = turn(m, live_argv(sid), env, folder, "crash before")
+    check(end["code"] == 0 and end["fell_back"] and any(x.get("event") == "fallback" for x in got)
+          and counter(count, "live-start") == 2, "a crash before any answer: a fresh process resumes and answers")
+    check("--resume" in json.loads(open(count / "live-argv").read().splitlines()[-1]),
+          "the fresh process resumes the session (its file exists)")
+    open(count / "live-crash", "w").write("after")
+    end, got = turn(m, live_argv(sid), env, folder, "crash after")
+    check(end["code"] == 1 and not end["fell_back"] and counter(count, "live-start") == 2,
+          "a crash after the answer began fails that turn and never sends the message twice")
+    end, _ = turn(m, live_argv(sid), env, folder, "next")
+    check(end["code"] == 0 and counter(count, "live-start") == 3, "the next message starts a new process")
+    hung = fs.Manager(lambda: {"live_sessions": LIVE}, logs=folder / "logs", hang_s=1.0)
+    turn(hung, live_argv(sid), env, folder, "warm it")
+    open(count / "live-hang", "w").write("1")
+    end, got = turn(hung, live_argv(sid), env, folder, "hangs")
+    check(end["code"] == 0 and end["fell_back"], "a process that takes a message and says nothing is replaced")
+    hung.close()
+
+    print("== lifecycle: idle timeout, the cap, and a turn that needs other arguments")
+    clock = Clock()
+    lm = fs.Manager(lambda: {"live_sessions": dict(LIVE, max_live=2, idle_minutes=1)}, logs=folder / "logs",
+                    clock=clock)
+    a, b, c = ("%d2222222-2222-4222-8222-222222222222" % i for i in (1, 2, 3))
+    for s in (a, b):
+        turn(lm, live_argv(s), env, folder, "hello")
+        clock.now += 1
+    turn(lm, live_argv(c), env, folder, "hello")
+    check(set(lm.procs) == {b, c}, "past the cap, the least recently used idle process is closed")
+    before = counter(count, "live-start")
+    turn(lm, live_argv(c, extra=["--model", "other"]), env, folder, "other model")
+    check(counter(count, "live-start") == before + 1 and lm.stats["closed"].get("replaced") == 1,
+          "a turn that needs other arguments (another model) gets a new process")
+    clock.now += 61
+    lm.tick()
+    check(not lm.procs, "an idle process past the timeout is closed")
+    lm.close()
+
+    print("== living with a terminal and another writer")
+    tm = fs.Manager(lambda: {"live_sessions": LIVE}, logs=folder / "logs")
+    d = "33333333-3333-4333-8333-333333333333"
+    turn(tm, live_argv(d), env, folder, "hello", card=str(folder), conversation="conversation:discuss")
+    tm.tick(holders=lambda card, conv: [{"where": {"kind": "service"}}])
+    check(d in tm.procs, "a turn of the service's holding the conversation leaves the idle process alone")
+    tm.tick(holders=lambda card, conv: [{"where": {"kind": "terminal"}}] if conv == "conversation:discuss" else [])
+    check(d not in tm.procs and tm.stats["closed"].get("terminal") == 1,
+          "a terminal session taking the conversation closes its idle live process")
+    turn(tm, live_argv(d, "resume"), env, folder, "back in the app")
+    time.sleep(1.2)
+    own = Path(env["CLAUDE_CONFIG_DIR"]) / "projects" / "stand-in" / ("%s.jsonl" % d)
+    with open(own, "a") as f:
+        f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "from the terminal"}}) + "\n")
+    before = counter(count, "live-start")
+    turn(tm, live_argv(d, "resume"), env, folder, "after the terminal wrote")
+    check(counter(count, "live-start") == before + 1,
+          "a session someone else wrote since the last turn gets a fresh process, never a stale one")
+    open(count / "turn-sleep", "w").write("0.6")
+    ends = []
+    threads = [threading.Thread(target=lambda w=w: ends.append(turn(tm, live_argv(d, "resume"), env, folder, w)[0]))
+               for w in ("one", "two")]
+    for th in threads:
+        th.start()
+        time.sleep(0.1)
+    for th in threads:
+        th.join(30)
+    os.unlink(count / "turn-sleep")
+    times = arrivals(count)[-2:]
+    check(len(ends) == 2 and all(e["code"] == 0 for e in ends) and times[1] - times[0] >= 0.5,
+          "two messages to one session never overlap: the second waits for the first's answer")
+
+    print("== a second item asked while the first answers goes to a copy of the session")
+    open(count / "turn-sleep", "w").write("1.0")
+    copy = "44444444-4444-4444-8444-444444444444"
+    first = threading.Thread(target=lambda: turn(tm, live_argv(d, "resume"), env, folder, "item A"))
+    first.start()
+    wait_for(lambda: tm.procs[d].busy, 10)
+    start = time.time()
+    end, got = turn(tm, live_argv(d, "resume"), env, folder, "item B", fork=copy)
+    took = time.time() - start
+    first.join(30)
+    os.unlink(count / "turn-sleep")
+    argv = json.loads(open(count / "live-argv").read().splitlines()[-1])
+    check(end["code"] == 0 and any(x.get("event") == "forked" and x.get("session") == copy for x in got)
+          and "--fork-session" in argv and argv[argv.index("--session-id") + 1] == copy,
+          "the second message goes to a fork of the session, under its own id")
+    check(took < 1.5 + 1.0, "and it never waited for the first item's answer")
+    tm.close()
+
+    print("== starting early: no message, no tokens")
+    wm = fs.Manager(lambda: {"live_sessions": LIVE}, logs=folder / "logs")
+    w = "55555555-5555-4555-8555-555555555555"
+    before, heard = counter(count, "live-start"), len(arrivals(count))
+    warmed = wm.warm({"argv": live_argv(w), "env": env, "cwd": str(folder)})
+    check(warmed and wait_for(lambda: counter(count, "live-start") == before + 1, 10) and len(arrivals(count)) == heard,
+          "warm starts the process and sends it nothing")
+    turn(wm, live_argv(w), env, folder, "now", card=str(folder), conversation="conversation:thread-x")
+    check(counter(count, "live-start") == before + 1, "the first message goes to the process started early")
+    wm.end(w)
+    check(wm.warm({"card": str(folder), "conversation": "conversation:thread-x"})
+          and wait_for(lambda: counter(count, "live-start") == before + 2, 10) and "--resume" in json.loads(
+              open(count / "live-argv").read().splitlines()[-1]),
+          "a closed conversation's process starts again from its last turn's arguments, resuming its session")
+    wm.close()
+    m.close()
+    check(not (sock).exists(), "closing removes the socket")
+
+    print("== the socket is the user's own")
+    path = fs.socket_path()
+    check(len(str(path)) < 100 and path.parent.name == "flow-%d" % os.getuid(),
+          "the socket's path is short, in a folder named for the user")
+
+
+def briefs_unit_test():
+    print("== briefs: the finding, its code now, what that code calls, and the decisions that touch it")
+    wt = Path(rt.TMP) / "briefs-unit"
+    (wt / "shop").mkdir(parents=True)
+    (wt / "shop" / "pricing.py").write_text(
+        "from shop.discounts import lookup\n\n\ndef total(cart, code=None):\n    sub = sum(l.price for l in cart)\n"
+        "    if code:\n        sub = apply(sub, lookup(code))\n    return sub + shipping(sub)\n\n\n"
+        "def shipping(sub):\n    return 0 if sub >= 50 else 5\n\n\ndef apply(sub, rate):\n    return sub * (1 - rate)\n")
+    (wt / "shop" / "discounts.py").write_text("CODES = {'SPRING10': 0.1}\n\n\ndef lookup(code):\n"
+                                              "    return CODES[code]\n")
+    f = {"key": "BUG-2@abc", "title": "Free shipping kept after the discount", "severity": "medium",
+         "problem": "Shipping is worked out before the discount.", "fix": "Work shipping out after it.",
+         "file": "shop/pricing.py", "line": 8}
+    answers = [{"kind": "question", "id": "plan:Q1", "question": "Does a discount count toward free shipping?",
+                "answer": "after the discount", "about": []},
+               {"kind": "finding", "id": "UX-1@def", "question": "Codes typed in lower case", "answer": "fix it",
+                "about": ["UX-1@def"]}]
+    text = fb.brief(f, wt, files=["shop/pricing.py", "shop/discounts.py"], answers=answers)
+    check(text.startswith("Brief for the finding “Free shipping kept after the discount”")
+          and "- Problem: Shipping is worked out before the discount." in text and "Where: shop/pricing.py:8" in text,
+          "a brief opens with the finding's own fields and where it is")
+    check("   8      return sub + shipping(sub)" in text, "it quotes the code around it, numbered, as it is now")
+    check("What it calls, shop/discounts.py" in text and "def lookup(code):" in text,
+          "it adds what that code calls from the files it imports, one hop")
+    check("free shipping? -> after the discount" in text and "lower case" not in text,
+          "it lists the decisions that touch the finding, and only those")
+    small = fb.brief(f, wt, files=["shop/discounts.py"], answers=answers, budget=600)
+    check(len(small) <= 600 and "Brief for the finding" in small, "a brief over its budget is cut, never dropped")
+    items = [{"key": "A", "file": "a.py"}, {"key": "B", "file": "b.py"}, {"key": "C", "file": "a.py"},
+             {"key": "D", "file": "c.py"}, {"key": "E", "file": "c.py"}]
+    check(fb.groups(items, 6) == [["A", "C", "B", "D", "E"]] and fb.groups(items, 2) == [["A", "C"], ["B"], ["D", "E"]],
+          "a pass's findings are grouped by file, the groups at most pass_group_items")
+    check(fb.pass_id(["A", "B"]) == fb.pass_id(["B", "A"]) != fb.pass_id(["A"]), "a pass is named by its findings")
+    check(fb.names("WELCOME20 can never be used: is this real?", "WELCOME20 can never be used")
+          and not fb.names("what about shipping?", "WELCOME20 can never be used"),
+          "a message names a finding by its title")
+    ex = [("How is tax worked out on discounted orders?", "On the subtotal."),
+          ("And shipping?", "Before the discount."), ("thanks", "ok")]
+    check(fb.earlier(ex, "remind me how tax is worked out") == "The user: How is tax worked out on discounted orders?"
+          "\n\nYou: On the subtotal." and fb.earlier(ex, "something new entirely") is None,
+          "an earlier exchange is found by the words it shares with the message, and none when none is close")
+
+
+# ---------------------------------------------------------------------------------------------------- card
+
+FINDINGS = [
+    {"id": "BUG-1", "file": "shop/api.py", "line": 3, "severity": "high", "title": "WELCOME20 can never be used",
+     "problem": "Applying a code spends it.", "fix": "Spend it when the order is placed.", "who": "new shoppers"},
+    {"id": "BUG-2", "file": "shop/pricing.py", "line": 5, "severity": "medium",
+     "title": "Free shipping kept after the discount", "problem": "Shipping is worked out before the discount.",
+     "fix": "Work shipping out after it.", "who": "shoppers near the line"},
+    {"id": "BUG-3", "file": "shop/pricing.py", "line": 4, "severity": "medium",
+     "title": "Tax charged before the discount", "problem": "Tax uses the subtotal.", "fix": "Tax the discounted amount.",
+     "who": "every order with a code"},
+]
+
+
+def built_card(e):
+    """An invented shop card, built, with three findings left to the person (two files)."""
+    e.git("init", "-q", "-b", "main")
+    os.makedirs(e.repo + "/shop")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    open(e.repo + "/shop/pricing.py", "w").write("def total(cart):\n    return sum(cart)\n")
+    open(e.repo + "/shop/api.py", "w").write("def quote(cart):\n    return total(cart)\n")
+    e.git("add", ".")
+    e.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+    e.git("checkout", "-qb", "ABC-123")
+    open(e.repo + "/shop/pricing.py", "a").write("\n\ndef shipping(sub):\n    return 0 if sub >= 50 else 5\n")
+    open(e.repo + "/shop/api.py", "a").write("\n\ndef apply(code):\n    return lookup(code)\n")
+    env = {"FAKE_PLAN_ANSWER": "yes", "FAKE_AUTOFIX_DEFER": "BUG-1,BUG-2,BUG-3", "FAKE_AUTOFIX": "",
+           "FAKE_REVIEW_FINDINGS": json.dumps({"review-bugs": FINDINGS, "*": []})}
+    for step in (["plan", "ABC-123"], ["approve"], ["run"]):
+        e.run(*step, env=env, expect=None)
+    return os.path.join(e.work, "ABC-123")
+
+
+def card_api(e, live=True):
+    env = {k: v for k, v in e.env.items() if k.startswith(("FLOW_", "FAKE_", "CLAUDE_")) or k == "PATH"}
+    return flowapi.Api([sys.executable, rt.FLOW], e.work, "t", "test", env=env,
+                       settings=(lambda: {"live_sessions": LIVE}) if live else None)
+
+
+def prompts(e, kind):
+    path = os.path.join(e.count, "%s-turn-prompts" % kind)
+    return [json.loads(l) for l in open(path)] if os.path.exists(path) else []
+
+
+def sessions_file(task):
+    p = os.path.join(task, "agent-sessions.json")
+    return json.load(open(p)) if os.path.exists(p) else {}
+
+
+def thread_sid(task, key):
+    return json.load(open(os.path.join(task, "threads", "%s.json" % key.replace("@", "_"))))["session_id"]
+
+
+def card_test():
+    print("== a card's conversations through flow home's live sessions")
+    e = rt.Env("sessions-card")
+    e.env["CLAUDE_CONFIG_DIR"] = os.path.join(rt.TMP, "sessions-card", "claude-home")
+    os.makedirs(e.env["CLAUDE_CONFIG_DIR"])
+    task = built_card(e)
+    status = e.json("status", "--json", cwd=e.repo)
+    keys = {f["id"]: f["key"] for f in status["findings"]["open"]}
+    check(sorted(keys) == ["BUG-1", "BUG-2", "BUG-3"], "the card has three findings to decide (%s)" % sorted(keys))
+    if sorted(keys) != ["BUG-1", "BUG-2", "BUG-3"]:
+        return
+    api = card_api(e)
+    try:
+        card_live(e, api, task, keys)
+    finally:
+        api.live_close()
+
+
+def turn_lines(api, name, key, words):
+    return list(api.thread_turn(name, key, {"message": words}))
+
+
+def card_live(e, api, task, keys):
+    name = "ABC-123"
+    print("== a finding's first question opens its pass; the next one shares the session, with its own brief")
+    lines = turn_lines(api, name, keys["BUG-2"], "Is this real?")
+    first = prompts(e, "thread")[-1]["prompt"]
+    check(flow_events(lines, "exit")[-1]["code"] == 0 and first.startswith("Findings pass:")
+          and "“Free shipping kept after the discount”; “Tax charged before the discount”" in first
+          and "The change's whole diff:" in first and "+def shipping(sub):" in first,
+          "the pass's opening names its group's findings and carries the change's diff once")
+    check("Brief for the finding “Free shipping kept after the discount”" in first
+          and first.rstrip().endswith("The user, about “Free shipping kept after the discount”: Is this real?"),
+          "the first question about a finding comes with its brief and says which finding it is about")
+    s2, s3 = thread_sid(task, keys["BUG-2"]), None
+    group = sessions_file(task)[s2]["native"]
+    check(group != s2 and json.load(open(os.path.join(task, "passes.json"))), "the thread goes to its group's session")
+    starts = counter(e.count, "live-start")
+    lines = turn_lines(api, name, keys["BUG-3"], "And this one?")
+    second = prompts(e, "thread")[-1]["prompt"]
+    s3 = thread_sid(task, keys["BUG-3"])
+    check(not second.startswith("Findings pass:") and "Brief for the finding “Tax charged before the discount”" in second
+          and sessions_file(task)[s3]["native"] == group and counter(e.count, "live-start") == starts,
+          "the group's next finding goes into the same running session, with its brief and no second opening")
+    timing = flow_events(lines, "timing")[-1]
+    check(timing.get("live") is True, "the turn went to the live agent (timing says live)")
+
+    print("== Send to the agent: under 100 ms of Flow's own on a thread's prepared path")
+    api.warm(name, ["thread", keys["BUG-3"], "--turn"])
+    time.sleep(4)
+    heard = len(arrivals(e.count))
+    sent = time.time()
+    it = api.thread_turn(name, keys["BUG-3"], {"message": "How big is the fix?"})
+    lines = list(it)
+    got = arrivals(e.count)
+    took = (got[heard] - sent) * 1000 if len(got) > heard else None
+    timing = flow_events(lines, "timing")[-1]
+    check(took is not None and took < 100 and timing.get("prepared") is True and timing.get("live") is True,
+          "the message reached the running agent %s ms after Send, the turn prepared ahead and live (%s)"
+          % (int(took) if took is not None else "never", {k: timing.get(k) for k in ("steps", "before_spawn")}))
+    check(counter(e.count, "live-start") == starts, "and no agent started for it")
+
+    print("== the code changed since the last reply: the next message says so")
+    open(e.repo + "/shop/pricing.py", "a").write("\n# edited elsewhere\n")
+    turn_lines(api, name, keys["BUG-3"], "Still true?")
+    said = prompts(e, "thread")[-1]["prompt"]
+    check(said.startswith("Flow: the code changed since your last reply") and "shop/pricing.py" in said,
+          "a resumed conversation is told the code changed, with the files that differ")
+
+    print("== the person decides one; the pass's next message says so in one line")
+    r = e.run("decide", keys["BUG-2"], "drop", "--reason", "not in this change", expect=None)
+    turn_lines(api, name, keys["BUG-3"], "ok, and now?")
+    said = prompts(e, "thread")[-1]["prompt"]
+    check("Decided since: “Free shipping kept after the discount” →" in said,
+          "a finding decided since the group's last message is one line in the next one (%s)"
+          % (r.stdout + r.stderr)[-300:])
+
+    print("== rollover: past the budget, a summary on the cheap model, and the next message starts a fresh session")
+    open(os.path.join(e.count, "turn-context"), "w").write("150000")
+    turn_lines(api, name, keys["BUG-3"], "remind me what tax does here")
+    os.unlink(os.path.join(e.count, "turn-context"))
+    rolled = wait_for(lambda: sessions_file(task)[s3].get("seed"), 60)
+    check(rolled and counter(e.count, "summarise-chat") == 1, "the conversation was summarised in the background")
+    model = json.loads(open(os.path.join(e.count, "summarise-chat-args")).read())
+    check("--model" in model and model[model.index("--model") + 1] == "sonnet",
+          "the summary runs on the model Flow's cheap unattended checks use (%s)" % model)
+    entry = sessions_file(task)[s3]
+    check(entry["native"] != group and entry.get("started") is False and entry.get("rolled") == group,
+          "the conversation, and the finding sharing its session, move to a new session")
+    transcript = os.path.join(task, "conversations", "thread-%s.jsonl" % s3)
+    marks = [json.loads(l) for l in open(transcript) if '"summarised"' in l]
+    check(marks and marks[-1]["kept"]["summary"].startswith("The person asked")
+          and marks[-1]["kept"]["preferences"] == ["plain numbers please"],
+          "the transcript stays whole, with a summarised line saying what was kept")
+    turn_lines(api, name, keys["BUG-3"], "So what about tax on discounted orders?")
+    said = prompts(e, "thread")[-1]["prompt"]
+    argv = json.loads(open(os.path.join(e.count, "live-argv")).read().splitlines()[-1])
+    check(said.startswith("Flow: this conversation grew long") and "Summary of what was said:" in said
+          and "The last exchanges, word for word:" in said and argv[argv.index("--session-id") + 1] == entry["native"],
+          "the next message starts the new session with the seed: how it began, the record, the summary, the tail")
+
+    print("== the main chat: a finding named by its title comes with its brief, once")
+    e.run("discuss", "--turn", "--message", "hello", expect=None)
+    list(api.session_turn(name, "discuss", {"message": "WELCOME20 can never be used: is this real?"}))
+    said = prompts(e, "discuss")[-1]["prompt"]
+    check("Brief for the finding “WELCOME20 can never be used”" in said, "a message naming a finding brings its brief")
+    list(api.session_turn(name, "discuss", {"message": "WELCOME20 can never be used: and the fix?"}))
+    said = prompts(e, "discuss")[-1]["prompt"]
+    check("Brief for the finding" not in said, "never twice in one session")
+
+    print("== a message while a terminal session holds the conversation waits, says so once, and can take it over")
+    holder = subprocess.Popen([sys.executable, "-c", (
+        "import sys, time; sys.path.insert(0, %r); import flowres; "
+        "c = flowres.work(%r, 'running.discuss', command='discuss', label='main-chat'); "
+        "c.take({'conversation:discuss': 'turn'}); print('held', flush=True); time.sleep(60)")
+        % (os.path.join(rt.ROOT, "lib"), task)], env=dict(e.env, FLOW_TERMINAL="Terminal"), stdout=subprocess.PIPE,
+        text=True)
+    holder.stdout.readline()
+    got, done = [], threading.Event()
+
+    def send():
+        for line in api.session_turn(name, "discuss", {"message": "are you there?"}):
+            got.append(line)
+        done.set()
+    threading.Thread(target=send, daemon=True).start()
+    wait_for(lambda: flow_events(got, "waiting"), 20)
+    waiting = flow_events(got, "waiting")
+    check(len(waiting) == 1 and waiting[0].get("terminal") is True and waiting[0].get("behind"),
+          "the stream says once that it waits for the terminal session, naming the entry to take over")
+    if waiting and waiting[0].get("behind"):
+        api.owner.stop_entry(name, waiting[0]["behind"], True)
+    check(done.wait(30) and flow_events(got, "exit")[-1]["code"] == 0,
+          "taking it over (that entry's stop, confirmed) lets the message through")
+    holder.kill()
+
+
+def main():
+    which = sys.argv[1:] or ["unit", "card"]
+    try:
+        if "unit" in which:
+            unit_test()
+            briefs_unit_test()
+        if "card" in which:
+            rt.setup_home()
+            os.environ["FLOW_AGENT_CHROME"] = os.path.join(rt.BIN, "chrome")
+            card_test()
+    finally:
+        import shutil
+        shutil.rmtree(rt.TMP, ignore_errors=True)
+    failures = rt.failures
+    print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED:\n  %s" % (len(failures), "\n  ".join(failures))))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

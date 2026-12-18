@@ -456,7 +456,7 @@ INTERNAL = re.compile(r"\b(?:npm|npx|pnpm|yarn|node|git|pytest|vitest|jest|grep|
                       r"\b[\w-]+\.(?:md|json|jsonl)\b", re.I)
 SKILL_NAMES = re.compile(r"\b(?:walkthrough-doc|raise-pr|triage-findings|draft-[a-z]+|plain-words|explain-failure|"
                          r"glance-pr|address-comments|check-decision|confirm-findings|implement-plan|plan-task|"
-                         r"simplicity-gate|same-finding|same-meaning|link-behaviours|stack-init|walk-review|"
+                         r"simplicity-gate|same-finding|same-meaning|summarise-chat|link-behaviours|stack-init|walk-review|"
                          r"discuss-change|ui-review|flow-repair|code-review|review-[a-z-]+)\b")
 
 

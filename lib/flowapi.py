@@ -523,6 +523,12 @@ class Api:
         self._local = threading.local()
         # The commands this service started, by pid ((process, when)), so the owner can follow one to its exit code.
         self._procs = {}
+        # Live sessions (lib/flowsessions.py, design.md section 45), while `live_sessions` is on: the agents kept
+        # running between messages, and the turn commands started before the person sends. Made on first use.
+        self._live_lock = threading.Lock()
+        self._sessions = None
+        self._sessions_failed = False
+        self._prepared = None
 
     # ---------------------------------------------------------------------------------------- checks
 
@@ -575,6 +581,9 @@ class Api:
             env.update({"FLOW_BROWSER": "cdp-local", "FLOW_CDP_ENDPOINT": live["endpoint"]})
         if task:
             env["FLOW_APP_TASK"] = task
+        if self._sessions is not None:
+            # A turn's agent is the live one flow home keeps for its conversation (bin/flow run_turn).
+            env["FLOW_SESSIONS_SOCK"] = str(self._sessions.path)
         env.update(getattr(self._local, "intent", None) or {})
         return env
 
@@ -928,6 +937,8 @@ class Api:
                 raise ApiError(400, "rename takes {title}")
             return 200, self.flow_out(["chat", cid, "--json"] + (["--rename=" + title] if what == "rename"
                                                                  else ["--" + what]), self.worktree(d), name)
+        if what == "warm":
+            return 200, self.warm(name, ["chat", cid, "--turn"])
         if what not in ("turn", "done"):
             raise ApiError(404, "no such endpoint")
         wt = self.worktree(d)
@@ -941,9 +952,8 @@ class Api:
         attached = self.turn_attachments(d, body)
         pane = self.chat_browser_up(d, body, chat.get("session_id"))
         msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
-        args = ["chat", cid, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) \
-            + attached + pane
-        return 200, self.stream(args, wt, name, self.app_log(d, "chat-turn"), [msg])
+        rest = ["--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached + pane
+        return 200, self.turn_stream(name, ["chat", cid, "--turn"], rest, wt, self.app_log(d, "chat-turn"), [msg])
 
     def chat_browser_up(self, d, body, session=None):
         """Before a turn of a card's chat: Flow's browser opened for a turn that needs it, while the card's app runs and
@@ -2167,17 +2177,28 @@ class Api:
         proc = subprocess.Popen(self.flow_cmd + list(args), cwd=str(cwd), env=self.command_env(task),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
                                 universal_newlines=True, start_new_session=True)
+        return self.stream_of(proc, log, cleanup, err)
+
+    def stream_of(self, proc, log, cleanup=(), err=None, after=None):
+        """The NDJSON lines of a flow command already running (`proc`, its stderr in `log`), then its `exit` line;
+        `after()` once it ended (the next turn prepared)."""
 
         def finish():
             for _ in iter(proc.stdout.readline, ""):
                 pass
             proc.wait()
-            err.close()
+            if err is not None:
+                err.close()
             for path in cleanup:
                 try:
                     os.unlink(path)
                 except OSError:
                     pass
+            if after:
+                try:
+                    after()
+                except Exception as e:  # noqa: BLE001 - preparing the next turn is only ever a head start
+                    print("flow home: the next turn was not prepared: %s" % e, file=sys.stderr, flush=True)
 
         def lines():
             done = False
@@ -2191,7 +2212,8 @@ class Api:
                         obj = {"type": "flow", "event": "output", "text": raw.rstrip("\n")}
                     yield obj
                 code = proc.wait()
-                err.flush()
+                if err is not None:
+                    err.flush()
                 tail = ""
                 if code:
                     try:
@@ -2222,9 +2244,107 @@ class Api:
         pane = self.chat_browser_up(d, body, ((self.task_state(d).get("stages") or {}).get("discuss") or {})
                                     .get("session_id")) if kind == "discuss" else []
         msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
-        args = [kind, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached \
-            + pane
-        return self.stream(args, wt, name, self.app_log(d, "%s-turn" % kind), [msg])
+        rest = ["--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached + pane
+        return self.turn_stream(name, [kind, "--turn"], rest, wt, self.app_log(d, "%s-turn" % kind), [msg])
+
+    # ---------------------------------------------------------------------------------------- live sessions
+
+    def live_settings(self):
+        import flowsessions
+        return flowsessions.settings(self.settings() or {})
+
+    def sessions(self):
+        """This service's live agent sessions (lib/flowsessions.py Manager), started on first use while
+        `live_sessions` is on; None when it is off, or when its socket could not be made (turns then start their
+        agent as before)."""
+        if not self.live_settings()["enabled"]:
+            return None
+        with self._live_lock:
+            if self._sessions is None and not self._sessions_failed:
+                import flowsessions
+                cache = os.environ.get("FLOW_CACHE_DIR") or (self.settings() or {}).get("cache_dir") or "~/.cache/flow"
+                m = flowsessions.Manager(lambda: self.settings() or {},
+                                         logs=Path(os.path.expanduser(cache)) / "live-sessions")
+                try:
+                    m.serve(flowsessions.socket_path())
+                except OSError as e:
+                    self._sessions_failed = True
+                    print("flow home: live sessions are off: %s" % e, file=sys.stderr, flush=True)
+                    return None
+                self._prepared = flowsessions.Prepared(lambda: self.live_settings()["max_prepared"])
+                self._sessions = m
+                threading.Thread(target=self.live_loop, daemon=True, name="flow-live").start()
+            return self._sessions
+
+    def live_loop(self):
+        """Once a second while live sessions run: idle agents and prepared turns past `idle_minutes` end, and an idle
+        agent whose conversation a terminal took is closed (the terminal's session then writes it alone)."""
+        m, p = self._sessions, self._prepared
+        while m is not None and m.server is not None:
+            time.sleep(1.0)
+            try:
+                m.tick(holders=lambda card, conv: flowres.holding(Path(card), conv))
+                p.tick(self.live_settings()["idle_minutes"] * 60)
+            except Exception as e:  # noqa: BLE001 - one bad look never stops the loop
+                print("flow home: live sessions: %s" % e, file=sys.stderr, flush=True)
+
+    def live_close(self):
+        """Ends every live agent (its session stays on disk, the next message resumes it) and prepared turn."""
+        with self._live_lock:
+            m, p = self._sessions, self._prepared
+            self._sessions = self._prepared = None
+        if p is not None:
+            p.close()
+        if m is not None:
+            m.close()
+
+    def turn_stream(self, name, base, rest, cwd, log, cleanup=()):
+        """One turn of a card's conversation as a stream: `base` names the conversation ([kind, (its key), "--turn"]),
+        `rest` is this message's arguments (--message-file, --new, attachments). With live sessions, the turn command
+        prepared for the conversation takes the message, so Send pays no start and no reads (bin/flow
+        prepared_turn), and the next one is prepared once this turn ends; without one, the command starts as
+        before."""
+        if self.sessions() is None:
+            return self.stream(list(base) + list(rest), cwd, name, log, cleanup)
+        import flowsessions
+        key = (name, tuple(base))
+        again = lambda: self.prepare(name, base, cwd)  # noqa: E731
+        got = self._prepared.take(key)
+        if got:
+            proc, plog, penv = got
+            diff = flowsessions.env_diff(penv, self.command_env(name))
+            if set(diff) <= set(flowsessions.MESSAGE_ENV):
+                try:
+                    proc.stdin.write(json.dumps({"args": list(rest), "env": diff}) + "\n")
+                    proc.stdin.close()
+                    return self.stream_of(proc, plog, cleanup, after=again)
+                except (OSError, ValueError):
+                    pass
+            flowsessions.end_waiting(proc)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        err = open(str(log), "w")
+        proc = subprocess.Popen(self.flow_cmd + list(base) + list(rest), cwd=str(cwd), env=self.command_env(name),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
+                                universal_newlines=True, start_new_session=True)
+        return self.stream_of(proc, log, cleanup, err, after=again)
+
+    def prepare(self, name, base, cwd):
+        """Starts the turn command for conversation `base` of card `name` ahead of its next message (turn_stream),
+        unless one waits already. Returns whether it started one."""
+        if self.sessions() is None:
+            return False
+        d = self.task_dir(name)
+        env = {k: v for k, v in self.command_env(name).items() if k not in ("FLOW_INTENT", "FLOW_BY", "FLOW_INTENT_AT")}
+        return self._prepared.start((name, tuple(base)), self.flow_cmd + list(base), cwd, env,
+                                    self.app_log(d, "%s-prepared" % base[0]))
+
+    def warm(self, name, base):
+        """POST .../warm (the person is about to write: the composer took focus, a thread opened): the conversation's
+        turn command prepared and its agent started, with no message and so no tokens. {warmed: bool}."""
+        if self.sessions() is None or not self.live_settings()["warm_on_focus"]:
+            return {"warmed": False}
+        d = self.task_dir(name)
+        return {"warmed": self.prepare(name, base, self.worktree(d))}
 
     def stop_turn(self, d, lock, command):
         """Interrupts the turn holding `lock` (as Ctrl+C would): Claude stops, the session stays resumable, and the
@@ -2422,8 +2542,8 @@ class Api:
         # A message sent while Flow still answers in the thread waits for that reply, said once in the stream.
         attached = self.turn_attachments(d, body)
         msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
-        args = ["thread", key, "--turn", "--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached
-        return self.stream(args, wt, name, self.app_log(d, "thread-turn"), [msg])
+        rest = ["--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached
+        return self.turn_stream(name, ["thread", key, "--turn"], rest, wt, self.app_log(d, "thread-turn"), [msg])
 
     def add_to_pr(self, name, body):
         """POST /api/tasks/<task>/pr-additions {where: comment|description, body}: keeps what the person added in the
@@ -4849,6 +4969,11 @@ class Api:
                 return 200, self.session(name, rest[1])
             if rest[:1] == ["sessions"] and len(rest) == 3 and method == "POST" and rest[2] == "turn":
                 return 200, self.session_turn(name, rest[1], body)
+            if rest[:1] == ["sessions"] and len(rest) == 3 and method == "POST" and rest[2] == "warm" \
+                    and rest[1] in ("plan", "discuss"):
+                return 200, self.warm(name, [rest[1], "--turn"])
+            if rest[:1] == ["threads"] and len(rest) == 3 and rest[2] == "warm" and method == "POST":
+                return 200, self.warm(name, ["thread", unquote(rest[1]), "--turn"])
             if rest[:1] == ["sessions"] and len(rest) == 3 and method == "POST" and rest[2] == "done":
                 return 200, self.session_done(name, rest[1])
             if rest[:1] == ["sessions"] and len(rest) == 3 and method == "POST" and rest[2] == "stop":

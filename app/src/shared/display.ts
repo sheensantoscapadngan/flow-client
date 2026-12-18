@@ -25,7 +25,7 @@ const STAGE = String.raw`(?:plan_review|review_fix_loop|merge-check|pr_now|ready
 // Flow's own files in a task folder.
 const FLOW_FILE = String.raw`(?:(?:plan|findings|deviations|test-report|walkthrough|finish-report|discuss-notes|ui-feedback|progress|state|record|activity|triage|followup|implement-report)\.(?:md|json|jsonl)|autofix\/round-\d+\S*)`
 // The skills' names, as a command line would give them.
-const SKILL = String.raw`(?:walkthrough-doc|raise-pr|triage-findings|draft-record|draft-scenario|draft-build|plain-words|explain-failure|glance-pr|address-comments|check-decision|confirm-findings|implement-plan|plan-task|simplicity-gate|same-finding|same-meaning|link-behaviours|stack-init|walk-review|discuss-change|ui-review|flow-repair|review-(?:plan|bugs|security|impact|robustness|conventions|maintainability|usability|integration|writing|cross-repo|merge))`
+const SKILL = String.raw`(?:walkthrough-doc|raise-pr|triage-findings|draft-record|draft-scenario|draft-build|plain-words|explain-failure|glance-pr|address-comments|check-decision|confirm-findings|implement-plan|plan-task|simplicity-gate|same-finding|same-meaning|summarise-chat|link-behaviours|stack-init|walk-review|discuss-change|ui-review|flow-repair|review-(?:plan|bugs|security|impact|robustness|conventions|maintainability|usability|integration|writing|cross-repo|merge))`
 // Flow's commands, as text (a terminal shows them as code, which the check leaves out).
 const COMMAND = String.raw`flow (?:plan|approve|run|review|finish|followup|record|triage|walk|doc|findings|pr|stack|doctor|fix|address|discuss|ui|comments|status|revise-plan|retest)`
 

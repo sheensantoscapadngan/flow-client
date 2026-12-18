@@ -784,7 +784,11 @@ def bundled(root):
 # (`settle_conflict` on POST /api/decisions); and `reached` on /api/tasks items, the furthest stage a card reached.
 # 20: a review's drafted comments posted one at a time (POST /api/tasks/<task>/comments/post, `flow comments
 # --only-draft`); an older flow posts every draft together, so the app's Post on one comment says it posts them all.
-API_LEVEL = 20
+# 23: live sessions (design.md section 45): POST /api/tasks/<task>/sessions/<plan|discuss>/warm,
+# .../threads/<key>/warm and .../chats/<id>/warm start a conversation's next turn ahead of its message; a turn's stream
+# says `waiting` with `terminal` and `behind` (the entry to stop, confirmed, to take the conversation over) when a
+# terminal session holds it, and a transcript's `summarised` line marks where its agent carried on from a summary.
+API_LEVEL = 23
 
 
 def version(root):
