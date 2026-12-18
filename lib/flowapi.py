@@ -1504,7 +1504,8 @@ class Api:
                 view = flowautoprove.decide(s, self.lock_holders(d), last, settle, time.time(), tried, alive=pid_alive)
                 if not view or view["state"] != "due":
                     return view
-                if self._prove_pid and pid_alive(self._prove_pid):
+                # One user of Flow's browser at a time: a replay playing, or one the person took over, goes first.
+                if (self._prove_pid and pid_alive(self._prove_pid)) or self.replay_holds():
                     return dict(view, state="held")
                 started = self.start(name, "test", flowautoprove.command_args(view))
                 self._prove_pid = started["pid"]
@@ -1562,7 +1563,7 @@ class Api:
                 if not view or view["state"] != "due":
                     return view
                 if (self._prove_pid and pid_alive(self._prove_pid)) or self.show_busy(name, d) \
-                        or (hd != d and self.show_busy(hname, hd)):
+                        or (hd != d and self.show_busy(hname, hd)) or self.replay_holds():
                     return dict(view, state="held")
                 with self._show_lock:
                     started = self.start(hname, "test", flowautoshow.command_args(view),
@@ -4165,6 +4166,75 @@ class Api:
             path.unlink()
         return {"running": False, "endpoint": None, "stopped": bool(live["running"])}
 
+    # ---------------------------------------------------------------------------------------- replay
+    # A browser test played again in Flow's browser, from its recording (design.md section 41, bin/flow cmd_replay,
+    # lib/flowplay.py). One user of the browser at a time: no replay while a test pass or a chat turn uses it, and the
+    # test runs Flow starts by itself wait while a replay plays or the person has taken one over (replay_holds).
+
+    def replay_view(self, name):
+        """GET /api/tasks/<task>/replay: whether replays are offered here, each recorded test with its last replay,
+        and the card's replay in Flow's browser now (lib/flowplay.py view)."""
+        import flowplay
+        import flowreplay
+        d = self.task_dir(name)
+        return flowplay.view(d, flowreplay, self.browser_dir, name, offered=bool(self.browser_dir),
+                             why_not="Replay needs Flow's own browser, which this machine's Flow doesn't run.")
+
+    def replay_start(self, name, body):
+        """POST /api/tasks/<task>/replay {scenario}: plays that test again in Flow's browser (`flow replay <task>
+        <ID>`), started detached: its steps arrive as `replay` events. A replay playing in the browser, on this card or
+        another, is stopped first. 409, with why in plain words, when it can't start: a test pass or a chat turn uses
+        the browser, or the test can't be replayed."""
+        import flowplay
+        import flowreplay
+        d = self.task_dir(name)
+        sid = (body or {}).get("scenario") if isinstance(body, dict) else None
+        if not isinstance(sid, str) or not SCENARIO_ID.match(sid):
+            raise ApiError(400, "scenario is one test's id, such as \"T2\"")
+        rec = flowreplay.load(d / flowreplay.FOLDER / ("%s.json" % sid))
+        if rec is None:
+            raise ApiError(404, "This test has no recording to replay.")
+        if not rec["replayable"]:
+            raise ApiError(409, "Can't replay this test: %s." % rec["why"], "not_replayable")
+        if not self.browser_dir:
+            raise ApiError(409, "Replay needs Flow's own browser, which this machine's Flow doesn't run.", "no_browser")
+        why = flowplay.busy(self.browser_dir)
+        if why:
+            raise ApiError(409, why, "busy")
+        self.browser_start()
+        wt = self.worktree(d)
+        logs = d / "logs"
+        logs.mkdir(exist_ok=True)
+        log = logs / ("app-replay-%s-%s.log" % (sid, time.strftime("%Y%m%d-%H%M%S")))
+        with open(str(log), "w") as out:
+            proc = subprocess.Popen(self.flow_cmd + ["replay", name, sid], cwd=wt, env=self.command_env(name),
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        threading.Thread(target=proc.wait, daemon=True).start()
+        return {"started": "replay", "scenario": sid, "pid": proc.pid}
+
+    def replay_stop(self, name, body):
+        """POST /api/tasks/<task>/replay/stop {take_over?}: ends the card's replay at once where it is, the page left
+        as it is (`flow replay --stop`). With take_over, Pause and take over: the browser is the person's from there,
+        and Flow's own test runs wait until they close the replay (this again, which then ends their turn). Answers
+        {result: taken_over | stopped | closed | not running}."""
+        d = self.task_dir(name)
+        take = isinstance(body, dict) and body.get("take_over") is True
+        r = self.flow(["replay", name, "--stop", "--json"] + (["--take-over"] if take else []), d, task=name,
+                      timeout=60)
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ApiError(500, "the replay did not stop: %s" % (r.stderr or r.stdout).strip()[-300:])
+
+    def replay_holds(self):
+        """Whether Flow's browser is held for a replay now (one plays, or the person took one over and has not closed
+        it): the test runs Flow starts by itself wait for it."""
+        if not self.browser_dir:
+            return False
+        import flowplay
+        return flowplay.held(self.browser_dir) is not None
+
     # ---------------------------------------------------------------------------------------- routing
 
     # ---------------------------------------------------------------------------------------- the record
@@ -4749,6 +4819,12 @@ class Api:
                 return 200, self.app_mocks(name)
             if rest[:1] == ["app"]:
                 return self.app_route(method, rest[1:], name, body)
+            if rest == ["replay"] and method == "GET":
+                return 200, self.replay_view(name)
+            if rest == ["replay"] and method == "POST":
+                return 202, self.replay_start(name, body)
+            if rest == ["replay", "stop"] and method == "POST":
+                return 200, self.replay_stop(name, body)
             if rest == ["try"] and method == "POST":
                 return 200, self.try_run(name, body)
             if rest == ["try", "stop"] and method == "POST":

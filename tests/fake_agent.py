@@ -419,7 +419,9 @@ def fake_flow_stack():
               "says: Error: Cannot find module '@acme/widgets'", file=sys.stderr)
         sys.exit(1)
     elif args[:1] == ["url"]:
-        print("http://localhost:8201" if "--api" in args else "http://slot1.localhost:8201")
+        # FAKE_SLOT_API: a stand-in API of the test's own (a replay's setup requests go there).
+        print(os.environ.get("FAKE_SLOT_API") or "http://localhost:8201" if "--api" in args
+              else "http://slot1.localhost:8201")
     elif args[:1] == ["restart"]:
         open(os.path.join(C, "stack-restarts"), "a").write(" ".join(args[1:]) + "\n")
     elif args[:1] == ["logs"]:
@@ -970,6 +972,9 @@ def fake_claude():
     if "- Mode: echo" in prompt:
         fake_echo()
         return
+    if "- Mode: replay setup" in prompt:
+        fake_replay_setup()
+        return
     if "Mode: review setup" in prompt:
         bump("setup")
         state = json.load(open(re.search(r"\(most likely first\): (\S+?)\.\s", prompt).group(1)))
@@ -1337,6 +1342,11 @@ def fake_claude():
                     "Now testing %s.\n%s %s." % (s["id"], s["id"], "passed" if s["result"] == "pass" else "failed")
                     for s in scenarios))}]}}))
             sys.stdout.flush()
+        if os.environ.get("FLOW_CACHE_DIR"):
+            # Who says they use Flow's browser while the pass runs (lib/flowplay.py claim).
+            users = os.path.join(os.environ["FLOW_CACHE_DIR"], "agent-browser", "users")
+            open(os.path.join(C, "browser-users"), "w").write(
+                json.dumps(sorted(os.listdir(users)) if os.path.isdir(users) else []))
         if os.environ.get("FAKE_TEST_STREAM"):
             # The tester's browser work as Claude streams it (a recorded stream: its browser calls and their results,
             # Flow's reporting calls, the video copies), which Flow records its browser tests from.
@@ -2123,5 +2133,51 @@ def fake_claude_stream():
     sys.exit(code)
 
 
+def fake_player():
+    """The replay's player (lib/flowplay.js) without a browser: it reads the plan Flow wrote, keeps a copy for the test
+    (player-plan.json), and reports what FAKE_PLAYER says: every step played (default), `break:N` (step N can't be
+    done), `signin` (the lead-in fails), `error`, or `hang:N` (it stops after saying step N and waits to be stopped;
+    its pid in player-pid)."""
+    plan = json.load(open(args[0]))
+    json.dump(plan, open(os.path.join(C, "player-plan.json"), "w"))
+    bump("player")
+    out = lambda **o: (print(json.dumps(o)), sys.stdout.flush())  # noqa: E731
+    how = os.environ.get("FAKE_PLAYER", "done")
+    out(ev="ready")
+    if how == "error":
+        out(ev="error", reason="Flow’s browser didn’t answer")
+        return
+    out(ev="tab", target="TAB-1")
+    out(ev="lead_in")
+    if how == "signin":
+        out(ev="broke", phase="lead_in", reason="no Sign in button on the page")
+        return
+    out(ev="started")
+    steps = plan["steps"]
+    for n, step in enumerate(steps, 1):
+        out(ev="step", n=n, of=len(steps), name=step["name"])
+        if how == "break:%d" % n:
+            out(ev="broke", phase="step", n=n, name=step["name"], reason="no Save button on the page")
+            return
+        if how == "hang:%d" % n:
+            open(os.path.join(C, "player-pid"), "w").write(str(os.getpid()))
+            time.sleep(600)
+    out(ev="done")
+
+
+def fake_replay_setup():
+    """The agent that sets a test up for a replay (bin/flow replay_agent_setup): writes its answer as FAKE_REPLAY_AGENT
+    says (ready by default, `fail` with a reason, `none` for no answer at all) and keeps the prompt it was given."""
+    bump("replay-setup")
+    open(os.path.join(C, "replay-setup-prompt.txt"), "w").write(prompt)
+    answer = re.search(r"write (\S+) with JSON", prompt).group(1)
+    how = os.environ.get("FAKE_REPLAY_AGENT", "ready")
+    if how == "ready":
+        json.dump({"ready": True}, open(answer, "w"))
+    elif how == "fail":
+        json.dump({"ready": False, "why": "No team could be made: the app says the plan is full."}, open(answer, "w"))
+    print("Set up.")
+
+
 {"gh": fake_gh, "claude": fake_claude_stream if STREAM else fake_claude, "chrome": fake_chrome, "codex": fake_codex, "gemini": fake_gemini, "flow-stack": fake_flow_stack, "curl": fake_curl,
- "pbcopy": fake_pbcopy}[kind]()
+ "pbcopy": fake_pbcopy, "player": fake_player}[kind]()

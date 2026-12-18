@@ -51,6 +51,10 @@ flow discuss -> interactive Claude session (discuss-change); open findings shown
            -> on exit: the fixes check (gate + reviews of what the session changed, confirm, loop)
 flow finish -> refuses while a high finding is undecided; headless verify (implement-plan, verify mode)
            -> writes pr.md, finish-report.md; autopilot: commit (titled from pr.md), push, gh pr create
+flow replay [task] <ID> -> one browser test played again in Flow's browser from test-replays/<ID>.json (design.md
+           section 41): its setup (requests, else the replay-setup agent) -> lead-in -> start page -> steps, a
+           second apart, by lib/flowplay.js under Node (npx, the pinned Playwright MCP's Playwright) -> `replay`
+           events, replays/<ID>.json; --stop [--take-over] ends it at once, the page left as it is
 ```
 
 `flow status` prints every stage and the next step (`next_action(t)` returns `(action, why)`, the single
@@ -60,7 +64,7 @@ best source for "what now"). `flow next` runs that step.
 
 Real listing after a stand-in run: `plan.md plan-review.md plan-review/round-N.md deviations.md manifest.md
 review-*.md (11) finding-confirmations/ findings.md autofix/round-N/{findings.json,findings.md,report.md}
-autofix-report.md test-report.md test-report.html test-shots/ test-videos/ test-replays/ test-capture.jsonl test-progress.md
+autofix-report.md test-report.md test-report.html test-shots/ test-videos/ test-replays/ test-capture.jsonl replays/ test-progress.md
 walkthrough.html
 discuss-notes.md finish-report.md pr.md logs/*.log state.json .pending/ .lock*`.
 

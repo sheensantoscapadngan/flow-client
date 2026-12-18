@@ -477,6 +477,11 @@ full detail. Each video opens on a title card naming the scenario and its input,
 address throughout (with where a redirect came from), shows the cursor on every click, and keeps only a moment of each pause where Claude was reading or thinking, so a ten-minute scenario
 plays in a few minutes. flow cuts the pauses with ffmpeg; without it the videos play as recorded.
 
+Each browser test is also recorded as steps (`test-replays/`), and `flow replay <ID>` plays one again in Flow's
+browser, live: its setup with fresh names, its sign-in, then its steps about a second apart, so you can watch it and
+take over where it is (`flow replay --stop --take-over`). A replay is not a test: it changes no result. When a step
+can't be done any more it stops there and says which and why, leaving the page as it is.
+
 Each failing scenario becomes a `TEST-N` finding next to the reviews' findings, for the walk, triage,
 or `flow address --findings`. If no slot is free, flow says so and skips the pass. `flow test` runs it
 on demand, on any branch, with or without a plan or a PR. `flow finish` still retests what changed since

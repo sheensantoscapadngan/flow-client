@@ -1,0 +1,407 @@
+#!/usr/bin/python3
+"""A browser test played again in Flow's browser (lib/flowplay.py, lib/flowplay.js): python3 tests/play_test.py
+
+The pure parts first: fresh values and where they go, the addresses moved, the setup requests sent to a stand-in API,
+the state kept per test, who uses the browser. Then the player itself, against a real headless Chrome and a stand-in
+page of an invented app (a sign-in and a teams page), driven through the pinned Playwright MCP's own Playwright: a full
+replay with a fresh team name, a step that can't be done once the button's words changed, and a player stopped
+mid-replay, which leaves the page as it was. That part is skipped, saying so, on a machine without Chrome or without
+the MCP in npx's cache. tests/run.py replay_play_test runs `flow replay` end to end with a stand-in player."""
+import json
+import os
+import random
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+import flowplay as fp  # noqa: E402
+import flowreplay as fr  # noqa: E402
+
+TMP = tempfile.mkdtemp(prefix="flow-play-")
+failures = []
+
+
+def check(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        failures.append(msg)
+
+
+def fresh_test():
+    print("== fresh values, made new for each replay and put everywhere the recorded ones were")
+    rng = random.Random(7)
+    new = fp.fresh_value("flow-test-acme-7k2", rng)
+    check(new.startswith("flow-test-acme-") and len(new) == len("flow-test-acme-7k2") and new != "flow-test-acme-7k2",
+          "a made-up suffix is made new at the same length (%s)" % new)
+    new = fp.fresh_value("tester-41@example.com", rng)
+    check(new.endswith("@example.com") and new.startswith("tester-") and new != "tester-41@example.com"
+          and new[7:9].isdigit(), "an email keeps its domain; a number stays a number (%s)" % new)
+    check(fp.fresh_value("Acme team", rng).startswith("Acme team ") and fp.fresh_value("acme-team", rng).startswith(
+        "acme-team-") and len(fp.fresh_value("acme-team", rng)) == len("acme-team-x7p2"),
+          "a value without a made-up part gets one added, in its own style")
+    got = fp.substitute({"a": ["acme-7k2 and acme", {"acme": "acme"}], "n": 3}, {"acme": "X", "acme-7k2": "Y"})
+    check(got == {"a": ["Y and X", {"acme": "X"}], "n": 3}, "the longest first, in every string, never a key (%s)" % got)
+    rec = {"start": "http://localhost:8101/teams", "app": "http://localhost:8101", "api": "http://localhost:8101",
+           "lead_in": [{"do": "goto", "url": "http://localhost:8101/login"}],
+           "steps": [{"name": "s", "actions": [{"do": "fill", "target": [{"by": "label", "text": "Name"}],
+                                                "text": "flow-test-acme-7k2"}]}],
+           "setup": [{"method": "POST", "url": "http://localhost:8101/api/teams", "body": {"name": "flow-test-acme-7k2"}}],
+           "fresh": [{"label": "Team name", "value": "flow-test-acme-7k2"}]}
+    played, made = fp.prepare(rec, app="http://slot2.localhost:8202/", api="http://localhost:9302",
+                              rng=random.Random(1))
+    new = made["Team name"]
+    check(played["start"] == "http://slot2.localhost:8202/teams"
+          and played["lead_in"][0]["url"] == "http://slot2.localhost:8202/login"
+          and played["setup"][0]["url"] == "http://localhost:9302/api/teams"
+          and played["setup"][0]["body"]["name"] == new == played["steps"][0]["actions"][0]["text"]
+          and rec["steps"][0]["actions"][0]["text"] == "flow-test-acme-7k2",
+          "the browser's addresses move to the app's, the setup's to the API's, the value everywhere; the recording "
+          "itself stays as it was")
+
+
+class Api:
+    """A stand-in API: /api/sessions answers a cookie and a token; /api/teams needs both and answers the new team's
+    id as a number; /api/broken answers 500; /api/text answers text, not JSON."""
+
+    def __init__(self):
+        seen = self.seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def answer(self, code, body, cookie=None, kind="application/json"):
+                raw = (json.dumps(body) if kind == "application/json" else body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", kind)
+                if cookie:
+                    self.send_header("Set-Cookie", cookie)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"null")
+                seen.append({"path": self.path, "body": body, "cookie": self.headers.get("Cookie"),
+                             "auth": self.headers.get("Authorization"), "type": self.headers.get("Content-Type")})
+                if self.path == "/api/sessions":
+                    return self.answer(200, {"data": {"token": "tok-9"}}, cookie="sid=s1; Path=/")
+                if self.path == "/api/teams" and self.headers.get("Cookie") == "sid=s1" \
+                        and self.headers.get("Authorization") == "Bearer tok-9":
+                    return self.answer(201, {"data": {"id": 42}})
+                if self.path == "/api/text":
+                    return self.answer(200, "ok", kind="text/plain")
+                self.answer(500 if self.path == "/api/broken" else 403, {})
+
+            def log_message(self, *a):
+                pass
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def setup_test():
+    print("== a recording's setup sent again")
+    api = Api()
+    try:
+        reqs = [{"method": "POST", "url": "/api/sessions", "body": {"email": "{{login_email}}",
+                                                                     "password": "{{login_password}}"},
+                 "save": {"token": "data.token"}},
+                {"method": "POST", "url": "/api/teams", "headers": {"Authorization": "Bearer {{token}}"},
+                 "body": {"name": "flow-test-acme-9x1"}, "save": {"team_id": "data.id"}, "what": "the team"},
+                {"method": "POST", "url": api.url + "/api/teams", "headers": {"Authorization": "Bearer {{token}}"},
+                 "body": {"parent": "{{team_id}}", "label": "team {{team_id}}"}}]
+        check(fr.clean_setup(reqs) == reqs, "the stand-in setup holds the documented shape")
+        saved = fp.run_setup(reqs, api.url, {"email": "tester@example.com", "password": "acme-dev-pass"})
+        check(saved["token"] == "tok-9" and saved["team_id"] == 42
+              and api.seen[0]["body"] == {"email": "tester@example.com", "password": "acme-dev-pass"}
+              and api.seen[1]["cookie"] == "sid=s1" and api.seen[1]["type"] == "application/json"
+              and api.seen[2]["body"] == {"parent": 42, "label": "team 42"},
+              "each request in order: the login filled in, what one saves used by the next (a number as a number), "
+              "cookies shared, a path on the API's address (%s)" % api.seen)
+
+        def fails(reqs, login=None):
+            try:
+                fp.run_setup(reqs, api.url, login)
+            except fp.SetupFailed as e:
+                return e.reason
+            return None
+        check(fails([{"method": "POST", "url": "/api/broken", "what": "the invoice"}])
+              == "“the invoice” of its setup didn't work: the app answered 500",
+              "a request the app refuses: which one, and what the app answered")
+        check(fails([{"method": "POST", "url": "/api/text", "save": {"x": "data.id"}}])
+              == "request 1 of 1 of its setup didn't answer as it did when the test ran",
+              "an answer without what it saves: it didn't answer as it did")
+        check(fails([{"method": "POST", "url": "/api/sessions", "body": {"p": "{{login_password}}"}}])
+              == "its setup needs the stack's login, and the stack has no login file", "no login file to fill in")
+        check(fails([{"method": "GET", "url": "http://127.0.0.1:9/x"}])
+              == "request 1 of 1 of its setup didn't work: the app didn't answer", "an app that doesn't answer")
+    finally:
+        api.server.shutdown()
+
+
+def users_test():
+    print("== one user of Flow's browser at a time")
+    folder = os.path.join(TMP, "browser")
+    sleeper = subprocess.Popen(["sleep", "60"])
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    try:
+        mine = fp.claim(folder, "test", task="acme-1", pid=sleeper.pid)
+        fp.claim(folder, "chat", task="acme-1", pid=gone.pid)
+        check([u["kind"] for u in fp.users(folder)] == ["test"] and fp.busy(folder) == fp.BUSY["test"]
+              and len(os.listdir(os.path.join(folder, "users"))) == 1,
+              "a live test pass makes it busy; the claim of a process that has gone is removed")
+        fp.release(mine)
+        check(fp.busy(folder) is None, "released: free")
+        fp.set_current(folder, {"state": "playing", "task": "acme-1", "scenario": "T1", "pid": gone.pid})
+        check(fp.current(folder) is None and fp.held(folder) is None, "a replay whose process has gone holds nothing")
+        fp.set_current(folder, {"state": "playing", "task": "acme-1", "scenario": "T1", "pid": sleeper.pid})
+        check(fp.held(folder)["state"] == "playing" and fp.still_playing(folder, sleeper.pid),
+              "a replay playing holds the browser")
+        fp.set_current(folder, {"state": "yours", "task": "acme-1", "scenario": "T1", "endpoint": "http://x",
+                                "tab": "TAB-1", "since": 1000.0})
+        check(fp.held(folder, now=1000.0 + 60, is_open=lambda e, t: True)["state"] == "yours",
+              "taken over: held while its tab is open")
+        check(fp.held(folder, now=1000.0 + 60, is_open=lambda e, t: False) is None and fp.current(folder) is None,
+              "its tab closed: the person's turn ended")
+        fp.set_current(folder, {"state": "yours", "task": "acme-1", "scenario": "T1", "since": 1000.0})
+        check(fp.held(folder, now=1000.0 + fp.HOLD_MAX_S + 1, is_open=lambda e, t: True) is None,
+              "never closed: it ends by itself after HOLD_MAX_S")
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+
+
+def state_test():
+    print("== each test's last replay, kept for the person")
+    task = os.path.join(TMP, "task")
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    fp.save_state(task, "T3", {"recording": "2026-12-18T10:00:00", "started": "2026-12-18T11:00:00", "state": "broke",
+                               "step": 4, "of": 9, "name": "Save the invoice", "reason": "no Save button on the page",
+                               "message": "Couldn't do step 4, Save the invoice: no Save button on the page"})
+    fp.save_state(task, "T4", {"recording": "r", "started": "s", "state": "playing", "step": 2, "of": 3,
+                               "pid": gone.pid})
+    with open(os.path.join(task, fp.FOLDER, "T5.json"), "w") as f:
+        f.write('{"replay": 1, "id": "T5", "state": "lost"}')
+    states = fp.load_states(task)
+    check(sorted(states) == ["T3", "T4"] and states["T3"]["state"] == "broke" and states["T3"]["step"] == 4,
+          "a broken replay is kept with its step and reason; a malformed state is no state")
+    check(states["T4"]["state"] == "stopped" and states["T4"]["message"] == "Replay stopped at step 2 of 3.",
+          "one left playing by a process that has gone reads as stopped where it was")
+    check(fp.ended_message("broke", name="Save the invoice", step=4, of=9, reason="no Save button on the page")
+          == "Couldn't do step 4, Save the invoice: no Save button on the page"
+          and fp.ended_message("setup", reason="the app isn't running") == "Couldn't set up this test: the app isn't "
+          "running" and fp.ended_message("taken_over", step=3, of=9) == "You took over at step 3 of 9.",
+          "how it ended, in one plain sentence")
+    lines = ['{"ev": "step", "n": 1, "of": 2, "name": "x"}', '{"ev": "broke", "phase": "elsewhere", "reason": "r"}',
+             '{"ev": "tab"}', 'not json', '{"ev": "done"}']
+    check([bool(fp.player_line(l)) for l in lines] == [True, False, False, False, True],
+          "only the player's own events are read")
+
+
+# ------------------------------------------------------------------------------------------------ the real player
+
+LOGIN = """<!doctype html><title>Sign in · Acme</title>
+<form onsubmit="event.preventDefault(); if (pw.value === 'acme-dev-pass') { localStorage.signedIn = em.value;
+  location.href = '/teams.html' } else { msg.textContent = 'Wrong password' }">
+<label>Email <input id="em" type="email"></label><label>Password <input id="pw" type="password"></label>
+<button>Sign in</button><p id="msg"></p></form>"""
+# A sign-in that waits for the app's answer (a second) before it counts, and doesn't move on by itself.
+SLOW_LOGIN = """<!doctype html><title>Sign in · Acme</title>
+<form onsubmit="event.preventDefault(); fetch('/api/sessions', {method: 'POST'}).then(r => r.ok && r.text())
+  .then(ok => { if (ok) localStorage.signedIn = em.value })">
+<label>Email <input id="em" type="email"></label><label>Password <input id="pw" type="password"></label>
+<button>Sign in</button></form>"""
+TEAMS = """<!doctype html><title>Teams · Acme</title>
+<p id="who"></p><label>Team name <input id="team"></label>
+<label>Plan <select id="plan"><option>Free</option><option>Pro</option></select></label>
+<button id="go">%s</button><ul id="teams"></ul>
+<script>
+  if (!localStorage.signedIn) location.href = '/login.html'
+  who.textContent = 'Signed in as ' + localStorage.signedIn
+  go.onclick = () => { const li = document.createElement('li'); li.textContent = team.value + ' (' + plan.value + ')'
+    teams.append(li); const p = document.createElement('p'); p.textContent = team.value + ' created'
+    document.body.append(p) }
+</script>"""
+
+
+def chrome():
+    for exe in (os.environ.get("FLOW_TEST_CHROME"), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                shutil.which("google-chrome") or "", shutil.which("chromium") or ""):
+        if exe and os.access(exe, os.X_OK):
+            return exe
+    return None
+
+
+def player_cmd():
+    return ["npx", "-y", "-p", json.load(open(os.path.join(ROOT, "config.defaults.json")))["playwright_mcp"], "node",
+            os.path.join(ROOT, "lib", fp.PLAYER)]
+
+
+def start_player(plan, task):
+    path = fp.write_plan(task, plan)
+    return subprocess.Popen(player_cmd() + [path], cwd=task, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, start_new_session=True), path
+
+
+def page_text(endpoint, target):
+    """The text of tab `target`, read through the same Playwright (a one-off script, not the player)."""
+    script = ("const p=require(process.env.PW);(async()=>{const b=await p.chromium.connectOverCDP(process.argv[1]);"
+              "for(const pg of b.contexts()[0].pages()){const s=await b.contexts()[0].newCDPSession(pg);"
+              "const {targetInfo:i}=await s.send('Target.getTargetInfo');if(i.targetId===process.argv[2]){"
+              "console.log(JSON.stringify({url:pg.url(),text:await pg.innerText('body')}))}}process.exit(0)})()")
+    finder = ("const path=require('path'),fs=require('fs');for(const d of process.env.PATH.split(':')){const p="
+              "path.join(d,'..','@playwright','mcp','package.json');if(path.basename(d)==='.bin'&&fs.existsSync(p)){"
+              "console.log(require('module').createRequire(p).resolve('playwright-core'));break}}")
+    pw = subprocess.run(player_cmd()[:-1] + ["-e", finder], capture_output=True, text=True).stdout.strip()
+    out = subprocess.run(["node", "-e", script, endpoint, target], capture_output=True, text=True,
+                         env=dict(os.environ, PW=pw)).stdout.strip()
+    return json.loads(out) if out else {}
+
+
+def player_test():
+    print("== the player, in a real headless Chrome, on a stand-in page")
+    exe = chrome()
+    probe = subprocess.run(player_cmd()[:-1] + ["-e", "1"], capture_output=True, text=True, timeout=300) \
+        if exe and shutil.which("npx") else None
+    if not exe or not probe or probe.returncode != 0:
+        print("SKIP no Chrome or no Playwright MCP here: the player is tested by hand (design.md section 41)")
+        return
+    site = os.path.join(TMP, "site")
+    os.makedirs(os.path.join(site, "v2"))
+    open(os.path.join(site, "login.html"), "w").write(LOGIN)
+    open(os.path.join(site, "teams.html"), "w").write(TEAMS % "Create team")
+    open(os.path.join(site, "v2", "teams.html"), "w").write(TEAMS % "Save team")
+    open(os.path.join(site, "slow-login.html"), "w").write(SLOW_LOGIN)
+
+    class Quiet(__import__("http.server").server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k):
+            super().__init__(*a, directory=site, **k)
+
+        def do_POST(self):  # the slow sign-in: answers after a second
+            time.sleep(1)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *a):
+            pass
+    web = ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    app = "http://127.0.0.1:%d" % web.server_address[1]
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    profile = os.path.join(TMP, "profile")
+    browser = subprocess.Popen([exe, "--headless=new", "--remote-debugging-address=127.0.0.1",
+                                "--remote-debugging-port=%d" % port, "--user-data-dir=%s" % profile, "--no-first-run",
+                                "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic",
+                                "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               start_new_session=True)
+    endpoint = "http://127.0.0.1:%d" % port
+    task = os.path.join(TMP, "player-task")
+    os.makedirs(task)
+    try:
+        for _ in range(100):
+            if fp.tab_open(endpoint, None) and subprocess.run(["curl", "-sf", endpoint + "/json/version"],
+                                                              capture_output=True).returncode == 0:
+                break
+            time.sleep(0.1)
+        role = lambda r, n: [{"by": "role", "role": r, "name": n}]  # noqa: E731
+        rec = {"replay": 1, "id": "T1", "name": "Create a team", "recorded": "2026-12-18T10:00:00", "replayable": True,
+               "app": "http://localhost:8101", "start": "http://localhost:8101/teams.html",
+               "lead_in": [{"do": "goto", "url": "http://localhost:8101/login.html"},
+                           {"do": "fill", "target": role("textbox", "Email"), "text": "tester@example.com"},
+                           {"do": "fill", "target": [{"by": "label", "text": "Password"}], "secret": "login"},
+                           {"do": "click", "target": role("button", "Sign in")},
+                           {"do": "wait", "target": [{"by": "text", "text": "Signed in as tester@example.com"}],
+                            "state": "visible"}],
+               "steps": [{"name": "fill in the team", "actions": [
+                   {"do": "fill", "target": role("textbox", "Team name"), "text": "flow-test-acme-7k2"},
+                   {"do": "select", "target": [{"by": "label", "text": "Plan"}], "values": ["Pro"]}]},
+                   {"name": "create the team", "actions": [
+                       {"do": "click", "target": role("button", "Create team")},
+                       {"do": "wait", "target": [{"by": "text", "text": "flow-test-acme-7k2 created"}],
+                        "state": "visible"}]}],
+               "fresh": [{"label": "Team name", "value": "flow-test-acme-7k2"}]}
+        check(fr.validate(rec), "the stand-in recording holds the documented shape")
+
+        def run(recording, app_now, pace=0, **plan_over):
+            played, made = fp.prepare(recording, app=app_now)
+            plan = dict(fp.player_plan(played, endpoint, task, {"login": "acme-dev-pass"}, pace=pace), **plan_over)
+            proc, path = start_player(plan, task)
+            out, err = proc.communicate(timeout=120)
+            return [json.loads(l) for l in out.splitlines() if l.startswith("{")], made, path, err
+
+        evs, made, path, err = run(rec, app)
+        tab = next((e["target"] for e in evs if e["ev"] == "tab"), None)
+        page = page_text(endpoint, tab) if tab else {}
+        check([e["ev"] for e in evs] == ["ready", "tab", "lead_in", "started", "step", "step", "done"]
+              and [e.get("name") for e in evs if e["ev"] == "step"] == ["fill in the team", "create the team"],
+              "a full replay: signed in through the lead-in, its start page, each step, done (%s %s)"
+              % ([e["ev"] for e in evs], err[-300:]))
+        check(made["Team name"] in page.get("text", "") and "%s (Pro)" % made["Team name"] in page.get("text", "")
+              and "flow-test-acme-7k2" not in page.get("text", "") and page.get("url") == app + "/teams.html",
+              "its tab stays open on the last page, which shows the team made with the fresh name (%s)"
+              % page.get("text", "")[:120].replace("\n", " "))
+        # A sign-in whose request takes a second, and a lead-in that opens the next address at once (as recorded
+        # through the Playwright MCP, which let the page settle after each action): the player waits for the request
+        # the click started, so the sign-in isn't cut off. A fresh origin (localhost): no sign-in left from above.
+        slow = dict(rec, lead_in=[{"do": "goto", "url": "http://localhost:8101/slow-login.html"}]
+                    + rec["lead_in"][1:4] + [{"do": "goto", "url": "http://localhost:8101/teams.html"}])
+        check(fr.validate(slow), "the slow sign-in's recording holds the documented shape")
+        evs, made, path, err = run(slow, app.replace("127.0.0.1", "localhost"))
+        tab = next((e["target"] for e in evs if e["ev"] == "tab"), None)
+        page = page_text(endpoint, tab) if tab else {}
+        check(evs and evs[-1]["ev"] == "done" and "Signed in as tester@example.com" in page.get("text", ""),
+              "a lead-in moves on only once the sign-in's request has its answer, as when it was recorded (%s)"
+              % (evs[-1] if evs else err[-300:]))
+        # The app changed: the button now says Save team. The replay stops at that step, saying why.
+        evs, made, path, err = run(rec, app, action_timeout_ms=2000, start=app + "/v2/teams.html")
+        broke = evs[-1] if evs else {}
+        check(broke.get("ev") == "broke" and broke.get("phase") == "step" and broke.get("n") == 2
+              and broke.get("name") == "create the team" and broke.get("reason") == "no Create team button on the page",
+              "a step that can't be done: which step, and why in plain words (%s)" % broke)
+        # Stopped mid-replay: killed after it said step 1, the page stays as it was, nothing more happens.
+        played, made = fp.prepare(rec, app=app)
+        proc, path = start_player(fp.player_plan(played, endpoint, task, {"login": "acme-dev-pass"}, pace=30), task)
+        tab = None
+        for line in proc.stdout:
+            ev = json.loads(line)
+            tab = ev.get("target") or tab
+            if ev["ev"] == "step":
+                break
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        page = page_text(endpoint, tab)
+        check(page.get("url") == app + "/teams.html" and "created" not in page.get("text", ""),
+              "stopped after step 1: the tab stays on its page, and step 2 never runs (%s)"
+              % page.get("text", "")[:120].replace("\n", " "))
+    finally:
+        os.killpg(browser.pid, signal.SIGTERM)
+        browser.wait()
+        web.shutdown()
+
+
+def main():
+    try:
+        for t in (fresh_test, setup_test, users_test, state_test, player_test):
+            t()
+    finally:
+        shutil.rmtree(TMP, ignore_errors=True)
+    print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED" % len(failures)))
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

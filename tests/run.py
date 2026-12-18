@@ -12487,9 +12487,20 @@ def test_replay_record_test():
     try:
         extras = {"values": [{"label": "Team name", "value": "flow-test-acme-7k2", "fresh": True},
                              {"label": "Plan", "value": "Pro", "fresh": "yes"}]}
+        cache = os.path.join(e.count, "cache")
         e.flow("test", env={"FAKE_TEST_STREAM": stream, "FAKE_TEST_EXTRAS": json.dumps(extras),
                             "FAKE_T2_FIELDS": json.dumps({"needs": "signed in,  with a team",
-                                                          "setup": [{"method": "FETCH", "url": "/api/teams"}]})})
+                                                          "setup": [{"method": "FETCH", "url": "/api/teams"}]}),
+                            "FLOW_BROWSER": "cdp-local", "FLOW_CACHE_DIR": cache})
+        users = json.load(open(os.path.join(e.count, "browser-users")))
+        check(len(users) == 1 and users[0].endswith("-test.json")
+              and not os.listdir(os.path.join(cache, "agent-browser", "users")),
+              "a pass in Flow's shared browser says it uses it while it runs, and no longer once it ends (%s)" % users)
+        logs = [os.path.join(folder, "logs", f) for f in os.listdir(os.path.join(folder, "logs"))
+                if f.startswith("test-") and f.endswith(".log")]
+        shown = "".join(open(f).read() for f in logs)
+        check(logs and "acme-dev-pass" not in shown and "•••" in shown,
+              "the test log hides the password the pass typed, where it showed it before (%d logs)" % len(logs))
         report = last_json_of(os.path.join(folder, "test-report.md"))
         t2 = [s for s in report["scenarios"] if s["id"] == "T2"][0]
         check("setup" not in t2 and t2["needs"] == "signed in, with a team"
@@ -12541,7 +12552,328 @@ def last_json_of(path):
     return json.loads(blocks[-1])
 
 
-suites = (day_journey_test, test_reporting_test, test_replay_record_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+class ReplayStandIn:
+    """Flow's browser's debugging address and the slot's API, both stood in by one local server: /json/version and
+    /json/list (the replay's tab while `tab_open`), and the app's API a replay's setup requests reach (/api/sessions
+    signs in with the login file's email and password and answers a token; /api/teams, with that token, makes a team,
+    or answers `teams_status` when it isn't 201). Every request is kept in `seen`."""
+
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        stand = self
+        self.seen, self.tab_open, self.teams_status = [], True, 201
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self, code, body):
+                raw = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/json/version":
+                    return self.answer(200, {"Browser": "StandIn/1.0"})
+                if self.path == "/json/list":
+                    return self.answer(200, [{"id": "TAB-1", "type": "page"}] if stand.tab_open else [])
+                self.answer(404, {})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"null")
+                stand.seen.append({"path": self.path, "body": body, "auth": self.headers.get("Authorization")})
+                if self.path == "/api/sessions":
+                    ok = body == {"email": "tester@example.com", "password": "acme-dev-pass"}
+                    return self.answer(200 if ok else 401, {"token": "tok-1"} if ok else {})
+                if self.path == "/api/teams" and self.headers.get("Authorization") == "Bearer tok-1":
+                    return self.answer(stand.teams_status, {"data": {"id": 7}})
+                self.answer(403, {})
+
+            def log_message(self, *a):
+                pass
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+
+
+def replay_play_test():
+    print("== flow replay plays a browser test again in Flow's browser: fresh values, its setup or an agent, a step "
+          "that can't be done, Stop, take over, one user of the browser at a time")
+    e = Env("replay-play")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("one\n")
+    open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("two\n")
+    e.commit("change")
+    e.flow("review", "--no-triage", "--no-test")
+    task = "review-feature"
+    folder = os.path.join(e.work, task)
+    cache = os.path.join(e.count, "cache")
+    browser_dir = os.path.join(cache, "agent-browser")
+    stand = ReplayStandIn()
+    login = os.path.join(FIXTURE_REPO, "stack", "test-login")
+    open(login, "w").write("email=tester@example.com\npassword=acme-dev-pass\n")
+    e.env.update(FLOW_CACHE_DIR=cache, FLOW_CDP_ENDPOINT=stand.url, FAKE_SLOT_API=stand.url,
+                 FLOW_REPLAY_PACE="0",
+                 FLOW_REPLAY_PLAYER=json.dumps(["/usr/bin/python3", os.path.join(HERE, "fake_agent.py"), "player"]))
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowplay
+    import flowreplay
+    target = lambda role, name: [{"by": "role", "role": role, "name": name}]  # noqa: E731
+    t1 = {"replay": 1, "id": "T1", "name": "Create a team", "recorded": "2026-12-18T10:00:00", "replayable": True,
+          "app": "http://localhost:8101", "api": "http://localhost:8101",
+          "start": "http://localhost:8101/teams",
+          "lead_in": [{"do": "goto", "url": "http://localhost:8101/login"},
+                      {"do": "fill", "target": target("textbox", "Email"), "text": "tester@example.com"},
+                      {"do": "fill", "target": target("textbox", "Password"), "secret": "login"},
+                      {"do": "click", "target": target("button", "Sign in")}],
+          "steps": [{"name": "fill in the team", "actions": [
+                        {"do": "fill", "target": target("textbox", "Team name"), "text": "flow-test-acme-7k2"}]},
+                    {"name": "create the team", "actions": [
+                        {"do": "click", "target": target("button", "Create team")},
+                        {"do": "wait", "target": [{"by": "text", "text": "flow-test-acme-7k2 created"}],
+                         "state": "visible"}]}],
+          "setup": [{"method": "POST", "url": "/api/sessions",
+                     "body": {"email": "{{login_email}}", "password": "{{login_password}}"}, "save": {"token": "token"}},
+                    {"method": "POST", "url": "/api/teams", "headers": {"Authorization": "Bearer {{token}}"},
+                     "body": {"name": "flow-test-acme-7k2"}, "what": "the team"}],
+          "fresh": [{"label": "Team name", "value": "flow-test-acme-7k2"}]}
+    t2 = dict({k: v for k, v in t1.items() if k not in ("setup",)}, id="T2", name="Find the team",
+              needs="signed in, with a team named flow-test-acme-7k2")
+    x1 = {"replay": 1, "id": "X1", "name": "Open an order and come back", "recorded": "2026-12-18T10:00:00",
+          "replayable": False, "why": "it does something in the browser Flow can't repeat step by step"}
+    os.makedirs(os.path.join(folder, "test-replays"), exist_ok=True)
+    for rec in (t1, t2, x1):
+        check(flowreplay.validate(rec), "the stand-in recording %s holds the documented shape" % rec["id"])
+        json.dump(rec, open(os.path.join(folder, "test-replays", rec["id"] + ".json"), "w"))
+    events = os.path.join(folder, "events.jsonl")
+
+    def replays(after=0):
+        lines = open(events).read().splitlines() if os.path.exists(events) else []
+        return [x for x in (json.loads(l) for l in lines[after:]) if x.get("type") == "replay"]
+
+    def mark():
+        return len(open(events).read().splitlines()) if os.path.exists(events) else 0
+
+    def state(sid):
+        return json.load(open(os.path.join(folder, "replays", sid + ".json")))
+
+    try:
+        # The whole replay: its setup sent again with a fresh team name, then every step, about a second apart.
+        at = mark()
+        out = e.flow("replay", task, "T1")
+        seen = replays(at)
+        plan = json.load(open(os.path.join(e.count, "player-plan.json")))
+        made = [s for s in stand.seen if s["path"] == "/api/teams"][-1]["body"]["name"]
+        check([x["state"] for x in seen] == ["started", "setting_up", "step", "step", "ended"]
+              and seen[0]["steps"] == ["fill in the team", "create the team"] and seen[0]["of"] == 2
+              and seen[1]["how"] == "requests" and [x.get("step") for x in seen[2:4]] == [1, 2]
+              and seen[2]["step_name"] == "fill in the team" and seen[-1]["why"] == "done"
+              and seen[-1]["message"] == "The replay played every step.",
+              "a replay reports started (its step names), its setup, step n of N, and how it ended (%s)"
+              % [(x["state"], x.get("why")) for x in seen])
+        check(re.match(r"^flow-test-acme-[a-z0-9]{3}$", made) and made != "flow-test-acme-7k2"
+              and [s["body"] for s in stand.seen if s["path"] == "/api/sessions"][-1]
+              == {"email": "tester@example.com", "password": "acme-dev-pass"},
+              "its setup signs in with the login file and makes the team with a new name of the same shape (%s)"
+              % made)
+        check(plan["steps"][0]["actions"][0]["text"] == made
+              and plan["steps"][1]["actions"][1]["target"][0]["text"] == made + " created"
+              and plan["start"] == "http://slot1.localhost:8201/teams"
+              and plan["lead_in"][0]["url"] == "http://slot1.localhost:8201/login"
+              and plan["secrets"] == {"login": "acme-dev-pass"} and plan["pace_ms"] == 0,
+              "the steps type and look for the new name everywhere, at the app's address now, and the player gets "
+              "the login password to type (%s)" % json.dumps(plan)[:300])
+        check(state("T1")["state"] == "done" and state("T1")["recording"] == "2026-12-18T10:00:00"
+              and state("T1")["set_up"] == "requests" and "pid" not in state("T1"),
+              "the outcome is kept per test, with the recording it played (%s)" % state("T1"))
+        leftovers = [f for f in os.listdir(os.path.join(folder, "replays")) if f.startswith(".play-")]
+        kept = open(events).read() + json.dumps(state("T1")) + "".join(
+            open(os.path.join(folder, "logs", f)).read() for f in os.listdir(os.path.join(folder, "logs"))
+            if f.startswith("replay-"))
+        check(not leftovers and "acme-dev-pass" not in kept and not flowplay.current(browser_dir),
+              "the player's plan is gone once it read it, no password is in the events, the state or the log, and "
+              "the browser is free again (%s)" % leftovers)
+        check("Step 2 of 2: create the team" in out and "The replay played every step." in out,
+              "in a terminal it says each step as it goes (%s)" % out.strip()[-200:])
+        # The setup fails: an agent makes what it needs true with the same fresh name, then it plays.
+        stand.teams_status = 422
+        at = mark()
+        e.flow("replay", task, "T1")
+        seen = replays(at)
+        prompt = open(os.path.join(e.count, "replay-setup-prompt.txt")).read()
+        made = [s for s in stand.seen if s["path"] == "/api/teams"][-1]["body"]["name"]
+        check([x.get("how") for x in seen if x["state"] == "setting_up"] == ["requests", "agent"]
+              and seen[-1]["why"] == "done" and state("T1")["set_up"] == "agent",
+              "its setup failing, an agent sets it up instead and the replay plays (%s)"
+              % [(x["state"], x.get("how"), x.get("why")) for x in seen])
+        check("“the team” of its setup didn't work: the app answered 422" in prompt and "Team name: %s" % made in prompt
+              and "acme-dev-pass" not in prompt and "Mode: replay setup" in prompt,
+              "the agent is told why the setup failed, the new values, and where the login file is, never the password")
+        # The agent can't either: "Couldn't set up this test", and nothing plays.
+        players = e.n("player")
+        at = mark()
+        e.flow("replay", task, "T1", env={"FAKE_REPLAY_AGENT": "fail"}, expect=1)
+        seen = replays(at)
+        check(seen[-1]["why"] == "setup" and seen[-1]["message"] == "Couldn't set up this test: No team could be made: "
+              "the app says the plan is full" and e.n("player") == players and state("T1")["state"] == "setup",
+              "setup and the fallback both failing end it as Couldn't set up this test, with the agent's reason, "
+              "before any step (%s)" % seen[-1].get("message"))
+        stand.teams_status = 201
+        # A test with only `needs`: the agent sets it up.
+        at = mark()
+        e.flow("replay", task, "T2")
+        seen = replays(at)
+        check([x.get("how") for x in seen if x["state"] == "setting_up"] == ["agent"] and seen[-1]["why"] == "done"
+              and "signed in, with a team named flow-test-acme-" in open(
+                  os.path.join(e.count, "replay-setup-prompt.txt")).read(),
+              "a test whose setup is only words is set up by the agent from them")
+        # A step that can't be done ends it there, naming the step, and the page is left as it is.
+        at = mark()
+        e.flow("replay", task, "T1", env={"FAKE_PLAYER": "break:2"}, expect=1)
+        seen = replays(at)
+        check(seen[-1]["why"] == "broke" and seen[-1]["step"] == 2 and seen[-1]["message"]
+              == "Couldn't do step 2, create the team: no Save button on the page" and state("T1")["state"] == "broke"
+              and state("T1")["step"] == 2 and state("T1")["reason"] == "no Save button on the page",
+              "a step that can't be done ends the replay there: the step, its name and why (%s)" % seen[-1])
+        at = mark()
+        e.flow("replay", task, "T1", env={"FAKE_PLAYER": "signin"}, expect=1)
+        check(replays(at)[-1]["message"] == "Couldn't set up this test: the sign-in didn't work: no Sign in button on "
+              "the page", "a sign-in that doesn't work is a setup that didn't, not a step (%s)" % replays(at)[-1])
+
+        # Stop mid-replay: the player is stopped at once, the replay ends where it was.
+        def started_player(how, sid="T1"):
+            pid_file = os.path.join(e.count, "player-pid")
+            if os.path.exists(pid_file):
+                os.unlink(pid_file)
+            at = mark()
+            proc = subprocess.Popen([FLOW, "replay", task, sid], cwd=e.repo,
+                                    env=dict(e.env, FAKE_PLAYER=how), stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
+            deadline = time.time() + 60
+            while time.time() < deadline and not (os.path.exists(pid_file) and open(pid_file).read()):
+                time.sleep(0.05)
+            return proc, at, int(open(pid_file).read())
+
+        proc, at, player = started_player("hang:1")
+        busy = e.flow("replay", task, "--status", "--json")
+        busy_words = e.flow("replay", task, "--status")
+        began = time.time()
+        out = e.flow("replay", task, "--stop")
+        took = time.time() - began
+        proc.wait(timeout=30)
+        seen = replays(at)
+        check('"state": "playing"' in busy and '"step": 1' in busy,
+              "while it plays, its status says which test and step (%s)" % busy.strip()[:200])
+        check(busy_words.startswith("Replaying Create a team now, step 1 of 2.\n"),
+              "and so do its plain words (%s)" % busy_words.strip()[:120])
+        check("The replay stopped where it was." in out and not pid_alive(player) and seen[-1]["why"] == "stopped"
+              and seen[-1]["step"] == 1 and seen[-1]["message"] == "Replay stopped at step 1 of 2." and took < 10
+              and [x["state"] for x in seen].count("ended") == 1 and not flowplay.current(browser_dir),
+              "Stop ends it at once where it was: its player stopped, the browser free (%.1f s, %s)"
+              % (took, seen[-1].get("message")))
+        kept = json.load(open(os.path.join(folder, "replays", "T1.json")))
+        check(kept["state"] == "stopped" and kept["step"] == 1 and "step_name" not in kept and "pid" not in kept,
+              "its state file keeps how it ended in the documented shape (%s)" % sorted(kept))
+        # Pause and take over: the same, and the browser is the person's until they close the replay.
+        proc, at, player = started_player("hang:2")
+        out = e.flow("replay", task, "--stop", "--take-over")
+        proc.wait(timeout=30)
+        seen = replays(at)
+        mine = flowplay.held(browser_dir)
+        status = json.loads(e.flow("replay", task, "--status", "--json"))
+        check(seen[-1]["why"] == "taken_over" and seen[-1]["message"] == "You took over at step 2 of 2."
+              and not pid_alive(player) and mine and mine["state"] == "yours" and mine["tab"] == "TAB-1"
+              and status["now"] == {"state": "yours", "scenario": "T1", "name": "Create a team"},
+              "Pause and take over ends it at once and the browser is the person's, in the replay's tab (%s, %s)"
+              % (seen[-1].get("message"), status.get("now")))
+        stand.tab_open = False
+        check(flowplay.held(browser_dir) is None, "the person's turn ends when the replay's tab is closed")
+        stand.tab_open = True
+        proc, at, player = started_player("hang:1")
+        e.flow("replay", task, "--stop", "--take-over")
+        proc.wait(timeout=30)
+        check("Done with the replay" in e.flow("replay", task, "--stop") and flowplay.held(browser_dir) is None,
+              "closing the replay they took over ends the person's turn")
+        flowplay.set_current(browser_dir, {"state": "yours", "task": task, "scenario": "T1", "name": "Create a team",
+                                           "endpoint": stand.url, "tab": "TAB-1",
+                                           "since": time.time() - flowplay.HOLD_MAX_S - 1})
+        check(flowplay.held(browser_dir) is None and not flowplay.current(browser_dir),
+              "a turn never closed ends by itself after an hour")
+        # One user of the browser at a time: no replay while a test pass or a chat turn uses it.
+        sleeper = subprocess.Popen(["sleep", "60"])
+        try:
+            for kind, words in (("test", "Flow is testing; replay when it's done."),
+                                ("chat", "A chat is using Flow's browser; replay when its reply is done.")):
+                path = flowplay.claim(browser_dir, kind, task=task, pid=sleeper.pid)
+                at = mark()
+                out = e.flow("replay", task, "T1", expect=1)
+                check(words in out and not replays(at), "a %s using the browser: no replay, and why (%s)"
+                      % (kind, out.strip()[-120:]))
+                flowplay.release(path)
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+        out = e.flow("replay", task, "X1", expect=1)
+        check("Can't replay this test: it does something in the browser Flow can't repeat step by step." in out,
+              "a test whose recording was refused says why it can't be replayed (%s)" % out.strip()[-160:])
+        # Claude in Chrome, with no Flow browser open: no replay, and why.
+        with machine_settings({"browser": "chrome-extension"}):
+            env = {k: v for k, v in e.env.items() if k != "FLOW_CDP_ENDPOINT"}
+            r = subprocess.run([FLOW, "replay", task, "T1"], cwd=e.repo, env=env, capture_output=True, text=True)
+            view = json.loads(subprocess.run([FLOW, "replay", task, "--status", "--json"], cwd=e.repo, env=env,
+                                             capture_output=True, text=True).stdout)
+        check(r.returncode == 1 and "this machine uses Claude in Chrome" in r.stderr and not view["offered"]
+              and "Claude in Chrome" in view["why_not"],
+              "with Claude in Chrome and no Flow browser, replay isn't offered, and a line says why (%s)"
+              % r.stderr.strip()[-160:])
+        check(view["tests"]["X1"] == {"name": "Open an order and come back", "replayable": False,
+                                      "why": "it does something in the browser Flow can't repeat step by step"}
+              and view["tests"]["T1"]["steps"] == ["fill in the team", "create the team"]
+              and view["tests"]["T1"]["last"]["state"] == "taken_over" and view["tests"]["T1"]["last"]["current"],
+              "its status lists each recorded test, why one can't be replayed, and each one's last replay")
+        # The service: the routes the app calls.
+        import flowapi
+        api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=e.env, browser_dir=browser_dir)
+        sleeper = subprocess.Popen(["sleep", "60"])
+        path = flowplay.claim(browser_dir, "test", task=task, pid=sleeper.pid)
+        try:
+            api.route("POST", "/api/tasks/%s/replay" % task, {}, {"scenario": "T1"})
+            refused = None
+        except flowapi.ApiError as err:
+            refused = (err.code, str(err))
+        finally:
+            flowplay.release(path)
+            sleeper.kill()
+            sleeper.wait()
+        check(refused == (409, "Flow is testing; replay when it's done."),
+              "POST /api/tasks/<t>/replay while a test pass uses the browser: 409, in plain words (%s)" % (refused,))
+        code, got = api.route("GET", "/api/tasks/%s/replay" % task, {}, None)
+        check(code == 200 and got["offered"] and set(got["tests"]) == {"T1", "T2", "X1"},
+              "GET /api/tasks/<t>/replay: the card's recordings and their replays")
+        code, got = api.route("POST", "/api/tasks/%s/replay/stop" % task, {}, {})
+        check(code == 200 and got == {"result": "not running"}, "POST …/replay/stop with nothing playing (%s)" % got)
+    finally:
+        os.unlink(login)
+        stand.close()
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+suites = (day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test,answered_once_lib_test,answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test,carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test,stages_forward_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, lanes_run_test, signin_test, activity_stream_test, chat_test, screen_comment_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test,planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, address_auto_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_multi_test, suite_pass_test, untestable_step_test, retest_scope_test, e2e_test, show_test, show_plan_test, auto_show_test)
 selected = set(sys.argv[1:])

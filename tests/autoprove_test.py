@@ -334,6 +334,39 @@ def api_test():
         wait_gone(other)
 
 
+def replay_hold_test():
+    print("== Flow's own test run waits while a replay plays in Flow's browser or the person has taken one over")
+    import flowplay
+    d, wt = task("PROVE-9")
+    browser = TMP / "browser-9"
+    api = flowapi.Api([sys.executable, str(STUB)], WORK, "token", "test", browser_dir=browser,
+                      env={"STUB_WORK": str(WORK), "STUB_RAN": str(RAN), "STUB_SECONDS": "0.5"})
+    only = dict(status(d.name), record={"behaviours": [behaviour("A2", ["test:T2"])], "evidence": [ev("T2", fresh=False)]})
+    sleeper = subprocess.Popen(["sleep", "60"])
+    try:
+        os.environ["FLOW_DOC_SETTLE_SECONDS"] = "0"
+        flowplay.set_current(browser, {"state": "playing", "task": "OTHER-1", "scenario": "T1", "name": "Create a team",
+                                       "pid": sleeper.pid, "endpoint": "http://127.0.0.1:9", "since": time.time()})
+        v = api.prove_later(d.name, d, only)
+        check(v["state"] == "held" and not ran(d.name), "a replay playing (any card's): held, nothing started")
+        flowplay.set_current(browser, {"state": "yours", "task": "OTHER-1", "scenario": "T1", "name": "Create a team",
+                                       "endpoint": "http://127.0.0.1:9", "tab": None, "since": time.time()})
+        api._cache.clear()
+        v = api.prove_later(d.name, d, only)
+        check(v["state"] == "held" and not ran(d.name), "a replay the person took over and hasn't closed: held")
+        flowplay.clear_current(browser)
+        api._cache.clear()
+        v = api.prove_later(d.name, d, only)
+        check(v["state"] == "testing" and ran(d.name, 1) == ["test --only T2"],
+              "once the person closes it, Flow's own run starts")
+        wait_gone(d)
+    finally:
+        os.environ.pop("FLOW_DOC_SETTLE_SECONDS", None)
+        sleeper.kill()
+        sleeper.wait()
+        wait_gone(d)
+
+
 def api_self_test():
     print("== flow home does a step Flow can do itself, once")
     d, wt = task("PROVE-3")
@@ -602,6 +635,7 @@ try:
     eligible_test()
     decide_test()
     api_test()
+    replay_hold_test()
     api_self_test()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

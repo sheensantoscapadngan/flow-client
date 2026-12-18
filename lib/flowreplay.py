@@ -649,11 +649,16 @@ class Capture:
     - {"k": "flow", "tool": "scenario_started" | "scenario_result" | "step_started", "id", "name"?}: Flow's reporting.
     - {"k": "copy", "videos": {recorded file's name: scenario id}}: a command that copied a video as `<ID>.webm`.
     `task_dir` is the task folder (a file uploaded from it is kept relative to it); `secrets` ({name: value}) are
-    values that never go in the file. Never raises: what it can't read is left out."""
+    values that never go in the file. Never raises: what it can't read is left out.
 
-    def __init__(self, path, token, task_dir=None, secrets=None, fresh=True):
+    It also keeps the pass's passwords out of the test log (`mask`, which pump_stream applies to every line it shows
+    before the line is written): the `secrets`, the `hidden` ones given (the earlier report's logins), and each one it
+    sees typed into a password field or sent as a password in a command, from then on."""
+
+    def __init__(self, path, token, task_dir=None, secrets=None, fresh=True, hidden=()):
         self.path, self.token, self.task_dir = str(path), token, str(task_dir) if task_dir else None
         self.secrets = {k: v for k, v in (secrets or {}).items() if v}
+        self.hidden = {v for v in list(self.secrets.values()) + list(hidden or ()) if isinstance(v, str) and len(v) >= 3}
         self.calls = {}
         try:
             with open(self.path, "w" if fresh else "a") as f:
@@ -682,6 +687,29 @@ class Capture:
         except Exception:  # noqa: BLE001 - a recording never stops a test pass
             pass
 
+    def mask(self, text):
+        """`text` with every password this pass is known to use hidden (the test log's lines)."""
+        try:
+            for value in sorted(self.hidden, key=len, reverse=True):
+                if value in text:
+                    text = text.replace(value, MASK)
+        except Exception:  # noqa: BLE001 - a line is shown as it is rather than not at all
+            pass
+        return text
+
+    def _learn(self, name, inp):
+        """The passwords a tool call types into a password field (browser_type, browser_fill_form) or sends as one (a
+        command's `"password": "..."`), hidden from then on."""
+        found = []
+        if name.endswith("__browser_type") and PASSWORDISH.search(str(inp.get("element") or "")):
+            found.append(inp.get("text"))
+        if name.endswith("__browser_fill_form"):
+            found += [f.get("value") for f in inp.get("fields") or [] if isinstance(f, dict)
+                      and PASSWORDISH.search(str(f.get("name") or ""))]
+        for s in _strings_in(inp):
+            found += PASSWORD_PAIR.findall(s)
+        self.hidden |= {v for v in found if isinstance(v, str) and len(v) >= 3}
+
     def _event(self, ev):
         if not isinstance(ev, dict) or ev.get("type") not in ("assistant", "user"):
             return
@@ -691,6 +719,7 @@ class Capture:
             if c.get("type") == "tool_use":
                 name = str(c.get("name") or "")
                 inp = c.get("input") if isinstance(c.get("input"), dict) else {}
+                self._learn(name, inp)
                 if name == "Bash" or BROWSER_TOOL.match(name) or FLOW_TOOL.match(name):
                     self.calls[str(c.get("id"))] = (name, inp)
             elif c.get("type") == "tool_result":
@@ -757,6 +786,7 @@ class Capture:
                     actions = []
                 else:
                     actions = _secret_refs(self._files(parse_code(code)), self.secrets)
+                    self.hidden |= {a["text"] for a in actions if _password_fill(a) and len(a.get("text") or "") >= 3}
                 rec["actions"] = actions
             except Unreplayable as e:
                 rec["why"], rec["detail"] = e.why, redact(e.detail or "", self.secrets)[:2000]
@@ -797,6 +827,10 @@ def read_capture(path, token):
 # -------------------------------------------------------------------------------------------------------- build
 
 PASSWORDISH = re.compile(r"pass(?:word|code|phrase)|secret|token|api[ _-]?key|\bpin\b", re.I)
+# A password a command sends ("password": "...", password=...), which the test log hides from then on.
+PASSWORD_PAIR = re.compile(r"""\bpass(?:word|wd|code|phrase)?\b["']?\s*[:=]\s*["']?([^"'\s&,}]{3,200})""", re.I)
+# What the test log shows in place of a password.
+MASK = "•••"
 
 
 def _target_words(target):
@@ -939,10 +973,14 @@ def _grouped(items, marks):
     return [(name, acts) for name, acts in out if acts]
 
 
-def build(records, report, secrets=None, recorded=None):
+def build(records, report, secrets=None, recorded=None, slot=None):
     """{scenario id: recording} for the scenarios of `report` (a test report's JSON block) that a video was recorded
     for this pass, as app/docs/shapes-replay.md gives it. `secrets` ({name: value}): the stack's login password,
-    never kept (a fill of it becomes a reference, a setup request names it `{{login_password}}`)."""
+    never kept (a fill of it becomes a reference, a setup request names it `{{login_password}}`). `slot`: where the
+    app ran ({url, api}), kept as `app` and `api` so a replay moves the addresses to where it runs then."""
+    where = {k: re.match(r"^https?://[^/?#\s]+", (slot or {}).get(src) or "") for k, src in (("app", "url"),
+                                                                                         ("api", "api"))}
+    where = {k: m.group(0) for k, m in where.items() if m}
     scenarios = {str(s.get("id")): s for s in report.get("scenarios") or [] if isinstance(s, dict) and s.get("id")}
     passwords = {e.get("password") for e in report.get("logins") or [] if isinstance(e, dict) and e.get("password")}
     fresh_values = [{"label": v["label"], "value": v["value"]} for v in report.get("values") or []
@@ -968,7 +1006,7 @@ def build(records, report, secrets=None, recorded=None):
         if bad:
             out[rec["id"]] = dict(base, replayable=False, why=bad[0], **({"detail": bad[1]} if bad[1] else {}))
             continue
-        data = dict(base, replayable=True, start=rec["start"], lead_in=rec["lead"], steps=steps)
+        data = dict(base, replayable=True, start=rec["start"], lead_in=rec["lead"], steps=steps, **where)
         setup = clean_setup(sc.get("setup"))
         if setup:
             data["setup"] = _setup_secrets(setup, secrets)
@@ -1152,6 +1190,9 @@ def validate(data):
             k not in data for k in ("lead_in", "steps", "setup")) and isinstance(data.get("detail", ""), str)
     start = data.get("start")
     if start is not None and not (isinstance(start, str) and re.match(r"^https?://", start)):
+        return False
+    if any(k in data and not (isinstance(data[k], str) and re.match(r"^https?://[^/?#\s]+$", data[k]))
+           for k in ("app", "api")):
         return False
     if not isinstance(data.get("lead_in"), list) or not all(valid_action(a) for a in data["lead_in"]):
         return False

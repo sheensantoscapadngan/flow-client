@@ -1095,6 +1095,30 @@ def replay_lib():
     return flowreplay
 
 
+def play_lib():
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowplay
+    return flowplay
+
+
+def browser_claim(t, kind):
+    """Says this process uses Flow's shared browser now (a test pass, a chat turn): no replay starts while it does
+    (lib/flowplay.py claim). Returns what play_lib().release() takes back."""
+    return play_lib().claim(agent_browser_dir(), kind, task=t.dir.name if getattr(t, "dir", None) else None)
+
+
+def shared_browser(args):
+    """Whether Claude's browser arguments (a --mcp-config) drive Flow's shared browser over CDP, not a headless one of
+    their own."""
+    try:
+        path = args[list(args).index("--mcp-config") + 1]
+        servers = json.loads(Path(path).read_text()).get("mcpServers") or {}
+    except (ValueError, IndexError, OSError, AttributeError):
+        return False
+    return any("--cdp-endpoint" in (s.get("args") or []) for s in servers.values() if isinstance(s, dict))
+
+
 def validate_test_report(path, plan_ids):
     data = last_json(path)
     results = {s.get("id"): s.get("result") for s in data.get("scenarios", [])}
@@ -1212,9 +1236,11 @@ def pump_stream(pipe, fh, convert=None, activity=None, tap=None):
     """Shows a live run as it happens: each line its tool prints (as Flow's events, through `convert`, the runner's
     own, for a tool other than Claude) in words a person can follow, and its actions in `activity` (the run's
     activity file, lib/flowactivity.py). `tap` reads the same events as they are (the test pass's recording of its
-    browser tests, lib/flowreplay.py Capture)."""
+    browser tests, lib/flowreplay.py Capture); with a `mask` of its own, every line shown and logged goes through it
+    first (the pass's passwords hidden)."""
     color = sys.stdout.isatty()
     state = {}
+    mask = getattr(tap, "mask", None)
     try:
         for raw in iter(pipe.readline, ""):
             evs = None if convert is None else convert(raw, state)
@@ -1231,6 +1257,8 @@ def pump_stream(pipe, fh, convert=None, activity=None, tap=None):
                     tap.event(ev)
             for one in lines:
                 for kind, text in render_stream_line(one):
+                    if mask is not None:
+                        text = mask(text)
                     fh.write(text + "\n")
                     style = STREAM_STYLES.get(kind) if color else None
                     sys.stdout.write((style + text + "\x1b[0m" if style and text else text) + "\n")
@@ -4388,6 +4416,8 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
             " ".join(cmd[:-1] + ["<prompt>"]) if command.stdin is None else " ".join(cmd), prompt,
             "".join("[image: %s]\n" % a["name"] for a in attachments if a["kind"] == "image")))
         err.flush()
+        # A turn with Flow's shared browser uses it until it ends: no replay starts meanwhile (lib/flowplay.py).
+        using = browser_claim(t, "chat") if browser and shared_browser(browser) else None
         proc = subprocess.Popen(cmd, cwd=str(t.worktree), env=dict(env or t.env(), **command.env),
                                 stdout=subprocess.PIPE, stderr=err,
                                 stdin=subprocess.PIPE if command.stdin is not None else subprocess.DEVNULL,
@@ -4440,6 +4470,7 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                 proc.wait()
             code = proc.returncode
         finally:
+            play_lib().release(using)
             if proc in CHILDREN:
                 CHILDREN.remove(proc)
             if helper:
@@ -16796,6 +16827,8 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     st["session_id"] = previous or st["session_id"]
     t.save()
     t.test_pass = True
+    # A pass in Flow's shared browser uses it until it ends: no replay starts meanwhile (lib/flowplay.py).
+    using = browser_claim(t, "test") if not suites and browser_mode() != "chrome-extension" else None
     if here:
         extra.append("- The user is in this terminal: ask them as soon as you are blocked, as the skill's test mode "
                      "says, and tell them to exit with /exit once test-report.md is written.")
@@ -16810,6 +16843,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
         try:
             interactive(t, cmd, label="test")
         finally:
+            play_lib().release(using)
             remove_test_containers(t)
         log = "the session above"
     else:
@@ -16818,13 +16852,18 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
         # Each browser test is recorded as steps a replay can play again, from the pass's own stream: what Flow
         # captures here becomes test-replays/<ID>.json once the report is in (keep_test_replays). A pass that
         # continues one stopped partway adds to what it captured.
+        # The test log hides the pass's passwords: the login file's, the earlier report's logins, and each one the
+        # pass types into a password field (Capture.mask).
         capture = replay_lib().Capture(t.p(replay_lib().CAPTURE), token, task_dir=t.dir,
-                                       secrets={"login": slot_login_password(t)}, fresh=not same_code)
-        proc = claude_headless(t, "test", unattended_prompt(t, "implement-plan", "Test the change end to end.", extra),
-                               st["session_id"], live=True, browser=browser, tap=capture)
+                                       secrets={"login": slot_login_password(t)}, fresh=not same_code,
+                                       hidden=report_passwords(t))
         try:
+            proc = claude_headless(t, "test", unattended_prompt(t, "implement-plan", "Test the change end to end.",
+                                                                extra),
+                                   st["session_id"], live=True, browser=browser, tap=capture)
             wait_live(proc)
         finally:
+            play_lib().release(using)
             remove_test_containers(t)
         log = proc[1]
     t.test_pass = False
@@ -16855,7 +16894,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     # What ran in this pass: `only` on a rerun, what the pass chose on a scoped one, else every scenario.
     redone = list(only) if only else rerun if scoped else ran
     if capture is not None:
-        keep_test_replays(t, data, redone, token, everything=not only and not scoped)
+        keep_test_replays(t, data, redone, token, everything=not only and not scoped, slot=slot)
     diffs = dict(st.get("scenario_diffs") or {}) if only or scoped else {}
     diffs.update({i: t.diff_hash() for i in redone})
     st["scenario_ran"] = dict(st.get("scenario_ran") or {}, **{i: now() for i in redone})
@@ -16941,7 +16980,7 @@ def merge_test_report(t, new, only, kept=None, since=None):
     return data, [str(sc.get("id")) for sc in scenarios if isinstance(sc, dict) and sc.get("result") == "fail"]
 
 
-def keep_test_replays(t, data, redone, token, everything=False):
+def keep_test_replays(t, data, redone, token, everything=False, slot=None):
     """Writes the recording of each browser test this pass ran (test-replays/<ID>.json, lib/flowreplay.py) from what
     it captured as it streamed and its report (`data`, merged with the earlier one on a rerun). A rerun scenario's
     recording replaces its earlier one, as its video does; one it recorded no video for loses it; a pass of every
@@ -16949,7 +16988,7 @@ def keep_test_replays(t, data, redone, token, everything=False):
     fr = replay_lib()
     try:
         recordings = fr.build(fr.read_capture(t.p(fr.CAPTURE), token), data,
-                              secrets={"login": slot_login_password(t)}, recorded=now())
+                              secrets={"login": slot_login_password(t)}, recorded=now(), slot=slot)
         fr.write_all(t.p(fr.FOLDER), recordings, redone, everything=everything)
     except Exception as e:  # noqa: BLE001 - a recording is never worth a failed pass
         print("Note: the browser tests' recordings were not kept (%s)." % e)
@@ -16963,6 +17002,455 @@ def slot_login_password(t):
         return parse_login((stack_dir / login).read_text()).get("password") if login else None
     except (OSError, ValueError, TypeError, AttributeError):
         return None
+
+
+def slot_login(t):
+    """The stack's login file as {"email", "password"} ({} without one): a replay's sign-in and setup use it."""
+    try:
+        stack_dir, _ = stack_location(t.worktree)
+        login = json.loads((stack_dir / "stack.json").read_text()).get("login_file") if stack_dir else None
+        return parse_login((stack_dir / login).read_text()) if login else {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def report_logins(t):
+    """The throwaway accounts the last test report lists (`logins`), [] when it has none."""
+    try:
+        data = last_json(t.p("test-report.md"))
+    except (FlowError, OSError):
+        return []
+    return [x for x in data.get("logins") or [] if isinstance(x, dict)] if isinstance(data, dict) else []
+
+
+def report_passwords(t):
+    """The passwords of the last test report's logins, which the next pass's log hides."""
+    return [x["password"] for x in report_logins(t) if isinstance(x.get("password"), str)]
+
+
+# ------------------------------------------------------------------------------------------- replay (design.md 41)
+
+# Why there is no replay on a machine whose terminal uses Claude in Chrome and has no Flow browser open.
+REPLAY_NO_BROWSER = ("Replay plays a test in Flow's own browser, and this machine uses Claude in Chrome, which Flow "
+                     "can't play a test in. In the app, Flow's browser is there.")
+# How long the agent that sets a test up for a replay may take.
+REPLAY_AGENT_S = 300
+# How long `flow replay --stop` waits for the replay to end before it ends it itself.
+REPLAY_STOP_S = 5
+# The replay's own processes (the player, the setup agent), stopped at once when the replay is.
+REPLAY_CHILDREN = {}
+
+
+def cmd_replay(argv):
+    """`flow replay [<task>] <ID>`: plays one browser test of the card again in Flow's browser, live, from its recording
+    (test-replays/<ID>.json; design.md section 41): its setup with fresh values (or an agent that makes what it needs
+    true), its lead-in quickly, its start page, then its steps about a second apart, as `replay` events. It never
+    counts as testing. `--stop` ends the card's replay where it is, the page left as it is, or ends the person's turn
+    in a replay they took over; `--take-over` with it: the browser is the person's from there, and the test runs Flow
+    starts by itself wait until they close it (`--stop` again). `--status` (`--json`): the card's recordings, their
+    last replays, and the replay in Flow's browser now."""
+    p = argparse.ArgumentParser(prog="flow replay", description="play a browser test again in Flow's browser, step by "
+                                "step, from its recording")
+    p.add_argument("names", nargs="*", metavar="[TASK] ID", help="the card's task folder (default: this worktree's) "
+                                                                 "and the test to replay, such as T2")
+    p.add_argument("--stop", action="store_true", help="stop the card's replay where it is (the page stays as it is), "
+                                                       "or end your turn in a replay you took over")
+    p.add_argument("--take-over", action="store_true", help="with --stop: the browser is yours from there")
+    p.add_argument("--status", action="store_true", help="the card's recordings and their replays")
+    p.add_argument("--json", action="store_true", help="--status as JSON")
+    args = p.parse_args(argv)
+    names = list(args.names)
+    sid = names.pop().upper() if names and re.match(r"^[THX]\d+$", names[-1], re.I) else None
+    if len(names) > 1 or (args.take_over and not args.stop):
+        p.error("usage: flow replay [<task>] <ID> | [<task>] --stop [--take-over] | [<task>] --status [--json]")
+    t = replay_task(names[0] if names else None)
+    if args.stop:
+        got = replay_stop(t, args.take_over)
+        if args.json:
+            json_line({"result": got})
+        else:
+            print({"taken_over": "The browser is yours: the replay stopped where it was.",
+                   "stopped": "The replay stopped where it was.",
+                   "closed": "Done with the replay: Flow's own test runs can use the browser again.",
+                   "not running": "No replay of this card is playing."}[got])
+        return 0
+    if args.status or not sid:
+        view = replay_view(t)
+        if args.json:
+            json_line(view)
+            return 0
+        if view["why_not"]:
+            print(view["why_not"])
+        now_ = view["now"]
+        if now_ and now_["state"] == "playing":
+            print("Replaying %s now%s." % (now_.get("name") or "a test", ", step %d of %d" % (now_["step"], now_["of"])
+                                           if now_.get("step") and now_.get("of") else ""))
+        elif now_:
+            print("You took over the replay of %s: Flow's own test runs wait until you're done (flow replay --stop)."
+                  % (now_.get("name") or "a test"))
+        for i, x in sorted(view["tests"].items()):
+            last = (x.get("last") or {}).get("message")
+            print("%s%s%s" % (x["name"], "" if x["replayable"] else " (can't replay: %s)" % x["why"],
+                              " · last replay: %s" % last if last else ""))
+        return 0
+    return replay_play(t, sid)
+
+
+def replay_task(name):
+    """The card a replay is for: `name`'s task folder (its worktree becomes this process's), or this worktree's."""
+    d = task_folder(name)
+    if name:
+        try:
+            wt = json.loads((d / "state.json").read_text()).get("worktree")
+        except (OSError, ValueError):
+            wt = None
+        if not wt or not Path(wt).is_dir():
+            raise FlowError("the card's worktree is gone, so there is no app to replay its tests in")
+        os.chdir(wt)
+        os.environ["FLOW_APP_TASK"] = d.name
+    t = Task()
+    if t.dir != d:
+        raise FlowError("there is no task %s for the branch checked out in its worktree" % d.name)
+    return t
+
+
+def replay_browser():
+    """(endpoint, None): the debugging address of Flow's browser a replay plays in, or (None, why there is none)."""
+    endpoint = os.environ.get("FLOW_CDP_ENDPOINT") or service_browser()
+    if not endpoint:
+        if browser_mode() == "chrome-extension":
+            return None, REPLAY_NO_BROWSER
+        endpoint = cdp_endpoint()
+    if not http_ok(endpoint.rstrip("/") + "/json/version")[0]:
+        return None, "Flow's browser isn't open. Open it with Try it, then replay."
+    return endpoint.rstrip("/"), None
+
+
+def replay_view(t):
+    """What the app shows of the card's replays (GET /api/tasks/<t>/replay): whether this machine offers them, each
+    recorded test ({name, replayable, why?, steps, last?}), and the replay in Flow's browser now when it is the card's
+    ({state: playing | yours, scenario, name, step?, of?})."""
+    fp, fr = play_lib(), replay_lib()
+    offered = bool(os.environ.get("FLOW_CDP_ENDPOINT") or service_browser()) or browser_mode() != "chrome-extension"
+    return fp.view(t.dir, fr, agent_browser_dir(), t.dir.name, offered, None if offered else REPLAY_NO_BROWSER)
+
+
+def replay_stop(t, take_over=False):
+    """Ends the card's replay at once where it is: the player and any setup agent stopped, the page left as it is.
+    `take_over`: the browser is the person's from there, until they stop again. Returns taken_over, stopped, closed
+    (the person's turn in a replay they took over ended) or "not running"."""
+    fp = play_lib()
+    folder = agent_browser_dir()
+    with fp.locked(folder):
+        cur = fp.current(folder)
+        if not cur or cur.get("task") != t.dir.name:
+            return "not running"
+        if cur["state"] == "yours":
+            fp.clear_current(folder, task=t.dir.name)
+            return "closed"
+        ending = "taken_over" if take_over else "stopped"
+        fp.set_current(folder, dict(cur, ending=ending))
+    replay_signal(cur, ending, folder)
+    return ending
+
+
+def replay_signal(cur, ending, folder):
+    """Ends the replay playing (`cur`, flowplay.current's record, its `ending` already noted there): its process stops
+    its player and keeps how it ended. One that doesn't end within REPLAY_STOP_S is ended here, its player first, so
+    the page stops changing at once."""
+    pid = int(cur["pid"])
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    fp = play_lib()
+    deadline = time.time() + REPLAY_STOP_S
+    while time.time() < deadline and pid_alive(pid) and fp.still_playing(folder, pid):
+        time.sleep(0.05)
+    if not pid_alive(pid) or not fp.still_playing(folder, pid):
+        return
+    for group in (cur.get("player"), pid):
+        try:
+            os.killpg(int(group), signal.SIGKILL)
+        except (OSError, TypeError, ValueError):
+            try:
+                os.kill(int(group), signal.SIGKILL)
+            except (OSError, TypeError, ValueError):
+                pass
+    card = type("Card", (), {"dir": WORK / cur["task"]})()
+    state = play_lib().load_state(card.dir, cur["scenario"]) or {}
+    replay_ended(card, cur["scenario"], cur.get("name") or "", dict(state, pid=None), {"why": ending}, folder,
+                 cur.get("endpoint"), cur.get("tab"), pid=pid)
+
+
+def replay_kill_children():
+    """The player and any setup agent, stopped at once (the player's whole process group: npx and node)."""
+    player = REPLAY_CHILDREN.pop("player", None)
+    if player is not None and player.poll() is None:
+        try:
+            os.killpg(player.pid, signal.SIGKILL)
+        except OSError:
+            player.kill()
+    agent = REPLAY_CHILDREN.pop("agent", None)
+    if agent is not None and agent.poll() is None:
+        agent.terminate()
+        try:
+            agent.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            agent.kill()
+
+
+def replay_play(t, sid):
+    """Plays test `sid` of the card in Flow's browser (cmd_replay). Returns 0 when it played to the end, else 1; its
+    outcome is in its events and its state file either way."""
+    fp, fr = play_lib(), replay_lib()
+    rec = fr.load(t.p(fr.FOLDER) / ("%s.json" % sid))
+    if rec is None:
+        raise FlowError("this test has no recording to replay: a test pass records each browser test it runs")
+    if not rec["replayable"]:
+        raise FlowError("Can't replay this test: %s." % rec["why"])
+    endpoint, why = replay_browser()
+    if not endpoint:
+        raise FlowError(why)
+    folder = agent_browser_dir()
+    why = fp.busy(folder)
+    if why:
+        raise FlowError(why)
+    # The person's new replay replaces the one in the browser, on this card or another.
+    with fp.locked(folder):
+        earlier = fp.current(folder)
+        if earlier and earlier["state"] == "playing":
+            fp.set_current(folder, dict(earlier, ending="stopped"))
+        elif earlier:
+            fp.clear_current(folder, task=earlier["task"])
+    if earlier and earlier["state"] == "playing":
+        replay_signal(earlier, "stopped", folder)
+    # Stop and Pause and take over end it at once (replay_stop), from the moment it holds the browser.
+    signal.signal(signal.SIGTERM, stop_on_sigterm)
+    with fp.locked(folder):
+        why = fp.busy(folder)
+        if why:
+            raise FlowError(why)
+        if fp.current(folder):
+            raise FlowError("another replay just started in Flow's browser")
+        fp.set_current(folder, {"state": "playing", "task": t.dir.name, "scenario": sid, "name": rec["name"],
+                                "pid": os.getpid(), "endpoint": endpoint, "since": time.time()})
+    names = [s["name"] for s in rec["steps"]]
+    state = {"recording": rec["recorded"], "started": now(), "state": "playing", "pid": os.getpid(), "step": 0,
+             "of": len(names)}
+    tab = {}
+    try:
+        try:
+            fp.save_state(t.dir, sid, state)
+            emit(t, "replay", scenario=sid, name=rec["name"], state="started", of=len(names), steps=names)
+            print("Replaying %s in Flow's browser: %d step%s." % (rec["name"], len(names),
+                                                                 "" if len(names) == 1 else "s"))
+            ending = replay_run(t, sid, rec, endpoint, state, folder, tab)
+        finally:
+            replay_kill_children()
+    except KeyboardInterrupt:
+        ending = {"why": (fp.current(folder) or {}).get("ending") or "stopped"}
+    except FlowError as e:
+        ending = {"why": "setup", "reason": str(e).splitlines()[0]}
+    finally:
+        # Its end is kept whatever comes now: a late Stop changes nothing.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    replay_ended(t, sid, rec["name"], state, ending, folder, endpoint, tab.get("target"))
+    return 0 if ending["why"] == "done" else 1
+
+
+def replay_ended(t, sid, name, state, ending, folder, endpoint, tab, pid=None):
+    """Keeps how a replay ended (its state file, a `replay` event, the terminal) and hands Flow's browser on: to the
+    person once they took over, else to whoever comes next. `pid`: the replay's process, when another one ends it."""
+    pid = pid or os.getpid()
+    fp = play_lib()
+    why = ending["why"]
+    step = ending.get("step", state.get("step") or 0)
+    of = state.get("of") or 0
+    message = fp.ended_message(why, name=ending.get("name"), step=step, of=of, reason=ending.get("reason"))
+    kept = {k: v for k, v in dict(state, state=why, ended=now(), step=step, message=message,
+                                  **{k: ending[k] for k in ("name", "reason") if ending.get(k)}).items()
+            if k not in ("pid", "step_name") and v is not None}
+    fp.save_state(t.dir, sid, kept)
+    emit(t, "replay", scenario=sid, name=name, state="ended", why=why, step=step, of=of, message=message,
+         **{k: ending[k] for k in ("reason",) if ending.get(k)}, **({"step_name": ending["name"]}
+                                                                    if ending.get("name") else {}))
+    print(message)
+    with fp.locked(folder):
+        cur = fp.current(folder)
+        if why == "taken_over":
+            fp.set_current(folder, {"state": "yours", "task": t.dir.name, "scenario": sid, "name": name,
+                                    "endpoint": endpoint, "tab": tab, "since": time.time()})
+        elif cur and cur.get("pid") == pid:
+            fp.clear_current(folder, pid=pid)
+
+
+def replay_pace():
+    try:
+        return max(0.0, float(os.environ.get("FLOW_REPLAY_PACE", play_lib().PACE_S)))
+    except ValueError:
+        return play_lib().PACE_S
+
+
+def replay_player_cmd():
+    """The player: lib/flowplay.js under Node, with the Playwright the pinned Playwright MCP brings (the same npx
+    install the test pass uses). FLOW_REPLAY_PLAYER (a JSON list) stands in for it in the tests."""
+    own = os.environ.get("FLOW_REPLAY_PLAYER")
+    if own:
+        return json.loads(own)
+    return ["npx", "-y", "-p", CONFIG["playwright_mcp"], "node", str(ROOT / "lib" / play_lib().PLAYER)]
+
+
+def replay_run(t, sid, rec, endpoint, state, folder, tab):
+    """The replay itself, once it holds the browser: setup, then the player. Returns how it ended ({why, step?, name?,
+    reason?}); keeps `state` (the state file) up to date as the steps go."""
+    fp = play_lib()
+    slot = ensure_slot(t, reset=False, start=False)
+    if not slot:
+        return {"why": "setup", "reason": "the app isn't running. Start it with Try it, then replay."}
+    login = slot_login(t)
+    played, made = fp.prepare(rec, app=slot.get("url"), api=slot.get("api"))
+    failed = None
+    if played.get("setup"):
+        emit(t, "replay", scenario=sid, name=rec["name"], state="setting_up", how="requests")
+        try:
+            fp.run_setup(played["setup"], slot.get("api"), login)
+            state["set_up"] = "requests"
+        except fp.SetupFailed as e:
+            failed = e.reason
+            print("Its setup didn't work (%s); an agent sets it up instead." % e.reason)
+    if failed or (not played.get("setup") and played.get("needs")):
+        emit(t, "replay", scenario=sid, name=rec["name"], state="setting_up", how="agent")
+        ok, why = replay_agent_setup(t, sid, played, made, slot, endpoint, failed)
+        if not ok:
+            return {"why": "setup", "reason": why}
+        state["set_up"] = "agent"
+    fp.save_state(t.dir, sid, state)
+    plan = fp.write_plan(t.dir, fp.player_plan(played, endpoint, t.dir, {"login": login.get("password")},
+                                               pace=replay_pace()))
+    log = log_path(t, "replay-%s" % sid)
+    try:
+        with open(str(log), "w") as err:
+            player = subprocess.Popen(replay_player_cmd() + [plan], cwd=str(t.dir), stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=err, universal_newlines=True,
+                                      start_new_session=True)
+            REPLAY_CHILDREN["player"] = player
+            fp.update_current(folder, os.getpid(), player=player.pid)
+            started = False
+            for raw in iter(player.stdout.readline, ""):
+                ev = fp.player_line(raw)
+                if ev is None:
+                    continue
+                kind = ev["ev"]
+                if kind == "ready":
+                    os.unlink(plan)
+                elif kind == "tab":
+                    tab["target"] = ev["target"]
+                    fp.update_current(folder, os.getpid(), tab=ev["target"])
+                elif kind == "started":
+                    started = True
+                elif kind == "step":
+                    state.update(step=ev["n"], step_name=ev.get("name"))
+                    fp.save_state(t.dir, sid, {k: v for k, v in state.items() if k != "step_name"})
+                    emit(t, "replay", scenario=sid, name=rec["name"], state="step", step=ev["n"], of=ev["of"],
+                         step_name=ev.get("name"))
+                    print("Step %d of %d: %s" % (ev["n"], ev["of"], ev.get("name")))
+                elif kind == "done":
+                    return {"why": "done", "step": state["of"]}
+                elif kind == "error":
+                    return {"why": "setup", "reason": ev["reason"]}
+                elif kind == "broke":
+                    if ev["phase"] == "step":
+                        return {"why": "broke", "step": ev.get("n") or state["step"], "name": ev.get("name") or "",
+                                "reason": ev["reason"]}
+                    signin = any(replay_lib()._password_fill(a) for a in played.get("lead_in") or [])
+                    return {"why": "setup", "reason": (
+                        "the page it starts on didn't open: %s" if ev["phase"] == "start" else
+                        "the sign-in didn't work: %s" if signin else "what it does before its steps didn't work: %s")
+                        % ev["reason"]}
+            player.wait()
+        if started:
+            return {"why": "broke", "step": state["step"], "name": state.get("step_name") or "",
+                    "reason": "the replay stopped on an error of its own"}
+        return {"why": "setup", "reason": "Flow's browser tools stopped before the test started"}
+    finally:
+        try:
+            os.unlink(plan)
+        except OSError:
+            pass
+
+
+def replay_agent_setup(t, sid, played, made, slot, endpoint, failed):
+    """The fallback when a test's setup can't be sent again: a quick agent (the replay-setup step, Write-ups' role,
+    design.md section 33) makes what it needs true in the running app, with the replay's fresh values, the stack's
+    API and Flow's browser. Returns (True, None), or (False, why in plain words)."""
+    fp = play_lib()
+    answer = t.p(fp.FOLDER) / ("setup-%s.json" % sid)
+    answer.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        answer.unlink()
+    except OSError:
+        pass
+    stack_dir, _ = stack_location(t.worktree)
+    try:
+        login_file = json.loads((stack_dir / "stack.json").read_text()).get("login_file") if stack_dir else None
+    except (OSError, ValueError):
+        login_file = None
+    accounts = ["%s / %s (%s)" % (x.get("user"), x.get("password"), x.get("where")) for x in report_logins(t)
+                if x.get("user") and x.get("password")]
+    if failed:
+        needs = ("Its recorded setup didn't work (%s). It needs what these requests make, with the values below:\n%s"
+                 % (failed, json.dumps(played.get("setup"), indent=1)))
+        if played.get("needs"):
+            needs += "\nIn words: %s" % played["needs"]
+    else:
+        needs = "What it needs before its first step: %s" % played["needs"]
+    lines = [
+        "You are setting up one browser test of a change so Flow can replay it in the app as it runs now. Work "
+        "quickly, do only what it needs, then stop. Nobody will answer questions.",
+        "",
+        "- Mode: replay setup",
+        "- The test: %s. %s" % (played["name"], needs),
+        "- The app runs at %s, its API at %s. Use the API (curl) where you can: it is quicker than the browser."
+        % (slot.get("url"), slot.get("api")),
+    ]
+    if made:
+        lines.append("- Use these values for what you make (new for this replay; the test's steps type and look "
+                     "for them): %s." % "; ".join("%s: %s" % kv for kv in sorted(made.items())))
+    if login_file or accounts:
+        lines.append("- Sign in with %s." % " or ".join(
+            (["the stack's login file %s (never print it)" % (stack_dir / login_file)] if login_file else [])
+            + (["the test's own accounts: %s" % ", ".join(accounts)] if accounts else [])))
+    lines += [
+        "- Flow's browser is yours through the Playwright MCP (mcp__browser__*), if you need it: the person may be "
+        "watching it. Open your own tab (browser_tabs new) and close it when you are done.",
+        "- Don't change or delete data you didn't make, and don't edit any file of the change.",
+        "- When you are done, write %s with JSON: {\"ready\": true} once everything it needs is true, or "
+        "{\"ready\": false, \"why\": \"<one plain sentence a person can act on>\"} when you couldn't make it true."
+        % answer,
+    ]
+    browser = playwright_mcp_args(t, "replay-setup-mcp.json", ["--cdp-endpoint", endpoint, "--file-paths",
+                                                                "absolute"])
+    print("Setting the test up with an agent...")
+    proc, log = claude_headless(t, "replay-setup", "\n".join(lines), str(uuid.uuid4()), browser=browser)
+    REPLAY_CHILDREN["agent"] = proc
+    try:
+        proc.wait(timeout=REPLAY_AGENT_S)
+    except subprocess.TimeoutExpired:
+        return False, "setting it up took more than %d minutes" % (REPLAY_AGENT_S // 60)
+    finally:
+        replay_kill_children()
+        if proc in CHILDREN:
+            CHILDREN.remove(proc)
+    try:
+        data = json.loads(answer.read_text())
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict) and data.get("ready") is True:
+        return True, None
+    why = data.get("why") if isinstance(data, dict) and isinstance(data.get("why"), str) and data["why"].strip() \
+        else "Flow couldn't make what it needs true in the app as it runs now"
+    return False, " ".join(why.split())[:300].rstrip(".")
 
 
 def kept_reasons(data, progress, every, rerun):
@@ -24841,7 +25329,8 @@ def home_version():
     """Which code the running service has: a `flow home start` from different code replaces it."""
     return short_hash(b"".join((ROOT / f).read_bytes() for f in (
         "bin/flow", "lib/flowhome.py", "lib/flowstack.py", "lib/flowmocks.py", "lib/flowapi.py", "lib/flowattach.py",
-        "lib/flowrepos.py", "lib/flowtickets.py", "lib/flowtickets_linear.py", "lib/flowupdate.py") if (ROOT / f).exists()))
+        "lib/flowrepos.py", "lib/flowtickets.py", "lib/flowtickets_linear.py", "lib/flowupdate.py", "lib/flowplay.py",
+        "lib/flowreplay.py") if (ROOT / f).exists()))
 
 
 def home_token_file():
@@ -27194,7 +27683,7 @@ UPKEEP = {"browser": cmd_browser, "doctor": cmd_doctor, "support-bundle": cmd_su
           "fix": cmd_fix, "ticket": cmd_ticket, "connections": cmd_connections, "capacity": cmd_capacity,
           "tickets": cmd_tickets, "repos": cmd_repos, "record": cmd_record, "machines": cmd_machines,
           "title": cmd_title, "dismiss": cmd_dismiss, "done": cmd_done, "merge": cmd_merge, "reopen": cmd_reopen,
-          "delete": cmd_delete, "repo-chat": cmd_repo_chat}
+          "delete": cmd_delete, "repo-chat": cmd_repo_chat, "replay": cmd_replay}
 
 
 def cmd_version(argv):

@@ -4576,7 +4576,7 @@ table (`lib/flowrunners.py` ROLES) that both the engine and the app read:
 | Building | plan, implement, autofix, test, finish (planning *is* building) | Claude `claude-opus-5-5`, high |
 | Plan review | plan-review | Claude `claude-fable-5-2` |
 | Code review | gate, review-*, confirm-findings, merge-check, doc-check, triage-brief | a second tool (not the one Building uses); Claude `claude-opus-5-5` |
-| Write-ups | doc-*, followup-*, writing-*, comment-drafts/revise, check-decision-draft/scenario | Claude `claude-sonnet-5-5` |
+| Write-ups | doc-*, followup-*, writing-*, comment-drafts/revise, check-decision-draft/scenario, replay-setup (the quick agent that sets a test up for a replay, section 41) | Claude `claude-sonnet-5-5` |
 
 Only those four Claude ids are written down anywhere; every other model is the CLI's own default unless the person
 types one. The PR draft is written inside Building's final check (`finish`), so it is Building's, not Write-ups'.
@@ -5207,3 +5207,95 @@ Code: `lib/flowreplay.py`, bin/flow `keep_test_replays`, `slot_login_password`, 
 `tap`; `lib/flowtestmcp.py` `step_started`; skills/implement-plan (Replayable steps, `setup`, `needs`, `fresh`).
 Tests: `tests/replay_test.py`, `tests/run.py test_replay_record_test`, `tests/unit_test.py test_extras_test`,
 `tests/scenarios_test.py`.
+
+## 41. Replay a test: the replay itself (0.4.2, step 2 of 4)
+
+`flow replay [<task>] <ID>` plays one recorded browser test (section 40) again in Flow's own browser, live, in a tab of
+its own, so the person can watch it and take over where it is. It is not testing: a replay that plays to the end
+changes no result and proves nothing. No other command changes. The app's controls come in step 3; this step is the
+engine, the routes the app will call, and the outcome step 4 will read.
+
+**Order.** It plays the recording as this replay needs it (`lib/flowplay.py` prepare): every value the report marked
+`fresh` gets a new one in the same shape (`flow-test-acme-7k2` becomes `flow-test-acme-q4x`, an email keeps its
+domain) and that one goes everywhere the old one was, in the setup and in the steps; the pages move to where the app
+runs now (the recording keeps the `app` and `api` addresses it ran on). Then:
+1. **Setup.** The recorded `setup` requests go to the slot's API again, in order, sharing cookies, with the login
+   file's email and password where they say `{{login_email}}` and `{{login_password}}`.
+2. **The fallback.** A test with only `needs`, or whose setup fails, gets a quick agent (`replay-setup`, Write-ups' role
+   in section 33): it is told what the test needs (or which request failed and what the requests make), the fresh
+   values to use, the app's and the API's addresses, the login file's path and the report's test accounts, and has
+   the Playwright MCP on the same browser. It answers in a file (`replays/setup-<ID>.json`: ready, or why not), within
+   five minutes. If it can't, the replay ends with "Couldn't set up this test: <why>" (not a test failure; step 4).
+3. **The lead-in** (the sign-in, mostly), quickly and not shown as steps; a lead-in that fails is a setup that failed
+   ("the sign-in didn't work: …"), as is a start page that doesn't open.
+4. **The start page, then the steps**, about a second apart (`PACE_S`), each action with up to ten seconds of
+   Playwright's own waiting, shorter than its default because a person is watching. After each action (in the
+   lead-in too) the page settles as it did under the Playwright MCP while the test was recorded: half a second, then
+   the page load if the action navigated, or else the requests it started (five seconds at most). Without it a
+   sign-in's request was cut off by the address the lead-in opens next (found by the real check).
+
+**The player.** `lib/flowplay.js` drives the browser over CDP with the Playwright the pinned Playwright MCP brings:
+bin/flow runs it as `npx -y -p <config playwright_mcp> node lib/flowplay.js <plan>`, the same npx install the test
+pass's MCP uses (the npx cache key is the package), so any machine that can test can replay, and the packaged app
+does the same (it carries lib/ with the engine; Node and npx come from the login shell's PATH, as for the MCP). It
+takes only the recording's validated actions, each mapped to one Playwright call; nothing is evaluated. Its plan file
+can hold the login password, so it is readable only by the user and removed as soon as the player says it read it.
+It opens its own tab in the browser's default context (so the browser's sign-ins are there), reports each step on
+stdout, and never closes the tab: when it ends, or is killed, the page stays as it was.
+
+**A step that can't be done** ends the replay there, the page left as it is, with the step and why in plain words:
+"Couldn't do step 4, Save the invoice: no Save button on the page". Why comes from Playwright's error by kind
+(nothing matching the step's target, more than one, disabled, a page that doesn't open), named from the target
+(`Save button`, `text “Team created”`, `field labelled “Email”`), never Playwright's own words.
+
+**Where it goes.** `replay` events in events.jsonl (started with the step names, setting_up, step n of N, ended with
+`why`: done, taken_over, stopped, broke, setup, and a `message`), the terminal's lines, and the test's state file,
+`replays/<ID>.json`, which keeps how its last replay ended and for which recording (`recording`, the recording's
+`recorded`): step 4 reads a `broke` there to call it out, and a newer recording (Test again) makes it not current.
+A replay whose process went away while playing reads as stopped where it was. Shapes: app/docs/shapes-replay.md.
+
+**Take over and Stop.** `flow replay --stop` (POST `/api/tasks/<t>/replay/stop`) ends the card's replay at once: the
+replay process kills its player's process group (npx and node) and any setup agent, keeps how it ended and exits;
+one that doesn't within five seconds is ended by the stop itself. The tab and its page stay as they are. With
+`--take-over` (`{take_over: true}`, the app's Pause and take over), the browser is the person's from there: that is
+how the engine knows the person took over, since the input itself goes from the app straight to the browser (section
+4). Their turn lasts until they close the replay (`--stop` again, `closed`), its tab is closed, Flow's browser stops,
+or an hour passes (`HOLD_MAX_S`, so a forgotten one never holds Flow's own tests for ever).
+
+**One user of the browser at a time.** Flow's browser is one per machine, so this is per machine. A test pass in the
+shared browser and a chat turn given it say so while they run (a claim per process in the browser's folder,
+`users/<pid>-<kind>.json`, dead with the process), and a replay doesn't start meanwhile: "Flow is testing; replay
+when it's done.", "A chat is using Flow's browser; replay when its reply is done." (409 from the route, a refusal in
+the terminal). A new replay stops one already playing, on this card or another: the person's last click wins. The test
+runs Flow starts by itself (proving what isn't proven, showing rows working, `prove_later` and `show_later` in
+lib/flowapi.py) are held while a replay plays or the person has one taken over, and start once it ends. What the
+person starts themselves (Test again, Show it working, a run's own test pass) is not held.
+
+**Claude in Chrome.** A terminal whose machine uses Claude in Chrome and has no Flow browser open has nothing to play
+in: `flow replay` says "Replay plays a test in Flow's own browser, and this machine uses Claude in Chrome, which Flow
+can't play a test in. In the app, Flow's browser is there.", and `--status` says it isn't offered. In the app the
+service always has its browser (it opens it for the replay, as for a test).
+
+**On another machine** it is the same, as Try it is (section 26): the card's own Flow runs the replay with its own
+browser and stack; the routes are per-card calls, which the app forwards to the card's machine (main/homes.ts), and
+the pane shows that browser through the card's proxy.
+
+| Route | Does |
+|---|---|
+| `GET /api/tasks/<t>/replay` | `{offered, why_not, now, tests}`: each recorded test with its last replay, and the card's replay in Flow's browser now |
+| `POST /api/tasks/<t>/replay` `{scenario}` | starts `flow replay <t> <ID>` detached (opening Flow's browser first); 202, or 409 in plain words |
+| `POST /api/tasks/<t>/replay/stop` `{take_over?}` | `flow replay <t> --stop [--take-over]`: `{result: taken_over \| stopped \| closed \| not running}` |
+
+**The test log hides passwords** (found in step 1): the log rendered from the pass's stream showed tool inputs and
+the first lines of each result, where a typed password could be. `Capture.mask` now hides the login file's password,
+the earlier report's logins, and from the moment it sees one, each password typed into a password field, filled in a
+form's password field, shown filled in the MCP's code, or sent as a password by a command.
+
+Code: `lib/flowplay.py`, `lib/flowplay.js`, bin/flow `cmd_replay` and `replay_*`, `browser_claim` (in `run_test` and
+`run_turn`), `pump_stream`'s mask, lib/flowapi.py `replay_view`, `replay_start`, `replay_stop`, `replay_holds`;
+lib/flowrunners.py (replay-setup under Write-ups). Tests: `tests/play_test.py` (fresh values, setup, the browser's
+users, states, and the player in a real headless Chrome on a stand-in page: a full replay, a step whose button
+changed, a stop mid-replay; skipped where there is no Chrome), `tests/run.py replay_play_test` (`flow replay` with a
+stand-in player and agent: the whole replay, fresh values, setup failing to the agent, the agent failing, a step that
+can't be done, Stop, take over, busy, Claude in Chrome, the routes), `tests/autoprove_test.py replay_hold_test`,
+`tests/replay_test.py mask_test`, `tests/run.py test_replay_record_test` (the pass's claim, the log).

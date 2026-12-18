@@ -166,6 +166,12 @@ does.
   stack down (`flow stack teardown`), removes test files, then removes each worktree Flow made and its branch.
   Uncommitted or unpushed work keeps its worktree unless `--force` is given. It is safe to run again, and it
   carries on after a crash. Flow runs it by itself once every PR of the card is merged or closed.
+- `flow replay [task] <ID>`: plays one browser test of the card again in Flow's browser, live, from the recording the
+  last test pass made of it: its setup with fresh names (or a quick agent that sets it up), its sign-in, then its
+  steps about a second apart. It is not a test and changes no result. It stops at a step it can't do and says which
+  and why, leaving the page as it is. `--stop` ends it there at once; `--take-over` with it hands you the browser,
+  and Flow's own test runs wait until you `--stop` again. `--status [--json]` lists the card's recorded tests and how
+  each one's last replay ended. It needs Flow's browser: not on a machine that uses Claude in Chrome without it.
 - `flow reopen [task] [--later] [--json]`: takes a card that isn't merged out of Done and remakes its worktrees.
   With `--later`, they are remade when work starts on it.
 - `flow delete [task] [--check] [--force] [--yes] [--json]`: deletes a card from this machine at any stage. It tears

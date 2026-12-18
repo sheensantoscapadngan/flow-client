@@ -572,10 +572,36 @@ def capture_file_test():
     check(True, "a capture that can't write, or reads lines it doesn't know, never raises")
 
 
+def mask_test():
+    print("== the test log hides the pass's passwords")
+    use = lambda tid, name, inp: {"type": "assistant", "message": {"content": [  # noqa: E731
+        {"type": "tool_use", "id": tid, "name": name, "input": inp}]}}
+    cap = fr.Capture(os.path.join(TMP, "mask.jsonl"), "m1", secrets={"login": SECRET}, hidden=["Old-pass-1", "", None])
+    check(cap.mask("typed acme-dev-pass, then Old-pass-1") == "typed •••, then •••",
+          "the login file's password and the earlier report's logins are hidden from the start")
+    cap.event(use("a", "mcp__browser__browser_type", {"element": "Password textbox", "ref": "e3", "text": "Pw-new-42"}))
+    cap.event(use("b", "mcp__browser__browser_fill_form", {"fields": [
+        {"name": "Email", "type": "textbox", "ref": "e1", "value": "tester@example.com"},
+        {"name": "Confirm password", "type": "textbox", "ref": "e2", "value": "Pw-form-7"}]}))
+    cap.event(use("c", "Bash", {"command": "curl -s -X POST http://localhost:8101/api/users -d "
+                                           "'{\"email\": \"new@example.com\", \"password\": \"Pw-curl-9\"}'"}))
+    cap.event(use("d", "mcp__browser__browser_type", {"element": "Team name", "ref": "e4", "text": "acme"}))
+    line = "* browser.browser_type: Pw-new-42 Pw-form-7 Pw-curl-9 tester@example.com acme"
+    check(cap.mask(line) == "* browser.browser_type: ••• ••• ••• tester@example.com acme",
+          "a password typed into a password field, filled in a form's password field or sent by a command is hidden "
+          "from then on; nothing else is (%s)" % cap.mask(line))
+    cap.event({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "e", "name":
+                                                              "mcp__browser__browser_click", "input": {}}]}})
+    cap.event({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "e", "content":
+        "### Ran Playwright code\n```js\nawait page.getByRole('textbox', { name: 'Password' }).fill('Pw-code-3');\n```"}]}})
+    check(cap.mask("fill('Pw-code-3')") == "fill('•••')", "and one the MCP's code shows filled into a password field")
+
+
 def main():
     try:
         for t in (parser_forms_test, parser_locators_test, parser_quoting_test, parser_rejects_test, timing_probe_test,
-                  capture_test, matching_test, rules_test, shape_test, setup_test, folder_test, capture_file_test):
+                  capture_test, matching_test, rules_test, shape_test, setup_test, folder_test, capture_file_test,
+                  mask_test):
             t()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)

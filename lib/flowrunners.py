@@ -68,7 +68,7 @@ ROLES = [
      "mix": True},
     {"id": "writeups", "label": "Write-ups", "hint": "The walkthrough, drafted comments and records, wording passes.",
      "stages": ["doc-", "followup-", "writing-", "comment-drafts", "comment-revise", "check-decision-draft",
-                "check-decision-scenario"],
+                "check-decision-scenario", "replay-setup"],
      "tip": "A lighter model is fine here: write-ups run often.",
      "recommend": {"tool": "primary", "claude": {"model": "claude-sonnet-5-5"}}},
 ]

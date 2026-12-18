@@ -1,7 +1,8 @@
-# A browser test's recording (test-replays/<ID>.json)
+# A browser test's recording (test-replays/<ID>.json), and its replay
 
-These shapes are for design.md section 40. The code is in `lib/flowreplay.py`, written by bin/flow
-`keep_test_replays` after a test pass; the tests are `tests/replay_test.py` and `tests/run.py test_replay_record_test`.
+These shapes are for design.md sections 40 (the recording) and 41 (the replay, from "A replay" below). The
+recording's code is in `lib/flowreplay.py`, written by bin/flow `keep_test_replays` after a test pass; the tests are
+`tests/replay_test.py` and `tests/run.py test_replay_record_test`.
 
 One file per browser test, in the task folder's `test-replays/`, beside `test-videos/`, named by the scenario's id.
 A reader takes a file through `flowreplay.load(path)`: a file that does not hold this shape reads as no recording,
@@ -12,6 +13,7 @@ and the next pass removes it. Nothing in a file is code: every action is data a 
 ```
 {"replay": 1, "id": "T1", "name": "Create a team", "recorded": "2026-12-18T10:00:00", "replayable": true,
  "start": "http://localhost:8101/teams.html",
+ "app": "http://localhost:8101", "api": "http://localhost:8101",           (optional)
  "lead_in": [<action>, ...],
  "steps": [{"name": "fill in the team", "actions": [<action>, ...]}, ...],
  "setup": [<request>, ...],                       (optional)
@@ -22,6 +24,9 @@ and the next pass removes it. Nothing in a file is code: every action is data a 
 - `name`: the scenario's name from the report, the words the app shows.
 - `recorded`: when the pass wrote it (local time, as Flow's other stamps).
 - `start`: the page the browser was on when the scenario's video started; null when no page address was seen.
+- `app` and `api`: the slot's app and API addresses (scheme, host and port) when the pass ran, so a replay moves the
+  pages and the setup's addresses to where the app runs then. A recording without them plays its addresses as they
+  are.
 - `lead_in`: the browser actions before the video, since the previous scenario's video ended (typically the sign-in
   and opening the page). When neither the lead-in nor the steps type a password, the pass's last sign-in before it
   (from its last page opened before the password to the click or key that sent the form) comes first, so a test
@@ -108,3 +113,100 @@ parsed; looking-only tools such as snapshots, screenshots and timing reads are l
 "scenario_started" | "step_started" | "scenario_result", "id", "name"?}`, and `{"k": "copy", "videos": {file: id}}`
 for a command that copied a video as `<ID>.webm`. It holds no secret of the login file. `keep_test_replays` builds the
 files from it once the report is in.
+
+## A replay
+
+`flow replay [<task>] <ID>` (bin/flow cmd_replay, lib/flowplay.py, lib/flowplay.js; design.md section 41).
+
+### Events (events.jsonl)
+
+```
+{"type": "replay", "scenario": "T1", "name": "Create a team", "state": "started", "of": 2,
+ "steps": ["fill in the team", "create the team"]}
+{"type": "replay", "scenario": "T1", "name": "Create a team", "state": "setting_up", "how": "requests" | "agent"}
+{"type": "replay", "scenario": "T1", "name": "Create a team", "state": "step", "step": 1, "of": 2,
+ "step_name": "fill in the team"}
+{"type": "replay", "scenario": "T1", "name": "Create a team", "state": "ended", "why": <why>, "step": 2, "of": 2,
+ "message": "Couldn't do step 2, create the team: no Save button on the page",
+ "reason": "no Save button on the page", "step_name": "create the team"}
+```
+
+`why`: `done` (every step played; the page stays on the last screen), `taken_over` (Pause and take over), `stopped`
+(Stop), `broke` (a step couldn't be done: `step`, `step_name`, `reason`), `setup` (Couldn't set up this test: the
+app not running, its setup and the agent both failing, the sign-in or the start page not working; `reason`). `step` is
+the step it was on (0 before the first). `message` is the one sentence to show:
+
+| why | message |
+|---|---|
+| done | The replay played every step. |
+| taken_over | You took over at step 3 of 9. |
+| stopped | Replay stopped at step 3 of 9. |
+| broke | Couldn't do step 4, Save the invoice: no Save button on the page |
+| setup | Couldn't set up this test: the sign-in didn't work: no Sign in button on the page |
+
+The scenario id is for matching; nothing shown names it (the app shows `name`).
+
+### The test's last replay (replays/<ID>.json in the task folder)
+
+```
+{"replay": 1, "id": "T4", "recording": "2026-12-18T10:00:00", "started": "2026-12-18T11:02:10",
+ "state": "playing" | "done" | "taken_over" | "stopped" | "broke" | "setup",
+ "step": 4, "of": 9, "set_up": "requests" | "agent", "ended": "2026-12-18T11:02:31",
+ "name": "Save the invoice", "reason": "no Save button on the page",
+ "message": "Couldn't do step 4, Save the invoice: no Save button on the page"}
+```
+
+`recording` is the `recorded` of the recording it played: once the test runs again (a new recording), the state is
+not the current one's (`flowplay.view` says `current: false`). `pid` is there only while it plays; one still `playing`
+whose process has gone reads as `stopped` where it was (`flowplay.load_state`). A file that doesn't hold this shape
+reads as no replay. `name` and `reason` are there for `broke` (and `reason` for `setup`).
+`replays/setup-<ID>.json` is the setup agent's answer (`{"ready": true}` or `{"ready": false, "why": "..."}`), and
+`replays/.play-*.json` the player's plan while it starts (readable only by the user, removed once read).
+
+### Routes (lib/flowapi.py)
+
+| Route | Answers |
+|---|---|
+| `GET /api/tasks/<t>/replay` | the view below |
+| `POST /api/tasks/<t>/replay` `{"scenario": "T1"}` | 202 `{"started": "replay", "scenario", "pid"}`; 404 no recording; 409 `{error, reason}` with `reason` `busy`, `not_replayable` or `no_browser` and the error in plain words |
+| `POST /api/tasks/<t>/replay/stop` `{"take_over": true?}` | `{"result": "taken_over" \| "stopped" \| "closed" \| "not running"}`; `closed`: the person's turn in a replay they took over ended |
+
+The view (`flowplay.view`, also `flow replay --status --json`):
+
+```
+{"offered": true, "why_not": null,
+ "now": {"state": "playing", "scenario": "T1", "name": "Create a team", "step": 1, "of": 2} | {"state": "yours", ...} | null,
+ "tests": {"T1": {"name": "Create a team", "replayable": true, "steps": ["fill in the team", "create the team"],
+                  "last": {<the state above, without replay and pid>, "current": true}},
+           "X1": {"name": "Open an order and come back", "replayable": false,
+                  "why": "it does something in the browser Flow can't repeat step by step"}}}
+```
+
+### Flow's browser's folder (the service's agent-browser folder, bin/flow agent_browser_dir)
+
+- `users/<pid>-<kind>.json`: `{"kind": "test" | "chat", "task", "pid", "since"}` while a test pass or a chat turn
+  uses the browser; a claim whose process has gone is ignored and removed.
+- `replay.json`: the replay in the browser. Playing: `{"state": "playing", "task", "scenario", "name", "pid",
+  "endpoint", "since", "tab"?, "player"?, "ending"?}` (`tab`: the CDP target id of its tab; `player`: the player's
+  process group; `ending`: what a stop asked for). Taken over: `{"state": "yours", "task", "scenario", "name",
+  "endpoint", "tab", "since"}` until the person closes it, its tab is gone, the browser stops or an hour passes.
+- `replay.lock`: taken while one starts or ends.
+
+### The player (lib/flowplay.js)
+
+Run as `npx -y -p <playwright_mcp> node lib/flowplay.js <plan>`. The plan (`flowplay.player_plan`):
+
+```
+{"endpoint": "http://127.0.0.1:9333", "start": "...", "lead_in": [<action>], "steps": [{"name", "actions"}],
+ "files": "<task folder>", "secrets": {"login": "..."}, "pace_ms": 1000, "action_timeout_ms": 10000,
+ "navigation_timeout_ms": 30000, "settle_ms": 500}
+```
+
+After each action but a wait, the player lets the page settle as the Playwright MCP did while the test was recorded:
+`settle_ms`, then the page load when the action navigated, or else the requests it started (5 s at most).
+
+It prints one JSON object a line: `{"ev": "ready"}` (the plan was read), `{"ev": "tab", "target"}`, `{"ev":
+"lead_in"}`, `{"ev": "started"}` (the start page is open), `{"ev": "step", "n", "of", "name"}` before each step,
+then `{"ev": "done"}`, `{"ev": "broke", "phase": "lead_in" | "start" | "step", "n"?, "name"?, "reason"}` or `{"ev":
+"error", "reason"}` (it never reached the browser). Anything else on stdout is ignored; its stderr goes to the card's
+`logs/replay-<ID>-*.log`.
