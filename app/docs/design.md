@@ -3897,6 +3897,10 @@ planned or built, a finished one) the top bar has a quiet **Browser** toggle onl
 Claude's browser is testing in it, or something on the card opened it (Do the step, Open in the app, a pane left open),
 so it can be closed again (`paneControl` in shared/tryit.ts). Otherwise there is no pane button at all.
 
+**The terminal button beside it.** Right after Try it sits the card's terminal button (section 39): an icon at Try it's
+size, which shows and hides the card's own terminals in a panel below the page and the pane, so the software in the
+browser and a shell show together. It is the person's own shell; a CLI's Try it pane above is not, and stays as it is.
+
 The software is any software, not "the app": the copy says "it", "this change", "how it runs".
 
 **On another machine it is the same.** A change placed elsewhere (section 13) has the same button and panes: its
@@ -5155,23 +5159,32 @@ For the times you need a shell, without leaving Flow: real terminals, several at
 has (colours, resizing, full-screen programs such as vim, less, top and `git add -p`, copy and paste, links,
 scrollback).
 
-**Where.** A card's pane (section 16) has **New terminal** at the end of "+"'s list and as a terminal button in its
-toolbar (always there, even before the app runs); ⌘K offers "New terminal in this change's folder" on a card. It opens
-a tab in the card's folder (its worktree), named **Terminal**, then **Terminal 2**, **Terminal 3** (a number is not
-reused while the pane shows it). The toolbar says where it runs, in mono. A card on another machine opens it on that
-machine, in the card's folder there. Outside any card, **Ctrl+`** (on a Mac too, as in other developer tools) shows and
-hides the terminals panel at the foot of the window; opened empty it starts one in the home folder, its "+" opens
+**Where.** A card's terminals are in a panel of their own at the foot of the card, below both the page and the browser
+pane, so the browser and a terminal show at the same time (2026-12-19: as tabs of the pane, a terminal hid the page,
+and the pane had to be opened first). A **terminal button** right beside Try it in the header of a change or a review
+(an icon, Try it's size and look, pressed while the panel shows; its tooltip "Terminal in this change's folder ⌃`")
+shows and hides the panel; shown with no terminal, it opens one in the card's folder (its worktree). On a card
+**Ctrl+`** (on a Mac too, as in other developer tools) does the same, and ⌘K lists it once ("Terminal in this change's
+folder", "Hide this change's terminals"). The panel shows at once (about 5 ms on demo data); the shell attaches after,
+with "Starting…" on its tab. The pane's "+" still offers **New terminal** at the end of its list: it opens one in the
+panel, not as a tab; the pane's toolbar has no terminal button any more (the header's is beside it). The terminals are
+named **Terminal**, then **Terminal 2**, **Terminal 3** (a number is not reused while it shows), with "+" for another
+in the card's folder; the panel's strip says where the shown one runs, in mono. A card on another machine opens it on
+that machine, in the card's folder there. The button is not offered on a finished card. Outside any card, Ctrl+` shows
+and hides the terminals panel at the foot of the window; opened empty it starts one in the home folder, its "+" opens
 another there, and "+▾" one in a repository Flow knows on this computer (New card's list). ⌘K offers it as
-**Terminals**. The panel's height is dragged from its top edge and remembered.
+**Terminals**. Both panels are the same component (`TerminalPanel`): the height is dragged from the top edge and
+remembered, and whether a panel shows is kept for the window's session, so a reload shows it again (a new start of the
+app shows none, and a panel with no terminal left hides).
 
 **They outlive what shows them.** The shells run in the main process. Switching cards or tabs, hiding the panel,
-closing the pane or reloading the window ends none of them: a view that comes back gets each terminal's last 512 KB of
+leaving the card or reloading the window ends none of them: a view that comes back gets each terminal's last 512 KB of
 output (cut at a line break), then what follows. Quitting the app ends every shell; so does the app dying (the helper's
 input closes). A card's terminals end with the card: Mark done and Delete close them before its worktree is removed,
 a merge once it went through (main/index.ts, `Terminals.closePane`), on its machine too. A terminal attached while
 hidden tells its shell no size until it is shown and fitted, so the shell never gets xterm's unfitted 80×24.
 
-**Closing.** A tab's × closes at once when only the shell is there. When a program runs in front of it (the
+**Closing.** A tab's × closes at once when only the shell is there; closing the last one hides the panel. When a program runs in front of it (the
 terminal's foreground process group is not the shell's), it asks first: "vim is still running in Terminal 2. Close it
 anyway?" A shell that ends by itself leaves its screen and a line under it ("The shell ended.", "The shell ended with
 exit code 2.", "The connection to build-box ended.") with **Start again** (Try again for a connection), in the same
@@ -5185,13 +5198,13 @@ program is running there is not known, so closing a remote terminal never asks.
 
 **The keyboard.** While a terminal has focus the keys are its own: the app's letter shortcuts (J, K, A), Esc and, on
 Linux, Ctrl with a letter (Ctrl+K, Ctrl+N, Ctrl+T, Ctrl+B are the shell's) never reach the page. Ctrl+` stays the
-panel's, ⌘ shortcuts stay the app's on a Mac, and Ctrl with a digit or a comma on Linux. Copy and paste are ⌘C and ⌘V
+panels', ⌘ shortcuts stay the app's on a Mac, and Ctrl with a digit or a comma on Linux. Copy and paste are ⌘C and ⌘V
 on a Mac, Ctrl+Shift+C and Ctrl+Shift+V on Linux. A link opens in your browser with ⌘ (Ctrl) held, so a plain click
 still selects.
 
 **Look.** xterm.js with the app's mono font (Geist Mono), the page's background and text from the CSS tokens, and an
 ANSI palette for each of light and dark (darker in light, so yellow and cyan read on white); it follows the window's
-theme as it changes. It fits its box, so a narrow pane or the sheet works, and the shell is told every new size.
+theme as it changes. It fits its box, so a narrow window works, and the shell is told every new size.
 
 **How it works.** No native Node module: node-pty would be built per architecture, and the Linux packages for x64
 and arm64 are built in one VM. `lib/flowpty.py` (Python's standard library: `os.forkpty`, `select`, `TIOCSWINSZ`,
@@ -5210,12 +5223,15 @@ throwaway folder, `<temp>/flow-demo-terminals/<card>`, never a real repository.
 IPC: `term-list`, `term-open {where, size}`, `term-attach` (the kept output and its end offset), `term-busy`,
 `term-restart`, `term-close`, and one-way `term-input` and `term-resize`; to every window, `term-data {id, at, data}`
 (`at` counts every byte, so a view drops what its attach already had) and `term-state` (a TermInfo, or `{id, closed}`).
-Try it's command runner for a CLI (section 26) stays as it is.
+Try it's own pane for a CLI (section 26), the terminal that runs the software, stays as it is: it is the Try it view,
+not one of the person's terminals, and opens in the browser pane's place.
 
 Code: `lib/flowpty.py`, `app/src/main/terminals.ts`, `app/src/shared/terminal.ts`, `app/src/renderer/src/components/
-Terminal.tsx` (the view, the panel), BrowserPane.tsx and PaneTabs.tsx (the tabs), `ssh.ts` (`ttyCommand`). Tests:
+Terminal.tsx` (the view, the panel, which panels show, the header's TerminalButton), App.tsx (where the panels dock,
+Ctrl+`, ⌘K), `ssh.ts` (`ttyCommand`). Tests:
 `tests/pty_test.py`, `app/tests/unit/terminals.test.ts` (with the real helper, and a card on another machine through
-the stand-in ssh), `app/tests/e2e/terminal.spec.mts` (docs/ux/terminal-*.png).
+the stand-in ssh), `app/tests/e2e/terminal.spec.mts` (docs/ux/terminal-*.png, and card-terminal-*.png: the browser pane and a terminal
+together).
 
 ## 40. Replay a test: the recording (0.4.2, step 1 of 4)
 

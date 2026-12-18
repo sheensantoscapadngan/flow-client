@@ -162,7 +162,6 @@ describe('"+"', () => {
     // A full list still has room for it.
     const many = Array.from({ length: 12 }, (_, i) => ({ chat: 'acme-1', path: `f${i}.md`, at: i }))
     expect(suggest('', { ...ctx, recent: many, terminal: true }).at(-1)?.kind).toBe('terminal')
-    expect(targetKey({ kind: 'terminal' })).toBe('terminal')
   })
 
   it('narrows to what matches the words typed, and offers an address first', () => {

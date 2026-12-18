@@ -38,9 +38,7 @@ import { ownPane, startsOnTry, TryPane } from './TryIt'
 import { active, whenWords, type Working } from '../../../shared/progress'
 import { keys, mod, thisMachine } from '../os'
 import { setPaneAddress, useChatDriving } from '../chat-browser'
-import { openTerminal, TerminalPlace, TerminalView, useCloseTerminal, useTerminals } from './Terminal'
-import { termTitle } from '../../../shared/terminal'
-import { SquareTerminal } from 'lucide-react'
+import { newTerminalIn } from './Terminal'
 import { ReplayTab } from './Replay'
 import { loadReplays } from '../replay'
 
@@ -633,43 +631,10 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     setActive(t.id)
   }
 
-  // ---------------------------------------------------------------------------------------------- terminals
-  // The card's terminals (design.md, "Terminals") live in the main process: a tab each, here after a reload or when
-  // the card comes back, and gone once closed anywhere.
-  const terms = useTerminals(task)
-  const termIds = terms.list.map((t) => t.id).join(',')
-  useEffect(() => {
-    setTabs((ts) => {
-      const have = new Set(ts.filter((t) => t.kind === 'terminal').map((t) => t.term))
-      const added = terms.list.filter((i) => !have.has(i.id)).map((i) => makeTab('terminal', { term: i.id }))
-      const kept = terms.loaded ? ts.filter((t) => t.kind !== 'terminal' || terms.list.some((i) => i.id === t.term)) : ts
-      return added.length || kept.length !== ts.length ? [...kept, ...added] : ts
-    })
-  }, [termIds, terms.loaded]) // eslint-disable-line react-hooks/exhaustive-deps
-  const termOf = (t: Tab | null) => (t?.kind === 'terminal' ? terms.list.find((i) => i.id === t.term) ?? null : null)
-  // The terminal just opened here, shown once its tab is in the strip (the list above adds it).
-  const [showTerm, setShowTerm] = useState<string | null>(null)
-  useEffect(() => {
-    const t = showTerm && tabs.find((x) => x.term === showTerm)
-    if (t) (setActive(t.id), setShowTerm(null))
-  }, [showTerm, tabs, setActive])
-  /** A new terminal in the card's folder (on its machine), shown. */
-  const newTerminal = async (from?: Tab | null) => {
-    const r = await openTerminal({ kind: 'card', card: task })
-    if (from?.kind === 'new') ops.settleNew(from.id, null)
-    if (!r.info) return setNote({ text: r.error ?? 'Flow couldn’t open a terminal.', ok: false, testid: 'terminal-note' })
-    setShowTerm(r.info.id)
-  }
-  const { close: closeTerm, ask: closeAsk } = useCloseTerminal((id) => {
-    const t = ops.tabs.find((x) => x.term === id)
-    if (t) close(t.id)
-  })
-  /** A tab's ×: a terminal asks first when a program is running in it. Closing a replay's tab ends it: a replay still
-   * playing stops where it is, and one the person took over is done with, so Flow's own test runs can use the browser
-   * again (design.md section 41). */
+  /** A tab's ×. Closing a replay's tab ends it: a replay still playing stops where it is, and one the person took over
+   * is done with, so Flow's own test runs can use the browser again (design.md section 41). */
   const closeTab = (id: number) => {
     const t = tabs.find((x) => x.id === id)
-    if (t?.kind === 'terminal' && t.term) return void closeTerm(t.term)
     if (t?.kind === 'replay') void flow().replay.stop(task, false).then(() => loadReplays(task)).catch(() => {})
     close(id)
   }
@@ -683,7 +648,6 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     for (const w of wanted) {
       if (w.req.kind === 'live') (showLive(), opened(w.n))
       else if (w.req.kind === 'replay') (showReplay(w.req), opened(w.n))
-      else if (w.req.kind === 'terminal') (void newTerminal(), opened(w.n))
       else if (w.req.kind === 'file') (ops.openFile(w.req.chat, w.req.path), opened(w.n))
       else if (w.req.kind === 'url') {
         const r = routeTyped(w.req.url, { inApp: false, apps: loadedApps, pages: shownPages })
@@ -752,7 +716,11 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   const choose = (s: Suggestion) => {
     const from = tab
     if (s.kind === 'go') return follow({ to: 'web', url: s.url }, from)
-    if (s.kind === 'terminal') return void newTerminal(from)
+    // A terminal opens in the card's terminals panel, below the pane (Terminal.tsx), not as a tab here.
+    if (s.kind === 'terminal') {
+      if (from?.kind === 'new') ops.settleNew(from.id, null)
+      return newTerminalIn(task)
+    }
     if (s.kind === 'app') follow({ to: 'app', repo: s.repo, path: '' }, from)
     else if (s.kind === 'page') follow({ to: 'page', id: s.id, path: '' }, from)
     else {
@@ -780,12 +748,6 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
     }
     if (t.kind === 'file') return { id: t.id, name: fileName(t.file?.path ?? ''), icon: 'file', closable: true }
     if (t.kind === 'new') return { id: t.id, name: 'New tab', icon: 'web', closable: true }
-    if (t.kind === 'terminal') {
-      const i = termOf(t)
-      return { id: t.id, name: termTitle(i?.n ?? 1), icon: 'web', terminal: true, closable: true,
-        ...(i?.state === 'failed' ? { state: { tone: 'failed' as Tone, word: 'Didn’t start', pulse: false } }
-          : i?.state === 'starting' ? { state: { tone: 'running' as Tone, word: 'Starting', pulse: true } } : {}) }
-    }
     if (t.kind === 'replay') return { id: t.id, name: 'Replay', icon: 'replay', closable: true }
     if (t.kind === 'live')
       return { id: t.id, name: LIVE_TAB, icon: 'live', closable: true,
@@ -794,7 +756,6 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   })
   const extra = tabs.some((t) => t.kind !== 'app' && t.kind !== 'page')
   const onApp = tab?.kind === 'app'
-  const onTerm = tab?.kind === 'terminal'
   // Flow's browser shows live: in the app's own tab while Flow tests the change, or in its own tab (a chat drives it).
   const testLive = driving && onApp
   const onLive = tab?.kind === 'live'
@@ -891,9 +852,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
       )}
       {!(tryPane && onApp) && !onReplay && (
       <div className="flex h-9 flex-none items-center gap-1 border-b border-border px-2" data-testid="browser-toolbar">
-        {onTerm ? (
-          <TerminalPlace info={termOf(tab)} />
-        ) : live && who === 'flow' ? (
+        {live && who === 'flow' ? (
           <span className="flex flex-none items-center gap-1.5 px-1.5 text-xs text-text" data-testid="claude-driving">
             <span className="size-1.5 rounded-full bg-running animate-[pulse_2s_ease-in-out_infinite]" />
             {testLive ? 'Flow is trying it' : 'Flow is using it'}
@@ -909,11 +868,9 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
           </>
         )}
         {/* Before the page is up, the row keeps its shape: the path that will load, read-only. */}
-        {!onTerm && (
-          <AddressField key={tab?.id ?? 0} path={address.path} outside={address.outside} readOnly={readOnly} onGo={(v) => void go(v)}
-            placeholder={tab?.kind === 'new' ? 'Type an address, or pick a page' : undefined}
-            focus={tab?.kind === 'new' ? focusAt : null} onDraft={(v) => (setDraft(v), setMarked(-1))} onKey={onKey} />
-        )}
+        <AddressField key={tab?.id ?? 0} path={address.path} outside={address.outside} readOnly={readOnly} onGo={(v) => void go(v)}
+          placeholder={tab?.kind === 'new' ? 'Type an address, or pick a page' : undefined}
+          focus={tab?.kind === 'new' ? focusAt : null} onDraft={(v) => (setDraft(v), setMarked(-1))} onKey={onKey} />
         {/* Shown whatever the app's state: the person may want the account before starting it. The
             credentials Flow used under the hood can be copied from here. */}
         {(onApp || !tab) && (
@@ -941,12 +898,6 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
         {/* No Mocks button: the stack's mail inbox and its other pages are tabs of their own, and Claude reads what the
             stand-ins caught behind the scenes. */}
         {showPage && <Overflow url={tab?.url ?? null} wc={tab?.wc ?? null} />}
-        {/* A shell in the change's folder (on its machine), whatever the pane shows: a tab of its own. */}
-        {!(live && who === 'flow') && (
-          <IconButton label={`New terminal in this ${kind === 'review' ? 'review' : 'change'}’s folder`} testid="pane-new-terminal" onClick={() => void newTerminal()}>
-            <SquareTerminal />
-          </IconButton>
-        )}
         {/* The pane over the whole card and back, in sight, so filling the window is never hidden. */}
         {layout && onLayout && !asSheet && (
           <IconButton label={layout === 'full' ? 'Back beside the page' : 'Fill the window'} testid="pane-expand"
@@ -1000,9 +951,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
           <WebTab key={t.id} tab={t} visible={t.id === active && !live}
             onRef={(el) => (el ? views.current.set(t.id, el) : views.current.delete(t.id))} onPatch={(p) => patch(t.id, p)} />
         ))}
-        {/* Every terminal stays drawn while another tab shows; its shell runs in the main process either way. */}
-        {tabs.map((t) => t.kind === 'terminal' && t.term && <TerminalView key={`term-${t.term}`} id={t.term} visible={t.id === active && !live} />)}
-        {onTerm ? null : live ? (
+        {live ? (
           <LiveView task={task} taken={taken} onTaken={setTaken} onPath={setLivePath} base={appTab?.base ?? null} driving={who === 'flow'} />
         ) : onApp && tryPane ? (
           <div className="absolute inset-0 flex [&>[data-testid=try-pane]]:border-l-0"><TryPane task={task} status={status} app={appState} /></div>
@@ -1037,7 +986,6 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
         {overlay}
         {logOpen && <LogDrawer task={task} lines={busy?.log} onClose={() => setLogOpen(false)} />}
       </div>
-      {closeAsk}
     </div>
   )
 }

@@ -37,15 +37,13 @@ export type WebviewEl = HTMLElement & {
  * rest open and close. `live` is Flow's browser, streamed, while a card's chat drives it (no webview of its own). */
 export interface Tab {
   id: number
-  kind: 'app' | 'page' | 'file' | 'web' | 'new' | 'live' | 'terminal' | 'replay'
+  kind: 'app' | 'page' | 'file' | 'web' | 'new' | 'live' | 'replay'
   /** app: the repository's (undefined: the card's one app). */
   repo?: string
   /** page: its StackPage id. */
   page?: string
   /** file: the chat's folder key and the path in it. */
   file?: { chat: string; path: string }
-  /** terminal: its id in the main process (main/terminals.ts), which keeps it running while the tab is out of sight. */
-  term?: string
   /** replay: the test it plays and how to tell its replay from an earlier one (shared/replay.ts ReplayAsk), and
    * whether the person took it over here (final: it stays theirs). */
   replay?: ReplayAsk & { taken: boolean }
@@ -81,7 +79,6 @@ export function tabKey(t: Tab): string | null {
   if (t.kind === 'replay') return 'replay'
   if (t.kind === 'page') return `page:${t.page}`
   if (t.kind === 'file' && t.file) return targetKey({ kind: 'file', ...t.file })
-  if (t.kind === 'terminal' && t.term) return `term:${t.term}`
   if (t.kind === 'web' && !t.base && t.url) return targetKey({ kind: 'url', url: t.url })
   return null
 }
@@ -90,7 +87,7 @@ export function tabKey(t: Tab): string | null {
 // are there when it comes back. The app's and the stack's own tabs come back from the stack.
 const kept = new Map<string, { tabs: Tab[]; active: number | null }>()
 // A replay's tab too: the replay goes on, or is the person's, while the pane is out of sight.
-const keepable = (t: Tab) => t.kind === 'file' || t.kind === 'terminal' || t.kind === 'replay' || (t.kind === 'web' && Boolean(t.src))
+const keepable = (t: Tab) => t.kind === 'file' || t.kind === 'replay' || (t.kind === 'web' && Boolean(t.src))
 
 /** A pane's tabs and the one shown, with the ways to open, switch, load and close them; `pane` keeps the ones it
  * opened while it is out of sight. */

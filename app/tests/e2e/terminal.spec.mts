@@ -1,9 +1,12 @@
-// Terminals inside the app (design.md, "Terminals") on demo data: a card's pane opens a real shell from "+" (New
-// terminal), in a throwaway folder named for the card (the demo never opens one in a real repository); what is typed
-// runs and its output shows; a second terminal is numbered; closing one at its prompt just closes it, and closing one
-// running a program asks first; a reload brings the terminals back with what they showed; Ctrl+` opens the panel of
-// terminals outside any card. The shell is /bin/sh with a throwaway HOME, so nobody's startup files run. Views go to
-// docs/ux/terminal-{light,dark}.png, terminal-panel-{light,dark}.png and terminal-narrow.png.
+// Terminals inside the app (design.md, "Terminals") on demo data: the terminal button beside Try it shows a card's
+// terminals panel at the foot of the card, below the page and the browser pane, with a real shell in a throwaway
+// folder named for the card (the demo never opens one in a real repository); the browser page and a terminal show
+// together; what is typed runs and its output shows; a second terminal is numbered; closing one at its prompt just
+// closes it, and closing one running a program asks first; the pane's "+" New terminal opens one in the panel, not as
+// a tab; hiding the panel, leaving the card and a reload bring the terminals back with what they showed; Ctrl+` is the
+// card's panel on a card and the panel of the terminals outside any card elsewhere. The shell is /bin/sh with a
+// throwaway HOME, so nobody's startup files run. Views go to docs/ux/terminal-{light,dark}.png,
+// card-terminal-{light,dark}.png, terminal-panel-{light,dark}.png and terminal-narrow.png.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -62,8 +65,10 @@ async function shot(name: string, themes: readonly ('light' | 'dark')[] = ['ligh
 }
 
 const pane = () => page.getByTestId('browser-pane')
-const tab = (name: string) => pane().locator(`[data-testid=pane-tab][data-name="${name}"]`)
-const shown = () => pane().locator('[data-testid=terminal][data-visible]')
+const panel = () => page.getByTestId('card-terminal-panel')
+const button = () => page.getByTestId('card-terminal-button')
+const tab = (name: string) => panel().locator(`[data-testid=pane-tab][data-name="${name}"]`)
+const shown = () => panel().locator('[data-testid=terminal][data-visible]')
 /** What the shown terminal has on its screen. */
 const screen = (where = shown()) => where.locator('.xterm-rows')
 
@@ -76,21 +81,48 @@ async function typeIn(where: ReturnType<typeof shown>, line: string) {
 async function openCard() {
   await page.getByTestId('nav-build').click()
   await page.getByText('Export members as CSV', { exact: true }).first().click()
-  if (!(await pane().isVisible())) await page.getByTestId('try-it-header').click()
-  await expect(pane()).toHaveAttribute('data-state', 'running', { timeout: 15_000 })
+  await expect(page.getByTestId('try-it-header')).toBeVisible()
 }
 
-test('"+" opens a terminal in the card\'s folder; what is typed runs there', async () => {
+/** How long the terminal button takes to show the panel, in ms: from the click to the panel in the page. */
+async function timeToPanel(): Promise<number> {
+  await page.evaluate(() => {
+    const w = window as unknown as { panelAt?: number; clickAt?: number }
+    w.panelAt = undefined
+    const b = document.querySelector('[data-testid=card-terminal-button]')!
+    b.addEventListener('click', () => (w.clickAt = performance.now()), { capture: true, once: true })
+    const seen = new MutationObserver(() => {
+      if (!document.querySelector('[data-testid=card-terminal-panel]')) return
+      w.panelAt = performance.now()
+      seen.disconnect()
+    })
+    seen.observe(document.body, { childList: true, subtree: true })
+  })
+  await button().click()
+  await expect(panel()).toBeVisible()
+  return page.evaluate(() => {
+    const w = window as unknown as { panelAt: number; clickAt: number }
+    return w.panelAt - w.clickAt
+  })
+}
+
+test('the terminal button beside Try it opens a terminal in the card\'s folder, at once; what is typed runs there', async () => {
   await openCard()
-  await pane().getByTestId('pane-new-tab').click()
-  const offer = pane().locator('[data-testid=pane-suggestion][data-kind=terminal]')
-  await expect(offer).toContainText('New terminal')
-  await offer.click()
+  await expect(pane()).toHaveCount(0)
+  // Beside Try it, its size, saying what it does.
+  const [tryBox, termBox] = [(await page.getByTestId('try-it-header').boundingBox())!, (await button().boundingBox())!]
+  expect(termBox.height).toBe(tryBox.height)
+  expect(Math.abs(termBox.x - (tryBox.x + tryBox.width))).toBeLessThan(16)
+  await expect(button()).toHaveAttribute('title', /Terminal in this change’s folder/)
+  await expect(button()).toHaveAttribute('aria-pressed', 'false')
+  const ms = await timeToPanel()
+  console.log(`terminal button → panel shown: ${ms.toFixed(1)} ms`)
+  expect(ms).toBeLessThan(100)
+  await expect(button()).toHaveAttribute('aria-pressed', 'true')
   await expect(tab('Terminal')).toHaveAttribute('aria-selected', 'true')
-  await expect(tab('New tab')).toHaveCount(0)
   await expect(shown()).toHaveAttribute('data-state', 'running', { timeout: 15_000 })
-  // Where it runs, in the toolbar: the demo's throwaway folder for this card.
-  await expect(pane().getByTestId('terminal-place-line')).toContainText('flow-demo-terminals/members-csv')
+  // Where it runs, on the panel's strip: the demo's throwaway folder for this card.
+  await expect(panel().getByTestId('terminal-place-line')).toContainText('flow-demo-terminals/members-csv')
   await typeIn(shown(), 'pwd')
   await expect(screen()).toContainText('flow-demo-terminals/members-csv')
   // Typed as hel""lo, so only the output reads hello.
@@ -102,8 +134,27 @@ test('"+" opens a terminal in the card\'s folder; what is typed runs there', asy
   await shot('terminal')
 })
 
+test('with Try it open, the browser page and a terminal show together', async () => {
+  await page.getByTestId('try-it-header').click()
+  await expect(pane()).toHaveAttribute('data-state', 'running', { timeout: 15_000 })
+  const web = pane().locator('webview:visible').first()
+  await expect(web).toBeVisible()
+  // The panel stays, below the page and the pane, and the terminal still answers.
+  await expect(panel()).toBeVisible()
+  await typeIn(shown(), 'echo h""i t""here')
+  await expect(screen()).toContainText('hi there')
+  const [paneBox, webBox, panelBox] = [(await pane().boundingBox())!, (await web.boundingBox())!, (await panel().boundingBox())!]
+  expect(webBox.height).toBeGreaterThan(200)
+  expect(panelBox.y).toBeGreaterThanOrEqual(paneBox.y + paneBox.height - 1)
+  expect(panelBox.width).toBeGreaterThan(paneBox.width)
+  // No terminal is a tab of the pane any more, and its toolbar has no terminal button.
+  await expect(pane().getByTestId('terminal')).toHaveCount(0)
+  await expect(pane().getByTestId('pane-new-terminal')).toHaveCount(0)
+  await shot('card-terminal')
+})
+
 test('a second terminal is numbered; one at its prompt closes at once, one running a program asks first', async () => {
-  await pane().getByTestId('pane-new-terminal').click()
+  await panel().getByTestId('pane-new-tab').click()
   await expect(tab('Terminal 2')).toHaveAttribute('aria-selected', 'true')
   await expect(shown()).toHaveAttribute('data-state', 'running', { timeout: 15_000 })
   await typeIn(shown(), 'echo sec""ond')
@@ -115,7 +166,11 @@ test('a second terminal is numbered; one at its prompt closes at once, one runni
 
   await tab('Terminal 2').click()
   await typeIn(shown(), 'sleep 600')
-  await page.waitForTimeout(300)
+  // The shell says the program runs in front once it started; asked until it does.
+  await expect.poll(async () => {
+    const id = await shown().getAttribute('data-id')
+    return page.evaluate(async (i) => (await (window as unknown as { flow: { terminal: { busy: (id: string) => Promise<{ busy: boolean }> } } }).flow.terminal.busy(i!)).busy, id)
+  }).toBe(true)
   await tab('Terminal 2').getByTestId('close-tab').click()
   const ask = page.getByTestId('terminal-close-ask')
   await expect(ask).toContainText('sleep is still running in Terminal 2. Close it anyway?')
@@ -124,18 +179,34 @@ test('a second terminal is numbered; one at its prompt closes at once, one runni
   await tab('Terminal 2').getByTestId('close-tab').click()
   await page.getByTestId('terminal-close-ask-ok').click()
   await expect(tab('Terminal 2')).toHaveCount(0)
-  await expect(pane().getByTestId('terminal')).toHaveCount(1)
+  await expect(panel().getByTestId('terminal')).toHaveCount(1)
+})
 
-  // At its prompt, a third closes without a question.
-  await pane().getByTestId('pane-new-terminal').click()
-  await expect(tab('Terminal 2')).toHaveCount(1)
+test('the pane\'s "+" New terminal opens one in the panel; it closes at its prompt without a question', async () => {
+  await pane().getByTestId('pane-new-tab').click()
+  const offer = pane().locator('[data-testid=pane-suggestion][data-kind=terminal]')
+  await expect(offer).toContainText('New terminal')
+  await offer.click()
+  await expect(pane().locator('[data-testid=pane-tab][data-name="New tab"]')).toHaveCount(0)
+  await expect(tab('Terminal 2')).toHaveAttribute('aria-selected', 'true')
   await expect(shown()).toHaveAttribute('data-state', 'running', { timeout: 15_000 })
   await tab('Terminal 2').getByTestId('close-tab').click()
   await expect(page.getByTestId('terminal-close-ask')).toHaveCount(0)
   await expect(tab('Terminal 2')).toHaveCount(0)
 })
 
-test('a reload brings the terminals back with what they showed, still running', async () => {
+test('hidden, left and reloaded, the terminals come back with what they showed, still running', async () => {
+  // Hidden and shown again: the same terminal.
+  await button().click()
+  await expect(panel()).toHaveCount(0)
+  await button().click()
+  await expect(tab('Terminal')).toHaveCount(1)
+  await expect(screen()).toContainText('hello', { timeout: 15_000 })
+  // Another page and back: the panel is as it was.
+  await page.getByTestId('nav-build').click()
+  await expect(panel()).toHaveCount(0)
+  await openCard()
+  await expect(screen()).toContainText('hello', { timeout: 15_000 })
   // Every size the window tells a shell: one attached while hidden is never told xterm's unfitted 80×24.
   await app.evaluate(({ ipcMain }) => {
     const g = globalThis as unknown as { termSizes: number[][] }
@@ -145,8 +216,6 @@ test('a reload brings the terminals back with what they showed, still running', 
   await page.reload()
   await openCard()
   await expect(tab('Terminal')).toHaveCount(1)
-  await page.waitForTimeout(800)
-  await tab('Terminal').click()
   await expect(screen()).toContainText('hello', { timeout: 15_000 })
   await typeIn(shown(), 'echo after""-reload')
   await expect(screen()).toContainText('after-reload')
@@ -154,17 +223,16 @@ test('a reload brings the terminals back with what they showed, still running', 
   expect(sizes).not.toContainEqual([80, 24])
 })
 
-test('a narrow window: the terminal fits the pane', async () => {
+test('a narrow window: the terminal fits the panel', async () => {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1000, 720))
   await page.setViewportSize({ width: 1000, height: 720 })
-  await page.waitForTimeout(400)
+  await expect.poll(async () => (await panel().boundingBox())!.width).toBeLessThan(1000)
   await typeIn(shown(), 'stty size')
   const box = (await shown().boundingBox())!
-  expect(box.width).toBeLessThan(1000)
   // stty's answer, on a line of its own: rows and columns.
   const size = async () => (await screen().innerText()).match(/^\s*(\d+) (\d+)\s*$/m)
   await expect.poll(size).not.toBeNull()
-  // No row is wider than the pane: the shell was told the fitted size.
+  // No row is wider than the panel: the shell was told the fitted size.
   const cols = Number((await size())![2])
   expect(cols).toBeGreaterThan(20)
   expect(cols).toBeLessThan(box.width / 5)
@@ -173,25 +241,40 @@ test('a narrow window: the terminal fits the pane', async () => {
   await page.setViewportSize({ width: 1440, height: 900 })
 })
 
+test('Ctrl+` is the card\'s panel on a card; ⌘K lists it once', async () => {
+  await page.keyboard.press('Control+Backquote')
+  await expect(panel()).toHaveCount(0)
+  await expect(page.getByTestId('terminal-panel')).toHaveCount(0)
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+  await page.getByTestId('palette-input').fill('terminal')
+  const item = page.getByTestId('palette-item').filter({ hasText: 'Terminal in this change’s folder' })
+  await expect(item).toHaveCount(1)
+  await item.click()
+  await expect(panel()).toBeVisible()
+  await expect(screen()).toContainText('after-reload', { timeout: 15_000 })
+  await page.keyboard.press('Control+Backquote')
+  await expect(panel()).toHaveCount(0)
+})
+
 test('Ctrl+` opens the terminals outside any card, in the home folder; the palette offers them too', async () => {
   await page.getByTestId('nav-build').click()
   await page.keyboard.press('Control+Backquote')
-  const panel = page.getByTestId('terminal-panel')
-  await expect(panel).toBeVisible()
-  const term = panel.locator('[data-testid=terminal][data-visible]')
+  const home = page.getByTestId('terminal-panel')
+  await expect(home).toBeVisible()
+  const term = home.locator('[data-testid=terminal][data-visible]')
   await expect(term).toHaveAttribute('data-state', 'running', { timeout: 15_000 })
-  await expect(panel.locator('[data-testid=pane-tab]')).toHaveText(['Terminal'])
+  await expect(home.locator('[data-testid=pane-tab]')).toHaveText(['Terminal'])
   await typeIn(term, 'pwd')
   await expect(screen(term)).toContainText('flow-demo-terminals/home')
   await shot('terminal-panel')
   // Hidden and shown again: the same terminal, with what it showed.
   await page.keyboard.press('Control+Backquote')
-  await expect(panel).toHaveCount(0)
+  await expect(home).toHaveCount(0)
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
   await page.getByTestId('palette-input').fill('terminal')
   await page.getByTestId('palette-item').filter({ hasText: 'Terminals' }).first().click()
-  await expect(panel).toBeVisible()
-  await expect(screen(panel.locator('[data-testid=terminal][data-visible]'))).toContainText('flow-demo-terminals/home', { timeout: 15_000 })
-  await panel.getByTestId('terminal-panel-hide').click()
-  await expect(panel).toHaveCount(0)
+  await expect(home).toBeVisible()
+  await expect(screen(home.locator('[data-testid=terminal][data-visible]'))).toContainText('flow-demo-terminals/home', { timeout: 15_000 })
+  await home.getByTestId('terminal-panel-hide').click()
+  await expect(home).toHaveCount(0)
 })

@@ -31,6 +31,7 @@ import { useLiveProgress } from '../live'
 import { besideWork } from '../../../shared/review'
 import { BrowserPane, BrowserSplit, ScreenNote, useAppState, usePaneLayout } from '../components/BrowserPane'
 import { TryItButton } from '../components/TryIt'
+import { TerminalButton } from '../components/Terminal'
 import { RepoChips } from '../components/RepoChips'
 import { PrDetailsButton, PrSheet } from '../components/PrSheet'
 import { AddRelatedPr } from '../components/RelatedPr'
@@ -361,6 +362,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       {/* The top bar: where the page is, then its tools. The title is the page's heading; here it only says where. */}
       <PageHeader back={{ label: 'Review', onClick: onBack }} crumb onTitle={pane.covered ? pane.showCard : undefined} title={<span data-testid="crumb" title={title}>{title}</span>}>
         <TryItButton task={name} app={app} status={s} pane={pane} offered={!ended && !notRun} />
+        {/* A shell in the card's folder, in a panel below the page and the browser pane (Terminal.tsx). */}
+        {!ended && <TerminalButton card={name} kind="review" />}
         <MoreMenu items={ended ? [] : [{ label: 'View changes', onSelect: () => setChanges('all'), testid: 'view-changes' },
           { label: 'Add a related PR', onSelect: () => setRelating(true), testid: 'add-related-pr' },
           ...(markDone.item ? [markDone.item] : []), ...(deleting.item ? [deleting.item] : [])]} />
